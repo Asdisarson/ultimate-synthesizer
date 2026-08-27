@@ -1,0 +1,4 @@
+{
+  "files": [],
+  "references": [{ "path": "packages/sc-core" }, { "path": "packages/mcp" }]
+}

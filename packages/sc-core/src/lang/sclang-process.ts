@@ -1,0 +1,113 @@
+import { type ChildProcess, spawn } from 'node:child_process'
+import { TypedEmitter } from '../util/typed-emitter.js'
+
+export interface SclangSpawnOptions {
+  readonly sclangPath: string
+  readonly confPath: string
+  /** The bootstrap .scd file sclang executes at startup (and then stays resident). */
+  readonly bootstrapPath: string
+  /** UDP port sclang listens on — all control reaches it as OSC, never stdin. */
+  readonly langPort: number
+  readonly cwd: string
+}
+
+interface SclangProcessEvents {
+  line: (line: string, stream: 'stdout' | 'stderr') => void
+  exit: (code: number | null) => void
+}
+
+/**
+ * Owns the sclang child process: spawn with explicit ports/config, line-split
+ * stdout/stderr into the post stream. Spawned detached into its own process
+ * group so a group-kill also reaps anything it started. -D skips the user's
+ * startup.scd (their personal config can't fight the workstation's).
+ */
+export class SclangProcess extends TypedEmitter<SclangProcessEvents> {
+  #child: ChildProcess
+  #buffers = { stdout: '', stderr: '' }
+  #exited = false
+
+  private constructor(child: ChildProcess) {
+    super()
+    this.#child = child
+  }
+
+  static spawn(opts: SclangSpawnOptions): SclangProcess {
+    const child = spawn(
+      opts.sclangPath,
+      ['-D', '-u', String(opts.langPort), '-l', opts.confPath, opts.bootstrapPath],
+      {
+        cwd: opts.cwd,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        detached: true,
+      },
+    )
+    const proc = new SclangProcess(child)
+    child.stdout?.on('data', (chunk: Buffer) => proc.#onData(chunk, 'stdout'))
+    child.stderr?.on('data', (chunk: Buffer) => proc.#onData(chunk, 'stderr'))
+    child.on('exit', (code) => {
+      proc.#flush()
+      proc.#exited = true
+      proc.emit('exit', code)
+    })
+    child.on('error', () => {
+      if (!proc.#exited) {
+        proc.#exited = true
+        proc.emit('exit', null)
+      }
+    })
+    return proc
+  }
+
+  get pid(): number | undefined {
+    return this.#child.pid
+  }
+
+  get exited(): boolean {
+    return this.#exited
+  }
+
+  /** SIGTERM the whole process group, SIGKILL after grace. */
+  kill(graceMs = 2000): void {
+    const pid = this.#child.pid
+    if (pid === undefined || this.#exited) return
+    try {
+      process.kill(-pid, 'SIGTERM')
+    } catch {
+      try {
+        this.#child.kill('SIGTERM')
+      } catch {
+        /* already dead */
+      }
+    }
+    const timer = setTimeout(() => {
+      if (this.#exited) return
+      try {
+        process.kill(-pid, 'SIGKILL')
+      } catch {
+        /* already dead */
+      }
+    }, graceMs)
+    timer.unref()
+  }
+
+  #onData(chunk: Buffer, stream: 'stdout' | 'stderr'): void {
+    this.#buffers[stream] += chunk.toString('utf8')
+    let index = this.#buffers[stream].indexOf('\n')
+    while (index >= 0) {
+      const line = this.#buffers[stream].slice(0, index).replace(/\r$/, '')
+      this.#buffers[stream] = this.#buffers[stream].slice(index + 1)
+      this.emit('line', line, stream)
+      index = this.#buffers[stream].indexOf('\n')
+    }
+  }
+
+  #flush(): void {
+    for (const stream of ['stdout', 'stderr'] as const) {
+      if (this.#buffers[stream].length > 0) {
+        this.emit('line', this.#buffers[stream], stream)
+        this.#buffers[stream] = ''
+      }
+    }
+  }
+}

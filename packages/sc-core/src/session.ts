@@ -1,0 +1,546 @@
+import { randomUUID } from 'node:crypto'
+import { createSocket } from 'node:dgram'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { analyzeWavFile, type WavAnalysis } from './audio/analyze.js'
+import { findSclang } from './find-sc.js'
+import { buildBootstrap, buildSclangConf } from './lang/bootstrap.js'
+import { type EvalResult, PendingEvals } from './lang/eval-protocol.js'
+import { PostBuffer } from './lang/post-buffer.js'
+import { SclangProcess } from './lang/sclang-process.js'
+import { type DecodedMessage, isDecodedBundle, numericArgs, type OscMessage } from './osc/types.js'
+import { OscUdpPort } from './osc/udp.js'
+import { type BlockAllocator, createNodeIdAllocator } from './server/allocators.js'
+import {
+  ADD_TO_HEAD,
+  DEFAULT_GROUP,
+  type MeterFrame,
+  ScServer,
+  type ServerStatus,
+} from './server/sc-server.js'
+import { TypedEmitter } from './util/typed-emitter.js'
+
+export type SessionState = 'idle' | 'booting' | 'ready' | 'crashed' | 'disposed'
+
+export interface ScSessionOptions {
+  readonly sclangPath?: string
+  /** Explicit scsynth UDP port; default scans from 57117 (57110 is left for a user-launched SC IDE). */
+  readonly scsynthPort?: number
+  readonly numOutputChannels?: number
+  readonly runDir?: string
+  readonly recordingsDir?: string
+  readonly bootTimeoutMs?: number
+}
+
+export interface RecordingResult {
+  readonly path: string
+  readonly seconds: number
+  readonly analysis: WavAnalysis
+}
+
+export interface SynthHandle {
+  readonly nodeId: number
+  set(params: Record<string, number>): void
+  /** Close the gate; the envelope releases and the node frees itself. */
+  release(): void
+  free(): void
+}
+
+export interface ScSessionEvents {
+  state: (state: SessionState, detail?: string) => void
+  post: (line: string) => void
+  status: (status: ServerStatus) => void
+  meter: (meter: MeterFrame) => void
+  master: (nodeId: number) => void
+}
+
+export function defaultAppSupportDir(): string {
+  return join(homedir(), 'Library', 'Application Support', 'ultimate-synthesizer')
+}
+
+const SCSYNTH_PORT_SCAN_START = 57117
+const SCSYNTH_PORT_SCAN_END = 57140
+const SCLANG_PORT_SCAN_START = 57200
+const SCLANG_PORT_SCAN_END = 57230
+/** sclang's IDE-default UDP port — binding it was the predecessor's fatal bug. */
+const SCLANG_DEFAULT_PORT = 57120
+
+const MAX_REBOOT_ATTEMPTS = 3
+
+interface PendingRecording {
+  resolve: (path: string) => void
+  reject: (err: Error) => void
+  timer: NodeJS.Timeout
+}
+
+/**
+ * One live SuperCollider session: an sclang interpreter (which boots and owns
+ * scsynth) plus a direct OSC fast path to that scsynth. sclang eval reaches
+ * 100% of SuperCollider; the OSC path keeps knob control off the interpreter.
+ *
+ * All sclang control is OSC to its own UDP port (SC 3.14 ignores piped stdin);
+ * eval code travels via a scratch file, serialized one-at-a-time.
+ */
+export class ScSession extends TypedEmitter<ScSessionEvents> {
+  #state: SessionState = 'idle'
+  #udp = new OscUdpPort()
+  #proc: SclangProcess | null = null
+  #server: ScServer | null = null
+  #pendingEvals = new PendingEvals()
+  #pendingRecordings = new Map<string, PendingRecording>()
+  #postBuffer = new PostBuffer()
+  #nodeIds: BlockAllocator = createNodeIdAllocator()
+  #masterNodeId: number | null = null
+  #scsynthPid: number | null = null
+  #desiredVolumeDb = 0
+  #rebootAttempts = 0
+  #disposed = false
+  #evalQueue: Promise<unknown> = Promise.resolve()
+  #token = randomUUID()
+  #langPort = 0
+  #scsynthPort = 0
+  #udpWired = false
+
+  readonly sclangPath: string
+  readonly numOutputChannels: number
+  readonly runDir: string
+  readonly recordingsDir: string
+  readonly bootTimeoutMs: number
+  #requestedScsynthPort: number | undefined
+
+  private constructor(opts: ScSessionOptions) {
+    super()
+    this.sclangPath = findSclang(opts.sclangPath)
+    this.numOutputChannels = opts.numOutputChannels ?? 2
+    this.runDir = opts.runDir ?? join(defaultAppSupportDir(), 'run')
+    this.recordingsDir = opts.recordingsDir ?? join(defaultAppSupportDir(), 'recordings')
+    this.bootTimeoutMs = opts.bootTimeoutMs ?? 90_000
+    this.#requestedScsynthPort = opts.scsynthPort
+  }
+
+  static async create(opts: ScSessionOptions = {}): Promise<ScSession> {
+    const session = new ScSession(opts)
+    try {
+      await session.#boot()
+    } catch (err) {
+      await session.dispose().catch(() => {})
+      throw err
+    }
+    return session
+  }
+
+  get state(): SessionState {
+    return this.#state
+  }
+
+  get scsynthPort(): number {
+    return this.#scsynthPort
+  }
+
+  get masterVolumeDb(): number {
+    return this.#desiredVolumeDb
+  }
+
+  lastStatus(): ServerStatus | null {
+    return this.#server?.lastStatus ?? null
+  }
+
+  postLog(lines = 100): string[] {
+    return this.#postBuffer.tail(lines)
+  }
+
+  /**
+   * Evaluate sclang code. The code is written to the session's scratch file
+   * and sclang is poked over OSC; the result comes back over OSC. Evals are
+   * serialized — the interpreter is single-threaded anyway.
+   */
+  eval(code: string, timeoutMs = 10_000): Promise<EvalResult> {
+    this.#assertReady()
+    const run = this.#evalQueue.then(async (): Promise<EvalResult> => {
+      if (this.#state !== 'ready') {
+        return { ok: false, error: `session is ${this.#state}`, durationMs: 0 }
+      }
+      const id = randomUUID()
+      await writeFile(this.#evalFilePath(), code, 'utf8')
+      const promise = this.#pendingEvals.register(id, timeoutMs)
+      this.#sendToLang({ address: '/usyn/evalfile', args: [this.#token, id] })
+      return promise
+    })
+    this.#evalQueue = run.catch(() => {})
+    return run
+  }
+
+  /** CmdPeriod: free all nodes, stop patterns. The master chain respawns via ServerTree. */
+  async stopAll(): Promise<void> {
+    const result = await this.eval('CmdPeriod.run')
+    if (!result.ok) throw new Error(result.error ?? 'CmdPeriod failed')
+  }
+
+  setMasterVolume(db: number): void {
+    const clamped = Math.max(-90, Math.min(6, db))
+    this.#desiredVolumeDb = clamped
+    if (this.#server && this.#masterNodeId !== null) {
+      this.#server.nSet(this.#masterNodeId, { volumeDb: clamped })
+    }
+  }
+
+  /** Spawn the built-in test tone over the direct OSC fast path. */
+  playTestTone(freq = 440, amp = 0.2): SynthHandle {
+    this.#assertReady()
+    const server = this.#server
+    if (!server) throw new Error('server missing')
+    const nodeId = this.#nodeIds.alloc()
+    server.sNew('usyn-test-tone', nodeId, ADD_TO_HEAD, DEFAULT_GROUP, { freq, amp })
+    return {
+      nodeId,
+      set: (params) => server.nSet(nodeId, params),
+      release: () => {
+        server.nSet(nodeId, { gate: 0 })
+        this.#nodeIds.freeLater(nodeId, 2000)
+      },
+      free: () => {
+        server.nFree(nodeId)
+        this.#nodeIds.free(nodeId)
+      },
+    }
+  }
+
+  /** Record the master output to WAV and analyze it — how a caller "hears" the result. */
+  async record(opts: { seconds: number; name?: string }): Promise<RecordingResult> {
+    this.#assertReady()
+    const seconds = Math.max(0.1, Math.min(60, opts.seconds))
+    const safeName = (opts.name ?? `rec-${Date.now()}`).replace(/[^\w.-]/g, '_')
+    const path = join(this.recordingsDir, safeName.endsWith('.wav') ? safeName : `${safeName}.wav`)
+    const id = randomUUID()
+
+    const recorded = new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(
+        () => {
+          this.#pendingRecordings.delete(id)
+          reject(new Error(`recording did not finish within ${seconds + 15}s`))
+        },
+        (seconds + 15) * 1000,
+      )
+      this.#pendingRecordings.set(id, { resolve, reject, timer })
+    })
+
+    this.#sendToLang({
+      address: '/usyn/record',
+      args: [this.#token, id, path, { type: 'f', value: seconds }],
+    })
+    const finalPath = await recorded
+    const analysis = await analyzeWavFile(finalPath)
+    return { path: finalPath, seconds, analysis }
+  }
+
+  async status(): Promise<ServerStatus> {
+    this.#assertReady()
+    const server = this.#server
+    if (!server) throw new Error('server missing')
+    return server.status()
+  }
+
+  async dispose(): Promise<void> {
+    if (this.#disposed) return
+    this.#disposed = true
+    this.#server?.dispose()
+    this.#pendingEvals.rejectAll('session disposed')
+    this.#rejectRecordings(new Error('session disposed'))
+
+    const proc = this.#proc
+    if (proc && !proc.exited) {
+      try {
+        this.#sendToLang({ address: '/usyn/shutdown', args: [this.#token] })
+      } catch {
+        /* socket already closed */
+      }
+      await waitForExit(proc, 3000)
+      proc.kill()
+    }
+    if (this.#scsynthPid !== null && isPidAlive(this.#scsynthPid)) {
+      try {
+        process.kill(this.#scsynthPid, 'SIGKILL')
+      } catch {
+        /* already gone */
+      }
+    }
+    await this.#udp.close()
+    await rm(this.#pidsPath(), { force: true }).catch(() => {})
+    this.#setState('disposed')
+    this.removeAllListeners()
+  }
+
+  #assertReady(): void {
+    if (this.#state !== 'ready') {
+      throw new Error(`session is ${this.#state}, not ready`)
+    }
+  }
+
+  #setState(state: SessionState, detail?: string): void {
+    this.#state = state
+    this.emit('state', state, detail)
+  }
+
+  #pidsPath(): string {
+    return join(this.runDir, 'pids.json')
+  }
+
+  #evalFilePath(): string {
+    return join(this.runDir, 'eval.scd')
+  }
+
+  #sendToLang(msg: OscMessage): void {
+    this.#udp.send(msg, { port: this.#langPort })
+  }
+
+  async #boot(): Promise<void> {
+    this.#setState('booting')
+    await mkdir(this.runDir, { recursive: true })
+    await mkdir(this.recordingsDir, { recursive: true })
+    await this.#killStalePids()
+
+    this.#scsynthPort =
+      this.#requestedScsynthPort ??
+      (await findFreeUdpPort(SCSYNTH_PORT_SCAN_START, SCSYNTH_PORT_SCAN_END))
+    this.#langPort = await findFreeUdpPort(SCLANG_PORT_SCAN_START, SCLANG_PORT_SCAN_END)
+    await this.#udp.open()
+    if (!this.#udpWired) {
+      // Once per session, not per boot — crash-reboots must not stack listeners.
+      this.#udpWired = true
+      this.#udp.on('message', (packet) => {
+        if (!isDecodedBundle(packet)) this.#onOscMessage(packet)
+      })
+    }
+
+    const confPath = join(this.runDir, 'sclang_conf.yaml')
+    await writeFile(confPath, buildSclangConf(), 'utf8')
+    const bootstrapPath = join(this.runDir, 'bootstrap.scd')
+    await writeFile(
+      bootstrapPath,
+      buildBootstrap({
+        nodePort: this.#udp.port,
+        scsynthPort: this.#scsynthPort,
+        numOutputChannels: this.numOutputChannels,
+        token: this.#token,
+        evalFilePath: this.#evalFilePath(),
+      }),
+      'utf8',
+    )
+
+    const proc = SclangProcess.spawn({
+      sclangPath: this.sclangPath,
+      confPath,
+      bootstrapPath,
+      langPort: this.#langPort,
+      cwd: this.runDir,
+    })
+    this.#proc = proc
+    proc.on('line', (line) => {
+      this.#postBuffer.push(line)
+      this.emit('post', line)
+    })
+    proc.on('exit', (code) => this.#onSclangExit(code))
+
+    // Ready = the bootstrap booted scsynth and sent /usyn/ready. An early
+    // sclang exit (compile failure, bad config) rejects instead of hanging.
+    const readyMsg = await Promise.race([
+      this.#waitForOsc('/usyn/ready', this.bootTimeoutMs),
+      new Promise<never>((_, reject) => {
+        proc.once('exit', (code) => {
+          const recent = this.#postBuffer.tail(15).join('\n')
+          reject(new Error(`sclang exited (code ${code}) during boot. Recent output:\n${recent}`))
+        })
+      }),
+    ])
+
+    const [serverPort, scsynthPid, masterNodeId] = numericArgs(readyMsg)
+    this.#scsynthPid = scsynthPid !== undefined && scsynthPid > 0 ? scsynthPid : null
+    this.#masterNodeId = masterNodeId ?? null
+
+    const server = new ScServer(this.#udp, {
+      host: '127.0.0.1',
+      port: serverPort ?? this.#scsynthPort,
+    })
+    this.#server = server
+    server.on('status', (status) => this.emit('status', status))
+    server.on('meter', (meter) => this.emit('meter', meter))
+    await server.notify()
+    await server.status()
+    server.startPolling(500)
+
+    await writeFile(
+      this.#pidsPath(),
+      JSON.stringify({ sclang: proc.pid ?? null, scsynth: this.#scsynthPid }),
+      'utf8',
+    )
+
+    this.#rebootAttempts = 0
+    this.#setState('ready')
+  }
+
+  #onOscMessage(msg: DecodedMessage): void {
+    switch (msg.address) {
+      case '/usyn/eval': {
+        const [id, ok, text] = msg.args
+        if (typeof id?.value === 'string') {
+          this.#pendingEvals.resolve(id.value, ok?.value === 1, String(text?.value ?? ''))
+        }
+        break
+      }
+      case '/usyn/master': {
+        const nodeId = msg.args[0]?.value
+        if (typeof nodeId === 'number') {
+          this.#masterNodeId = nodeId
+          if (this.#desiredVolumeDb !== 0) {
+            this.#server?.nSet(nodeId, { volumeDb: this.#desiredVolumeDb })
+          }
+          this.emit('master', nodeId)
+        }
+        break
+      }
+      case '/usyn/recdone': {
+        const [id, path] = msg.args
+        if (typeof id?.value === 'string') {
+          const pending = this.#pendingRecordings.get(id.value)
+          if (pending) {
+            this.#pendingRecordings.delete(id.value)
+            clearTimeout(pending.timer)
+            pending.resolve(String(path?.value ?? ''))
+          }
+        }
+        break
+      }
+      case '/usyn/serverdied': {
+        if (!this.#disposed && this.#state === 'ready') {
+          this.#postBuffer.push('[usyn] scsynth died unexpectedly')
+          this.emit('post', '[usyn] scsynth died unexpectedly')
+        }
+        break
+      }
+      default:
+        break
+    }
+  }
+
+  #waitForOsc(address: string, timeoutMs: number): Promise<DecodedMessage> {
+    return new Promise((resolve, reject) => {
+      const onMessage = (packet: DecodedMessage | { timetag: bigint }) => {
+        if (isDecodedBundle(packet as never)) return
+        const msg = packet as DecodedMessage
+        if (msg.address !== address) return
+        cleanup()
+        resolve(msg)
+      }
+      const timer = setTimeout(() => {
+        cleanup()
+        reject(new Error(`timed out after ${timeoutMs}ms waiting for ${address}`))
+      }, timeoutMs)
+      const cleanup = () => {
+        clearTimeout(timer)
+        this.#udp.off('message', onMessage)
+      }
+      this.#udp.on('message', onMessage)
+    })
+  }
+
+  #onSclangExit(code: number | null): void {
+    this.#pendingEvals.rejectAll(`sclang exited (code ${code})`)
+    this.#rejectRecordings(new Error(`sclang exited (code ${code})`))
+    this.#server?.dispose()
+    this.#server = null
+    this.#proc = null
+    this.#masterNodeId = null
+    if (this.#disposed || this.#state === 'booting') return
+
+    if (this.#rebootAttempts < MAX_REBOOT_ATTEMPTS) {
+      this.#rebootAttempts += 1
+      const delay = 500 * 2 ** (this.#rebootAttempts - 1)
+      this.#setState(
+        'booting',
+        `sclang exited; reboot attempt ${this.#rebootAttempts} in ${delay}ms`,
+      )
+      const timer = setTimeout(() => {
+        if (this.#disposed) return
+        this.#boot().catch((err) => {
+          this.#setState(
+            'crashed',
+            `reboot failed: ${err instanceof Error ? err.message : String(err)}`,
+          )
+        })
+      }, delay)
+      timer.unref()
+    } else {
+      this.#setState(
+        'crashed',
+        `sclang exited (code ${code}) after ${MAX_REBOOT_ATTEMPTS} reboot attempts`,
+      )
+    }
+  }
+
+  #rejectRecordings(err: Error): void {
+    for (const [, pending] of this.#pendingRecordings) {
+      clearTimeout(pending.timer)
+      pending.reject(err)
+    }
+    this.#pendingRecordings.clear()
+  }
+
+  async #killStalePids(): Promise<void> {
+    try {
+      const raw = await readFile(this.#pidsPath(), 'utf8')
+      const pids = JSON.parse(raw) as { sclang?: number | null; scsynth?: number | null }
+      for (const pid of [pids.sclang, pids.scsynth]) {
+        if (typeof pid === 'number' && pid > 0 && isPidAlive(pid)) {
+          try {
+            process.kill(pid, 'SIGKILL')
+          } catch {
+            /* already gone */
+          }
+        }
+      }
+    } catch {
+      /* no pids file — nothing stale */
+    }
+    await rm(this.#pidsPath(), { force: true }).catch(() => {})
+  }
+}
+
+export function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function waitForExit(proc: SclangProcess, timeoutMs: number): Promise<void> {
+  if (proc.exited) return Promise.resolve()
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, timeoutMs)
+    proc.on('exit', () => {
+      clearTimeout(timer)
+      resolve()
+    })
+  })
+}
+
+/** Find a free UDP port in a range, always skipping sclang's IDE-default port. */
+async function findFreeUdpPort(start: number, end: number): Promise<number> {
+  for (let port = start; port <= end; port++) {
+    if (port === SCLANG_DEFAULT_PORT) continue
+    const free = await new Promise<boolean>((resolve) => {
+      const probe = createSocket('udp4')
+      probe.once('error', () => {
+        probe.close()
+        resolve(false)
+      })
+      probe.bind(port, '127.0.0.1', () => {
+        probe.close(() => resolve(true))
+      })
+    })
+    if (free) return port
+  }
+  throw new Error(`no free UDP port in ${start}..${end}`)
+}

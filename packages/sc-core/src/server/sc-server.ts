@@ -1,0 +1,194 @@
+import {
+  type DecodedMessage,
+  type DecodedPacket,
+  isDecodedBundle,
+  numericArgs,
+  type OscMessage,
+} from '../osc/types.js'
+import type { OscUdpPort } from '../osc/udp.js'
+import { TypedEmitter } from '../util/typed-emitter.js'
+
+export interface ServerStatus {
+  readonly numUGens: number
+  readonly numSynths: number
+  readonly numGroups: number
+  readonly numSynthDefs: number
+  readonly avgCpu: number
+  readonly peakCpu: number
+  readonly sampleRate: number
+  readonly actualSampleRate: number
+}
+
+export interface MeterFrame {
+  /** Per-channel linear peak values. */
+  readonly peaks: number[]
+  /** Per-channel linear RMS values. */
+  readonly rms: number[]
+}
+
+/** Parse a /status.reply message: [1, nUGens, nSynths, nGroups, nDefs, avgCpu, peakCpu, nomSR, actSR]. */
+export function parseStatusReply(msg: DecodedMessage): ServerStatus {
+  const n = numericArgs(msg)
+  return {
+    numUGens: n[1] ?? 0,
+    numSynths: n[2] ?? 0,
+    numGroups: n[3] ?? 0,
+    numSynthDefs: n[4] ?? 0,
+    avgCpu: n[5] ?? 0,
+    peakCpu: n[6] ?? 0,
+    sampleRate: n[7] ?? 0,
+    actualSampleRate: n[8] ?? 0,
+  }
+}
+
+/** Parse a SendPeakRMS reply: [nodeId, replyId, peak, rms, peak, rms, ...]. */
+export function parseMeter(msg: DecodedMessage): MeterFrame {
+  const values = numericArgs(msg).slice(2)
+  const peaks: number[] = []
+  const rms: number[] = []
+  for (let i = 0; i + 1 < values.length; i += 2) {
+    peaks.push(values[i] as number)
+    rms.push(values[i + 1] as number)
+  }
+  return { peaks, rms }
+}
+
+export const ADD_TO_HEAD = 0
+export const ADD_TO_TAIL = 1
+/** The default group sclang creates inside the root node; sources belong here. */
+export const DEFAULT_GROUP = 1
+
+interface ScServerEvents {
+  status: (status: ServerStatus) => void
+  meter: (meter: MeterFrame) => void
+}
+
+/**
+ * The direct-OSC fast path to scsynth: no interpreter in the loop, so a knob
+ * twist is a single UDP datagram. Structural/compositional work goes through
+ * sclang eval instead (see ScSession.eval).
+ */
+export class ScServer extends TypedEmitter<ScServerEvents> {
+  #pollTimer: NodeJS.Timeout | null = null
+  #lastStatus: ServerStatus | null = null
+  #meterListener: (packet: DecodedPacket) => void
+
+  constructor(
+    private readonly udp: OscUdpPort,
+    private readonly target: { host: string; port: number },
+  ) {
+    super()
+    this.#meterListener = (packet) => {
+      if (isDecodedBundle(packet)) return
+      if (packet.address === '/usyn/meter') this.emit('meter', parseMeter(packet))
+    }
+    udp.on('message', this.#meterListener)
+  }
+
+  /** Unsubscribe from the shared socket and stop polling — MUST be called when a
+   * server generation dies, or reboots stack duplicate listeners per crash. */
+  dispose(): void {
+    this.stopPolling()
+    this.udp.off('message', this.#meterListener)
+    this.removeAllListeners()
+  }
+
+  send(msg: OscMessage): void {
+    this.udp.send(msg, this.target)
+  }
+
+  /** Send a message and await the reply at `replyAddress` (optionally filtered). */
+  request(
+    msg: OscMessage,
+    replyAddress: string,
+    timeoutMs = 3000,
+    match?: (reply: DecodedMessage) => boolean,
+  ): Promise<DecodedMessage> {
+    return new Promise((resolve, reject) => {
+      const onMessage = (packet: DecodedPacket) => {
+        if (isDecodedBundle(packet)) return
+        if (packet.address !== replyAddress) return
+        if (match && !match(packet)) return
+        cleanup()
+        resolve(packet)
+      }
+      const timer = setTimeout(() => {
+        cleanup()
+        reject(new Error(`no ${replyAddress} reply within ${timeoutMs}ms`))
+      }, timeoutMs)
+      const cleanup = () => {
+        clearTimeout(timer)
+        this.udp.off('message', onMessage)
+      }
+      this.udp.on('message', onMessage)
+      this.send(msg)
+    })
+  }
+
+  /** Register with scsynth so async replies (meters, node notifications) reach this socket. */
+  async notify(): Promise<void> {
+    await this.request(
+      { address: '/notify', args: [1] },
+      '/done',
+      3000,
+      (reply) => reply.args[0]?.value === '/notify',
+    )
+  }
+
+  async status(timeoutMs = 3000): Promise<ServerStatus> {
+    const reply = await this.request({ address: '/status', args: [] }, '/status.reply', timeoutMs)
+    const status = parseStatusReply(reply)
+    this.#lastStatus = status
+    return status
+  }
+
+  get lastStatus(): ServerStatus | null {
+    return this.#lastStatus
+  }
+
+  sNew(
+    def: string,
+    nodeId: number,
+    addAction: number,
+    targetId: number,
+    params: Record<string, number> = {},
+  ): void {
+    const args: (string | number)[] = [def, nodeId, addAction, targetId]
+    for (const [key, value] of Object.entries(params)) {
+      args.push(key, value)
+    }
+    this.send({ address: '/s_new', args })
+  }
+
+  nSet(nodeId: number, params: Record<string, number>): void {
+    const args: (string | number)[] = [nodeId]
+    for (const [key, value] of Object.entries(params)) {
+      args.push(key, value)
+    }
+    this.send({ address: '/n_set', args })
+  }
+
+  nFree(nodeId: number): void {
+    this.send({ address: '/n_free', args: [nodeId] })
+  }
+
+  startPolling(intervalMs = 500): void {
+    if (this.#pollTimer) return
+    this.#pollTimer = setInterval(() => {
+      this.status(intervalMs).then(
+        (status) => this.emit('status', status),
+        () => {
+          /* transient timeout while the server is loaded — the watchdog is the session's job */
+        },
+      )
+    }, intervalMs)
+    this.#pollTimer.unref()
+  }
+
+  stopPolling(): void {
+    if (this.#pollTimer) {
+      clearInterval(this.#pollTimer)
+      this.#pollTimer = null
+    }
+  }
+}

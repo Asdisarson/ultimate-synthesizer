@@ -1,0 +1,39 @@
+{
+  "name": "ultimate-synthesizer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "npm run build:libs && npm run dev -w packages/app",
+    "build": "npm run build:libs && npm run build -w packages/app",
+    "build:libs": "tsc -b packages/sc-core packages/mcp",
+    "typecheck": "tsc -b packages/sc-core packages/mcp && tsc -p packages/app --noEmit",
+    "test": "vitest run",
+    "test:integration": "SC_INTEGRATION=1 vitest run --project sc-core-integration",
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "mcp": "node packages/mcp/dist/index.js",
+    "smoke": "node scripts/e2e-smoke.mjs"
+  },
+  "overrides": {
+    "react": "19.2.8",
+    "react-dom": "19.2.8"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.5.10",
+    "@types/node": "26.4.0",
+    "typescript": "7.0.2",
+    "vitest": "4.1.11"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "esbuild@0.25.12": true,
+    "electron@44.0.0": true
+  }
+}

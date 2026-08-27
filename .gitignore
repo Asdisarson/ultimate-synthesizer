@@ -1,0 +1,10 @@
+node_modules/
+dist/
+out/
+*.tsbuildinfo
+*.wav
+*.aiff
+recordings/
+.run/
+.DS_Store
+*.log

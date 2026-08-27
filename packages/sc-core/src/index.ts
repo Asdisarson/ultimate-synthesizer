@@ -1,0 +1,62 @@
+export { analyzeWavData, analyzeWavFile, type WavAnalysis } from './audio/analyze.js'
+export { decodeWav, type WavData } from './audio/wav.js'
+export {
+  type ControlLockfile,
+  lockfilePath,
+  lockfileSchema,
+  readLiveLockfile,
+  readLockfile,
+  removeLockfile,
+  writeLockfile,
+} from './discovery/lockfile.js'
+export { findSclang } from './find-sc.js'
+export { type EvalResult, escapeScString } from './lang/eval-protocol.js'
+export { PostBuffer } from './lang/post-buffer.js'
+export { decodePacket } from './osc/decode.js'
+export {
+  encodeBundle,
+  encodeMessage,
+  encodePacket,
+  MAX_UDP_PACKET,
+  OscSizeError,
+} from './osc/encode.js'
+export { ntpTimetag, ntpToUnixMs } from './osc/timetag.js'
+export {
+  type DecodedBundle,
+  type DecodedMessage,
+  type DecodedPacket,
+  isBundle,
+  isDecodedBundle,
+  isTagged,
+  numericArgs,
+  type OscArg,
+  type OscBundle,
+  type OscMessage,
+  type OscPacket,
+  type OscTypeTag,
+  type TaggedOscArg,
+  TIMETAG_IMMEDIATE,
+} from './osc/types.js'
+export { OscUdpPort } from './osc/udp.js'
+export { BlockAllocator, createNodeIdAllocator, NODE_ID_BASE } from './server/allocators.js'
+export {
+  ADD_TO_HEAD,
+  ADD_TO_TAIL,
+  DEFAULT_GROUP,
+  type MeterFrame,
+  parseMeter,
+  parseStatusReply,
+  ScServer,
+  type ServerStatus,
+} from './server/sc-server.js'
+export {
+  defaultAppSupportDir,
+  isPidAlive,
+  type RecordingResult,
+  ScSession,
+  type ScSessionEvents,
+  type ScSessionOptions,
+  type SessionState,
+  type SynthHandle,
+} from './session.js'
+export { TypedEmitter } from './util/typed-emitter.js'
