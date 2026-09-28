@@ -76,7 +76,9 @@ return peak/RMS/pitch analysis. Claude hears what it makes.
 
 ## Roadmap
 
-Phased build (wayfinder map on the repo issues): **P2** deep polysynth panel →
-**P3** step sequencer/groovebox (NTP-timetag scheduling) → **P4** modular patch editor →
-**P5** live-code pane (CodeMirror), plus workstation views (server dashboard, node tree,
-buffer manager, scope) along the way.
+Phased build: **P2** seven synthesis engines (subtractive, FM, wavetable, additive, sampler,
+granular, physical modeling) + an instrument-first UI — in progress on the wayfinder map
+[Seven synthesis engines + instrument-first UI](https://github.com/Asdisarson/ultimate-synthesizer/issues/1),
+integration branch `feat/seven-engines` → **P3** step sequencer/groovebox (NTP-timetag
+scheduling) → **P4** modular patch editor → **P5** live-code pane (CodeMirror), plus
+workstation views (server dashboard, node tree, buffer manager, scope) along the way.

@@ -38,3 +38,23 @@ knob fast path. Full architecture rationale in README.md.
 `.mcp.json` registers the built server for sessions in this repo. After changing mcp or
 sc-core: `npm run build:libs` before relying on the tools. `sc_play_and_capture` is the
 hear-what-you-make loop.
+
+## Agent skills
+
+### Issue tracker
+
+Issues and wayfinder maps live in this repo's GitHub Issues (`gh` CLI). Multi-session work
+runs through a wayfinder map (label `wayfinder:map`) — orient to it before starting. Maps
+whose Notes say they "carry execution" hold build tickets with a per-ticket branch + gate
+lifecycle. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default five-role vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`,
+`ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `CONTEXT.md` + `docs/adr/` at the root, created lazily. Glossary so far:
+**engine** = one synthesis type (SynthDef(s) + param schema + presets); **instrument** = the
+whole live SC session. See `docs/agents/domain.md`.
