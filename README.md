@@ -87,10 +87,13 @@ return peak/RMS/pitch analysis. Claude hears what it makes.
 ## Security notes
 
 The control channel between Node and sclang (Node's commands to sclang and sclang's replies)
-is protected against **other users' processes and the network**. It is **not** protected
-against code running as you. **scsynth's command port is not protected at all:** any local
-process, under any user, can command scsynth: write files as you, play sound, feed Node
-meters and status of its choosing, quit it. What is checked and what is not:
+resists **direct** attacks from other users' processes and from the network: they can't
+share its ports, sniff it or read its token. It is **not** protected against code running as
+you. **scsynth's command port is not protected at all:** any local process, under any user,
+can command scsynth: play sound, feed Node meters and status of its choosing, quit it, and
+write files as you. Writing files as you is a path to code running as you, and so, from the
+next boot on, to the whole Node↔sclang channel, token included (see below). Closing that
+path is tracked separately in #37. What is checked and what is not:
 
 - **Node → sclang.** Every control message (`/usyn/evalfile|record|shutdown`) carries a
   random token as its first argument. sclang's control OSCdefs act on a message only if
@@ -105,10 +108,13 @@ meters and status of its choosing, quit it. What is checked and what is not:
   Node replies of their choosing, such as `/usyn/meter`, or a `/status.reply` carrying
   their own numbers.
 - **A dead scsynth's port is not trusted.** If scsynth dies while sclang lives, sclang
-  reports it with a token-verified `/usyn/serverdied`, and the session goes `crashed`. Node
-  stops polling scsynth's old port, sending to it and accepting from it, and fails any
-  request still waiting on it. The app and the MCP replace a crashed session the next time
-  it is booted or used. Until that report arrives (4.7 ms after a `SIGKILL` in one
+  reports it with a token-verified `/usyn/serverdied`. Node then stops polling scsynth's
+  old port, sending to it and accepting from it, and fails any request still waiting on it.
+  That includes the voice handles taken before the death: they go silent. A report that
+  arrives once the session is ready sends it `crashed`. The app and the MCP replace a
+  crashed session the next time it is booted or used. A report that arrives during a boot,
+  after `/usyn/ready`, fails that boot, so the session never reports ready (a crash-reboot
+  ends `crashed`). Until the report arrives (4.7 ms after a `SIGKILL` in one
   integration-test run), a process that binds the freed port first is still taken for
   scsynth.
 - **sclang's port is learned, not assumed.** When its `-u` port is taken, sclang silently
@@ -126,7 +132,14 @@ meters and status of its choosing, quit it. What is checked and what is not:
   authentication: its `-p` session password applies to TCP only, and this app talks to it
   over UDP. Such a process can:
   - write arbitrary bytes to any file you can write (`/b_alloc`, `/b_setn`, then `/b_write`
-    with header format `raw`), such as a shell startup file, so that its code runs as you;
+    with header format `raw`), so that its code runs as you. A shell startup file is one
+    target. SuperCollider's Extensions dirs are a quicker one: this app's sclang compiles
+    every class file in `~/Library/Application Support/SuperCollider/Extensions` at every
+    boot, and in `/Library/Application Support/SuperCollider/Extensions` too, which may also
+    be writable by you. The generated `sclang_conf.yaml` keeps SuperCollider's default class
+    library paths, and those include both dirs. A class planted there runs inside the app's
+    sclang from the next boot on. There it can read each boot's token and has the whole
+    Node↔sclang channel;
   - load and start its own synths (`/d_recv`, `/s_new`), including after `usyn-master`,
     where the limiter no longer guards your speakers;
   - free or change the master and every other node (`/n_free`, `/n_set`), or stop scsynth
@@ -135,9 +148,10 @@ meters and status of its choosing, quit it. What is checked and what is not:
     command name; replies go to every notified client, Node included), such as
     `/usyn/meter` or a `/status.reply` whose numbers Node takes as scsynth's status.
 
-  scsynth runs without `-P <restricted-path>`. The sampler and granular engines load sample
-  files from wherever you pick them, `-P` allows a single directory only, and it would not
-  stop the synth, node or `/quit` commands anyway.
+  Today scsynth runs without `-P <restricted-path>`, and sclang compiles the Extensions dirs.
+  #37 tracks both: scsynth's file commands confined to the app's own dir (sample files copied
+  in first), and the Extensions dirs dropped from sclang's class path. `-P` would not stop
+  the synth, node or `/quit` commands.
 - **Not protected: another process running as you.** It can bind `127.0.0.1:<langPort>`
   with `SO_REUSEADDR` next to sclang's wildcard socket. From then on it receives every
   datagram Node sends to sclang, token included, and sclang receives none. It can also send
@@ -147,18 +161,24 @@ meters and status of its choosing, quit it. What is checked and what is not:
   cannot receive those sockets' traffic. If it is not sandboxed, it can also just read the
   token from `run/bootstrap.scd` under
   `~/Library/Application Support/ultimate-synthesizer/`.
-- **Another user's co-binds are refused.** XNU refuses these co-binds across users for
-  non-root processes, `~/Library` is `0700`, and capturing loopback traffic needs root by
-  default (`/dev/bpf*` is `root`-only unless a packet-capture tool has opened it up). So
-  another user can neither intercept the Node↔sclang channel nor read the token. That user
-  can still command scsynth (see above).
+- **Another user can't attack the channel directly.** XNU refuses these co-binds across
+  users for non-root processes, `~/Library` is `0700`, and capturing loopback traffic needs
+  root by default (`/dev/bpf*` is `root`-only unless a packet-capture tool has opened it
+  up). So another user can't intercept the Node↔sclang channel or read the token
+  *directly*. Indirectly they can: through scsynth's command port they can plant a class in
+  an Extensions dir (see above). From your next boot on, that class runs as you inside
+  sclang and holds the channel, token included.
 - **What the per-boot token limits.** A token stolen during one boot stops working at the
   next boot. It can't forge the next boot's `/usyn/ready`, so it can't pick the scsynth pid
   that the session's `dispose()` kills, or point Node's scsynth traffic elsewhere.
-  Rotation doesn't stop the interception itself.
+  Rotation doesn't stop the interception itself. Nor does it stop code running inside
+  sclang, such as a planted Extensions class, which sees every boot's token.
 
 Evidence: `docs/research/sc-reply-facts.md` on the `research/sc-reply-facts` branch, the
 review notes on issues #5 and #36, and `scsynth -h` (SuperCollider 3.14.1) for `-p` and `-P`.
+For the class path: sclang 3.14.1, started with this app's flags (`-D -u <port> -l
+<generated conf>`), posts `Compiling directory` for the system and user Extensions dirs, and
+reports `LanguageConfig.excludeDefaultPaths` as `false`.
 
 ## Roadmap
 
