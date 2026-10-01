@@ -27,10 +27,16 @@
  * poll, SIGKILL if unchanged — as long as their command line still runs the
  * sclang/scsynth binary. A crashed app's SC from before pids.json exists
  * (mid-boot) has no record left; nothing here finds it.
+ *
+ * Last, once the app is gone, pids.json is re-read and cut down to the pids
+ * that still run their SC binary, or removed when none do. A graceful quit has
+ * removed it already; after a crash or a SIGKILL it would keep naming stopped
+ * pids, and the next SC boot SIGKILLs every live pid listed there without
+ * checking what runs it — whoever reused one.
  */
 import { execFile, spawn } from 'node:child_process'
 import { closeSync, openSync } from 'node:fs'
-import { mkdir, readFile, readlink, rm } from 'node:fs/promises'
+import { mkdir, readFile, readlink, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -158,8 +164,9 @@ export async function launchInstance({
 /**
  * Quit the instance in `supportDir` and wait until everything it ran is gone
  * (see the header). `appPid` overrides the lockfile's pid. Returns what was
- * recorded, what had to be SIGKILLed, what survived, and whether the debug
- * port named in its DevToolsActivePort still answers.
+ * recorded, what had to be SIGKILLed, what survived, what run/pids.json names
+ * afterwards (`pidsLeft`, null = no file), and whether the debug port named in
+ * its DevToolsActivePort still answers.
  */
 export async function teardownInstance(
   supportDir = DEFAULT_DIR,
@@ -242,13 +249,50 @@ export async function teardownInstance(
     stillAlive.filter((entry) => killed.includes(entry.pid)),
     KILL_GRACE_MS,
   )
+  const pids = await settlePidsFile(
+    paths.pidsFile,
+    app !== null && leftovers.some((entry) => entry.pid === app),
+  )
+  if (pids.note) notes.push(pids.note)
   return {
     appPid: app,
     recorded,
     killed,
     leftovers,
+    pidsLeft: pids.left,
     debugPortOpen: await debugPortOpen(paths),
     note: notes.join('; '),
+  }
+}
+
+/**
+ * run/pids.json once its app is gone. The next SC boot SIGKILLs every live pid
+ * named there, without checking what runs it — so a pid that was stopped (or
+ * was never SC) must not stay listed for another process to reuse. Re-read
+ * here, not reused from before the quit: a mid-boot app may have written a
+ * fresh scsynth pid since. Kept: each pid that still runs its SC binary (the
+ * next boot reaps it). Nothing kept: the file is removed. While the app that
+ * owns it is still alive, it is left to that app.
+ */
+async function settlePidsFile(file, appStillAlive) {
+  const pids = await readJson(file)
+  if (pids === null) return { left: null, note: null }
+  if (appStillAlive) return { left: pids, note: 'left run/pids.json to the app, still running' }
+  const left = { sclang: null, scsynth: null }
+  for (const role of ['sclang', 'scsynth']) {
+    const pid = pids[role]
+    if (!Number.isInteger(pid) || pid <= 0 || !pidAlive(pid)) continue
+    if (runsScBinary((await commandOf(pid)) ?? '', role)) left[role] = pid
+  }
+  if (left.sclang === null && left.scsynth === null) {
+    await rm(file, { force: true })
+    return { left: null, note: 'removed run/pids.json (no pid it named still runs SC)' }
+  }
+  await writeFile(file, JSON.stringify(left), 'utf8')
+  const kept = ['sclang', 'scsynth'].filter((role) => left[role] !== null)
+  return {
+    left,
+    note: `rewrote run/pids.json to the SC still running (${kept.map((role) => `${role} ${left[role]}`).join(', ')}) — the next SC boot reaps it`,
   }
 }
 

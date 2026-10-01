@@ -55,8 +55,10 @@ Shell state doesn't persist between calls, so every command names the dir inline
      `--remote-debugging-port=0` and `USYN_NO_AUTOBOOT=1`. Prefix `USYN_NO_AUTOBOOT=0` to let it
      auto-boot SC. It waits for the instance's own lockfile and debug port, logs to
      `.run/app/app.log`, and fails if the app quits during launch.
-   - It never deletes `.run/app/run/pids.json`. The next SC boot uses that file to reap an
-     sclang/scsynth that a crashed run left behind.
+   - It never deletes `.run/app/run/pids.json`. Teardown reads that file to stop an
+     sclang/scsynth that a crashed run left behind, so **tear a crashed instance down before you
+     relaunch into its dir**. Otherwise the new instance's first SC boot SIGKILLs every live pid
+     the old file lists, and it doesn't check what runs that pid.
 3. Drive the app. Each call is `USYN_APP_SUPPORT_DIR=.run/app node scripts/app-driver.mjs <command>`:
 
 | Command | Does |
@@ -85,12 +87,18 @@ Shell state doesn't persist between calls, so every command names the dir inline
    - polls `kill -0` until every recorded pid is gone. A recorded process still alive at the
      deadline is SIGKILLed only if its command line is unchanged, so a reused pid is never hit;
    - checks that the debug port no longer answers;
-   - never signals a lockfile pid that isn't this checkout's Electron.
+   - never signals a lockfile pid that isn't this checkout's Electron;
+   - once the app is gone, re-reads `pids.json` and keeps only the pids that still run sclang or
+     scsynth. It removes the file when none do. A graceful quit has already removed it. After a
+     crash, or a quit that fell back to SIGKILL, the file would otherwise still name stopped pids.
+     The next SC boot SIGKILLs every live pid listed there, so it would hit whatever process
+     reused one. The output says whether the file was removed or rewritten.
 
    **The app already crashed?** Teardown still reads `pids.json`. It SIGTERMs the sclang/scsynth
    pids listed there, polls, and SIGKILLs any that are left. A listed pid is touched only if its
    command line still runs the `sclang` or `scsynth` binary. A pid that some other program has
-   reused is named in the output and left alone.
+   reused is named in the output and left alone. Teardown then drops that pid from `pids.json`
+   along with the stopped ones.
 
    Exit 0 means every pid teardown recorded is gone. Exit 1 lists what survived. One gap remains:
    if the app crashed mid-boot, before `pids.json` was written, the SC processes it started have
@@ -110,7 +118,8 @@ test tone at amplitude ≤ 0.2 and quit SC — or the app — before you finish.
 | No `USYN_APP_SUPPORT_DIR` on driver calls | the driver falls back to port 9333, which is not your instance |
 | Fixed `--remote-debugging-port=9333` | another agent's app may own it; the driver refuses pages from other checkouts |
 | `npm run dev` | blank window — build, then launch |
-| `rm -rf .run/app` before launch | deletes `pids.json`, so an SC a crashed run left behind is never reaped |
+| `rm -rf .run/app` instead of teardown | deletes `pids.json`, so an SC a crashed run left behind is never stopped |
+| Relaunching into a crashed instance's dir without teardown | the new instance's SC boot SIGKILLs every live pid the old `pids.json` lists, without checking what runs it |
 | `kill <app pid>` and walking away | nothing confirms the app's SC and helpers exited; `teardown` polls until they have |
 | `alert()` from a timer or event handler | the dialog opens with no driver connected; it can't be dismissed over CDP, so tear down |
 | Skipping teardown | open debug port + orphan Electron/SC processes |
