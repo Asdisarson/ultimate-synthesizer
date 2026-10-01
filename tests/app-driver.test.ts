@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
-import type { AddressInfo } from 'node:net'
+import type { AddressInfo, Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -22,6 +22,9 @@ interface Call {
 
 type Handler = (params: Record<string, unknown>) => unknown
 
+/** A handler returning this never answers — a frozen renderer, or one blocked on alert(). */
+const NO_REPLY = Symbol('no reply')
+
 /** A stand-in for Electron's DevTools endpoint: /json/list over HTTP plus a
  * CDP WebSocket that records every command and answers from `handlers`. */
 class FakeCdp {
@@ -40,6 +43,7 @@ class FakeCdp {
         this.calls.push({ path: req.url ?? '', method, params })
         const handler = this.handlers[method]
         const reply = handler ? handler(params) : {}
+        if (reply === NO_REPLY) return
         ws.send(JSON.stringify({ id, ...(reply as object) }))
       })
     })
@@ -93,6 +97,11 @@ class FakeCdp {
 
   methods(): string[] {
     return this.calls.map((call) => call.method)
+  }
+
+  /** Drop every page socket, as when the app quits or its renderer crashes. */
+  dropConnections(): void {
+    for (const client of this.#wss.clients) client.terminate()
   }
 
   async close(): Promise<void> {
@@ -259,6 +268,104 @@ describe('AppDriver commands', () => {
   })
 })
 
+/** How long a promise took to settle, and its rejection — a hang shows up as a test timeout. */
+async function settle(promise: Promise<unknown>): Promise<{ ms: number; error: string }> {
+  const started = Date.now()
+  try {
+    await promise
+    return { ms: Date.now() - started, error: '' }
+  } catch (err) {
+    return { ms: Date.now() - started, error: String(err) }
+  }
+}
+
+/** A TCP listener that accepts and then says nothing: no HTTP response, no WS handshake. */
+async function startMute(): Promise<{ port: number; close(): Promise<void> }> {
+  const server = createServer(() => {})
+  const sockets = new Set<Socket>()
+  server.on('connection', (socket) => sockets.add(socket))
+  server.on('upgrade', () => {})
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  return {
+    port: (server.address() as AddressInfo).port,
+    close: () =>
+      new Promise<void>((resolve) => {
+        // closeAllConnections() skips sockets handed to 'upgrade'.
+        for (const socket of sockets) socket.destroy()
+        server.close(() => resolve())
+      }),
+  }
+}
+
+describe('AppDriver — a renderer or endpoint that stops answering', () => {
+  it('wait-text rejects at its deadline when the renderer never answers a probe (frozen, or an alert() open)', async () => {
+    fake.handlers['Runtime.evaluate'] = () => NO_REPLY
+    const app = await connect()
+    const { ms, error } = await settle(app.waitText('ready', 300))
+    expect(error).toMatch(/300 ms.*"ready"/)
+    expect(ms).toBeGreaterThanOrEqual(290)
+    expect(ms).toBeLessThan(1_000)
+  })
+
+  it('wait-text fails at once, not at its deadline, when the page socket closes between polls', async () => {
+    fake.evaluates(() => {
+      setTimeout(() => fake.dropConnections(), 20) // after this reply: the app quit or crashed
+      return false
+    })
+    const app = await connect()
+    const { ms, error } = await settle(app.waitText('ready', 5_000))
+    expect(error).toMatch(/closed/)
+    expect(ms).toBeLessThan(1_000)
+  })
+
+  it('any command rejects after its call timeout when the renderer never replies', async () => {
+    fake.handlers['Page.captureScreenshot'] = () => NO_REPLY
+    const app = await connectApp({
+      port: fake.port,
+      rendererUrl: RENDERER,
+      timeoutMs: 2_000,
+      callTimeoutMs: 300,
+    })
+    driver = app
+    const { ms, error } = await settle(app.screenshot(join(tmpdir(), 'usyn-never.png')))
+    expect(error).toMatch(/Page\.captureScreenshot.*300 ms/)
+    expect(ms).toBeGreaterThanOrEqual(290)
+    expect(ms).toBeLessThan(1_000)
+  })
+
+  it('connect gives up at its deadline when the debug endpoint accepts but never answers', async () => {
+    const mute = await startMute()
+    try {
+      const { ms, error } = await settle(
+        connectApp({ port: mute.port, rendererUrl: RENDERER, timeoutMs: 300 }),
+      )
+      expect(error).toMatch(/within 300 ms/)
+      expect(ms).toBeLessThan(1_000)
+    } finally {
+      await mute.close()
+    }
+  })
+
+  it('connect gives up at its deadline when the page socket never completes its handshake', async () => {
+    const mute = await startMute()
+    try {
+      fake.targets = [
+        {
+          ...fake.page('APP', RENDERER),
+          webSocketDebuggerUrl: `ws://127.0.0.1:${mute.port}/devtools/page/APP`,
+        },
+      ]
+      const { ms, error } = await settle(
+        connectApp({ port: fake.port, rendererUrl: RENDERER, timeoutMs: 300 }),
+      )
+      expect(error).toMatch(/within 300 ms/)
+      expect(ms).toBeLessThan(1_000)
+    } finally {
+      await mute.close()
+    }
+  })
+})
+
 describe('keyEvents', () => {
   it.each([
     ['KeyA', { key: 'a', text: 'a', windowsVirtualKeyCode: 65 }],
@@ -421,6 +528,25 @@ describe('app-driver CLI', () => {
       stderr: expect.stringMatching(/wait-text needs <text> \[ms\].*quote multi-word text/),
     })
     expect(fake.methods()).not.toContain('Runtime.evaluate')
+  })
+
+  it('wait-text exits 1 with an [app-driver] message when the renderer never answers', async () => {
+    fake.handlers['Runtime.evaluate'] = () => NO_REPLY
+    await expect(cli(['wait-text', 'ready', '300'])).rejects.toMatchObject({
+      code: 1,
+      stderr: expect.stringMatching(/\[app-driver\] .*300 ms.*"ready"/),
+    })
+  })
+
+  it('wait-text exits 1 with an [app-driver] message when the page socket closes mid-wait', async () => {
+    fake.evaluates(() => {
+      setTimeout(() => fake.dropConnections(), 20) // the app quit or crashed between polls
+      return false
+    })
+    await expect(cli(['wait-text', 'ready', '3000'])).rejects.toMatchObject({
+      code: 1,
+      stderr: expect.stringMatching(/\[app-driver\] .*closed/),
+    })
   })
 
   it('an unknown command exits 2 with usage', async () => {

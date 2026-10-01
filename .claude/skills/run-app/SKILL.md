@@ -17,18 +17,23 @@ npm run build && npm run smoke:app
 ```
 
 Launches, waits for the page, asserts `errors` is empty, writes `.run/screens/app-smoke.png`,
-exercises every driver command, tears down and checks nothing is left.
+exercises every driver command, tears down and checks nothing is left. If the user's own app is
+running, it checks that instance is still alive and its lockfile untouched afterwards; with none
+running it reports that clause `NOT EXERCISED` (`-- --require-user-instance` makes that a
+failure). A hang anywhere fails the run at `USYN_SMOKE_DEADLINE_MS` (default 120 s), torn down.
 
 ## Interactive loop
 
 Shell state doesn't persist between calls, so every command names the dir inline.
 
 1. `npm run build` — drive the build, never `npm run dev`.
-2. Clear the dir, then launch **in the background** (the Bash tool's background mode):
-   `rm -rf .run/app` then
+2. Remove the stale port file, then launch **in the background** (the Bash tool's background mode):
+   `rm -f .run/app/electron/DevToolsActivePort` then
    `USYN_APP_SUPPORT_DIR=.run/app USYN_NO_AUTOBOOT=1 npx electron packages/app --remote-debugging-port=0`
    Port 0 never collides; Electron writes the real port to `.run/app/electron/DevToolsActivePort`,
-   which the driver reads (it is left stale after quit — hence the `rm -rf`).
+   which the driver reads (Electron leaves it stale after quit — hence the `rm -f`). Remove **only**
+   that file: `.run/app/run/pids.json` is how the next SC boot reaps an sclang/scsynth a crashed run
+   left behind.
 3. Drive — each call is `USYN_APP_SUPPORT_DIR=.run/app node scripts/app-driver.mjs <command>`:
 
 | Command | Does |
@@ -42,10 +47,18 @@ Shell state doesn't persist between calls, so every command names the dir inline
 | `errors` | `window.__usynErrors` (uncaught, unhandled rejections, console.error); exit 1 unless `[]` |
 
 4. **Teardown — always.** The debug port is unauthenticated and reaches `sc:eval`.
-   `kill $(node -e "process.stdout.write(String(require('./.run/app/run/control.json').pid))")`
-   (not `node -p`: it may print the pid in colour). SIGTERM is a graceful quit: SC disposed,
-   lockfile removed, port closed. Then `pgrep -fl "$PWD/.run/app"` must be empty — it matches the
-   Electron helpers and an sclang you booted; other agents' SC runs show their own dirs.
+   1. Note this instance's pids **before** quitting — a graceful quit deletes both files:
+      `cat .run/app/run/control.json .run/app/run/pids.json`
+      → the app's `pid`, and `{"sclang":…,"scsynth":…}` (no `pids.json` = SC never booted).
+   2. Quit: `kill <app pid>`. SIGTERM is a graceful quit: SC disposed, lockfile and `pids.json`
+      removed, debug port closed.
+   3. Once it has had a few seconds, confirm all three:
+      - `ps -p <app pid>,<sclang pid>,<scsynth pid>` prints only its header — this instance's app
+        and SC are gone. (scsynth's command line never names the run dir, so only its pid finds it.)
+        An SC pid still alive after the app exited is yours: `kill` it.
+      - `pgrep -fl "$PWD/.run/app"` is empty — no Electron helper left.
+      - `pgrep -fl "sclang|scsynth"` is empty — or lists only other agents' runs and shells; never
+        a pid from step 1.
 
 ## Sound
 
@@ -59,4 +72,6 @@ test tone at amplitude ≤ 0.2 and quit SC — or the app — before you finish.
 | No `USYN_APP_SUPPORT_DIR` | quits at once if the user's app holds the lock, or shares their lockfile and SC pids |
 | Fixed `--remote-debugging-port=9333` | another agent's app may own it; the driver refuses pages from other checkouts |
 | `npm run dev` | blank window — build, then launch |
+| `rm -rf .run/app` before launch | deletes `pids.json`, so an SC a crashed run left behind is never reaped |
+| Quitting before reading `pids.json` | the file is gone; a leaked scsynth can't be found by the run dir |
 | Skipping teardown | open debug port + orphan Electron/SC processes |

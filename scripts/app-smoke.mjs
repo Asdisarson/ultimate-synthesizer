@@ -7,11 +7,20 @@
  * .run/screens/, and every driver command works against real Chromium.
  * Never boots SC: USYN_NO_AUTOBOOT=1 and Boot is never clicked.
  *
- * Run: npm run build && npm run smoke:app
+ * Beside the user's instance: when the user's app is running (a live pid in
+ * its control lockfile), the smoke checks that instance is still alive and its
+ * lockfile untouched afterwards. With no live user instance that clause is
+ * reported NOT EXERCISED — never "ok" — and --require-user-instance turns it
+ * into a failure.
+ *
+ * An overall deadline (USYN_SMOKE_DEADLINE_MS, default 120 s) bounds the run:
+ * if anything hangs, the smoke reports where, tears the app down and exits 1.
+ *
+ * Run: npm run build && npm run smoke:app [-- --require-user-instance]
  */
 import { execFile, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -19,13 +28,32 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { defaultAppSupportDir } from '@usyn/sc-core'
 import { APP_TITLE, connectApp } from './app-driver.mjs'
+import { besideUserInstance, snapshotInstance } from './user-instance.mjs'
 
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)))
 const appDir = join(repoRoot, 'packages/app')
 const screenshotPath = join(repoRoot, '.run/screens/app-smoke.png')
 const LAUNCH_DEADLINE_MS = 30_000
 const QUIT_DEADLINE_MS = 10_000
+const CALL_TIMEOUT_MS = 10_000
+const USAGE = 'usage: node scripts/app-smoke.mjs [--require-user-instance]'
+
+const args = process.argv.slice(2)
+if (args.some((arg) => arg !== '--require-user-instance')) {
+  console.error(USAGE)
+  process.exit(2)
+}
+const requireUserInstance = args.includes('--require-user-instance')
+const runDeadlineMs = Number(process.env.USYN_SMOKE_DEADLINE_MS || 120_000)
+if (!Number.isInteger(runDeadlineMs) || runDeadlineMs <= 0) {
+  console.error(
+    `USYN_SMOKE_DEADLINE_MS must be a positive integer of ms, got '${process.env.USYN_SMOKE_DEADLINE_MS}'`,
+  )
+  process.exit(2)
+}
+
 let failures = 0
+let notExercised = 0
 
 function check(label, condition, detail) {
   const mark = condition ? 'ok ' : 'FAIL'
@@ -33,22 +61,15 @@ function check(label, condition, detail) {
   if (!condition) failures += 1
 }
 
-async function statOrNull(path) {
-  return stat(path).catch(() => null)
+function skipped(label, detail) {
+  console.log(`[app-smoke] NOT EXERCISED ${label} — ${detail}`)
+  notExercised += 1
 }
 
-async function readJsonOrNull(path) {
+/** pgrep (default -fl: full command lines): matching "pid command" lines, [] when none. */
+async function pgrep(pattern, flags = ['-fl']) {
   try {
-    return JSON.parse(await readFile(path, 'utf8'))
-  } catch {
-    return null
-  }
-}
-
-/** pgrep -f <pattern>: matching "pid command" lines, [] when none. */
-async function pgrep(pattern) {
-  try {
-    const { stdout } = await promisify(execFile)('pgrep', ['-fl', pattern])
+    const { stdout } = await promisify(execFile)('pgrep', [...flags, pattern])
     return stdout.trim().split('\n').filter(Boolean)
   } catch {
     return [] // exit 1 = no match
@@ -96,8 +117,12 @@ if (!existsSync(join(appDir, 'out/main/index.js'))) {
 
 // The user's own instance (if any) must come through untouched.
 const userLockfile = join(defaultAppSupportDir(), 'run', 'control.json')
-const userLockBefore = await statOrNull(userLockfile)
-const userInstance = await readJsonOrNull(userLockfile)
+const userBefore = await snapshotInstance(userLockfile)
+console.log(
+  userBefore.alive
+    ? `[app-smoke] beside live user instance pid ${userBefore.pid} (${userLockfile})`
+    : `[app-smoke] no live user instance (${userBefore.raw === null ? 'no lockfile' : `stale lockfile, pid ${userBefore.pid} dead`}) — "beside a user instance" will be NOT EXERCISED`,
+)
 
 const supportDir = await mkdtemp(join(tmpdir(), 'usyn-app-smoke-'))
 const env = { ...process.env, USYN_APP_SUPPORT_DIR: supportDir, USYN_NO_AUTOBOOT: '1' }
@@ -134,44 +159,75 @@ exitedEarly.catch(() => {}) // only ever observed through the race below
 
 let app
 let port
+let phase = 'launch'
+let finishing = null
+// Every driver call is bounded, but a hang anywhere else must not stall CI:
+// past the deadline, report where it stuck, tear down and exit 1.
+const runDeadline = setTimeout(() => {
+  check(`smoke finished within its ${runDeadlineMs} ms deadline`, false, `stuck in: ${phase}`)
+  void finish()
+}, runDeadlineMs)
+
+/** A drive result — dropped once the deadline fired: the teardown is what breaks a late call. */
+function driveCheck(label, condition, detail) {
+  if (!finishing) check(label, condition, detail)
+}
+
 try {
   port = await devToolsPort(child, log)
-  app = await Promise.race([connectApp({ port }), exitedEarly])
   console.log(`[app-smoke] app pid ${child.pid}, debug port ${port}, support dir ${supportDir}`)
+  phase = 'connect'
+  app = await Promise.race([connectApp({ port, callTimeoutMs: CALL_TIMEOUT_MS }), exitedEarly])
 
+  phase = `wait-text "${APP_TITLE}"`
   const waited = await app.waitText(APP_TITLE).catch(() => null)
-  check(`page shows "${APP_TITLE}"`, waited !== null, waited !== null ? `${waited} ms` : '')
+  driveCheck(`page shows "${APP_TITLE}"`, waited !== null, waited !== null ? `${waited} ms` : '')
 
-  const hermeticLock = await readJsonOrNull(join(supportDir, 'run/control.json'))
-  check(
+  const hermeticLock = await snapshotInstance(join(supportDir, 'run/control.json'))
+  driveCheck(
     'control lockfile is in the hermetic run dir, owned by this instance',
-    hermeticLock?.pid === child.pid,
-    JSON.stringify(hermeticLock && { pid: hermeticLock.pid, port: hermeticLock.port }),
+    hermeticLock.pid === child.pid,
+    `pid ${hermeticLock.pid}`,
+  )
+  // Checked while running: a quit removes the lockfile, which would hide a leak.
+  const userDuring = await snapshotInstance(userLockfile)
+  driveCheck(
+    "user's control lockfile not taken by this instance",
+    userDuring.pid !== child.pid,
+    userDuring.pid === null ? 'none' : `held by pid ${userDuring.pid}`,
   )
 
+  phase = 'errors'
   const startupErrors = await app.errors()
-  check(
+  driveCheck(
     'no renderer errors after launch',
     startupErrors?.length === 0,
     JSON.stringify(startupErrors),
   )
 
+  phase = 'ss'
   await app.screenshot(screenshotPath)
   const png = await readFile(screenshotPath)
-  check(
+  driveCheck(
     'screenshot written',
     png.length > 1000 && png.subarray(1, 4).toString() === 'PNG',
     `${screenshotPath} (${png.length} bytes)`,
   )
 
   // Every driver command, against real Chromium (the unit tests use a fake).
+  phase = 'key'
   await app.eval(
     `window.__smokeKeys = []; for (const type of ['keydown', 'keyup']) addEventListener(type, (e) => __smokeKeys.push(e.type + ':' + e.code))`,
   )
   await app.key('KeyA', 'press')
   const keys = await app.eval('__smokeKeys')
-  check('key KeyA press reaches the page', keys?.join() === 'keydown:KeyA,keyup:KeyA', keys?.join())
+  driveCheck(
+    'key KeyA press reaches the page',
+    keys?.join() === 'keydown:KeyA,keyup:KeyA',
+    keys?.join(),
+  )
 
+  phase = 'click-text'
   await app.eval(`(() => {
     const button = document.createElement('button')
     button.textContent = 'Smoke click target'
@@ -180,23 +236,40 @@ try {
     document.body.append(button)
   })()`)
   await app.clickText('Smoke click target')
-  check(
+  driveCheck(
     'click-text clicks a real button',
     (await app.eval('window.__smokeClicked === true')) === true,
   )
 
+  phase = 'size'
   const size = await app.size(1280, 800)
-  check(
+  driveCheck(
     'size 1280 800 resizes the window',
     size?.outerWidth === 1280 && size?.outerHeight === 800,
     JSON.stringify(size),
   )
 
+  phase = 'errors'
   const finalErrors = await app.errors()
-  check('no renderer errors after driving', finalErrors?.length === 0, JSON.stringify(finalErrors))
+  driveCheck(
+    'no renderer errors after driving',
+    finalErrors?.length === 0,
+    JSON.stringify(finalErrors),
+  )
 } catch (err) {
-  check('drive the app', false, err instanceof Error ? err.message : String(err))
-} finally {
+  driveCheck('drive the app', false, err instanceof Error ? err.message : String(err))
+}
+await finish()
+
+/** Teardown + the after-checks, exactly once — from the normal path or the deadline. */
+function finish() {
+  finishing ??= teardownAndReport()
+  return finishing
+}
+
+async function teardownAndReport() {
+  clearTimeout(runDeadline)
+  phase = 'teardown'
   app?.close()
   child.kill('SIGTERM') // graceful: will-quit closes the control server and removes the lockfile
   let exit = await waitForExit(child, QUIT_DEADLINE_MS)
@@ -207,35 +280,51 @@ try {
   check('app quit cleanly on SIGTERM', exit?.code === 0, JSON.stringify(exit))
   process.off('SIGINT', killOnSignal)
   process.off('SIGTERM', killOnSignal)
+
+  if (port !== undefined) {
+    const portOpen = await fetch(`http://127.0.0.1:${port}/json/version`, {
+      signal: AbortSignal.timeout(2_000),
+    }).then(
+      () => true,
+      () => false,
+    )
+    check('debug port closed', !portOpen, `port ${port}`)
+  }
+  check('quit removed the hermetic lockfile', !existsSync(join(supportDir, 'run/control.json')))
+  const leftovers = await pgrep(supportDir)
+  check('no process left from the hermetic instance', leftovers.length === 0, leftovers.join('; '))
+
+  const userAfter = await snapshotInstance(userLockfile)
+  const beside = besideUserInstance(userBefore, userAfter)
+  if (beside.status === 'not-exercised') {
+    if (requireUserInstance) check('ran beside a live user instance', false, beside.detail)
+    else skipped('ran beside a live user instance', beside.detail)
+    if (userAfter.alive) {
+      console.log(
+        `[app-smoke] note: an instance (pid ${userAfter.pid}) took the user's lockfile during the run — not this smoke's`,
+      )
+    }
+  } else {
+    check('ran beside a live user instance', beside.status === 'ok', beside.detail)
+  }
+
+  // By process name: -f would also match other agents' shell lines that mention SC.
+  const sc = await pgrep('sclang|scsynth', ['-lx'])
+  if (sc.length > 0) {
+    console.log(
+      `[app-smoke] note: SC processes from elsewhere (this smoke never boots SC): ${sc.join('; ')}`,
+    )
+  }
+
+  await rm(supportDir, { recursive: true, force: true })
+  if (failures > 0) {
+    console.log(`[app-smoke] app log tail:\n${log.text.split('\n').slice(-20).join('\n')}`)
+  }
+  if (failures > 0) console.log(`[app-smoke] ${failures} FAILURE(S)`)
+  else if (notExercised > 0) {
+    console.log(
+      `[app-smoke] GREEN, but ${notExercised} clause NOT EXERCISED — start the app normally and re-run to cover it (--require-user-instance makes it a failure)`,
+    )
+  } else console.log('[app-smoke] ALL GREEN')
+  process.exit(failures === 0 ? 0 : 1)
 }
-
-if (port !== undefined) {
-  const portOpen = await fetch(`http://127.0.0.1:${port}/json/version`).then(
-    () => true,
-    () => false,
-  )
-  check('debug port closed', !portOpen, `port ${port}`)
-}
-check('quit removed the hermetic lockfile', !existsSync(join(supportDir, 'run/control.json')))
-const leftovers = await pgrep(supportDir)
-check('no process left from the hermetic instance', leftovers.length === 0, leftovers.join('; '))
-
-const userLockAfter = await statOrNull(userLockfile)
-check(
-  "user's own control lockfile untouched",
-  userLockBefore?.mtimeMs === userLockAfter?.mtimeMs,
-  userInstance ? `ran beside live user instance pid ${userInstance.pid}` : 'no user instance',
-)
-
-const sc = await pgrep('sclang|scsynth')
-if (sc.length > 0) {
-  console.log(
-    `[app-smoke] note: SC processes from elsewhere (this smoke never boots SC): ${sc.join('; ')}`,
-  )
-}
-
-await rm(supportDir, { recursive: true, force: true })
-if (failures > 0)
-  console.log(`[app-smoke] app log tail:\n${log.text.split('\n').slice(-20).join('\n')}`)
-console.log(failures === 0 ? '[app-smoke] ALL GREEN' : `[app-smoke] ${failures} FAILURE(S)`)
-process.exit(failures === 0 ? 0 : 1)

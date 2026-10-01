@@ -18,6 +18,9 @@
  * Port: USYN_CDP_PORT, else the DevToolsActivePort that Electron writes into
  * the hermetic instance's userData (USYN_APP_SUPPORT_DIR/electron — so
  * --remote-debugging-port=0 works and never collides), else 9333.
+ * Every command is bounded: a frozen renderer (or an open alert()) fails it at
+ * its timeout, and an app that quits or crashes mid-command fails it at once —
+ * exit 1 with an [app-driver] message, never a hang.
  * The debug port is unauthenticated and reaches sc:eval — quit the app after.
  */
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
@@ -34,6 +37,15 @@ export const RENDERER_URL = pathToFileURL(
 ).href
 
 const POLL_MS = 100
+/**
+ * Per-call ceiling for one CDP command. Generous: `eval` may await a whole SC
+ * boot. Its job is to make a frozen renderer (or one blocked on alert()) fail
+ * instead of hanging forever.
+ */
+export const CDP_CALL_TIMEOUT_MS = 30_000
+
+/** A CDP command that got no reply in time: the renderer is frozen, or a JS dialog is open. */
+class CdpTimeoutError extends Error {}
 
 export async function resolveCdpPort(env = process.env) {
   if (env.USYN_CDP_PORT) {
@@ -65,45 +77,85 @@ export function pickAppTarget(targets, rendererUrl = RENDERER_URL) {
   )
 }
 
-/** Minimal CDP client: request/response by id over one page socket. */
+/**
+ * Minimal CDP client: request/response by id over one page socket. Every call
+ * settles: with the reply, at its timeout, or — the moment the socket closes
+ * (the app quit or its renderer crashed) — with an error. WebSocket.send() on
+ * a closed socket silently drops the frame, so a closed session rejects
+ * up front instead of sending.
+ */
 class CdpSession {
   #ws
   #nextId = 0
   #pending = new Map()
+  #closed = false
+  #callTimeoutMs
 
-  constructor(ws) {
+  constructor(ws, callTimeoutMs) {
     this.#ws = ws
+    this.#callTimeoutMs = callTimeoutMs
     ws.addEventListener('message', (message) => {
       const frame = JSON.parse(String(message.data))
       const pending = this.#pending.get(frame.id)
-      if (!pending) return // an event — the driver subscribes to none
+      if (!pending) return // an event, or a reply after its call timed out
       this.#pending.delete(frame.id)
+      clearTimeout(pending.timer)
       if (frame.error) pending.reject(new Error(`${pending.method}: ${frame.error.message}`))
       else pending.resolve(frame.result ?? {})
     })
     ws.addEventListener('close', () => {
+      this.#closed = true
       for (const pending of this.#pending.values()) {
-        pending.reject(new Error(`CDP socket closed during ${pending.method}`))
+        clearTimeout(pending.timer)
+        pending.reject(closedError('during', pending.method))
       }
       this.#pending.clear()
     })
   }
 
-  static open(url) {
+  static open(url, { timeoutMs, callTimeoutMs }) {
     return new Promise((resolvePromise, reject) => {
       const ws = new WebSocket(url)
-      ws.addEventListener('open', () => resolvePromise(new CdpSession(ws)), { once: true })
-      ws.addEventListener('error', () => reject(new Error(`cannot open CDP socket ${url}`)), {
-        once: true,
-      })
+      const timer = setTimeout(() => {
+        ws.close()
+        reject(new Error(`CDP socket ${url} did not open within ${timeoutMs} ms`))
+      }, timeoutMs)
+      ws.addEventListener(
+        'open',
+        () => {
+          clearTimeout(timer)
+          resolvePromise(new CdpSession(ws, callTimeoutMs))
+        },
+        { once: true },
+      )
+      ws.addEventListener(
+        'error',
+        () => {
+          clearTimeout(timer)
+          reject(new Error(`cannot open CDP socket ${url}`))
+        },
+        { once: true },
+      )
     })
   }
 
-  send(method, params = {}) {
+  send(method, params = {}, timeoutMs = this.#callTimeoutMs) {
+    if (this.#closed || this.#ws.readyState !== WebSocket.OPEN) {
+      return Promise.reject(closedError('before', method))
+    }
     return new Promise((resolvePromise, reject) => {
       this.#nextId += 1
-      this.#pending.set(this.#nextId, { method, resolve: resolvePromise, reject })
-      this.#ws.send(JSON.stringify({ id: this.#nextId, method, params }))
+      const id = this.#nextId
+      const timer = setTimeout(() => {
+        this.#pending.delete(id)
+        reject(
+          new CdpTimeoutError(
+            `${method} got no reply within ${timeoutMs} ms — the renderer is frozen, or a JS dialog (alert/confirm) is open`,
+          ),
+        )
+      }, timeoutMs)
+      this.#pending.set(id, { method, timer, resolve: resolvePromise, reject })
+      this.#ws.send(JSON.stringify({ id, method, params }))
     })
   }
 
@@ -112,29 +164,50 @@ class CdpSession {
   }
 }
 
+function closedError(when, method) {
+  return new Error(`CDP socket closed ${when} ${method} — the app quit or its renderer crashed`)
+}
+
 /**
  * Connect to the running app's renderer. Retries until the debug endpoint
  * answers with the app page (a just-launched app may not be listening yet).
  * `port` may be a function, re-resolved on every attempt: Electron writes the
  * port file just after launch and leaves a stale one behind after quit.
+ * Every step is bounded by the deadline — an endpoint that accepts but never
+ * answers, or a page socket that never opens, fails at `timeoutMs`.
  */
 export async function connectApp({
   port = DEFAULT_CDP_PORT,
   rendererUrl = RENDERER_URL,
   timeoutMs = 15_000,
+  callTimeoutMs = CDP_CALL_TIMEOUT_MS,
 } = {}) {
   const deadline = Date.now() + timeoutMs
+  const remaining = () => Math.max(1, deadline - Date.now())
   let endpoint = '(no port yet)'
   let lastSeen = 'nothing listening'
+  let sawPages = false
   for (;;) {
     try {
       endpoint = `http://127.0.0.1:${typeof port === 'function' ? await port() : port}/json/list`
-      const targets = await (await fetch(endpoint)).json()
+      const response = await fetch(endpoint, { signal: AbortSignal.timeout(remaining()) })
+      const targets = await response.json()
       const target = pickAppTarget(targets, rendererUrl)
-      if (target) return new AppDriver(await CdpSession.open(target.webSocketDebuggerUrl))
+      if (target) {
+        const cdp = await CdpSession.open(target.webSocketDebuggerUrl, {
+          timeoutMs: remaining(),
+          callTimeoutMs,
+        })
+        return new AppDriver(cdp)
+      }
       lastSeen = `pages: ${JSON.stringify(targets.map((t) => t.url)) || '[]'}`
+      sawPages = true
     } catch (err) {
-      lastSeen = err instanceof Error ? err.message : String(err)
+      // A listing the deadline itself cut short says less than the pages last seen.
+      if (!(sawPages && err?.name === 'TimeoutError')) {
+        lastSeen = err instanceof Error ? err.message : String(err)
+        sawPages = false
+      }
     }
     if (Date.now() >= deadline) {
       throw new Error(
@@ -152,12 +225,13 @@ export class AppDriver {
     this.#cdp = cdp
   }
 
-  async eval(expression) {
-    const { result, exceptionDetails } = await this.#cdp.send('Runtime.evaluate', {
-      expression,
-      awaitPromise: true,
-      returnByValue: true,
-    })
+  /** `timeoutMs` overrides the per-call ceiling (connectApp's `callTimeoutMs`). */
+  async eval(expression, { timeoutMs } = {}) {
+    const { result, exceptionDetails } = await this.#cdp.send(
+      'Runtime.evaluate',
+      { expression, awaitPromise: true, returnByValue: true },
+      timeoutMs,
+    )
     if (exceptionDetails) {
       throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text)
     }
@@ -192,15 +266,26 @@ export class AppDriver {
       throw new RangeError(`wait-text timeout must be a finite number of ms >= 0, got ${timeoutMs}`)
     }
     const started = Date.now()
+    const deadline = started + timeoutMs
+    const timedOut = (why = '') =>
+      new Error(
+        `timed out after ${timeoutMs} ms waiting for the text ${JSON.stringify(text)}${why}`,
+      )
     const probe = `document.body?.innerText.includes(${JSON.stringify(text)}) ?? false`
     for (;;) {
-      if (await this.eval(probe)) return Date.now() - started
-      if (Date.now() - started >= timeoutMs) {
-        throw new Error(
-          `timed out after ${timeoutMs} ms waiting for the text ${JSON.stringify(text)}`,
-        )
+      let found
+      try {
+        // A probe may not outlive the deadline (one poll's grace, so a 0 ms wait still looks once).
+        found = await this.eval(probe, { timeoutMs: Math.max(deadline - Date.now(), POLL_MS) })
+      } catch (err) {
+        if (err instanceof CdpTimeoutError) {
+          throw timedOut(' — the renderer stopped answering (frozen, or a JS dialog open)')
+        }
+        throw err // e.g. the socket closed: the app quit or crashed — no point waiting on
       }
-      await sleep(POLL_MS)
+      if (found) return Date.now() - started
+      if (Date.now() >= deadline) throw timedOut()
+      await sleep(Math.min(POLL_MS, deadline - Date.now()))
     }
   }
 

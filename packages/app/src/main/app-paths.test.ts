@@ -1,7 +1,7 @@
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { resolveAppEnv } from './app-paths.js'
+import { claimInstance, resolveAppEnv } from './app-paths.js'
 
 const userSupport = join(homedir(), 'Library', 'Application Support', 'ultimate-synthesizer')
 
@@ -44,5 +44,38 @@ describe('resolveAppEnv', () => {
     ['', true],
   ])('USYN_NO_AUTOBOOT=%j → autoBoot %s', (value, autoBoot) => {
     expect(resolveAppEnv({ USYN_NO_AUTOBOOT: value }).autoBoot).toBe(autoBoot)
+  })
+})
+
+/** Records the order Electron's app is touched in; the lock is granted or not as told. */
+function fakeApp(lockGranted: boolean) {
+  const calls: string[] = []
+  return {
+    calls,
+    setPath: (name: string, path: string) => {
+      calls.push(`setPath ${name} ${path}`)
+    },
+    requestSingleInstanceLock: () => {
+      calls.push('requestSingleInstanceLock')
+      return lockGranted
+    },
+  }
+}
+
+describe('claimInstance', () => {
+  it('moves userData into the hermetic dir BEFORE taking the lock (the lock lives in userData)', () => {
+    const app = fakeApp(true)
+    const env = resolveAppEnv({ USYN_APP_SUPPORT_DIR: '/tmp/usyn-smoke' })
+    expect(claimInstance(app, env)).toBe(true)
+    expect(app.calls).toEqual([
+      'setPath userData /tmp/usyn-smoke/electron',
+      'requestSingleInstanceLock',
+    ])
+  })
+
+  it("leaves userData alone for the user's own instance and reports a lost lock", () => {
+    const app = fakeApp(false)
+    expect(claimInstance(app, resolveAppEnv({}))).toBe(false)
+    expect(app.calls).toEqual(['requestSingleInstanceLock'])
   })
 })

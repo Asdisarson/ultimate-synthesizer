@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import type { JsonLoadOutcome } from '@usyn/sc-core'
 import { app, BrowserWindow } from 'electron'
-import { resolveAppEnv } from './app-paths.js'
+import { claimInstance, resolveAppEnv } from './app-paths.js'
 import { ControlServer } from './control-server.js'
 import { InstrumentHost } from './instrument-host.js'
 import { registerIpc } from './ipc.js'
@@ -9,9 +9,9 @@ import { autoBootEnabled, SettingsStore, settingsPath } from './settings-store.j
 import { hardenWebContents } from './window-hardening.js'
 
 const appEnv = resolveAppEnv()
-// Must precede requestSingleInstanceLock(): the lock lives in userData, so a
-// hermetic instance (USYN_APP_SUPPORT_DIR) runs beside the user's own app.
-if (appEnv.userDataDir) app.setPath('userData', appEnv.userDataDir)
+// First thing: a hermetic instance (USYN_APP_SUPPORT_DIR) moves userData, then
+// locks — so it runs beside the user's own app instead of quitting.
+const singleInstance = claimInstance(app, appEnv)
 
 const host = new InstrumentHost({ runDir: appEnv.runDir, recordingsDir: appEnv.recordingsDir })
 let settings: SettingsStore | null = null
@@ -57,7 +57,6 @@ app.on('web-contents-created', (_event, contents) => {
   hardenWebContents(contents)
 })
 
-const singleInstance = app.requestSingleInstanceLock()
 if (!singleInstance) {
   app.quit()
 } else {

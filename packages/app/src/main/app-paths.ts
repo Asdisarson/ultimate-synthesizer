@@ -31,6 +31,23 @@ export function resolveAppEnv(env: NodeJS.ProcessEnv = process.env): AppEnv {
   }
 }
 
+/** The slice of Electron's `app` that claimInstance touches. */
+export interface InstanceApp {
+  setPath(name: 'userData', path: string): void
+  requestSingleInstanceLock(): boolean
+}
+
+/**
+ * Takes this instance's single-instance lock — true when granted. The lock
+ * lives in userData, so a hermetic instance must move userData FIRST: the
+ * order is what lets it run beside the user's own app instead of losing the
+ * lock to it and quitting.
+ */
+export function claimInstance(app: InstanceApp, appEnv: AppEnv): boolean {
+  if (appEnv.userDataDir) app.setPath('userData', appEnv.userDataDir)
+  return app.requestSingleInstanceLock()
+}
+
 function isTruthy(value: string | undefined): boolean {
   return value === '1' || value?.toLowerCase() === 'true'
 }
