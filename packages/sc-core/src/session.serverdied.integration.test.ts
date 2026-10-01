@@ -67,6 +67,8 @@ describe('ScSession when scsynth dies under a live sclang', () => {
         resolve(detail)
       })
     })
+    // A voice handle taken while scsynth lived (quiet: amp 0.05) keeps the old server object.
+    const handle = session.playTestTone(440, 0.05)
     const killedAt = performance.now()
     process.kill(scsynthPid, 'SIGKILL')
     expect(await crashed).toMatch(/scsynth died/)
@@ -94,6 +96,9 @@ describe('ScSession when scsynth dies under a live sclang', () => {
       )
       await sendFrom(squatter, { address: '/usyn/meter', args: [1000, 3, 0.99, 0.9] }, nodePort)
       session.setMasterVolume(-6)
+      handle.set({ freq: 880 })
+      handle.release()
+      handle.free()
       // Longer than one 500 ms /status poll interval.
       await new Promise((resolve) => setTimeout(resolve, 700))
       expect(toSquatter).toEqual([])
