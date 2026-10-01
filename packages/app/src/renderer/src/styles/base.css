@@ -152,6 +152,11 @@ kbd {
   background: var(--accent-hover);
 }
 
+/* Icons on the accent fill take the ink too (secondary grey there is ~1.3:1). */
+.button-primary:not(:disabled) .icon {
+  color: var(--accent-ink);
+}
+
 .button-danger:not(:disabled),
 .button-danger:not(:disabled) .icon {
   color: var(--danger-text);
