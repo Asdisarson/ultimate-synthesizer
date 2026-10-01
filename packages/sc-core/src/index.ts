@@ -1,4 +1,10 @@
-export { analyzeWavData, analyzeWavFile, type WavAnalysis } from './audio/analyze.js'
+export {
+  type AnalyzeOptions,
+  analyzeWavData,
+  analyzeWavFile,
+  type WavAnalysis,
+} from './audio/analyze.js'
+export { analyzeSpectrum, type SpectralSummary, type SpectrumOptions } from './audio/spectrum.js'
 export { decodeWav, type WavData } from './audio/wav.js'
 export {
   type ControlLockfile,

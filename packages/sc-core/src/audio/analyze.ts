@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises'
+import { analyzeSpectrum, type SpectralSummary, type SpectrumOptions } from './spectrum.js'
 import { decodeWav, type WavData } from './wav.js'
 
 export interface WavAnalysis {
@@ -13,12 +14,17 @@ export interface WavAnalysis {
   readonly silent: boolean
   /** Rough fundamental estimate via autocorrelation; null when no stable pitch found. */
   readonly f0Hz: number | null
+  /** Spectral + envelope summary (see spectrum.ts); omitted for silent audio, like the pitch. */
+  readonly spectrum?: SpectralSummary
 }
+
+/** `f0Hz` is the known note fundamental — it enables the spectral harmonicity metrics. */
+export type AnalyzeOptions = SpectrumOptions
 
 const SILENCE_RMS = 1e-4 // ≈ -80 dBFS
 const CLIP_THRESHOLD = 0.999
 
-export function analyzeWavData(data: WavData): WavAnalysis {
+export function analyzeWavData(data: WavData, opts: AnalyzeOptions = {}): WavAnalysis {
   const { samples, sampleRate, channels, frames } = data
   let peak = 0
   let sumSquares = 0
@@ -28,6 +34,7 @@ export function analyzeWavData(data: WavData): WavAnalysis {
     sumSquares += value * value
   }
   const rms = samples.length > 0 ? Math.sqrt(sumSquares / samples.length) : 0
+  const silent = rms < SILENCE_RMS
 
   return {
     durationSeconds: frames / sampleRate,
@@ -38,14 +45,18 @@ export function analyzeWavData(data: WavData): WavAnalysis {
     rms,
     rmsDb: toDb(rms),
     clipped: peak >= CLIP_THRESHOLD,
-    silent: rms < SILENCE_RMS,
-    f0Hz: rms < SILENCE_RMS ? null : estimateF0(data),
+    silent,
+    f0Hz: silent ? null : estimateF0(data),
+    ...(silent ? {} : { spectrum: analyzeSpectrum(data, opts) }),
   }
 }
 
-export async function analyzeWavFile(path: string): Promise<WavAnalysis> {
+export async function analyzeWavFile(
+  path: string,
+  opts: AnalyzeOptions = {},
+): Promise<WavAnalysis> {
   const buf = await readFile(path)
-  return analyzeWavData(decodeWav(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)))
+  return analyzeWavData(decodeWav(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)), opts)
 }
 
 function toDb(value: number): number {

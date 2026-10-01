@@ -161,7 +161,7 @@ export function registerTools(server: McpServer, manager: BackendManager): void 
     {
       title: 'Record output to WAV',
       description:
-        "Record the master output for N seconds (0.1–60) and return the file path plus analysis (peak/RMS dB, duration, clipping, silence, rough pitch) — how you 'hear' what you made.",
+        "Record the master output for N seconds (0.1–60) and return the file path plus analysis (peak/RMS dB, duration, clipping, silence, rough pitch, spectral summary) — how you 'hear' what you made.",
       inputSchema: {
         seconds: z.number().min(0.1).max(60),
         name: z.string().max(120).optional().describe('file name (default rec-<timestamp>.wav)'),
@@ -211,12 +211,20 @@ export function registerTools(server: McpServer, manager: BackendManager): void 
     {
       title: 'Analyze a WAV file',
       description:
-        'Peak/RMS dB, duration, channels, clipping/silence flags, and a rough pitch estimate for any WAV on disk. Pure analysis — SC not required.',
-      inputSchema: { path: z.string().min(1) },
+        'Peak/RMS dB, duration, channels, clipping/silence flags, a rough pitch estimate, and a spectral summary (centroid, spread, rolloff, flatness, onset, decay dB/s, envelope modulation, silent share) for any WAV on disk. Pass the known note f0Hz to also get harmonicity and even/odd harmonic balance. Pure analysis — SC not required.',
+      inputSchema: {
+        path: z.string().min(1),
+        f0Hz: z
+          .number()
+          .positive()
+          .max(24_000)
+          .optional()
+          .describe('known note fundamental in Hz — enables harmonicity + evenOddRatio'),
+      },
     },
-    async ({ path }) => {
+    async ({ path, f0Hz }) => {
       try {
-        return ok(await analyzeWavFile(path))
+        return ok(await analyzeWavFile(path, { f0Hz }))
       } catch (err) {
         return fail(err)
       }

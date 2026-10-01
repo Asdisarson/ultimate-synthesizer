@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { analyzeWavFile } from './audio/analyze.js'
 import type { MeterFrame } from './server/sc-server.js'
 import { isPidAlive, ScSession } from './session.js'
 
@@ -72,6 +73,12 @@ describe('ScSession against real SuperCollider', () => {
       expect(analysis.clipped).toBe(false)
       expect(analysis.f0Hz).not.toBeNull()
       expect(Math.abs((analysis.f0Hz as number) - 440)).toBeLessThan(5)
+      // spectral summary: a pure sine through the master chain stays a pure sine
+      expect(Math.abs((analysis.spectrum?.centroidHz as number) - 440)).toBeLessThan(10)
+      expect(analysis.spectrum?.flatness as number).toBeLessThan(0.01)
+      expect(analysis.spectrum?.silentFrameFraction as number).toBeLessThan(0.05)
+      const tuned = await analyzeWavFile(path, { f0Hz: 440 })
+      expect(tuned.spectrum?.harmonicity as number).toBeGreaterThan(0.95)
     } finally {
       tone.release()
     }
@@ -97,6 +104,10 @@ describe('ScSession against real SuperCollider', () => {
     await new Promise((resolve) => setTimeout(resolve, 700))
     const { analysis } = await session.record({ seconds: 1, name: 'silence-test' })
     expect(analysis.rmsDb).toBeLessThan(-60)
+    // below the −60 dBFS gate: any spectral summary is null-or-finite, never NaN
+    for (const value of Object.values(analysis.spectrum ?? {})) {
+      expect(value === null || Number.isFinite(value)).toBe(true)
+    }
     // master respawned by ServerTree: still at least one synth alive
     const status = await session.status()
     expect(status.numSynths).toBeGreaterThanOrEqual(1)
