@@ -33,7 +33,7 @@ Shell state doesn't persist between calls, so every command names the dir inline
 
 | Command | Does |
 |---|---|
-| `wait-text <text> [ms]` | wait until the page shows text (default 10 s) — start with `wait-text ultimate-synthesizer` |
+| `wait-text <text> [ms]` | wait until the page shows text (default 10 s) — start with `wait-text ultimate-synthesizer`. **Quote multi-word text** (`wait-text "Boot SC" 5000`): a second word is the timeout, so unquoted `wait-text Boot SC` exits 2 with usage |
 | `ss [path]` | PNG screenshot (default `.run/screens/<time>.png`, gitignored); Read the PNG to look |
 | `click-text <text>` | real mouse click on the smallest visible element showing text; says if it is disabled |
 | `key <code> [down\|up\|press]` | `KeyboardEvent.code`: `KeyA`, `Digit1`, `Semicolon`, `Space`, `MetaLeft`… |

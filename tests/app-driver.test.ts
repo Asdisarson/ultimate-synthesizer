@@ -231,6 +231,17 @@ describe('AppDriver commands', () => {
     await expect(app.waitText('never', 250)).rejects.toThrow(/250 ?ms.*"never"/)
   })
 
+  // NaN never passes the deadline test, so it would poll forever ('wait-text Boot SC' → Number('SC')).
+  it.each([NaN, Infinity, -1])(
+    'wait-text rejects a timeout of %s up front instead of polling forever',
+    async (timeoutMs) => {
+      fake.evaluates(() => false)
+      const app = await connect()
+      await expect(app.waitText('Boot', timeoutMs)).rejects.toThrow(/timeout/)
+      expect(fake.methods()).not.toContain('Runtime.evaluate')
+    },
+  )
+
   it('errors returns the collected list, or null when the debug hooks are absent', async () => {
     const collected = [{ kind: 'console.error', message: 'x', time: '2026-10-01T00:00:00Z' }]
     let installed = true
@@ -363,6 +374,7 @@ describe('app-driver CLI', () => {
   function cli(args: string[]) {
     return run('node', [driverPath, ...args], {
       env: { ...process.env, USYN_CDP_PORT: String(fake.port), USYN_RENDERER_URL: RENDERER },
+      timeout: 4_000, // a hung driver fails the test (killed, code null) instead of stalling it
     })
   }
 
@@ -387,6 +399,28 @@ describe('app-driver CLI', () => {
   it('errors exits 1 when the page has errors', async () => {
     fake.evaluates(() => [{ kind: 'error', message: 'boom', time: 't' }])
     await expect(cli(['errors'])).rejects.toMatchObject({ code: 1 })
+  })
+
+  it('wait-text takes one quoted text and an optional timeout in ms', async () => {
+    fake.evaluates(() => true)
+    const { stdout } = await cli(['wait-text', 'Boot SC', '1000'])
+    expect(stdout).toContain('found "Boot SC"')
+    expect(String(fake.calls[0]?.params.expression)).toContain('"Boot SC"')
+  })
+
+  it.each([
+    [['Boot', 'SC']], // unquoted multi-word text, written the way click-text accepts it
+    [['Boot', 'SC', '1000']],
+    [['ready', '3s']],
+    [['ready', '-1']],
+    [['ready', '']],
+  ])('wait-text %j exits 2 with usage instead of hanging', async (args) => {
+    fake.evaluates(() => false)
+    await expect(cli(['wait-text', ...args])).rejects.toMatchObject({
+      code: 2,
+      stderr: expect.stringMatching(/wait-text needs <text> \[ms\].*quote multi-word text/),
+    })
+    expect(fake.methods()).not.toContain('Runtime.evaluate')
   })
 
   it('an unknown command exits 2 with usage', async () => {

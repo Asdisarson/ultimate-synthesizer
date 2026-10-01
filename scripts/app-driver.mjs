@@ -9,7 +9,8 @@
  *   ss [path]                     screenshot → path (default .run/screens/<time>.png)
  *   eval <js>  (alias js)         evaluate in the renderer (promises awaited), print JSON
  *   click-text <text>             real mouse click on the element showing <text>
- *   wait-text <text> [ms]         wait until the page shows <text> (default 10000 ms)
+ *   wait-text <text> [ms]         wait until the page shows <text> (default 10000 ms);
+ *                                 quote multi-word text — a second word is the timeout
  *   errors                        print window.__usynErrors; exit 1 unless empty
  *   key <code> [down|up|press]    keyboard event by KeyboardEvent.code (default press)
  *   size <w> <h>                  resize the window (outer size, like BrowserWindow)
@@ -186,6 +187,10 @@ export class AppDriver {
   }
 
   async waitText(text, timeoutMs = 10_000) {
+    // NaN (e.g. Number('SC')) never passes the deadline test below: it would poll forever.
+    if (!(Number.isFinite(timeoutMs) && timeoutMs >= 0)) {
+      throw new RangeError(`wait-text timeout must be a finite number of ms >= 0, got ${timeoutMs}`)
+    }
     const started = Date.now()
     const probe = `document.body?.innerText.includes(${JSON.stringify(text)}) ?? false`
     for (;;) {
@@ -328,7 +333,7 @@ function sleep(ms) {
 }
 
 const USAGE = `usage: node scripts/app-driver.mjs <command> [args]
-  ss [path] | eval <js> (alias js) | click-text <text> | wait-text <text> [ms] | errors
+  ss [path] | eval <js> (alias js) | click-text <text> | wait-text "<text>" [ms] | errors
   key <code> [down|up|press] | size <w> <h>`
 
 class UsageError extends Error {}
@@ -347,10 +352,15 @@ async function runCommand(app, command, args) {
       return `clicked <${hit.tag.toLowerCase()}> "${hit.text}" at (${hit.x}, ${hit.y})${hit.disabled ? ' — it is DISABLED' : ''}`
     }
     case 'wait-text': {
-      if (!args[0]) throw new UsageError('wait-text needs <text>')
-      const ms = args[1] === undefined ? undefined : Number(args[1])
-      const waited = await app.waitText(args[0], ms)
-      return `found "${args[0]}" after ${waited} ms`
+      // Unlike click-text, the second word is the timeout — so multi-word text must be quoted.
+      const [text, ms, ...extra] = args
+      if (!text || extra.length > 0 || (ms !== undefined && !/^\d+$/.test(ms))) {
+        throw new UsageError(
+          'wait-text needs <text> [ms] — quote multi-word text: wait-text "Boot SC" 5000',
+        )
+      }
+      const waited = await app.waitText(text, ms === undefined ? undefined : Number(ms))
+      return `found "${text}" after ${waited} ms`
     }
     case 'key':
       if (!args[0]) throw new UsageError('key needs <code>')
