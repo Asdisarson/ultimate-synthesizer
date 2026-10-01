@@ -866,6 +866,23 @@ describe('ScSession after sclang reports scsynth died (#5 review note 8)', () =>
     expect(lang.addresses()).toEqual(['/usyn/shutdown'])
   }, 15_000)
 
+  it('fails a recording in flight at once instead of leaving it to its timeout', async () => {
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const { session, spawned, lang } = await bootReady(scsynth)
+    // The fake never answers /usyn/record: only its 20 s timeout would end this one.
+    const recording = session.record({ seconds: 5 })
+    await lang.send(serverDied(spawned), spawned.nodePort)
+    const outcome = await Promise.race([
+      recording.then(
+        () => 'resolved',
+        (err: Error) => err.message,
+      ),
+      new Promise((resolve) => setTimeout(() => resolve('still pending after 1 s'), 1000)),
+    ])
+    expect(outcome).toMatch(/scsynth died/)
+  }, 15_000)
+
   it('ignores a forged /usyn/serverdied: a stranger cannot take the session down', async () => {
     const scsynth = await new FakeScsynth().open()
     cleanups.push(() => scsynth.socket.close())

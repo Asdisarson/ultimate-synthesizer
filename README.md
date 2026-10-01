@@ -90,7 +90,7 @@ The control channel between Node and sclang (Node's commands to sclang and sclan
 is protected against **other users' processes and the network**. It is **not** protected
 against code running as you. **scsynth's command port is not protected at all:** any local
 process, under any user, can command scsynth: write files as you, play sound, feed Node
-meters, quit it. What is checked and what is not:
+meters and status of its choosing, quit it. What is checked and what is not:
 
 - **Node → sclang.** Every control message (`/usyn/evalfile|record|shutdown`) carries a
   random token as its first argument. sclang's control OSCdefs act on a message only if
@@ -102,7 +102,8 @@ meters, quit it. What is checked and what is not:
   current boot's token as the first argument. Replies and meters from scsynth are accepted
   from the scsynth address and port only. That check proves which socket sent a datagram,
   not what it says: anyone who can command scsynth (see below) can make scsynth itself send
-  `/usyn/meter` to Node.
+  Node replies of their choosing, such as `/usyn/meter`, or a `/status.reply` carrying
+  their own numbers.
 - **A dead scsynth's port is not trusted.** If scsynth dies while sclang lives, sclang
   reports it with a token-verified `/usyn/serverdied`, and the session goes `crashed`. Node
   stops polling scsynth's old port, sending to it and accepting from it, and fails any
@@ -130,7 +131,9 @@ meters, quit it. What is checked and what is not:
     where the limiter no longer guards your speakers;
   - free or change the master and every other node (`/n_free`, `/n_set`), or stop scsynth
     (`/quit`);
-  - make scsynth send `/usyn/meter` to Node through a `SendReply` synth.
+  - make scsynth send Node messages of its choosing through a `SendReply` synth (any
+    command name; replies go to every notified client, Node included), such as
+    `/usyn/meter` or a `/status.reply` whose numbers Node takes as scsynth's status.
 
   scsynth runs without `-P <restricted-path>`. The sampler and granular engines load sample
   files from wherever you pick them, `-P` allows a single directory only, and it would not

@@ -73,7 +73,8 @@ interface ScServerEvents {
  * socket can't pose as scsynth for status, meters (SendPeakRMS replies come
  * from scsynth, not sclang) or request replies. That authenticates the sender,
  * not the content — scsynth takes commands from any local process, so a
- * stranger can make the real scsynth emit meters (README, Security notes).
+ * stranger can make the real scsynth send meters or a /status.reply of its own
+ * numbers (a SendReply synth; README, Security notes).
  * Once scsynth dies its port is anyone's: the session disposes this object on
  * sclang's /usyn/serverdied, which also fails every request still in flight.
  */
