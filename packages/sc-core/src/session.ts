@@ -158,8 +158,16 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
   #onReady: ((payload: readonly TaggedOscArg[]) => void) | null = null
   #scsynthPort = 0
   #udpWired = false
-  /** pids.json rewritten after scsynth died; dispose() awaits it so its rm can't be undone. */
+  /**
+   * The pids.json writes, chained so the last one called lands last (each reads
+   * the pids when it runs); dispose() awaits it so its rm can't be undone.
+   */
   #pidsWrite: Promise<void> = Promise.resolve()
+  /**
+   * sclang's token-verified /usyn/serverdied landed between this boot's
+   * /usyn/ready and ready: #boot() fails instead of reporting ready.
+   */
+  #scsynthDiedDuringBoot = false
 
   readonly sclangPath: string
   readonly numOutputChannels: number
@@ -406,6 +414,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
 
   async #boot(): Promise<void> {
     this.#setState('booting')
+    this.#scsynthDiedDuringBoot = false
     await mkdir(this.runDir, { recursive: true })
     await mkdir(this.recordingsDir, { recursive: true })
     await this.#killStalePids()
@@ -495,17 +504,25 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     this.#server = server
     server.on('status', (status) => this.emit('status', status))
     server.on('meter', (meter) => this.emit('meter', meter))
-    await server.notify()
-    await server.status()
+    try {
+      await server.notify()
+      await server.status()
+    } catch (err) {
+      this.#assertScsynthAliveInBoot() // its report disposed the server: name the real cause
+      throw err
+    }
     server.startPolling(500)
     this.#synthDefFailures = await this.#installSynthDefs(server)
     // An exit mid-boot doesn't reboot (#onSclangExit) — fail the boot, never report ready.
     if (proc.exited) throw new Error('sclang exited during boot (while installing SynthDefs)')
+    // A death here failed the install's /sync, not the boot — so check before listing failures.
+    this.#assertScsynthAliveInBoot()
     for (const { def, error } of this.#synthDefFailures) {
       this.#post(`[usyn] SynthDef ${def} failed to install: ${error}`)
     }
 
     await this.#writePids()
+    this.#assertScsynthAliveInBoot()
 
     this.#rebootAttempts = 0
     this.#setState('ready')
@@ -642,7 +659,9 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
         break
       }
       case '/usyn/serverdied': {
-        if (!this.#disposed && this.#state === 'ready') this.#onServerDied()
+        // Authenticated from this boot's /usyn/ready on — including the rest of
+        // the boot (notify, status, SynthDef install), which then fails.
+        if (!this.#disposed && this.#state !== 'crashed') this.#onServerDied()
         break
       }
       default:
@@ -672,7 +691,9 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
    * datagrams or reply listeners there, and no request in flight may take a
    * reply from it. The pid is no longer ours to SIGKILL either. 'crashed' is
    * terminal; the owner (app, MCP) replaces the session. sclang keeps its port
-   * and token, so dispose() can still quit it gracefully.
+   * and token, so dispose() can still quit it gracefully. A report during the
+   * boot (after /usyn/ready) fails that boot instead: create() disposes the
+   * session, and a crash-reboot ends 'crashed'.
    */
   #onServerDied(): void {
     this.#post('[usyn] scsynth died unexpectedly')
@@ -681,13 +702,27 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     this.#masterNodeId = null
     this.#scsynthPid = null
     this.#rejectRecordings(new Error('scsynth died'))
-    this.#pidsWrite = this.#writePids().catch(() => {})
+    this.#writePids().catch(() => {})
+    if (this.#state === 'booting') {
+      this.#scsynthDiedDuringBoot = true
+      return
+    }
     this.#setState('crashed', 'scsynth died; boot again to recover')
   }
 
+  #assertScsynthAliveInBoot(): void {
+    if (this.#scsynthDiedDuringBoot) {
+      throw new Error('scsynth died during boot (sclang reported /usyn/serverdied)')
+    }
+  }
+
   #writePids(): Promise<void> {
-    const pids = { sclang: this.#proc?.pid ?? null, scsynth: this.#scsynthPid }
-    return writeFile(this.#pidsPath(), JSON.stringify(pids), 'utf8')
+    const write = this.#pidsWrite.then(() => {
+      const pids = { sclang: this.#proc?.pid ?? null, scsynth: this.#scsynthPid }
+      return writeFile(this.#pidsPath(), JSON.stringify(pids), 'utf8')
+    })
+    this.#pidsWrite = write.catch(() => {})
+    return write
   }
 
   #onSclangExit(code: number | null): void {

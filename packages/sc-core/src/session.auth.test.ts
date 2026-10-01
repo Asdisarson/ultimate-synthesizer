@@ -11,7 +11,7 @@ import { decodePacket } from './osc/decode.js'
 import { encodePacket } from './osc/encode.js'
 import { type DecodedMessage, isDecodedBundle, type OscMessage } from './osc/types.js'
 import { OscUdpPort } from './osc/udp.js'
-import { isPidAlive, ScSession, type SessionState } from './session.js'
+import { ScSession, type SessionState } from './session.js'
 
 /**
  * sclang→Node authentication against the real ScSession, CI-safe (no SC).
@@ -113,7 +113,13 @@ class FakeScsynth {
           return
         }
         hook()
-        setTimeout(() => this.socket.send(STATUS(7), { port: from.port }), 20)
+        setTimeout(() => {
+          try {
+            this.socket.send(STATUS(7), { port: from.port })
+          } catch {
+            /* the test ended (and closed this socket) within the beat */
+          }
+        }, 20)
       }
     })
     return this
@@ -229,6 +235,15 @@ function actAsSclang(peer: Peer, spawned: Spawned, script: SclangScript = {}): v
       killQuietly(spawned.pid)
     }
   }
+}
+
+/**
+ * `child` was not signalled to death. A SIGKILLed child stays a zombie (and
+ * `kill -0` still succeeds) until Node reaps it, so give that a moment and ask Node.
+ */
+async function stillRunning(child: ChildProcess): Promise<boolean> {
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  return child.exitCode === null && child.signalCode === null
 }
 
 function killQuietly(pid: number): void {
@@ -366,7 +381,7 @@ describe('ScSession authenticates sclang→Node OSC', () => {
     const pids = JSON.parse(await readFile(join(dir, 'run', 'pids.json'), 'utf8'))
     expect(pids).toEqual({ sclang: spawned.pid, scsynth: null })
     await session.dispose()
-    expect(isPidAlive(victimPid)).toBe(true)
+    expect(await stillRunning(victim)).toBe(true)
   })
 
   it('ignores a forged /usyn/master and /status.reply from a stranger port', async () => {
@@ -527,7 +542,7 @@ describe('ScSession authenticates sclang→Node OSC', () => {
     const pids = JSON.parse(await readFile(join(dir, 'run', 'pids.json'), 'utf8'))
     expect(pids).toEqual({ sclang: respawned.pid, scsynth: null })
     await session.dispose()
-    expect(isPidAlive(victimPid)).toBe(true)
+    expect(await stillRunning(victim)).toBe(true)
     expect(thief.received).toEqual([])
   }, 15_000)
 })
@@ -833,6 +848,88 @@ describe('ScSession after sclang reports scsynth died (#5 review note 8)', () =>
     expect(toOldPort).toEqual([])
   }, 15_000)
 
+  /** The next /status scsynth receives — the boot's own — first has sclang report scsynth dead. */
+  function dieDuringBootStatus(scsynth: FakeScsynth, lang: Peer, spawned: Spawned): void {
+    scsynth.beforeStatus = () => {
+      scsynth.beforeStatus = null
+      void lang.send(serverDied(spawned), spawned.nodePort)
+    }
+  }
+
+  it('a report that lands during the boot (after /usyn/ready) fails the boot, never ready', async () => {
+    // Whoever answers the boot's /status from the freed port must not be taken
+    // for scsynth for the rest of the session.
+    const reuser: ChildProcess = spawn('sleep', ['60'], { stdio: 'ignore' })
+    const reuserPid = reuser.pid as number
+    cleanups.push(() => killQuietly(reuserPid))
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const boot = await bootFake(scsynth)
+    const spawned = await boot.next()
+    const states: SessionState[] = []
+    boot.session()?.on('state', (state) => states.push(state))
+    const lang = await Peer.bind(spawned.requestedPort)
+    if (!lang) throw new Error('requested lang port taken')
+    actAsSclang(lang, spawned)
+    dieDuringBootStatus(scsynth, lang, spawned)
+
+    // scsynth's pid as sclang reported it; after the death it belongs to another process.
+    await lang.send(ready(spawned, scsynth.port, reuserPid), spawned.nodePort)
+    await expect(boot.created).rejects.toThrow(/scsynth died during boot/)
+    expect(states).not.toContain('ready')
+    // The failed boot's dispose() did not SIGKILL the dead scsynth's pid.
+    expect(await stillRunning(reuser)).toBe(true)
+  }, 15_000)
+
+  it('a report during the SynthDef install fails the boot — without blaming the defs', async () => {
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const boot = await bootFake(scsynth)
+    const spawned = await boot.next()
+    const posts: string[] = []
+    boot.session()?.on('post', (line) => posts.push(line))
+    const lang = await Peer.bind(spawned.requestedPort)
+    if (!lang) throw new Error('requested lang port taken')
+    actAsSclang(lang, spawned, {
+      // scsynth dies while sclang builds the defs; sclang reports it, then answers the eval.
+      get install(): EvalReply {
+        void lang.send(serverDied(spawned), spawned.nodePort)
+        return [1, INSTALL_REPLY_PREFIX]
+      },
+    })
+
+    await lang.send(ready(spawned, scsynth.port), spawned.nodePort)
+    await expect(boot.created).rejects.toThrow(/scsynth died during boot/)
+    expect(posts).toContainEqual(expect.stringMatching(SERVER_DIED_POST))
+    expect(posts).not.toContainEqual(expect.stringMatching(/failed to install/))
+  }, 15_000)
+
+  it('a report that lands during a crash-reboot ends the session crashed, not ready', async () => {
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const { session, spawned, boot } = await bootReady(scsynth)
+    const states: SessionState[] = []
+    const settled = new Promise<SessionState>((resolve) => {
+      session.on('state', (state) => {
+        states.push(state)
+        if (state === 'ready' || state === 'crashed') resolve(state)
+      })
+    })
+
+    killQuietly(spawned.pid) // "sclang" crashes; the session reboots it
+    const respawned = await boot.next()
+    const lang2 = await Peer.bind(respawned.requestedPort)
+    if (!lang2) throw new Error('requested lang port taken')
+    actAsSclang(lang2, respawned)
+    dieDuringBootStatus(scsynth, lang2, respawned)
+    await lang2.send(ready(respawned, scsynth.port), respawned.nodePort)
+
+    expect(await settled).toBe('crashed')
+    await pollWindow()
+    expect(states).not.toContain('ready')
+    expect(session.state).toBe('crashed')
+  }, 15_000)
+
   it('is terminal: sclang exiting afterwards does not reboot the session behind its owner', async () => {
     const scsynth = await new FakeScsynth().open()
     cleanups.push(() => scsynth.socket.close())
@@ -884,7 +981,7 @@ describe('ScSession after sclang reports scsynth died (#5 review note 8)', () =>
     }
     expect(pids).toEqual({ sclang: spawned.pid, scsynth: null })
     await session.dispose()
-    expect(isPidAlive(reuserPid)).toBe(true)
+    expect(await stillRunning(reuser)).toBe(true)
     // The boot's SynthDef install eval; sclang survived scsynth, so it still got the graceful quit.
     expect(lang.addresses()).toEqual(['/usyn/evalfile', '/usyn/shutdown'])
   }, 15_000)
