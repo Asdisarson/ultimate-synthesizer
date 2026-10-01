@@ -25,14 +25,21 @@ left:
   panel fits 1280×800 without scrolling, then checks a setting changed just before quit is on disk
   (the `will-quit` flush). It also checks that a second launch into the live instance's dir is
   refused, with the first left untouched, and that an `alert()` opened by a command is dismissed.
+  The engine command channel, SC off: an `sc:engine` select is mirrored to the renderer and to a
+  WS client on the control server (the MCP's path), a WS `engine` command and a namespaced
+  `setParams` (`fm.index`) are mirrored back to the renderer, and the preload refuses channels
+  outside its allowlist.
 - **auto-boot**: boots **real SC** on launch with no click until the header's session pill
-  (`.session-pill[data-state="ready"]`) reads `Ready` (`.run/screens/app-smoke-ready.png`);
-  `window.open` and navigation away are blocked. It quits through `app-instance.mjs teardown`,
-  which must see every pid it recorded gone with none SIGKILLed; its sclang and scsynth are gone.
+  (`.session-pill[data-state="ready"]`) reads `Ready` (`.run/screens/app-smoke-ready.png`); one
+  note sent over `sc:engine` is a voice (held, released, gone after `/n_end`) in the renderer and
+  a WS client, which gets no meter frames while the renderer does; `window.open` and navigation
+  away are blocked. It quits through `app-instance.mjs teardown`, which must see every pid it
+  recorded gone with none SIGKILLed; its sclang and scsynth are gone.
 - **quit-mid-boot**: quits while SC is still booting; the boot is aborted and no sclang/scsynth
   survives.
 
-So it needs SuperCollider installed (no sound is played). If the user's own app is running, the
+So it needs SuperCollider installed. No sound is heard: auto-boot's one note plays with the master
+at −90 dB. If the user's own app is running, the
 smoke checks that it still answers an authenticated `status` call and that its lockfile is
 untouched afterwards. A live pid alone doesn't count, because pids get reused. With no user app
 running, that clause is reported `NOT EXERCISED`; pass `-- --require-user-instance` to make that a

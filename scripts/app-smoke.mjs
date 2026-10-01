@@ -13,13 +13,21 @@
  *                  engine panel fits without scrolling. A second launch into its
  *                  live dir is refused without touching it, its control server
  *                  leaves the user's port alone, and a JS dialog a command opens
- *                  is dismissed. Then a setting changed immediately before the
+ *                  is dismissed. The engine command channel, with SC off: an
+ *                  sc:engine select from the renderer reaches main and is
+ *                  mirrored to the renderer and to a WS (MCP-style) client, a WS
+ *                  engine command and a namespaced setParams are mirrored back
+ *                  to the renderer, and the preload refuses channels outside
+ *                  its allowlist. Then a setting changed immediately before the
  *                  quit must be on disk afterwards: with no SC to dispose, the
  *                  app exits well inside the settings writer's 250 ms debounce,
  *                  so only will-quit's flush saves it.
  *   auto-boot      USYN_NO_AUTOBOOT=0. SC boots on launch with no click and the
  *                  header's session pill reaches data-state "ready", reading
- *                  "Ready"; window.open is denied and navigation away is
+ *                  "Ready"; a note sent over sc:engine becomes a voice (held,
+ *                  then gone after scsynth's /n_end) in both the renderer and a
+ *                  WS client, which gets no meter frames while the renderer
+ *                  does; window.open is denied and navigation away is
  *                  cancelled; quit by app-instance.mjs's teardown, every pid it
  *                  recorded (the app, its tree, pids.json's SC) is gone with none
  *                  SIGKILLed, and the sclang and scsynth pids.json named are gone.
@@ -31,7 +39,8 @@
  * skill uses. drive and quit-mid-boot send their SIGTERM themselves, the moment
  * their check needs it; teardown's recording first would cost that moment.
  *
- * The SC launches boot real SuperCollider (no sound is played). SC processes
+ * The SC launches boot real SuperCollider. No sound is heard: auto-boot's one
+ * note (velocity 64, amp ≈ 0.15) plays with the master at −90 dB. SC processes
  * are found by pid — from pids.json, or from the app's process tree while
  * booting — and polled until gone, never given a guessed number of seconds.
  *
@@ -55,7 +64,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { defaultAppSupportDir } from '@usyn/sc-core'
-import { DEFAULT_CONTROL_PORT } from '@usyn/sc-core/protocol'
+import { DEFAULT_CONTROL_PORT, PROTOCOL_VERSION } from '@usyn/sc-core/protocol'
 import { APP_TITLE, connectApp } from './app-driver.mjs'
 import {
   InstanceBusyError,
@@ -87,6 +96,8 @@ const FLUSH_OCTAVE = 6
 const QUIT_MID_BOOT_LINE = '[usyn] quit while SC was booting; aborting the boot'
 /** The header's session pill label at data-state "ready" (Header.tsx SESSION_LABELS). */
 const READY_LABEL = 'Ready'
+/** auto-boot's one note: held this long, then released. */
+const NOTE_SECONDS = 0.25
 const USAGE = 'usage: node scripts/app-smoke.mjs [--require-user-instance]'
 
 const args = process.argv.slice(2)
@@ -192,6 +203,61 @@ async function waitFor(app, expression, timeoutMs) {
     if (value) return value
     if (Date.now() >= deadline) return null
     await sleep(100)
+  }
+}
+
+/** Poll `predicate` until it is true: true, or false at the deadline. */
+async function until(predicate, timeoutMs) {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    if (predicate()) return true
+    if (Date.now() >= deadline) return false
+    await sleep(25)
+  }
+}
+
+/**
+ * A WS client on an instance's control server, as the MCP connects: the
+ * lockfile's port and token, then a hello at this protocol version. Records
+ * every event frame it is sent (`events`); `request` answers with the reply frame.
+ */
+async function controlClient(lockfile) {
+  const { port, token } = JSON.parse(await readFile(lockfile, 'utf8'))
+  // Node's global WebSocket sends the token header and no Origin.
+  const ws = new WebSocket(`ws://127.0.0.1:${port}`, { headers: { 'x-usyn-token': token } })
+  await new Promise((resolve, reject) => {
+    ws.addEventListener('open', resolve, { once: true })
+    ws.addEventListener('error', () => reject(new Error(`no control server on ${port}`)), {
+      once: true,
+    })
+  })
+  ws.send(JSON.stringify({ type: 'hello', token, version: PROTOCOL_VERSION }))
+  const events = []
+  const pending = new Map()
+  let nextId = 1
+  ws.addEventListener('message', (message) => {
+    const frame = JSON.parse(String(message.data))
+    if ('event' in frame) events.push(frame)
+    else pending.get(frame.id)?.(frame)
+  })
+  return {
+    events,
+    eventsOf: (kind) => events.filter((frame) => frame.event === kind),
+    request: (method, params) =>
+      new Promise((resolve, reject) => {
+        const id = nextId++
+        const timer = setTimeout(() => {
+          pending.delete(id)
+          reject(new Error(`control server did not answer ${method}`))
+        }, CALL_TIMEOUT_MS)
+        pending.set(id, (frame) => {
+          clearTimeout(timer)
+          pending.delete(id)
+          resolve(frame)
+        })
+        ws.send(JSON.stringify({ id, method, params }))
+      }),
+    close: () => ws.close(),
   }
 }
 
@@ -421,6 +487,8 @@ async function drive(instance) {
     JSON.stringify(shell),
   )
 
+  await driveEngineChannel(instance)
+
   phase = 'drive: second launch'
   const portFileBefore = await readFile(paths.portFile, 'utf8')
   const second = await launchInstance({ supportDir, timeoutMs: 5_000 }).then(
@@ -561,6 +629,157 @@ async function drive(instance) {
   }
 }
 
+/**
+ * The engine command channel with SC off (knobs and engine choice need no SC):
+ * renderer → main → renderer + WS, WS → main → renderer, and the preload's
+ * channel allowlist. Leaves the subtractive engine active, as it started.
+ */
+async function driveEngineChannel(instance) {
+  const { app, paths } = instance
+  phase = 'drive: engine channel'
+  const client = await controlClient(paths.lockfile)
+  try {
+    await app.eval(`(() => {
+      window.__smokeEngine = []
+      window.usyn.onEvent((e) => {
+        if (e.kind === 'engine') __smokeEngine.push(['engine', e.state.activeEngine, e.state.params.fm.index])
+        if (e.kind === 'state') __smokeEngine.push(['state', e.state.activeEngine])
+      })
+    })()`)
+    const selected = await app.eval(`(async () => {
+      const result = await window.usyn.invoke('sc:engine', { op: 'select', engine: 'fm' })
+      const state = await window.usyn.invoke('sc:getState')
+      return { answered: result.state.activeEngine, getState: state.activeEngine }
+    })()`)
+    const rendererSaw = await waitFor(
+      app,
+      `['engine', 'state'].every((kind) => __smokeEngine.some(([k, engine]) => k === kind && engine === 'fm'))`,
+      CALL_TIMEOUT_MS,
+    )
+    const clientSaw = await until(
+      () => client.eventsOf('engine').some((frame) => frame.data.state.activeEngine === 'fm'),
+      CALL_TIMEOUT_MS,
+    )
+    driveCheck(
+      'drive: sc:engine select (SC off) — main answers fm, getState and the renderer mirror it, and so does a WS (MCP) client',
+      selected?.answered === 'fm' &&
+        selected.getState === 'fm' &&
+        rendererSaw === true &&
+        clientSaw,
+      `${JSON.stringify(selected)}, renderer ${rendererSaw}, WS ${clientSaw}`,
+    )
+
+    const fromMcp = await client.request('engine', { op: 'select', engine: 'additive' })
+    const set = await client.request('setParams', { params: { 'fm.index': 7.5 } })
+    const mirrored = await waitFor(
+      app,
+      `__smokeEngine.some(([k, engine]) => k === 'engine' && engine === 'additive') &&
+        __smokeEngine.some(([k, , index]) => k === 'engine' && index === 7.5)`,
+      CALL_TIMEOUT_MS,
+    )
+    driveCheck(
+      'drive: a WS engine command and a namespaced setParams (the MCP path) are mirrored in the renderer',
+      fromMcp.result?.state?.activeEngine === 'additive' &&
+        set.result?.applied?.['fm.index'] === 7.5 &&
+        mirrored === true,
+      `engine → ${JSON.stringify(fromMcp.result?.state?.activeEngine ?? fromMcp.error)}, setParams → ${JSON.stringify(set.result ?? set.error)}, renderer ${mirrored}`,
+    )
+
+    const guard = await app.eval(`(async () => {
+      const refusal = (channel) =>
+        window.usyn.invoke(channel).then(() => 'answered', (err) => String(err?.message ?? err))
+      return {
+        prefixed: await refusal('sc:nope'),
+        inherited: await refusal('constructor'),
+        path: window.usyn.pathForFile(new File(['x'], 'x.wav')),
+      }
+    })()`)
+    driveCheck(
+      'drive: the preload refuses channels outside its allowlist (sc:nope, constructor); pathForFile answers',
+      /unknown IPC channel/.test(guard?.prefixed) &&
+        /unknown IPC channel/.test(guard?.inherited) &&
+        guard?.path === '',
+      JSON.stringify(guard),
+    )
+  } finally {
+    await app.eval(`window.usyn.invoke('sc:engine', { op: 'select', engine: 'subtractive' })`)
+    client.close()
+  }
+}
+
+/**
+ * With SC up: one note over sc:engine becomes a voice — held, then gone after
+ * scsynth's /n_end — in the renderer and a WS client alike; the WS client gets
+ * no meter frames while the renderer does (the broadcast allowlist). The master
+ * sits at −90 dB, so nothing is heard.
+ */
+async function driveVoices(instance) {
+  const { app, paths } = instance
+  phase = 'auto-boot: voices'
+  const client = await controlClient(paths.lockfile)
+  try {
+    await app.eval(`(async () => {
+      await window.usyn.invoke('sc:setVolume', -90)
+      window.__smokeVoices = []
+      window.__smokeMeters = 0
+      window.usyn.onEvent((e) => {
+        if (e.kind === 'voices') __smokeVoices.push(e.voices.map((v) => v.note + ':' + v.state))
+        if (e.kind === 'meter') __smokeMeters += 1
+      })
+    })()`)
+    const started = await app.eval(
+      `window.usyn.invoke('sc:engine', { op: 'noteOn', note: 60, velocity: 64, source: 'smoke' }).then((r) => r.state.voices.map((v) => v.note + ':' + v.state))`,
+    )
+    const heldInRenderer = await waitFor(
+      app,
+      `__smokeVoices.some((set) => set.includes('60:held'))`,
+      CALL_TIMEOUT_MS,
+    )
+    const voicesFrames = () => client.eventsOf('voices').map((frame) => frame.data.voices)
+    const heldOverWs = await until(
+      () => voicesFrames().some((set) => set.some((v) => v.note === 60 && v.state === 'held')),
+      CALL_TIMEOUT_MS,
+    )
+    // The note's length, not a readiness wait. A noteOff landing in the same
+    // scsynth hardware buffer as its noteOn leaves a gate-0 synth that never
+    // frees (a rack limit found while building #21) — a played note is longer.
+    await sleep(NOTE_SECONDS * 1000)
+    await app.eval(`window.usyn.invoke('sc:engine', { op: 'noteOff', note: 60, source: 'smoke' })`)
+    // Released at once; gone only once scsynth's /n_end arrives, after the release.
+    const endedInRenderer = await waitFor(
+      app,
+      `__smokeVoices.some((set) => set.includes('60:released')) && __smokeVoices.at(-1).length === 0`,
+      CALL_TIMEOUT_MS,
+    )
+    const endedOverWs = await until(
+      () =>
+        voicesFrames().some((set) => set.some((v) => v.note === 60 && v.state === 'released')) &&
+        voicesFrames().at(-1)?.length === 0,
+      CALL_TIMEOUT_MS,
+    )
+    driveCheck(
+      'auto-boot: a note sent over sc:engine is a voice — held, released, then gone after its /n_end — in the renderer and a WS (MCP) client',
+      JSON.stringify(started) === '["60:held"]' &&
+        heldInRenderer === true &&
+        heldOverWs &&
+        endedInRenderer === true &&
+        endedOverWs,
+      `answered ${JSON.stringify(started)}; renderer held ${heldInRenderer}, ended ${endedInRenderer}; WS held ${heldOverWs}, ended ${endedOverWs}`,
+    )
+
+    const rendererMeters = await app.eval('__smokeMeters')
+    const wsMeters = client.eventsOf('meter').length
+    driveCheck(
+      'auto-boot: meter frames reach the renderer but never the WS (MCP) client',
+      rendererMeters > 0 && wsMeters === 0,
+      `renderer ${rendererMeters}, WS ${wsMeters} (of ${client.events.length} WS event frames)`,
+    )
+  } finally {
+    await app.eval(`window.usyn.invoke('sc:engine', { op: 'allNotesOff' })`).catch(() => {})
+    client.close()
+  }
+}
+
 /** Auto-boot on launch: ready with no click, hardening, then SC gone after the quit. */
 async function autoBoot(instance) {
   const { app, paths } = instance
@@ -598,6 +817,8 @@ async function autoBoot(instance) {
     JSON.stringify(pids),
   )
   await app.screenshot(readyScreenshotPath)
+
+  await driveVoices(instance)
 
   phase = 'auto-boot: window.open'
   const opened = await app.eval(`window.open('https://example.com/') === null`)
