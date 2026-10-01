@@ -2,11 +2,12 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import type { WavAnalysis } from '../audio/analyze.js'
+import { analyzeWavData, type WavAnalysis } from '../audio/analyze.js'
+import { decodeWav } from '../audio/wav.js'
 import { numericArgs } from '../osc/types.js'
 import { OscUdpPort } from '../osc/udp.js'
 import { ScServer } from '../server/sc-server.js'
-import { isPidAlive, ScSession, type SessionState } from '../session.js'
+import { isPidAlive, type RecordingResult, ScSession, type SessionState } from '../session.js'
 import { type EngineInstaller, EngineRack, type RackVoice } from './rack.js'
 import { WAVETABLES, wavetableInstaller } from './wavetables.js'
 
@@ -139,21 +140,46 @@ async function bufferInfo(bufnum: number): Promise<number[]> {
  * current params, so no knob send is in flight), record it, release it and
  * wait for its /n_end.
  */
-async function hear(
+async function hearRecording(
   name: string,
   params: Record<string, number>,
   seconds = 1,
-): Promise<WavAnalysis> {
+): Promise<RecordingResult> {
   rack.setParams({ ...STEADY, ...params })
   const source = `hear:${name}`
   expect(rack.noteOn(A3, 64, source)).not.toBeNull()
   try {
     await probe.sync() // the /s_new reached scsynth before the recorder starts (via sclang)
-    const { analysis } = await session.record({ seconds, name })
-    return analysis
+    return await session.record({ seconds, name })
   } finally {
     rack.noteOff(A3, source)
     await voicesUntil((voices) => voices.every((voice) => voice.source !== source))
+  }
+}
+
+async function hear(
+  name: string,
+  params: Record<string, number>,
+  seconds = 1,
+): Promise<WavAnalysis> {
+  return (await hearRecording(name, params, seconds)).analysis
+}
+
+/**
+ * `hear` with the mod wheel at `mod`. The wheel is not a param, so STEADY
+ * doesn't reset it: it goes back to 0 afterwards, whatever happens.
+ */
+async function hearWithMod(
+  mod: number,
+  name: string,
+  params: Record<string, number>,
+  seconds = 1,
+): Promise<WavAnalysis> {
+  rack.mod(mod)
+  try {
+    return await hear(name, params, seconds)
+  } finally {
+    rack.mod(0)
   }
 }
 
@@ -164,6 +190,22 @@ const centroidOf = (analysis: WavAnalysis): number => {
   expect(centroid).toBeGreaterThan(0)
   return centroid as number
 }
+
+/** The centroid of each consecutive `windowSec` slice of a recording: a sweep, seen over time. */
+async function centroidTrack(path: string, windowSec: number): Promise<number[]> {
+  const bytes = await readFile(path)
+  const wav = decodeWav(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength))
+  const frames = Math.round(windowSec * wav.sampleRate)
+  const track: number[] = []
+  for (let start = 0; start + frames <= wav.frames; start += frames) {
+    // Interleaved samples: a slice of frames is `channels` samples per frame.
+    const samples = wav.samples.subarray(start * wav.channels, (start + frames) * wav.channels)
+    track.push(centroidOf(analyzeWavData({ ...wav, frames, samples })))
+  }
+  return track
+}
+
+const round = (values: readonly number[]): string => values.map((v) => v.toFixed(0)).join(', ')
 
 /** Position 0 (pure sine) heard at the start, for later comparisons. */
 let sineCentroid = 0
@@ -203,8 +245,55 @@ describe('the wavetable engine through the EngineRack (real SuperCollider)', () 
     }
   })
 
+  // Real SC at A3 measured: mod 220 → 359 Hz (1.63×); LFO pooled 220 → 253 Hz (1.15×), its
+  // 50 ms windows 220…359 Hz (1.63×) against a flat 1.00× without it; detune envModDepth
+  // 0.03 → 0.70. Each A/B fails on its own single mutant of defs/wavetable.ts (`mod * 0`,
+  // `lfoDepth * 0`, `detune * 0`), as do a full-throw wheel (`mod * 1`: 11×) and an LFO
+  // frozen into a static offset (its windows stay flat).
+
+  it('the mod wheel pushes the position up by 0.5: from the sine to between saw8 and square32', async () => {
+    const wheelDown = centroidOf(await hearWithMod(0, 'wt-mod-0', { position: 0 }))
+    const wheelUp = centroidOf(await hearWithMod(1, 'wt-mod-1', { position: 0 }))
+    const ratio = wheelUp / wheelDown
+    // Position 0.5 is bufpos ≈ 259.5, between saw8 (≈ 387 Hz) and square32 (≈ 400 Hz). Their
+    // crossfade sits above sine+2nd (1.2× the sine) and below saw32 (2.25×, position ≈ 0.71).
+    expect(ratio, `${wheelDown} → ${wheelUp}`).toBeGreaterThanOrEqual(1.5)
+    expect(ratio, `${wheelDown} → ${wheelUp}`).toBeLessThan(2.25)
+  })
+
+  it('the position LFO sweeps the tables: brighter overall, and the brightness moves', async () => {
+    // 2 Hz over 1 s is two whole cycles, however late the recorder starts. From position 0
+    // the sweep reaches 0.5 at each peak and clips to the sine for half of every cycle.
+    const lfo = { position: 0, lfoRate: 2 }
+    const still = await hearRecording('wt-lfo-0', { ...lfo, lfoDepth: 0 })
+    const swept = await hearRecording('wt-lfo-1', { ...lfo, lfoDepth: 1 })
+    const ratio = centroidOf(swept.analysis) / centroidOf(still.analysis)
+    // Moving, not just offset: 50 ms windows (36° of the cycle) catch the peaks and the troughs.
+    const stillTrack = await centroidTrack(still.path, 0.05)
+    const sweptTrack = await centroidTrack(swept.path, 0.05)
+    const range = (track: number[]) => Math.max(...track) / Math.min(...track)
+    expect(ratio, `pooled centroid ×${ratio}`).toBeGreaterThanOrEqual(1.1)
+    expect(range(sweptTrack), round(sweptTrack)).toBeGreaterThanOrEqual(1.4)
+    expect(range(stillTrack), round(stillTrack)).toBeLessThan(1.05)
+  })
+
+  it('detune splits the two VOscs: at position 0 their sines beat (≈ 6.4 Hz at 50 ct)', async () => {
+    // Unison sines sum to a steady tone; 50 ct apart they beat at full depth. The beat sits
+    // below one FFT bin, so the envelope shows it and the centroid can't.
+    const unison = await hear('wt-detune-0', { position: 0, detune: 0 })
+    const detuned = await hear('wt-detune-50', { position: 0, detune: 50 })
+    centroidOf(unison)
+    centroidOf(detuned)
+    const steady = unison.spectrum?.envModDepth as number
+    const beating = detuned.spectrum?.envModDepth as number
+    expect(steady, 'unison envModDepth').toBeLessThan(0.1)
+    expect(beating, 'detuned envModDepth').toBeGreaterThan(0.5)
+  })
+
   it('position, LFO and mod wheel together never scan past the last table', async () => {
     // Summed they reach 2 before the clip; a bufpos ≥ 263 would read the empty 264 (silence).
+    // This proves the ceiling only: at position 1 the clip pins pos to the last table whatever
+    // the LFO and the wheel add, so the mod-wheel and LFO tests above prove their motion.
     rack.mod(1)
     try {
       const pushed = await hear('wt-pushed', { position: 1, lfoDepth: 1, lfoRate: 20 })
