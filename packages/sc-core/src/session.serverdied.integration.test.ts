@@ -23,7 +23,7 @@ beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'usyn-serverdied-'))
   session = await ScSession.create({
     runDir: join(dir, 'run'),
-    recordingsDir: join(dir, 'recordings'),
+    audioDir: join(dir, 'audio'),
   })
   const pids = JSON.parse(await readFile(join(dir, 'run', 'pids.json'), 'utf8'))
   sclangPid = pids.sclang

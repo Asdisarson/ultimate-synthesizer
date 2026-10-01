@@ -11,7 +11,7 @@ import {
   parseInstallReply,
   type SynthDefFailure,
 } from './engines/synthdefs.js'
-import { findSclang } from './find-sc.js'
+import { classLibraryDirFor, findSclang } from './find-sc.js'
 import { buildBootstrap, buildSclangConf } from './lang/bootstrap.js'
 import { type EvalResult, PendingEvals } from './lang/eval-protocol.js'
 import { acceptLangMessage } from './lang/lang-auth.js'
@@ -42,8 +42,15 @@ export interface ScSessionOptions {
   /** Explicit scsynth UDP port; default scans from 57117 (57110 is left for a user-launched SC IDE). */
   readonly scsynthPort?: number
   readonly numOutputChannels?: number
+  /** Scratch, config and pids files, and sclang's own HOME. scsynth can't touch it. */
   readonly runDir?: string
-  readonly recordingsDir?: string
+  /**
+   * The only dir scsynth's file commands reach (`-P`): `recordings/` here, and
+   * the sample copies the sampler loads. Anything else in it is writable — any
+   * bytes — by any local user, through scsynth's open command port, so it must
+   * hold nothing that is read as code or config. Default `<support dir>/audio`.
+   */
+  readonly audioDir?: string
   readonly bootTimeoutMs?: number
 }
 
@@ -178,6 +185,8 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
   readonly sclangPath: string
   readonly numOutputChannels: number
   readonly runDir: string
+  readonly audioDir: string
+  /** `<audioDir>/recordings`: scsynth writes recordings itself, so they live in its dir. */
   readonly recordingsDir: string
   readonly bootTimeoutMs: number
   #requestedScsynthPort: number | undefined
@@ -187,7 +196,8 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     this.sclangPath = findSclang(opts.sclangPath)
     this.numOutputChannels = opts.numOutputChannels ?? 2
     this.runDir = opts.runDir ?? join(defaultAppSupportDir(), 'run')
-    this.recordingsDir = opts.recordingsDir ?? join(defaultAppSupportDir(), 'recordings')
+    this.audioDir = opts.audioDir ?? join(defaultAppSupportDir(), 'audio')
+    this.recordingsDir = join(this.audioDir, 'recordings')
     this.bootTimeoutMs = opts.bootTimeoutMs ?? 90_000
     this.#requestedScsynthPort = opts.scsynthPort
   }
@@ -466,7 +476,13 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     await this.#udp.open()
 
     const confPath = join(this.runDir, 'sclang_conf.yaml')
-    await writeFile(confPath, buildSclangConf(), 'utf8')
+    await writeFile(confPath, buildSclangConf(classLibraryDirFor(this.sclangPath)), 'utf8')
+    // sclang runs the user's startup.scd and archive.sctxar from HOME at every
+    // boot: give it a HOME of its own, emptied each time, so nothing from the
+    // user's — or from an earlier boot's — runs.
+    const sclangHome = join(this.runDir, 'sclang-home')
+    await rm(sclangHome, { recursive: true, force: true })
+    await mkdir(sclangHome)
     const bootstrapPath = join(this.runDir, 'bootstrap.scd')
     await writeFile(
       bootstrapPath,
@@ -476,6 +492,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
         numOutputChannels: this.numOutputChannels,
         token: this.#token,
         evalFilePath: this.#evalFilePath(),
+        restrictedDir: this.audioDir,
       }),
       'utf8',
     )
@@ -492,6 +509,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
       bootstrapPath,
       langPort: this.#requestedLangPort,
       cwd: this.runDir,
+      home: sclangHome,
     })
     this.#proc = proc
     proc.on('line', (line) => {

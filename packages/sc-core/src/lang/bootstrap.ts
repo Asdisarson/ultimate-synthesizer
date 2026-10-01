@@ -14,8 +14,8 @@ import { escapeScString } from './eval-protocol.js'
  * scsynth and are accepted from the scsynth port only (ScServer), until
  * /usyn/serverdied says that port is free for anyone. What this does not stop —
  * same-user co-binds, and scsynth's own command port, which takes any command
- * from any local process (file writes as this user included, e.g. into the
- * startup file or Extensions dirs sclang loads at boot) — is in the README's Security notes:
+ * from any local process (its file commands confined to the audio dir by `-P`,
+ * see `restrictedDir`) — is in the README's Security notes:
  *
  *   → sclang: /usyn/evalfile [token, id]              interpret the scratch eval file
  *   → sclang: /usyn/record   [token, id, path, dur]   record master output to WAV
@@ -47,12 +47,24 @@ export interface BootstrapParams {
   readonly numOutputChannels: number
   readonly token: string
   readonly evalFilePath: string
+  /**
+   * scsynth's whole file world (`-P`): every file command — /b_write (recording),
+   * /b_read*, /b_allocRead*, /d_load* — is confined under it. scsynth does not
+   * refuse a path outside it; it re-roots it inside and drops `..`, so it then
+   * names nothing. Nothing in it may be read as code or config by anyone.
+   */
+  readonly restrictedDir: string
 }
 
 export function buildBootstrap(params: BootstrapParams): string {
   const { nodePort, scsynthPort, numOutputChannels } = params
   const token = escapeScString(params.token)
   const evalFilePath = escapeScString(params.evalFilePath)
+  // scsynth's -P check is a plain string prefix: without the slash, a sibling
+  // such as `<dir>-x/` would pass too.
+  const restrictedPath = escapeScString(
+    params.restrictedDir.endsWith('/') ? params.restrictedDir : `${params.restrictedDir}/`,
+  )
   // One /g_new: the parent after group 1 (addAfter = 3), each engine group at its tail (1).
   const treeGroups = [
     `${ENGINES_GROUP}, 3, 1`,
@@ -143,6 +155,8 @@ opts.maxLogins = 4;
 opts.numWireBufs = 256;
 opts.memSize = 65536;
 opts.bindAddress = "127.0.0.1";
+// sclang splices this into scsynth's shell command line unquoted.
+opts.restrictedPath = "${restrictedPath}".shellQuote;
 Server.default = Server(\\usyn, NetAddr("127.0.0.1", ${scsynthPort}), opts);
 s = Server.default;
 s.recHeaderFormat = "wav";
@@ -175,10 +189,22 @@ s.waitForBoot({
 )`
 }
 
-/** Minimal sclang_conf.yaml: no include paths, so the user's quarks (listed in
- * their own conf) stay out. Still loaded at every boot: the default class
- * library paths, which include the system and user Extensions dirs, and the
- * user's startup.scd, which -D does not skip (README, Security notes; #37). */
-export function buildSclangConf(): string {
-  return 'includePaths: []\nexcludePaths: []\npostInlineWarnings: false\n'
+/**
+ * Minimal sclang_conf.yaml: the core class library and nothing else.
+ * `excludeDefaultPaths` drops SuperCollider's default class paths — the core
+ * library and the system and user Extensions dirs — so the core library comes
+ * back by name (`classLibraryDir`, see find-sc.ts). The user's quarks, listed
+ * in their own conf, stay out too. The startup files are another matter: the
+ * session gives sclang a HOME of its own (README, Security notes; #37).
+ */
+export function buildSclangConf(classLibraryDir: string): string {
+  // A JSON string is a valid YAML double-quoted scalar.
+  return [
+    'includePaths:',
+    `  - ${JSON.stringify(classLibraryDir)}`,
+    'excludePaths: []',
+    'excludeDefaultPaths: true',
+    'postInlineWarnings: false',
+    '',
+  ].join('\n')
 }

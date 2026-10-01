@@ -7,7 +7,8 @@ export interface AppEnv {
   readonly supportDir: string
   /** Control lockfile + the ScSession's pids/scratch files. */
   readonly runDir: string
-  readonly recordingsDir: string
+  /** scsynth's file root: recordings (and samples) — see ScSessionOptions.audioDir. */
+  readonly audioDir: string
   /** Electron `userData` override; null = Electron's default. */
   readonly userDataDir: string | null
   /**
@@ -36,7 +37,7 @@ export function resolveAppEnv(env: NodeJS.ProcessEnv = process.env): AppEnv {
   return {
     supportDir,
     runDir: join(supportDir, 'run'),
-    recordingsDir: join(supportDir, 'recordings'),
+    audioDir: join(supportDir, 'audio'),
     userDataDir: override ? join(supportDir, 'electron') : null,
     controlPort: override ? 0 : DEFAULT_CONTROL_PORT,
     autoBoot: !isTruthy(env.USYN_NO_AUTOBOOT),

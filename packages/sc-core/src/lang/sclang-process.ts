@@ -9,6 +9,12 @@ export interface SclangSpawnOptions {
   /** UDP port sclang listens on — all control reaches it as OSC, never stdin. */
   readonly langPort: number
   readonly cwd: string
+  /**
+   * sclang's (and so scsynth's) HOME. It decides where sclang finds the user's
+   * startup.scd and archive.sctxar, which it runs at every boot, and the user
+   * Extensions dir.
+   */
+  readonly home: string
 }
 
 interface SclangProcessEvents {
@@ -22,7 +28,8 @@ interface SclangProcessEvents {
  * stdout/stderr into the post stream. Spawned detached into its own process
  * group so a group-kill also reaps anything it started. -D is sclang's daemon
  * mode. It does NOT skip the user's startup.scd: sclang 3.14.1 still runs it on
- * every boot (verified with a marker file; README, Security notes).
+ * every boot (verified with a marker file), so sclang gets a HOME of its own
+ * (`home`; README, Security notes).
  */
 export class SclangProcess extends TypedEmitter<SclangProcessEvents> {
   #child: ChildProcess
@@ -40,6 +47,7 @@ export class SclangProcess extends TypedEmitter<SclangProcessEvents> {
       ['-D', '-u', String(opts.langPort), '-l', opts.confPath, opts.bootstrapPath],
       {
         cwd: opts.cwd,
+        env: { ...process.env, HOME: opts.home },
         stdio: ['ignore', 'pipe', 'pipe'],
         detached: true,
       },

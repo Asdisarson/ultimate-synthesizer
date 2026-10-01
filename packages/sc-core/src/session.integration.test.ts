@@ -38,7 +38,7 @@ beforeAll(async () => {
   session = await ScSession.create(
     {
       runDir: join(dir, 'run'),
-      recordingsDir: join(dir, 'recordings'),
+      audioDir: join(dir, 'audio'),
     },
     (booting) => {
       booting.on('post', () => {

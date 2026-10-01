@@ -12,7 +12,7 @@ const appEnv = resolveAppEnv()
 // locks — so it runs beside the user's own app instead of quitting.
 const singleInstance = claimInstance(app, appEnv)
 
-const host = new InstrumentHost({ runDir: appEnv.runDir, recordingsDir: appEnv.recordingsDir })
+const host = new InstrumentHost({ runDir: appEnv.runDir, audioDir: appEnv.audioDir })
 let settings: SettingsStore | null = null
 let controlServer: ControlServer | null = null
 let window: BrowserWindow | null = null

@@ -278,7 +278,7 @@ async function bootFake(scsynth: FakeScsynth, bootTimeoutMs = 5000) {
       sclangPath: await idleSclang(),
       scsynthPort: scsynth.port,
       runDir,
-      recordingsDir: join(dir, 'recordings'),
+      audioDir: join(dir, 'audio'),
       bootTimeoutMs,
     },
     (booting) => {

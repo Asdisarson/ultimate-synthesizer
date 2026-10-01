@@ -21,6 +21,7 @@ describe('buildBootstrap', () => {
     numOutputChannels: 2,
     token: 'test-token-123',
     evalFilePath: '/tmp/usyn run/eval.scd',
+    restrictedDir: '/tmp/usyn support/audio',
   })
 
   it('injects the node port, scsynth port, and channel count', () => {
@@ -151,6 +152,7 @@ describe('buildBootstrap', () => {
       numOutputChannels: 2,
       token: 'quote"back\\slash',
       evalFilePath: '/tmp/eval.scd',
+      restrictedDir: '/tmp/audio',
     })
     expect(tricky).toContain('var token = "quote\\"back\\\\slash";')
   })
@@ -167,8 +169,56 @@ describe('buildBootstrap', () => {
   })
 })
 
+describe('buildBootstrap: scsynth file access (#37)', () => {
+  const boot = (restrictedDir: string) =>
+    buildBootstrap({
+      nodePort: 1,
+      scsynthPort: 2,
+      numOutputChannels: 2,
+      token: 't',
+      evalFilePath: '/tmp/eval.scd',
+      restrictedDir,
+    })
+
+  it('confines scsynth to the dir and everything under it: the path ends in a slash', () => {
+    // scsynth's -P check is a plain string prefix: without the slash, `…/audio-x/` would pass.
+    expect(boot('/tmp/usyn support/audio')).toContain(
+      'opts.restrictedPath = "/tmp/usyn support/audio/".shellQuote;',
+    )
+    expect(boot('/tmp/usyn support/audio/')).toContain(
+      'opts.restrictedPath = "/tmp/usyn support/audio/".shellQuote;',
+    )
+  })
+
+  it('shell-quotes the dir: sclang splices -P into scsynth’s shell command line as is', () => {
+    expect(boot(`/a/it's "here"/audio`)).toContain(
+      String.raw`opts.restrictedPath = "/a/it's \"here\"/audio/".shellQuote;`,
+    )
+  })
+
+  it('sets the restriction before the server is created and booted', () => {
+    const code = boot('/tmp/audio')
+    expect(code.indexOf('opts.restrictedPath')).toBeGreaterThan(-1)
+    expect(code.indexOf('opts.restrictedPath')).toBeLessThan(
+      code.indexOf('Server.default = Server('),
+    )
+  })
+})
+
 describe('buildSclangConf', () => {
-  it('pins an empty include set so user quarks cannot alter workstation behavior', () => {
-    expect(buildSclangConf()).toContain('includePaths: []')
+  const conf = buildSclangConf('/Applications/SuperCollider.app/Contents/Resources/SCClassLibrary')
+
+  it('drops the default class paths (both Extensions dirs) and compiles only the core library', () => {
+    expect(conf).toContain('excludeDefaultPaths: true\n')
+    expect(conf).toContain(
+      'includePaths:\n  - "/Applications/SuperCollider.app/Contents/Resources/SCClassLibrary"\n',
+    )
+    expect(conf).toContain('excludePaths: []\n')
+  })
+
+  it('writes the class library path as a YAML double-quoted scalar', () => {
+    expect(buildSclangConf('/x/a "b" \\c/SCClassLibrary')).toContain(
+      `${String.raw`  - "/x/a \"b\" \\c/SCClassLibrary"`}\n`,
+    )
   })
 })

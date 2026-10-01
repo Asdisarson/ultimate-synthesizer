@@ -18,12 +18,19 @@ knob fast path. Full architecture rationale in README.md.
   protocol replies travel over OSC (see `sc-core/src/lang/bootstrap.ts` header).
 - Reply-driven handshakes only (`/status.reply`, `/done`, `/usyn/ready`) — never
   `setTimeout`-guessed readiness.
+- **scsynth's files live in the audio dir only** (`<support dir>/audio/`, scsynth `-P`):
+  any local user can write any bytes there through scsynth's open port, so never put code
+  or config in it, and copy a file in before scsynth reads it (samples, incl. SC's bundled
+  `a11wlk01.wav`). README, Security notes.
 
 ## SC environment (this machine)
 - sclang: `/Applications/SuperCollider.app/Contents/MacOS/sclang` (3.14.1)
 - scsynth: `/Applications/SuperCollider.app/Contents/Resources/scsynth`
-- sclang is spawned with `-D` (skip user startup) + a generated minimal conf; `-a` would
-  break the class library (verified — standalone mode excludes it).
+- sclang is spawned with `-D` (daemon mode — it does NOT skip startup files, so sclang
+  gets its own HOME, `run/sclang-home`, emptied every boot) + a generated conf that
+  compiles SCClassLibrary only (`excludeDefaultPaths`: no Extensions dirs, so no
+  sc3-plugins classes); `-a` would break the class library (verified — standalone mode
+  excludes it).
 - OSCdefs must be `.permanent_(true)` or CmdPeriod silently kills the control channel
   (this bug cost an hour — see bootstrap.ts).
 

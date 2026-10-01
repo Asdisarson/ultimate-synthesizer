@@ -10,7 +10,7 @@ describe('resolveAppEnv', () => {
     expect(resolveAppEnv({})).toEqual({
       supportDir: userSupport,
       runDir: join(userSupport, 'run'),
-      recordingsDir: join(userSupport, 'recordings'),
+      audioDir: join(userSupport, 'audio'),
       userDataDir: null,
       controlPort: 47110,
       autoBoot: true,
@@ -21,7 +21,7 @@ describe('resolveAppEnv', () => {
     expect(resolveAppEnv({ USYN_APP_SUPPORT_DIR: '/tmp/usyn-smoke' })).toEqual({
       supportDir: '/tmp/usyn-smoke',
       runDir: '/tmp/usyn-smoke/run',
-      recordingsDir: '/tmp/usyn-smoke/recordings',
+      audioDir: '/tmp/usyn-smoke/audio',
       userDataDir: '/tmp/usyn-smoke/electron',
       controlPort: 0,
       autoBoot: true,

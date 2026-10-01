@@ -87,13 +87,12 @@ return peak/RMS/pitch analysis. Claude hears what it makes.
 ## Security notes
 
 The control channel between Node and sclang (Node's commands to sclang and sclang's replies)
-resists **direct** attacks from other users' processes and from the network: they can't
-share its ports, sniff it or read its token. It is **not** protected against code running as
-you. **scsynth's command port is not protected at all:** any local process, under any user,
-can command scsynth: play sound, feed Node meters and status of its choosing, quit it, and
-write files as you. Writing files as you is a path to code running as you, and so, from the
-next boot on, to the whole Node↔sclang channel, token included (see below). Closing that
-path is tracked separately in #37. What is checked and what is not:
+resists attacks from other users' processes and from the network: they can't share its
+ports, sniff it or read its token. It is **not** protected against code running as you.
+**scsynth's command port is not protected:** any local process, under any user, can command
+scsynth: play sound, feed Node meters and status of its choosing, and quit it. It can no
+longer read or write files as you outside the app's audio dir, and sclang no longer loads
+anything from the places such a write once reached (#37). What is checked and what is not:
 
 - **Node → sclang.** Every control message (`/usyn/evalfile|record|shutdown`) carries a
   random token as its first argument. sclang's control OSCdefs act on a message only if
@@ -131,31 +130,51 @@ path is tracked separately in #37. What is checked and what is not:
   command from any local process of any user, with no token. scsynth has no UDP
   authentication: its `-p` session password applies to TCP only, and this app talks to it
   over UDP. Such a process can:
-  - write arbitrary bytes to any file you can write (`/b_alloc`, `/b_setn`, then `/b_write`
-    with header format `raw`), so that its code runs as you. A shell startup file is one
-    target. SuperCollider's own files are quicker ones, because this app's sclang loads them
-    at every boot:
-    - it runs `~/Library/Application Support/SuperCollider/startup.scd`. sclang is started
-      with `-D`, which is daemon mode and does not skip the startup file;
-    - it compiles every class file in that dir's `Extensions` subdir, and in
-      `/Library/Application Support/SuperCollider/Extensions`, which may also be writable
-      by you. The generated `sclang_conf.yaml` keeps SuperCollider's default class library
-      paths, and those include both dirs.
-
-    Code planted in any of these runs inside the app's sclang from the next boot on. There
-    it can read each boot's token and has the whole Node↔sclang channel;
   - load and start its own synths (`/d_recv`, `/s_new`), including after `usyn-master`,
     where the limiter no longer guards your speakers;
   - free or change the master and every other node (`/n_free`, `/n_set`), or stop scsynth
     (`/quit`);
   - make scsynth send Node messages of its choosing through a `SendReply` synth (any
     command name; replies go to every notified client, Node included), such as
-    `/usyn/meter` or a `/status.reply` whose numbers Node takes as scsynth's status.
+    `/usyn/meter` or a `/status.reply` whose numbers Node takes as scsynth's status;
+  - read and write files, but only in the app's **audio dir**,
+    `~/Library/Application Support/ultimate-synthesizer/audio/` (see the next point). There
+    it can still write any bytes (`/b_alloc`, `/b_setn`, then `/b_write` with header
+    format `raw`). So it can replace or add recordings and sample copies, and fill the
+    disk.
+- **scsynth's files are confined to the audio dir.** scsynth runs with
+  `-P <support dir>/audio/`, which confines every file command (`/b_write`, which
+  recording uses, `/b_read`, `/b_readChannel`, `/b_allocRead`, `/b_allocReadChannel`,
+  `/d_load`, `/d_loadDir`). scsynth doesn't refuse a path outside that dir. It puts the
+  dir in front of the path and drops every `..`, so the result names nothing that exists
+  and the command fails. Its check is a plain string prefix, so the dir is passed with a
+  trailing slash. Without it, a sibling such as `audio-x/` would pass. The audio dir holds
+  only `recordings/` and the sampler's copies of sample files. Nothing in it is read as
+  code or config: the run files (bootstrap, eval scratch file, generated conf, pids,
+  control lockfile) and `settings.json` all live outside it. scsynth can't read a sample
+  where it lies, SuperCollider's bundled `a11wlk01.wav` included, so the sampler copies a
+  sample into the audio dir before it loads it.
+- **sclang loads nothing that another user could have planted.** Before #37, a write
+  through scsynth could plant code that this app's sclang ran at its next boot, and that
+  code had the whole Node↔sclang channel, token included. Every place found is closed:
+  - **Class files.** The generated `sclang_conf.yaml` sets `excludeDefaultPaths` and names
+    the core `SCClassLibrary` dir as its only include path. sclang compiles no class from
+    the user Extensions dir (`~/Library/Application Support/SuperCollider/Extensions`) or
+    the system one (`/Library/Application Support/SuperCollider/Extensions`, which may be
+    writable by you). The engines use core UGens only, so sc3-plugins' classes aren't
+    needed either.
+  - **Startup files.** `-D` (daemon mode) does not skip the user's startup files. At every
+    boot, sclang runs `startup.scd` from `Platform.userConfigDir`, plus a deprecated
+    `startup.rtf`. It also *executes* `archive.sctxar` from `Platform.userAppSupportDir`,
+    because `Archive.read` loads it as code. Both dirs follow `HOME`. So sclang runs with
+    `HOME=<support dir>/run/sclang-home`, which is emptied before every boot. scsynth
+    inherits that `HOME`, so it doesn't load UGen plugins from the user Extensions dir
+    either.
 
-  Today scsynth runs without `-P <restricted-path>`, and sclang runs the startup file and
-  compiles the Extensions dirs. #37 tracks confining scsynth's file commands to the app's own
-  dir (sample files copied in first) and dropping the Extensions dirs from sclang's class
-  path. `-P` would not stop the synth, node or `/quit` commands.
+  What is left: sclang still runs `/Library/Application Support/SuperCollider/startup.rtf`
+  if one exists, and scsynth still loads UGen plugins (`.scx`, such as sc3-plugins) from the
+  system Extensions dir. Only root or that dir's owner can write either, and scsynth can no
+  longer write there for anyone.
 - **Not protected: another process running as you.** It can bind `127.0.0.1:<langPort>`
   with `SO_REUSEADDR` next to sclang's wildcard socket. From then on it receives every
   datagram Node sends to sclang, token included, and sclang receives none. It can also send
@@ -169,22 +188,29 @@ path is tracked separately in #37. What is checked and what is not:
   users for non-root processes, `~/Library` is `0700`, and capturing loopback traffic needs
   root by default (`/dev/bpf*` is `root`-only unless a packet-capture tool has opened it
   up). So another user can't intercept the Node↔sclang channel or read the token
-  *directly*. Indirectly they can: through scsynth's command port they can plant code in
-  sclang's startup file or an Extensions dir (see above). From your next boot on, that code
-  runs as you inside sclang and holds the channel, token included.
+  *directly*. Nor can they get there through scsynth's command port any more: its file
+  commands stay inside the audio dir, which nothing reads as code, and sclang loads nothing
+  from the places such writes once reached (see above).
 - **What the per-boot token limits.** A token stolen during one boot stops working at the
   next boot. It can't forge the next boot's `/usyn/ready`, so it can't pick the scsynth pid
   that the session's `dispose()` kills, or point Node's scsynth traffic elsewhere.
   Rotation doesn't stop the interception itself. Nor does it stop code running inside
-  sclang, such as a planted startup file or Extensions class, which sees every boot's token.
+  sclang, which sees every boot's token.
 
 Evidence: `docs/research/sc-reply-facts.md` on the `research/sc-reply-facts` branch, the
-review notes on issues #5 and #36, and `scsynth -h` (SuperCollider 3.14.1) for `-p` and `-P`.
-For what sclang loads, sclang 3.14.1 was started with this app's flags (`-D -u <port> -l
-<generated conf>`). It posts `Compiling directory` for the system and user Extensions dirs,
-reports `LanguageConfig.excludeDefaultPaths` as `false`, and runs a marker `startup.scd`
-placed in `Platform.userConfigDir` (probed with `HOME` pointed at a scratch dir).
-`sclang -h` describes `-D` as "Enter daemon mode".
+review notes on issues #5, #36 and #37, and `scsynth -h` (SuperCollider 3.14.1) for `-p`
+and `-P`. `-P` was checked against scsynth's source
+(`allocAndRestrictPath` in `server/scsynth/SC_SequencedCommand.cpp`, tag `Version-3.14.1`)
+and by experiment. A raw `/b_write` of `Hi!\n` outside the dir fails with "No such file or
+directory", and its re-rooted path appears in the error. Without the trailing slash, the
+same write into a sibling dir succeeds. For what sclang loads, sclang 3.14.1 was started
+with this app's flags (`-D -u <port> -l <generated conf>`) and `HOME` pointed at a scratch
+dir holding a marker `startup.scd`, a marker `archive.sctxar` and a marker Extensions
+class. With the old conf (`includePaths: []`), all three ran, and 3372 classes compiled
+(sc3-plugins included). With `excludeDefaultPaths` plus the class library, 2264 classes
+compiled and the class was gone, but both startup files still ran. Only the separate
+`HOME` stops those. `src/session.hardening.integration.test.ts` checks all of this
+against real SuperCollider. `sclang -h` describes `-D` as "Enter daemon mode".
 
 ## Roadmap
 

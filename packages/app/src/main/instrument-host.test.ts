@@ -214,7 +214,7 @@ describe('InstrumentHost boot output', () => {
             {
               sclangPath: fakeSclang,
               runDir: join(dir, 'run'),
-              recordingsDir: join(dir, 'recordings'),
+              audioDir: join(dir, 'audio'),
               bootTimeoutMs: 10_000,
             },
             attach,
@@ -245,7 +245,7 @@ describe('InstrumentHost boot output', () => {
           ScSession.create(
             {
               runDir: join(dir, 'run'),
-              recordingsDir: join(dir, 'recordings'),
+              audioDir: join(dir, 'audio'),
               bootTimeoutMs: 10_000,
             },
             attach,
@@ -347,7 +347,7 @@ describe('InstrumentHost session dirs', () => {
       .spyOn(ScSession, 'create')
       .mockImplementation((_opts, attach) => boot.createSession(attach as never) as never)
     try {
-      const host = new InstrumentHost({ runDir: '/tmp/h/run', recordingsDir: '/tmp/h/recordings' })
+      const host = new InstrumentHost({ runDir: '/tmp/h/run', audioDir: '/tmp/h/audio' })
 
       const booted = host.boot()
       await boot.attached
@@ -355,7 +355,7 @@ describe('InstrumentHost session dirs', () => {
       await booted
 
       expect(create).toHaveBeenCalledWith(
-        { runDir: '/tmp/h/run', recordingsDir: '/tmp/h/recordings' },
+        { runDir: '/tmp/h/run', audioDir: '/tmp/h/audio' },
         expect.any(Function),
       )
       await host.dispose()

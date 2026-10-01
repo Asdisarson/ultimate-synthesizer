@@ -124,8 +124,8 @@ Shell state doesn't persist between calls, so every command names the dir inline
 
 ## Sound
 
-Clicking **Boot SC** boots real SuperCollider (recordings land in `.run/app/recordings`). Keep any
-test tone at amplitude ≤ 0.2 and quit SC — or the app — before you finish.
+Clicking **Boot SC** boots real SuperCollider (recordings land in `.run/app/audio/recordings`).
+Keep any test tone at amplitude ≤ 0.2 and quit SC — or the app — before you finish.
 
 ## Common mistakes
 
