@@ -5,6 +5,8 @@ import {
   RESERVED_CONTROLS,
   synthDefNames,
 } from './catalog.js'
+import { ADDITIVE_BODY } from './defs/additive.js'
+import { FM_BODY } from './defs/fm.js'
 import { BAR_BODY, STRING_BODY, TUBE_BODY } from './defs/physical.js'
 import { SUBTRACTIVE_BODY } from './defs/subtractive.js'
 import { WAVETABLE_BODY } from './defs/wavetable.js'
@@ -50,7 +52,9 @@ export const INSTALL_REPLY_PREFIX = 'usyn-defs:'
 /** Hand-written bodies by SynthDef name; an engine without one is not installed yet. */
 const BODIES: Readonly<Record<string, string>> = {
   'usyn-subtractive': SUBTRACTIVE_BODY,
+  'usyn-fm': FM_BODY,
   'usyn-wavetable': WAVETABLE_BODY,
+  'usyn-additive': ADDITIVE_BODY,
   'usyn-phys-string': STRING_BODY,
   'usyn-phys-bar': BAR_BODY,
   'usyn-phys-tube': TUBE_BODY,

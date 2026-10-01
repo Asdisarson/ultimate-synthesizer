@@ -443,7 +443,7 @@ describe('EngineRack: notes', () => {
   })
 
   it('refuses a note on an engine whose SynthDef is not installed', () => {
-    const { rack, port } = playing()
+    const { rack, port } = playing({ synthDefs: ['usyn-subtractive'] })
     rack.select('fm')
     expect(rack.noteOn(60, 100, 'kbd')).toBeNull()
     expect(port.sent).toEqual([])
@@ -1104,7 +1104,7 @@ describe('EngineRack.playNotes', () => {
 
   it('rejects while SC is off, or when the active engine cannot play', async () => {
     await expect(makeRack().playNotes(phrase)).rejects.toThrow(/not running/)
-    const { rack } = playing()
+    const { rack } = playing({ synthDefs: ['usyn-subtractive'] })
     rack.select('fm')
     await expect(rack.playNotes(phrase)).rejects.toThrow(/fm.*usyn-fm/)
   })

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { ENGINES, type EngineDef, getEngine } from './catalog.js'
+import { ADDITIVE_BODY } from './defs/additive.js'
+import { FM_BODY } from './defs/fm.js'
 import { SUBTRACTIVE_BODY } from './defs/subtractive.js'
 import { WAVETABLE_BODY } from './defs/wavetable.js'
 import {
@@ -163,6 +165,57 @@ describe('the wavetable body', () => {
     expect(WAVETABLE_BODY.match(/VOsc\.ar\(/g)).toHaveLength(2)
     expect(WAVETABLE_BODY).toMatch(/RLPF\.ar\(/)
     expect(WAVETABLE_BODY).toMatch(/\.clip\(20, SampleRate\.ir \* 0\.45\)/)
+  })
+})
+
+describe('the FM and additive SynthDefs', () => {
+  const defs = engineSynthDefs()
+
+  it.each([
+    ['usyn-fm', 'fm', FM_BODY],
+    ['usyn-additive', 'additive', ADDITIVE_BODY],
+  ] as const)(
+    '%s is generated for the %s engine from its hand-written body',
+    (name, engine, body) => {
+      const def = defs.find((candidate) => candidate.name === name)
+      expect(def?.engine).toBe(engine)
+      expect(def?.code.startsWith(`SynthDef("${name}", {`)).toBe(true)
+      expect(def?.code).toContain(body)
+    },
+  )
+})
+
+describe.each([
+  ['fm', FM_BODY],
+  ['additive', ADDITIVE_BODY],
+] as const)('the %s body', (engine, body) => {
+  it('uses every param and the bend, mod, gate, amp, pan and out controls — no dead knob', () => {
+    // The generic check above matches the preamble too; this one reads the body alone.
+    const ids = [...getEngine(engine).params.map((p) => p.id), ...ALWAYS_RESERVED, 'bendRange']
+    for (const id of ids) expect(body).toMatch(word(id))
+  })
+
+  it('reads controls through the preamble’s vars, never a backslash symbol', () => {
+    expect(body).not.toContain('\\')
+  })
+
+  it('frees the voice from the ADSR alone: one doneAction, so no other envelope ends a held note', () => {
+    expect(body.match(/doneAction/g)).toEqual(['doneAction'])
+    expect(body).toMatch(
+      /EnvGen\.kr\(Env\.adsr\(attack, decay, sustain, release\), gate, doneAction: 2\)/,
+    )
+  })
+})
+
+describe('the FM body', () => {
+  it('wraps the phase it feeds the carrier: SinOsc is exact only within ±8π, and index 20 + mod 8 reaches 28 rad', () => {
+    expect(FM_BODY).toMatch(/SinOsc\.ar\(pitch, \([^;]*\)\.wrap\(-pi, pi\)\)/)
+  })
+})
+
+describe('the additive body', () => {
+  it('gates every partial at 0.45 × the sample rate, so a high note cannot alias', () => {
+    expect(ADDITIVE_BODY).toMatch(/SampleRate\.ir \* 0\.45/)
   })
 })
 
