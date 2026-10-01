@@ -1,8 +1,8 @@
 import { existsSync } from 'node:fs'
-import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { autoBootEnabled, SettingsStore, settingsPath } from './settings-store.js'
 
 let dir: string
@@ -14,6 +14,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  vi.useRealTimers()
   await rm(dir, { recursive: true, force: true })
 })
 
@@ -133,16 +134,25 @@ describe('SettingsStore', () => {
       const saved = `${JSON.stringify({ version: 1, autoBoot: false, midiInput: 'IAC Bus 1', qwertyOctave: 2 })}\n`
       await writeFile(path, saved)
       await chmod(path, 0o000)
+      const { ino } = await stat(path) // a rename over the file would change it
 
-      const store = await SettingsStore.open(path)
-      expect(store.loadOutcome.status).toBe('unreadable')
-      expect(store.readOnly).toBe(true)
-      // The session still works from memory…
-      expect(store.update({ qwertyOctave: 6 }).qwertyOctave).toBe(6)
-      // …but quitting says the change was not saved, and the user's file survives.
-      await expect(store.flush()).rejects.toThrow(/not saved/)
-
-      await chmod(path, 0o644)
+      try {
+        const store = await SettingsStore.open(path)
+        expect(store.loadOutcome.status).toBe('unreadable')
+        expect(store.readOnly).toBe(true)
+        // The session still works from memory…
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        expect(store.update({ qwertyOctave: 6 }).qwertyOctave).toBe(6)
+        // …past the writer's 250 ms debounce window, the change is still held, unwritten…
+        vi.advanceTimersByTime(250 + 1)
+        await new Promise((resolve) => setImmediate(resolve))
+        expect(await readdir(dir)).toEqual(['settings.json'])
+        expect((await stat(path)).ino).toBe(ino)
+        // …so quitting says it was not saved, and the user's file survives.
+        await expect(store.flush()).rejects.toThrow(/not saved/)
+      } finally {
+        await chmod(path, 0o644)
+      }
       expect(await readFile(path, 'utf8')).toBe(saved)
     },
   )

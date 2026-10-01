@@ -118,6 +118,15 @@ function nextTurn(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve))
 }
 
+/** Records every rename onto `path` from here on — each one replaces the file there. */
+function recordRenamesOnto(path: string): readonly string[] {
+  const renames: string[] = []
+  fsHooks.beforeRename = (from, to) => {
+    if (to === path) renames.push(`${from} -> ${to}`)
+  }
+  return renames
+}
+
 describe('readJsonFile', () => {
   it('returns the defaults, and creates nothing, when the file does not exist', async () => {
     const path = join(dir, 'settings.json')
@@ -253,9 +262,14 @@ describe('openJsonFile', () => {
     expect(await readJson(path)).toEqual({ count: 1 })
   })
 
+  // Both read-only tests run the debounce window out on fake timers: the
+  // timer-driven save is the path every knob move takes, and a writer that
+  // armed it would hand the held value to a write (pending → false) and rename
+  // over the user's file once that write's I/O ran.
   it('never replaces a file it could not read: saves are held and flush rejects', async () => {
     const path = join(dir, 'state.json')
-    await writeFile(path, '{"count": 42, "label": "the user\'s"}')
+    const users = '{"count": 42, "label": "the user\'s"}'
+    await writeFile(path, users)
     fsHooks.beforeReadFile = (read) => {
       if (read === path) throw errnoError('EIO') // a transient read error at load
     }
@@ -270,12 +284,24 @@ describe('openJsonFile', () => {
     expect(writer.readOnly).toBe(true)
 
     fsHooks.beforeReadFile = null
+    const renames = recordRenamesOnto(path)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     writer.save({ count: 1 })
     writer.save({ count: 2 })
-    await expect(writer.flush()).rejects.toThrow(/not saved.*could not be read/)
+    vi.advanceTimersByTime(10 + 1) // past the debounce window
+    await nextTurn()
 
-    expect(await readFile(path, 'utf8')).toBe('{"count": 42, "label": "the user\'s"}')
+    expect(writer.pending).toBe(true) // still held, never handed to a write
+    expect(renames).toEqual([])
+    expect(await readFile(path, 'utf8')).toBe(users)
+
+    await expect(writer.flush()).rejects.toThrow(/not saved.*could not be read/)
+    vi.advanceTimersByTime(10 + 1)
+    await nextTurn()
+
     expect(writer.pending).toBe(true)
+    expect(renames).toEqual([])
+    expect(await readFile(path, 'utf8')).toBe(users)
     // Reported once, not on every knob move.
     expect(onError).toHaveBeenCalledOnce()
   })
@@ -294,9 +320,22 @@ describe('openJsonFile', () => {
     expect(outcome).toMatchObject({ status: 'quarantined', reason: 'corrupt', movedTo: null })
     expect(writer.readOnly).toBe(true)
 
-    fsHooks.beforeRename = null
+    const renames = recordRenamesOnto(path)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     writer.save({ count: 1 })
+    vi.advanceTimersByTime(10 + 1) // past the debounce window
+    await nextTurn()
+
+    expect(writer.pending).toBe(true)
+    expect(renames).toEqual([])
+    expect(await readFile(path, 'utf8')).toBe('{"count": 3,')
+
     await expect(writer.flush()).rejects.toThrow(/not saved.*could not be set aside/)
+    vi.advanceTimersByTime(10 + 1)
+    await nextTurn()
+
+    expect(writer.pending).toBe(true)
+    expect(renames).toEqual([])
     expect(await readFile(path, 'utf8')).toBe('{"count": 3,')
   })
 
