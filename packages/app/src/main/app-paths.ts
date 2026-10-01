@@ -9,7 +9,11 @@ export interface AppEnv {
   readonly recordingsDir: string
   /** Electron `userData` override; null = Electron's default. */
   readonly userDataDir: string | null
-  /** Reserved for auto-boot (D12): `USYN_NO_AUTOBOOT=1` keeps a scripted instance silent. */
+  /**
+   * False when `USYN_NO_AUTOBOOT=1|true` keeps a scripted instance silent — the
+   * environment's veto on auto-boot (D12); settings-store's autoBootEnabled ANDs it
+   * with the saved setting.
+   */
   readonly autoBoot: boolean
 }
 

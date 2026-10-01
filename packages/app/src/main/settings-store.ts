@@ -1,12 +1,8 @@
-import { join, resolve } from 'node:path'
-import {
-  DebouncedJsonWriter,
-  defaultAppSupportDir,
-  type JsonLoadOutcome,
-  readJsonFile,
-} from '@usyn/sc-core'
+import { join } from 'node:path'
+import { DebouncedJsonWriter, type JsonLoadOutcome, readJsonFile } from '@usyn/sc-core'
 import { z } from 'zod'
 import type { AppSettings } from '../shared/ipc-contract.js'
+import { resolveAppEnv } from './app-paths.js'
 
 /** A-row C of octave −1 is MIDI 0; of octave 8, the top key (+16) is MIDI 124. */
 const QWERTY_OCTAVE_MIN = -1
@@ -41,19 +37,23 @@ function defaultSettings(): AppSettings {
   return { version: 1, autoBoot: true, midiInput: null, qwertyOctave: 4 }
 }
 
-/** `settings.json` in the app-support dir; `USYN_APP_SUPPORT_DIR` moves it (hermetic runs). */
+/**
+ * `settings.json` in the instance's support dir — `USYN_APP_SUPPORT_DIR` moves it
+ * (hermetic runs). app-paths.ts is the one parser of that variable.
+ */
 export function settingsPath(env: NodeJS.ProcessEnv = process.env): string {
-  const override = env.USYN_APP_SUPPORT_DIR
-  return join(override ? resolve(override) : defaultAppSupportDir(), 'settings.json')
+  return join(resolveAppEnv(env).supportDir, 'settings.json')
 }
 
-/** Boot SC at launch? The setting, unless `USYN_NO_AUTOBOOT=1|true` keeps a scripted run silent. */
+/**
+ * Boot SC at launch? The setting, unless `USYN_NO_AUTOBOOT=1|true` keeps a scripted
+ * run silent — the veto is app-paths.ts's `autoBoot`, so there is one parser of it.
+ */
 export function autoBootEnabled(
   settings: AppSettings,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  const veto = env.USYN_NO_AUTOBOOT?.toLowerCase()
-  return settings.autoBoot && veto !== '1' && veto !== 'true'
+  return settings.autoBoot && resolveAppEnv(env).autoBoot
 }
 
 /**
