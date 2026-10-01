@@ -93,11 +93,12 @@ ports, sniff it or read its token. It is **not** protected against code running 
 scsynth: play sound, feed Node meters and status of its choosing, and quit it. Since #37,
 the file commands of this app's scsynth reach only the app's audio dir, and the only UGen
 plugins it loads are SuperCollider's core ones, none of which opens a file. So nothing that
-this app's scsynth can write is loaded by sclang or scsynth. **A scsynth of yours that runs
-without `-P` is not confined that way.** Code you evaluate can boot one (`Server.local.boot`),
-and so can the SuperCollider IDE. While one runs, any local user can use it to write any
-file you can write, files that this app loads at its next boot included (see "Not
-protected: a scsynth of yours without `-P`" below). What is checked and what is not:
+this app's scsynth can write is read as code or config by sclang or scsynth. **A scsynth
+of yours that runs without `-P` is not confined that way.** Code you evaluate can boot one
+(`Server.local.boot`), and so can the SuperCollider IDE. While one runs, any local user can
+use it to write any file you can write, files that this app loads at its next boot
+included (see "Not protected: a scsynth of yours without `-P`" below). What is checked and
+what is not:
 
 - **Node → sclang.** Every control message (`/usyn/evalfile|record|shutdown`) carries a
   random token as its first argument. sclang's control OSCdefs act on a message only if
@@ -225,14 +226,15 @@ protected: a scsynth of yours without `-P`" below). What is checked and what is 
   server it boots itself, which has no `-P` (see the next point). `~` expands to
   `run/sclang-home`, and `Buffer.read` on this app's server of a file outside the audio dir
   fails, so copy the file into the audio dir first.
-- **Not protected: a scsynth of yours without `-P`.** Two kinds run outside this app's
-  confinement. The first is a server that code you evaluate boots itself, such as
-  `Server.local.boot` in `sc_eval` or the Code drawer. The second is the server that a
-  SuperCollider IDE you run yourself boots (`s.boot`, port 57110). Both start with
-  SuperCollider's default options: no `-P` and no `-U`, so they also load plugins from the
-  system Extensions dir. Their command ports take OSC from any local process of any user,
-  as this app's does. So while one runs, any local user can write any bytes, as you, to any
-  file you can write (`/b_alloc`, `/b_setn`, then `/b_write` with header format `raw`). A
+- **Not protected: a scsynth of yours without `-P`.** Any scsynth you start without `-P`
+  counts, whether by hand, from another app or from an sclang other than this app's. Two
+  you are likely to run: a server that code you evaluate boots itself, such as
+  `Server.local.boot` in `sc_eval` or the Code drawer, and the server that a SuperCollider
+  IDE you run yourself boots (`s.boot`, port 57110). Both start with SuperCollider's
+  default options: no `-P` and no `-U`, so they also load plugins from the system
+  Extensions dir. Their command ports take OSC from any local process of any user, as this
+  app's does. So while one runs, any local user can write any bytes, as you, to any file
+  you can write (`/b_alloc`, `/b_setn`, then `/b_write` with header format `raw`). A
   server that this app's sclang boots inherits the sandboxed `HOME`, but that only moves
   `~`: an absolute path is written where it points. Among the files it can write are ones
   this app loads at its next boot: `/Library/Application Support/SuperCollider/startup.rtf`,
@@ -259,9 +261,9 @@ protected: a scsynth of yours without `-P`" below). What is checked and what is 
   up). So another user can't intercept the Node↔sclang channel or read the token
   *directly*. Nor can they get there through this app's scsynth any more. Its file commands
   stay inside the audio dir, which nothing reads as code. It loads no plugin that opens
-  files. And nothing it can write is loaded by sclang or scsynth (see above). They still
-  can through a scsynth of yours without `-P`, while one runs (see "Not protected: a
-  scsynth of yours without `-P`" above).
+  files. And nothing it can write is read as code or config by sclang or scsynth (see
+  above). They still can through a scsynth of yours without `-P`, while one runs (see "Not
+  protected: a scsynth of yours without `-P`" above).
 - **What the per-boot token limits.** A token stolen during one boot stops working at the
   next boot. It can't forge the next boot's `/usyn/ready`, so it can't pick the scsynth pid
   that the session's `dispose()` kills, or point Node's scsynth traffic elsewhere.
