@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { existsSync, readdirSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -321,5 +321,44 @@ describe('ScSession hardening (#37)', () => {
     await expect(created).rejects.toThrow(/sclang exited/)
     expect(recordingsDir).toBe(join(audioDir, 'recordings'))
     expect(existsSync(join(audioDir, 'recordings'))).toBe(true)
+  })
+
+  it('refuses the removed recordingsDir option by name, before it writes or spawns anything', async () => {
+    // A caller still passing recordingsDir (and no audioDir) would otherwise boot
+    // with the default audio dir — the real support dir under HOME — and record
+    // there. HOME is a scratch dir here, so a regression can't touch the real one.
+    const home = join(dir, 'home')
+    await mkdir(home)
+    const marker = join(dir, 'spawned.pid')
+    const runDir = join(dir, 'run')
+    const sclangPath = await markerSclang(marker)
+    let attached = false
+
+    try {
+      await withEnv({ HOME: home }, async () => {
+        await expect(
+          ScSession.create(
+            {
+              sclangPath,
+              runDir,
+              recordingsDir: join(dir, 'recordings'),
+              bootTimeoutMs: 2_000,
+            } as never,
+            () => {
+              attached = true
+            },
+          ),
+        ).rejects.toThrow(/recordingsDir.*audioDir/)
+      })
+
+      expect(existsSync(marker)).toBe(false)
+      expect(attached).toBe(false)
+      expect(existsSync(runDir)).toBe(false)
+      expect(existsSync(join(dir, 'recordings'))).toBe(false)
+      expect(readdirSync(home)).toEqual([])
+    } finally {
+      // Only on failure: never leave the fake behind.
+      if (existsSync(marker)) killQuietly(Number(await readFile(marker, 'utf8')))
+    }
   })
 })

@@ -201,6 +201,14 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
 
   private constructor(opts: ScSessionOptions) {
     super()
+    // Removed in #37. Ignored, it would leave audioDir at its default — the real
+    // support dir — so a caller that still passes it (a test, say) would record
+    // there silently. Test files aren't typechecked: for them this is the check.
+    if ('recordingsDir' in opts) {
+      throw new Error(
+        'ScSession: the recordingsDir option was removed; pass audioDir instead (recordings go to <audioDir>/recordings)',
+      )
+    }
     this.sclangPath = findSclang(opts.sclangPath)
     this.numOutputChannels = opts.numOutputChannels ?? 2
     this.runDir = opts.runDir ?? join(defaultAppSupportDir(), 'run')
