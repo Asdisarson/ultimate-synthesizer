@@ -111,6 +111,24 @@ describe('ScServer accepts packets only from the scsynth port', () => {
     await genuine
     expect(frames).toEqual([{ peaks: [0.25], rms: [0.125] }])
   })
+
+  it('dispose() fails a pending request at once, so a later reply from the old port is never taken', async () => {
+    // After scsynth dies its port is free for anyone; a request in flight must
+    // not resolve with whatever arrives from there.
+    let polled: () => void = () => {}
+    const reached = new Promise<void>((resolve) => {
+      polled = resolve
+    })
+    scsynth.on('message', (packet) => {
+      if ('address' in packet && packet.address === '/status') polled()
+    })
+    const pending = server.status(2000)
+    await reached
+    server.dispose()
+    scsynth.send(statusReply(4242), { port: session.port })
+    await expect(pending).rejects.toThrow(/disposed/)
+    expect(server.lastStatus).toBeNull()
+  })
 })
 
 describe('ScServer.sync', () => {

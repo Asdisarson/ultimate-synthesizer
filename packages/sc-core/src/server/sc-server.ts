@@ -69,15 +69,21 @@ interface ScServerEvents {
  * sclang eval instead (see ScSession.eval).
  *
  * The session socket is reachable by any local process, so every listener here
- * takes a packet only from the scsynth address it targets — a stranger can't
- * forge status, meters (SendPeakRMS replies come from scsynth, not sclang) or
- * request replies.
+ * takes a packet only from the scsynth address it targets: a stranger's own
+ * socket can't pose as scsynth for status, meters (SendPeakRMS replies come
+ * from scsynth, not sclang) or request replies. That authenticates the sender,
+ * not the content — scsynth takes commands from any local process, so a
+ * stranger can make the real scsynth emit meters (README, Security notes).
+ * Once scsynth dies its port is anyone's: the session disposes this object on
+ * sclang's /usyn/serverdied, which also fails every request still in flight.
  */
 export class ScServer extends TypedEmitter<ScServerEvents> {
   #pollTimer: NodeJS.Timeout | null = null
   #lastStatus: ServerStatus | null = null
   #nextSyncId = 1
   #meterListener: (packet: DecodedPacket, from: OscSender) => void
+  /** Fails a request in flight; dispose() calls every one. */
+  #inFlight = new Set<(err: Error) => void>()
 
   constructor(
     private readonly udp: OscUdpPort,
@@ -91,11 +97,13 @@ export class ScServer extends TypedEmitter<ScServerEvents> {
     udp.on('message', this.#meterListener)
   }
 
-  /** Unsubscribe from the shared socket and stop polling — MUST be called when a
-   * server generation dies, or reboots stack duplicate listeners per crash. */
+  /** Unsubscribe from the shared socket, stop polling and fail every request in
+   * flight — MUST be called when a server generation dies, or reboots stack
+   * duplicate listeners per crash and a dead scsynth's port stays trusted. */
   dispose(): void {
     this.stopPolling()
     this.udp.off('message', this.#meterListener)
+    for (const fail of [...this.#inFlight]) fail(new Error('scsynth connection disposed'))
     this.removeAllListeners()
   }
 
@@ -118,14 +126,20 @@ export class ScServer extends TypedEmitter<ScServerEvents> {
         cleanup()
         resolve(packet)
       }
-      const timer = setTimeout(() => {
+      const fail = (err: Error) => {
         cleanup()
-        reject(new Error(`no ${replyAddress} reply within ${timeoutMs}ms`))
-      }, timeoutMs)
+        reject(err)
+      }
+      const timer = setTimeout(
+        () => fail(new Error(`no ${replyAddress} reply within ${timeoutMs}ms`)),
+        timeoutMs,
+      )
       const cleanup = () => {
         clearTimeout(timer)
         this.udp.off('message', onMessage)
+        this.#inFlight.delete(fail)
       }
+      this.#inFlight.add(fail)
       this.udp.on('message', onMessage)
       this.send(msg)
     })

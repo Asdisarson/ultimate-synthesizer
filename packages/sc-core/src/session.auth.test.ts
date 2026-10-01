@@ -754,3 +754,132 @@ describe('ScSession.eval racing the end of sclang', () => {
     expect(pendingSizes().every((size) => size === 0)).toBe(true)
   }, 15_000)
 })
+
+/** Resolves on the session's next post line matching `pattern`. */
+function nextPost(session: ScSession, pattern: RegExp): Promise<void> {
+  return new Promise((resolve) => {
+    const onPost = (line: string) => {
+      if (!pattern.test(line)) return
+      session.off('post', onPost)
+      resolve()
+    }
+    session.on('post', onPost)
+  })
+}
+
+const SERVER_DIED_POST = /scsynth died unexpectedly/
+const serverDied = (spawned: Spawned): OscMessage => ({
+  address: '/usyn/serverdied',
+  args: [spawned.token],
+})
+
+/** Longer than one 500 ms /status poll interval. */
+const pollWindow = () => new Promise((resolve) => setTimeout(resolve, 700))
+
+describe('ScSession after sclang reports scsynth died (#5 review note 8)', () => {
+  it('stops trusting scsynth’s port: no polls or knobs go there, and nothing from it is taken', async () => {
+    // Whoever binds the freed port must not be scsynth to Node. The fake keeps
+    // its socket (no close-and-rebind race): it stands in for the squatter.
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const { session, spawned, lang } = await bootReady(scsynth)
+    const died = nextPost(session, SERVER_DIED_POST)
+    await lang.send(serverDied(spawned), spawned.nodePort)
+    await died
+
+    const toOldPort: string[] = []
+    scsynth.socket.on('message', (packet) => {
+      if (!isDecodedBundle(packet)) toOldPort.push(packet.address)
+    })
+    const statuses: number[] = []
+    const meters: number[] = []
+    session.on('status', (status) => statuses.push(status.numSynths))
+    session.on('meter', (meter) => meters.push(meter.peaks[0] ?? 0))
+    scsynth.socket.send(STATUS(4242), { port: spawned.nodePort })
+    scsynth.socket.send(
+      { address: '/usyn/meter', args: [1000, 3, 0.99, 0.9] },
+      { port: spawned.nodePort },
+    )
+    session.setMasterVolume(-6)
+    await pollWindow()
+
+    expect(session.state).toBe('crashed')
+    expect(toOldPort).toEqual([])
+    expect(statuses).toEqual([])
+    expect(meters).toEqual([])
+    expect(session.lastStatus()).toBeNull()
+  }, 15_000)
+
+  it('is terminal: sclang exiting afterwards does not reboot the session behind its owner', async () => {
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const { session, spawned, lang } = await bootReady(scsynth)
+    const states: SessionState[] = []
+    session.on('state', (state) => states.push(state))
+    const died = nextPost(session, SERVER_DIED_POST)
+    await lang.send(serverDied(spawned), spawned.nodePort)
+    await died
+
+    killQuietly(spawned.pid)
+    // The first crash-reboot fires 500 ms after sclang exits.
+    await new Promise((resolve) => setTimeout(resolve, 900))
+    expect(states).toEqual(['crashed'])
+    expect(session.state).toBe('crashed')
+  }, 15_000)
+
+  it('forgets scsynth’s pid, so dispose() never SIGKILLs whoever reuses it', async () => {
+    const reuser: ChildProcess = spawn('sleep', ['60'], { stdio: 'ignore' })
+    const reuserPid = reuser.pid as number
+    cleanups.push(() => killQuietly(reuserPid))
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const boot = await bootFake(scsynth)
+    const spawned = await boot.next()
+    const lang = await Peer.bind(spawned.requestedPort)
+    if (!lang) throw new Error('requested lang port taken')
+    actAsSclang(lang, spawned)
+    // scsynth's pid as sclang reported it; after the death it belongs to another process.
+    await lang.send(ready(spawned, scsynth.port, reuserPid), spawned.nodePort)
+    const session = await boot.created
+
+    const died = nextPost(session, SERVER_DIED_POST)
+    await lang.send(serverDied(spawned), spawned.nodePort)
+    await died
+
+    // The rewrite is asynchronous (and may be caught mid-write): give it up to a second.
+    const readPids = async (): Promise<{ scsynth?: unknown } | null> => {
+      try {
+        return JSON.parse(await readFile(join(dir, 'run', 'pids.json'), 'utf8'))
+      } catch {
+        return null
+      }
+    }
+    let pids = await readPids()
+    for (let i = 0; i < 50 && pids?.scsynth !== null; i++) {
+      await beat()
+      pids = await readPids()
+    }
+    expect(pids).toEqual({ sclang: spawned.pid, scsynth: null })
+    await session.dispose()
+    expect(isPidAlive(reuserPid)).toBe(true)
+    // sclang survived scsynth, so it still got the graceful quit.
+    expect(lang.addresses()).toEqual(['/usyn/shutdown'])
+  }, 15_000)
+
+  it('ignores a forged /usyn/serverdied: a stranger cannot take the session down', async () => {
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const { session, spawned, lang } = await bootReady(scsynth)
+    const outsider = await stranger()
+
+    // The right token (as if leaked) from a port that isn't sclang's…
+    outsider.send(serverDied(spawned), { port: spawned.nodePort })
+    // …and sclang's own port without the token.
+    await lang.send({ address: '/usyn/serverdied', args: [] }, spawned.nodePort)
+    await pollWindow()
+
+    expect(session.state).toBe('ready')
+    expect((await session.status()).numUGens).toBe(7)
+    expect(session.postLog(50)).not.toContainEqual(expect.stringMatching(SERVER_DIED_POST))
+  }, 15_000)
+})

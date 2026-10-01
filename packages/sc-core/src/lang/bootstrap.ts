@@ -11,8 +11,10 @@ import { escapeScString } from './eval-protocol.js'
  * srcID, so a datagram from any other address or port is dropped before the
  * token is compared. Node accepts a reply only from loopback, from the port
  * sclang proved it holds, with the token first (lang-auth.ts); meters come from
- * scsynth and are accepted from the scsynth port only (ScServer). What this
- * does not stop (same-user co-binds) is in the README's Security notes:
+ * scsynth and are accepted from the scsynth port only (ScServer), until
+ * /usyn/serverdied says that port is free for anyone. What this does not stop —
+ * same-user co-binds, and scsynth's own command port, which takes any command
+ * from any local process — is in the README's Security notes:
  *
  *   → sclang: /usyn/evalfile [token, id]              interpret the scratch eval file
  *   → sclang: /usyn/record   [token, id, path, dur]   record master output to WAV
@@ -22,7 +24,7 @@ import { escapeScString } from './eval-protocol.js'
  *   ← Node:   /usyn/master   [token, nodeId, era]     node tree (re)built: boot + after CmdPeriod
  *   ← Node:   /usyn/recstarted [token, id]            the recorder is running
  *   ← Node:   /usyn/recdone  [token, id, path]
- *   ← Node:   /usyn/serverdied [token]
+ *   ← Node:   /usyn/serverdied [token]          scsynth quit or died (ServerQuit); session → crashed
  *   ← Node:   /usyn/meter    [nodeId, replyId, peak/rms pairs]  (scsynth → notified client)
  *
  * Eval code travels via the scratch file (not OSC args): no UDP size ceiling,

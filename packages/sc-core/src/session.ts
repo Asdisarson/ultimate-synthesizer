@@ -158,6 +158,8 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
   #onReady: ((payload: readonly TaggedOscArg[]) => void) | null = null
   #scsynthPort = 0
   #udpWired = false
+  /** pids.json rewritten after scsynth died; dispose() awaits it so its rm can't be undone. */
+  #pidsWrite: Promise<void> = Promise.resolve()
 
   readonly sclangPath: string
   readonly numOutputChannels: number
@@ -365,6 +367,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
       }
     }
     await this.#udp.close()
+    await this.#pidsWrite
     await rm(this.#pidsPath(), { force: true }).catch(() => {})
     this.#setState('disposed')
     this.removeAllListeners()
@@ -502,11 +505,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
       this.#post(`[usyn] SynthDef ${def} failed to install: ${error}`)
     }
 
-    await writeFile(
-      this.#pidsPath(),
-      JSON.stringify({ sclang: proc.pid ?? null, scsynth: this.#scsynthPid }),
-      'utf8',
-    )
+    await this.#writePids()
 
     this.#rebootAttempts = 0
     this.#setState('ready')
@@ -643,9 +642,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
         break
       }
       case '/usyn/serverdied': {
-        if (!this.#disposed && this.#state === 'ready') {
-          this.#post('[usyn] scsynth died unexpectedly')
-        }
+        if (!this.#disposed && this.#state === 'ready') this.#onServerDied()
         break
       }
       default:
@@ -668,6 +665,31 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     })
   }
 
+  /**
+   * sclang reported (token-verified) that scsynth is gone while sclang lives
+   * on — #5 review note 8. scsynth's port is now free for any local process of
+   * any user to bind, so stop trusting it at once: no more /status polls, knob
+   * datagrams or reply listeners there, and no request in flight may take a
+   * reply from it. The pid is no longer ours to SIGKILL either. 'crashed' is
+   * terminal; the owner (app, MCP) replaces the session. sclang keeps its port
+   * and token, so dispose() can still quit it gracefully.
+   */
+  #onServerDied(): void {
+    this.#post('[usyn] scsynth died unexpectedly')
+    this.#server?.dispose()
+    this.#server = null
+    this.#masterNodeId = null
+    this.#scsynthPid = null
+    this.#rejectRecordings(new Error('scsynth died'))
+    this.#pidsWrite = this.#writePids().catch(() => {})
+    this.#setState('crashed', 'scsynth died; boot again to recover')
+  }
+
+  #writePids(): Promise<void> {
+    const pids = { sclang: this.#proc?.pid ?? null, scsynth: this.#scsynthPid }
+    return writeFile(this.#pidsPath(), JSON.stringify(pids), 'utf8')
+  }
+
   #onSclangExit(code: number | null): void {
     this.#pendingEvals.rejectAll(`sclang exited (code ${code})`)
     this.#rejectRecordings(new Error(`sclang exited (code ${code})`))
@@ -678,7 +700,8 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     this.#masterNodeId = null
     // The port died with sclang; anyone may hold it now.
     this.#langPort = null
-    if (this.#disposed || this.#state === 'booting') return
+    // 'crashed' is terminal: its owner replaces the session, so it must not reboot behind them.
+    if (this.#disposed || this.#state === 'booting' || this.#state === 'crashed') return
 
     if (this.#rebootAttempts < MAX_REBOOT_ATTEMPTS) {
       this.#rebootAttempts += 1
