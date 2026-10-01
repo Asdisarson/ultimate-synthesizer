@@ -933,6 +933,60 @@ describe('EngineRack.playNotes', () => {
     expect(port.spawns()).toEqual([])
   })
 
+  /**
+   * Stuck-note safety (D13): whatever way a phrase ends, every voice it still
+   * holds is released while scsynth runs — nothing else will ever release it,
+   * since no key or MIDI source owns a phrase's notes.
+   */
+  it('a phrase that ends with the pedal down still releases its note; the pedal stays down', async () => {
+    const { rack, port } = playing()
+    rack.sustain(true)
+    const played = rack.playNotes([{ note: 57, velocity: 64, start: 0, duration: 0.5 }])
+    await vi.advanceTimersByTimeAsync(600)
+    await expect(played).resolves.toEqual({ engine: 'subtractive', notes: 1, seconds: 0.5 })
+    expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1000, params: RELEASE }])
+    expect(voiceStates(rack)).toEqual([['subtractive', 1000, 'released']])
+    expect(rack.snapshot().sustain).toBe(true)
+    rack.sustain(false) // nothing left for the pedal to release
+    expect(port.sets()).toHaveLength(1)
+  })
+
+  it('a phrase ending under the pedal releases only its own notes, not a player’s', async () => {
+    const { rack, port } = playing()
+    rack.sustain(true)
+    rack.noteOn(48, 100, 'kbd')
+    rack.noteOff(48, 'kbd') // the player's note, held by the pedal
+    const played = rack.playNotes([{ note: 57, velocity: 64, start: 0, duration: 0.5 }])
+    await vi.advanceTimersByTimeAsync(600)
+    await played
+    expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1001, params: RELEASE }])
+    expect(voiceStates(rack)).toEqual([
+      ['subtractive', 1000, 'sustained'],
+      ['subtractive', 1001, 'released'],
+    ])
+  })
+
+  it('a recorder that fails mid-phrase releases the sounding note, plays no more, and rejects', async () => {
+    const { rack, port } = playing()
+    port.record = (opts) => {
+      opts.onStarted?.()
+      return new Promise<RecordingResult>((_, reject) => {
+        setTimeout(() => reject(new Error('rec failed')), 100)
+      })
+    }
+    const played = rack.playNotes(phrase, { capture: true })
+    played.catch(() => {})
+    await vi.advanceTimersByTimeAsync(100)
+    await expect(played).rejects.toThrow(/rec failed/)
+    expect(port.state).toBe('ready') // scsynth still runs: the voice would ring on
+    expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1000, params: RELEASE }])
+    expect(voiceStates(rack)).toEqual([['subtractive', 1000, 'released']])
+    // The phrase's 0.25 s note never starts after playNotes has given up.
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(port.spawns()).toHaveLength(1)
+    expect(port.sent).toHaveLength(2)
+  })
+
   it('locks the phrase to the engine it started on', async () => {
     const { rack, port } = playing({ synthDefs: ['usyn-subtractive', 'usyn-fm'] })
     const played = rack.playNotes(phrase)
