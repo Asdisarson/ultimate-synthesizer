@@ -430,7 +430,7 @@ describe('teardownInstance', () => {
     expect(await pidsFileNow()).toBeNull()
   })
 
-  it('keeps a live scsynth that pids.json gained after it was read (a mid-boot write) for the next boot to reap', async () => {
+  it('keeps listing a live scsynth that pids.json gained after it was read (a mid-boot write), and reports it still alive', async () => {
     const late = await leftBehind('scsynth')
     const { script, tree } = await startTree('graceful', {
       sclang: null,
@@ -441,11 +441,14 @@ describe('teardownInstance', () => {
     await writePids({ sclang: await deadAppPid(), scsynth: null })
 
     const result = await teardownInstance(supportDir, { appCommand: script, deadlineMs: 2_000 })
-    expect(result.leftovers).toEqual([])
     // Re-read after the quit: the scsynth is still running, so its record stays accurate.
     expect(await pidsFileNow()).toEqual({ sclang: null, scsynth: late.pid })
     expect(result.pidsLeft).toEqual({ sclang: null, scsynth: late.pid })
     expect(exited(late)).toBe(false)
+    // Teardown never recorded it, so it never stopped it: reported as still alive (CLI exit 1).
+    expect(result.leftovers).toEqual([
+      expect.objectContaining({ pid: late.pid, role: 'scsynth (pids.json, after the quit)' }),
+    ])
   })
 
   it('removes a pids.json that names only pids already gone', async () => {

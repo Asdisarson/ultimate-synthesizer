@@ -92,7 +92,9 @@ Shell state doesn't persist between calls, so every command names the dir inline
      scsynth. It removes the file when none do. A graceful quit has already removed it. After a
      crash, or a quit that fell back to SIGKILL, the file would otherwise still name stopped pids.
      The next SC boot SIGKILLs every live pid listed there, so it would hit whatever process
-     reused one. The output says whether the file was removed or rewritten.
+     reused one. The output says whether the file was removed or rewritten. A rewritten file
+     means an SC is still running, for example one written mid-boot after teardown read the
+     file. Teardown names it as STILL ALIVE and exits 1.
 
    **The app already crashed?** Teardown still reads `pids.json`. It SIGTERMs the sclang/scsynth
    pids listed there, polls, and SIGKILLs any that are left. A listed pid is touched only if its

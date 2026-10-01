@@ -32,7 +32,8 @@
  * that still run their SC binary, or removed when none do. A graceful quit has
  * removed it already; after a crash or a SIGKILL it would keep naming stopped
  * pids, and the next SC boot SIGKILLs every live pid listed there without
- * checking what runs it — whoever reused one.
+ * checking what runs it — whoever reused one. An SC still listed is still
+ * running, so it is reported with the leftovers (the CLI exits 1).
  */
 import { execFile, spawn } from 'node:child_process'
 import { closeSync, openSync } from 'node:fs'
@@ -254,6 +255,11 @@ export async function teardownInstance(
     app !== null && leftovers.some((entry) => entry.pid === app),
   )
   if (pids.note) notes.push(pids.note)
+  // An SC pids.json still names after the quit (e.g. written mid-boot, after the
+  // recording, so never stopped) is alive: never report "all gone" over it.
+  for (const entry of pids.stillRunning) {
+    if (!leftovers.some((left) => left.pid === entry.pid)) leftovers.push(entry)
+  }
   return {
     appPid: app,
     recorded,
@@ -271,27 +277,39 @@ export async function teardownInstance(
  * was never SC) must not stay listed for another process to reuse. Re-read
  * here, not reused from before the quit: a mid-boot app may have written a
  * fresh scsynth pid since. Kept: each pid that still runs its SC binary (the
- * next boot reaps it). Nothing kept: the file is removed. While the app that
- * owns it is still alive, it is left to that app.
+ * next boot reaps it), also returned in `stillRunning` — a live SC teardown
+ * must report. Nothing kept: the file is removed. While the app that owns it
+ * is still alive, it is left to that app.
  */
 async function settlePidsFile(file, appStillAlive) {
   const pids = await readJson(file)
-  if (pids === null) return { left: null, note: null }
-  if (appStillAlive) return { left: pids, note: 'left run/pids.json to the app, still running' }
+  if (pids === null) return { left: null, stillRunning: [], note: null }
+  if (appStillAlive) {
+    return { left: pids, stillRunning: [], note: 'left run/pids.json to the app, still running' }
+  }
   const left = { sclang: null, scsynth: null }
+  const stillRunning = []
   for (const role of ['sclang', 'scsynth']) {
     const pid = pids[role]
     if (!Number.isInteger(pid) || pid <= 0 || !pidAlive(pid)) continue
-    if (runsScBinary((await commandOf(pid)) ?? '', role)) left[role] = pid
+    const command = await commandOf(pid)
+    if (command === null || !runsScBinary(command, role)) continue
+    left[role] = pid
+    stillRunning.push({ pid, role: `${role} (pids.json, after the quit)`, command })
   }
-  if (left.sclang === null && left.scsynth === null) {
+  if (stillRunning.length === 0) {
     await rm(file, { force: true })
-    return { left: null, note: 'removed run/pids.json (no pid it named still runs SC)' }
+    return {
+      left: null,
+      stillRunning,
+      note: 'removed run/pids.json (no pid it named still runs SC)',
+    }
   }
   await writeFile(file, JSON.stringify(left), 'utf8')
   const kept = ['sclang', 'scsynth'].filter((role) => left[role] !== null)
   return {
     left,
+    stillRunning,
     note: `rewrote run/pids.json to the SC still running (${kept.map((role) => `${role} ${left[role]}`).join(', ')}) — the next SC boot reaps it`,
   }
 }
