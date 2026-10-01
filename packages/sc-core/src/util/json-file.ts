@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, open, readFile, rename, rm } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import type { z } from 'zod'
+import { withFileLock } from './file-lock.js'
 
 /**
  * Small JSON stores (app settings, engine state, presets) that must survive
@@ -9,7 +10,9 @@ import type { z } from 'zod'
  * than overwritten, a file that could not be read or set aside is never
  * overwritten, and a write never leaves a half-written file behind. Stores
  * open their file with `openJsonFile`, which pairs the load with a writer
- * that honours what the load found.
+ * that honours what the load found. A file that more than one process saves
+ * (the engine store) gives its writer a `write` that merges each save into
+ * what is on disk at that moment, under a lock (`mergeJsonFile`).
  */
 
 /** What a read found on disk — the value is usable whatever the outcome. */
@@ -94,6 +97,39 @@ export async function writeJsonFileAtomic(path: string, value: unknown): Promise
   }
 }
 
+/** The lock mergeJsonFile holds on `path`; a reader that must not see a merge half-committed takes it too. */
+export function jsonFileLockPath(path: string): string {
+  return `${path}.lock`
+}
+
+/**
+ * Read-merge-write for a file that more than one process saves. Holding
+ * `<path>.lock` (file-lock.ts), it reads what is on disk now: the defaults
+ * when the file is missing, or when it was bad and has been set aside
+ * (readJsonFile). `merge` builds the next value from that. The value is
+ * written atomically and handed to `written` before the lock is released, so
+ * a commit there is ordered with every other merge on the file. A file that
+ * is there but could not be read or set aside is never replaced: the merge
+ * rejects without calling `merge`.
+ */
+export async function mergeJsonFile<T, V>(
+  path: string,
+  schema: z.ZodType<T>,
+  defaults: () => T,
+  merge: (current: T) => V,
+  written?: (value: V) => void,
+): Promise<V> {
+  return withFileLock(jsonFileLockPath(path), async () => {
+    const { value, outcome } = await readJsonFile(path, schema, defaults)
+    const kept = keptReason(outcome)
+    if (kept !== undefined) throw new Error(`${path} not saved: ${kept}`)
+    const next = merge(value)
+    await writeJsonFileAtomic(path, next)
+    written?.(next)
+    return next
+  })
+}
+
 export interface DebouncedJsonWriterOptions {
   /** Quiet period after the last save before writing. Default 250 ms. */
   readonly debounceMs?: number
@@ -108,6 +144,13 @@ export interface DebouncedJsonWriterOptions {
    * and `flush()` rejects with this reason while anything is unsaved.
    */
   readonly readOnlyReason?: string
+  /**
+   * How a saved value reaches the disk. Default: `writeJsonFileAtomic(path, value)`.
+   * A store whose file other processes also save passes a read-merge-write
+   * here (see mergeJsonFile) and builds what it writes when this runs; the
+   * debounce, the write order, and flush's retries stay the writer's.
+   */
+  readonly write?: (path: string, value: unknown) => Promise<void>
 }
 
 const DEFAULT_DEBOUNCE_MS = 250
@@ -143,6 +186,14 @@ function readOnlyReason(outcome: JsonLoadOutcome): string | undefined {
   if (outcome.status === 'unreadable') {
     return `it could not be read when loaded (${outcome.error.message}), so it is left as it is`
   }
+  return keptReason(outcome)
+}
+
+/** Why a read left a file at the path that a write must not replace; undefined when none did. */
+function keptReason(outcome: JsonLoadOutcome): string | undefined {
+  if (outcome.status === 'unreadable') {
+    return `it could not be read (${outcome.error.message}), so it is left as it is`
+  }
   if (outcome.status === 'quarantined' && outcome.movedTo === null) {
     return `it was ${outcome.reason} and could not be set aside, so it is left as it is`
   }
@@ -168,6 +219,7 @@ export class DebouncedJsonWriter {
   readonly #debounceMs: number
   readonly #onError: (err: Error) => void
   readonly #readOnlyReason: string | undefined
+  readonly #write: (path: string, value: unknown) => Promise<void>
   #reportedReadOnly = false
   /** Saved but not on disk, and no write of it in flight. */
   #pending: Saved | null = null
@@ -180,6 +232,7 @@ export class DebouncedJsonWriter {
     this.path = path
     this.#debounceMs = opts.debounceMs ?? DEFAULT_DEBOUNCE_MS
     this.#readOnlyReason = opts.readOnlyReason
+    this.#write = opts.write ?? writeJsonFileAtomic
     this.#onError =
       opts.onError ?? ((err) => console.error(`[usyn] could not save ${this.path}: ${err.message}`))
   }
@@ -255,7 +308,7 @@ export class DebouncedJsonWriter {
       this.#timer = null
     }
     const write = this.#chain
-      .then(() => writeJsonFileAtomic(this.path, saved.value))
+      .then(() => this.#write(this.path, saved.value))
       .catch((err: unknown) => {
         // Still unsaved — unless a newer save has replaced it.
         if (this.#pending === null && saved.seq === this.#lastSeq) this.#pending = saved

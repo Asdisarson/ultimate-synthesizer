@@ -614,6 +614,205 @@ describe('samples in presets', () => {
   })
 })
 
+describe('two stores on one dir', () => {
+  /** A clock the test moves; `open()` pins every store to NOW otherwise. */
+  function clock(iso: string): { now: () => Date; set: (iso: string) => void } {
+    let current = new Date(iso)
+    return {
+      now: () => current,
+      set: (next) => {
+        current = new Date(next)
+      },
+    }
+  }
+
+  function userNames(store: EngineStore, engine: 'subtractive' | 'fm' = 'subtractive'): string[] {
+    return store.presets(engine).user.map((preset) => preset.name)
+  }
+
+  it('keeps the presets both saved', async () => {
+    const a = await open()
+    const b = await open()
+    a.savePreset('subtractive', 'From A')
+    await a.flush()
+    b.savePreset('subtractive', 'From B')
+    await b.flush()
+    const c = await open()
+    expect(userNames(c)).toEqual(['From A', 'From B'])
+  })
+
+  it('a preset one deletes stays deleted when the other, which still lists it, saves again', async () => {
+    const a = await open()
+    const b = await open()
+    a.savePreset('subtractive', 'From A')
+    await a.flush()
+    b.savePreset('subtractive', 'From B')
+    await b.flush()
+    a.deletePreset('subtractive', 'From A')
+    await a.flush()
+    expect(userNames(b)).toContain('From A') // b has not looked again
+    b.savePreset('subtractive', 'Later')
+    await b.flush()
+    const c = await open()
+    expect(userNames(c)).toEqual(['From B', 'Later'])
+    expect(userNames(b)).toEqual(['From B', 'Later'])
+  })
+
+  it('writes that overlap both land', async () => {
+    const a = await open()
+    const b = await open()
+    a.setParams('subtractive', { cutoff: 500 })
+    a.savePreset('subtractive', 'From A')
+    b.setParams('fm', { index: 9 })
+    b.savePreset('fm', 'From B')
+    await Promise.all([a.flush(), b.flush()])
+    const c = await open()
+    expect(userNames(c)).toEqual(['From A'])
+    expect(userNames(c, 'fm')).toEqual(['From B'])
+    expect(c.params('fm').index).toBe(9)
+    expect(c.params('subtractive').cutoff).toBe(500)
+    expect(c.status('fm')).toEqual({ name: 'From B', factory: false, dirty: false })
+    expect(c.status('subtractive')).toEqual({ name: 'From A', factory: false, dirty: false })
+  })
+
+  it('two saves of one name (any case) keep the newer, whichever lands last', async () => {
+    const aClock = clock('2026-10-01T12:00:02.000Z')
+    const bClock = clock('2026-10-01T12:00:01.000Z')
+    const a = await open({ now: aClock.now })
+    const b = await open({ now: bClock.now })
+    a.setParams('subtractive', { cutoff: 900 })
+    a.savePreset('subtractive', 'Pad')
+    b.setParams('subtractive', { cutoff: 500 })
+    b.savePreset('subtractive', 'PAD')
+    await a.flush()
+    await b.flush()
+    const c = await open()
+    expect(c.presets('subtractive').user).toEqual([
+      expect.objectContaining({
+        name: 'Pad',
+        params: expect.objectContaining({ cutoff: 900 }),
+        updatedAt: '2026-10-01T12:00:02.000Z',
+      }),
+    ])
+  })
+
+  it('a delete never removes a save of that name newer than itself', async () => {
+    const aClock = clock('2026-10-01T12:00:01.000Z')
+    const bClock = clock('2026-10-01T12:00:03.000Z')
+    const a = await open({ now: aClock.now })
+    const b = await open({ now: bClock.now })
+    a.savePreset('subtractive', 'Shared')
+    await a.flush()
+    await b.reloadPresets()
+    b.setParams('subtractive', { cutoff: 700 })
+    b.savePreset('subtractive', 'Shared')
+    await b.flush()
+    aClock.set('2026-10-01T12:00:02.000Z')
+    a.deletePreset('subtractive', 'Shared')
+    await a.flush()
+    const c = await open()
+    expect(c.presets('subtractive').user).toEqual([
+      expect.objectContaining({ name: 'Shared', params: expect.objectContaining({ cutoff: 700 }) }),
+    ])
+  })
+
+  it('a store’s own save replaces the preset it lists, even if its clock reads earlier', async () => {
+    await writeJson(PRESETS_FILE, {
+      version: 1,
+      user: {
+        subtractive: [
+          { name: 'Pad', params: { cutoff: 600 }, updatedAt: '2027-01-01T00:00:00.000Z' },
+        ],
+      },
+    })
+    const store = await open()
+    store.setParams('subtractive', { cutoff: 900 })
+    const saved = store.savePreset('subtractive', 'Pad')
+    expect(saved.updatedAt).toBe('2027-01-01T00:00:00.000Z')
+    expect(store.presets('subtractive').user.map((preset) => preset.params.cutoff)).toEqual([900])
+    await store.flush()
+    const reopened = await open()
+    expect(reopened.presets('subtractive').user.map((preset) => preset.params.cutoff)).toEqual([
+      900,
+    ])
+    reopened.deletePreset('subtractive', 'Pad')
+    await reopened.flush()
+    expect((await open()).presets('subtractive').user).toEqual([])
+  })
+
+  it('reloadPresets brings in what the other saved or deleted, keeping its own unsaved changes', async () => {
+    const a = await open()
+    const b = await open()
+    b.savePreset('subtractive', 'Mine')
+    a.setParams('subtractive', { cutoff: 900 })
+    a.savePreset('subtractive', 'Theirs')
+    await a.flush()
+    expect(userNames(b)).toEqual(['Mine'])
+    expect(await b.reloadPresets()).toEqual({ status: 'loaded' })
+    expect(userNames(b)).toEqual(['Theirs', 'Mine'])
+    b.loadPreset('subtractive', 'theirs')
+    expect(b.params('subtractive').cutoff).toBe(900)
+    b.deletePreset('subtractive', 'Theirs')
+    await b.flush()
+    const c = await open()
+    expect(userNames(c)).toEqual(['Mine'])
+  })
+
+  it('each store writes back only the engines it changed', async () => {
+    const a = await open()
+    const b = await open()
+    a.setParams('fm', { index: 9 })
+    await a.flush()
+    b.setParams('subtractive', { cutoff: 500 })
+    await b.flush()
+    const c = await open()
+    expect(c.params('fm').index).toBe(9)
+    expect(c.params('subtractive').cutoff).toBe(500)
+    // b never adopts a's knobs: its rack plays its own sound.
+    expect(b.params('fm').index).toBe(2)
+  })
+
+  it('the active engine is written only by the store that chose it', async () => {
+    const a = await open()
+    const b = await open()
+    a.setActiveEngine('fm')
+    await a.flush()
+    b.setParams('subtractive', { cutoff: 500 })
+    await b.flush()
+    expect((await open()).activeEngine).toBe('fm')
+    b.setActiveEngine('physical')
+    await b.flush()
+    expect((await open()).activeEngine).toBe('physical')
+  })
+
+  it('two stores changing one engine: the last to write holds that engine’s whole slot', async () => {
+    const a = await open()
+    const b = await open()
+    a.setParams('fm', { index: 9 })
+    await a.flush()
+    b.setParams('fm', { ratio: 3 })
+    await b.flush()
+    const c = await open()
+    expect(c.params('fm')).toMatchObject({ index: 2, ratio: 3 })
+  })
+
+  it('a write waits while another process holds the file’s lock', async () => {
+    const lockPath = join(dir, `${PRESETS_FILE}.lock`)
+    await writeFile(lockPath, JSON.stringify({ pid: process.pid, nonce: 'another-process' }))
+    const store = await open()
+    store.savePreset('subtractive', 'Waits')
+    const flushed = store.flush()
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(existsSync(join(dir, PRESETS_FILE))).toBe(false)
+    await rm(lockPath)
+    await flushed
+    expect(await readJson(PRESETS_FILE)).toMatchObject({
+      user: { subtractive: [{ name: 'Waits' }] },
+    })
+    expect(existsSync(lockPath)).toBe(false)
+  })
+})
+
 describe('dispose', () => {
   it('refuses changes once disposed', async () => {
     const store = await open()

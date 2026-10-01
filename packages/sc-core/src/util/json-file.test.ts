@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import {
   DebouncedJsonWriter,
+  mergeJsonFile,
   openJsonFile,
   readJsonFile,
   writeJsonFileAtomic,
@@ -574,5 +575,104 @@ describe('DebouncedJsonWriter', () => {
     await flushed.settled
     expect(flushed.state).toBe('resolved')
     expect(await readJson(path)).toEqual({ count: 2 })
+  })
+})
+
+describe('DebouncedJsonWriter with a write function', () => {
+  it('hands each write to it instead of writing the file, and retries a failed one on flush', async () => {
+    const path = join(dir, 'state.json')
+    const calls: unknown[] = []
+    let fail = true
+    const writer = new DebouncedJsonWriter(path, {
+      debounceMs: 60_000,
+      onError: () => {},
+      write: async (to, value) => {
+        calls.push({ to, value })
+        if (fail) throw new Error('merge failed')
+      },
+    })
+
+    writer.save({ count: 1 })
+    await expect(writer.flush()).rejects.toThrow('merge failed')
+    expect(writer.pending).toBe(true)
+    fail = false
+    await writer.flush()
+
+    expect(calls).toEqual([
+      { to: path, value: { count: 1 } },
+      { to: path, value: { count: 1 } },
+    ])
+    expect(writer.pending).toBe(false)
+    expect(existsSync(path)).toBe(false)
+  })
+})
+
+describe('mergeJsonFile', () => {
+  const bump = (current: { count: number; label: string }) => ({
+    ...current,
+    count: current.count + 1,
+  })
+
+  it('merges into the defaults when the file is missing, and writes the result', async () => {
+    const path = join(dir, 'sub', 'state.json')
+    const written: unknown[] = []
+    const value = await mergeJsonFile(path, schema, defaults, bump, (next) => {
+      // Still under the lock, so a commit here is ordered with every other merge.
+      expect(existsSync(`${path}.lock`)).toBe(true)
+      written.push(next)
+    })
+    expect(value).toEqual({ count: 1, label: 'default' })
+    expect(written).toEqual([value])
+    expect(await readJson(path)).toEqual(value)
+    expect(existsSync(`${path}.lock`)).toBe(false)
+  })
+
+  it('merges into what is on disk now', async () => {
+    const path = join(dir, 'state.json')
+    await writeFile(path, JSON.stringify({ count: 5, label: 'kept' }), 'utf8')
+    await mergeJsonFile(path, schema, defaults, bump)
+    expect(await readJson(path)).toEqual({ count: 6, label: 'kept' })
+  })
+
+  it('overlapping merges all land: each reads what the one before it wrote', async () => {
+    const path = join(dir, 'state.json')
+    await Promise.all(Array.from({ length: 10 }, () => mergeJsonFile(path, schema, defaults, bump)))
+    expect(await readJson(path)).toEqual({ count: 10, label: 'default' })
+  })
+
+  it('sets a corrupt file aside and merges onto the defaults', async () => {
+    const path = join(dir, 'state.json')
+    await writeFile(path, 'not json', 'utf8')
+    await mergeJsonFile(path, schema, defaults, bump)
+    expect(await readJson(path)).toEqual({ count: 1, label: 'default' })
+    expect((await readdir(dir)).filter((name) => name.includes('.corrupt-'))).toHaveLength(1)
+  })
+
+  it('refuses a file it cannot read, leaving it as it is, and never calls merge', async () => {
+    const path = join(dir, 'state.json')
+    await writeFile(path, JSON.stringify({ count: 5 }), 'utf8')
+    fsHooks.beforeReadFile = (p) => {
+      if (p === path) throw errnoError('EIO')
+    }
+    const merge = vi.fn(bump)
+    await expect(mergeJsonFile(path, schema, defaults, merge)).rejects.toThrow(
+      /not saved.*could not be read.*EIO/,
+    )
+    fsHooks.beforeReadFile = null
+    expect(merge).not.toHaveBeenCalled()
+    expect(await readJson(path)).toEqual({ count: 5 })
+    expect(existsSync(`${path}.lock`)).toBe(false)
+  })
+
+  it('writes nothing when merge throws', async () => {
+    const path = join(dir, 'state.json')
+    await writeFile(path, JSON.stringify({ count: 5 }), 'utf8')
+    await expect(
+      mergeJsonFile(path, schema, defaults, () => {
+        throw new Error('no')
+      }),
+    ).rejects.toThrow('no')
+    expect(await readJson(path)).toEqual({ count: 5 })
+    expect(existsSync(`${path}.lock`)).toBe(false)
   })
 })

@@ -324,6 +324,26 @@ describe('EngineRack.execute presets', () => {
     expect(state.presets.subtractive).toEqual({ name: null, factory: false, dirty: false })
   })
 
+  it('sees the presets another process saved or deleted since the rack’s store last looked', async () => {
+    const other = await openStore()
+    const rack = makeRack({ store: await openStore() })
+    other.setParams('subtractive', { cutoff: 900 })
+    other.savePreset('subtractive', 'From Elsewhere')
+    other.savePreset('subtractive', 'Gone Soon')
+    await other.flush()
+
+    const { presets } = await rack.execute({ op: 'presets', action: 'list' })
+    expect(presets?.user.map((preset) => preset.name)).toEqual(['From Elsewhere', 'Gone Soon'])
+    const { state } = await rack.execute({ op: 'presets', action: 'load', name: 'from elsewhere' })
+    expect(state.params.subtractive.cutoff).toBe(900)
+
+    other.deletePreset('subtractive', 'Gone Soon')
+    await other.flush()
+    await expect(
+      rack.execute({ op: 'presets', action: 'load', name: 'Gone Soon' }),
+    ).rejects.toThrow(/no preset/)
+  })
+
   it('a preset change goes out as a state event', async () => {
     vi.useFakeTimers()
     const rack = makeRack({ store: await openStore() })

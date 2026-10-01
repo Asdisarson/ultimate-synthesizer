@@ -109,8 +109,10 @@ export interface EngineRackOptions {
   /**
    * Where the active engine, each engine's params and the user presets
    * persist. The rack starts from it and writes every change through, so only
-   * the rack may change it (one store per rack). The rack never disposes it:
-   * the owner disposes the rack, then `await store.dispose()` (which flushes).
+   * the rack may change it (one store per rack). Other processes may have
+   * stores open on the same dir; the store merges each write into theirs
+   * (see store.ts). The rack never disposes it: the owner disposes the rack,
+   * then `await store.dispose()` (which flushes).
    * Default: an in-memory store (nothing persists).
    */
   readonly store?: EngineStore
@@ -380,7 +382,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         return { state: this.snapshot(), played }
       }
       case 'presets': {
-        const presets = this.#presets(cmd)
+        const presets = await this.#presets(cmd)
         return { state: this.snapshot(), presets }
       }
       case 'loadSample':
@@ -425,12 +427,14 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   }
 
   /**
-   * The `presets` op on `cmd.engine` (default: the active engine). A load
-   * replaces the engine's whole param set; its live params retune the
-   * sounding voices, the rest wait for the next note.
+   * The `presets` op on `cmd.engine` (default: the active engine). It first
+   * re-reads the presets other processes sharing the store's dir saved or
+   * deleted. A load replaces the engine's whole param set; its live params
+   * retune the sounding voices, the rest wait for the next note.
    */
-  #presets(cmd: Extract<EngineCommand, { op: 'presets' }>): PresetListing {
+  async #presets(cmd: Extract<EngineCommand, { op: 'presets' }>): Promise<PresetListing> {
     const engine = cmd.engine ?? this.#active
+    await this.#store.reloadPresets()
     switch (cmd.action) {
       case 'list':
         return this.#store.presets(engine)

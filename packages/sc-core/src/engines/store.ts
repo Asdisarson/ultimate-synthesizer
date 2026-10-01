@@ -1,7 +1,15 @@
 import { join } from 'node:path'
 import { z } from 'zod'
 import { defaultStateDir } from '../session.js'
-import { type DebouncedJsonWriter, type JsonLoadOutcome, openJsonFile } from '../util/json-file.js'
+import { withFileLock } from '../util/file-lock.js'
+import {
+  type DebouncedJsonWriter,
+  type JsonLoadOutcome,
+  jsonFileLockPath,
+  mergeJsonFile,
+  openJsonFile,
+  readJsonFile,
+} from '../util/json-file.js'
 import {
   ENGINE_IDS,
   ENGINES,
@@ -44,6 +52,28 @@ import {
  * Saves are debounced and atomic; `flush()` / `dispose()` make the last change
  * durable or reject. Reads and changes are synchronous — the rack calls them
  * on every knob move.
+ *
+ * More than one store may have the dir open at once — the app, and a
+ * headless MCP server per Claude session — so a save never writes this
+ * store's snapshot over the file. Each write holds `<file>.lock`, re-reads the
+ * file, merges this store's unsaved changes into it, and writes the result
+ * (mergeJsonFile):
+ *
+ * - presets.json: this store's saves and deletes since its last write are
+ *   replayed onto the presets on disk, by name (any case). Of two saves of
+ *   one name, the newer `updatedAt` wins, whichever lands last. A delete
+ *   removes the preset only if it is no newer than the delete, so it never
+ *   undoes a later save elsewhere, and a preset this store still lists comes
+ *   back only if this store saves it again. A write also takes in what the
+ *   others saved; `reloadPresets()` does that without writing. The rack's
+ *   `presets` op reloads first, because the sync preset reads (`presets`,
+ *   `loadPreset`, `status`) answer from what the store last read.
+ * - state.json: a write replaces only the engines (and the active engine)
+ *   this store changed since its last write; everything else stays as the
+ *   file has it. Two stores changing the same engine: the last to write holds
+ *   that engine's whole slot, so its params never mix with the other's.
+ *   A store never takes in another's state: its rack plays its own sound,
+ *   from what it loaded at open and has changed since.
  */
 
 export const STATE_FILE = 'state.json'
@@ -81,6 +111,19 @@ interface UserPreset {
   readonly updatedAt: string
 }
 
+type UserPresets = Record<EngineId, UserPreset[]>
+
+/** A change to the user presets, kept until a write has merged it into presets.json. */
+type PresetOp =
+  | { readonly kind: 'save'; readonly engine: EngineId; readonly preset: UserPreset }
+  | {
+      readonly kind: 'delete'
+      readonly engine: EngineId
+      readonly name: string
+      /** The preset goes only if it was saved no later than this. */
+      readonly at: string
+    }
+
 const samplePathSchema = z.string().min(1).max(MAX_SAMPLE_PATH)
 const looseRecord = z.record(z.string(), z.unknown())
 
@@ -99,6 +142,9 @@ const presetsFileSchema = z.object({
 })
 type StateFile = z.infer<typeof stateFileSchema>
 type PresetsFile = z.infer<typeof presetsFileSchema>
+
+const emptyStateFile = (): StateFile => ({ version: 1 })
+const emptyPresetsFile = (): PresetsFile => ({ version: 1 })
 
 /** One engine's entry in state.json: each field falls back on its own. */
 const storedEngineSchema = z.object({
@@ -124,7 +170,16 @@ export class EngineStore {
   readonly #now: () => Date
   #active: EngineId
   readonly #slots: Record<EngineId, EngineSlot>
-  readonly #user: Record<EngineId, UserPreset[]>
+  /** The user presets as this store sees them: the file as last read or written, plus #presetOps. */
+  #user: UserPresets
+  /** Preset changes not yet merged into presets.json, in order (on-disk stores only). */
+  #presetOps: PresetOp[] = []
+  /** Change counter: what a state write took in is cleared only if nothing changed it since. */
+  #changes = 0
+  /** Engines changed since the last state write, each with its latest change. */
+  readonly #changedEngines = new Map<EngineId, number>()
+  /** The latest change of the active engine since the last state write; 0 = none. */
+  #activeChange = 0
   #disposing: Promise<void> | null = null
 
   private constructor(init: {
@@ -151,20 +206,29 @@ export class EngineStore {
     dir: string = defaultStateDir(),
     opts: EngineStoreOptions = {},
   ): Promise<EngineStore> {
+    // Each writer merges into its file when it writes, from the store built below.
+    let store: EngineStore | null = null
+    const writeWith =
+      (write: (self: EngineStore, path: string) => Promise<void>) =>
+      (path: string): Promise<void> => {
+        if (!store) return Promise.reject(new Error('the engine store is not open yet'))
+        return write(store, path)
+      }
     const writerOpts = { debounceMs: opts.debounceMs, onError: opts.onError }
     const presets = await openJsonFile(
       join(dir, PRESETS_FILE),
       presetsFileSchema,
-      (): PresetsFile => ({ version: 1 }),
-      writerOpts,
+      emptyPresetsFile,
+      {
+        ...writerOpts,
+        write: writeWith((self, path) => self.#writePresets(path)),
+      },
     )
-    const state = await openJsonFile(
-      join(dir, STATE_FILE),
-      stateFileSchema,
-      (): StateFile => ({ version: 1 }),
-      writerOpts,
-    )
-    return new EngineStore({
+    const state = await openJsonFile(join(dir, STATE_FILE), stateFileSchema, emptyStateFile, {
+      ...writerOpts,
+      write: writeWith((self, path) => self.#writeState(path)),
+    })
+    store = new EngineStore({
       dir,
       loadOutcome: { state: state.outcome, presets: presets.outcome },
       stateWriter: state.writer,
@@ -173,6 +237,7 @@ export class EngineStore {
       state: state.value,
       presets: presets.value,
     })
+    return store
   }
 
   /** A store that starts from the defaults and never touches the disk (tests, scratch racks). */
@@ -183,8 +248,8 @@ export class EngineStore {
       stateWriter: null,
       presetsWriter: null,
       now: opts.now ?? (() => new Date()),
-      state: { version: 1 },
-      presets: { version: 1 },
+      state: emptyStateFile(),
+      presets: emptyPresetsFile(),
     })
   }
 
@@ -211,7 +276,8 @@ export class EngineStore {
     this.#assertOpen()
     getEngine(engine)
     this.#active = engine
-    this.#saveState()
+    this.#activeChange = ++this.#changes
+    this.#stateWriter?.save(null)
   }
 
   /** Merge `params` into the engine's set — unknown ids dropped, values clamped. */
@@ -219,7 +285,7 @@ export class EngineStore {
     this.#assertOpen()
     const slot = this.#slot(engine)
     slot.params = normalizeParams(getEngine(engine), { ...slot.params, ...params })
-    this.#saveState()
+    this.#saveState(engine)
   }
 
   /** Remember the sample a sample engine plays (null = the default sample). Loading it is the caller's job. */
@@ -228,7 +294,7 @@ export class EngineStore {
     const def = getEngine(engine)
     if (!playsSamples(def)) throw new Error(`engine '${engine}' does not play samples`)
     this.#slot(engine).samplePath = path === null ? null : samplePathSchema.parse(path)
-    this.#saveState()
+    this.#saveState(engine)
   }
 
   status(engine: EngineId): PresetStatus {
@@ -244,6 +310,7 @@ export class EngineStore {
     }
   }
 
+  /** The engine's presets as this store last read them (see `reloadPresets`). */
   presets(engine: EngineId): PresetListing {
     const def = getEngine(engine)
     return {
@@ -252,6 +319,31 @@ export class EngineStore {
       user: this.#user[engine].map(userEntry),
       current: this.status(engine),
     }
+  }
+
+  /**
+   * Re-read presets.json to take in what other stores saved or deleted since
+   * this one last read or wrote it, keeping this store's unsaved changes on
+   * top. Resolves with what the read found; a file it could not read (or a
+   * bad one it could not set aside) leaves the presets as they were. Null,
+   * with nothing read, for an in-memory store or read-only presets.
+   */
+  async reloadPresets(): Promise<JsonLoadOutcome | null> {
+    const writer = this.#presetsWriter
+    if (!writer || writer.readOnly) return null
+    // Under the merge lock, so a read never lands between a write and its commit.
+    return withFileLock(jsonFileLockPath(writer.path), async () => {
+      const { value, outcome } = await readJsonFile(
+        writer.path,
+        presetsFileSchema,
+        emptyPresetsFile,
+      )
+      const kept =
+        outcome.status === 'unreadable' ||
+        (outcome.status === 'quarantined' && outcome.movedTo === null)
+      if (!kept) this.#user = applyPresetOps(normalizeUserPresets(value.user), this.#presetOps)
+      return outcome
+    })
   }
 
   /**
@@ -268,7 +360,7 @@ export class EngineStore {
     slot.params = { ...entry.params }
     if (entry.samplePath !== undefined) slot.samplePath = entry.samplePath
     slot.preset = entry.name
-    this.#saveState()
+    this.#saveState(engine)
     return entry
   }
 
@@ -288,19 +380,17 @@ export class EngineStore {
     }
     this.#assertPresetsWritable()
     const slot = this.#slot(engine)
+    const replaced = this.#user[engine].find((candidate) => sameName(candidate.name, clean))
     const preset: UserPreset = {
       name: clean,
       params: { ...slot.params },
       ...(playsSamples(def) && slot.samplePath !== null ? { samplePath: slot.samplePath } : {}),
-      updatedAt: this.#now().toISOString(),
+      // Never older than the preset it replaces, so the merge keeps this save over it.
+      updatedAt: latest(this.#now().toISOString(), replaced?.updatedAt),
     }
-    const list = this.#user[engine]
-    const index = list.findIndex((candidate) => sameName(candidate.name, clean))
-    if (index === -1) list.push(preset)
-    else list[index] = preset
+    this.#changePresets({ kind: 'save', engine, preset })
     slot.preset = clean
-    this.#savePresets()
-    this.#saveState()
+    this.#saveState(engine)
     return userEntry(preset)
   }
 
@@ -314,15 +404,18 @@ export class EngineStore {
         `'${clean}' is a factory preset of ${engine}, and factory presets are read-only`,
       )
     }
-    const list = this.#user[engine]
-    const index = list.findIndex((candidate) => sameName(candidate.name, clean))
-    if (index === -1) throw new Error(`engine '${engine}' has no user preset '${clean}'`)
+    const doomed = this.#user[engine].find((candidate) => sameName(candidate.name, clean))
+    if (!doomed) throw new Error(`engine '${engine}' has no user preset '${clean}'`)
     this.#assertPresetsWritable()
-    const [removed] = list.splice(index, 1)
+    this.#changePresets({
+      kind: 'delete',
+      engine,
+      name: doomed.name,
+      at: latest(this.#now().toISOString(), doomed.updatedAt),
+    })
     const slot = this.#slot(engine)
-    if (removed && slot.preset !== null && sameName(slot.preset, removed.name)) slot.preset = null
-    this.#savePresets()
-    this.#saveState()
+    if (slot.preset !== null && sameName(slot.preset, doomed.name)) slot.preset = null
+    this.#saveState(engine)
   }
 
   /** Write anything unsaved now; resolves once both files hold the latest, else rejects. */
@@ -371,32 +464,69 @@ export class EngineStore {
     )
   }
 
-  #saveState(): void {
-    this.#stateWriter?.save({
-      version: 1,
-      activeEngine: this.#active,
-      engines: Object.fromEntries(
-        ENGINE_IDS.map((engine) => {
-          const { params, preset, samplePath } = this.#slot(engine)
-          return [
-            engine,
-            { params: { ...params }, preset, ...(samplePath !== null ? { samplePath } : {}) },
-          ]
-        }),
-      ),
-    })
+  /** Apply a preset change here and now, and keep it for the next presets.json merge. */
+  #changePresets(op: PresetOp): void {
+    this.#user = applyPresetOps(this.#user, [op])
+    if (!this.#presetsWriter) return
+    this.#presetOps.push(op)
+    this.#presetsWriter.save(null) // the merge builds what it writes when it runs
   }
 
-  #savePresets(): void {
-    this.#presetsWriter?.save({
-      version: 1,
-      user: Object.fromEntries(
-        ENGINE_IDS.filter((engine) => this.#user[engine].length > 0).map((engine) => [
-          engine,
-          this.#user[engine].map((preset) => ({ ...preset, params: { ...preset.params } })),
-        ]),
-      ),
-    })
+  #saveState(engine: EngineId): void {
+    this.#changedEngines.set(engine, ++this.#changes)
+    this.#stateWriter?.save(null) // the merge builds what it writes when it runs
+  }
+
+  /** The presets writer's write: replay this store's unsaved preset changes onto presets.json. */
+  async #writePresets(path: string): Promise<void> {
+    let merged: UserPresets | null = null
+    let replayed = 0
+    await mergeJsonFile(
+      path,
+      presetsFileSchema,
+      emptyPresetsFile,
+      (current) => {
+        replayed = this.#presetOps.length
+        merged = applyPresetOps(normalizeUserPresets(current.user), this.#presetOps)
+        return presetsFileValue(merged)
+      },
+      () => {
+        if (!merged) return
+        // Changes made while the write ran stay queued for the next one.
+        this.#presetOps = this.#presetOps.slice(replayed)
+        this.#user = applyPresetOps(merged, this.#presetOps)
+      },
+    )
+  }
+
+  /** The state writer's write: the engines this store changed, over what state.json holds. */
+  async #writeState(path: string): Promise<void> {
+    let changed = new Map<EngineId, number>()
+    let activeChange = 0
+    await mergeJsonFile(
+      path,
+      stateFileSchema,
+      emptyStateFile,
+      (current) => {
+        changed = new Map(this.#changedEngines)
+        activeChange = this.#activeChange
+        const onDisk = storedSlots(current.engines)
+        const active =
+          activeChange === 0 && isEngineId(current.activeEngine)
+            ? current.activeEngine
+            : this.#active
+        return stateFileValue(active, (engine) =>
+          changed.has(engine) ? this.#slot(engine) : (onDisk[engine] ?? this.#slot(engine)),
+        )
+      },
+      () => {
+        // Cleared only if nothing changed it while the write ran.
+        for (const [engine, change] of changed) {
+          if (this.#changedEngines.get(engine) === change) this.#changedEngines.delete(engine)
+        }
+        if (this.#activeChange === activeChange) this.#activeChange = 0
+      },
+    )
   }
 }
 
@@ -426,23 +556,90 @@ function userEntry(preset: UserPreset): PresetEntry {
   }
 }
 
-/** Each catalog engine's slot from state.json's `engines`, field by field. */
+function stateFileValue(active: EngineId, slotOf: (engine: EngineId) => EngineSlot): StateFile {
+  return {
+    version: 1,
+    activeEngine: active,
+    engines: Object.fromEntries(
+      ENGINE_IDS.map((engine) => {
+        const { params, preset, samplePath } = slotOf(engine)
+        return [
+          engine,
+          { params: { ...params }, preset, ...(samplePath !== null ? { samplePath } : {}) },
+        ]
+      }),
+    ),
+  }
+}
+
+function presetsFileValue(user: Readonly<UserPresets>): PresetsFile {
+  return {
+    version: 1,
+    user: Object.fromEntries(
+      ENGINE_IDS.filter((engine) => user[engine].length > 0).map((engine) => [
+        engine,
+        user[engine].map((preset) => ({ ...preset, params: { ...preset.params } })),
+      ]),
+    ),
+  }
+}
+
+/**
+ * Preset changes replayed in order onto `base` (which is left as it is), by
+ * name in any case. A save replaces a preset of its name unless that one is
+ * newer, and otherwise joins the end of the list. A delete removes a preset
+ * of its name that is no newer than the delete.
+ */
+function applyPresetOps(base: Readonly<UserPresets>, ops: readonly PresetOp[]): UserPresets {
+  const result = Object.fromEntries(
+    ENGINE_IDS.map((engine) => [engine, [...base[engine]]]),
+  ) as unknown as UserPresets
+  for (const op of ops) {
+    const list = result[op.engine]
+    const name = op.kind === 'save' ? op.preset.name : op.name
+    const index = list.findIndex((preset) => sameName(preset.name, name))
+    const current = list[index]
+    if (op.kind === 'save') {
+      if (!current) list.push(op.preset)
+      else if (savedAt(current.updatedAt) <= savedAt(op.preset.updatedAt)) list[index] = op.preset
+    } else if (current && savedAt(current.updatedAt) <= savedAt(op.at)) {
+      list.splice(index, 1)
+    }
+  }
+  return result
+}
+
+/** state.json's entries for catalog engines, each normalized on its own; an unusable entry is absent. */
+function storedSlots(raw: unknown): Partial<Record<EngineId, EngineSlot>> {
+  const engines = looseRecord.safeParse(raw)
+  const slots: Partial<Record<EngineId, EngineSlot>> = {}
+  if (!engines.success) return slots
+  for (const engine of ENGINES) {
+    if (!Object.hasOwn(engines.data, engine.id)) continue
+    const entry = storedEngineSchema.safeParse(engines.data[engine.id])
+    if (!entry.success) continue
+    slots[engine.id] = {
+      params: normalizeParams(engine, entry.data.params),
+      preset: entry.data.preset,
+      samplePath: playsSamples(engine) ? (entry.data.samplePath ?? null) : null,
+    }
+  }
+  return slots
+}
+
+/** Each catalog engine's slot from state.json's `engines`, with stale preset references forgotten. */
 function normalizeSlots(
   raw: unknown,
   user: Readonly<Record<EngineId, readonly UserPreset[]>>,
 ): Record<EngineId, EngineSlot> {
-  const engines = looseRecord.safeParse(raw)
+  const stored = storedSlots(raw)
   const slots = {} as Record<EngineId, EngineSlot>
   for (const engine of ENGINES) {
-    const entry =
-      engines.success && Object.hasOwn(engines.data, engine.id)
-        ? storedEngineSchema.safeParse(engines.data[engine.id])
-        : null
-    const stored = entry?.success ? entry.data : { params: {}, preset: null, samplePath: undefined }
+    const slot = stored[engine.id]
     slots[engine.id] = {
-      params: normalizeParams(engine, stored.params),
-      preset: knownPreset(engine, stored.preset, user[engine.id]),
-      samplePath: playsSamples(engine) ? (stored.samplePath ?? null) : null,
+      params: slot?.params ?? normalizeParams(engine, {}),
+      preset: knownPreset(engine, slot?.preset ?? null, user[engine.id]),
+      samplePath: slot?.samplePath ?? null,
     }
   }
   return slots
@@ -467,10 +664,10 @@ function knownPreset(
  * dropped, params normalized, case-only duplicates collapsed to the newest, and
  * a user preset a factory preset now shadows renamed rather than lost.
  */
-function normalizeUserPresets(raw: unknown): Record<EngineId, UserPreset[]> {
+function normalizeUserPresets(raw: unknown): UserPresets {
   const byEngine = Object.fromEntries(
     ENGINE_IDS.map((engine) => [engine, []]),
-  ) as unknown as Record<EngineId, UserPreset[]>
+  ) as unknown as UserPresets
   const user = looseRecord.safeParse(raw)
   if (!user.success) return byEngine
   for (const engine of ENGINES) {
@@ -495,16 +692,23 @@ function normalizeUserPresets(raw: unknown): Record<EngineId, UserPreset[]> {
       }
       const twin = kept.findIndex((candidate) => sameName(candidate.name, name))
       if (twin === -1) kept.push(preset)
-      else if (savedAt(preset) > savedAt(kept[twin] as UserPreset)) kept[twin] = preset
+      else if (savedAt(preset.updatedAt) > savedAt((kept[twin] as UserPreset).updatedAt)) {
+        kept[twin] = preset
+      }
     }
     byEngine[engine.id] = unshadow(engine, kept)
   }
   return byEngine
 }
 
-function savedAt(preset: UserPreset): number {
-  const time = Date.parse(preset.updatedAt)
+function savedAt(iso: string): number {
+  const time = Date.parse(iso)
   return Number.isNaN(time) ? Number.NEGATIVE_INFINITY : time
+}
+
+/** The later of two ISO timestamps (`b` may be absent). */
+function latest(a: string, b: string | undefined): string {
+  return b !== undefined && savedAt(b) > savedAt(a) ? b : a
 }
 
 /** Rename each user preset whose name a factory preset holds: "Name (user)", "Name (user 2)"… */
