@@ -381,6 +381,11 @@ describe('catalog drift', () => {
     })
     const store = await open()
     expect(store.status('subtractive')).toEqual({ name: null, factory: false, dirty: false })
+    // Forgotten, not just hidden: the next save writes no reference to it.
+    store.setParams('subtractive', { cutoff: 901 })
+    await store.flush()
+    const engines = (await readJson(STATE_FILE)).engines as Record<string, { preset: unknown }>
+    expect(engines.subtractive?.preset).toBeNull()
   })
 
   it('renames a user preset that a factory preset now shadows, instead of losing it', async () => {
@@ -530,6 +535,8 @@ describe('presets', () => {
     expect(store.status('subtractive')).toEqual({ name: null, factory: false, dirty: false })
     expect(store.params('subtractive').cutoff).toBe(900)
     await store.dispose()
+    const engines = (await readJson(STATE_FILE)).engines as Record<string, { preset: unknown }>
+    expect(engines.subtractive?.preset).toBeNull()
     const reopened = await open()
     expect(reopened.presets('subtractive').user).toEqual([])
     expect(reopened.status('subtractive').name).toBeNull()
