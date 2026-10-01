@@ -211,6 +211,14 @@ describe('the FM body', () => {
   it('wraps the phase it feeds the carrier: SinOsc is exact only within ±8π, and index 20 + mod 8 reaches 28 rad', () => {
     expect(FM_BODY).toMatch(/SinOsc\.ar\(pitch, \([^;]*\)\.wrap\(-pi, pi\)\)/)
   })
+
+  it('blocks DC on the carrier before the envelope, with coef 0.999 (≈ 7–8 Hz corner) so low bass keeps its fundamental', () => {
+    // Feedback, or a ratio moved on a held note, puts a sideband on 0 Hz. The
+    // default coef 0.995 would cut at ≈ 35–38 Hz; the integration tests can't
+    // tell the two apart, so this pins it.
+    expect(FM_BODY).toMatch(/var carrier = LeakDC\.ar\(SinOsc\.ar\(pitch, [^;]*\), 0\.999\);/)
+    expect(FM_BODY).toMatch(/Pan2\.ar\(carrier \* env/)
+  })
 })
 
 describe('the additive body', () => {

@@ -2,8 +2,9 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { analyzeWavFile, type WavAnalysis } from '../audio/analyze.js'
+import { analyzeWavData, type WavAnalysis } from '../audio/analyze.js'
 import type { SpectralSummary } from '../audio/spectrum.js'
+import { decodeWav, type WavData } from '../audio/wav.js'
 import { OscUdpPort } from '../osc/udp.js'
 import { ScServer } from '../server/sc-server.js'
 import { isPidAlive, ScSession } from '../session.js'
@@ -13,8 +14,9 @@ import { EngineRack, midiToFreq, type RackVoice } from './rack.js'
  * The FM engine played through the EngineRack on real SuperCollider
  * (SC_INTEGRATION=1), one boot for the file. Its signature: phase modulation at
  * a whole-number ratio keeps every sideband on a harmonic of the note, while
- * the index widens the spectrum. Sound: one voice at a time, A3 at velocity 64
- * (amp ≈ 0.15), about 12 s in all.
+ * the index widens the spectrum — and no setting leaves a DC offset on the
+ * output. Sound: one voice at a time, A3 at velocity 64 (amp ≈ 0.15), about
+ * 20 s in all.
  */
 
 let dir: string
@@ -115,6 +117,11 @@ async function holding<T>(source: string, body: () => Promise<T>): Promise<T> {
 interface Take {
   readonly analysis: WavAnalysis
   readonly spectrum: SpectralSummary
+  /**
+   * Channel 0's mean over its peak: the DC share of the output. The analyzer's
+   * spectrum drops the DC bin, so this is the only metric that sees an offset.
+   */
+  readonly dcRatio: number
 }
 
 /** One second of the master output, analyzed against the note's known f0. */
@@ -123,13 +130,34 @@ async function take(name: string): Promise<Take> {
   // rack's /n_set is in place before the recorder (via sclang) starts.
   await probe.sync()
   const { path } = await session.record({ seconds: 1, name })
+  const buf = await readFile(path)
+  const data = decodeWav(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength))
   // record() analyzes without an f0, which leaves harmonicity and evenOddRatio null.
-  const analysis = await analyzeWavFile(path, { f0Hz: F0 })
+  const analysis = analyzeWavData(data, { f0Hz: F0 })
   expect(analysis.silent).toBe(false)
   expect(analysis.clipped).toBe(false)
   expect(analysis.spectrum).toBeDefined()
-  return { analysis, spectrum: analysis.spectrum as SpectralSummary }
+  return {
+    analysis,
+    spectrum: analysis.spectrum as SpectralSummary,
+    dcRatio: channelZeroDcRatio(data),
+  }
 }
+
+/** Channel 0's mean / peak; the samples are interleaved, so it strides by the channel count. */
+function channelZeroDcRatio({ samples, channels, frames }: WavData): number {
+  let sum = 0
+  let peak = 0
+  for (let frame = 0; frame < frames; frame++) {
+    const sample = samples[frame * channels] as number
+    sum += sample
+    peak = Math.max(peak, Math.abs(sample))
+  }
+  return peak > 0 ? sum / frames / peak : 0
+}
+
+/** Let `ms` pass: long enough here to clear the rack's 16 ms knob window (param-coalescer.ts). */
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 const metric = (value: number | null): number => {
   expect(value).not.toBeNull()
@@ -219,6 +247,55 @@ describe('the FM engine through the EngineRack (real SuperCollider)', () => {
       metric(held.spectrum.spreadHz) / metric(decayed.spectrum.spreadHz),
     ).toBeGreaterThanOrEqual(2)
   })
+
+  it('the index envelope starts every note bright and fades it over modDecay', async () => {
+    // A fresh note per take: the index envelope has no gate, so an /n_set never
+    // retriggers it, and modDecay must reach the voice in its /s_new.
+    rack.setParams({ index: 6, indexEnv: 1, modDecay: 10 })
+    const slow = await holding('index-env-slow', () => take('fm-index-env-slow'))
+    rack.setParams({ modDecay: 0.05 })
+    const fast = await holding('index-env-fast', () => take('fm-index-env-fast'))
+    rack.setParams({ indexEnv: 0 })
+    const full = await holding('index-env-full', () => take('fm-index-env-full'))
+    rack.setParams({ index: STEADY.index, indexEnv: STEADY.indexEnv, modDecay: STEADY.modDecay })
+    const spread = ({ spectrum }: Take) => metric(spectrum.spreadHz)
+    // An envelope stuck at 0 (never bright) or at 1 (never fading) reads the same
+    // both ways. SC 3.14.1: 362 vs 6.8 Hz.
+    expect(spread(slow) / spread(fast)).toBeGreaterThanOrEqual(2)
+    // Bright from the start: a second into a 10 s fade the index is still most of
+    // the knob's (0.90 of the full index's spread). An envelope that rises over
+    // modDecay instead — Env.perc's arguments swapped — reads 0.34, yet still
+    // passes the check above (3.1×).
+    expect(spread(slow) / spread(full)).toBeGreaterThanOrEqual(0.5)
+  })
+
+  it('full feedback puts no DC on the output: channel 0 mean < 1% of its peak', async () => {
+    // A saw-like modulator breaks the odd symmetry that keeps sine-on-sine PM at
+    // zero mean: without the voice's DC blocker this reads 13% (defs/fm.ts).
+    rack.setParams({ feedback: 1 })
+    const fed = await holding('feedback-dc', () => take('fm-feedback-dc'))
+    rack.setParams({ feedback: STEADY.feedback })
+    expect(Math.abs(fed.dcRatio)).toBeLessThan(0.01)
+  })
+
+  // Back at ratio 1 after a detour, the modulator sits at some phase φ from the
+  // carrier, and the n = −1 sideband lands on 0 Hz at J1(index)·sin φ. φ turns at
+  // 0.37 × 220 Hz ≈ 81 Hz through the detour, so three lengths keep a lucky φ ≈ 0
+  // from passing a voice that does not block DC (without it: 56%, 26%, 57%).
+  it.each([137, 263, 411])(
+    'a %i ms ratio detour on a held note leaves no DC: back at ratio 1, channel 0 mean < 1% of its peak',
+    async (detourMs) => {
+      const back = await holding(`ratio-detour-${detourMs}`, async () => {
+        rack.setParams({ ratio: 1.37 })
+        await probe.sync()
+        await pause(detourMs)
+        rack.setParams({ ratio: STEADY.ratio })
+        await pause(100)
+        return take(`fm-ratio-detour-${detourMs}`)
+      })
+      expect(Math.abs(back.dcRatio)).toBeLessThan(0.01)
+    },
+  )
 
   it('disposes cleanly, leaving no SC processes behind', async () => {
     const pids = JSON.parse(await readFile(join(dir, 'run', 'pids.json'), 'utf8')) as {
