@@ -194,7 +194,12 @@ type InstallerStatus =
  * pushed at boot: every voice spawns with the rack's full current params, and
  * a knob `/n_set`s its engine group to retune the voices already sounding.
  *
- * Voices end only by `/n_end` (Panic/CmdPeriod included). A new scsynth
+ * Voices end only by `/n_end` (Panic/CmdPeriod included). Releases go out the
+ * moment they happen, however soon after the spawn: a note-off in the same
+ * tick as its note-on (a tap, a 1 ms `playNotes` note) reaches scsynth before
+ * the synth's first block, and every engine SynthDef's gate latch
+ * (synthdefs.ts, GATE_LATCH) still opens and then releases its envelope, so
+ * that voice frees and sends its `/n_end` like any other. A new scsynth
  * generation — the session leaving `ready`, as on a crash-reboot — sends no
  * `/n_end` for the old nodes, so the rack forgets them itself, and runs the
  * per-generation installers again once the session is back. Leaving a session

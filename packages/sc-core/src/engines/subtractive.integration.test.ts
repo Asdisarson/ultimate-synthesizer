@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { WavAnalysis } from '../audio/analyze.js'
 import { numericArgs } from '../osc/types.js'
 import { OscUdpPort } from '../osc/udp.js'
@@ -116,6 +116,23 @@ async function synthsIn(group: number): Promise<number[]> {
   return ids
 }
 
+/** Resolves once scsynth's `/n_end` for `nodeId` reaches the session; rejects after `ms`. */
+function nodeEnded(nodeId: number, ms = 2000): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      session.off('nodeEnd', onEnd)
+      reject(new Error(`no /n_end for node ${nodeId} within ${ms} ms`))
+    }, ms)
+    const onEnd = (id: number) => {
+      if (id !== nodeId) return
+      clearTimeout(timer)
+      session.off('nodeEnd', onEnd)
+      resolve()
+    }
+    session.on('nodeEnd', onEnd)
+  })
+}
+
 /** Hold A3 at velocity 64 (amp ≈ 0.15) on `source` while `body` runs, then release it and wait for its /n_end. */
 async function holding<T>(source: string, body: () => Promise<T>): Promise<T> {
   expect(rack.noteOn(A3, 64, source)).not.toBeNull()
@@ -151,10 +168,18 @@ describe('the subtractive engine through the EngineRack (real SuperCollider)', (
     expect(unavailable.subtractive).toBeUndefined()
   })
 
-  it('20 notes → at most 16 synths: the 4 oldest are stolen and end', async () => {
-    rack.setParams({ level: -40 })
+  it('20 notes → at most 16 synths: the 4 oldest are stolen and end in their 20 ms forced release', async () => {
+    // A 3 s release: a steal that fell back to the envelope's own release
+    // (a gate latch that clamped the negative gate) would take 3 s to end.
+    rack.setParams({ level: -40, release: 3 })
     try {
-      for (let i = 0; i < 20; i++) expect(rack.noteOn(48 + i, 20, 'cap')).not.toBeNull()
+      const nodeIds: number[] = []
+      for (let i = 0; i < 20; i++) {
+        const nodeId = rack.noteOn(48 + i, 20, 'cap')
+        expect(nodeId).not.toBeNull()
+        nodeIds.push(nodeId as number)
+      }
+      await Promise.all(nodeIds.slice(0, 4).map((nodeId) => nodeEnded(nodeId, 1000)))
       // The stolen voices' 20 ms forced release ends in /n_end; then 16 are left, all held.
       const voices = await voicesUntil(
         (current) => current.length === 16 && current.every((voice) => voice.state === 'held'),
@@ -166,7 +191,7 @@ describe('the subtractive engine through the EngineRack (real SuperCollider)', (
       expect(synths.length).toBeLessThanOrEqual(16)
       expect([...synths].sort()).toEqual(voices.map((voice) => voice.nodeId).sort())
     } finally {
-      rack.setParams({ level: 0 })
+      rack.setParams({ level: 0, release: STEADY.release })
     }
   })
 
@@ -250,6 +275,63 @@ describe('the subtractive engine through the EngineRack (real SuperCollider)', (
     // The phrase's own source released its note; the voice ends on its own.
     expect(state.voices.every((voice) => voice.state !== 'held')).toBe(true)
     await voicesUntil((voices) => voices.length === 0)
+  })
+
+  // A release that reaches scsynth before the synth's first block (same OSC
+  // perform as its /s_new) must still end the voice: no gate-0 synth that never
+  // opens its envelope, never frees, and stays tracked as 'released' for good.
+  it('a noteOff in the same tick as its noteOn still ends the voice: /n_end within 2 s, no voice left', async () => {
+    const nodeId = rack.noteOn(A3, 64, 'tap')
+    rack.noteOff(A3, 'tap')
+    expect(nodeId).not.toBeNull()
+    await nodeEnded(nodeId as number)
+    expect(rack.snapshot().voices).toEqual([])
+    expect(await synthsIn(GROUP)).toEqual([])
+  })
+
+  it('playNotes with a 1 ms note ends its voice too: /n_end within 2 s, no voice left', async () => {
+    const sNew = vi.spyOn(session, 'sNew')
+    try {
+      // The phrase's 0 s note-on is sent before execute's first await.
+      const execution = rack.execute({
+        op: 'playNotes',
+        notes: [{ note: A3, velocity: 64, start: 0, duration: 0.001 }],
+      })
+      const spawned = sNew.mock.calls.map((call) => call[1])
+      expect(spawned).toHaveLength(1)
+      const ended = nodeEnded(spawned[0] as number)
+      await execution
+      await ended
+    } finally {
+      sNew.mockRestore()
+    }
+    expect(rack.snapshot().voices).toEqual([])
+    expect(await synthsIn(GROUP)).toEqual([])
+  })
+
+  it('17 same-tick taps on a 16-voice engine: every voice ends, the stolen one included — no zombie fills the cap', async () => {
+    rack.setParams({ level: -40 })
+    try {
+      const ended: Promise<void>[] = []
+      for (let i = 0; i < 17; i++) {
+        const nodeId = rack.noteOn(48 + i, 20, 'taps')
+        rack.noteOff(48 + i, 'taps')
+        expect(nodeId).not.toBeNull()
+        ended.push(nodeEnded(nodeId as number))
+      }
+      await Promise.all(ended)
+    } finally {
+      rack.setParams({ level: 0 })
+    }
+    expect(rack.snapshot().voices).toEqual([])
+    expect(await synthsIn(GROUP)).toEqual([])
+    // A normal note after the taps still spawns, and ends on its release.
+    const nodeId = rack.noteOn(A3, 64, 'after-taps')
+    expect(nodeId).not.toBeNull()
+    await probe.sync()
+    rack.noteOff(A3, 'after-taps')
+    await nodeEnded(nodeId as number)
+    expect(rack.snapshot().voices).toEqual([])
   })
 
   it('detaching with a note held releases it on the live scsynth: no stuck synth', async () => {

@@ -1,8 +1,14 @@
 import { createVoiceNodeIdAllocator } from '../server/allocators.js'
 
-/** `/n_set gate 0`: the envelope's own release. */
+/**
+ * `/n_set gate 0`: the envelope's own release — even one sent before the
+ * synth's first block, which the SynthDefs' gate latch (synthdefs.ts) opens first.
+ */
 export const RELEASE_GATE = 0
-/** `/n_set gate -1.02`: EnvGen's forced release (gate < −1 releases over −gate−1 s) — 20 ms. */
+/**
+ * `/n_set gate -1.02`: EnvGen's forced release (gate < −1 releases over −gate−1 s)
+ * — 20 ms, whatever the release knob; it also ends an envelope that never opened.
+ */
 export const STEAL_GATE = -1.02
 
 /**

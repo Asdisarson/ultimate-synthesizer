@@ -32,13 +32,15 @@ left:
 - **auto-boot**: boots **real SC** on launch with no click until the header's session pill
   (`.session-pill[data-state="ready"]`) reads `Ready` (`.run/screens/app-smoke-ready.png`); one
   note sent over `sc:engine` is a voice (held, released, gone after `/n_end`) in the renderer and
-  a WS client, which gets no meter frames while the renderer does; `window.open` and navigation
-  away are blocked. It quits through `app-instance.mjs teardown`, which must see every pid it
+  a WS client, and so are a zero-gap tap (`noteOn` + `noteOff` sent in one tick, so the release
+  reaches scsynth before the synth's first block) and a WS `playNotes` of a 1 ms note; the WS
+  client gets no meter frames while the renderer does; `window.open` and navigation away are
+  blocked. It quits through `app-instance.mjs teardown`, which must see every pid it
   recorded gone with none SIGKILLed; its sclang and scsynth are gone.
 - **quit-mid-boot**: quits while SC is still booting; the boot is aborted and no sclang/scsynth
   survives.
 
-So it needs SuperCollider installed. No sound is heard: auto-boot's one note plays with the master
+So it needs SuperCollider installed. No sound is heard: auto-boot's notes play with the master
 at −90 dB. If the user's own app is running, the
 smoke checks that it still answers an authenticated `status` call and that its lockfile is
 untouched afterwards. A live pid alone doesn't count, because pids get reused. With no user app

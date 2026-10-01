@@ -26,9 +26,11 @@
  *                  header's session pill reaches data-state "ready", reading
  *                  "Ready"; a note sent over sc:engine becomes a voice (held,
  *                  then gone after scsynth's /n_end) in both the renderer and a
- *                  WS client, which gets no meter frames while the renderer
- *                  does; window.open is denied and navigation away is
- *                  cancelled; quit by app-instance.mjs's teardown, every pid it
+ *                  WS client, and so does a zero-gap tap (noteOn + noteOff in
+ *                  one tick) and a WS playNotes of a 1 ms note — the WS client
+ *                  gets no meter frames while the renderer does; window.open is
+ *                  denied and navigation away is cancelled; quit by
+ *                  app-instance.mjs's teardown, every pid it
  *                  recorded (the app, its tree, pids.json's SC) is gone with none
  *                  SIGKILLed, and the sclang and scsynth pids.json named are gone.
  *   quit-mid-boot  The quit lands once sclang and scsynth exist but before ready.
@@ -39,8 +41,8 @@
  * skill uses. drive and quit-mid-boot send their SIGTERM themselves, the moment
  * their check needs it; teardown's recording first would cost that moment.
  *
- * The SC launches boot real SuperCollider. No sound is heard: auto-boot's one
- * note (velocity 64, amp ≈ 0.15) plays with the master at −90 dB. SC processes
+ * The SC launches boot real SuperCollider. No sound is heard: auto-boot's
+ * notes (velocity 64, amp ≈ 0.15) play with the master at −90 dB. SC processes
  * are found by pid — from pids.json, or from the app's process tree while
  * booting — and polled until gone, never given a guessed number of seconds.
  *
@@ -96,8 +98,6 @@ const FLUSH_OCTAVE = 6
 const QUIT_MID_BOOT_LINE = '[usyn] quit while SC was booting; aborting the boot'
 /** The header's session pill label at data-state "ready" (Header.tsx SESSION_LABELS). */
 const READY_LABEL = 'Ready'
-/** auto-boot's one note: held this long, then released. */
-const NOTE_SECONDS = 0.25
 const USAGE = 'usage: node scripts/app-smoke.mjs [--require-user-instance]'
 
 const args = process.argv.slice(2)
@@ -709,7 +709,9 @@ async function driveEngineChannel(instance) {
 
 /**
  * With SC up: one note over sc:engine becomes a voice — held, then gone after
- * scsynth's /n_end — in the renderer and a WS client alike; the WS client gets
+ * scsynth's /n_end — in the renderer and a WS client alike; so does a tap (its
+ * noteOn and noteOff sent together, so the release reaches scsynth before the
+ * synth's first block) and a WS playNotes of a 1 ms note. The WS client gets
  * no meter frames while the renderer does (the broadcast allowlist). The master
  * sits at −90 dB, so nothing is heard.
  */
@@ -740,10 +742,6 @@ async function driveVoices(instance) {
       () => voicesFrames().some((set) => set.some((v) => v.note === 60 && v.state === 'held')),
       CALL_TIMEOUT_MS,
     )
-    // The note's length, not a readiness wait. A noteOff landing in the same
-    // scsynth hardware buffer as its noteOn leaves a gate-0 synth that never
-    // frees (a rack limit found while building #21) — a played note is longer.
-    await sleep(NOTE_SECONDS * 1000)
     await app.eval(`window.usyn.invoke('sc:engine', { op: 'noteOff', note: 60, source: 'smoke' })`)
     // Released at once; gone only once scsynth's /n_end arrives, after the release.
     const endedInRenderer = await waitFor(
@@ -765,6 +763,65 @@ async function driveVoices(instance) {
         endedInRenderer === true &&
         endedOverWs,
       `answered ${JSON.stringify(started)}; renderer held ${heldInRenderer}, ended ${endedInRenderer}; WS held ${heldOverWs}, ended ${endedOverWs}`,
+    )
+
+    // A voice set holding `note` arrived after the marks, and the latest set is
+    // empty — in the renderer and over the WS. A voice whose release beat its
+    // synth's first block would stay 'released' for good (no /n_end ever).
+    const marks = async () => ({
+      renderer: await app.eval('__smokeVoices.length'),
+      ws: voicesFrames().length,
+    })
+    const emptiedAfter = async (note, mark) => {
+      const renderer = await waitFor(
+        app,
+        `(() => {
+          const sets = __smokeVoices.slice(${mark.renderer})
+          return sets.some((set) => set.some((v) => v.startsWith('${note}:'))) && sets.at(-1).length === 0
+        })()`,
+        CALL_TIMEOUT_MS,
+      )
+      const ws = await until(() => {
+        const sets = voicesFrames().slice(mark.ws)
+        return sets.some((set) => set.some((v) => v.note === note)) && sets.at(-1)?.length === 0
+      }, CALL_TIMEOUT_MS)
+      const listed = await app.eval(`window.usyn.invoke('sc:engine', { op: 'list' })`)
+      return { renderer: renderer === true, ws, voices: listed?.state?.voices?.length ?? null }
+    }
+
+    // A tap: both invokes leave the renderer in one tick, so main sends the
+    // /n_set gate 0 right behind the /s_new — before the synth's first block.
+    const tapMark = await marks()
+    const tapped = await app.eval(`(async () => {
+      const on = window.usyn.invoke('sc:engine', { op: 'noteOn', note: 62, velocity: 64, source: 'smoke-tap' })
+      const off = window.usyn.invoke('sc:engine', { op: 'noteOff', note: 62, source: 'smoke-tap' })
+      const voices = (r) => r.state.voices.map((v) => v.note + ':' + v.state)
+      return { on: voices(await on), off: voices(await off) }
+    })()`)
+    const tapEnded = await emptiedAfter(62, tapMark)
+    driveCheck(
+      'auto-boot: a tap over sc:engine (noteOn + noteOff in one tick) still ends — no voice left in main, the renderer or a WS (MCP) client',
+      JSON.stringify(tapped?.on) === '["62:held"]' &&
+        JSON.stringify(tapped?.off) === '["62:released"]' &&
+        tapEnded.renderer &&
+        tapEnded.ws &&
+        tapEnded.voices === 0,
+      `answered ${JSON.stringify(tapped)}; ${JSON.stringify(tapEnded)}`,
+    )
+
+    const blipMark = await marks()
+    const blip = await client.request('engine', {
+      op: 'playNotes',
+      notes: [{ note: 64, velocity: 64, start: 0, duration: 0.001 }],
+    })
+    const blipEnded = await emptiedAfter(64, blipMark)
+    driveCheck(
+      'auto-boot: a WS (MCP) playNotes of a 1 ms note ends — no voice left in main, the renderer or the WS client',
+      blip.result?.played?.notes === 1 &&
+        blipEnded.renderer &&
+        blipEnded.ws &&
+        blipEnded.voices === 0,
+      `played ${JSON.stringify(blip.result?.played ?? blip.error)}; ${JSON.stringify(blipEnded)}`,
     )
 
     const rendererMeters = await app.eval('__smokeMeters')

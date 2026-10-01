@@ -5,6 +5,7 @@ import {
   buildInstallCode,
   controlPreamble,
   engineSynthDefs,
+  GATE_LATCH,
   INSTALL_REPLY_PREFIX,
   MAX_SYNTHDEF_BYTES,
   parseInstallReply,
@@ -12,6 +13,8 @@ import {
 } from './synthdefs.js'
 
 const ALWAYS_RESERVED = ['freq', 'gate', 'amp', 'bend', 'mod', 'out', 'pan']
+/** The one preamble line that is more than a plain NamedControl. */
+const LATCHED_GATE = 'var gate = \\gate.kr(1) + Impulse.kr(0);'
 
 function balanced(code: string): boolean {
   const pairs: Record<string, string> = { ')': '(', '}': '{', ']': '[' }
@@ -50,19 +53,35 @@ describe('controlPreamble', () => {
     expect(preamble).toContain('var cutoff = \\cutoff.kr(2000);')
     expect(preamble).toContain('var envAmt = \\envAmt.kr(0.3);')
     expect(preamble).toContain('var level = \\level.kr(0);')
-    expect(preamble).toContain('var gate = \\gate.kr(1);')
+    expect(preamble).toContain(LATCHED_GATE)
     expect(preamble).toContain('var bendRange = 2;')
   })
 
   it('is var declarations only, so a body may still declare its own vars', () => {
     for (const engine of ENGINES) {
       for (const line of controlPreamble(engine).split('\n')) {
+        if (line === LATCHED_GATE) continue
         expect(line).toMatch(
           /^var [a-z][A-Za-z0-9]* = (\\[a-z][A-Za-z0-9]*\.kr\(-?[\d.e-]+\)|[\d.]+);$/,
         )
       }
     }
   })
+
+  // A release in the same scsynth command batch as the /s_new leaves the gate
+  // control ≤ 0 before the first block: without the latch EnvGen never opens
+  // and the voice never frees. Added (not max'ed), so a later negative gate —
+  // the steal's forced release — still reaches EnvGen.
+  it.each(ENGINES.map((engine) => [engine.id, engine] as const))(
+    '%s: latches the gate open for the first control block — added, so negative gates survive',
+    (_id, engine) => {
+      expect(GATE_LATCH).toBe('Impulse.kr(0)')
+      const gateLines = controlPreamble(engine)
+        .split('\n')
+        .filter((line) => line.startsWith('var gate '))
+      expect(gateLines).toEqual([LATCHED_GATE])
+    },
+  )
 
   it('refuses a param id that is not a plain sclang identifier', () => {
     const subtractive = getEngine('subtractive')
@@ -88,10 +107,11 @@ describe('engineSynthDefs', () => {
   })
 
   it.each(engineSynthDefs().map((def) => [def.name, def] as const))(
-    '%s: every catalog param is a NamedControl; frees itself; reads bend and mod',
+    '%s: every catalog param is a NamedControl; frees itself; latches its gate; reads bend and mod',
     (_name, def) => {
       for (const p of getEngine(def.engine).params) expect(def.code).toContain(`\\${p.id}.kr(`)
       expect(def.code).toContain('doneAction: 2')
+      expect(def.code).toContain(LATCHED_GATE)
       expect(def.code).toMatch(word('bend'))
       expect(def.code).toMatch(word('mod'))
       expect(def.code).not.toContain('${')

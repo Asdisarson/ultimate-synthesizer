@@ -96,17 +96,40 @@ function reservedFor(engine: EngineDef): string[] {
 }
 
 /**
- * One `var <id> = \<id>.kr(<default>);` per reserved control and catalog param,
- * then the catalog's bend range as a constant. Declarations only — sclang wants
- * every `var` before the first statement, so the body may still add its own.
+ * Added to the `gate` control for the synth's first control block only
+ * (`Impulse.kr(0)` fires once, at the start) — the gate latch.
+ *
+ * A release can reach scsynth in the same command batch as the voice's
+ * `/s_new` (a quick tap, a 1 ms `playNotes` note, a steal of a voice that just
+ * spawned), so the control is already ≤ 0 when the synth first runs. EnvGen
+ * starts only on a gate rising above 0: it would never open, never reach its
+ * end and never free the voice (doneAction 2) — a silent synth the rack tracks
+ * as 'released' for good. With the latch the first block always sees the gate
+ * one higher: 0 opens the envelope and releases it on the next block, a held
+ * note's 1 is just 2 for a block. Added, never `max`ed: from the second block
+ * the gate is the control itself, so a negative gate — STEAL_GATE's forced
+ * release, which ends even an envelope that never opened — still reaches
+ * EnvGen (a `max` would clamp it to 0 and turn every steal into a full release).
+ * Bodies use `gate` only as an envelope gate or trigger, never as a level.
+ */
+export const GATE_LATCH = 'Impulse.kr(0)'
+
+/** A reserved control's declaration — `gate` with its latch. */
+function reservedDeclaration(id: string): string {
+  const value = RESERVED_DEFAULTS[id as keyof typeof RESERVED_DEFAULTS]
+  const control = `\\${id}.kr(${scNumber(value)})`
+  return id === 'gate' ? `var gate = ${control} + ${GATE_LATCH};` : `var ${id} = ${control};`
+}
+
+/**
+ * One `var <id> = \<id>.kr(<default>);` per reserved control (the gate latched,
+ * see GATE_LATCH) and catalog param, then the catalog's bend range as a
+ * constant. Declarations only — sclang wants every `var` before the first
+ * statement, so the body may still add its own.
  */
 export function controlPreamble(engine: EngineDef): string {
-  const reserved = reservedFor(engine)
   const reservedSet = new Set<string>(RESERVED_CONTROLS)
-  const lines = reserved.map((id) => {
-    const value = RESERVED_DEFAULTS[id as keyof typeof RESERVED_DEFAULTS]
-    return `var ${id} = \\${id}.kr(${scNumber(value)});`
-  })
+  const lines = reservedFor(engine).map(reservedDeclaration)
   for (const param of engine.params) {
     assertControlName(engine, param.id, reservedSet)
     lines.push(`var ${param.id} = \\${param.id}.kr(${scNumber(param.default)});`)
