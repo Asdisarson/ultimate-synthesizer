@@ -91,9 +91,13 @@ resists attacks from other users' processes and from the network: they can't sha
 ports, sniff it or read its token. It is **not** protected against code running as you.
 **scsynth's command port is not protected:** any local process, under any user, can command
 scsynth: play sound, feed Node meters and status of its choosing, and quit it. Since #37,
-scsynth's file commands reach only the app's audio dir, and the only UGen plugins it loads
-are SuperCollider's core ones, none of which opens a file. sclang no longer loads anything
-from the places a write through scsynth once reached. What is checked and what is not:
+the file commands of this app's scsynth reach only the app's audio dir, and the only UGen
+plugins it loads are SuperCollider's core ones, none of which opens a file. So nothing that
+this app's scsynth can write is loaded by sclang or scsynth. **A scsynth of yours that runs
+without `-P` is not confined that way.** Code you evaluate can boot one (`Server.local.boot`),
+and so can the SuperCollider IDE. While one runs, any local user can use it to write any
+file you can write, files that this app loads at its next boot included (see "Not
+protected: a scsynth of yours without `-P`" below). What is checked and what is not:
 
 - **Node → sclang.** Every control message (`/usyn/evalfile|record|shutdown`) carries a
   random token as its first argument. sclang's control OSCdefs act on a message only if
@@ -172,9 +176,12 @@ from the places a write through scsynth once reached. What is checked and what i
   `DiskOut`) reads and writes only sound files that `/b_read` or `/b_write` opened, and
   `-P` checks those. The engines use core UGens only (D4). An engine that needed another
   plugin would need its dir added to `-U`, and with it that plugin's code trusted.
-- **sclang loads nothing that another user could have planted.** Before #37, a write
-  through scsynth could plant code that this app's sclang ran at its next boot, and that
-  code had the whole Node↔sclang channel, token included. Every place found is closed:
+- **sclang loads nothing that another user can plant through this app's scsynth.** Before
+  #37, a write through this app's scsynth could plant code that this app's sclang ran at
+  its next boot, and that code had the whole Node↔sclang channel, token included. Each
+  place found is now either one that sclang no longer loads from (listed here), or one
+  that this app's scsynth can't write (see "What is left"). A scsynth of yours without `-P`
+  can still write the latter (see "Not protected: a scsynth of yours without `-P`"):
   - **Class files.** The generated `sclang_conf.yaml` sets `excludeDefaultPaths` and names
     the core `SCClassLibrary` dir as its only include path. sclang compiles no class from
     the user Extensions dir (`~/Library/Application Support/SuperCollider/Extensions`) or
@@ -200,26 +207,43 @@ from the places a write through scsynth once reached. What is checked and what i
   from its environment, apart from JACK port names on Linux.
 
   What is left: sclang still runs `/Library/Application Support/SuperCollider/startup.rtf`
-  if one exists, and scsynth loads every plugin in the core plugins dir. Whoever can write
-  either dir can put code into sclang or scsynth. On the machine this was checked on, both
-  are `drwxr-xr-x` and owned by the user who installed SuperCollider:
+  if one exists and compiles every class in the core `SCClassLibrary` dir, and scsynth
+  loads every plugin in the core plugins dir. Whoever can write any of those dirs can put
+  code into sclang or scsynth. On the machine this was checked on, all three are
+  `drwxr-xr-x` and owned by the user who installed SuperCollider:
   `/Library/Application Support/SuperCollider` with group `admin`, and
-  `SuperCollider.app/Contents/Resources/plugins` with group `staff`. So only that user and
-  root can write them, and scsynth can write neither for anyone. Two things still load
-  plugins from outside the core dir. The first is a server that code you evaluate boots
-  itself, such as `Server.local.boot` in `sc_eval` or the Code drawer. It starts with
-  SuperCollider's default options: no `-P`, and plugins from the system Extensions dir. The
-  second is a SuperCollider IDE you run yourself, which starts its own scsynth the same way,
-  outside this app. Variables that SuperCollider doesn't read itself still pass
-  from whatever starts the app to sclang and scsynth, such as `QT_PLUGIN_PATH`, which the Qt
-  libraries sclang links read. Another user can't set them. (`DYLD_*` doesn't reach the
-  loader: both binaries use the hardened runtime without the entitlement that would allow
-  it.)
+  `SuperCollider.app/Contents/Resources/SCClassLibrary` and `…/Resources/plugins` with
+  group `staff`. So only that user and root can write them, and this app's scsynth (`-P`)
+  can write none of them. A scsynth without `-P` that runs as that user can write all
+  three, for any local user (see the next point, "Not protected: a scsynth of yours without
+  `-P`"). Variables that SuperCollider doesn't read itself still pass from whatever starts
+  the app to sclang and scsynth, such as `QT_PLUGIN_PATH`, which the Qt libraries sclang
+  links read. Another user can't set them. (`DYLD_*` doesn't reach the loader: both
+  binaries use the hardened runtime without the entitlement that would allow it.)
 
   Code you evaluate (`sc_eval`, the Code drawer) runs under the same rules, except in a
-  server it boots itself (see above). `~` expands to
-  `run/sclang-home`, and `Buffer.read` of a file outside the audio dir fails, so copy the
-  file into the audio dir first.
+  server it boots itself, which has no `-P` (see the next point). `~` expands to
+  `run/sclang-home`, and `Buffer.read` on this app's server of a file outside the audio dir
+  fails, so copy the file into the audio dir first.
+- **Not protected: a scsynth of yours without `-P`.** Two kinds run outside this app's
+  confinement. The first is a server that code you evaluate boots itself, such as
+  `Server.local.boot` in `sc_eval` or the Code drawer. The second is the server that a
+  SuperCollider IDE you run yourself boots (`s.boot`, port 57110). Both start with
+  SuperCollider's default options: no `-P` and no `-U`, so they also load plugins from the
+  system Extensions dir. Their command ports take OSC from any local process of any user,
+  as this app's does. So while one runs, any local user can write any bytes, as you, to any
+  file you can write (`/b_alloc`, `/b_setn`, then `/b_write` with header format `raw`). A
+  server that this app's sclang boots inherits the sandboxed `HOME`, but that only moves
+  `~`: an absolute path is written where it points. Among the files it can write are ones
+  this app loads at its next boot: `/Library/Application Support/SuperCollider/startup.rtf`,
+  which sclang runs; a new `.sc` file in the core `SCClassLibrary` dir, which sclang
+  compiles; and a new `.scx` in the core plugins dir, which scsynth loads
+  (`disable-library-validation` lets it load a plugin that SuperCollider didn't sign). So
+  the path #37 closed, another user's code in this app's sclang with the Node↔sclang
+  token, is open again while such a server runs. Quitting the server stops new files from
+  being planted through it, but not a file already planted: that one runs at every boot of
+  this app until someone deletes it. The same writes reach everything else you own as well,
+  such as your shell's startup files and `~/Library/LaunchAgents`.
 - **Not protected: another process running as you.** It can bind `127.0.0.1:<langPort>`
   with `SO_REUSEADDR` next to sclang's wildcard socket. From then on it receives every
   datagram Node sends to sclang, token included, and sclang receives none. It can also send
@@ -233,10 +257,11 @@ from the places a write through scsynth once reached. What is checked and what i
   users for non-root processes, `~/Library` is `0700`, and capturing loopback traffic needs
   root by default (`/dev/bpf*` is `root`-only unless a packet-capture tool has opened it
   up). So another user can't intercept the Node↔sclang channel or read the token
-  *directly*. Nor can they get there through scsynth's command port any more. Its file
-  commands stay inside the audio dir, which nothing reads as code. It loads no plugin that
-  opens files. And sclang loads nothing from the places such writes once reached (see
-  above).
+  *directly*. Nor can they get there through this app's scsynth any more. Its file commands
+  stay inside the audio dir, which nothing reads as code. It loads no plugin that opens
+  files. And nothing it can write is loaded by sclang or scsynth (see above). They still
+  can through a scsynth of yours without `-P`, while one runs (see "Not protected: a
+  scsynth of yours without `-P`" above).
 - **What the per-boot token limits.** A token stolen during one boot stops working at the
   next boot. It can't forge the next boot's `/usyn/ready`, so it can't pick the scsynth pid
   that the session's `dispose()` kills, or point Node's scsynth traffic elsewhere.
@@ -282,7 +307,19 @@ binaries, `codesign -dv` shows the hardened runtime flag, and
 `codesign -d --entitlements -` lists no `allow-dyld-environment-variables`.
 `src/session.hardening.integration.test.ts` checks all of this against real SuperCollider,
 both plants included. `src/session.test.ts` checks that sclang starts without any of the
-four variables. `sclang -h` describes `-D` as "Enter daemon mode".
+four variables. `sclang -h` describes `-D` as "Enter daemon mode". For a scsynth without
+`-P`: in the 3.14.1 class library, `ServerOptions` (in `Server.sc`) defaults
+`restrictedPath` and `ugenPluginsPath` to nil, and `asOptionsString` passes `-P` and `-U`
+only when they are set. `Server.local` is built with those defaults, on port 57110.
+`OSXPlatform.startupFiles` lists `startup.rtf` in both `Platform.systemAppSupportDir` and
+`Platform.userAppSupportDir`, and `Platform.loadStartupFiles` loads each one that exists.
+A scsynth started without `-P` from a terminal, on the machine this was checked on, created
+a file with a raw `/b_write` (reply `/done`) in each of
+`/Library/Application Support/SuperCollider`, the core `SCClassLibrary` dir and the core
+plugins dir, the last two inside SuperCollider.app. The probe files had names that
+nothing loads, and were removed. `codesign -d --entitlements -` lists
+`disable-library-validation` for scsynth. Booted with `-U` on a dir holding a plugin that
+carries only the linker's ad-hoc signature, scsynth ran that plugin's `load`.
 
 ## Roadmap
 
