@@ -118,6 +118,70 @@ describe('OscUdpPort receive path', () => {
     expect((await delivered).address).toBe('/second')
   })
 
+  /**
+   * Thrown values that can't be turned into a string. Describing any of them
+   * naively (instanceof, .message, String(), a template literal) throws again,
+   * inside the catch, out of the dgram callback. A factory per case, so each
+   * test throws its own object; the label keeps Vitest from formatting it.
+   */
+  const UNPRINTABLE: { label: string; make: () => unknown }[] = [
+    { label: 'a null-prototype object', make: () => Object.create(null) },
+    {
+      label: 'an Error whose message getter throws',
+      make: () =>
+        Object.defineProperty(new Error(), 'message', {
+          get() {
+            throw new Error('no message for you')
+          },
+        }),
+    },
+    {
+      label: 'an Error whose message is a null-prototype object',
+      make: () => Object.assign(new Error(), { message: Object.create(null) }),
+    },
+    {
+      label: 'a Proxy whose getPrototypeOf trap throws',
+      make: () =>
+        new Proxy(
+          {},
+          {
+            getPrototypeOf() {
+              throw new Error('no prototype for you')
+            },
+          },
+        ),
+    },
+  ]
+
+  it.each(UNPRINTABLE)('isolates a listener that throws $label', async ({ make }) => {
+    const thrown = make()
+    const errors: Error[] = []
+    port.on('error', (err) => errors.push(err))
+    port.on('message', () => {
+      throw thrown
+    })
+    const seen = within<DecodedPacket>(2000, (resolve) => {
+      port.on('message', (packet) => resolve(packet))
+    })
+    fire(encodePacket({ address: '/still/here', args: [] }))
+
+    expect(await seen).toEqual({ address: '/still/here', args: [] })
+    expect(errors).toHaveLength(1)
+    expect(errors[0]?.message).toContain('/still/here')
+    // toBe, not toEqual: a deep comparison would poke the hostile value.
+    expect(errors[0]?.cause).toBe(thrown)
+  })
+
+  it('survives a listener throwing an unprintable value with no error subscriber', async () => {
+    port.on('message', () => {
+      throw Object.create(null)
+    })
+    const delivered = nextMessage('/second')
+    fire(encodePacket({ address: '/first', args: [] }))
+    fire(encodePacket({ address: '/second', args: [] }))
+    expect((await delivered).address).toBe('/second')
+  })
+
   it('survives a throwing error listener', async () => {
     port.on('error', () => {
       throw new Error('error-listener boom')

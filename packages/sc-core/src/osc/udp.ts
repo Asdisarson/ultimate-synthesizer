@@ -81,13 +81,18 @@ export class OscUdpPort extends TypedEmitter<OscUdpEvents> {
     await new Promise<void>((resolve) => socket.close(() => resolve()))
   }
 
-  /** Each listener in its own try/catch: one that throws can't starve the rest. */
+  /**
+   * Each listener in its own try/catch: one that throws can't starve the rest.
+   * The catch must not throw itself, so it only touches strings fixed before
+   * any listener ran (listeners share `packet` and may mutate it) and the
+   * total errorMessage().
+   */
   #dispatch(packet: DecodedPacket, rinfo: RemoteInfo): void {
+    const what = isDecodedBundle(packet) ? 'a bundle' : packet.address
     for (const listener of this.listeners('message')) {
       try {
         listener(packet, rinfo)
       } catch (err) {
-        const what = isDecodedBundle(packet) ? 'a bundle' : packet.address
         this.#report(new Error(`listener threw on ${what}: ${errorMessage(err)}`, { cause: err }))
       }
     }
@@ -104,6 +109,15 @@ export class OscUdpPort extends TypedEmitter<OscUdpEvents> {
   }
 }
 
+/**
+ * Total: never throws, whatever was thrown. A listener can throw a value whose
+ * every description throws again (null prototype, throwing `message` getter,
+ * Proxy traps), and this runs inside catch blocks on the dgram callback.
+ */
 function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err)
+  try {
+    return err instanceof Error ? String(err.message) : String(err)
+  } catch {
+    return '<unprintable thrown value>'
+  }
 }
