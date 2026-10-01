@@ -1,0 +1,308 @@
+import { describe, expect, it } from 'vitest'
+import { MonotonicAllocator } from '../server/allocators.js'
+import { VoiceManager, VoiceRouter } from './voice-manager.js'
+
+/** Node ids count from 1000 so expectations stay readable. */
+function fm(maxVoices = 4): VoiceManager {
+  return new VoiceManager({ engine: 'fm', maxVoices, nodeIds: new MonotonicAllocator(1000, 9999) })
+}
+
+const spawn = (nodeId: number, note: number, velocity = 0.5, engine = 'fm') => ({
+  type: 'spawn',
+  engine,
+  nodeId,
+  note,
+  velocity,
+})
+const release = (nodeId: number, engine = 'fm') => ({ type: 'release', engine, nodeId, gate: 0 })
+/** gate −1.02 = SC's forced release over 20 ms. */
+const steal = (nodeId: number, engine = 'fm') => ({ type: 'release', engine, nodeId, gate: -1.02 })
+
+function states(vm: VoiceManager): [number, string][] {
+  return vm.voices().map((v) => [v.nodeId, v.state])
+}
+
+describe('VoiceManager', () => {
+  it('spawns a held voice on a fresh node id', () => {
+    const vm = fm()
+    expect(vm.noteOn('kbd', 60, 0.5)).toEqual([spawn(1000, 60)])
+    expect(vm.voices()).toEqual([{ nodeId: 1000, source: 'kbd', note: 60, state: 'held' }])
+  })
+
+  it('never reuses a node id, even after the old voice has ended', () => {
+    const vm = fm()
+    vm.noteOn('kbd', 60, 0.5)
+    vm.noteOff('kbd', 60)
+    vm.nodeEnded(1000)
+    expect(vm.noteOn('kbd', 60, 0.5)).toEqual([spawn(1001, 60)])
+  })
+
+  it('releases the owning voice on note-off', () => {
+    const vm = fm()
+    vm.noteOn('kbd', 60, 0.5)
+    expect(vm.noteOff('kbd', 60)).toEqual([release(1000)])
+    expect(states(vm)).toEqual([[1000, 'released']])
+  })
+
+  it('ignores a note-off nobody owns, including the same note from another source', () => {
+    const vm = fm()
+    vm.noteOn('kbd', 60, 0.5)
+    expect(vm.noteOff('kbd', 61)).toEqual([])
+    expect(vm.noteOff('midi', 60)).toEqual([])
+    expect(states(vm)).toEqual([[1000, 'held']])
+  })
+
+  it('keeps per-source ownership: the same note from two sources is two voices', () => {
+    const vm = fm()
+    vm.noteOn('kbd', 60, 0.5)
+    expect(vm.noteOn('midi', 60, 0.5)).toEqual([spawn(1001, 60)])
+    expect(vm.noteOff('midi', 60)).toEqual([release(1001)])
+    expect(states(vm)).toEqual([
+      [1000, 'held'],
+      [1001, 'released'],
+    ])
+  })
+
+  describe('polyphony cap', () => {
+    it('steals one voice per note-on beyond the cap, before spawning', () => {
+      const vm = fm(4)
+      for (const note of [60, 61, 62, 63]) vm.noteOn('kbd', note, 0.5)
+      expect(vm.noteOn('kbd', 64, 0.5)).toEqual([steal(1000), spawn(1004, 64)])
+      expect(vm.noteOn('kbd', 65, 0.5)).toEqual([steal(1001), spawn(1005, 65)])
+      expect(vm.voices().filter((v) => v.state !== 'stolen')).toHaveLength(4)
+    })
+
+    it('steals the oldest-released voice first, then the oldest held', () => {
+      const vm = fm(4)
+      for (const note of [60, 61, 62, 63]) vm.noteOn('kbd', note, 0.5)
+      vm.noteOff('kbd', 62) // 1002 released first…
+      vm.noteOff('kbd', 61) // …1001 released later, though it started earlier
+      expect(vm.noteOn('kbd', 64, 0.5)).toEqual([steal(1002), spawn(1004, 64)])
+      expect(vm.noteOn('kbd', 65, 0.5)).toEqual([steal(1001), spawn(1005, 65)])
+      expect(vm.noteOn('kbd', 66, 0.5)).toEqual([steal(1000), spawn(1006, 66)])
+      expect(vm.noteOn('kbd', 67, 0.5)).toEqual([steal(1003), spawn(1007, 67)])
+    })
+
+    it('steals pedal-sustained voices before keys that are still held', () => {
+      const vm = fm(4)
+      vm.sustain(true)
+      vm.noteOn('kbd', 48, 0.5) // the held bass note — oldest of all
+      vm.noteOn('kbd', 60, 0.5)
+      vm.noteOff('kbd', 60) // sustained by the pedal
+      vm.noteOn('kbd', 62, 0.5)
+      vm.noteOn('kbd', 64, 0.5)
+      expect(vm.noteOn('kbd', 65, 0.5)).toEqual([steal(1001), spawn(1004, 65)])
+    })
+
+    it('does not count stolen voices against the cap or steal them twice', () => {
+      const vm = fm(2)
+      vm.noteOn('kbd', 60, 0.5)
+      vm.noteOn('kbd', 61, 0.5)
+      expect(vm.noteOn('kbd', 62, 0.5)).toEqual([steal(1000), spawn(1002, 62)])
+      expect(vm.noteOn('kbd', 63, 0.5)).toEqual([steal(1001), spawn(1003, 63)])
+      expect(states(vm)).toEqual([
+        [1000, 'stolen'],
+        [1001, 'stolen'],
+        [1002, 'held'],
+        [1003, 'held'],
+      ])
+    })
+
+    it('sends nothing more to a stolen voice when its key comes up', () => {
+      const vm = fm(1)
+      vm.noteOn('kbd', 60, 0.5)
+      vm.noteOn('kbd', 61, 0.5)
+      expect(vm.noteOff('kbd', 60)).toEqual([])
+    })
+
+    it('rejects a cap below one voice', () => {
+      expect(() => fm(0)).toThrow(/maxVoices/)
+    })
+  })
+
+  describe('retrigger', () => {
+    it('releases the sounding voice of the same note before spawning the new one', () => {
+      const vm = fm()
+      vm.noteOn('kbd', 60, 0.5)
+      expect(vm.noteOn('kbd', 60, 0.8)).toEqual([release(1000), spawn(1001, 60, 0.8)])
+      expect(vm.noteOff('kbd', 60)).toEqual([release(1001)])
+    })
+
+    it('releases a pedal-sustained voice of the same note', () => {
+      const vm = fm()
+      vm.sustain(true)
+      vm.noteOn('kbd', 60, 0.5)
+      vm.noteOff('kbd', 60)
+      expect(vm.noteOn('kbd', 60, 0.5)).toEqual([release(1000), spawn(1001, 60)])
+    })
+
+    it('sends one forced release when the retriggered voice is also the steal victim', () => {
+      const vm = fm(1)
+      vm.noteOn('kbd', 60, 0.5)
+      expect(vm.noteOn('kbd', 60, 0.5)).toEqual([steal(1000), spawn(1001, 60)])
+    })
+  })
+
+  describe('sustain', () => {
+    it('defers note-off releases until the pedal comes up', () => {
+      const vm = fm()
+      vm.sustain(true)
+      vm.noteOn('kbd', 60, 0.5)
+      expect(vm.noteOff('kbd', 60)).toEqual([])
+      expect(states(vm)).toEqual([[1000, 'sustained']])
+      expect(vm.sustain(false)).toEqual([release(1000)])
+      expect(states(vm)).toEqual([[1000, 'released']])
+    })
+
+    it('leaves keys that are still down sounding when the pedal comes up', () => {
+      const vm = fm()
+      vm.sustain(true)
+      vm.noteOn('kbd', 60, 0.5)
+      vm.noteOn('kbd', 64, 0.5)
+      vm.noteOff('kbd', 60)
+      expect(vm.sustain(false)).toEqual([release(1000)])
+      expect(vm.noteOff('kbd', 64)).toEqual([release(1001)])
+    })
+
+    it('pedal down sends nothing and releases nothing', () => {
+      const vm = fm()
+      vm.noteOn('kbd', 60, 0.5)
+      expect(vm.sustain(true)).toEqual([])
+      expect(states(vm)).toEqual([[1000, 'held']])
+    })
+  })
+
+  describe('releaseSource', () => {
+    it("releases that source's held and sustained voices at once, pedal or not", () => {
+      const vm = fm()
+      vm.sustain(true)
+      vm.noteOn('kbd', 60, 0.5)
+      vm.noteOn('kbd', 61, 0.5)
+      vm.noteOff('kbd', 61)
+      vm.noteOn('midi', 62, 0.5)
+      expect(vm.releaseSource('kbd')).toEqual([release(1000), release(1001)])
+      expect(states(vm)).toEqual([
+        [1000, 'released'],
+        [1001, 'released'],
+        [1002, 'held'],
+      ])
+    })
+  })
+
+  describe('/n_end bookkeeping', () => {
+    it('removes an ended voice whatever its state', () => {
+      const vm = fm(2)
+      vm.noteOn('kbd', 60, 0.5) // 1000 held
+      vm.noteOn('kbd', 61, 0.5) // 1001 → released
+      vm.noteOff('kbd', 61)
+      vm.noteOn('kbd', 62, 0.5) // steals 1001
+      expect([vm.nodeEnded(1000), vm.nodeEnded(1001)]).toEqual([true, true])
+      expect(states(vm)).toEqual([[1002, 'held']])
+    })
+
+    it('frees cap room and ownership when a held voice ends (Panic / CmdPeriod)', () => {
+      const vm = fm(2)
+      vm.noteOn('kbd', 60, 0.5)
+      vm.noteOn('kbd', 61, 0.5)
+      vm.nodeEnded(1000)
+      vm.nodeEnded(1001)
+      expect(vm.noteOff('kbd', 60)).toEqual([])
+      expect(vm.noteOn('kbd', 62, 0.5)).toEqual([spawn(1002, 62)])
+      expect(vm.noteOn('kbd', 63, 0.5)).toEqual([spawn(1003, 63)])
+    })
+
+    it('ignores node ids it never created (master, default groups, engine groups)', () => {
+      const vm = fm()
+      vm.noteOn('kbd', 60, 0.5)
+      expect(vm.nodeEnded(1)).toBe(false)
+      expect(vm.nodeEnded(999_990_000)).toBe(false)
+      expect(states(vm)).toEqual([[1000, 'held']])
+    })
+  })
+
+  it('reset forgets every voice — a new scsynth generation has no nodes', () => {
+    const vm = fm()
+    vm.noteOn('kbd', 60, 0.5)
+    vm.reset()
+    expect(vm.voices()).toEqual([])
+    expect(vm.noteOff('kbd', 60)).toEqual([])
+  })
+})
+
+describe('VoiceRouter', () => {
+  function router(): VoiceRouter {
+    return new VoiceRouter({
+      maxVoices: { subtractive: 4, granular: 1 },
+      nodeIds: new MonotonicAllocator(1000, 9999),
+    })
+  }
+
+  it('spawns on the named engine, drawing ids from one shared sequence', () => {
+    const r = router()
+    expect(r.noteOn('subtractive', 'kbd', 60, 0.5)).toEqual([spawn(1000, 60, 0.5, 'subtractive')])
+    expect(r.noteOn('granular', 'kbd', 64, 0.5)).toEqual([spawn(1001, 64, 0.5, 'granular')])
+  })
+
+  it('rejects an engine it does not know', () => {
+    expect(() => router().noteOn('theremin', 'kbd', 60, 0.5)).toThrow(/theremin/)
+  })
+
+  it('routes a note-off to the engine that owns the note, after an engine switch', () => {
+    const r = router()
+    r.noteOn('subtractive', 'kbd', 60, 0.5)
+    r.noteOn('granular', 'kbd', 64, 0.5)
+    expect(r.noteOff('kbd', 60)).toEqual([release(1000, 'subtractive')])
+    expect(r.voices('subtractive').map((v) => v.state)).toEqual(['released'])
+    expect(r.voices('granular').map((v) => v.state)).toEqual(['held'])
+  })
+
+  it("enforces each engine's own cap", () => {
+    const r = router()
+    r.noteOn('subtractive', 'kbd', 48, 0.5)
+    r.noteOn('granular', 'kbd', 60, 0.5)
+    expect(r.noteOn('granular', 'kbd', 62, 0.5)).toEqual([
+      steal(1001, 'granular'),
+      spawn(1002, 62, 0.5, 'granular'),
+    ])
+  })
+
+  it('pedal-up releases sustained notes in every engine', () => {
+    const r = router()
+    r.sustain(true)
+    r.noteOn('subtractive', 'kbd', 60, 0.5)
+    r.noteOff('kbd', 60)
+    r.noteOn('granular', 'kbd', 64, 0.5)
+    r.noteOff('kbd', 64)
+    expect(r.sustain(false)).toEqual([release(1000, 'subtractive'), release(1001, 'granular')])
+  })
+
+  it('releaseSource spans every engine and spares other sources', () => {
+    const r = router()
+    r.noteOn('subtractive', 'kbd', 60, 0.5)
+    r.noteOn('subtractive', 'midi', 62, 0.5)
+    r.noteOn('granular', 'kbd', 64, 0.5)
+    expect(r.releaseSource('kbd')).toEqual([
+      release(1000, 'subtractive'),
+      release(1002, 'granular'),
+    ])
+  })
+
+  it('attributes /n_end by node id alone, returning the owning engine or null', () => {
+    const r = router()
+    r.noteOn('subtractive', 'kbd', 60, 0.5)
+    r.noteOn('granular', 'kbd', 64, 0.5)
+    expect(r.nodeEnded(1001)).toBe('granular')
+    expect(r.nodeEnded(1001)).toBeNull()
+    expect(r.nodeEnded(2)).toBeNull()
+    expect(r.voices('granular')).toEqual([])
+    expect(r.voices('subtractive')).toHaveLength(1)
+  })
+
+  it('reset clears every engine', () => {
+    const r = router()
+    r.noteOn('subtractive', 'kbd', 60, 0.5)
+    r.noteOn('granular', 'kbd', 64, 0.5)
+    r.reset()
+    expect([...r.voices('subtractive'), ...r.voices('granular')]).toEqual([])
+  })
+})

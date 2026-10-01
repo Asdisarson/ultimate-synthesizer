@@ -9,6 +9,19 @@ export {
   removeLockfile,
   writeLockfile,
 } from './discovery/lockfile.js'
+export { KNOB_WINDOW_MS, ParamCoalescer } from './engines/param-coalescer.js'
+export {
+  type NodeIdSource,
+  RELEASE_GATE,
+  STEAL_GATE,
+  type VoiceInfo,
+  type VoiceIntent,
+  VoiceManager,
+  type VoiceManagerOptions,
+  VoiceRouter,
+  type VoiceRouterOptions,
+  type VoiceState,
+} from './engines/voice-manager.js'
 export { findSclang } from './find-sc.js'
 export { type EvalResult, escapeScString } from './lang/eval-protocol.js'
 export { PostBuffer } from './lang/post-buffer.js'
@@ -38,7 +51,17 @@ export {
   TIMETAG_IMMEDIATE,
 } from './osc/types.js'
 export { OscUdpPort } from './osc/udp.js'
-export { BlockAllocator, createNodeIdAllocator, NODE_ID_BASE } from './server/allocators.js'
+export {
+  BlockAllocator,
+  BUFNUM_BASE,
+  BUFNUM_MAX,
+  BufnumAllocator,
+  createNodeIdAllocator,
+  createVoiceNodeIdAllocator,
+  MonotonicAllocator,
+  NODE_ID_BASE,
+  VOICE_NODE_ID_BASE,
+} from './server/allocators.js'
 export {
   ADD_TO_HEAD,
   ADD_TO_TAIL,
