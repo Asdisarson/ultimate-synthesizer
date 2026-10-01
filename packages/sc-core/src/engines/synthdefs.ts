@@ -7,6 +7,7 @@ import {
 } from './catalog.js'
 import { BAR_BODY, STRING_BODY, TUBE_BODY } from './defs/physical.js'
 import { SUBTRACTIVE_BODY } from './defs/subtractive.js'
+import { WAVETABLE_BODY } from './defs/wavetable.js'
 
 /**
  * Engine SynthDefs as sclang source, and the eval that installs them.
@@ -49,6 +50,7 @@ export const INSTALL_REPLY_PREFIX = 'usyn-defs:'
 /** Hand-written bodies by SynthDef name; an engine without one is not installed yet. */
 const BODIES: Readonly<Record<string, string>> = {
   'usyn-subtractive': SUBTRACTIVE_BODY,
+  'usyn-wavetable': WAVETABLE_BODY,
   'usyn-phys-string': STRING_BODY,
   'usyn-phys-bar': BAR_BODY,
   'usyn-phys-tube': TUBE_BODY,

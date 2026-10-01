@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { OscMessage } from '../osc/types.js'
 import { MonotonicAllocator } from '../server/allocators.js'
 import { ENGINES_GROUP } from '../server/layout.js'
 import type { RecordingResult, RecordOptions, ScSessionEvents, SessionState } from '../session.js'
@@ -54,6 +55,14 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   nSet(nodeId: number, params: Record<string, number>): void {
     this.#assertReady()
     this.sent.push({ op: '/n_set', nodeId, params: { ...params } })
+  }
+
+  /** Every buffer command, in order; each gets its `/done` at once. */
+  readonly buffers: OscMessage[] = []
+
+  async bufferCommand(msg: OscMessage): Promise<void> {
+    this.#assertReady()
+    this.buffers.push(msg)
   }
 
   /** Starts "recording" at once, and finishes `seconds` later (fake timers). */
@@ -758,6 +767,99 @@ describe('EngineRack: installer bufnums across generations', () => {
     gates[1]?.resolve()
     await vi.waitFor(() => expect(bases[1]).toHaveLength(2))
     expect(bases[1]).toEqual([256, 264])
+  })
+})
+
+describe('EngineRack: the install signal', () => {
+  /** An installer that hands back each generation's signal and never finishes. */
+  function capturing() {
+    const signals: AbortSignal[] = []
+    const installer = {
+      name: 'tables',
+      engines: ['subtractive'] as const,
+      install: ({ signal }: InstallContext) => {
+        signals.push(signal)
+        return new Promise<never>(() => {})
+      },
+    }
+    return { signals, installer }
+  }
+
+  it('aborts when its scsynth generation ends; the next generation gets a live one', () => {
+    const { signals, installer } = capturing()
+    const { port } = playing({ installers: [installer] })
+    expect(signals[0]?.aborted).toBe(false)
+    port.master(1001) // CmdPeriod: same scsynth, the install carries on
+    expect(signals[0]?.aborted).toBe(false)
+    port.setState('booting')
+    expect(signals[0]?.aborted).toBe(true)
+    port.setState('ready')
+    expect(signals[1]?.aborted).toBe(false)
+  })
+
+  it('aborts when the rack leaves a session that is still running', () => {
+    const { signals, installer } = capturing()
+    const { rack, port } = playing({ installers: [installer] })
+    rack.detach()
+    expect(signals[0]?.aborted).toBe(true)
+    rack.attach(port) // the same scsynth: a fresh install, on a fresh signal
+    expect(signals).toHaveLength(2)
+    expect(signals[1]?.aborted).toBe(false)
+  })
+})
+
+describe('EngineRack: the wavetables (default installer)', () => {
+  const tableCommands = (port: FakePort) =>
+    port.buffers.map((msg) => `${msg.address} ${msg.args[0]}`)
+
+  it('builds the tables when the session is ready; until then the wavetable engine waits', async () => {
+    const { rack, port } = playing()
+    rack.select('wavetable')
+    expect(rack.snapshot().unavailable.wavetable).toMatch(/installing wavetables/)
+    expect(rack.noteOn(60, 100, 'kbd')).toBeNull()
+    await vi.waitFor(() => expect(rack.snapshot().unavailable.wavetable).toBeUndefined())
+    expect(tableCommands(port)).toEqual(
+      [256, 257, 258, 259, 260, 261, 262, 263].flatMap((b) => [`/b_alloc ${b}`, `/b_gen ${b}`]),
+    )
+    rack.noteOn(60, 100, 'kbd')
+    expect(port.spawns()[0]).toMatchObject({
+      def: 'usyn-wavetable',
+      target: GROUP.wavetable,
+      params: { tableBase: 256, numTables: 8 },
+    })
+  })
+
+  it('rebuilds them on a new scsynth generation, never on a CmdPeriod rebuild', async () => {
+    const { rack, port } = playing()
+    await vi.waitFor(() => expect(port.buffers).toHaveLength(16))
+    port.master(1001) // CmdPeriod freed the nodes; the buffers survive
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(port.buffers).toHaveLength(16)
+    expect(rack.snapshot().unavailable.wavetable).toBeUndefined()
+
+    port.setState('booting') // a crash-reboot: the new scsynth has no buffers
+    port.setState('ready')
+    expect(rack.snapshot().unavailable.wavetable).toMatch(/installing wavetables/)
+    await vi.waitFor(() => expect(port.buffers).toHaveLength(32))
+    expect(tableCommands(port).slice(16, 18)).toEqual(['/b_alloc 256', '/b_gen 256'])
+    await vi.waitFor(() => expect(rack.snapshot().unavailable.wavetable).toBeUndefined())
+  })
+
+  it('a failed build leaves only the wavetable engine unplayable, with scsynth’s reason', async () => {
+    const { rack, port } = playing()
+    port.bufferCommand = async (msg) => {
+      if (msg.address === '/b_gen') throw new Error('/b_gen 256 failed: Buffer generator not found')
+    }
+    port.setState('booting')
+    port.setState('ready')
+    await vi.waitFor(() =>
+      expect(rack.snapshot().unavailable.wavetable).toMatch(
+        /wavetables failed: \/b_gen 256 failed: Buffer generator not found/,
+      ),
+    )
+    expect(rack.snapshot().unavailable.subtractive).toBeUndefined()
+    rack.select('wavetable')
+    expect(rack.noteOn(60, 100, 'kbd')).toBeNull()
   })
 })
 

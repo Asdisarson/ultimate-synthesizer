@@ -1,3 +1,4 @@
+import type { OscMessage } from '../osc/types.js'
 import { BufnumAllocator } from '../server/allocators.js'
 import { engineGroupId } from '../server/layout.js'
 import { ADD_TO_TAIL } from '../server/sc-server.js'
@@ -30,6 +31,7 @@ import {
   type VoiceIntent,
   VoiceRouter,
 } from './voice-manager.js'
+import { wavetableInstaller } from './wavetables.js'
 
 /** A `playNotes` command as a sender writes it (velocity optional, default 100). */
 type PlayNotesCommand = Extract<EngineCommandInput, { op: 'playNotes' }>
@@ -68,12 +70,20 @@ export interface RackPort {
   ): void
   nSet(nodeId: number, params: Record<string, number>): void
   record(opts: RecordOptions): Promise<RecordingResult>
+  /** An async buffer command (bufnum first): resolves on scsynth's `/done`, rejects on its `/fail`. */
+  bufferCommand(msg: OscMessage, timeoutMs?: number): Promise<void>
 }
 
 export interface InstallContext {
-  readonly port: RackPort
+  readonly port: Pick<RackPort, 'bufferCommand'>
   /** This generation's bufnums (256–1023), fresh for every new scsynth. */
   readonly bufnums: BufnumAllocator
+  /**
+   * Aborted when this generation ends (a new scsynth, or the rack leaving the
+   * session): the installer must stop sending, since the same session may
+   * already be running the next generation's install on the same bufnums.
+   */
+  readonly signal: AbortSignal
 }
 
 /**
@@ -90,6 +100,7 @@ export interface EngineInstaller {
 }
 
 export interface EngineRackOptions {
+  /** Per-generation setup. Default: the wavetable set (wavetables.ts). */
   readonly installers?: readonly EngineInstaller[]
   /** SynthDefs the session installs at boot. Default: every def with a body (synthdefs.ts). */
   readonly synthDefs?: readonly string[]
@@ -232,6 +243,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   #installerStatus = new Map<EngineInstaller, InstallerStatus>()
   #voiceControls = new Map<EngineId, Readonly<Record<string, number>>>()
   #bufnums = new BufnumAllocator()
+  /** The live generation's installs; aborted the moment it ends. */
+  #installs = new AbortController()
   #coalescers = new Map<EngineId, ParamCoalescer>()
   #phrases = new Set<PhrasePlayback>()
   #phraseCount = 0
@@ -247,7 +260,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       maxVoices: Object.fromEntries(ENGINES.map((engine) => [engine.id, engine.voiceCap])),
       nodeIds: opts.nodeIds,
     })
-    this.#installers = opts.installers ?? []
+    this.#installers = opts.installers ?? [wavetableInstaller]
     this.#installedDefs = new Set(opts.synthDefs ?? engineSynthDefs().map((def) => def.name))
     this.#stateEvents = new Throttle(() => this.emit('state', this.#state()), RACK_EVENT_WINDOW_MS)
     this.#voiceEvents = new Throttle(
@@ -565,6 +578,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     // A fresh allocator, not a reset: an install still running from the old
     // generation keeps its own and can't take the new generation's bufnums.
     this.#bufnums = new BufnumAllocator()
+    this.#installs = new AbortController()
     this.#voiceControls.clear()
     this.#defFailures = new Map(port.synthDefFailures.map(({ def, error }) => [def, error]))
     this.#installerStatus = new Map(
@@ -572,13 +586,14 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     )
     this.#stateEvents.request()
     this.#voiceEvents.request()
-    void this.#runInstallers(port, generation)
+    void this.#runInstallers(port, generation, this.#installs.signal)
   }
 
   #endGeneration(): void {
     const wasLive = this.#live
     this.#live = false
     this.#generation += 1
+    this.#installs.abort()
     this.#router.reset()
     for (const coalescer of this.#coalescers.values()) coalescer.dispose()
     this.#coalescers.clear()
@@ -594,13 +609,13 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     }
   }
 
-  async #runInstallers(port: RackPort, generation: number): Promise<void> {
+  async #runInstallers(port: RackPort, generation: number, signal: AbortSignal): Promise<void> {
     const bufnums = this.#bufnums
     for (const installer of this.#installers) {
       let status: InstallerStatus | null = null
       let controls: Readonly<Record<string, number>> | undefined
       try {
-        controls = await installer.install({ port, bufnums })
+        controls = await installer.install({ port, bufnums, signal })
       } catch (err) {
         status = { kind: 'failed', error: err instanceof Error ? err.message : String(err) }
       }

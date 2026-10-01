@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { ENGINES, type EngineDef, getEngine } from './catalog.js'
 import { SUBTRACTIVE_BODY } from './defs/subtractive.js'
+import { WAVETABLE_BODY } from './defs/wavetable.js'
 import {
   buildInstallCode,
   controlPreamble,
@@ -134,6 +135,34 @@ describe('the subtractive body', () => {
 
   it('clips the filter below Nyquist (a runaway RLPF emits NaN the limiter cannot catch)', () => {
     expect(SUBTRACTIVE_BODY).toMatch(/\.clip\(20, SampleRate\.ir \* 0\.45\)/)
+  })
+})
+
+describe('the wavetable body', () => {
+  const def = engineSynthDefs().find((d) => d.name === 'usyn-wavetable') as SynthDefSource
+
+  it('is generated for the wavetable engine, with the table controls', () => {
+    expect(def?.engine).toBe('wavetable')
+    expect(def.code).toContain('\\tableBase.kr(')
+    expect(def.code).toContain('\\numTables.kr(')
+  })
+
+  it('uses every param and the bend, mod, gate, amp, pan, out and table controls — no dead knob', () => {
+    const ids = [
+      ...getEngine('wavetable').params.map((p) => p.id),
+      ...ALWAYS_RESERVED,
+      'tableBase',
+      'numTables',
+      'bendRange',
+    ]
+    for (const id of ids) expect(WAVETABLE_BODY).toMatch(word(id))
+    expect(WAVETABLE_BODY).not.toContain('\\')
+  })
+
+  it('scans two detuned VOscs through a resonant low-pass clipped below Nyquist', () => {
+    expect(WAVETABLE_BODY.match(/VOsc\.ar\(/g)).toHaveLength(2)
+    expect(WAVETABLE_BODY).toMatch(/RLPF\.ar\(/)
+    expect(WAVETABLE_BODY).toMatch(/\.clip\(20, SampleRate\.ir \* 0\.45\)/)
   })
 })
 

@@ -51,6 +51,12 @@ export {
   type VoiceRouterOptions,
   type VoiceState,
 } from './engines/voice-manager.js'
+export {
+  WAVETABLE_FRAMES,
+  WAVETABLES,
+  type Wavetable,
+  wavetableInstaller,
+} from './engines/wavetables.js'
 export { findSclang } from './find-sc.js'
 export { type EvalResult, escapeScString } from './lang/eval-protocol.js'
 export { PostBuffer } from './lang/post-buffer.js'
