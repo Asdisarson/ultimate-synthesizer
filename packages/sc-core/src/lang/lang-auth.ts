@@ -4,7 +4,7 @@ import type { OscSender } from '../osc/udp.js'
 /**
  * Authentication for sclang→Node OSC. Node's socket is reachable by any local
  * process, so a reply only counts as sclang's when it comes from loopback,
- * from the port sclang actually bound, and carries the session token as its
+ * from the port sclang actually bound, and carries this boot's token as its
  * first argument (bootstrap.ts sends it on every /usyn/* reply).
  *
  * sclang does not always bind the -u port it was given: if that port is taken
@@ -18,7 +18,7 @@ import type { OscSender } from '../osc/udp.js'
  */
 
 export interface LangPeer {
-  /** The per-session token sclang sends first on every reply. */
+  /** This boot's token (rotated on every boot), sent first on every reply. */
   readonly token: string
   /** The port sclang was told to bind (-u). */
   readonly requestedPort: number

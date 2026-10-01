@@ -1,3 +1,4 @@
+import { createSocket } from 'node:dgram'
 import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -5,6 +6,7 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { analyzeWavFile } from './audio/analyze.js'
 import { ENGINE_IDS } from './engines/catalog.js'
+import { encodePacket } from './osc/encode.js'
 import { numericArgs, type OscArg } from './osc/types.js'
 import { OscUdpPort } from './osc/udp.js'
 import { ENGINES_GROUP, engineGroupId, engineGroupIds } from './server/layout.js'
@@ -316,6 +318,30 @@ describe('ScSession against real SuperCollider', () => {
       session.setMasterVolume(0)
       tone.release()
       await stranger.close()
+    }
+  })
+
+  it('sclang ignores control from any socket but Node’s, even with the right token', async () => {
+    const bootstrap = await readFile(join(dir, 'run', 'bootstrap.scd'), 'utf8')
+    const token = /var token = "([^"]+)";/.exec(bootstrap)?.[1] as string
+    const langPort = Number((await session.eval('NetAddr.langPort')).result)
+    expect(langPort).toBeGreaterThan(0)
+    // The scratch eval file now holds this: any further run of it bumps the counter.
+    expect((await session.eval('~usynForgedProbe = (~usynForgedProbe ? 0) + 1')).result).toBe('1')
+
+    const stranger = createSocket('udp4')
+    await new Promise<void>((resolve) => stranger.bind(0, '127.0.0.1', resolve))
+    try {
+      // The right token, sent to sclang's real port — from a socket that isn't Node's.
+      const forged = encodePacket({ address: '/usyn/evalfile', args: [token, 'forged-id'] })
+      await new Promise((resolve) => stranger.send(forged, langPort, '127.0.0.1', resolve))
+      // sclang handles its socket's datagrams in order, so once this record's
+      // /usyn/recdone is back the forged one has been handled too — and the scratch
+      // file was not rewritten meanwhile (only eval() writes it).
+      await session.record({ seconds: 0.1, name: 'srcid-sync' })
+      expect((await session.eval('~usynForgedProbe')).result).toBe('1')
+    } finally {
+      await new Promise<void>((resolve) => stranger.close(() => resolve()))
     }
   })
 

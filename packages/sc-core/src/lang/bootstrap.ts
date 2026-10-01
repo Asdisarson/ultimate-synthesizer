@@ -6,10 +6,13 @@ import { escapeScString } from './eval-protocol.js'
  * passed to sclang as its file argument — sclang executes it after the class
  * library compiles and stays resident. SC 3.14's terminal client ignores piped
  * stdin entirely (verified empirically), so ALL control flows over OSC to
- * sclang's own UDP port, authenticated by a per-session token — in BOTH
- * directions. Node accepts a reply only from loopback, from the port sclang
- * proved it holds, with the token first (lang-auth.ts); meters come from
- * scsynth and are accepted from the scsynth port only (ScServer):
+ * sclang's own UDP port, authenticated by a token drawn afresh on every boot —
+ * in BOTH directions. sclang's control OSCdefs also take Node's socket as their
+ * srcID, so a datagram from any other address or port is dropped before the
+ * token is compared. Node accepts a reply only from loopback, from the port
+ * sclang proved it holds, with the token first (lang-auth.ts); meters come from
+ * scsynth and are accepted from the scsynth port only (ScServer). What this
+ * does not stop (same-user co-binds) is in the README's Security notes:
  *
  *   → sclang: /usyn/evalfile [token, id]              interpret the scratch eval file
  *   → sclang: /usyn/record   [token, id, path, dur]   record master output to WAV
@@ -81,7 +84,7 @@ OSCdef(\\usynEvalFile, { |msg|
       nodeAddr.sendMsg('/usyn/eval', token, id, 0, emsg.asString.keep(8000));
     };
   };
-}, '/usyn/evalfile').permanent_(true);
+}, '/usyn/evalfile', nodeAddr).permanent_(true);
 
 OSCdef(\\usynRecord, { |msg|
   var id, path, dur;
@@ -108,7 +111,7 @@ OSCdef(\\usynRecord, { |msg|
       nodeAddr.sendMsg('/usyn/recdone', token, id, path);
     };
   };
-}, '/usyn/record').permanent_(true);
+}, '/usyn/record', nodeAddr).permanent_(true);
 
 OSCdef(\\usynShutdown, { |msg|
   if(~usynGuard.value(msg)) {
@@ -118,7 +121,7 @@ OSCdef(\\usynShutdown, { |msg|
       0.exit;
     };
   };
-}, '/usyn/shutdown').permanent_(true);
+}, '/usyn/shutdown', nodeAddr).permanent_(true);
 
 ~usynSpawnTree = {
   var era = CmdPeriod.era;

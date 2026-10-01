@@ -141,7 +141,12 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
   #rebootAttempts = 0
   #disposed = false
   #evalQueue: Promise<unknown> = Promise.resolve()
-  #token = randomUUID()
+  /**
+   * Authenticates both directions of sclang OSC. Drawn afresh on every (re)boot,
+   * so a token stolen during one boot can't forge the next boot's /usyn/ready.
+   * Empty only before the first boot, when no socket listener exists yet.
+   */
+  #token = ''
   /** The -u port sclang is told to bind; chosen afresh on every (re)boot. */
   #requestedLangPort = 0
   /**
@@ -405,6 +410,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     this.#scsynthPort =
       this.#requestedScsynthPort ??
       (await findFreeUdpPort(SCSYNTH_PORT_SCAN_START, SCSYNTH_PORT_SCAN_END))
+    this.#token = randomUUID()
     this.#langPort = null
     this.#requestedLangPort = await findFreeUdpPort(SCLANG_PORT_SCAN_START, SCLANG_PORT_SCAN_END)
     if (!this.#udpWired) {

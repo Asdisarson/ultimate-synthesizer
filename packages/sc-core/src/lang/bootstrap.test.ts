@@ -45,6 +45,15 @@ describe('buildBootstrap', () => {
     expect(guardCount).toBe(3)
   })
 
+  it('accepts control only from Node’s own socket: each OSCdef has nodeAddr as srcID and stays permanent', () => {
+    // OSCdef(key, func, path, srcID): sclang drops a datagram whose source isn't
+    // 127.0.0.1:<nodePort> before the token is even compared.
+    for (const address of ['/usyn/evalfile', '/usyn/record', '/usyn/shutdown']) {
+      expect(code).toContain(`}, '${address}', nodeAddr).permanent_(true);`)
+    }
+    expect(code.split('OSCdef(').length - 1).toBe(3)
+  })
+
   it('sends every OSC address the Node side listens for', () => {
     for (const address of [
       '/usyn/ready',

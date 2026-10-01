@@ -464,6 +464,72 @@ describe('ScSession authenticates sclang→Node OSC', () => {
     await genuine
     expect(masters).toEqual([6])
   }, 15_000)
+
+  it('rotates the token on every boot: the previous boot’s token is refused even from sclang’s port', async () => {
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const { session, spawned, boot } = await bootReady(scsynth)
+
+    const rebooted = nextState(session, 'ready')
+    killQuietly(spawned.pid) // "sclang" crashes; the session reboots it
+    const respawned = await boot.next()
+    expect(respawned.token).not.toBe(spawned.token)
+    const lang2 = await Peer.bind(respawned.requestedPort)
+    if (!lang2) throw new Error('requested lang port taken')
+    actAsSclang(lang2, respawned) // answers only evals carrying this boot's token
+    await lang2.send(ready(respawned, scsynth.port), respawned.nodePort)
+    await rebooted
+    expect(await session.eval('1 + 1', 2000)).toMatchObject({ ok: true, result: '2' })
+
+    const masters: number[] = []
+    const genuine = new Promise<void>((resolve) => {
+      session.on('master', (nodeId) => {
+        masters.push(nodeId)
+        if (nodeId === 6) resolve()
+      })
+    })
+    // From the port sclang proved it holds this boot — but with the last boot's token.
+    await lang2.send({ address: '/usyn/master', args: [spawned.token, 5] }, respawned.nodePort)
+    await beat()
+    await lang2.send({ address: '/usyn/master', args: [respawned.token, 6] }, respawned.nodePort)
+    await genuine
+    expect(masters).toEqual([6])
+  }, 15_000)
+
+  it('a token stolen during one boot cannot win the next boot’s /usyn/ready race', async () => {
+    // Review note 7 (#5): whoever learns the token can force a reboot, then race
+    // the next /usyn/ready from one of sclang's fallback ports to pick the pid
+    // dispose() SIGKILLs. A per-boot token makes the stolen one worthless.
+    const victim: ChildProcess = spawn('sleep', ['60'], { stdio: 'ignore' })
+    const victimPid = victim.pid as number
+    cleanups.push(() => killQuietly(victimPid))
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const { session, spawned, boot } = await bootReady(scsynth)
+
+    const rebooted = nextState(session, 'ready')
+    killQuietly(spawned.pid) // stands in for the thief's /usyn/shutdown
+    const respawned = await boot.next()
+    const lang2 = await Peer.bind(respawned.requestedPort)
+    if (!lang2) throw new Error('requested lang port taken')
+    actAsSclang(lang2, respawned)
+    const base = respawned.requestedPort
+    let thief: Peer | null = null
+    for (let port = base + 1; !thief && port < base + 10; port++) thief = await Peer.bind(port)
+    if (!thief) throw new Error('no fallback port free')
+
+    // The thief's ready lands first, from a port sclang could have fallen back to.
+    await thief.send(ready(spawned, scsynth.port, victimPid), respawned.nodePort)
+    await beat()
+    await lang2.send(ready(respawned, scsynth.port), respawned.nodePort)
+    await rebooted
+
+    const pids = JSON.parse(await readFile(join(dir, 'run', 'pids.json'), 'utf8'))
+    expect(pids).toEqual({ sclang: respawned.pid, scsynth: null })
+    await session.dispose()
+    expect(isPidAlive(victimPid)).toBe(true)
+    expect(thief.received).toEqual([])
+  }, 15_000)
 })
 
 /**

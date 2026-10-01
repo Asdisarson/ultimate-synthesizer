@@ -84,21 +84,47 @@ return peak/RMS/pitch analysis. Claude hears what it makes.
 
 ## Security notes
 
-- **Inbound OSC is authenticated.** Any local process can send datagrams to the session
-  socket, so Node accepts sclang's replies (`/usyn/ready|eval|master|recstarted|recdone|serverdied`)
+The OSC between Node, sclang and scsynth is protected against **other users' processes and
+the network**. It is **not** protected against code running as you. What is checked and
+what is not:
+
+- **Node → sclang.** Every control message (`/usyn/evalfile|record|shutdown`) carries a
+  random token as its first argument. sclang's control OSCdefs act on a message only if
+  that token matches and the datagram comes from Node's own socket
+  (`127.0.0.1:<nodePort>`, the OSCdef `srcID` filter). The token is drawn afresh on
+  every boot, including crash reboots.
+- **sclang → Node.** Node accepts sclang's replies (`/usyn/ready|eval|master|recstarted|recdone|serverdied`)
   only from `127.0.0.1`, only from the port sclang proved it holds, and only with the
-  per-session token as the first argument. Replies and meters from scsynth are accepted
-  from the scsynth port only.
+  current boot's token as the first argument. Replies and meters from scsynth are accepted
+  from the scsynth address and port only.
 - **sclang's port is learned, not assumed.** When its `-u` port is taken, sclang silently
   binds one of the next nine. Node learns the real port from the token-verified
   `/usyn/ready` and sends nothing to sclang before that. A boot that fails or times out
   before `/usyn/ready` kills sclang without the graceful `/usyn/shutdown`. That way the
   token never reaches whoever holds the requested port.
 - **sclang can't be bound to loopback.** SuperCollider 3.14.1 has no bind-address option
-  (`sclang -h` offers only `-u <port>`), and its socket listens on all interfaces
-  (`*:<port>`). On the network side, the token guard on its control OSCdefs is the only
-  protection. The token never leaves loopback. scsynth itself binds `127.0.0.1`.
-  Evidence: `docs/research/sc-reply-facts.md` on the `research/sc-reply-facts` branch.
+  (`sclang -h` offers only `-u <port>`). sclang listens on all interfaces
+  (`*:<langPort>`), and scsynth inherits that socket and keeps it after sclang dies.
+  scsynth's own port binds `127.0.0.1`. A sender on the network needs both the token and
+  Node's source address. The token itself only ever travels over loopback.
+- **Not protected: another process running as you.** It can bind `127.0.0.1:<langPort>`
+  with `SO_REUSEADDR` next to sclang's wildcard socket. From then on it receives every
+  datagram Node sends to sclang, token included, and sclang receives none. It can also send
+  replies from `<langPort>` that pass every check on the Node side. In the same way, it can
+  bind the wildcard address on Node's or scsynth's port and send datagrams that appear to
+  come from them. That passes the `srcID` filter and Node's scsynth check, although it
+  cannot receive those sockets' traffic. If it is not sandboxed, it can also just read the
+  token from `run/bootstrap.scd` under
+  `~/Library/Application Support/ultimate-synthesizer/`.
+- **Another user's processes are refused.** XNU refuses these co-binds across users for
+  non-root processes, and `~/Library` is `0700`.
+- **What the per-boot token limits.** A token stolen during one boot stops working at the
+  next boot. It can't forge the next boot's `/usyn/ready`, so it can't pick the scsynth pid
+  that the session's `dispose()` kills, or point Node's scsynth traffic elsewhere.
+  Rotation doesn't stop the interception itself.
+
+Evidence: `docs/research/sc-reply-facts.md` on the `research/sc-reply-facts` branch, and
+the review notes on issues #5 and #36.
 
 ## Roadmap
 
