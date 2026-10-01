@@ -1,0 +1,16 @@
+{
+  "heldPort": 61694,
+  "sclangDashU": 61694,
+  "sclangOutputLines": [
+    "\tCompiling directory '/Library/Application Support/SuperCollider/Extensions'",
+    "\tCompiling directory '/Users/cy/Library/Application Support/SuperCollider/Extensions'",
+    "LANGPORT_BOUND=61695"
+  ],
+  "datagramsFromSclang": [
+    {
+      "text": "/probe/langport·,i····ðÿ",
+      "fromPort": 61695
+    }
+  ],
+  "sclangStillAlive": false
+}

@@ -1,0 +1,392 @@
+{
+  "scsynthPort": 57117,
+  "results": [
+    {
+      "case": "missing file, ch [0]",
+      "bufnum": 300,
+      "sent": [
+        "/b_allocReadChannel",
+        300,
+        "/var/folders/df/6859knn52_s3vgsqnn5dqqb00000gn/T/usyn-research-bufload-7ffw8M/files/does-not-exist.wav",
+        0,
+        0,
+        0
+      ],
+      "reply": {
+        "address": "/fail",
+        "args": [
+          "/b_allocReadChannel",
+          "File '/var/folders/df/6859knn52_s3vgsqnn5dqqb00000gn/T/usyn-research-bufload-7ffw8M/files/does-not-exist.wav' could not be opened: System error : No such file or directory.\n",
+          300
+        ],
+        "types": "ssi",
+        "fromPort": 57117
+      },
+      "anyFailInWindow": {
+        "args": [
+          "/b_allocReadChannel",
+          "File '/var/folders/df/6859knn52_s3vgsqnn5dqqb00000gn/T/usyn-research-bufload-7ffw8M/files/does-not-exist.wav' could not be opened: System error : No such file or directory.\n",
+          300
+        ],
+        "types": "ssi"
+      },
+      "bInfo": {
+        "args": [300, 0, 0, 0],
+        "fields": "[bufnum, frames, channels, sampleRate]"
+      }
+    },
+    {
+      "case": "text file named .wav, ch [0]",
+      "bufnum": 301,
+      "sent": [
+        "/b_allocReadChannel",
+        301,
+        "/var/folders/df/6859knn52_s3vgsqnn5dqqb00000gn/T/usyn-research-bufload-7ffw8M/files/notes.wav",
+        0,
+        0,
+        0
+      ],
+      "reply": {
+        "address": "/fail",
+        "args": [
+          "/b_allocReadChannel",
+          "File '/var/folders/df/6859knn52_s3vgsqnn5dqqb00000gn/T/usyn-research-bufload-7ffw8M/files/notes.wav' could not be opened: Format not recognised.\n",
+          301
+        ],
+        "types": "ssi",
+        "fromPort": 57117
+      },
+      "anyFailInWindow": {
+        "args": [
+          "/b_allocReadChannel",
+          "File '/var/folders/df/6859knn52_s3vgsqnn5dqqb00000gn/T/usyn-research-bufload-7ffw8M/files/notes.wav' could not be opened: Format not recognised.\n",
+          301
+        ],
+        "types": "ssi"
+      },
+      "bInfo": {
+        "args": [301, 0, 0, 0],
+        "fields": "[bufnum, frames, channels, sampleRate]"
+      }
+    },
+    {
+      "case": "random bytes named .wav, ch [0]",
+      "bufnum": 302,
+      "sent": [
+        "/b_allocReadChannel",
+        302,
+        "/var/folders/df/6859knn52_s3vgsqnn5dqqb00000gn/T/usyn-research-bufload-7ffw8M/files/random.wav",
+        0,
+        0,
+        0
+      ],
+      "reply": {
+        "address": "/fail",
+        "args": [
+          "/b_allocReadChannel",
+          "File '/var/folders/df/6859knn52_s3vgsqnn5dqqb00000gn/T/usyn-research-bufload-7ffw8M/files/random.wav' could not be opened: Format not recognised.\n",
+          302
+        ],
+        "types": "ssi",
+        "fromPort": 57117
+      },
+      "anyFailInWindow": {
+        "args": [
+          "/b_allocReadChannel",
+          "File '/var/folders/df/6859knn52_s3vgsqnn5dqqb00000gn/T/usyn-research-bufload-7ffw8M/files/random.wav' could not be opened: Format not recognised.\n",
+          302
+        ],
+        "types": "ssi"
+      },
+      "bInfo": {
+        "args": [302, 0, 0, 0],
+        "fields": "[bufnum, frames, channels, sampleRate]"
+      }
+    },
+    {
+      "case": "zero-byte file, ch [0]",
+      "bufnum": 303,
+      "sent": [
+        "/b_allocReadChannel",
+        303,
+        "/var/folders/df/6859knn52_s3vgsqnn5dqqb00000gn/T/usyn-research-bufload-7ffw8M/files/empty.wav",
+        0,
+        0,
+        0
+      ],
+      "reply": {
+        "address": "/fail",
+        "args": [
+          "/b_allocReadChannel",
+          "File '/var/folders/df/6859knn52_s3vgsqnn5dqqb00000gn/T/usyn-research-bufload-7ffw8M/files/empty.wav' could not be opened: Format not recognised.\n",
+          303
+        ],
+        "types": "ssi",
+        "fromPort": 57117
+      },
+      "anyFailInWindow": {
+        "args": [
+          "/b_allocReadChannel",
+          "File '/var/folders/df/6859knn52_s3vgsqnn5dqqb00000gn/T/usyn-research-bufload-7ffw8M/files/empty.wav' could not be opened: Format not recognised.\n",
+          303
+        ],
+        "types": "ssi"
+      },
+      "bInfo": {
+        "args": [303, 0, 0, 0],
+        "fields": "[bufnum, frames, channels, sampleRate]"
+      }
+    },
+    {
+      "case": "directory path, ch [0]",
+      "bufnum": 304,
+      "sent": [
+        "/b_allocReadChannel",
+        304,
+        "/var/folders/df/6859knn52_s3vgsqnn5dqqb00000gn/T/usyn-research-bufload-7ffw8M/files",
+        0,
+        0,
+        0
+      ],
+      "reply": {
+        "address": "/fail",
+        "args": [
+          "/b_allocReadChannel",
+          "File '/var/folders/df/6859knn52_s3vgsqnn5dqqb00000gn/T/usyn-research-bufload-7ffw8M/files' could not be opened: Format not recognised.\n",
+          304
+        ],
+        "types": "ssi",
+        "fromPort": 57117
+      },
+      "anyFailInWindow": {
+        "args": [
+          "/b_allocReadChannel",
+          "File '/var/folders/df/6859knn52_s3vgsqnn5dqqb00000gn/T/usyn-research-bufload-7ffw8M/files' could not be opened: Format not recognised.\n",
+          304
+        ],
+        "types": "ssi"
+      },
+      "bInfo": {
+        "args": [304, 0, 0, 0],
+        "fields": "[bufnum, frames, channels, sampleRate]"
+      }
+    },
+    {
+      "case": "valid WAV with 0 data frames, ch [0]",
+      "bufnum": 305,
+      "sent": [
+        "/b_allocReadChannel",
+        305,
+        "/var/folders/df/6859knn52_s3vgsqnn5dqqb00000gn/T/usyn-research-bufload-7ffw8M/files/zero-frames.wav",
+        0,
+        0,
+        0
+      ],
+      "reply": {
+        "address": "/done",
+        "args": ["/b_allocReadChannel", 305],
+        "types": "si",
+        "fromPort": 57117
+      },
+      "anyFailInWindow": null,
+      "bInfo": {
+        "args": [305, 0, 0, 0],
+        "fields": "[bufnum, frames, channels, sampleRate]"
+      }
+    },
+    {
+      "case": "valid WAV with 0 data frames, no channel list",
+      "bufnum": 306,
+      "sent": [
+        "/b_allocReadChannel",
+        306,
+        "/var/folders/df/6859knn52_s3vgsqnn5dqqb00000gn/T/usyn-research-bufload-7ffw8M/files/zero-frames.wav",
+        0,
+        0
+      ],
+      "reply": {
+        "address": "/done",
+        "args": ["/b_allocReadChannel", 306],
+        "types": "si",
+        "fromPort": 57117
+      },
+      "anyFailInWindow": null,
+      "bInfo": {
+        "args": [306, 0, 0, 0],
+        "fields": "[bufnum, frames, channels, sampleRate]"
+      }
+    },
+    {
+      "case": "truncated WAV (header says 48000, has 1000), ch [0]",
+      "bufnum": 307,
+      "sent": [
+        "/b_allocReadChannel",
+        307,
+        "/var/folders/df/6859knn52_s3vgsqnn5dqqb00000gn/T/usyn-research-bufload-7ffw8M/files/truncated.wav",
+        0,
+        0,
+        0
+      ],
+      "reply": {
+        "address": "/done",
+        "args": ["/b_allocReadChannel", 307],
+        "types": "si",
+        "fromPort": 57117
+      },
+      "anyFailInWindow": null,
+      "bInfo": {
+        "args": [307, 1000, 1, 44100],
+        "fields": "[bufnum, frames, channels, sampleRate]"
+      }
+    },
+    {
+      "case": "good 4800-frame WAV, ch [0]",
+      "bufnum": 308,
+      "sent": [
+        "/b_allocReadChannel",
+        308,
+        "/var/folders/df/6859knn52_s3vgsqnn5dqqb00000gn/T/usyn-research-bufload-7ffw8M/files/good.wav",
+        0,
+        0,
+        0
+      ],
+      "reply": {
+        "address": "/done",
+        "args": ["/b_allocReadChannel", 308],
+        "types": "si",
+        "fromPort": 57117
+      },
+      "anyFailInWindow": null,
+      "bInfo": {
+        "args": [308, 4800, 1, 44100],
+        "fields": "[bufnum, frames, channels, sampleRate]"
+      }
+    },
+    {
+      "case": "a11wlk01.wav, ch [0]",
+      "bufnum": 309,
+      "sent": [
+        "/b_allocReadChannel",
+        309,
+        "/Applications/SuperCollider.app/Contents/Resources/sounds/a11wlk01.wav",
+        0,
+        0,
+        0
+      ],
+      "reply": {
+        "address": "/done",
+        "args": ["/b_allocReadChannel", 309],
+        "types": "si",
+        "fromPort": 57117
+      },
+      "anyFailInWindow": null,
+      "bInfo": {
+        "args": [309, 188893, 1, 44100],
+        "fields": "[bufnum, frames, channels, sampleRate]"
+      }
+    },
+    {
+      "case": "a11wlk01.wav, startFrame past end (10,000,000), ch [0]",
+      "bufnum": 310,
+      "sent": [
+        "/b_allocReadChannel",
+        310,
+        "/Applications/SuperCollider.app/Contents/Resources/sounds/a11wlk01.wav",
+        10000000,
+        0,
+        0
+      ],
+      "reply": {
+        "address": "/done",
+        "args": ["/b_allocReadChannel", 310],
+        "types": "si",
+        "fromPort": 57117
+      },
+      "anyFailInWindow": null,
+      "bInfo": {
+        "args": [310, 0, 0, 0],
+        "fields": "[bufnum, frames, channels, sampleRate]"
+      }
+    },
+    {
+      "case": "a11wlk01.wav (mono), ch [1] out of range",
+      "bufnum": 311,
+      "sent": [
+        "/b_allocReadChannel",
+        311,
+        "/Applications/SuperCollider.app/Contents/Resources/sounds/a11wlk01.wav",
+        0,
+        0,
+        1
+      ],
+      "reply": {
+        "address": "/fail",
+        "args": ["/b_allocReadChannel", "Channel index out of range.\n", 311],
+        "types": "ssi",
+        "fromPort": 57117
+      },
+      "anyFailInWindow": {
+        "args": ["/b_allocReadChannel", "Channel index out of range.\n", 311],
+        "types": "ssi"
+      },
+      "bInfo": {
+        "args": [311, 0, 0, 0],
+        "fields": "[bufnum, frames, channels, sampleRate]"
+      }
+    },
+    {
+      "case": "reuse step 1: a11wlk01 into X",
+      "bufnum": 400,
+      "sent": [
+        "/b_allocReadChannel",
+        400,
+        "/Applications/SuperCollider.app/Contents/Resources/sounds/a11wlk01.wav",
+        0,
+        0,
+        0
+      ],
+      "reply": {
+        "address": "/done",
+        "args": ["/b_allocReadChannel", 400],
+        "types": "si",
+        "fromPort": 57117
+      },
+      "anyFailInWindow": null,
+      "bInfo": {
+        "args": [400, 188893, 1, 44100],
+        "fields": "[bufnum, frames, channels, sampleRate]"
+      }
+    },
+    {
+      "case": "reuse step 2: 0-frame WAV into the SAME X",
+      "bufnum": 400,
+      "sent": [
+        "/b_allocReadChannel",
+        400,
+        "/var/folders/df/6859knn52_s3vgsqnn5dqqb00000gn/T/usyn-research-bufload-7ffw8M/files/zero-frames.wav",
+        0,
+        0,
+        0
+      ],
+      "reply": {
+        "address": "/done",
+        "args": ["/b_allocReadChannel", 400],
+        "types": "si",
+        "fromPort": 57117
+      },
+      "anyFailInWindow": null,
+      "bInfo": {
+        "args": [400, 188893, 1, 44100],
+        "fields": "[bufnum, frames, channels, sampleRate]"
+      }
+    }
+  ],
+  "relevantPostLines": [
+    "File '/var/folders/df/6859knn52_s3vgsqnn5dqqb00000gn/T/usyn-research-bufload-7ffw8M/files/does-not-exist.wav' could not be opened: System error : No such file or directory.",
+    "File '/var/folders/df/6859knn52_s3vgsqnn5dqqb00000gn/T/usyn-research-bufload-7ffw8M/files/notes.wav' could not be opened: Format not recognised.",
+    "File '/var/folders/df/6859knn52_s3vgsqnn5dqqb00000gn/T/usyn-research-bufload-7ffw8M/files/random.wav' could not be opened: Format not recognised.",
+    "File '/var/folders/df/6859knn52_s3vgsqnn5dqqb00000gn/T/usyn-research-bufload-7ffw8M/files/empty.wav' could not be opened: Format not recognised.",
+    "File '/var/folders/df/6859knn52_s3vgsqnn5dqqb00000gn/T/usyn-research-bufload-7ffw8M/files' could not be opened: Format not recognised.",
+    "Channel index out of range."
+  ]
+}

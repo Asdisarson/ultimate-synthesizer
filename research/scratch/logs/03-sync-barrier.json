@@ -1,0 +1,203 @@
+{
+  "baselineSyncMs": [22.472, 20.041, 21.966, 20.642, 21.381],
+  "calibration": {
+    "syncMsAfterSlowJob": 476.292
+  },
+  "A": [
+    {
+      "def": "probeSyncA1",
+      "tEvalReply": 3838.139,
+      "immediate": {
+        "nodeId": 5000,
+        "tSent": 3838.209,
+        "n_go": null,
+        "fail": {
+          "t": 4283.472,
+          "args": ["/s_new", "SynthDef not found"],
+          "types": "ss"
+        }
+      },
+      "afterDrainSync": {
+        "nodeId": 5001,
+        "tSent": 5362.398,
+        "n_go": {
+          "t": 5377.095,
+          "args": [5001, 1, -1, -1, 0]
+        },
+        "fail": null
+      }
+    },
+    {
+      "def": "probeSyncA2",
+      "tEvalReply": 6869.124,
+      "immediate": {
+        "nodeId": 5002,
+        "tSent": 6869.178,
+        "n_go": null,
+        "fail": {
+          "t": 7356.38,
+          "args": ["/s_new", "SynthDef not found"],
+          "types": "ss"
+        }
+      },
+      "afterDrainSync": {
+        "nodeId": 5003,
+        "tSent": 8391.823,
+        "n_go": {
+          "t": 8402.321,
+          "args": [5003, 1, -1, -1, 0]
+        },
+        "fail": null
+      }
+    },
+    {
+      "def": "probeSyncA3",
+      "tEvalReply": 9896.122,
+      "immediate": {
+        "nodeId": 5004,
+        "tSent": 9896.164,
+        "n_go": null,
+        "fail": {
+          "t": 10376.259,
+          "args": ["/s_new", "SynthDef not found"],
+          "types": "ss"
+        }
+      },
+      "afterDrainSync": {
+        "nodeId": 5005,
+        "tSent": 11409.942,
+        "n_go": {
+          "t": 11420.561,
+          "args": [5005, 1, -1, -1, 0]
+        },
+        "fail": null
+      }
+    }
+  ],
+  "B": [
+    {
+      "def": "probeSyncB1",
+      "syncWaitMs": 459.865,
+      "afterSync": {
+        "nodeId": 5006,
+        "tSent": 13372.781,
+        "n_go": {
+          "t": 13383.33,
+          "args": [5006, 1, -1, -1, 0]
+        },
+        "fail": null
+      }
+    },
+    {
+      "def": "probeSyncB2",
+      "syncWaitMs": 497.28,
+      "afterSync": {
+        "nodeId": 5007,
+        "tSent": 15378.269,
+        "n_go": {
+          "t": 15388.579,
+          "args": [5007, 1, -1, -1, 0]
+        },
+        "fail": null
+      }
+    },
+    {
+      "def": "probeSyncB3",
+      "syncWaitMs": 468.529,
+      "afterSync": {
+        "nodeId": 5008,
+        "tSent": 17351.333,
+        "n_go": {
+          "t": 17361.953,
+          "args": [5008, 1, -1, -1, 0]
+        },
+        "fail": null
+      }
+    }
+  ],
+  "C": [
+    {
+      "def": "probeSyncC1",
+      "syncWaitMs": 12.845,
+      "afterSync": {
+        "nodeId": 5009,
+        "tSent": 18866.028,
+        "n_go": null,
+        "fail": {
+          "t": 18876.588,
+          "args": ["/s_new", "SynthDef not found"],
+          "types": "ss"
+        }
+      },
+      "after600ms": {
+        "nodeId": 5010,
+        "tSent": 20967.649,
+        "n_go": {
+          "t": 20978.974,
+          "args": [5010, 1, -1, -1, 0]
+        },
+        "fail": null
+      }
+    },
+    {
+      "def": "probeSyncC2",
+      "syncWaitMs": 20.587,
+      "afterSync": {
+        "nodeId": 5011,
+        "tSent": 22493.166,
+        "n_go": null,
+        "fail": {
+          "t": 22503.491,
+          "args": ["/s_new", "SynthDef not found"],
+          "types": "ss"
+        }
+      },
+      "after600ms": {
+        "nodeId": 5012,
+        "tSent": 24596.064,
+        "n_go": {
+          "t": 24604.641,
+          "args": [5012, 1, -1, -1, 0]
+        },
+        "fail": null
+      }
+    },
+    {
+      "def": "probeSyncC3",
+      "syncWaitMs": 11.307,
+      "afterSync": {
+        "nodeId": 5013,
+        "tSent": 26108.615,
+        "n_go": null,
+        "fail": {
+          "t": 26119.332,
+          "args": ["/s_new", "SynthDef not found"],
+          "types": "ss"
+        }
+      },
+      "after600ms": {
+        "nodeId": 5014,
+        "tSent": 28210.179,
+        "n_go": {
+          "t": 28222.426,
+          "args": [5014, 1, -1, -1, 0]
+        },
+        "fail": null
+      }
+    }
+  ],
+  "postFailLines": [
+    "*** ERROR: SynthDef probeSyncA1 not found",
+    "FAILURE IN SERVER /s_new SynthDef not found",
+    "*** ERROR: SynthDef probeSyncA2 not found",
+    "FAILURE IN SERVER /s_new SynthDef not found",
+    "*** ERROR: SynthDef probeSyncA3 not found",
+    "FAILURE IN SERVER /s_new SynthDef not found",
+    "*** ERROR: SynthDef probeSyncC1 not found",
+    "FAILURE IN SERVER /s_new SynthDef not found",
+    "*** ERROR: SynthDef probeSyncC2 not found",
+    "FAILURE IN SERVER /s_new SynthDef not found",
+    "*** ERROR: SynthDef probeSyncC3 not found",
+    "FAILURE IN SERVER /s_new SynthDef not found"
+  ]
+}

@@ -1,0 +1,75 @@
+{
+  "maxNodes": "1024",
+  "masterBefore": 1000,
+  "designTree": {
+    "label": "design tree: 1 parent + 7 groups + 112 voices",
+    "statusBefore": {
+      "numSynths": 113,
+      "numGroups": 14
+    },
+    "nodesExpectedToEnd": 122,
+    "nEndReceived": 126,
+    "uniqueEnded": 126,
+    "missing": [],
+    "extra": [201326593, 134217729, 67108865, 2],
+    "endArgFieldPatterns": {
+      "{\"parent\":-1,\"prev\":-1,\"next\":-1,\"isGroup\":1,\"head\":-1,\"tail\":-1}": 13,
+      "{\"parent\":-1,\"prev\":-1,\"next\":-1,\"isGroup\":0}": 113
+    },
+    "orderSample": [
+      [201326593, -1, -1, -1, 1, -1, -1],
+      [134217729, -1, -1, -1, 1, -1, -1],
+      [67108865, -1, -1, -1, 1, -1, -1],
+      [10000, -1, -1, -1, 0],
+      [10001, -1, -1, -1, 0],
+      ["..."],
+      [999990000, -1, -1, -1, 1, -1, -1],
+      [1, -1, -1, -1, 1, -1, -1],
+      [2, -1, -1, -1, 1, -1, -1],
+      [1000, -1, -1, -1, 0]
+    ],
+    "nGoAfterStop": [
+      [1, 0, -1, -1, 1, -1, -1],
+      [67108865, 0, -1, 1, 1, -1, -1],
+      [134217729, 0, -1, 67108865, 1, -1, -1],
+      [201326593, 0, -1, 134217729, 1, -1, -1],
+      [1001, 0, 1, -1, 0]
+    ],
+    "firstEndAfterMs": 10.5,
+    "lastEndAfterMs": 12.1,
+    "childrenEndBeforeTheirGroup": true,
+    "engineGroupsEndBeforeParent": true,
+    "buildMissingGo": []
+  },
+  "stress": {
+    "label": "stress: 1000 voices in group 1",
+    "statusBefore": {
+      "numSynths": 1001,
+      "numGroups": 5
+    },
+    "nodesExpectedToEnd": 1002,
+    "nEndReceived": 1005,
+    "uniqueEnded": 1005,
+    "missing": [],
+    "extra": [201326593, 134217729, 67108865],
+    "endArgFieldPatterns": {
+      "{\"parent\":-1,\"prev\":-1,\"next\":-1,\"isGroup\":1,\"head\":-1,\"tail\":-1}": 4,
+      "{\"parent\":-1,\"prev\":-1,\"next\":-1,\"isGroup\":0}": 1001
+    },
+    "orderSample": [
+      [201326593, -1, -1, -1, 1, -1, -1],
+      [134217729, -1, -1, -1, 1, -1, -1],
+      [67108865, -1, -1, -1, 1, -1, -1]
+    ],
+    "nGoAfterStop": [
+      [1, 0, -1, -1, 1, -1, -1],
+      [67108865, 0, -1, 1, 1, -1, -1],
+      [134217729, 0, -1, 67108865, 1, -1, -1],
+      [201326593, 0, -1, 134217729, 1, -1, -1],
+      [1002, 0, 1, -1, 0]
+    ],
+    "firstEndAfterMs": 10.3,
+    "lastEndAfterMs": 24.7,
+    "buildMissingGoCount": 0
+  }
+}

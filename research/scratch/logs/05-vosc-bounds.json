@@ -1,0 +1,213 @@
+{
+  "B": 256,
+  "N": 8,
+  "tableSize": 1024,
+  "freq": 110,
+  "sampleRate": 48000,
+  "bootTree": [
+    0,
+    0,
+    6,
+    201326593,
+    0,
+    134217729,
+    0,
+    67108865,
+    0,
+    1,
+    0,
+    2,
+    0,
+    1000,
+    -1,
+    "usyn-master"
+  ],
+  "variants": {
+    "buffer B+N (264) UNALLOCATED": [
+      {
+        "name": "B+0",
+        "pos": 256,
+        "rms": 0.7081,
+        "harmonicsAbove0_01": {
+          "h1": 1
+        }
+      },
+      {
+        "name": "B+3.5",
+        "pos": 259.5,
+        "rms": 0.499,
+        "harmonicsAbove0_01": {
+          "h4": 0.5,
+          "h5": 0.5
+        }
+      },
+      {
+        "name": "B+N-1.001 (design max)",
+        "pos": 262.9989929199219,
+        "rms": 0.706,
+        "harmonicsAbove0_01": {
+          "h8": 0.998
+        }
+      },
+      {
+        "name": "largest float32 < B+N-1",
+        "pos": 262.9999694824219,
+        "rms": 0.7066,
+        "harmonicsAbove0_01": {
+          "h8": 0.999
+        }
+      },
+      {
+        "name": "B+N-1 exact",
+        "pos": 263,
+        "rms": 0,
+        "harmonicsAbove0_01": {}
+      },
+      {
+        "name": "B+N-1+0.001",
+        "pos": 263.0010070800781,
+        "rms": 0,
+        "harmonicsAbove0_01": {}
+      },
+      {
+        "name": "B+N-0.5",
+        "pos": 263.5,
+        "rms": 0,
+        "harmonicsAbove0_01": {}
+      },
+      {
+        "name": "B+N-0.001",
+        "pos": 263.9989929199219,
+        "rms": 0,
+        "harmonicsAbove0_01": {}
+      }
+    ],
+    "buffer B+N allocated, DIFFERENT size (2048), harmonic 9": [
+      {
+        "name": "B+0",
+        "pos": 256,
+        "rms": 0.7081,
+        "harmonicsAbove0_01": {
+          "h1": 1
+        }
+      },
+      {
+        "name": "B+3.5",
+        "pos": 259.5,
+        "rms": 0.499,
+        "harmonicsAbove0_01": {
+          "h4": 0.5,
+          "h5": 0.5
+        }
+      },
+      {
+        "name": "B+N-1.001 (design max)",
+        "pos": 262.9989929199219,
+        "rms": 0.706,
+        "harmonicsAbove0_01": {
+          "h8": 0.998
+        }
+      },
+      {
+        "name": "largest float32 < B+N-1",
+        "pos": 262.9999694824219,
+        "rms": 0.7066,
+        "harmonicsAbove0_01": {
+          "h8": 0.999
+        }
+      },
+      {
+        "name": "B+N-1 exact",
+        "pos": 263,
+        "rms": 0,
+        "harmonicsAbove0_01": {}
+      },
+      {
+        "name": "B+N-1+0.001",
+        "pos": 263.0010070800781,
+        "rms": 0,
+        "harmonicsAbove0_01": {}
+      },
+      {
+        "name": "B+N-0.5",
+        "pos": 263.5,
+        "rms": 0,
+        "harmonicsAbove0_01": {}
+      },
+      {
+        "name": "B+N-0.001",
+        "pos": 263.9989929199219,
+        "rms": 0,
+        "harmonicsAbove0_01": {}
+      }
+    ],
+    "buffer B+N allocated, SAME size (1024), harmonic 9": [
+      {
+        "name": "B+0",
+        "pos": 256,
+        "rms": 0.7081,
+        "harmonicsAbove0_01": {
+          "h1": 1
+        }
+      },
+      {
+        "name": "B+3.5",
+        "pos": 259.5,
+        "rms": 0.499,
+        "harmonicsAbove0_01": {
+          "h4": 0.5,
+          "h5": 0.5
+        }
+      },
+      {
+        "name": "B+N-1.001 (design max)",
+        "pos": 262.9989929199219,
+        "rms": 0.706,
+        "harmonicsAbove0_01": {
+          "h8": 0.998
+        }
+      },
+      {
+        "name": "largest float32 < B+N-1",
+        "pos": 262.9999694824219,
+        "rms": 0.7066,
+        "harmonicsAbove0_01": {
+          "h8": 0.999
+        }
+      },
+      {
+        "name": "B+N-1 exact",
+        "pos": 263,
+        "rms": 0.7067,
+        "harmonicsAbove0_01": {
+          "h8": 0.999
+        }
+      },
+      {
+        "name": "B+N-1+0.001",
+        "pos": 263.0010070800781,
+        "rms": 0.706,
+        "harmonicsAbove0_01": {
+          "h8": 0.998
+        }
+      },
+      {
+        "name": "B+N-0.5",
+        "pos": 263.5,
+        "rms": 0.4984,
+        "harmonicsAbove0_01": {
+          "h8": 0.5,
+          "h9": 0.499
+        }
+      },
+      {
+        "name": "B+N-0.001",
+        "pos": 263.9989929199219,
+        "rms": 0.7056,
+        "harmonicsAbove0_01": {
+          "h9": 0.998
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,184 @@
+{
+  "sclangArgs": "/Applications/SuperCollider.app/Contents/MacOS/sclang -D -u 57200 -l /var/folders/df/6859knn52_s3vgsqnn5dqqb00000gn/T/usyn-research-rinfo-SgEJwV/run/sclang_conf.yaml /var/folders/df/6859knn52_s3vgsqnn5dqqb00000gn/T/usyn-research-rinfo-SgEJwV/run/bootstrap.scd",
+  "langPortRequested_dashU": 57200,
+  "langPortBound_NetAddr_langPort": 57200,
+  "nodeSendsToLangOn": [57200],
+  "scsynthPort": 57117,
+  "nodePort": 61846,
+  "summaryByAddress": {
+    "/usyn/master": {
+      "count": 2,
+      "fromPorts": [57200],
+      "fromAddrs": ["127.0.0.1"]
+    },
+    "/usyn/ready": {
+      "count": 1,
+      "fromPorts": [57200],
+      "fromAddrs": ["127.0.0.1"]
+    },
+    "/done": {
+      "count": 1,
+      "fromPorts": [57117],
+      "fromAddrs": ["127.0.0.1"]
+    },
+    "/status.reply": {
+      "count": 4,
+      "fromPorts": [57117],
+      "fromAddrs": ["127.0.0.1"]
+    },
+    "/usyn/eval": {
+      "count": 5,
+      "fromPorts": [57200],
+      "fromAddrs": ["127.0.0.1"]
+    },
+    "/n_end": {
+      "count": 7,
+      "fromPorts": [57117],
+      "fromAddrs": ["127.0.0.1"]
+    },
+    "/n_go": {
+      "count": 6,
+      "fromPorts": [57117],
+      "fromAddrs": ["127.0.0.1"]
+    },
+    "/recordingDuration": {
+      "count": 1,
+      "fromPorts": [57117],
+      "fromAddrs": ["127.0.0.1"]
+    },
+    "/usyn/meter": {
+      "count": 23,
+      "fromPorts": [57117],
+      "fromAddrs": ["127.0.0.1"]
+    },
+    "/d_removed": {
+      "count": 1,
+      "fromPorts": [57117],
+      "fromAddrs": ["127.0.0.1"]
+    },
+    "/usyn/recdone": {
+      "count": 1,
+      "fromPorts": [57200],
+      "fromAddrs": ["127.0.0.1"]
+    }
+  },
+  "lsofSclangUDP": [
+    "COMMAND   PID USER   FD   TYPE            DEVICE SIZE/OFF NODE NAME",
+    "sclang  62504   cy   12u  IPv4 0x233820a6be6d164      0t0  UDP *:57200"
+  ],
+  "lsofScsynthUDP": [
+    "COMMAND   PID USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME",
+    "scsynth 62508   cy    6u  IPv4 0x8107c630cf989ccb      0t0  UDP 127.0.0.1:57117",
+    "scsynth 62508   cy   12u  IPv4  0x233820a6be6d164      0t0  UDP *:57200"
+  ],
+  "usynEvents": [
+    {
+      "t": 6854.159,
+      "address": "/usyn/master",
+      "args": [1000],
+      "types": "i",
+      "fromPort": 57200,
+      "fromAddr": "127.0.0.1",
+      "inBundle": false
+    },
+    {
+      "t": 6854.574,
+      "address": "/usyn/ready",
+      "args": [57117, 62508, 1000],
+      "types": "iii",
+      "fromPort": 57200,
+      "fromAddr": "127.0.0.1",
+      "inBundle": false
+    },
+    {
+      "t": 6897.326,
+      "address": "/usyn/eval",
+      "args": ["48d8bee6-d61d-46a1-9bba-3561cc55879f", 1, "57200"],
+      "types": "sis",
+      "fromPort": 57200,
+      "fromAddr": "127.0.0.1",
+      "inBundle": false
+    },
+    {
+      "t": 6898.144,
+      "address": "/usyn/eval",
+      "args": ["de40c7b3-e86f-4a27-b05b-51807c690c74", 1, "2"],
+      "types": "sis",
+      "fromPort": 57200,
+      "fromAddr": "127.0.0.1",
+      "inBundle": false
+    },
+    {
+      "t": 6898.846,
+      "address": "/usyn/eval",
+      "args": ["0f468ec2-eb7c-465f-8ec6-c2ea25657e5c", 0, "ERROR: probe-error"],
+      "types": "sis",
+      "fromPort": 57200,
+      "fromAddr": "127.0.0.1",
+      "inBundle": false
+    },
+    {
+      "t": 6899.476,
+      "address": "/usyn/eval",
+      "args": [
+        "286b038f-d578-40ca-b023-666dd093c23e",
+        0,
+        "syntax error — see the post log for details"
+      ],
+      "types": "sis",
+      "fromPort": 57200,
+      "fromAddr": "127.0.0.1",
+      "inBundle": false
+    },
+    {
+      "t": 6900.578,
+      "address": "/usyn/eval",
+      "args": ["25ed14ae-1b01-47e3-a44d-bc63e7a90820", 1, "CmdPeriod"],
+      "types": "sis",
+      "fromPort": 57200,
+      "fromAddr": "127.0.0.1",
+      "inBundle": false
+    },
+    {
+      "t": 6917.521,
+      "address": "/usyn/master",
+      "args": [1001],
+      "types": "i",
+      "fromPort": 57200,
+      "fromAddr": "127.0.0.1",
+      "inBundle": false
+    },
+    {
+      "t": 7569.828,
+      "address": "/usyn/recdone",
+      "args": [
+        "fd417ec1-58a1-4859-9883-43233afb6364",
+        "/var/folders/df/6859knn52_s3vgsqnn5dqqb00000gn/T/usyn-research-rinfo-SgEJwV/recordings/rinfo-silence.wav"
+      ],
+      "types": "ss",
+      "fromPort": 57200,
+      "fromAddr": "127.0.0.1",
+      "inBundle": false
+    }
+  ],
+  "firstMeterEvents": [
+    {
+      "t": 6970.461,
+      "address": "/usyn/meter",
+      "args": [1001, -1, 0, 0, 0, 0],
+      "types": "iiffff",
+      "fromPort": 57117,
+      "fromAddr": "127.0.0.1",
+      "inBundle": false
+    },
+    {
+      "t": 7023.631,
+      "address": "/usyn/meter",
+      "args": [1001, -1, 0, 0, 0, 0],
+      "types": "iiffff",
+      "fromPort": 57117,
+      "fromAddr": "127.0.0.1",
+      "inBundle": false
+    }
+  ]
+}
