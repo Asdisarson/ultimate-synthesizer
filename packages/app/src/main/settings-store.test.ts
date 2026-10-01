@@ -145,7 +145,10 @@ describe('SettingsStore', () => {
         expect(store.update({ qwertyOctave: 6 }).qwertyOctave).toBe(6)
         // …past the writer's 250 ms debounce window, the change is still held, unwritten…
         vi.advanceTimersByTime(250 + 1)
-        await new Promise((resolve) => setImmediate(resolve))
+        // (A real wait: a write the timer started does its I/O — mkdir, open, write,
+        // sync, close — before its rename, so a check one turn later is too soon.)
+        vi.useRealTimers()
+        await new Promise((resolve) => setTimeout(resolve, 100))
         expect(await readdir(dir)).toEqual(['settings.json'])
         expect((await stat(path)).ino).toBe(ino)
         // …so quitting says it was not saved, and the user's file survives.

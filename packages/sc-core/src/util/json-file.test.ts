@@ -118,6 +118,15 @@ function nextTurn(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve))
 }
 
+/**
+ * Waits real time (call it on real timers) — long enough for a write already
+ * started to run all its I/O (mkdir, open, write, sync, close, rename) and land.
+ * One turn is not: a disk check that soon runs before such a write's rename.
+ */
+function realWait(ms = 100): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
 /** Records every rename onto `path` from here on — each one replaces the file there. */
 function recordRenamesOnto(path: string): readonly string[] {
   const renames: string[] = []
@@ -262,10 +271,14 @@ describe('openJsonFile', () => {
     expect(await readJson(path)).toEqual({ count: 1 })
   })
 
-  // Both read-only tests run the debounce window out on fake timers: the
-  // timer-driven save is the path every knob move takes, and a writer that
-  // armed it would hand the held value to a write (pending → false) and rename
-  // over the user's file once that write's I/O ran.
+  // Both read-only tests run the debounce window out on fake timers (the
+  // timer-driven save is the path every knob move takes), then switch to real
+  // timers and wait (realWait) before looking at the disk: a write a timer
+  // started does its I/O in the threadpool, and would rename over the user's
+  // file only after that. The disk is checked first, so a writer that writes
+  // anyway fails there; `pending` then pins that the value is held, not handed
+  // to a write. After flush rejects, a second real wait outlasts the debounce
+  // window again, so a write that flush arms is caught too.
   it('never replaces a file it could not read: saves are held and flush rejects', async () => {
     const path = join(dir, 'state.json')
     const users = '{"count": 42, "label": "the user\'s"}'
@@ -289,19 +302,21 @@ describe('openJsonFile', () => {
     writer.save({ count: 1 })
     writer.save({ count: 2 })
     vi.advanceTimersByTime(10 + 1) // past the debounce window
-    await nextTurn()
+    vi.useRealTimers()
+    await realWait() // a write the timer started would land in this time
 
-    expect(writer.pending).toBe(true) // still held, never handed to a write
     expect(renames).toEqual([])
+    expect(await readdir(dir)).toEqual(['state.json'])
     expect(await readFile(path, 'utf8')).toBe(users)
+    expect(writer.pending).toBe(true) // still held, never handed to a write
 
     await expect(writer.flush()).rejects.toThrow(/not saved.*could not be read/)
-    vi.advanceTimersByTime(10 + 1)
-    await nextTurn()
+    await realWait() // past the debounce window again, in real time
 
-    expect(writer.pending).toBe(true)
     expect(renames).toEqual([])
+    expect(await readdir(dir)).toEqual(['state.json'])
     expect(await readFile(path, 'utf8')).toBe(users)
+    expect(writer.pending).toBe(true)
     // Reported once, not on every knob move.
     expect(onError).toHaveBeenCalledOnce()
   })
@@ -324,19 +339,21 @@ describe('openJsonFile', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     writer.save({ count: 1 })
     vi.advanceTimersByTime(10 + 1) // past the debounce window
-    await nextTurn()
+    vi.useRealTimers()
+    await realWait() // a write the timer started would land in this time
 
-    expect(writer.pending).toBe(true)
     expect(renames).toEqual([])
+    expect(await readdir(dir)).toEqual(['state.json'])
     expect(await readFile(path, 'utf8')).toBe('{"count": 3,')
+    expect(writer.pending).toBe(true)
 
     await expect(writer.flush()).rejects.toThrow(/not saved.*could not be set aside/)
-    vi.advanceTimersByTime(10 + 1)
-    await nextTurn()
+    await realWait() // past the debounce window again, in real time
 
-    expect(writer.pending).toBe(true)
     expect(renames).toEqual([])
+    expect(await readdir(dir)).toEqual(['state.json'])
     expect(await readFile(path, 'utf8')).toBe('{"count": 3,')
+    expect(writer.pending).toBe(true)
   })
 
   it('a held writer with nothing saved flushes cleanly', async () => {
