@@ -68,6 +68,12 @@ import {
  *   others saved; `reloadPresets()` does that without writing. The rack's
  *   `presets` op reloads first, because the sync preset reads (`presets`,
  *   `loadPreset`, `status`) answer from what the store last read.
+ *   A presets.json gone missing or bad while the store is open (deleted, or
+ *   set aside by this store or another) is no reset: a reload keeps the
+ *   presets the store lists, and a write builds on what the store last read
+ *   or wrote instead of the empty defaults, so it writes them back. A preset
+ *   only another store had written, and this one never read, is then in the
+ *   bad file's `.corrupt-<ts>` copy alone.
  * - state.json: a write replaces only the engines (and the active engine)
  *   this store changed since its last write; everything else stays as the
  *   file has it. Two stores changing the same engine: the last to write holds
@@ -170,7 +176,9 @@ export class EngineStore {
   readonly #now: () => Date
   #active: EngineId
   readonly #slots: Record<EngineId, EngineSlot>
-  /** The user presets as this store sees them: the file as last read or written, plus #presetOps. */
+  /** presets.json's user presets as this store last read or wrote them (on-disk stores only). */
+  #base: UserPresets
+  /** The user presets as this store sees them: #base plus #presetOps. */
   #user: UserPresets
   /** Preset changes not yet merged into presets.json, in order (on-disk stores only). */
   #presetOps: PresetOp[] = []
@@ -196,7 +204,8 @@ export class EngineStore {
     this.#stateWriter = init.stateWriter
     this.#presetsWriter = init.presetsWriter
     this.#now = init.now
-    this.#user = normalizeUserPresets(init.presets.user)
+    this.#base = normalizeUserPresets(init.presets.user)
+    this.#user = this.#base
     this.#active = isEngineId(init.state.activeEngine) ? init.state.activeEngine : DEFAULT_ENGINE
     this.#slots = normalizeSlots(init.state.engines, this.#user)
   }
@@ -324,9 +333,10 @@ export class EngineStore {
   /**
    * Re-read presets.json to take in what other stores saved or deleted since
    * this one last read or wrote it, keeping this store's unsaved changes on
-   * top. Resolves with what the read found; a file it could not read (or a
-   * bad one it could not set aside) leaves the presets as they were. Null,
-   * with nothing read, for an in-memory store or read-only presets.
+   * top. Resolves with what the read found. Only a file it read replaces the
+   * presets: a missing or bad one (set aside now, or left where it is) and one
+   * it could not read leave them as they were, and the next write puts them
+   * back. Null, with nothing read, for an in-memory store or read-only presets.
    */
   async reloadPresets(): Promise<JsonLoadOutcome | null> {
     const writer = this.#presetsWriter
@@ -338,10 +348,10 @@ export class EngineStore {
         presetsFileSchema,
         emptyPresetsFile,
       )
-      const kept =
-        outcome.status === 'unreadable' ||
-        (outcome.status === 'quarantined' && outcome.movedTo === null)
-      if (!kept) this.#user = applyPresetOps(normalizeUserPresets(value.user), this.#presetOps)
+      if (outcome.status === 'loaded') {
+        this.#base = normalizeUserPresets(value.user)
+        this.#user = applyPresetOps(this.#base, this.#presetOps)
+      }
       return outcome
     })
   }
@@ -485,13 +495,18 @@ export class EngineStore {
       path,
       presetsFileSchema,
       emptyPresetsFile,
-      (current) => {
+      (current, outcome) => {
         replayed = this.#presetOps.length
-        merged = applyPresetOps(normalizeUserPresets(current.user), this.#presetOps)
+        // A file gone missing or bad since this store last read it (set aside
+        // just now, or by another store) is no reset: build on the presets
+        // this store last read or wrote, not the empty defaults, so it loses none.
+        const base = outcome.status === 'loaded' ? normalizeUserPresets(current.user) : this.#base
+        merged = applyPresetOps(base, this.#presetOps)
         return presetsFileValue(merged)
       },
       () => {
         if (!merged) return
+        this.#base = merged
         // Changes made while the write ran stay queued for the next one.
         this.#presetOps = this.#presetOps.slice(replayed)
         this.#user = applyPresetOps(merged, this.#presetOps)

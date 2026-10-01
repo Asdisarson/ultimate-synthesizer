@@ -106,24 +106,26 @@ export function jsonFileLockPath(path: string): string {
  * Read-merge-write for a file that more than one process saves. Holding
  * `<path>.lock` (file-lock.ts), it reads what is on disk now: the defaults
  * when the file is missing, or when it was bad and has been set aside
- * (readJsonFile). `merge` builds the next value from that. The value is
- * written atomically and handed to `written` before the lock is released, so
- * a commit there is ordered with every other merge on the file. A file that
- * is there but could not be read or set aside is never replaced: the merge
- * rejects without calling `merge`.
+ * (readJsonFile). `merge` builds the next value from that and from what the
+ * read found — `loaded`, `missing`, or `quarantined` with the copy's path —
+ * so a caller that holds a newer view than the defaults can build on it
+ * instead. The value is written atomically and handed to `written` before the
+ * lock is released, so a commit there is ordered with every other merge on
+ * the file. A file that is there but could not be read or set aside is never
+ * replaced: the merge rejects without calling `merge`.
  */
 export async function mergeJsonFile<T, V>(
   path: string,
   schema: z.ZodType<T>,
   defaults: () => T,
-  merge: (current: T) => V,
+  merge: (current: T, outcome: JsonLoadOutcome) => V,
   written?: (value: V) => void,
 ): Promise<V> {
   return withFileLock(jsonFileLockPath(path), async () => {
     const { value, outcome } = await readJsonFile(path, schema, defaults)
     const kept = keptReason(outcome)
     if (kept !== undefined) throw new Error(`${path} not saved: ${kept}`)
-    const next = merge(value)
+    const next = merge(value, outcome)
     await writeJsonFileAtomic(path, next)
     written?.(next)
     return next

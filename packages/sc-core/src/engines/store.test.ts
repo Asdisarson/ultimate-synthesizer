@@ -104,6 +104,11 @@ async function corruptCopies(): Promise<string[]> {
   return (await readdir(dir)).filter((name) => name.includes('.corrupt-'))
 }
 
+/** The engine's user preset names, as the store lists them. */
+function userNames(store: EngineStore, engine: 'subtractive' | 'fm' = 'subtractive'): string[] {
+  return store.presets(engine).user.map((preset) => preset.name)
+}
+
 /** Make `name` unreadable (EACCES) until the test ends. */
 async function lock(name: string): Promise<void> {
   const path = join(dir, name)
@@ -643,10 +648,6 @@ describe('two stores on one dir', () => {
     }
   }
 
-  function userNames(store: EngineStore, engine: 'subtractive' | 'fm' = 'subtractive'): string[] {
-    return store.presets(engine).user.map((preset) => preset.name)
-  }
-
   it('keeps the presets both saved', async () => {
     const a = await open()
     const b = await open()
@@ -893,6 +894,102 @@ describe('two stores on one dir', () => {
     await rm(lockPath)
     await reload
     expect(reloaded).toBe(true)
+  })
+})
+
+describe('presets.json gone bad or missing while a store has it open', () => {
+  /** A store that saved X and Y as user presets, and wrote them. */
+  async function savedXY(): Promise<EngineStore> {
+    const store = await open()
+    store.savePreset('subtractive', 'X')
+    store.savePreset('subtractive', 'Y')
+    await store.flush()
+    return store
+  }
+
+  it.each([
+    ['not JSON', '{ oops'],
+    ['of another version', JSON.stringify({ version: 2, user: {} })],
+  ])('a write after the file went bad (%s) keeps every preset the store held', async (_, text) => {
+    const a = await savedXY()
+    await writeFile(join(dir, PRESETS_FILE), text, 'utf8')
+    a.savePreset('subtractive', 'Z')
+    await a.flush()
+    expect(userNames(a)).toEqual(['X', 'Y', 'Z'])
+    expect(userNames(await open())).toEqual(['X', 'Y', 'Z'])
+    const copies = await corruptCopies()
+    expect(copies).toEqual([expect.stringMatching(/^presets\.json\.corrupt-/)])
+    expect(await readFile(join(dir, copies[0] as string), 'utf8')).toBe(text)
+  })
+
+  it('a reload after the file went bad sets it aside and keeps the presets the store held', async () => {
+    const a = await savedXY()
+    await writeFile(join(dir, PRESETS_FILE), '{ oops', 'utf8')
+    expect(await a.reloadPresets()).toMatchObject({ status: 'quarantined', reason: 'corrupt' })
+    expect(userNames(a)).toEqual(['X', 'Y'])
+    expect(a.status('subtractive')).toEqual({ name: 'Y', factory: false, dirty: false })
+    expect(a.loadPreset('subtractive', 'x').name).toBe('X')
+    expect(await corruptCopies()).toHaveLength(1)
+  })
+
+  it('a save after that reload writes them all back, though the write finds no file', async () => {
+    // The rack's presets op reloads before it saves, so this is the path a user takes.
+    const a = await savedXY()
+    await writeFile(join(dir, PRESETS_FILE), '{ oops', 'utf8')
+    await a.reloadPresets()
+    a.savePreset('subtractive', 'Z')
+    await a.flush()
+    expect(userNames(a)).toEqual(['X', 'Y', 'Z'])
+    expect(userNames(await open())).toEqual(['X', 'Y', 'Z'])
+    expect(await corruptCopies()).toHaveLength(1)
+  })
+
+  it('a deleted presets.json is no reset: a reload keeps the presets, and the next write puts them back', async () => {
+    const a = await savedXY()
+    await rm(join(dir, PRESETS_FILE))
+    expect(await a.reloadPresets()).toEqual({ status: 'missing' })
+    expect(userNames(a)).toEqual(['X', 'Y'])
+    a.savePreset('subtractive', 'Z')
+    await a.flush()
+    expect(userNames(a)).toEqual(['X', 'Y', 'Z'])
+    expect(userNames(await open())).toEqual(['X', 'Y', 'Z'])
+    expect(await corruptCopies()).toEqual([])
+  })
+
+  it('a write after another store set the bad file aside keeps the presets this store held', async () => {
+    const a = await savedXY()
+    await writeFile(join(dir, PRESETS_FILE), '{ oops', 'utf8')
+    const b = await open()
+    expect(b.loadOutcome.presets).toMatchObject({ status: 'quarantined', reason: 'corrupt' })
+    expect(userNames(b)).toEqual([])
+    a.savePreset('subtractive', 'Z')
+    await a.flush()
+    expect(userNames(a)).toEqual(['X', 'Y', 'Z'])
+    expect(userNames(await open())).toEqual(['X', 'Y', 'Z'])
+    expect(await corruptCopies()).toHaveLength(1)
+  })
+
+  it('the rebuild holds what the store last read, presets another store saved included', async () => {
+    const a = await open()
+    const b = await open()
+    b.savePreset('subtractive', 'W')
+    await b.flush()
+    await a.reloadPresets()
+    await writeFile(join(dir, PRESETS_FILE), '{ oops', 'utf8')
+    a.savePreset('subtractive', 'Z')
+    await a.flush()
+    expect(userNames(a)).toEqual(['W', 'Z'])
+    expect(userNames(await open())).toEqual(['W', 'Z'])
+  })
+
+  it('changes not yet written when the file went bad are replayed onto the rebuild, deletes included', async () => {
+    const a = await savedXY()
+    a.savePreset('subtractive', 'Unwritten')
+    a.deletePreset('subtractive', 'X')
+    await writeFile(join(dir, PRESETS_FILE), '{ oops', 'utf8')
+    await a.flush()
+    expect(userNames(a)).toEqual(['Y', 'Unwritten'])
+    expect(userNames(await open())).toEqual(['Y', 'Unwritten'])
   })
 })
 

@@ -9,7 +9,7 @@ import type { RecordingResult, ScSessionEvents, SessionState } from '../session.
 import { TypedEmitter } from '../util/typed-emitter.js'
 import { ENGINE_IDS, type EngineId } from './catalog.js'
 import { EngineRack, type EngineRackOptions, type RackPort, type RackState } from './rack.js'
-import { EngineStore, STATE_FILE } from './store.js'
+import { EngineStore, PRESETS_FILE, STATE_FILE } from './store.js'
 
 /**
  * EngineRack with an EngineStore: the rack starts from the store, writes
@@ -342,6 +342,25 @@ describe('EngineRack.execute presets', () => {
     await expect(
       rack.execute({ op: 'presets', action: 'load', name: 'Gone Soon' }),
     ).rejects.toThrow(/no preset/)
+  })
+
+  it('a save after presets.json went bad keeps every user preset the rack’s store held', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    await rack.execute({ op: 'presets', action: 'save', name: 'X' })
+    await rack.execute({ op: 'presets', action: 'save', name: 'Y' })
+    await store.flush()
+    await writeFile(join(dir, PRESETS_FILE), '{ oops', 'utf8')
+
+    const { presets } = await rack.execute({ op: 'presets', action: 'save', name: 'Z' })
+    expect(presets?.user.map((preset) => preset.name)).toEqual(['X', 'Y', 'Z'])
+    await store.flush()
+    const reopened = await openStore()
+    expect(reopened.presets('subtractive').user.map((preset) => preset.name)).toEqual([
+      'X',
+      'Y',
+      'Z',
+    ])
   })
 
   it('a preset change goes out as a state event', async () => {

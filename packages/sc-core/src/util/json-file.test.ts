@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import {
   DebouncedJsonWriter,
+  type JsonLoadOutcome,
   mergeJsonFile,
   openJsonFile,
   readJsonFile,
@@ -646,6 +647,28 @@ describe('mergeJsonFile', () => {
     await mergeJsonFile(path, schema, defaults, bump)
     expect(await readJson(path)).toEqual({ count: 1, label: 'default' })
     expect((await readdir(dir)).filter((name) => name.includes('.corrupt-'))).toHaveLength(1)
+  })
+
+  it('tells merge what its read found, so a caller can tell the defaults from a file', async () => {
+    const path = join(dir, 'state.json')
+    const seen: JsonLoadOutcome[] = []
+    const merge = (current: { count: number; label: string }, outcome: JsonLoadOutcome) => {
+      seen.push(outcome)
+      return bump(current)
+    }
+    await mergeJsonFile(path, schema, defaults, merge)
+    await mergeJsonFile(path, schema, defaults, merge)
+    await writeFile(path, 'not json', 'utf8')
+    await mergeJsonFile(path, schema, defaults, merge)
+    expect(seen).toEqual([
+      { status: 'missing' },
+      { status: 'loaded' },
+      {
+        status: 'quarantined',
+        reason: 'corrupt',
+        movedTo: expect.stringMatching(/state\.json\.corrupt-/),
+      },
+    ])
   })
 
   it('refuses a file it cannot read, leaving it as it is, and never calls merge', async () => {
