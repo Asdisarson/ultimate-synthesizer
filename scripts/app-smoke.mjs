@@ -1,36 +1,45 @@
 #!/usr/bin/env node
 /**
  * App smoke: launches the BUILT Electron app as hermetic instances — each with
- * its own support dir, userData (so its own single-instance lock), lockfile and
- * debug port — so they run beside the user's own app, and drives them over CDP.
- * Three launches, one after another, each quit with SIGTERM (a graceful quit):
+ * its own support dir, userData (so its own single-instance lock), lockfile,
+ * debug port and an ephemeral control port — so they run beside the user's own
+ * app, and drives them over CDP. Three launches, one after another, each quit
+ * with SIGTERM (a graceful quit):
  *
  *   drive          USYN_NO_AUTOBOOT=1. The instrument shell renders (7 engines in
  *                  the rail, knobs, the keyboard strip), the renderer logged no
  *                  errors, a screenshot lands in .run/screens/, every driver
  *                  command works against real Chromium, and at 1280×800 every
- *                  engine panel fits without scrolling. Then a setting changed
- *                  immediately before the quit must be on disk afterwards: with
- *                  no SC to dispose, the app exits well inside the settings
- *                  writer's 250 ms debounce, so only will-quit's flush saves it.
- *   auto-boot      No USYN_NO_AUTOBOOT. SC boots on launch with no click and the
+ *                  engine panel fits without scrolling. A second launch into its
+ *                  live dir is refused without touching it, its control server
+ *                  leaves the user's port alone, and a JS dialog a command opens
+ *                  is dismissed. Then a setting changed immediately before the
+ *                  quit must be on disk afterwards: with no SC to dispose, the
+ *                  app exits well inside the settings writer's 250 ms debounce,
+ *                  so only will-quit's flush saves it.
+ *   auto-boot      USYN_NO_AUTOBOOT=0. SC boots on launch with no click and the
  *                  header's session pill reaches data-state "ready", reading
  *                  "Ready"; window.open is denied and navigation away is
- *                  cancelled; after the quit, the sclang and scsynth that
- *                  pids.json named are gone.
+ *                  cancelled; quit by app-instance.mjs's teardown, every pid it
+ *                  recorded (the app, its tree, pids.json's SC) is gone with none
+ *                  SIGKILLed, and the sclang and scsynth pids.json named are gone.
  *   quit-mid-boot  The quit lands once sclang and scsynth exist but before ready.
  *                  The boot is aborted, not waited for: pids.json (written at
  *                  ready) never appears, and no sclang/scsynth survives.
+ *
+ * Every launch goes through scripts/app-instance.mjs — the same code the run-app
+ * skill uses. drive and quit-mid-boot send their SIGTERM themselves, the moment
+ * their check needs it; teardown's recording first would cost that moment.
  *
  * The SC launches boot real SuperCollider (no sound is played). SC processes
  * are found by pid — from pids.json, or from the app's process tree while
  * booting — and polled until gone, never given a guessed number of seconds.
  *
- * Beside the user's instance: when the user's app is running (a live pid in
- * its control lockfile), the smoke checks that instance is still alive and its
- * lockfile untouched afterwards. With no live user instance that clause is
- * reported NOT EXERCISED — never "ok" — and --require-user-instance turns it
- * into a failure.
+ * Beside the user's instance: when the user's app is running (its control
+ * lockfile names an app that answers an authenticated status call), the smoke
+ * checks that instance still answers and its lockfile is untouched afterwards.
+ * With no live user instance that clause is reported NOT EXERCISED — never
+ * "ok" — and --require-user-instance turns it into a failure.
  *
  * An overall deadline (USYN_SMOKE_DEADLINE_MS, default 240 s) bounds the run:
  * if anything hangs, the smoke reports where, tears every instance (and its
@@ -38,17 +47,23 @@
  *
  * Run: npm run build && npm run smoke:app [-- --require-user-instance]
  */
-import { execFile, spawn } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { existsSync, watch } from 'node:fs'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
-import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { defaultAppSupportDir } from '@usyn/sc-core'
+import { DEFAULT_CONTROL_PORT } from '@usyn/sc-core/protocol'
 import { APP_TITLE, connectApp } from './app-driver.mjs'
-import { besideUserInstance, snapshotInstance } from './user-instance.mjs'
+import {
+  InstanceBusyError,
+  instancePaths,
+  launchInstance,
+  teardownInstance,
+} from './app-instance.mjs'
+import { besideUserInstance, pidAlive, snapshotInstance } from './user-instance.mjs'
 
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)))
 const appDir = join(repoRoot, 'packages/app')
@@ -133,16 +148,6 @@ async function recordScTree(instance) {
   }
 }
 
-/** pid alive? EPERM means it exists but belongs to someone else — still alive. */
-function pidAlive(pid) {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (err) {
-    return err?.code === 'EPERM'
-  }
-}
-
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /**
@@ -164,27 +169,6 @@ async function waitGone(pids, deadlineMs = SC_GONE_DEADLINE_MS) {
     }
   }
   return alive
-}
-
-/** Resolves with the DevTools port Electron reports on stderr (launched with port 0). */
-function devToolsPort(child, log) {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error(`no DevTools line within ${LAUNCH_DEADLINE_MS} ms`)),
-      LAUNCH_DEADLINE_MS,
-    )
-    child.stderr.on('data', () => {
-      const match = /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//.exec(log.text)
-      if (match) {
-        clearTimeout(timer)
-        resolve(Number(match[1]))
-      }
-    })
-    child.once('exit', (code, signal) => {
-      clearTimeout(timer)
-      reject(new Error(`app exited during launch (code ${code}, signal ${signal})`))
-    })
-  })
 }
 
 function waitForExit(child, ms) {
@@ -234,10 +218,9 @@ const userBefore = await snapshotInstance(userLockfile)
 console.log(
   userBefore.alive
     ? `[app-smoke] beside live user instance pid ${userBefore.pid} (${userLockfile})`
-    : `[app-smoke] no live user instance (${userBefore.raw === null ? 'no lockfile' : `stale lockfile, pid ${userBefore.pid} dead`}) — "beside a user instance" will be NOT EXERCISED`,
+    : `[app-smoke] ${besideUserInstance(userBefore, userBefore).detail} — "beside a user instance" will be NOT EXERCISED`,
 )
 
-const electronPath = createRequire(join(appDir, 'package.json'))('electron')
 /** Launched and not yet torn down — what the deadline (or a signal) must kill. */
 const instances = new Set()
 let phase = 'start'
@@ -267,24 +250,17 @@ function driveCheck(label, condition, detail) {
  */
 async function launch(instance, { autoBoot }) {
   instance.supportDir = await mkdtemp(join(tmpdir(), `usyn-app-smoke-${instance.label}-`))
-  const env = { ...process.env, USYN_APP_SUPPORT_DIR: instance.supportDir }
-  if (autoBoot) delete env.USYN_NO_AUTOBOOT
-  else env.USYN_NO_AUTOBOOT = '1'
-  delete env.ELECTRON_RENDERER_URL // always the built renderer
-  delete env.ELECTRON_RUN_AS_NODE
-  const child = spawn(electronPath, [appDir, '--remote-debugging-port=0'], {
-    env,
-    stdio: ['ignore', 'pipe', 'pipe'],
+  instance.paths = instancePaths(instance.supportDir)
+  const launched = await launchInstance({
+    supportDir: instance.supportDir,
+    env: { ...process.env, USYN_NO_AUTOBOOT: autoBoot ? '0' : '1' },
+    timeoutMs: LAUNCH_DEADLINE_MS,
   })
+  const { child } = launched
   instance.child = child
-  child.stdout.on('data', (chunk) => {
-    instance.log.text += chunk
-  })
-  child.stderr.on('data', (chunk) => {
-    instance.log.text += chunk
-  })
-  // Electron opens its debug port before main runs, so an instance that loses the
-  // single-instance lock still announces a port — then quits. Fail fast on that.
+  instance.port = launched.port
+  // Electron opens its debug port before main runs; an instance that quits
+  // after launch (e.g. lost its lock) must fail the connect, not hang it.
   const exitedEarly = new Promise((_, reject) => {
     child.once('exit', (code, signal) =>
       reject(
@@ -295,7 +271,6 @@ async function launch(instance, { autoBoot }) {
     )
   })
   exitedEarly.catch(() => {}) // only ever observed through the race below
-  instance.port = await devToolsPort(child, instance.log)
   console.log(
     `[app-smoke] ${instance.label}: app pid ${child.pid}, debug port ${instance.port}, support dir ${instance.supportDir}`,
   )
@@ -323,6 +298,34 @@ async function quit(instance) {
   return exit
 }
 
+/**
+ * Quit through app-instance.mjs's teardown — the run-app skill's: it records the
+ * app, its process tree and pids.json's SC first, then SIGTERMs and waits until
+ * every recorded pid is gone.
+ */
+async function teardownQuit(instance) {
+  instance.app?.close()
+  // The same budget a direct quit gets: the app's exit, then its SC's.
+  const result = await teardownInstance(instance.supportDir, {
+    appPid: instance.child.pid,
+    deadlineMs: QUIT_DEADLINE_MS + SC_GONE_DEADLINE_MS,
+  })
+  const roles = result.recorded.map((entry) => entry.role)
+  check(
+    `${instance.label}: teardown — every recorded pid gone after the quit, none needed SIGKILL`,
+    result.appPid === instance.child.pid &&
+      result.leftovers.length === 0 &&
+      result.killed.length === 0,
+    `${result.recorded.length} recorded (${roles.join(', ')})${result.killed.length > 0 ? `; SIGKILLed ${result.killed.join(', ')}` : ''}${result.leftovers.length > 0 ? `; STILL ALIVE ${result.leftovers.map((entry) => entry.pid).join(', ')}` : ''}`,
+  )
+  return waitForExit(instance.child, QUIT_DEADLINE_MS)
+}
+
+/** The app's log (stdout + stderr) — complete once it has exited. */
+function appLog(instance) {
+  return readFile(instance.paths.logFile, 'utf8').catch(() => '(no app log)')
+}
+
 /** What every launch ends with, once its app has exited: nothing of it is left. */
 async function checkTornDown(instance, exit) {
   const { label } = instance
@@ -336,10 +339,7 @@ async function checkTornDown(instance, exit) {
     )
     check(`${label}: debug port closed`, !portOpen, `port ${instance.port}`)
   }
-  check(
-    `${label}: quit removed the hermetic lockfile`,
-    !existsSync(join(instance.supportDir, 'run/control.json')),
-  )
+  check(`${label}: quit removed the hermetic lockfile`, !existsSync(instance.paths.lockfile))
   if (instance.scPids.size > 0) {
     const pids = [...instance.scPids]
     const survivors = await waitGone(pids)
@@ -355,13 +355,11 @@ async function checkTornDown(instance, exit) {
     leftovers.length === 0,
     leftovers.join('; '),
   )
-  instances.delete(instance)
-  await rm(instance.supportDir, { recursive: true, force: true })
 }
 
 /** Launch, drive (`body` may quit the app itself), tear down — failures reported, never thrown. */
 async function scenario(label, opts, body) {
-  const instance = { label, log: { text: '' }, scPids: new Set(), exit: undefined }
+  const instance = { label, scPids: new Set(), exit: undefined }
   instances.add(instance)
   const failuresBefore = failures
   try {
@@ -373,28 +371,35 @@ async function scenario(label, opts, body) {
   }
   if (finishing) return
   phase = `${label}: teardown`
-  if (!instance.child) {
-    instances.delete(instance)
-    return
+  if (instance.child) {
+    const exit = instance.exit ?? (await teardownQuit(instance))
+    await checkTornDown(instance, exit)
   }
-  const exit = instance.exit ?? (await quit(instance))
-  await checkTornDown(instance, exit)
-  if (failures > failuresBefore) {
-    console.log(
-      `[app-smoke] ${label}: app log tail:\n${instance.log.text.split('\n').slice(-20).join('\n')}`,
-    )
+  if (failures > failuresBefore && instance.paths) {
+    const log = await appLog(instance)
+    console.log(`[app-smoke] ${label}: app log tail:\n${log.split('\n').slice(-20).join('\n')}`)
   }
+  instances.delete(instance)
+  if (instance.supportDir) await rm(instance.supportDir, { recursive: true, force: true })
 }
 
-/** USYN_NO_AUTOBOOT=1: render, errors, screenshot, every driver command, then flush-on-quit. */
+/**
+ * USYN_NO_AUTOBOOT=1: render, errors, screenshot, every driver command, the
+ * launch guard and dialog dismissal, then flush-on-quit.
+ */
 async function drive(instance) {
-  const { app, child, supportDir } = instance
+  const { app, child, supportDir, paths } = instance
 
-  const hermeticLock = await snapshotInstance(join(supportDir, 'run/control.json'))
+  const hermeticLock = await snapshotInstance(paths.lockfile)
   driveCheck(
-    'drive: control lockfile is in the hermetic run dir, owned by this instance',
-    hermeticLock.pid === child.pid,
-    `pid ${hermeticLock.pid}`,
+    'drive: control lockfile is in the hermetic run dir, owned by this instance, and answers',
+    hermeticLock.pid === child.pid && hermeticLock.answers,
+    `pid ${hermeticLock.pid}, port ${hermeticLock.port}`,
+  )
+  driveCheck(
+    `drive: hermetic control server leaves the user's port ${DEFAULT_CONTROL_PORT} alone`,
+    hermeticLock.port !== null && hermeticLock.port !== DEFAULT_CONTROL_PORT,
+    `listens on ${hermeticLock.port}`,
   )
   // Checked while running: a quit removes the lockfile, which would hide a leak.
   const userDuring = await snapshotInstance(userLockfile)
@@ -414,6 +419,22 @@ async function drive(instance) {
     'drive: instrument shell renders: 7 engines in the rail, knobs, keyboard strip',
     shell?.rail.length === 7 && shell.knobs > 0 && shell.keys > 0,
     JSON.stringify(shell),
+  )
+
+  phase = 'drive: second launch'
+  const portFileBefore = await readFile(paths.portFile, 'utf8')
+  const second = await launchInstance({ supportDir, timeoutMs: 5_000 }).then(
+    (extra) => extra,
+    (err) => err,
+  )
+  if (second && !(second instanceof Error)) second.child.kill('SIGKILL') // never expected
+  driveCheck(
+    'drive: a second launch into the live dir is refused, the first instance untouched',
+    second instanceof InstanceBusyError &&
+      second.message.includes(`pid ${child.pid}`) &&
+      pidAlive(child.pid) &&
+      (await readFile(paths.portFile, 'utf8')) === portFileBefore,
+    second instanceof Error ? second.message : `launched pid ${second?.pid}`,
   )
 
   phase = 'drive: errors'
@@ -490,6 +511,21 @@ async function drive(instance) {
     JSON.stringify(fit),
   )
 
+  phase = 'drive: dialog'
+  const afterAlert = await app.eval('alert("app-smoke dialog"); "the renderer moved on"')
+  const stillAnswers = await app.waitText(APP_TITLE, 2_000).then(
+    () => true,
+    () => false,
+  )
+  driveCheck(
+    'drive: an alert() a command opens is dismissed and reported; the renderer still answers',
+    afterAlert === 'the renderer moved on' &&
+      JSON.stringify(app.dialogs) ===
+        JSON.stringify([{ type: 'alert', message: 'app-smoke dialog' }]) &&
+      stillAnswers,
+    JSON.stringify(app.dialogs),
+  )
+
   phase = 'drive: errors'
   const finalErrors = await app.errors()
   driveCheck(
@@ -498,7 +534,9 @@ async function drive(instance) {
     JSON.stringify(finalErrors),
   )
 
-  // Flush-on-quit: change a setting, then quit before the writer's debounce fires.
+  // Flush-on-quit: change a setting, then quit before the writer's debounce fires —
+  // a direct SIGTERM: app-instance's teardown records the process tree first,
+  // which could outlast the debounce and make this check vacuous.
   phase = 'drive: set a setting, then quit at once'
   const settingsFile = join(supportDir, 'settings.json')
   const applied = await app.eval(
@@ -525,7 +563,7 @@ async function drive(instance) {
 
 /** Auto-boot on launch: ready with no click, hardening, then SC gone after the quit. */
 async function autoBoot(instance) {
-  const { app, supportDir } = instance
+  const { app, paths } = instance
 
   // Never clicked: the app boots SC itself. The header's session pill decides —
   // its data-state, not body text that SC's own post lines could also supply.
@@ -550,10 +588,7 @@ async function autoBoot(instance) {
     `session pill ${JSON.stringify(pill)}, wait-text ${waited} ms, state ${JSON.stringify(state)}`,
   )
 
-  const pids = await readFile(join(supportDir, 'run/pids.json'), 'utf8').then(
-    JSON.parse,
-    () => null,
-  )
+  const pids = await readFile(paths.pidsFile, 'utf8').then(JSON.parse, () => null)
   for (const pid of [pids?.sclang, pids?.scsynth]) {
     if (Number.isInteger(pid) && pid > 0) instance.scPids.add(pid)
   }
@@ -590,8 +625,8 @@ async function autoBoot(instance) {
 
 /** Quit once sclang and scsynth exist but SC is not ready: the boot is aborted, nothing leaks. */
 async function quitMidBoot(instance) {
-  const { app, child, supportDir } = instance
-  const runDir = join(supportDir, 'run')
+  const { app, child, paths } = instance
+  const { runDir } = paths
 
   phase = 'quit-mid-boot: wait for sclang and scsynth'
   const deadline = Date.now() + BOOT_DEADLINE_MS
@@ -618,13 +653,15 @@ async function quitMidBoot(instance) {
     `sclang ${sclang}, scsynth ${scsynth}, state ${state?.sessionState}`,
   )
 
-  // The teardown then polls sclang and scsynth until gone (checkTornDown).
+  // SIGTERM now, not via app-instance's teardown: its recording first would give
+  // the boot time to reach ready. The scenario then polls sclang and scsynth
+  // until gone (checkTornDown).
   phase = 'quit-mid-boot: quit'
   try {
     instance.exit = await quit(instance)
     driveCheck(
       'quit-mid-boot: main saw the quit land mid-boot',
-      instance.log.text.includes(QUIT_MID_BOOT_LINE),
+      (await appLog(instance)).includes(QUIT_MID_BOOT_LINE),
       QUIT_MID_BOOT_LINE,
     )
     // A quit that waits for the boot lets it write pids.json at ready (and remove it at dispose).

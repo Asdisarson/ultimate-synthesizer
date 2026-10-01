@@ -18,9 +18,12 @@
  * Port: USYN_CDP_PORT, else the DevToolsActivePort that Electron writes into
  * the hermetic instance's userData (USYN_APP_SUPPORT_DIR/electron — so
  * --remote-debugging-port=0 works and never collides), else 9333.
- * Every command is bounded: a frozen renderer (or an open alert()) fails it at
- * its timeout, and an app that quits or crashes mid-command fails it at once —
- * exit 1 with an [app-driver] message, never a hang.
+ * Every command is bounded: a frozen renderer fails it at its timeout, and an
+ * app that quits or crashes mid-command fails it at once — exit 1 with an
+ * [app-driver] message, never a hang. A JS dialog (alert/confirm/prompt) the
+ * command opens is dismissed at once and named on stderr; one that opened while
+ * no driver was connected can't be dismissed over CDP, so connect fails fast
+ * saying so — quit the app.
  * The debug port is unauthenticated and reaches sc:eval — quit the app after.
  */
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
@@ -43,9 +46,17 @@ const POLL_MS = 100
  * instead of hanging forever.
  */
 export const CDP_CALL_TIMEOUT_MS = 30_000
+/**
+ * Page.enable answers in milliseconds; it hangs only while the renderer is
+ * frozen or blocked on a dialog no session saw open — fail fast then.
+ */
+const PAGE_ENABLE_TIMEOUT_MS = 5_000
 
 /** A CDP command that got no reply in time: the renderer is frozen, or a JS dialog is open. */
 class CdpTimeoutError extends Error {}
+
+/** The page answered the debug endpoint but not Page.enable: retrying can't help. */
+class RendererBlockedError extends Error {}
 
 export async function resolveCdpPort(env = process.env) {
   if (env.USYN_CDP_PORT) {
@@ -88,6 +99,7 @@ class CdpSession {
   #ws
   #nextId = 0
   #pending = new Map()
+  #listeners = new Map()
   #closed = false
   #callTimeoutMs
 
@@ -96,8 +108,12 @@ class CdpSession {
     this.#callTimeoutMs = callTimeoutMs
     ws.addEventListener('message', (message) => {
       const frame = JSON.parse(String(message.data))
+      if (frame.id === undefined) {
+        for (const listener of this.#listeners.get(frame.method) ?? []) listener(frame.params ?? {})
+        return
+      }
       const pending = this.#pending.get(frame.id)
-      if (!pending) return // an event, or a reply after its call timed out
+      if (!pending) return // a reply after its call timed out
       this.#pending.delete(frame.id)
       clearTimeout(pending.timer)
       if (frame.error) pending.reject(new Error(`${pending.method}: ${frame.error.message}`))
@@ -139,6 +155,11 @@ class CdpSession {
     })
   }
 
+  /** Listen for a CDP event (a frame with a method and no id). */
+  on(method, listener) {
+    this.#listeners.set(method, [...(this.#listeners.get(method) ?? []), listener])
+  }
+
   send(method, params = {}, timeoutMs = this.#callTimeoutMs) {
     if (this.#closed || this.#ws.readyState !== WebSocket.OPEN) {
       return Promise.reject(closedError('before', method))
@@ -175,12 +196,20 @@ function closedError(when, method) {
  * port file just after launch and leaves a stale one behind after quit.
  * Every step is bounded by the deadline — an endpoint that accepts but never
  * answers, or a page socket that never opens, fails at `timeoutMs`.
+ *
+ * The session enables the Page domain before any command: Chromium reports a
+ * JS dialog (alert/confirm/prompt) only to sessions that had Page enabled when
+ * it opened, and only such a session can close it. So a dialog a command opens
+ * is dismissed at once (see AppDriver) — but one that opened while no driver
+ * was connected can't be dismissed over CDP at all (verified against Electron:
+ * "No dialog is showing"), and it blocks Page.enable itself.
  */
 export async function connectApp({
   port = DEFAULT_CDP_PORT,
   rendererUrl = RENDERER_URL,
   timeoutMs = 15_000,
   callTimeoutMs = CDP_CALL_TIMEOUT_MS,
+  onDialog,
 } = {}) {
   const deadline = Date.now() + timeoutMs
   const remaining = () => Math.max(1, deadline - Date.now())
@@ -198,11 +227,14 @@ export async function connectApp({
           timeoutMs: remaining(),
           callTimeoutMs,
         })
-        return new AppDriver(cdp)
+        const app = new AppDriver(cdp, { onDialog }) // subscribed before Page is enabled
+        await enablePage(cdp, Math.min(remaining(), callTimeoutMs, PAGE_ENABLE_TIMEOUT_MS))
+        return app
       }
       lastSeen = `pages: ${JSON.stringify(targets.map((t) => t.url)) || '[]'}`
       sawPages = true
     } catch (err) {
+      if (err instanceof RendererBlockedError) throw err
       // A listing the deadline itself cut short says less than the pages last seen.
       if (!(sawPages && err?.name === 'TimeoutError')) {
         lastSeen = err instanceof Error ? err.message : String(err)
@@ -218,11 +250,34 @@ export async function connectApp({
   }
 }
 
+/** Page.enable, failing fast and saying why when a renderer blocked by a dialog never answers. */
+async function enablePage(cdp, timeoutMs) {
+  try {
+    await cdp.send('Page.enable', {}, timeoutMs)
+  } catch (err) {
+    cdp.close()
+    if (!(err instanceof CdpTimeoutError)) throw err
+    throw new RendererBlockedError(
+      `the renderer did not answer Page.enable within ${timeoutMs} ms — it is frozen, or a JS dialog opened while no driver command was connected (CDP can't dismiss those): quit the app`,
+    )
+  }
+}
+
 export class AppDriver {
   #cdp
+  /** JS dialogs that opened during this driver's commands, each dismissed at once. */
+  dialogs = []
 
-  constructor(cdp) {
+  constructor(cdp, { onDialog } = {}) {
     this.#cdp = cdp
+    cdp.on('Page.javascriptDialogOpening', ({ type, message }) => {
+      const dialog = { type, message }
+      this.dialogs.push(dialog)
+      // Only this session can close it: Chromium told no other one about it.
+      // accept: false = cancel (confirm → false, prompt → null).
+      cdp.send('Page.handleJavaScriptDialog', { accept: false }).catch(() => {})
+      onDialog?.(dialog)
+    })
   }
 
   /** `timeoutMs` overrides the per-call ceiling (connectApp's `callTimeoutMs`). */
@@ -480,6 +535,10 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       // An explicit port fails fast if malformed; a port file is re-read per attempt.
       port: env.USYN_CDP_PORT ? await resolveCdpPort(env) : () => resolveCdpPort(env),
       rendererUrl: env.USYN_RENDERER_URL || RENDERER_URL,
+      onDialog: ({ type, message }) =>
+        console.error(
+          `[app-driver] dismissed a JS ${type} dialog the command opened: ${JSON.stringify(message)}`,
+        ),
     })
     if (command === 'errors') {
       const errors = await app.errors()

@@ -1,0 +1,341 @@
+import { type ChildProcess, execFile, spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import type { IncomingMessage } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { hostname, tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { WebSocketServer } from 'ws'
+import {
+  InstanceBusyError,
+  instancePaths,
+  launchInstance,
+  liveInstance,
+  teardownInstance,
+} from '../scripts/app-instance.mjs'
+
+const run = promisify(execFile)
+const instanceCli = join(dirname(fileURLToPath(import.meta.url)), '../scripts/app-instance.mjs')
+
+let dir: string
+let supportDir: string
+const spawned: ChildProcess[] = []
+const extraPids: number[] = []
+const servers: WebSocketServer[] = []
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'usyn-app-instance-'))
+  supportDir = join(dir, 'support')
+})
+
+afterEach(async () => {
+  for (const child of spawned.splice(0)) child.kill('SIGKILL')
+  for (const pid of extraPids.splice(0)) killQuietly(pid)
+  for (const wss of servers.splice(0)) {
+    for (const client of wss.clients) client.terminate()
+    await new Promise<void>((resolve) => wss.close(() => resolve()))
+  }
+  await rm(dir, { recursive: true, force: true })
+})
+
+function killQuietly(pid: number): void {
+  try {
+    process.kill(pid, 'SIGKILL')
+  } catch {
+    /* already gone */
+  }
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function waitFor(check: () => boolean | Promise<boolean>, ms = 5_000): Promise<void> {
+  const deadline = Date.now() + ms
+  while (!(await check())) {
+    if (Date.now() > deadline) throw new Error(`condition not met within ${ms} ms`)
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+}
+
+/**
+ * Stands in for Electron: writes the hermetic port file and control lockfile the
+ * way the app does (lockfile pid = itself), then idles until SIGTERM. With
+ * FAKE_APP_MODE=quit it exits at once, as an app that lost the single-instance lock.
+ */
+async function fakeElectron(): Promise<string> {
+  const path = join(dir, 'fake-electron.mjs')
+  await writeFile(
+    path,
+    `import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+if (process.env.FAKE_APP_MODE === 'quit') process.exit(0)
+const dir = process.env.USYN_APP_SUPPORT_DIR
+mkdirSync(join(dir, 'electron'), { recursive: true })
+mkdirSync(join(dir, 'run'), { recursive: true })
+writeFileSync(join(dir, 'electron/DevToolsActivePort'), '45678\\n/devtools/browser/fake\\n')
+writeFileSync(join(dir, 'run/control.json'), JSON.stringify({ pid: process.pid, port: 1, token: 'fake-token', startedAt: '', version: 1, noAutoboot: process.env.USYN_NO_AUTOBOOT ?? null, args: process.argv.slice(2) }))
+process.on('SIGTERM', () => process.exit(0))
+setInterval(() => {}, 1000)
+`,
+    'utf8',
+  )
+  return path
+}
+
+/**
+ * A process tree like the app's mid-boot: app → "sclang" → "scsynth", each
+ * writing <dir>/<role>.pid when up. On SIGTERM the app stops its children
+ * (FAKE_TREE_MODE=graceful, slowly, like a real dispose) or exits leaving
+ * them orphaned (orphan).
+ */
+async function fakeAppTree(): Promise<string> {
+  const path = join(dir, 'fake-app-tree.cjs')
+  await writeFile(
+    path,
+    `const { spawn } = require('node:child_process')
+const { writeFileSync } = require('node:fs')
+const { join } = require('node:path')
+const role = process.argv[2] ?? 'app'
+const out = process.env.FAKE_TREE_DIR
+const next = { app: 'sclang', sclang: 'scsynth' }[role]
+const child = next ? spawn(process.execPath, [__filename, next], { stdio: 'ignore' }) : null
+writeFileSync(join(out, role + '.pid'), String(process.pid))
+process.on('SIGTERM', () => {
+  if (role === 'app' && process.env.FAKE_TREE_MODE === 'orphan') process.exit(0)
+  const delay = role === 'app' ? 300 : 0
+  setTimeout(() => {
+    child?.kill('SIGTERM')
+    setTimeout(() => process.exit(0), 50)
+  }, delay)
+})
+setInterval(() => {}, 1000)
+`,
+    'utf8',
+  )
+  return path
+}
+
+async function startTree(mode: 'graceful' | 'orphan') {
+  const script = await fakeAppTree()
+  const app = spawn(process.execPath, [script], {
+    stdio: 'ignore',
+    env: { ...process.env, FAKE_TREE_DIR: dir, FAKE_TREE_MODE: mode },
+  })
+  spawned.push(app)
+  await waitFor(() => existsSync(join(dir, 'scsynth.pid')))
+  const pid = async (role: string) => Number(await readFile(join(dir, `${role}.pid`), 'utf8'))
+  const tree = {
+    app: app.pid as number,
+    sclang: await pid('sclang'),
+    scsynth: await pid('scsynth'),
+  }
+  extraPids.push(tree.sclang, tree.scsynth)
+  return { script, tree }
+}
+
+async function writeControl(pid: number, port = 1, token = 'tok-tok-tok'): Promise<void> {
+  const { runDir, lockfile } = instancePaths(supportDir)
+  await mkdir(runDir, { recursive: true })
+  await writeFile(lockfile, JSON.stringify({ pid, port, token, startedAt: '', version: 1 }))
+}
+
+/** An app control server that answers an authenticated status call, like the real one. */
+async function answeringControlServer(token: string): Promise<number> {
+  const wss = new WebSocketServer({
+    host: '127.0.0.1',
+    port: 0,
+    verifyClient: (info: { origin?: string; req: IncomingMessage }) =>
+      info.req.headers['x-usyn-token'] === token,
+  })
+  servers.push(wss)
+  await new Promise<void>((resolve) => wss.once('listening', resolve))
+  wss.on('connection', (ws) =>
+    ws.on('message', (raw) => {
+      const { id } = JSON.parse(String(raw))
+      ws.send(JSON.stringify({ id, result: { sessionState: 'off' } }))
+    }),
+  )
+  return (wss.address() as AddressInfo).port
+}
+
+function idle(): ChildProcess {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+  spawned.push(child)
+  return child
+}
+
+describe('liveInstance', () => {
+  it('is null for a dir with no instance, or only a dead one', async () => {
+    expect(await liveInstance(supportDir)).toBeNull()
+    const gone = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' })
+    await new Promise((resolve) => gone.once('exit', resolve))
+    await writeControl(gone.pid as number)
+    expect(await liveInstance(supportDir)).toBeNull()
+  })
+
+  it('finds an instance whose control lockfile names an app that answers', async () => {
+    const app = idle()
+    await writeControl(app.pid as number, await answeringControlServer('tok-tok-tok'))
+    expect(await liveInstance(supportDir)).toEqual({ pid: app.pid, via: 'control.json' })
+  })
+
+  it('finds an instance still starting up by its Electron SingletonLock (no lockfile yet)', async () => {
+    const app = idle()
+    const { electronDir, singletonLock } = instancePaths(supportDir)
+    await mkdir(electronDir, { recursive: true })
+    await symlink(`${hostname()}-${app.pid}`, singletonLock)
+    // Identified by its command line: here the app "is" node.
+    expect(await liveInstance(supportDir, { appCommand: process.execPath })).toEqual({
+      pid: app.pid,
+      via: 'SingletonLock',
+    })
+    // A live pid that isn't this app (e.g. reused) does not count.
+    expect(await liveInstance(supportDir, { appCommand: '/not/this/app' })).toBeNull()
+  })
+})
+
+describe('launchInstance', () => {
+  it('refuses a dir that holds a live instance — before touching its port file or spawning', async () => {
+    const app = idle()
+    await writeControl(app.pid as number, await answeringControlServer('tok-tok-tok'))
+    const { electronDir, portFile } = instancePaths(supportDir)
+    await mkdir(electronDir, { recursive: true })
+    await writeFile(portFile, '12345\n')
+    const marker = join(dir, 'spawned')
+
+    const launch = launchInstance({
+      supportDir,
+      executable: '/bin/sh',
+      appDir: '-c',
+      args: [`touch ${marker}`],
+    })
+    await expect(launch).rejects.toBeInstanceOf(InstanceBusyError)
+    await expect(launch).rejects.toThrow(`already holds a live app instance (pid ${app.pid}`)
+    expect(await readFile(portFile, 'utf8')).toBe('12345\n')
+    expect(existsSync(marker)).toBe(false)
+    expect(alive(app.pid as number)).toBe(true)
+  })
+
+  it('launches into a free dir: clears a stale port file, waits for its lockfile and port, silences autoboot', async () => {
+    const { electronDir, portFile } = instancePaths(supportDir)
+    await mkdir(electronDir, { recursive: true })
+    await writeFile(portFile, '11111\n') // left behind by a quit instance
+    const { USYN_NO_AUTOBOOT: _unset, ...env } = process.env
+
+    const instance = await launchInstance({
+      supportDir,
+      executable: process.execPath,
+      appDir: await fakeElectron(),
+      env,
+    })
+    spawned.push(instance.child)
+    expect(instance.pid).toBe(instance.child.pid)
+    expect(instance.port).toBe(45678)
+    const lock = JSON.parse(await readFile(instancePaths(supportDir).lockfile, 'utf8'))
+    expect(lock.pid).toBe(instance.pid)
+    expect(lock.noAutoboot).toBe('1')
+    expect(lock.args).toEqual(['--remote-debugging-port=0'])
+  })
+
+  it('reports an instance that quits during launch (e.g. it lost the single-instance lock)', async () => {
+    const launch = launchInstance({
+      supportDir,
+      executable: process.execPath,
+      appDir: await fakeElectron(),
+      env: { ...process.env, FAKE_APP_MODE: 'quit' },
+      timeoutMs: 5_000,
+    })
+    await expect(launch).rejects.toThrow(/exited during launch \(code 0/)
+  })
+})
+
+describe('teardownInstance', () => {
+  it('waits until every pid it recorded is gone — sclang and scsynth found via pgrep -P when there is no pids.json', async () => {
+    const { script, tree } = await startTree('graceful')
+    await writeControl(tree.app)
+
+    const result = await teardownInstance(supportDir, { appCommand: script })
+    expect(result.appPid).toBe(tree.app)
+    expect(result.recorded.map((p: { pid: number }) => p.pid).sort()).toEqual(
+      [tree.app, tree.sclang, tree.scsynth].sort(),
+    )
+    // Returned only once all were gone — the app took ~300 ms to stop its children.
+    for (const pid of Object.values(tree)) expect(alive(pid)).toBe(false)
+    expect(result.killed).toEqual([])
+    expect(result.leftovers).toEqual([])
+  })
+
+  it('kills what the app left behind after its deadline, and says so', async () => {
+    const { script, tree } = await startTree('orphan')
+    await writeControl(tree.app)
+
+    const result = await teardownInstance(supportDir, { appCommand: script, deadlineMs: 500 })
+    expect(result.killed.sort()).toEqual([tree.sclang, tree.scsynth].sort())
+    expect(result.leftovers).toEqual([])
+    for (const pid of Object.values(tree)) expect(alive(pid)).toBe(false)
+  })
+
+  it('also records the SC pids in pids.json (a scsynth no longer under the app)', async () => {
+    const { script, tree } = await startTree('graceful')
+    const stray = spawn(process.execPath, [script, 'scsynth'], {
+      stdio: 'ignore',
+      env: { ...process.env, FAKE_TREE_DIR: join(dir, 'stray') },
+    })
+    await mkdir(join(dir, 'stray'))
+    spawned.push(stray)
+    await writeControl(tree.app)
+    await writeFile(
+      instancePaths(supportDir).pidsFile,
+      JSON.stringify({ sclang: tree.sclang, scsynth: stray.pid }),
+    )
+
+    const result = await teardownInstance(supportDir, { appCommand: script, deadlineMs: 800 })
+    expect(result.recorded).toContainEqual(
+      expect.objectContaining({ pid: stray.pid, role: 'scsynth (pids.json)' }),
+    )
+    expect(result.killed).toEqual([stray.pid])
+    expect(alive(stray.pid as number)).toBe(false)
+  })
+
+  it('never signals a lockfile pid that is not this app (a reused pid)', async () => {
+    const stranger = idle()
+    await writeControl(stranger.pid as number)
+    const result = await teardownInstance(supportDir, { appCommand: '/not/this/app' })
+    expect(result.appPid).toBeNull()
+    expect(result.note).toMatch(new RegExp(`pid ${stranger.pid} .*not this app`))
+    expect(alive(stranger.pid as number)).toBe(true)
+  })
+
+  it('reports an empty dir as nothing to tear down', async () => {
+    const result = await teardownInstance(supportDir)
+    expect(result).toMatchObject({ appPid: null, recorded: [], killed: [], leftovers: [] })
+    expect(result.note).toMatch(/no app instance/)
+  })
+})
+
+describe('app-instance CLI', () => {
+  it('launch refuses a dir holding a live instance: exit 1, naming the pid', async () => {
+    const app = idle()
+    await writeControl(app.pid as number, await answeringControlServer('tok-tok-tok'))
+    await expect(run('node', [instanceCli, 'launch', supportDir])).rejects.toMatchObject({
+      code: 1,
+      stderr: expect.stringContaining(`already holds a live app instance (pid ${app.pid}`),
+    })
+  })
+
+  it('an unknown command exits 2 with usage', async () => {
+    await expect(run('node', [instanceCli, 'dance'])).rejects.toMatchObject({
+      code: 2,
+      stderr: expect.stringContaining('usage'),
+    })
+  })
+})

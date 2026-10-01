@@ -44,7 +44,10 @@ class FakeCdp {
         const handler = this.handlers[method]
         const reply = handler ? handler(params) : {}
         if (reply === NO_REPLY) return
-        ws.send(JSON.stringify({ id, ...(reply as object) }))
+        // A promise is a reply held back (e.g. an evaluate blocked on a dialog).
+        void Promise.resolve(reply).then((value) => {
+          ws.send(JSON.stringify({ id, ...(value as object) }))
+        })
       })
     })
   }
@@ -99,6 +102,16 @@ class FakeCdp {
     return this.calls.map((call) => call.method)
   }
 
+  /** The first recorded call of `method`. */
+  call(method: string): Call | undefined {
+    return this.calls.find((c) => c.method === method)
+  }
+
+  /** Push a CDP event (no id) to every page socket, as Chromium does. */
+  emit(method: string, params: Record<string, unknown>): void {
+    for (const client of this.#wss.clients) client.send(JSON.stringify({ method, params }))
+  }
+
   /** Drop every page socket, as when the app quits or its renderer crashes. */
   dropConnections(): void {
     for (const client of this.#wss.clients) client.terminate()
@@ -141,7 +154,7 @@ describe('connectApp — target selection', () => {
     fake.evaluates(() => 2)
     const app = await connect()
     await app.eval('1 + 1')
-    expect(fake.calls.map((call) => call.path)).toEqual(['/devtools/page/APP'])
+    expect(new Set(fake.calls.map((call) => call.path))).toEqual(new Set(['/devtools/page/APP']))
   })
 
   it('accepts a dev-server page once its title is the app title', async () => {
@@ -174,7 +187,7 @@ describe('AppDriver commands', () => {
     fake.evaluates(() => ({ booted: false }))
     const app = await connect()
     expect(await app.eval('window.usyn.invoke("sc:getState")')).toEqual({ booted: false })
-    expect(fake.calls[0]?.params).toMatchObject({
+    expect(fake.call('Runtime.evaluate')?.params).toMatchObject({
       expression: 'window.usyn.invoke("sc:getState")',
       awaitPromise: true,
       returnByValue: true,
@@ -196,7 +209,7 @@ describe('AppDriver commands', () => {
       const path = join(dir, 'nested/shot.png')
       expect(await app.screenshot(path)).toBe(path)
       expect(await readFile(path)).toEqual(png)
-      expect(fake.calls[0]?.params).toMatchObject({ format: 'png' })
+      expect(fake.call('Page.captureScreenshot')?.params).toMatchObject({ format: 'png' })
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
@@ -264,7 +277,75 @@ describe('AppDriver commands', () => {
   it('key sends the events keyEvents describes, in order', async () => {
     const app = await connect()
     await app.key('KeyA', 'press')
-    expect(fake.calls.map((call) => call.params)).toEqual(keyEvents('KeyA', 'press'))
+    const sent = fake.calls.filter((call) => call.method === 'Input.dispatchKeyEvent')
+    expect(sent.map((call) => call.params)).toEqual(keyEvents('KeyA', 'press'))
+  })
+})
+
+/** Page.javascriptDialogOpening as Chromium sends it (all documented fields). */
+function dialogOpening(type: string, message: string): Record<string, unknown> {
+  return {
+    url: RENDERER,
+    frameId: 'FRAME',
+    message,
+    type,
+    hasBrowserHandler: true,
+    defaultPrompt: '',
+  }
+}
+
+/**
+ * A renderer whose next Runtime.evaluate opens a JS dialog: like the real one,
+ * it answers that evaluate only once Page.handleJavaScriptDialog closes it.
+ */
+function openDialogOnEvaluate(type: string, message: string): void {
+  let blocked: (() => void) | null = null
+  const reply = { result: { result: { type: 'undefined' } } }
+  fake.handlers['Runtime.evaluate'] = () => {
+    fake.emit('Page.javascriptDialogOpening', dialogOpening(type, message))
+    return new Promise<void>((release) => {
+      blocked = release
+    }).then(() => reply)
+  }
+  fake.handlers['Page.handleJavaScriptDialog'] = () => {
+    setTimeout(() => blocked?.(), 10)
+    return { result: {} }
+  }
+}
+
+describe('AppDriver — JS dialogs', () => {
+  it('enables the Page domain on connect, before any command (Chromium reports dialogs only to it)', async () => {
+    const app = await connect()
+    await app.eval('1')
+    expect(fake.methods()).toEqual(['Page.enable', 'Runtime.evaluate'])
+  })
+
+  it('dismisses a dialog a command opens at once and reports it, so the command completes', async () => {
+    openDialogOnEvaluate('confirm', 'Delete the preset?')
+    const reported: unknown[] = []
+    const app = await connectApp({
+      port: fake.port,
+      rendererUrl: RENDERER,
+      timeoutMs: 2_000,
+      callTimeoutMs: 1_000,
+      onDialog: (dialog: unknown) => reported.push(dialog),
+    })
+    driver = app
+    const { ms, error } = await settle(app.eval('confirm("Delete the preset?")'))
+    expect(error).toBe('')
+    expect(ms).toBeLessThan(1_000) // dismissed on the event, not at the call timeout
+    expect(fake.call('Page.handleJavaScriptDialog')?.params).toEqual({ accept: false })
+    expect(app.dialogs).toEqual([{ type: 'confirm', message: 'Delete the preset?' }])
+    expect(reported).toEqual([{ type: 'confirm', message: 'Delete the preset?' }])
+  })
+
+  it('fails connect fast, naming a stuck JS dialog, when the renderer never answers Page.enable', async () => {
+    fake.handlers['Page.enable'] = () => NO_REPLY
+    const { ms, error } = await settle(
+      connectApp({ port: fake.port, rendererUrl: RENDERER, timeoutMs: 2_000, callTimeoutMs: 300 }),
+    )
+    expect(error).toMatch(/Page\.enable.*300 ms.*JS dialog.*quit the app/)
+    expect(ms).toBeLessThan(1_000)
   })
 })
 
@@ -512,7 +593,14 @@ describe('app-driver CLI', () => {
     fake.evaluates(() => true)
     const { stdout } = await cli(['wait-text', 'Boot SC', '1000'])
     expect(stdout).toContain('found "Boot SC"')
-    expect(String(fake.calls[0]?.params.expression)).toContain('"Boot SC"')
+    expect(String(fake.call('Runtime.evaluate')?.params.expression)).toContain('"Boot SC"')
+  })
+
+  it('a JS dialog the command opened is dismissed and named on stderr; the command still succeeds', async () => {
+    openDialogOnEvaluate('alert', 'boom')
+    const { stdout, stderr } = await cli(['js', 'alert("boom")'])
+    expect(stdout.trim()).toBe('undefined')
+    expect(stderr).toContain('[app-driver] dismissed a JS alert dialog the command opened: "boom"')
   })
 
   it.each([

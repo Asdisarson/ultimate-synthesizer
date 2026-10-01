@@ -1,0 +1,364 @@
+#!/usr/bin/env node
+/**
+ * One hermetic app instance's lifecycle, safe with several agents on one
+ * machine — the run-app skill's launch and teardown, and what smoke:app runs
+ * through:
+ *
+ *   node scripts/app-instance.mjs launch [dir]     dir defaults to .run/app
+ *   node scripts/app-instance.mjs teardown [dir]
+ *
+ * launch refuses a dir that already holds a live instance (its lockfile's app
+ * answers, or Electron's SingletonLock names this app's live pid) before it
+ * touches anything there; otherwise it clears the stale DevToolsActivePort,
+ * starts the BUILT app detached with --remote-debugging-port=0 (and
+ * USYN_NO_AUTOBOOT=1 unless the caller's env sets it), and returns once the
+ * instance's own lockfile and debug port are up — or fails if it quits first.
+ *
+ * teardown records every pid that belongs to the instance BEFORE quitting it
+ * (a graceful quit deletes control.json and pids.json): the app, its process
+ * tree via `pgrep -P` (Electron helpers, and sclang + scsynth even mid-boot,
+ * before pids.json exists), and pids.json's sclang/scsynth. Then SIGTERM, then
+ * poll `kill -0` until every recorded pid is gone. Anything still alive at the
+ * deadline is SIGKILLed only if its command line is unchanged (so a reused pid
+ * is never hit). It never signals a lockfile pid that isn't this app.
+ */
+import { execFile, spawn } from 'node:child_process'
+import { closeSync, openSync } from 'node:fs'
+import { mkdir, readFile, readlink, rm } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { dirname, join, relative, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+import { pidAlive, snapshotInstance } from './user-instance.mjs'
+
+const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)))
+export const APP_DIR = join(repoRoot, 'packages/app')
+export const DEFAULT_DIR = join(repoRoot, '.run/app')
+const POLL_MS = 100
+/** After SIGKILL: how long to wait for the kernel to reap. */
+const KILL_GRACE_MS = 2_000
+
+const run = promisify(execFile)
+
+/** This checkout's Electron binary — resolved on use (a fresh checkout may lack it). */
+export function electronBinary() {
+  return createRequire(join(APP_DIR, 'package.json'))('electron')
+}
+
+export function instancePaths(supportDir) {
+  const root = resolve(supportDir)
+  return {
+    supportDir: root,
+    runDir: join(root, 'run'),
+    lockfile: join(root, 'run', 'control.json'),
+    pidsFile: join(root, 'run', 'pids.json'),
+    electronDir: join(root, 'electron'),
+    portFile: join(root, 'electron', 'DevToolsActivePort'),
+    singletonLock: join(root, 'electron', 'SingletonLock'),
+    logFile: join(root, 'app.log'),
+  }
+}
+
+/** The dir already holds a live instance: launching would fight it for its lock and files. */
+export class InstanceBusyError extends Error {}
+
+/**
+ * The live app instance in a hermetic dir, or null. Its control lockfile names
+ * an app that answers an authenticated status call — or, still starting (no
+ * lockfile yet), Electron's SingletonLock names a live pid whose command line
+ * contains `appCommand` (default: this checkout's Electron binary).
+ */
+export async function liveInstance(supportDir, { appCommand } = {}) {
+  const paths = instancePaths(supportDir)
+  const lock = await snapshotInstance(paths.lockfile)
+  if (lock.alive) return { pid: lock.pid, via: 'control.json' }
+  const pid = await singletonLockPid(paths.singletonLock)
+  if (pid !== null && pidAlive(pid) && (await isThisApp(pid, appCommand))) {
+    return { pid, via: 'SingletonLock' }
+  }
+  return null
+}
+
+/**
+ * Launch the app into `supportDir` (see the header). `executable`, `appDir`
+ * and `args` default to this checkout's Electron, packages/app and port 0.
+ * `detached` lets the caller exit and leave the app running (the CLI).
+ */
+export async function launchInstance({
+  supportDir = DEFAULT_DIR,
+  executable,
+  appDir = APP_DIR,
+  args = ['--remote-debugging-port=0'],
+  env = process.env,
+  detached = false,
+  timeoutMs = 30_000,
+} = {}) {
+  const paths = instancePaths(supportDir)
+  const exe = executable ?? electronBinary()
+  const live = await liveInstance(paths.supportDir, { appCommand: exe })
+  if (live) {
+    throw new InstanceBusyError(
+      `${paths.supportDir} already holds a live app instance (pid ${live.pid}, found by its ${live.via}) — drive that one, tear it down first, or launch into another dir`,
+    )
+  }
+  // Electron leaves this behind after a quit; the driver would chase a dead port.
+  await rm(paths.portFile, { force: true })
+  await mkdir(paths.supportDir, { recursive: true })
+
+  const childEnv = {
+    ...env,
+    USYN_APP_SUPPORT_DIR: paths.supportDir,
+    USYN_NO_AUTOBOOT: env.USYN_NO_AUTOBOOT ?? '1',
+  }
+  delete childEnv.ELECTRON_RENDERER_URL // always the built renderer
+  delete childEnv.ELECTRON_RUN_AS_NODE
+  const log = openSync(paths.logFile, 'w')
+  let child
+  try {
+    child = spawn(exe, [appDir, ...args], { env: childEnv, detached, stdio: ['ignore', log, log] })
+  } finally {
+    closeSync(log)
+  }
+  let exit = null
+  child.once('exit', (code, signal) => {
+    exit ??= `code ${code}, signal ${signal}`
+  })
+  child.once('error', (err) => {
+    exit ??= err.message
+  })
+
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    if (exit !== null) {
+      throw new Error(
+        `app exited during launch (${exit}) — another instance holding this dir's single-instance lock? Log: ${paths.logFile}`,
+      )
+    }
+    const [port, lock] = await Promise.all([readPort(paths.portFile), readJson(paths.lockfile)])
+    if (port !== null && lock?.pid === child.pid) {
+      if (detached) child.unref()
+      return { pid: child.pid, port, supportDir: paths.supportDir, logFile: paths.logFile, child }
+    }
+    if (Date.now() >= deadline) {
+      child.kill('SIGKILL')
+      throw new Error(
+        `app did not come up within ${timeoutMs} ms (no lockfile + debug port) — log: ${paths.logFile}`,
+      )
+    }
+    await sleep(POLL_MS)
+  }
+}
+
+/**
+ * Quit the instance in `supportDir` and wait until everything it ran is gone
+ * (see the header). `appPid` overrides the lockfile's pid. Returns what was
+ * recorded, what had to be SIGKILLed, what survived, and whether the debug
+ * port named in its DevToolsActivePort still answers.
+ */
+export async function teardownInstance(
+  supportDir = DEFAULT_DIR,
+  { appPid, appCommand, deadlineMs = 15_000 } = {},
+) {
+  const paths = instancePaths(supportDir)
+  const nothing = { appPid: null, recorded: [], killed: [], leftovers: [] }
+  const lock = await readJson(paths.lockfile)
+  const lockPid = Number.isInteger(lock?.pid) ? lock.pid : null
+  const pid = appPid ?? lockPid ?? (await singletonLockPid(paths.singletonLock))
+  if (pid === null || !pidAlive(pid)) {
+    return {
+      ...nothing,
+      debugPortOpen: await debugPortOpen(paths),
+      note: `no app instance running in ${paths.supportDir}`,
+    }
+  }
+  const command = await commandOf(pid)
+  if (command === null || !command.includes(appCommand ?? electronBinary())) {
+    return {
+      ...nothing,
+      note: `pid ${pid} (${command ?? 'gone'}) is alive but is not this app — a reused pid? Not signalling it`,
+    }
+  }
+
+  const recorded = [{ pid, role: 'app', command }]
+  const seen = new Set([pid])
+  const record = async (child, role) => {
+    if (seen.has(child)) return
+    seen.add(child)
+    const childCommand = await commandOf(child)
+    if (childCommand !== null) recorded.push({ pid: child, role, command: childCommand })
+  }
+  // The tree under the app, level by level: helpers, sclang, sclang's scsynth.
+  for (let frontier = [pid]; frontier.length > 0; ) {
+    const next = []
+    for (const parent of frontier) {
+      for (const child of await childrenOf(parent)) {
+        if (seen.has(child)) continue
+        await record(child, `under pid ${parent}`)
+        next.push(child)
+      }
+    }
+    frontier = next
+  }
+  const sc = await readJson(paths.pidsFile)
+  for (const role of ['sclang', 'scsynth']) {
+    const scPid = sc?.[role]
+    if (Number.isInteger(scPid) && scPid > 0 && pidAlive(scPid)) {
+      await record(scPid, `${role} (pids.json)`)
+    }
+  }
+
+  signal(pid, 'SIGTERM') // graceful: SC disposed, lockfile + pids.json removed, debug port closed
+  const stillAlive = await untilGone(recorded, deadlineMs)
+  const killed = []
+  for (const entry of stillAlive) {
+    // Same command line = still the process we recorded, not a reused pid.
+    if ((await commandOf(entry.pid)) === entry.command && signal(entry.pid, 'SIGKILL')) {
+      killed.push(entry.pid)
+    }
+  }
+  const leftovers = await untilGone(
+    stillAlive.filter((entry) => killed.includes(entry.pid)),
+    KILL_GRACE_MS,
+  )
+  return {
+    appPid: pid,
+    recorded,
+    killed,
+    leftovers,
+    debugPortOpen: await debugPortOpen(paths),
+    note: `quit app pid ${pid} and ${recorded.length - 1} process(es) it ran`,
+  }
+}
+
+/** Is `pid` this app: does its command line contain `appCommand` (default: our Electron)? */
+async function isThisApp(pid, appCommand) {
+  const command = await commandOf(pid)
+  return command?.includes(appCommand ?? electronBinary()) === true
+}
+
+/** A live pid's full command line, or null. */
+async function commandOf(pid) {
+  try {
+    const { stdout } = await run('ps', ['-p', String(pid), '-o', 'command='])
+    return stdout.trim() || null
+  } catch {
+    return null // ps exits 1 for a pid that is gone
+  }
+}
+
+/** `pgrep -P`: the direct children of `pid`. */
+async function childrenOf(pid) {
+  try {
+    const { stdout } = await run('pgrep', ['-P', String(pid)])
+    return stdout.split('\n').filter(Boolean).map(Number)
+  } catch {
+    return [] // pgrep exits 1 when there are none
+  }
+}
+
+/** Chromium's SingletonLock is a symlink to "<host>-<pid>". */
+async function singletonLockPid(path) {
+  const target = await readlink(path).catch(() => null)
+  const match = target === null ? null : /-(\d+)$/.exec(target)
+  return match ? Number(match[1]) : null
+}
+
+function signal(pid, name) {
+  try {
+    process.kill(pid, name)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Poll `kill -0` until every entry's pid is gone or `ms` passes; the ones still alive. */
+async function untilGone(entries, ms) {
+  const deadline = Date.now() + ms
+  for (;;) {
+    const alive = entries.filter((entry) => pidAlive(entry.pid))
+    if (alive.length === 0 || Date.now() >= deadline) return alive
+    await sleep(POLL_MS)
+  }
+}
+
+/** Does the debug port in the instance's DevToolsActivePort still answer? null = no port file. */
+async function debugPortOpen(paths) {
+  const port = await readPort(paths.portFile)
+  if (port === null) return null
+  return fetch(`http://127.0.0.1:${port}/json/version`, {
+    signal: AbortSignal.timeout(1_000),
+  }).then(
+    () => true,
+    () => false,
+  )
+}
+
+async function readPort(file) {
+  const text = await readFile(file, 'utf8').catch(() => '')
+  const port = Number(text.split('\n')[0])
+  return text && Number.isInteger(port) && port > 0 ? port : null
+}
+
+async function readJson(file) {
+  try {
+    return JSON.parse(await readFile(file, 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+function sleep(ms) {
+  return new Promise((done) => setTimeout(done, ms))
+}
+
+const USAGE = `usage: node scripts/app-instance.mjs launch [dir] | teardown [dir]
+  dir defaults to .run/app (a hermetic USYN_APP_SUPPORT_DIR)`
+
+export async function main(argv = process.argv.slice(2), env = process.env) {
+  const [command, dirArg, ...extra] = argv
+  if (!['launch', 'teardown'].includes(command) || extra.length > 0) {
+    console.error(USAGE)
+    return 2
+  }
+  const supportDir = dirArg ? resolve(dirArg) : DEFAULT_DIR
+  const shown = relative(process.cwd(), supportDir) || '.'
+  try {
+    if (command === 'launch') {
+      const instance = await launchInstance({ supportDir, env, detached: true })
+      console.log(
+        `[app-instance] launched app pid ${instance.pid}, debug port ${instance.port}, log ${relative(process.cwd(), instance.logFile)}`,
+      )
+      console.log(
+        `[app-instance] drive it: USYN_APP_SUPPORT_DIR=${shown} node scripts/app-driver.mjs <command>`,
+      )
+      return 0
+    }
+    const result = await teardownInstance(supportDir)
+    console.log(`[app-instance] ${result.note}`)
+    for (const entry of result.recorded) {
+      const short = entry.command.replaceAll(`${repoRoot}/`, './')
+      const command = short.length > 160 ? `${short.slice(0, 159)}…` : short
+      console.log(`[app-instance]   pid ${entry.pid} (${entry.role}): ${command}`)
+    }
+    if (result.killed.length > 0) {
+      console.log(`[app-instance] SIGKILLed what outlived the quit: ${result.killed.join(', ')}`)
+    }
+    if (result.debugPortOpen) console.error('[app-instance] its debug port still answers')
+    if (result.leftovers.length > 0) {
+      console.error(
+        `[app-instance] STILL ALIVE: ${result.leftovers.map((entry) => entry.pid).join(', ')}`,
+      )
+      return 1
+    }
+    if (result.recorded.length > 0) console.log('[app-instance] every recorded pid is gone')
+    return result.debugPortOpen ? 1 : 0
+  } catch (err) {
+    console.error(`[app-instance] ${err instanceof Error ? err.message : String(err)}`)
+    return 1
+  }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  process.exitCode = await main()
+}
