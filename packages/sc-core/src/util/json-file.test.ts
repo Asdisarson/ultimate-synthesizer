@@ -19,8 +19,8 @@ import {
 const fsHooks = vi.hoisted(() => ({
   /** Throw from here to fail a readFile of that path. */
   beforeReadFile: null as ((path: string) => void) | null,
-  /** Throw from here to fail that rename. */
-  beforeRename: null as ((from: string, to: string) => void) | null,
+  /** Throw (or reject) from here to fail that rename; return a promise to hold it. */
+  beforeRename: null as ((from: string, to: string) => void | Promise<void>) | null,
   /** When an array: FileHandle.sync and rename calls, in order. */
   log: null as string[] | null,
 }))
@@ -34,7 +34,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       return (actual.readFile as (...args: unknown[]) => unknown)(path, ...rest)
     }) as typeof actual.readFile,
     rename: async (from: string, to: string) => {
-      fsHooks.beforeRename?.(String(from), String(to))
+      await fsHooks.beforeRename?.(String(from), String(to))
       fsHooks.log?.push(`rename ${from} -> ${to}`)
       return actual.rename(from, to)
     },
@@ -80,6 +80,42 @@ const defaults = () => ({ count: 0, label: 'default' })
 
 async function readJson(path: string): Promise<unknown> {
   return JSON.parse(await readFile(path, 'utf8'))
+}
+
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve = () => {}
+  const promise = new Promise<void>((r) => {
+    resolve = r
+  })
+  return { promise, resolve }
+}
+
+/** Watches a promise settle without leaving its rejection unhandled. */
+function track(promise: Promise<unknown>): {
+  readonly state: 'pending' | 'resolved' | 'rejected'
+  readonly error: unknown
+  readonly settled: Promise<void>
+} {
+  const tracked = {
+    state: 'pending' as 'pending' | 'resolved' | 'rejected',
+    error: undefined as unknown,
+    settled: Promise.resolve(),
+  }
+  tracked.settled = promise.then(
+    () => {
+      tracked.state = 'resolved'
+    },
+    (err: unknown) => {
+      tracked.state = 'rejected'
+      tracked.error = err
+    },
+  )
+  return tracked
+}
+
+/** Lets I/O callbacks and every queued microtask run. */
+function nextTurn(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve))
 }
 
 describe('readJsonFile', () => {
@@ -418,5 +454,69 @@ describe('DebouncedJsonWriter', () => {
 
     await expect(writer.flush()).rejects.toThrow()
     expect(onError).not.toHaveBeenCalled()
+  })
+
+  it('concurrent flushes both wait for the write, and both reject when it cannot land', async () => {
+    const path = join(dir, 'state.json')
+    const atRename = deferred()
+    const gate = deferred()
+    fsHooks.beforeRename = async (_from, to) => {
+      if (to !== path) return
+      atRename.resolve()
+      await gate.promise
+      throw errnoError('EIO') // every write onto the target fails, retries included
+    }
+    const writer = new DebouncedJsonWriter(path, { debounceMs: 60_000, onError: () => {} })
+
+    writer.save({ count: 1 })
+    const first = track(writer.flush())
+    const second = track(writer.flush())
+    try {
+      await atRename.promise
+      await nextTurn()
+      // Nothing is on disk yet, so neither flush may have resolved.
+      expect(existsSync(path)).toBe(false)
+      expect(second.state).toBe('pending')
+      expect(first.state).toBe('pending')
+    } finally {
+      gate.resolve()
+    }
+
+    await Promise.all([first.settled, second.settled])
+    expect(first.state).toBe('rejected')
+    expect(second.state).toBe('rejected')
+    expect(String(first.error)).toMatch(/EIO/)
+    expect(String(second.error)).toMatch(/EIO/)
+    expect(existsSync(path)).toBe(false)
+    expect(writer.pending).toBe(true)
+  })
+
+  it('flush resolves only once a value saved while it waits is on disk too', async () => {
+    const path = join(dir, 'state.json')
+    /** Each rename onto the target waits here until the test releases it. */
+    const held: Array<() => void> = []
+    fsHooks.beforeRename = (_from, to) =>
+      to === path ? new Promise<void>((release) => held.push(release)) : undefined
+    const writer = new DebouncedJsonWriter(path, { debounceMs: 10, onError: () => {} })
+
+    writer.save({ count: 1 })
+    const flushed = track(writer.flush())
+    try {
+      await vi.waitFor(() => expect(held).toHaveLength(1)) // the write of 1 is at its rename
+      writer.save({ count: 2 })
+      await vi.waitFor(() => expect(writer.pending).toBe(false)) // its timer queued the write of 2
+      held[0]?.()
+      await vi.waitFor(() => expect(held).toHaveLength(2)) // 1 landed; 2 is at its rename
+      await nextTurn()
+      // The last saved value (2) is not on disk yet.
+      expect(flushed.state).toBe('pending')
+    } finally {
+      for (const release of held) release()
+      fsHooks.beforeRename = null
+    }
+
+    await flushed.settled
+    expect(flushed.state).toBe('resolved')
+    expect(await readJson(path)).toEqual({ count: 2 })
   })
 })

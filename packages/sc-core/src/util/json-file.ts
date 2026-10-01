@@ -159,8 +159,9 @@ interface Saved {
  * Debounced, serialized atomic writes of the latest saved value: a burst of
  * saves (a knob drag, a settings toggle) becomes one write. Call `flush()`
  * before quitting — it writes any unsaved value at once (including one whose
- * background write failed) and resolves only when the disk holds the last
- * saved value; otherwise it rejects.
+ * background write failed, and one saved while it waits) and resolves only
+ * when the disk holds the last saved value; otherwise it rejects. That holds
+ * for every caller when flushes overlap.
  */
 export class DebouncedJsonWriter {
   readonly path: string
@@ -217,26 +218,42 @@ export class DebouncedJsonWriter {
 
   /**
    * Write any unsaved value now. Resolves once the disk holds the last saved
-   * value; rejects when it does not (the write failed, or the writer is read-only).
+   * value — counting values saved while it waits, and writes that another
+   * flush or the debounce timer started; rejects when it does not (a write it
+   * ran failed, or the writer is read-only). Concurrent flushes each hold to
+   * this: none resolves while the last saved value is not on disk.
    */
   async flush(): Promise<void> {
-    if (this.#timer) {
-      clearTimeout(this.#timer)
-      this.#timer = null
-    }
     if (this.#readOnlyReason !== undefined) {
       if (this.#pending) throw this.#readOnlyError()
       return
     }
-    // A write in flight settles first; if it failed, its value is pending again.
-    await this.#chain
-    await this.#startWrite()
+    for (;;) {
+      // Writes in flight settle first. #chain never rejects: a write that failed
+      // put its value back as pending (unless a newer save replaced it), so it
+      // is retried below, and this flush rejects if that retry fails too.
+      const settled = this.#chain
+      await settled
+      if (this.#pending) {
+        await this.#startWrite()
+        continue
+      }
+      // Nothing pending and no write started while we waited: the last write
+      // to run held the last saved value, and it landed.
+      if (this.#chain === settled) return
+    }
   }
 
+  /** Write the pending value after any write in flight; null when nothing is pending. */
   #startWrite(): Promise<void> | null {
     const saved = this.#pending
     if (!saved) return null
     this.#pending = null
+    // Written now, so its debounce window has nothing left to do.
+    if (this.#timer) {
+      clearTimeout(this.#timer)
+      this.#timer = null
+    }
     const write = this.#chain
       .then(() => writeJsonFileAtomic(this.path, saved.value))
       .catch((err: unknown) => {
