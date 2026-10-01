@@ -12,7 +12,8 @@ import { isPidAlive, ScSession } from './session.js'
  * Real SuperCollider: what another local user can no longer do through
  * scsynth's open command port (#37). scsynth's file commands are confined to
  * the session's audio dir, and sclang neither runs the user's startup files
- * nor compiles the Extensions dirs. Gated behind SC_INTEGRATION=1.
+ * nor compiles the Extensions dirs, whether HOME or XDG_CONFIG_HOME and
+ * XDG_DATA_HOME point at them. Gated behind SC_INTEGRATION=1.
  *
  * The root has a space in it, like `~/Library/Application Support`: sclang
  * builds scsynth's command line as a shell string.
@@ -33,21 +34,39 @@ function markerCode(name: string): string {
 }
 
 /**
- * A HOME the way another user would leave it after writing files as you through
- * scsynth: the user's startup file, the class archive sclang reads at startup,
- * and a class in the user Extensions dir. With HOME pointing here, an unhardened
- * sclang runs all three at boot.
+ * Plant the files sclang loads at boot the way another user would leave them
+ * after writing files as you through scsynth: the startup file in `configDir`,
+ * and in `dataDir` the class archive sclang reads at startup and a class in the
+ * Extensions dir. Each leaves a marker named `<prefix><file>` when it runs.
  */
-async function plantHome(home: string): Promise<void> {
-  const scDir = join(home, 'Library', 'Application Support', 'SuperCollider')
-  await mkdir(join(scDir, 'Extensions'), { recursive: true })
-  await writeFile(join(scDir, 'startup.scd'), markerCode('startup.scd'), 'utf8')
-  await writeFile(join(scDir, 'archive.sctxar'), `${markerCode('archive.sctxar')} nil`, 'utf8')
+async function plantScDirs(configDir: string, dataDir: string, prefix: string): Promise<void> {
+  await mkdir(configDir, { recursive: true })
+  await mkdir(join(dataDir, 'Extensions'), { recursive: true })
+  await writeFile(join(configDir, 'startup.scd'), markerCode(`${prefix}startup.scd`), 'utf8')
   await writeFile(
-    join(scDir, 'Extensions', 'UsynPlantedClass.sc'),
-    `UsynPlantedClass {\n\t*initClass {\n\t\t${markerCode('extension-class')}\n\t}\n}\n`,
+    join(dataDir, 'archive.sctxar'),
+    `${markerCode(`${prefix}archive.sctxar`)} nil`,
     'utf8',
   )
+  const className = prefix === '' ? 'UsynPlantedClass' : 'UsynXdgPlantedClass'
+  await writeFile(
+    join(dataDir, 'Extensions', `${className}.sc`),
+    `${className} {\n\t*initClass {\n\t\t${markerCode(`${prefix}extension-class`)}\n\t}\n}\n`,
+    'utf8',
+  )
+}
+
+/** Set `values` in process.env; the function returned puts every one back as it was. */
+function setEnv(values: Readonly<Record<string, string>>): () => void {
+  const saved = Object.keys(values).map((name) => [name, process.env[name]] as const)
+  Object.assign(process.env, values)
+  return () => {
+    for (const [name, value] of saved) {
+      // Assigning undefined would store the string "undefined".
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  }
 }
 
 beforeAll(async () => {
@@ -58,14 +77,23 @@ beforeAll(async () => {
   await mkdir(markers)
   // A dir whose name starts with the audio dir's: scsynth's -P check is a plain prefix match.
   await mkdir(join(root, 'audio-sibling'))
+  // Two ways the user's environment points SuperCollider at its files, each
+  // planted with its own markers. With HOME pointing at `home`, an unhardened
+  // sclang runs all three of its files at boot. XDG_CONFIG_HOME and
+  // XDG_DATA_HOME, when set, win over HOME (SC_Filesystem_macos.cpp): the
+  // startup file is then `$XDG_CONFIG_HOME/SuperCollider/startup.scd`, the
+  // archive and the Extensions dir are under `$XDG_DATA_HOME/SuperCollider`.
   const home = join(root, 'home')
-  await plantHome(home)
-  const realHome = process.env.HOME
-  process.env.HOME = home
+  const homeScDir = join(home, 'Library', 'Application Support', 'SuperCollider')
+  await plantScDirs(homeScDir, homeScDir, '')
+  const xdgConfig = join(root, 'xdg-config')
+  const xdgData = join(root, 'xdg-data')
+  await plantScDirs(join(xdgConfig, 'SuperCollider'), join(xdgData, 'SuperCollider'), 'xdg-')
+  const restoreEnv = setEnv({ HOME: home, XDG_CONFIG_HOME: xdgConfig, XDG_DATA_HOME: xdgData })
   try {
     session = await ScSession.create({ runDir, audioDir })
   } finally {
-    process.env.HOME = realHome
+    restoreEnv()
   }
   stranger = new OscUdpPort()
   await stranger.open()
@@ -164,14 +192,26 @@ describe('ScSession hardened against other local users (real SuperCollider)', ()
     }
   })
 
-  it('sclang ran neither the user’s startup file nor the archive it reads at startup', () => {
-    expect(existsSync(join(markers, 'startup.scd'))).toBe(false)
-    expect(existsSync(join(markers, 'archive.sctxar'))).toBe(false)
-  })
+  it.each([
+    ['HOME', ''],
+    ['XDG_CONFIG_HOME and XDG_DATA_HOME', 'xdg-'],
+  ])(
+    'sclang ran neither the user’s startup file nor the archive it reads at startup, under %s',
+    (_where, prefix) => {
+      const ran = ['startup.scd', 'archive.sctxar']
+        .map((file) => `${prefix}${file}`)
+        .filter((marker) => existsSync(join(markers, marker)))
+      expect(ran).toEqual([])
+    },
+  )
 
   it('sclang compiled no class from an Extensions dir: every class is from the core class library', async () => {
-    expect(existsSync(join(markers, 'extension-class'))).toBe(false)
+    const ran = ['extension-class', 'xdg-extension-class'].filter((marker) =>
+      existsSync(join(markers, marker)),
+    )
+    expect(ran).toEqual([])
     expect((await session.eval('\\UsynPlantedClass.asClass.isNil')).result).toBe('true')
+    expect((await session.eval('\\UsynXdgPlantedClass.asClass.isNil')).result).toBe('true')
     const foreign = await session.eval(
       'Class.allClasses.reject { |c| c.filenameSymbol.asString.beginsWith(Platform.classLibraryDir) }.size',
     )

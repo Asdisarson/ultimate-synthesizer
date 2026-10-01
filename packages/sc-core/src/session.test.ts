@@ -159,21 +159,58 @@ describe('ScSession.create', () => {
 })
 
 /**
- * A fake sclang that writes what it was started with — its HOME, then that
- * dir's listing — to `marker`, then dies mid-boot. No SC.
+ * What SuperCollider 3.14.1 reads, ahead of HOME or beside it, to find files it
+ * loads at boot: XDG_CONFIG_HOME (startup.scd) and XDG_DATA_HOME (archive.sctxar,
+ * the user Extensions dir, scsynth's synthdefs dir) win over HOME when set;
+ * SC_PLUGIN_PATH and SC_SYNTHDEF_PATH name more dirs of UGen plugins and SynthDefs.
+ */
+const SC_PATH_VARIABLES = [
+  'XDG_CONFIG_HOME',
+  'XDG_DATA_HOME',
+  'SC_PLUGIN_PATH',
+  'SC_SYNTHDEF_PATH',
+] as const
+
+/**
+ * A fake sclang that writes what it was started with to `marker` — its HOME,
+ * each of SC_PATH_VARIABLES as `NAME=value` (`NAME=<unset>` when unset, so an
+ * empty value shows), then its HOME's listing — and dies mid-boot. No SC.
  */
 async function homeReportingSclang(marker: string): Promise<string> {
   const path = join(dir, 'home-sclang')
+  const variables = SC_PATH_VARIABLES.map(
+    (name) => `printf '%s\\n' "${name}=\${${name}-<unset>}" >> ${shQuote(marker)}\n`,
+  ).join('')
   await writeFile(
     path,
-    `#!/bin/sh\nprintf '%s\\n' "$HOME" > ${shQuote(marker)}\nls -A "$HOME" >> ${shQuote(marker)}\nexit 3\n`,
+    `#!/bin/sh\nprintf '%s\\n' "$HOME" > ${shQuote(marker)}\n${variables}ls -A "$HOME" >> ${shQuote(marker)}\nexit 3\n`,
     'utf8',
   )
   await chmod(path, 0o755)
   return path
 }
 
+/** Run `body` with `values` set in process.env, then put every variable back as it was. */
+async function withEnv(
+  values: Readonly<Record<string, string>>,
+  body: () => Promise<void>,
+): Promise<void> {
+  const saved = Object.keys(values).map((name) => [name, process.env[name]] as const)
+  Object.assign(process.env, values)
+  try {
+    await body()
+  } finally {
+    for (const [name, value] of saved) {
+      // Assigning undefined would store the string "undefined".
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  }
+}
+
 describe('ScSession hardening (#37)', () => {
+  const unsetLines = SC_PATH_VARIABLES.map((name) => `${name}=<unset>\n`).join('')
+
   it('starts sclang with HOME = a dir of its own under the run dir, emptied on every boot', async () => {
     // HOME decides where sclang looks for the user's startup.scd, archive.sctxar and
     // Extensions — files another user could once write as you through scsynth.
@@ -190,7 +227,32 @@ describe('ScSession hardening (#37)', () => {
     })
 
     await expect(created).rejects.toThrow(/sclang exited \(code 3\) during boot/)
-    expect(await readFile(marker, 'utf8')).toBe(`${sandbox}\n`)
+    expect(await readFile(marker, 'utf8')).toBe(`${sandbox}\n${unsetLines}`)
+  })
+
+  it('starts sclang without the variables SuperCollider reads ahead of HOME or beside it', async () => {
+    // Set, XDG_CONFIG_HOME and XDG_DATA_HOME would send sclang (and the scsynth it
+    // starts) back to the user's own startup.scd, archive.sctxar and Extensions
+    // dir past the sandboxed HOME; SC_PLUGIN_PATH and SC_SYNTHDEF_PATH would load
+    // more UGen plugins and SynthDefs.
+    const runDir = join(dir, 'run')
+    const marker = join(dir, 'env-seen')
+    const sclangPath = await homeReportingSclang(marker)
+    await withEnv(
+      Object.fromEntries(SC_PATH_VARIABLES.map((name) => [name, join(dir, 'user', name)])),
+      async () => {
+        await expect(
+          ScSession.create({
+            sclangPath,
+            runDir,
+            audioDir: join(dir, 'audio'),
+            bootTimeoutMs: 10_000,
+          }),
+        ).rejects.toThrow(/sclang exited \(code 3\) during boot/)
+      },
+    )
+
+    expect(await readFile(marker, 'utf8')).toBe(`${join(runDir, 'sclang-home')}\n${unsetLines}`)
   })
 
   it('confines scsynth’s file commands to the audio dir and compiles only the class library beside sclang', async () => {

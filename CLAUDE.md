@@ -27,10 +27,11 @@ knob fast path. Full architecture rationale in README.md.
 - sclang: `/Applications/SuperCollider.app/Contents/MacOS/sclang` (3.14.1)
 - scsynth: `/Applications/SuperCollider.app/Contents/Resources/scsynth`
 - sclang is spawned with `-D` (daemon mode — it does NOT skip startup files, so sclang
-  gets its own HOME, `run/sclang-home`, emptied every boot) + a generated conf that
-  compiles SCClassLibrary only (`excludeDefaultPaths`: no Extensions dirs, so no
-  sc3-plugins classes); `-a` would break the class library (verified — standalone mode
-  excludes it).
+  gets its own HOME, `run/sclang-home`, emptied every boot, and no `XDG_CONFIG_HOME`,
+  `XDG_DATA_HOME`, `SC_PLUGIN_PATH` or `SC_SYNTHDEF_PATH`: SC reads the XDG ones before
+  HOME) + a generated conf that compiles SCClassLibrary only (`excludeDefaultPaths`: no
+  Extensions dirs, so no sc3-plugins classes); `-a` would break the class library
+  (verified — standalone mode excludes it).
 - OSCdefs must be `.permanent_(true)` or CmdPeriod silently kills the control channel
   (this bug cost an hour — see bootstrap.ts).
 

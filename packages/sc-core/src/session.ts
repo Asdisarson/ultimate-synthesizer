@@ -479,7 +479,8 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     await writeFile(confPath, buildSclangConf(classLibraryDirFor(this.sclangPath)), 'utf8')
     // sclang runs the user's startup.scd and archive.sctxar from HOME at every
     // boot: give it a HOME of its own, emptied each time, so nothing from the
-    // user's — or from an earlier boot's — runs.
+    // user's — or from an earlier boot's — runs. SclangProcess also drops the
+    // XDG variables that SuperCollider reads ahead of HOME.
     const sclangHome = join(this.runDir, 'sclang-home')
     await rm(sclangHome, { recursive: true, force: true })
     await mkdir(sclangHome)

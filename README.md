@@ -165,16 +165,31 @@ anything from the places such a write once reached (#37). What is checked and wh
     needed either.
   - **Startup files.** `-D` (daemon mode) does not skip the user's startup files. At every
     boot, sclang runs `startup.scd` from `Platform.userConfigDir`, plus a deprecated
-    `startup.rtf`. It also *executes* `archive.sctxar` from `Platform.userAppSupportDir`,
-    because `Archive.read` loads it as code. Both dirs follow `HOME`. So sclang runs with
-    `HOME=<support dir>/run/sclang-home`, which is emptied before every boot. scsynth
-    inherits that `HOME`, so it doesn't load UGen plugins from the user Extensions dir
-    either.
+    `startup.rtf` from `Platform.userAppSupportDir`. It also *executes* `archive.sctxar`
+    from `Platform.userAppSupportDir`, because `Archive.read` loads it as code. The two
+    dirs are `$XDG_CONFIG_HOME/SuperCollider` and `$XDG_DATA_HOME/SuperCollider` when those
+    variables are set, and under `HOME` only when they are not. So sclang runs with
+    `HOME=<support dir>/run/sclang-home`, which is emptied before every boot, and the app
+    removes `XDG_CONFIG_HOME` and `XDG_DATA_HOME` from sclang's environment as well as
+    replacing `HOME`.
+  - **scsynth's plugins and SynthDefs.** scsynth inherits sclang's environment. At boot it
+    loads UGen plugins (`.scx`, native code) from the user Extensions dir and from the dirs
+    in `SC_PLUGIN_PATH`, and SynthDefs from the user's `synthdefs` dir, or from the dirs in
+    `SC_SYNTHDEF_PATH` instead. The user dirs follow `XDG_DATA_HOME` too, so they resolve
+    into the empty sandbox, and the app removes `SC_PLUGIN_PATH` and `SC_SYNTHDEF_PATH`
+    from sclang's environment as well.
+
+  Those four variables and `HOME` are the only ones SuperCollider 3.14.1 itself reads
+  from its environment, apart from JACK port names on Linux.
 
   What is left: sclang still runs `/Library/Application Support/SuperCollider/startup.rtf`
   if one exists, and scsynth still loads UGen plugins (`.scx`, such as sc3-plugins) from the
   system Extensions dir. Only root or that dir's owner can write either, and scsynth can no
-  longer write there for anyone.
+  longer write there for anyone. Variables that SuperCollider doesn't read itself still pass
+  from whatever starts the app to sclang and scsynth, such as `QT_PLUGIN_PATH`, which the Qt
+  libraries sclang links read. Another user can't set them. (`DYLD_*` doesn't reach the
+  loader: both binaries use the hardened runtime without the entitlement that would allow
+  it.)
 
   Code you evaluate (`sc_eval`, the Code drawer) runs under the same rules. `~` expands to
   `run/sclang-home`, and `Buffer.read` of a file outside the audio dir fails, so copy the
@@ -213,8 +228,17 @@ dir holding a marker `startup.scd`, a marker `archive.sctxar` and a marker Exten
 class. With the old conf (`includePaths: []`), all three ran, and 3372 classes compiled
 (sc3-plugins included). With `excludeDefaultPaths` plus the class library, 2264 classes
 compiled and the class was gone, but both startup files still ran. Only the separate
-`HOME` stops those. `src/session.hardening.integration.test.ts` checks all of this
-against real SuperCollider. `sclang -h` describes `-D` as "Enter daemon mode".
+`HOME` stops those, and only with the XDG variables removed. With `XDG_CONFIG_HOME` and
+`XDG_DATA_HOME` pointed at a second planted tree, that tree's `startup.scd` and
+`archive.sctxar` both ran under the sandboxed `HOME`. SuperCollider reads them first
+(`SC_Filesystem_macos.cpp`, tag `Version-3.14.1`). The list of variables comes from every
+`getenv` in SuperCollider's `common/`, `lang/`, `server/` (scsynth and its plugins) and
+`QtCollider/` sources at that tag, and every `.getenv` in its class library. For both
+binaries, `codesign -dv` shows the hardened runtime flag, and
+`codesign -d --entitlements -` lists no `allow-dyld-environment-variables`.
+`src/session.hardening.integration.test.ts` checks all of this against real SuperCollider,
+both plants included. `src/session.test.ts` checks that sclang starts without any of the
+four variables. `sclang -h` describes `-D` as "Enter daemon mode".
 
 ## Roadmap
 

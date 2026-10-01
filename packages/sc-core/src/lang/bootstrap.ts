@@ -195,7 +195,8 @@ s.waitForBoot({
  * library and the system and user Extensions dirs — so the core library comes
  * back by name (`classLibraryDir`, see find-sc.ts). The user's quarks, listed
  * in their own conf, stay out too. The startup files are another matter: the
- * session gives sclang a HOME of its own (README, Security notes; #37).
+ * session gives sclang a HOME of its own and no XDG dirs (README, Security
+ * notes; #37).
  */
 export function buildSclangConf(classLibraryDir: string): string {
   // A JSON string is a valid YAML double-quoted scalar.
