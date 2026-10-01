@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { ENGINE_IDS, getEngine } from './catalog.js'
+import { ENGINE_IDS, type EngineId, getEngine } from './catalog.js'
 
 /**
  * The engine command schema — every engine op the renderer (IPC `sc:engine`),
@@ -100,6 +100,35 @@ export const engineCommandSchema = z.discriminatedUnion('op', [
   }),
   presetsCommand,
 ])
+
+/** `<engine>.<param>`: an engine id, then one param id. */
+const NAMESPACED_PARAM = /^([a-z]+)\.([a-z][A-Za-z0-9]*)$/
+
+/**
+ * Resolve namespaced param keys (`fm.index`, D7) into per-engine `setParams`
+ * batches of bare param ids. Every key is checked against the catalog first,
+ * and one bad key rejects the whole set — so a caller that validates before it
+ * applies never applies half of a change.
+ */
+export function splitEngineParams(
+  values: Readonly<Record<string, number>>,
+): Partial<Record<EngineId, Record<string, number>>> {
+  const byEngine: Partial<Record<EngineId, Record<string, number>>> = {}
+  for (const [key, value] of Object.entries(values)) {
+    if (!NAMESPACED_PARAM.test(key)) {
+      throw new Error(`unknown param '${key}' (engine params are <engine>.<param>, e.g. fm.index)`)
+    }
+    const [engineId = '', paramId = ''] = key.split('.')
+    const engine = engineIdSchema.safeParse(engineId)
+    if (!engine.success) throw new Error(`unknown param '${key}': no engine '${engineId}'`)
+    if (!getEngine(engine.data).params.some((param) => param.id === paramId)) {
+      throw new Error(`unknown param '${key}': engine '${engine.data}' has no param '${paramId}'`)
+    }
+    if (!Number.isFinite(value)) throw new Error(`param '${key}' must be a finite number`)
+    byEngine[engine.data] = { ...byEngine[engine.data], [paramId]: value }
+  }
+  return byEngine
+}
 
 export type EngineCommand = z.infer<typeof engineCommandSchema>
 /** What a sender may write (defaults such as a played note's velocity still optional). */

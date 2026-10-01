@@ -1,7 +1,12 @@
 import {
+  EngineRack,
+  type EngineResult,
   type EvalResult,
   PostBuffer,
+  type RackPort,
+  type RackState,
   type RecordingResult,
+  type RecordOptions,
   ScSession,
   type ScSessionEvents,
   type ServerStatus,
@@ -14,8 +19,12 @@ interface InstrumentHostEvents {
   event: (event: IpcEvent) => void
 }
 
-/** The slice of ScSession the host drives — the seam tests inject a fake through. */
-export interface HostSession {
+/**
+ * The slice of ScSession the host drives — the seam tests inject a fake
+ * through. It is also the engine rack's port (notes and knobs go straight to
+ * scsynth over the session's OSC fast path).
+ */
+export interface HostSession extends RackPort {
   readonly state: SessionState
   readonly scsynthPort: number
   on<K extends keyof ScSessionEvents & string>(event: K, listener: ScSessionEvents[K]): unknown
@@ -23,7 +32,7 @@ export interface HostSession {
   eval(code: string, timeoutMs?: number): Promise<EvalResult>
   stopAll(): Promise<void>
   setMasterVolume(db: number): void
-  record(opts: { seconds: number; name?: string }): Promise<RecordingResult>
+  record(opts: RecordOptions): Promise<RecordingResult>
   dispose(): Promise<void>
 }
 
@@ -58,6 +67,12 @@ interface BootAttempt {
  * methods and subscribe to the same events — "shared live instrument" is a
  * consequence of this class existing, not a feature bolted on elsewhere.
  *
+ * Engine commands go to the `EngineRack` the host owns for its whole life —
+ * engine choice and knobs outlive sessions, and each session the host installs
+ * is attached to it. The rack's own events are what the host mirrors (`engine`,
+ * `voices`), so a change looks the same to every subscriber whichever path —
+ * UI, MCP, MIDI — made it.
+ *
  * The post log lives here, not in the session: it is wired before the boot
  * starts and outlives a failed boot, so SuperCollider's boot output — and why
  * a boot died — always reaches the post window.
@@ -70,12 +85,17 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   #masterVolumeDb = 0
   #lastEval: string | null = null
   #disposed = false
+  readonly #rack = new EngineRack()
+  /** The active engine the last `state` event reported. */
+  #reportedEngine = this.#rack.activeEngine
 
   constructor(opts: InstrumentHostOptions = {}) {
     super()
     const { runDir, recordingsDir } = opts
     this.#createSession =
       opts.createSession ?? ((attach) => ScSession.create({ runDir, recordingsDir }, attach))
+    this.#rack.on('state', (state) => this.#onRackState(state))
+    this.#rack.on('voices', (voices) => this.emit('event', { kind: 'voices', voices }))
   }
 
   getState(): AppUiState {
@@ -85,6 +105,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
       booted: state === 'ready',
       masterVolumeDb: this.#masterVolumeDb,
       lastEval: this.#lastEval,
+      activeEngine: this.#rack.activeEngine,
     }
   }
 
@@ -142,6 +163,16 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   }
 
   /**
+   * Run one engine command (untrusted: the rack validates it against the
+   * shared zod union). Never boots SC — knobs and engine choice work while it
+   * is off, and notes are dropped until a session is ready.
+   */
+  async engine(cmd: unknown): Promise<EngineResult> {
+    if (this.#disposed) throw new Error('the instrument is disposed')
+    return this.#rack.execute(cmd)
+  }
+
+  /**
    * Quitting the app: stops SC at once — a boot in flight is aborted, never
    * waited for (a stalled boot would hold the quit, and the single-instance
    * lock, for up to its 90 s boot timeout).
@@ -150,6 +181,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     if (this.#disposed) return
     this.#disposed = true
     await this.#stop()
+    this.#rack.dispose()
   }
 
   /** Dispose the session and the session still booting, and release the boot's waiters. */
@@ -158,6 +190,9 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     this.#attempt = null
     const session = this.#session
     this.#session = null
+    // While its scsynth still runs: held and pedal-sustained voices are released
+    // there first, or they would ring until the session is gone (stuck notes).
+    this.#rack.detach()
     const disposals: Promise<void>[] = []
     if (attempt) {
       attempt.aborted = true
@@ -224,6 +259,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
       return
     }
     this.#session = session
+    this.#rack.attach(session)
   }
 
   async #ready(): Promise<HostSession> {
@@ -249,5 +285,13 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
 
   #emitState(): void {
     this.emit('event', { kind: 'state', state: this.getState() })
+  }
+
+  /** Mirror the rack; the app state's `activeEngine` changes only on a switch, not per knob. */
+  #onRackState(state: RackState): void {
+    this.emit('event', { kind: 'engine', state })
+    if (state.activeEngine === this.#reportedEngine) return
+    this.#reportedEngine = state.activeEngine
+    this.#emitState()
   }
 }

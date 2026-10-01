@@ -293,6 +293,11 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     return { ...this.#state(), voices: this.#voices() }
   }
 
+  /** The engine new notes play on — `snapshot().activeEngine` without building the snapshot. */
+  get activeEngine(): EngineId {
+    return this.#active
+  }
+
   /**
    * Validate an engine command (the shared zod union, `EngineCommandInput`)
    * and run it. Note commands while SC is off are dropped, like the fast paths

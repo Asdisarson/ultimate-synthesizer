@@ -1,7 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { type EvalResult, type RecordingResult, removeLockfile, writeLockfile } from '@usyn/sc-core'
+import {
+  type EngineResult,
+  type EvalResult,
+  type RecordingResult,
+  removeLockfile,
+  writeLockfile,
+} from '@usyn/sc-core'
+import { type EngineId, splitEngineParams } from '@usyn/sc-core/engines'
 import {
   DEFAULT_CONTROL_PORT,
   evalParamsSchema,
@@ -27,8 +34,23 @@ export interface ControlHost {
   setVolume(db: number): void
   record(seconds: number, name?: string): Promise<RecordingResult>
   postLog(lines: number): string[]
+  /** One engine command, untrusted — the host's rack validates it. */
+  engine(cmd: unknown): Promise<EngineResult>
   on(event: 'event', listener: (event: IpcEvent) => void): unknown
 }
+
+/**
+ * The host events WS clients receive. An allowlist, not a denylist: the 20 Hz
+ * meter stream stays in the app (it would flood the MCP), and so does any kind
+ * added later until it is listed here.
+ */
+const BROADCAST_KINDS: ReadonlySet<IpcEvent['kind']> = new Set([
+  'post',
+  'status',
+  'state',
+  'engine',
+  'voices',
+])
 
 /**
  * The WS server the MCP connects to — how Claude and the user end up holding
@@ -103,7 +125,11 @@ export class ControlServer {
   }
 
   #onConnection(ws: WebSocket, host: ControlHost): void {
+    // Set by a bad hello. The socket is closing, but frames already on the wire
+    // still arrive — none of them may run.
+    let rejected = false
     ws.on('message', async (raw) => {
+      if (rejected) return
       let frame: unknown
       try {
         frame = JSON.parse(String(raw))
@@ -114,6 +140,7 @@ export class ControlServer {
         // hello — token auth already happened at the upgrade; enforce protocol version here
         const hello = helloSchema.safeParse(frame)
         if (!hello.success || hello.data.version !== PROTOCOL_VERSION) {
+          rejected = true
           ws.close(1002, `protocol version mismatch (server speaks v${PROTOCOL_VERSION})`)
         }
         return
@@ -180,21 +207,46 @@ export class ControlServer {
         return host.getState()
       case 'setParams': {
         const { params: values } = setParamsParamsSchema.parse(params)
-        for (const [key, value] of Object.entries(values)) {
-          if (key === 'masterVolumeDb') {
-            host.setVolume(value)
-          } else {
-            throw new Error(`unknown param '${key}' (Phase 1 params: masterVolumeDb)`)
-          }
-        }
-        return { applied: values }
+        return this.#setParams(host, values)
       }
+      case 'engine':
+        return host.engine(params)
       default:
         throw new Error(`unknown method ${method}`)
     }
   }
 
+  /**
+   * `masterVolumeDb` plus namespaced engine params (`fm.index`, D7). Every key
+   * is validated before anything is applied — one bad key changes nothing —
+   * and engine params go through the engine command, so the UI mirrors them
+   * exactly as it mirrors its own knobs. Answers with what was stored (clamped).
+   */
+  async #setParams(
+    host: ControlHost,
+    values: Record<string, number>,
+  ): Promise<{ applied: Record<string, number> }> {
+    const { masterVolumeDb, ...engineValues } = values
+    const byEngine = splitEngineParams(engineValues)
+    const applied: Record<string, number> = {}
+    if (masterVolumeDb !== undefined) {
+      host.setVolume(masterVolumeDb)
+      applied.masterVolumeDb = host.getState().masterVolumeDb
+    }
+    for (const [engine, engineParams] of Object.entries(byEngine) as [
+      EngineId,
+      Record<string, number>,
+    ][]) {
+      const { state } = await host.engine({ op: 'setParams', engine, params: engineParams })
+      for (const [id, value] of Object.entries(engineParams)) {
+        applied[`${engine}.${id}`] = state.params[engine][id] ?? value
+      }
+    }
+    return { applied }
+  }
+
   #broadcast(event: IpcEvent): void {
+    if (!BROADCAST_KINDS.has(event.kind)) return
     const frame = JSON.stringify({
       event: event.kind === 'state' ? 'stateChanged' : event.kind,
       data: event,

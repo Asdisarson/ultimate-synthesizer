@@ -1,7 +1,8 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { readLockfile, TypedEmitter } from '@usyn/sc-core'
+import { type EngineResult, readLockfile, TypedEmitter } from '@usyn/sc-core'
+import { PROTOCOL_VERSION, serverFrameSchema } from '@usyn/sc-core/protocol'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import WebSocket from 'ws'
 import type { AppUiState, IpcEvent } from '../shared/ipc-contract.js'
@@ -21,7 +22,13 @@ vi.mock('ws', async (importOriginal) => {
 })
 
 class FakeHost extends TypedEmitter<{ event: (event: IpcEvent) => void }> implements ControlHost {
-  state: AppUiState = { sessionState: 'ready', booted: true, masterVolumeDb: 0, lastEval: null }
+  state: AppUiState = {
+    sessionState: 'ready',
+    booted: true,
+    masterVolumeDb: 0,
+    lastEval: null,
+    activeEngine: 'subtractive',
+  }
   getState = () => this.state
   serverStatus = () => ({ numSynths: 1 })
   boot = vi.fn(async () => this.state)
@@ -36,6 +43,26 @@ class FakeHost extends TypedEmitter<{ event: (event: IpcEvent) => void }> implem
   })
   record = vi.fn(async () => ({ path: '/tmp/r.wav', seconds: 1, analysis: {} }) as never)
   postLog = vi.fn(() => ['post line'])
+  /**
+   * Answers as the rack would: `state` holds the active engine and, after a
+   * setParams, the stored values — clamped here to ≤ 10 so a read-back shows.
+   */
+  engine = vi.fn(async (cmd: unknown) => {
+    const { op, engine, params } = cmd as {
+      op: string
+      engine?: string
+      params?: Record<string, number>
+    }
+    const stored =
+      op === 'setParams' && engine && params
+        ? {
+            [engine]: Object.fromEntries(
+              Object.entries(params).map(([id, value]) => [id, Math.min(value, 10)]),
+            ),
+          }
+        : {}
+    return { state: { activeEngine: 'fm', params: stored } } as never as EngineResult
+  })
 
   trigger(event: IpcEvent): void {
     this.emit('event', event)
@@ -196,16 +223,165 @@ describe('ControlServer', () => {
 
   it('broadcasts host events to connected clients', async () => {
     const ws = await connect({ token: server.token })
-    const received = new Promise<Record<string, unknown>>((resolve) => {
-      ws.on('message', (raw) => {
-        const frame = JSON.parse(String(raw)) as Record<string, unknown>
-        if (frame.event) resolve(frame)
-      })
-    })
+    const received = nextEvents(ws, 1)
     host.trigger({ kind: 'post', line: 'hello from sclang' })
-    const frame = await received
-    expect(frame.event).toBe('post')
-    expect((frame.data as Record<string, unknown>).line).toBe('hello from sclang')
+    expect(await received).toEqual([
+      { event: 'post', data: { kind: 'post', line: 'hello from sclang' } },
+    ])
+    ws.close()
+  })
+})
+
+/** The next `count` event frames (responses skipped), in arrival order. */
+function nextEvents(ws: WebSocket, count: number): Promise<Record<string, unknown>[]> {
+  return new Promise((resolve) => {
+    const frames: Record<string, unknown>[] = []
+    const onMessage = (raw: WebSocket.RawData) => {
+      const frame = JSON.parse(String(raw)) as Record<string, unknown>
+      if (!('event' in frame)) return
+      frames.push(frame)
+      if (frames.length === count) {
+        ws.off('message', onMessage)
+        resolve(frames)
+      }
+    }
+    ws.on('message', onMessage)
+  })
+}
+
+const closeCode = (ws: WebSocket) =>
+  new Promise<number>((resolve) => ws.once('close', (code) => resolve(code)))
+
+describe('ControlServer protocol version', () => {
+  it('advertises the protocol version in the lockfile', async () => {
+    expect((await readLockfile(dir))?.version).toBe(PROTOCOL_VERSION)
+  })
+
+  it('rejects a v1 hello: closed 1002, and a request sent right behind it is never run', async () => {
+    const ws = await connect({ token: server.token })
+    const closed = closeCode(ws)
+    // Same tick: the request reaches the server while the socket is closing.
+    ws.send(JSON.stringify({ type: 'hello', token: server.token, version: 1 }))
+    ws.send(JSON.stringify({ id: 7, method: 'setVolume', params: { db: -20 } }))
+    ws.send(JSON.stringify({ id: 8, method: 'engine', params: { op: 'select', engine: 'fm' } }))
+    expect(await closed).toBe(1002)
+    expect(host.setVolume).not.toHaveBeenCalled()
+    expect(host.engine).not.toHaveBeenCalled()
+  })
+
+  it('serves a client that says hello with the current version', async () => {
+    const ws = await connect({ token: server.token })
+    ws.send(JSON.stringify({ type: 'hello', token: server.token, version: PROTOCOL_VERSION }))
+    const status = await request(ws, 'status')
+    expect((status.result as Record<string, unknown>).sessionState).toBe('ready')
+    expect(ws.readyState).toBe(WebSocket.OPEN)
+    ws.close()
+  })
+})
+
+describe('ControlServer engine method', () => {
+  it('dispatches the engine command to the host as sent and answers with its result', async () => {
+    const ws = await connect({ token: server.token })
+    const cmd = { op: 'select', engine: 'fm' }
+    const reply = await request(ws, 'engine', cmd)
+    expect(host.engine).toHaveBeenCalledExactlyOnceWith(cmd)
+    expect(reply.result).toEqual({ state: { activeEngine: 'fm', params: {} } })
+    ws.close()
+  })
+
+  it('answers a command the host rejects with an error naming why', async () => {
+    host.engine.mockRejectedValueOnce(new Error("engine 'fm' has no param 'wobble'"))
+    const ws = await connect({ token: server.token })
+    const reply = await request(ws, 'engine', { op: 'setParams', params: { wobble: 1 } })
+    expect(reply.error).toEqual({ code: 'EFAILED', message: "engine 'fm' has no param 'wobble'" })
+    ws.close()
+  })
+})
+
+describe('ControlServer namespaced setParams', () => {
+  it('routes engine.param keys to the rack through the engine command, one per engine', async () => {
+    const ws = await connect({ token: server.token })
+    const reply = await request(ws, 'setParams', {
+      params: { 'fm.index': 5, 'fm.ratio': 2, 'subtractive.cutoff': 800 },
+    })
+    expect(host.engine.mock.calls).toEqual([
+      [{ op: 'setParams', engine: 'fm', params: { index: 5, ratio: 2 } }],
+      [{ op: 'setParams', engine: 'subtractive', params: { cutoff: 800 } }],
+    ])
+    expect(host.setVolume).not.toHaveBeenCalled()
+    // What the rack stored (clamped), not what was asked for.
+    expect(reply.result).toEqual({
+      applied: { 'fm.index': 5, 'fm.ratio': 2, 'subtractive.cutoff': 10 },
+    })
+    ws.close()
+  })
+
+  it('still sets masterVolumeDb beside engine params', async () => {
+    const ws = await connect({ token: server.token })
+    const reply = await request(ws, 'setParams', { params: { masterVolumeDb: -6, 'fm.index': 3 } })
+    expect(host.setVolume).toHaveBeenCalledExactlyOnceWith(-6)
+    expect(host.engine).toHaveBeenCalledExactlyOnceWith({
+      op: 'setParams',
+      engine: 'fm',
+      params: { index: 3 },
+    })
+    expect(reply.result).toEqual({ applied: { masterVolumeDb: -6, 'fm.index': 3 } })
+    ws.close()
+  })
+
+  it.each([
+    ['an unknown param on a real engine', { 'fm.nope': 1 }],
+    ['an engine outside the catalog', { 'theremin.index': 1 }],
+    ['a bare engine param', { cutoff: 800 }],
+  ])('rejects %s and applies nothing — not even the valid keys before it', async (_, bad) => {
+    const ws = await connect({ token: server.token })
+    const reply = await request(ws, 'setParams', {
+      params: { masterVolumeDb: -6, 'fm.index': 3, ...bad },
+    })
+    expect((reply.error as Record<string, unknown>).message).toContain('unknown param')
+    expect(host.setVolume).not.toHaveBeenCalled()
+    expect(host.engine).not.toHaveBeenCalled()
+    ws.close()
+  })
+})
+
+describe('ControlServer broadcast', () => {
+  it('broadcasts engine and voices events in frames the MCP client accepts', async () => {
+    const ws = await connect({ token: server.token })
+    const received = nextEvents(ws, 2)
+    const engine: IpcEvent = { kind: 'engine', state: { activeEngine: 'fm' } as never }
+    const voices: IpcEvent = {
+      kind: 'voices',
+      voices: [{ engine: 'fm', nodeId: 1_500_000_001, note: 60 } as never],
+    }
+    host.trigger(engine)
+    host.trigger(voices)
+    const frames = await received
+    expect(frames).toEqual([
+      { event: 'engine', data: engine },
+      { event: 'voices', data: voices },
+    ])
+    for (const frame of frames) expect(serverFrameSchema.safeParse(frame).success).toBe(true)
+    ws.close()
+  })
+
+  it('keeps sending state changes as stateChanged', async () => {
+    const ws = await connect({ token: server.token })
+    const received = nextEvents(ws, 1)
+    host.trigger({ kind: 'state', state: host.state })
+    expect((await received)[0]?.event).toBe('stateChanged')
+    ws.close()
+  })
+
+  it('never sends meter frames (20 Hz) to the MCP — only the allowlisted kinds', async () => {
+    const ws = await connect({ token: server.token })
+    const received = nextEvents(ws, 2)
+    host.trigger({ kind: 'meter', meter: { peak: [0.1], rms: [0.05] } as never })
+    host.trigger({ kind: 'status', status: { numSynths: 1 } as never })
+    host.trigger({ kind: 'meter', meter: { peak: [0.2], rms: [0.1] } as never })
+    host.trigger({ kind: 'post', line: 'after the meters' })
+    // Frames arrive in send order: a meter that got through would come first.
+    expect((await received).map((frame) => frame.event)).toEqual(['status', 'post'])
     ws.close()
   })
 })

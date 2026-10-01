@@ -193,6 +193,13 @@ describe('EngineRack: knobs while SC is off', () => {
     })
   })
 
+  it('names the active engine without building a snapshot', () => {
+    const rack = makeRack()
+    expect(rack.activeEngine).toBe('subtractive')
+    rack.select('granular')
+    expect(rack.activeEngine).toBe('granular')
+  })
+
   it('drops notes while SC is off: every engine reports why', () => {
     const rack = makeRack()
     expect(rack.noteOn(60, 100, 'kbd')).toBeNull()

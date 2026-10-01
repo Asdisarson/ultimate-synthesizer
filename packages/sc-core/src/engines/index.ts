@@ -35,4 +35,5 @@ export {
   MAX_PLAY_NOTES,
   MAX_PLAY_SECONDS,
   MAX_PRESET_NAME,
+  splitEngineParams,
 } from './commands.js'

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { engineCommandSchema } from './commands.js'
+import { engineCommandSchema, splitEngineParams } from './commands.js'
 
 const note = (start: number, duration: number) => ({ note: 60, start, duration })
 
@@ -89,5 +89,37 @@ describe('engineCommandSchema', () => {
   it('trims preset names', () => {
     const command = engineCommandSchema.parse({ op: 'presets', action: 'save', name: '  Pad 2 ' })
     expect(command).toEqual({ op: 'presets', action: 'save', name: 'Pad 2' })
+  })
+})
+
+describe('splitEngineParams', () => {
+  it('groups engine.param keys by engine, as bare param ids', () => {
+    expect(splitEngineParams({ 'fm.index': 5, 'subtractive.cutoff': 800, 'fm.ratio': 2 })).toEqual({
+      fm: { index: 5, ratio: 2 },
+      subtractive: { cutoff: 800 },
+    })
+  })
+
+  it('returns nothing for no keys', () => {
+    expect(splitEngineParams({})).toEqual({})
+  })
+
+  const bad: Array<[string, Record<string, number>, RegExp]> = [
+    ['a bare key', { cutoff: 800 }, /unknown param 'cutoff'.*<engine>\.<param>/],
+    ['an engine outside the catalog', { 'theremin.index': 1 }, /unknown param 'theremin\.index'/],
+    ['a param the engine lacks', { 'fm.cutoff': 800 }, /unknown param 'fm\.cutoff'/],
+    ['a nested key', { 'fm.index.x': 1 }, /unknown param 'fm\.index\.x'/],
+    ['an empty param id', { 'fm.': 1 }, /unknown param 'fm\.'/],
+    ['a prototype key', { 'fm.constructor': 1 }, /unknown param 'fm\.constructor'/],
+    ['an inherited engine key', { 'toString.index': 1 }, /unknown param 'toString\.index'/],
+    ['a non-finite value', { 'fm.index': Number.NaN }, /'fm\.index' must be a finite number/],
+  ]
+
+  it.each(bad)('rejects %s', (_, values, message) => {
+    expect(() => splitEngineParams(values)).toThrow(message)
+  })
+
+  it('rejects the whole set when any key is bad', () => {
+    expect(() => splitEngineParams({ 'fm.index': 5, 'fm.nope': 1 })).toThrow(/fm\.nope/)
   })
 })

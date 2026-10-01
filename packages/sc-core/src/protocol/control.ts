@@ -1,11 +1,12 @@
 import { z } from 'zod'
+import { engineIdSchema } from '../engines/commands.js'
 
 /**
  * The WS control protocol between the running Electron app and the MCP server
  * — one schema module consumed by both sides, so the "shared live instrument"
  * speaks one validated language.
  */
-export const PROTOCOL_VERSION = 1
+export const PROTOCOL_VERSION = 2
 
 /** Well-known control port the app tries first; the lockfile is the source of truth. */
 export const DEFAULT_CONTROL_PORT = 47110
@@ -27,6 +28,8 @@ export const controlMethodSchema = z.enum([
   'postLog',
   'getState',
   'setParams',
+  /** One engine command (`engineCommandSchema`) — the same union IPC `sc:engine` carries. */
+  'engine',
 ])
 export type ControlMethod = z.infer<typeof controlMethodSchema>
 
@@ -50,7 +53,8 @@ export const responseSchema = z.object({
 export type ControlResponse = z.infer<typeof responseSchema>
 
 export const eventSchema = z.object({
-  event: z.enum(['post', 'meter', 'status', 'state', 'stateChanged']),
+  /** `engine` = the rack's state (active engine, params, wheels, pedal); `voices` = its full voice set. */
+  event: z.enum(['post', 'meter', 'status', 'state', 'stateChanged', 'engine', 'voices']),
   data: z.unknown(),
 })
 export type ControlEvent = z.infer<typeof eventSchema>
@@ -63,6 +67,7 @@ export const appStateSchema = z.object({
   booted: z.boolean(),
   masterVolumeDb: z.number(),
   lastEval: z.string().nullable(),
+  activeEngine: engineIdSchema,
 })
 export type AppState = z.infer<typeof appStateSchema>
 

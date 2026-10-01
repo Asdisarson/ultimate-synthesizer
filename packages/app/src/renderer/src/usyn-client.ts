@@ -1,4 +1,13 @@
-import type { EvalResult, MeterFrame, RecordingResult, ServerStatus } from '@usyn/sc-core'
+import type {
+  EngineResult,
+  EvalResult,
+  MeterFrame,
+  RackState,
+  RackVoice,
+  RecordingResult,
+  ServerStatus,
+} from '@usyn/sc-core'
+import type { EngineCommandInput } from '@usyn/sc-core/engines'
 import type {
   AppSettings,
   AppSettingsPatch,
@@ -26,6 +35,10 @@ export const usyn = {
   getSettings: (): Promise<AppSettings> => window.usyn.invoke('sc:getSettings'),
   setSettings: (patch: AppSettingsPatch): Promise<AppSettings> =>
     window.usyn.invoke('sc:setSettings', patch),
+  /** One engine command — the same channel MIDI, musical typing and the panel use. */
+  engine: (cmd: EngineCommandInput): Promise<EngineResult> => window.usyn.invoke('sc:engine', cmd),
+  /** The path of a dropped or picked file, for `loadSample`. */
+  pathForFile: (file: File): string => window.usyn.pathForFile(file),
   onEvent: (callback: (event: IpcEvent) => void): (() => void) => window.usyn.onEvent(callback),
 }
 
@@ -33,8 +46,12 @@ export type {
   AppSettings,
   AppSettingsPatch,
   AppUiState,
+  EngineCommandInput,
+  EngineResult,
   EvalResult,
   IpcEvent,
   MeterFrame,
+  RackState,
+  RackVoice,
   ServerStatus,
 }

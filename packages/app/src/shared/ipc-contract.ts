@@ -1,4 +1,16 @@
-import type { EvalResult, MeterFrame, RecordingResult, ServerStatus } from '@usyn/sc-core'
+// Type-only imports: this module is bundled into the preload and the renderer,
+// where sc-core's main entry (node:dgram, child_process…) must never load.
+import type {
+  EngineResult,
+  EvalResult,
+  MeterFrame,
+  RackState,
+  RackVoice,
+  RecordingResult,
+  ServerStatus,
+} from '@usyn/sc-core'
+import type { EngineCommandInput } from '@usyn/sc-core/engines'
+import type { AppState } from '@usyn/sc-core/protocol'
 
 /**
  * The typed contract between main, preload, and renderer — one module imported
@@ -8,12 +20,8 @@ import type { EvalResult, MeterFrame, RecordingResult, ServerStatus } from '@usy
  */
 export const IPC_EVENT_CHANNEL = 'usyn:event'
 
-export interface AppUiState {
-  readonly sessionState: string
-  readonly booted: boolean
-  readonly masterVolumeDb: number
-  readonly lastEval: string | null
-}
+/** The app state main reports — the WS protocol's `appStateSchema`, so the two can't drift. */
+export type AppUiState = Readonly<AppState>
 
 /** App-level preferences persisted by main (`settings.json` in the app-support dir). */
 export interface AppSettings {
@@ -44,15 +52,50 @@ export interface IpcCommands {
   'sc:getSettings': () => Promise<AppSettings>
   /** Rejects (changing nothing) unless every field in the patch is valid. */
   'sc:setSettings': (patch: AppSettingsPatch) => Promise<AppSettings>
+  /**
+   * One engine command (`engineCommandSchema`) — the same union the MCP sends
+   * as the WS `engine` method; main validates it. Never boots SC.
+   */
+  'sc:engine': (cmd: EngineCommandInput) => Promise<EngineResult>
 }
 
 export type IpcChannel = keyof IpcCommands
+
+/**
+ * The invoke channels the preload lets the renderer reach — every one, and
+ * only those: `satisfies` fails the typecheck if a command is added to
+ * IpcCommands without being listed here, or listed without existing.
+ */
+const IPC_CHANNEL_ALLOWLIST = {
+  'sc:boot': true,
+  'sc:quit': true,
+  'sc:eval': true,
+  'sc:stopAll': true,
+  'sc:setVolume': true,
+  'sc:record': true,
+  'sc:getState': true,
+  'sc:postLog': true,
+  'sc:getSettings': true,
+  'sc:setSettings': true,
+  'sc:engine': true,
+} as const satisfies Record<IpcChannel, true>
+
+export const IPC_CHANNELS = Object.keys(IPC_CHANNEL_ALLOWLIST) as readonly IpcChannel[]
+
+/** An own key of the allowlist — so `constructor`, `toString` or `__proto__` never pass. */
+export function isIpcChannel(channel: unknown): channel is IpcChannel {
+  return typeof channel === 'string' && Object.hasOwn(IPC_CHANNEL_ALLOWLIST, channel)
+}
 
 export type IpcEvent =
   | { kind: 'post'; line: string }
   | { kind: 'status'; status: ServerStatus }
   | { kind: 'meter'; meter: MeterFrame }
   | { kind: 'state'; state: AppUiState }
+  /** The engine rack's state: active engine, every engine's params, wheels, pedal. */
+  | { kind: 'engine'; state: RackState }
+  /** The full current voice set (self-healing: a missed event loses nothing). */
+  | { kind: 'voices'; voices: readonly RackVoice[] }
 
 export interface UsynBridge {
   invoke<C extends IpcChannel>(
@@ -60,4 +103,6 @@ export interface UsynBridge {
     ...args: Parameters<IpcCommands[C]>
   ): ReturnType<IpcCommands[C]>
   onEvent(callback: (event: IpcEvent) => void): () => void
+  /** The path of a dropped or picked file (`webUtils.getPathForFile`; `File.path` is gone). */
+  pathForFile(file: File): string
 }

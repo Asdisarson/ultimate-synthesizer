@@ -29,6 +29,7 @@ export function App() {
     booted: false,
     masterVolumeDb: 0,
     lastEval: null,
+    activeEngine: 'subtractive',
   })
   const [status, setStatus] = useState<ServerStatus | null>(null)
   const [meter, setMeter] = useState<MeterFrame | null>(null)
