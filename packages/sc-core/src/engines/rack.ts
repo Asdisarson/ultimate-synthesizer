@@ -197,7 +197,9 @@ type InstallerStatus =
  * Voices end only by `/n_end` (Panic/CmdPeriod included). A new scsynth
  * generation — the session leaving `ready`, as on a crash-reboot — sends no
  * `/n_end` for the old nodes, so the rack forgets them itself, and runs the
- * per-generation installers again once the session is back.
+ * per-generation installers again once the session is back. Leaving a session
+ * that is still ready (`detach`, `dispose`, or `attach` to another) releases
+ * its held and sustained voices first, then forgets them.
  *
  * Known limit: a note started in the instant between CmdPeriod freeing the
  * tree and ServerTree rebuilding it targets a missing group; scsynth `/fail`s
@@ -260,12 +262,20 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     if (port.state === 'ready') this.#startGeneration()
   }
 
-  /** Stop playing on the attached session. Its voices are forgotten; the knobs stay. */
+  /**
+   * Stop playing on the attached session; the knobs stay. If its scsynth is
+   * still running, every held and pedal-sustained voice is released there
+   * first (stuck-note safety): once detached, the rack hears none of that
+   * session's `/n_end` and forgets its voices, so a gate left open would ring
+   * forever.
+   */
   detach(): void {
     const port = this.#port
     if (!port) return
     port.off('state', this.#onState)
     port.off('nodeEnd', this.#onNodeEnd)
+    // Before #endGeneration: #readyPort() needs the generation still live.
+    if (this.#readyPort()) this.#apply(this.#router.releaseAll())
     this.#endGeneration()
     this.#port = null
   }

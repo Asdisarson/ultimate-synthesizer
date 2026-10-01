@@ -252,6 +252,32 @@ describe('the subtractive engine through the EngineRack (real SuperCollider)', (
     await voicesUntil((voices) => voices.length === 0)
   })
 
+  it('detaching with a note held releases it on the live scsynth: no stuck synth', async () => {
+    const nodeId = rack.noteOn(A3, 64, 'detach')
+    expect(nodeId).not.toBeNull()
+    await probe.sync()
+    expect(await synthsIn(GROUP)).toEqual([nodeId])
+    // Detached, the rack no longer hears this session's /n_end — listen to the session itself.
+    const ended = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        session.off('nodeEnd', onEnd)
+        reject(new Error(`node ${nodeId} still sounding after detach`))
+      }, 3000)
+      const onEnd = (id: number) => {
+        if (id !== nodeId) return
+        clearTimeout(timer)
+        session.off('nodeEnd', onEnd)
+        resolve()
+      }
+      session.on('nodeEnd', onEnd)
+    })
+    rack.detach()
+    await ended
+    expect(await synthsIn(GROUP)).toEqual([])
+    rack.attach(session) // back on the same session: it plays again
+    expect(rack.snapshot().unavailable.subtractive).toBeUndefined()
+  })
+
   it('disposes cleanly, leaving no SC processes behind', async () => {
     const pids = JSON.parse(await readFile(join(dir, 'run', 'pids.json'), 'utf8')) as {
       sclang: number | null

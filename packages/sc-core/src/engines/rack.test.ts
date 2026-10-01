@@ -262,6 +262,93 @@ describe('EngineRack: attach', () => {
   })
 })
 
+/**
+ * Stuck-note safety (D13): leaving a session whose scsynth is still running
+ * must close every gate the rack opened there — after the detach the rack
+ * neither hears that session's `/n_end` nor knows the voices, so a gate left
+ * open would sustain forever.
+ */
+describe('EngineRack: leaving a live session releases its voices', () => {
+  it('a second attach releases the notes still held on the first session', () => {
+    const { rack, port: first } = playing()
+    rack.noteOn(60, 100, 'kbd')
+    const second = readyPort()
+    rack.attach(second)
+    expect(first.sets()).toEqual([{ op: '/n_set', nodeId: 1000, params: RELEASE }])
+    expect(second.sent).toEqual([])
+    expect(rack.snapshot().voices).toEqual([])
+  })
+
+  it('re-attaching the first session finds nothing left to release', () => {
+    const { rack, port: first } = playing()
+    rack.noteOn(60, 100, 'kbd')
+    rack.attach(readyPort())
+    rack.attach(first)
+    rack.noteOff(60, 'kbd')
+    expect(first.sets()).toEqual([{ op: '/n_set', nodeId: 1000, params: RELEASE }])
+  })
+
+  it('detach releases held and pedal-sustained notes, and leaves released ones alone', () => {
+    const { rack, port } = playing()
+    rack.noteOn(59, 100, 'kbd')
+    rack.noteOff(59, 'kbd') // released through its envelope already
+    rack.noteOn(60, 100, 'kbd') // held
+    rack.sustain(true)
+    rack.noteOn(62, 100, 'midi:a')
+    rack.noteOff(62, 'midi:a') // sustained by the pedal
+    expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1000, params: RELEASE }])
+    rack.detach()
+    expect(port.sets()).toEqual(
+      [1000, 1001, 1002].map((nodeId) => ({
+        op: '/n_set',
+        nodeId,
+        params: RELEASE,
+      })),
+    )
+    expect(rack.snapshot().voices).toEqual([])
+  })
+
+  it('detach releases held notes in every engine', () => {
+    const { rack, port } = playing({ synthDefs: ['usyn-subtractive', 'usyn-fm'] })
+    rack.noteOn(60, 100, 'kbd')
+    rack.select('fm')
+    rack.noteOn(64, 100, 'kbd')
+    rack.detach()
+    expect(port.sets().map((s) => [s.nodeId, s.params.gate])).toEqual([
+      [1000, 0],
+      [1001, 0],
+    ])
+  })
+
+  it('dispose with the session still ready releases the notes it holds', () => {
+    const { rack, port } = playing()
+    rack.noteOn(60, 100, 'kbd')
+    rack.dispose()
+    expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1000, params: RELEASE }])
+  })
+
+  it('a playNotes phrase cut off by a detach releases its sounding note and rejects', async () => {
+    vi.useFakeTimers()
+    const { rack, port } = playing()
+    const played = rack.playNotes([{ note: 57, velocity: 64, start: 0, duration: 0.5 }])
+    played.catch(() => {})
+    await vi.advanceTimersByTimeAsync(100)
+    rack.detach()
+    await expect(played).rejects.toThrow(/stopped/)
+    expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1000, params: RELEASE }])
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(port.sent).toHaveLength(2)
+  })
+
+  it('detach from a session that already left ready sends nothing (scsynth took the voices)', () => {
+    const { rack, port } = playing()
+    rack.noteOn(60, 100, 'kbd')
+    port.setState('crashed')
+    rack.detach()
+    expect(port.sets()).toEqual([])
+  })
+})
+
 describe('EngineRack: notes', () => {
   it('maps velocity linearly onto amp, at most 0.3', () => {
     expect(MAX_VOICE_AMP).toBe(0.3)
