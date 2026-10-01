@@ -131,6 +131,17 @@ export function ModWheelIcon() {
   )
 }
 
+/** The mod-wheel ring as it appears on the target knob: a hairline reach and a dot. */
+export function ModRingIcon() {
+  return (
+    <Icon size={16}>
+      <circle cx="10" cy="10" r="3.5" />
+      <path d="M4.7 15.3 A7.5 7.5 0 0 1 15.3 4.7" strokeWidth={1} opacity={0.6} />
+      <circle cx="6.25" cy="3.5" r="1.6" fill="currentColor" stroke="none" />
+    </Icon>
+  )
+}
+
 /** The wordmark's mark: a knob at three o'clock. */
 export function LogoMark() {
   return (

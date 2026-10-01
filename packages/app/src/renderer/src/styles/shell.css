@@ -47,6 +47,13 @@
   gap: var(--space-4);
 }
 
+/* The session's state and the action that changes it, side by side. */
+.session {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
 .header-end {
   gap: var(--space-3);
 }
@@ -78,6 +85,8 @@
 }
 
 .session-pill {
+  /* A drag region gets no hover events, so a title tooltip there never shows. */
+  -webkit-app-region: no-drag;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -119,7 +128,7 @@
 
 .session-pill[data-state="crashed"] {
   background: var(--danger-soft);
-  color: var(--danger);
+  color: var(--danger-text);
 }
 
 .session-pill[data-state="crashed"] .session-dot {
@@ -133,6 +142,7 @@
 }
 
 .readouts {
+  -webkit-app-region: no-drag; /* for the peak-CPU / synth-count tooltip */
   display: inline-flex;
   gap: var(--space-3);
   font-size: var(--text-xs);
@@ -185,7 +195,7 @@
 .meter-side {
   width: 7px;
   color: var(--text-tertiary);
-  font-size: 9px;
+  font-size: var(--text-2xs);
   font-weight: var(--weight-semibold);
   line-height: 1;
 }
@@ -208,7 +218,7 @@
 .meter-cover {
   position: absolute;
   inset: 0;
-  background: var(--surface-3);
+  background: var(--meter-empty);
   transform-origin: right;
 }
 
@@ -325,10 +335,28 @@
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
+/* A size container: the engine panel scales its knobs and spacing from the
+   height it actually has (cq units), not from the window's. */
 .panel-area {
   min-width: 0;
+  min-height: 0;
   overflow: auto;
-  padding: var(--space-5) var(--space-6) var(--space-6);
+  container: panel / size;
+}
+
+/* Dims the panel while the Code drawer covers part of it; the panel is inert then. */
+.drawer-scrim {
+  position: absolute;
+  inset: 0 0 0 var(--rail-width);
+  z-index: 9;
+  background: var(--scrim);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms var(--ease-out);
+}
+
+.drawer-scrim[data-open="true"] {
+  opacity: 1;
 }
 
 /* ---------- Keyboard strip ---------- */
@@ -366,7 +394,6 @@
   align-items: stretch;
   width: fit-content;
   height: 28px;
-  overflow: hidden;
   border: 1px solid var(--border-default);
   border-radius: var(--radius-sm);
   background: var(--surface-3);
@@ -381,6 +408,15 @@
   font-size: var(--text-lg);
   line-height: 1;
   cursor: default;
+}
+
+/* The outer corners follow the stepper's, so nothing needs clipping — the focus ring included. */
+.stepper-button:first-child {
+  border-radius: calc(var(--radius-sm) - 1px) 0 0 calc(var(--radius-sm) - 1px);
+}
+
+.stepper-button:last-child {
+  border-radius: 0 calc(var(--radius-sm) - 1px) calc(var(--radius-sm) - 1px) 0;
 }
 
 .stepper-button:hover:not(:disabled) {
@@ -526,7 +562,12 @@
 }
 
 .eval-err {
-  color: var(--danger);
+  color: var(--danger-text);
+}
+
+.eval-hint {
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
 }
 
 .output-log {
@@ -604,6 +645,7 @@
 @media (prefers-reduced-motion: reduce) {
   .code-drawer,
   .code-drawer[data-open="false"],
+  .drawer-scrim,
   .switch,
   .switch::after {
     transition: none;

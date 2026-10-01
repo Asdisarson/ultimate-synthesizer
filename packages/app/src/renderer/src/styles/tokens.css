@@ -38,16 +38,23 @@
   --ok-soft: rgb(70 194 129 / 0.14);
   --warn: #e6a740;
   --warn-soft: rgb(230 167 64 / 0.14);
-  --danger: #f06464;
+  --danger: #f06464; /* dots, fills, the meter's red zone */
   --danger-soft: rgb(240 100 100 / 0.14);
+  --danger-text: #f58383; /* danger as text or icon: ≥ 5.1:1 on surface-3 and on danger-soft */
 
-  /* Knobs. */
-  --knob-track: #393c43;
+  /* Secondary graphics, lifted so they read against surface-1. The state itself rides
+     on the pointer, the switch thumb and the meter fill. */
+  --control-outline: #6b7079; /* an off switch's border: 3.3:1 */
+  --meter-empty: #3a3d44; /* an idle meter's track */
+
+  /* Knobs. The track is 1.95:1 on surface-1; the accent arc still clears 3:1 against it. */
+  --knob-track: #4a4e56;
   --knob-body: #2b2d32;
   --knob-body-edge: #43464e;
   --knob-pointer: #f2f3f5;
 
-  /* Keyboard strip keys. */
+  /* Keyboard strip keys. Labels: --key-label on unlit keys (4.6:1 on white, 7.9:1 on
+     black), --accent-ink on held ones, --text-primary on sustained ones. */
   --key-white: #3a3d44;
   --key-white-edge: #2c2e33;
   --key-black: #121316;
@@ -88,18 +95,17 @@
 
   /* Elevation — only floating layers cast a shadow. */
   --shadow-float: 0 18px 48px rgb(0 0 0 / 0.5), 0 2px 8px rgb(0 0 0 / 0.35);
+  /* Dims what a sheet covers (the panel behind the Code drawer). */
+  --scrim: rgb(0 0 0 / 0.3);
 
-  /* Layout. Sized for the tightest engine (granular) at the 1280×800 minimum;
-     taller windows grow knobs, gaps, waveform and keys from that baseline. */
+  /* Layout of the window. The engine panel sizes itself from its own height
+     (see .engine-panel in controls.css); only the keys follow the window. */
   --header-height: 52px;
   --rail-width: clamp(188px, 14vw, 224px);
-  --extra-height: calc(100vh - 800px);
-  --knob-size: clamp(48px, min(4vw, calc(48px + var(--extra-height) * 0.08)), 68px);
-  --panel-gap: clamp(12px, calc(12px + var(--extra-height) * 0.04), 20px);
-  --wave-height: clamp(76px, calc(76px + var(--extra-height) * 0.12), 104px);
-  --keys-height: clamp(72px, calc(72px + var(--extra-height) * 0.15), 112px);
-  --knob-cell: calc(var(--knob-size) + 30px);
-  --traffic-light-inset: 84px;
+  --keys-height: clamp(72px, calc(72px + (100vh - 800px) * 0.2), 120px);
+  /* The inset traffic lights end ~80 px in (trafficLightPosition x 20); 16 px clear of
+     them, the round logo mark no longer reads as a fourth light. */
+  --traffic-light-inset: 96px;
   --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
 
   /* Old names (pre-prototype), kept as aliases. */

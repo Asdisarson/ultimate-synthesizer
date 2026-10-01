@@ -73,14 +73,14 @@ textarea {
 
 kbd {
   display: inline-block;
-  min-width: 17px;
+  min-width: 18px;
   margin-right: 2px;
   padding: 0 3px;
   border: 1px solid var(--border-default);
   border-radius: var(--radius-xs);
   background: var(--surface-3);
   color: var(--text-secondary);
-  font: var(--weight-medium) var(--text-2xs) / 15px var(--font-ui);
+  font: var(--weight-medium) var(--text-xs) / 16px var(--font-ui);
   text-align: center;
 }
 
@@ -154,7 +154,7 @@ kbd {
 
 .button-danger:not(:disabled),
 .button-danger:not(:disabled) .icon {
-  color: var(--danger);
+  color: var(--danger-text);
 }
 
 .button-danger:hover:not(:disabled) {
@@ -180,7 +180,7 @@ kbd {
   width: 32px;
   height: 18px;
   padding: 0;
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--control-outline);
   border-radius: var(--radius-pill);
   background: var(--surface-4);
   cursor: default;

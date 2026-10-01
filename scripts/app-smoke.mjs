@@ -261,6 +261,28 @@ try {
     JSON.stringify(size),
   )
 
+  // The layout floor: at the minimum window every engine's panel fits without
+  // scrolling — granular (sample module + two rows) is the tallest.
+  phase = 'panel fit'
+  const fit = await app.eval(`(async () => {
+    const scrolls = []
+    for (const item of document.querySelectorAll('.rail-item')) {
+      item.click()
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      const area = document.querySelector('.panel-area')
+      if (area.scrollHeight > area.clientHeight) {
+        scrolls.push(item.innerText.trim().split('\\n')[0] + ' +' + (area.scrollHeight - area.clientHeight) + 'px')
+      }
+    }
+    document.querySelector('.rail-item')?.click()
+    return scrolls
+  })()`)
+  driveCheck(
+    'every engine panel fits 1280×800 without scrolling',
+    Array.isArray(fit) && fit.length === 0,
+    JSON.stringify(fit),
+  )
+
   phase = 'errors'
   const finalErrors = await app.errors()
   driveCheck(

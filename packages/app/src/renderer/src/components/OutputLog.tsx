@@ -15,13 +15,20 @@ export function OutputLog({ lines }: { lines: string[] }) {
   return (
     <div className="output-log">
       <div className="field-head">
-        <label className="field-label" htmlFor="post-log">
+        <span className="field-label" id="post-log-label">
           Post window
-        </label>
+        </span>
       </div>
+      {/* A named log, focusable so the keyboard can scroll it. aria-live is off: boot
+          prints dozens of lines, and announcing each one would drown everything else. */}
       <pre
         id="post-log"
         ref={scrollRef}
+        role="log"
+        aria-live="off"
+        aria-labelledby="post-log-label"
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrollable region must be reachable by keyboard to scroll it
+        tabIndex={0}
         data-empty={lines.length === 0}
         onScroll={(event) => {
           pinnedRef.current = isPinnedToBottom(event.currentTarget)

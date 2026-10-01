@@ -4,11 +4,14 @@
  * On macOS it is also the drag region beside the inset traffic lights; every
  * control opts out of dragging in CSS.
  */
-import { useCallback, useRef, useState } from 'react'
+import { type RefObject, useCallback, useRef, useState } from 'react'
 import type { AppSettings, AppUiState, MeterFrame, ServerStatus } from '../usyn-client.js'
 import { CodeIcon, LogoMark, PowerIcon, SlidersIcon, StopIcon } from './icons.js'
 import { MasterSection } from './MasterSection.js'
 import { SettingsPopover } from './SettingsPopover.js'
+import { handBackFocus, useDismissLayer } from './use-dismiss-layer.js'
+
+const SETTINGS_ID = 'settings-popover'
 
 const SESSION_LABELS: Record<string, string> = {
   booting: 'Booting…',
@@ -57,6 +60,8 @@ export interface HeaderProps {
   meter: MeterFrame | null
   busy: boolean
   codeOpen: boolean
+  /** The Code toggle — where focus returns when the drawer closes. */
+  codeButton: RefObject<HTMLButtonElement | null>
   settings: AppSettings | null
   onToggleBoot: () => void
   onPanic: () => void
@@ -69,7 +74,15 @@ export function Header(props: HeaderProps) {
   const { uiState, busy } = props
   const [settingsOpen, setSettingsOpen] = useState(false)
   const settingsButton = useRef<HTMLButtonElement>(null)
-  const closeSettings = useCallback(() => setSettingsOpen(false), [])
+  const settingsPopover = useRef<HTMLDivElement>(null)
+  // Escape, a click outside and the toggle all close it; focus inside goes back to the button.
+  const closeSettings = useCallback(() => {
+    handBackFocus(settingsPopover.current, settingsButton.current)
+    setSettingsOpen(false)
+  }, [])
+  useDismissLayer(settingsOpen, closeSettings)
+  // With SC off (or crashed), booting is the one action that matters: it gets the weight.
+  const bootIsPrimary = !uiState.booted && uiState.sessionState !== 'booting'
 
   return (
     <header className="header">
@@ -78,32 +91,32 @@ export function Header(props: HeaderProps) {
           <LogoMark />
           <span className="wordmark-text">ultimate-synthesizer</span>
         </span>
-        <SessionPill state={uiState.sessionState} />
-        <Readouts status={props.status} />
-      </div>
-
-      <div className="header-end">
-        <div className="header-group">
+        <div className="session">
+          <SessionPill state={uiState.sessionState} />
           <button
             type="button"
-            className="button"
+            className={bootIsPrimary ? 'button button-primary' : 'button'}
             onClick={props.onToggleBoot}
             disabled={busy || uiState.sessionState === 'booting'}
           >
             <PowerIcon />
             {uiState.booted ? 'Quit SC' : 'Boot SC'}
           </button>
-          <button
-            type="button"
-            className="button button-danger"
-            onClick={props.onPanic}
-            disabled={!uiState.booted}
-            title="Stop all sound (CmdPeriod)"
-          >
-            <StopIcon />
-            Panic
-          </button>
         </div>
+        <Readouts status={props.status} />
+      </div>
+
+      <div className="header-end">
+        <button
+          type="button"
+          className="button button-danger"
+          onClick={props.onPanic}
+          disabled={!uiState.booted}
+          title="Stop all sound (CmdPeriod)"
+        >
+          <StopIcon />
+          Panic
+        </button>
 
         <span className="header-divider" aria-hidden="true" />
         <MasterSection
@@ -116,6 +129,7 @@ export function Header(props: HeaderProps) {
 
         <div className="header-group">
           <button
+            ref={props.codeButton}
             type="button"
             className="button"
             aria-pressed={props.codeOpen}
@@ -131,13 +145,16 @@ export function Header(props: HeaderProps) {
               className="button button-icon"
               aria-label="Settings"
               aria-expanded={settingsOpen}
+              aria-controls={settingsOpen ? SETTINGS_ID : undefined}
               title="Settings"
-              onClick={() => setSettingsOpen((open) => !open)}
+              onClick={() => (settingsOpen ? closeSettings() : setSettingsOpen(true))}
             >
               <SlidersIcon />
             </button>
             {settingsOpen && (
               <SettingsPopover
+                ref={settingsPopover}
+                id={SETTINGS_ID}
                 settings={props.settings}
                 onAutoBoot={props.onAutoBoot}
                 onClose={closeSettings}

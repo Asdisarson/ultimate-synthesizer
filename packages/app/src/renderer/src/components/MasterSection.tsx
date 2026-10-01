@@ -30,6 +30,7 @@ export function MasterSection({
         max={6}
         step={0.5}
         value={db}
+        aria-valuetext={formatDb(db)}
         disabled={disabled}
         style={{ '--fill': `${((db + 60) / 66) * 100}%` } as CSSProperties}
         onChange={(event) => onChange(Number(event.target.value))}

@@ -10,7 +10,7 @@ import type { EngineId } from '@usyn/sc-core/engines'
 /** An engine switched away from while its notes still ring out (rail dot). */
 export const FIXTURE_RINGING: readonly EngineId[] = ['fm']
 
-/** Notes held now (typing / MIDI) and notes kept by the sustain pedal (drawn dimmer). */
+/** Notes held now (typing / MIDI) and notes kept by the sustain pedal (drawn outlined). */
 export const FIXTURE_HELD_NOTES: readonly number[] = [60, 64, 67]
 export const FIXTURE_SUSTAINED_NOTES: readonly number[] = [48]
 

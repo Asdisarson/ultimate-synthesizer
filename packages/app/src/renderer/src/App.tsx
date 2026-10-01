@@ -1,10 +1,11 @@
 import { ENGINES, type EngineId, getEngine } from '@usyn/sc-core/engines'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { CodeDrawer } from './components/CodeDrawer.js'
 import { EnginePanel } from './components/EnginePanel.js'
 import { EngineRail } from './components/EngineRail.js'
 import { Header } from './components/Header.js'
 import { KeyboardStrip } from './components/KeyboardStrip.js'
+import { handBackFocus, useDismissLayer } from './components/use-dismiss-layer.js'
 import {
   FIXTURE_HELD_NOTES,
   FIXTURE_RINGING,
@@ -37,6 +38,8 @@ export function App() {
   const [engineId, setEngineId] = useState<EngineId>('subtractive')
   const [codeOpen, setCodeOpen] = useState(false)
   const [octave, setOctave] = useState<number | null>(null)
+  const codeButton = useRef<HTMLButtonElement>(null)
+  const drawer = useRef<HTMLElement>(null)
 
   useEffect(() => {
     let active = true
@@ -82,14 +85,13 @@ export function App() {
     }
   }, [uiState.booted])
 
-  useEffect(() => {
-    if (!codeOpen) return
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setCodeOpen(false)
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [codeOpen])
+  // Every way out of the drawer (Escape, its X, the Code toggle) hands focus back
+  // to the Code button before the drawer goes inert.
+  const closeCode = useCallback(() => {
+    handBackFocus(drawer.current, codeButton.current)
+    setCodeOpen(false)
+  }, [])
+  useDismissLayer(codeOpen, closeCode)
 
   const toggleBoot = async () => {
     setBusy(true)
@@ -117,11 +119,12 @@ export function App() {
         meter={meter}
         busy={busy}
         codeOpen={codeOpen}
+        codeButton={codeButton}
         settings={settings}
         onToggleBoot={() => void toggleBoot()}
         onPanic={() => void usyn.stopAll()}
         onVolume={(db) => void usyn.setVolume(db)}
-        onToggleCode={() => setCodeOpen((open) => !open)}
+        onToggleCode={() => (codeOpen ? closeCode() : setCodeOpen(true))}
         onAutoBoot={setAutoBoot}
       />
       <div className="workspace">
@@ -131,14 +134,18 @@ export function App() {
           ringing={FIXTURE_RINGING}
           onSelect={setEngineId}
         />
-        <main className="panel-area">
+        {/* The drawer is a sheet over the panel: the covered panel is dimmed and inert,
+            so Tab can't land on controls behind it. Musical typing stays global. */}
+        <main className="panel-area" inert={codeOpen}>
           <EnginePanel key={engineId} engine={getEngine(engineId)} />
         </main>
+        <div className="drawer-scrim" data-open={codeOpen} aria-hidden="true" />
         <CodeDrawer
+          ref={drawer}
           open={codeOpen}
           booted={uiState.booted}
           lines={log}
-          onClose={() => setCodeOpen(false)}
+          onClose={closeCode}
         />
       </div>
       <KeyboardStrip

@@ -1,7 +1,9 @@
 /**
  * Preset bar placeholder: the factory presets from the catalog, an empty user
  * group, and Save / Save as. Picking a preset only redraws the panel here — the
- * preset store and saving arrive with the preset-bar ticket (#30).
+ * preset store and saving arrive with the preset-bar ticket (#30). Save writes
+ * back to a user preset, so it is off on Init and the factory ones (nothing of
+ * the user's to overwrite); Save as… always makes a new one.
  */
 import type { EngineDef } from '@usyn/sc-core/engines'
 import { ChevronIcon } from './icons.js'
@@ -17,6 +19,8 @@ export function PresetBar({
   selected: string | null
   onSelect: (name: string | null) => void
 }) {
+  // No user presets exist until the preset store lands (#30).
+  const isUserPreset = selected !== null && !engine.presets.some((p) => p.name === selected)
   return (
     <div className="preset-bar">
       <label className="preset-select">
@@ -41,7 +45,12 @@ export function PresetBar({
         </select>
         <ChevronIcon />
       </label>
-      <button type="button" className="button">
+      <button
+        type="button"
+        className="button"
+        disabled={!isUserPreset}
+        title={isUserPreset ? undefined : 'Factory presets can’t be overwritten — use Save as…'}
+      >
         Save
       </button>
       <button type="button" className="button">

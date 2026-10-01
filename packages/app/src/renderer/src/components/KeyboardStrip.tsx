@@ -1,6 +1,7 @@
 /**
- * The display-only keyboard strip (D3): five octaves, lit notes (sustained ones
- * dimmer), the computer key that plays each note in musical typing, a bar over
+ * The display-only keyboard strip (D3): five octaves, lit notes (held ones
+ * filled, sustained ones outlined), the computer key that plays each note in
+ * musical typing, a bar over
  * the typing range, the typing octave, and the MIDI input. Keys are not
  * clickable — playing happens on the computer keyboard or a MIDI controller.
  */

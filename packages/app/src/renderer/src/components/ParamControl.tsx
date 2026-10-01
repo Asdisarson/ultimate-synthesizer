@@ -5,6 +5,7 @@
  */
 import type { ParamDef } from '@usyn/sc-core/engines'
 import type { CSSProperties } from 'react'
+import { cellsFor } from '../lib/panel-layout.js'
 import { formatParamValue, toNorm, zeroNorm } from '../lib/param-display.js'
 import { KnobFace, type KnobFaceProps } from './KnobFace.js'
 
@@ -12,11 +13,6 @@ export interface ParamControlProps {
   readonly param: ParamDef
   readonly value: number
   readonly mod?: KnobFaceProps['mod']
-}
-
-/** How many knob cells a param's control takes in its group. */
-export function cellsFor(param: ParamDef): number {
-  return param.kind === 'choice' ? Math.max(2, (param.choices?.length ?? 2) * 0.75) : 1
 }
 
 export function ParamControl({ param, value, mod }: ParamControlProps) {

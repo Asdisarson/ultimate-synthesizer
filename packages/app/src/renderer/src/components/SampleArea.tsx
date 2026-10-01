@@ -3,9 +3,12 @@
  * (sampler) or grain position (granular) marked, its facts, and where to load
  * another. Static here — loading and the drop zone arrive with #19 / #31.
  */
+import { useId } from 'react'
 import type { SampleInfo } from '../dev/fixture-state.js'
+import { waveformPath } from '../lib/waveform.js'
 
-const WAVE_HEIGHT = 40
+/** The overview's own units; the SVG stretches to the box. */
+const WAVE_BOX = { width: 1000, height: 100 }
 
 function formatDuration(seconds: number): string {
   return seconds >= 60
@@ -29,32 +32,39 @@ export function SampleArea({
   markerAt: number
 }) {
   const at = Math.min(1, Math.max(0, markerAt))
-  const half = WAVE_HEIGHT / 2
+  const tint = useId()
   return (
     <section className="module sample-area" aria-label="Sample">
       <h3 className="module-title">Sample</h3>
       <div className="sample-body">
         <div className="sample-wave">
           <svg
-            viewBox={`0 0 ${sample.peaks.length} ${WAVE_HEIGHT}`}
+            viewBox={`0 0 ${WAVE_BOX.width} ${WAVE_BOX.height}`}
             preserveAspectRatio="none"
             aria-hidden="true"
           >
-            <line className="sample-axis" x1={0} x2={sample.peaks.length} y1={half} y2={half} />
-            {sample.peaks.map((peak, i) => {
-              const h = Math.max(0.6, peak * (half - 1) * 2)
-              return (
-                <rect
-                  // biome-ignore lint/suspicious/noArrayIndexKey: fixed-length static peak list
-                  key={i}
-                  className={i / sample.peaks.length < at ? 'sample-bar before' : 'sample-bar'}
-                  x={i + 0.18}
-                  width={0.64}
-                  y={half - h / 2}
-                  height={h}
-                />
-              )
-            })}
+            {/* Dimmed before the marker, full after it: one hard stop at the marker. */}
+            <defs>
+              <linearGradient
+                id={tint}
+                gradientUnits="userSpaceOnUse"
+                x1={0}
+                x2={WAVE_BOX.width}
+                y1={0}
+                y2={0}
+              >
+                <stop className="sample-shape-before" offset={at} />
+                <stop className="sample-shape-after" offset={at} />
+              </linearGradient>
+            </defs>
+            <line
+              className="sample-axis"
+              x1={0}
+              x2={WAVE_BOX.width}
+              y1={WAVE_BOX.height / 2}
+              y2={WAVE_BOX.height / 2}
+            />
+            <path d={waveformPath(sample.peaks, WAVE_BOX)} fill={`url(#${tint})`} />
           </svg>
           <span className="sample-marker" style={{ left: `${at * 100}%` }}>
             <span className="sample-marker-label">{marker}</span>

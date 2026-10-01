@@ -1,37 +1,30 @@
 /**
  * The active engine's panel: header with the preset bar, the loaded sample for
- * engines that play one, the parameter groups in catalog order (the envelope
- * group with its drawing), and the mod-wheel macro row.
+ * engines that play one, the parameter groups in two fixed rows — the sound
+ * over its shape (see lib/panel-layout.ts) — and the mod-wheel macro row. Its
+ * sizes come from the height the panel has (controls.css, .engine-panel).
  */
-import {
-  defaultParams,
-  type EngineDef,
-  PARAM_GROUPS,
-  type ParamDef,
-  presetParams,
-} from '@usyn/sc-core/engines'
+import { defaultParams, type EngineDef, type ParamDef, presetParams } from '@usyn/sc-core/engines'
 import { type CSSProperties, useState } from 'react'
 import { FIXTURE_MOD_WHEEL, FIXTURE_SAMPLE } from '../dev/fixture-state.js'
+import { panelLayout } from '../lib/panel-layout.js'
 import { EnvelopeView } from './EnvelopeView.js'
 import { ENGINE_DESCRIPTIONS, macroReach } from './engine-copy.js'
 import { MacroRow } from './MacroRow.js'
-import { cellsFor, ParamControl } from './ParamControl.js'
+import { ParamControl } from './ParamControl.js'
 import { PresetBar } from './PresetBar.js'
 import { SampleArea } from './SampleArea.js'
 
-/** The envelope drawing takes the width of this many knob cells. */
-const ENVELOPE_CELLS = 3
+/** A module's horizontal chrome (padding + border) and the widest gap — for the width cap. */
+const MODULE_CHROME_PX = 34
+const MAX_GAP_PX = 24
 
 export function EnginePanel({ engine }: { engine: EngineDef }) {
   const [presetName, setPresetName] = useState<string | null>(null)
   const preset = engine.presets.find((p) => p.name === presetName)
   const values = preset ? presetParams(engine, preset) : defaultParams(engine)
   const paramValue = (param: ParamDef) => values[param.id] ?? param.default
-
-  const groups = PARAM_GROUPS.map((group) => ({
-    ...group,
-    params: engine.params.filter((p) => p.group === group.id),
-  })).filter((group) => group.params.length > 0)
+  const layout = panelLayout(engine)
 
   const macroTarget = engine.macro.target
   const modFor = (param: ParamDef) =>
@@ -39,8 +32,21 @@ export function EnginePanel({ engine }: { engine: EngineDef }) {
       ? { reach: macroReach(engine, paramValue(param)), amount: FIXTURE_MOD_WHEEL }
       : undefined
 
+  const rowFixed = layout.rowModules * MODULE_CHROME_PX + (layout.rowModules - 1) * MAX_GAP_PX
   return (
-    <section className="engine-panel" aria-labelledby="engine-title">
+    <section
+      className="engine-panel"
+      aria-labelledby="engine-title"
+      data-sample={layout.hasSample}
+      style={
+        {
+          '--row-cells': layout.rowCells,
+          '--row-fixed': `${rowFixed}px`,
+          '--sound-cells': layout.soundCells,
+          '--sound-modules': layout.soundModules,
+        } as CSSProperties
+      }
+    >
       <header className="engine-head">
         <div className="engine-heading">
           <h2 id="engine-title">{engine.label}</h2>
@@ -49,7 +55,7 @@ export function EnginePanel({ engine }: { engine: EngineDef }) {
         <PresetBar engine={engine} selected={presetName} onSelect={setPresetName} />
       </header>
 
-      {engine.needs.includes('sample') && (
+      {layout.hasSample && (
         <SampleArea
           sample={FIXTURE_SAMPLE}
           marker={engine.id === 'granular' ? 'Position' : 'Start'}
@@ -57,22 +63,24 @@ export function EnginePanel({ engine }: { engine: EngineDef }) {
         />
       )}
 
-      <div className="groups">
-        {groups.map((group) => {
-          const isEnv = group.id === 'env'
-          const cells =
-            group.params.reduce((sum, p) => sum + cellsFor(p), 0) + (isEnv ? ENVELOPE_CELLS : 0)
-          return (
+      {layout.rows.map((row) => (
+        <div className="group-row" key={row.groups.map((group) => group.id).join()}>
+          {row.groups.map((group) => (
             <section
               key={group.id}
               className="module group"
               data-group={group.id}
-              style={{ '--group-cells': cells } as CSSProperties}
+              style={
+                {
+                  '--group-cells': group.cells,
+                  '--envelope-cells': group.envelopeCells,
+                } as CSSProperties
+              }
               aria-label={group.label}
             >
               <h3 className="module-title">{group.label}</h3>
               <div className="group-body">
-                {isEnv && (
+                {group.envelopeCells > 0 && (
                   <EnvelopeView
                     env={{
                       attack: values.attack ?? 0,
@@ -92,9 +100,9 @@ export function EnginePanel({ engine }: { engine: EngineDef }) {
                 ))}
               </div>
             </section>
-          )
-        })}
-      </div>
+          ))}
+        </div>
+      ))}
 
       <MacroRow engine={engine} amount={FIXTURE_MOD_WHEEL} />
     </section>
