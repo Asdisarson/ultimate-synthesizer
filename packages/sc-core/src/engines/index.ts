@@ -37,3 +37,13 @@ export {
   MAX_PRESET_NAME,
   splitEngineParams,
 } from './commands.js'
+export {
+  factoryPreset,
+  normalizeParams,
+  normalizePresetName,
+  type PresetEntry,
+  type PresetListing,
+  type PresetStatus,
+  sameName,
+  sameParams,
+} from './presets.js'

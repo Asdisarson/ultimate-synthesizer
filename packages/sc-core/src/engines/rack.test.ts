@@ -975,13 +975,10 @@ describe('EngineRack.execute', () => {
     expect(result.state.activeEngine).toBe('subtractive')
   })
 
-  it('loadSample and presets are not supported yet', async () => {
+  it('loadSample is not supported yet (presets: rack-store.test.ts)', async () => {
     const rack = makeRack()
     await expect(rack.execute({ op: 'loadSample', path: '/tmp/a.wav' })).rejects.toThrow(
       /loadSample.*not supported yet/,
-    )
-    await expect(rack.execute({ op: 'presets', action: 'list' })).rejects.toThrow(
-      /presets.*not supported yet/,
     )
   })
 })

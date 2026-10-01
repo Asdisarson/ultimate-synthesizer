@@ -58,6 +58,14 @@ export interface ScSessionOptions {
    */
   readonly ugenPluginsDir?: string
   readonly bootTimeoutMs?: number
+  /**
+   * Where engine state and user presets live (`state.json`, `presets.json` —
+   * see EngineStore). The session never reads or writes them: engine state
+   * outlives sessions, so the session's owner opens the store before the first
+   * boot. This carries the dir beside the session's other paths. Default
+   * `defaultStateDir()`, which the app and headless MCP share.
+   */
+  readonly stateDir?: string
 }
 
 export interface RecordingResult {
@@ -101,6 +109,16 @@ export interface ScSessionEvents {
 
 export function defaultAppSupportDir(): string {
   return join(homedir(), 'Library', 'Application Support', 'ultimate-synthesizer')
+}
+
+/**
+ * Engine state + user presets: the support dir itself, beside settings.json —
+ * one place the app and headless MCP both read, so presets follow the user
+ * across modes. Never under `run*` (per-mode scratch) or the audio dir (which
+ * scsynth's open command port can write).
+ */
+export function defaultStateDir(): string {
+  return defaultAppSupportDir()
 }
 
 const SCSYNTH_PORT_SCAN_START = 57117
@@ -198,6 +216,8 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
   readonly ugenPluginsDir: string
   readonly bootTimeoutMs: number
   #requestedScsynthPort: number | undefined
+  /** See ScSessionOptions.stateDir — carried, never touched by the session. */
+  readonly stateDir: string
 
   private constructor(opts: ScSessionOptions) {
     super()
@@ -217,6 +237,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     this.ugenPluginsDir = opts.ugenPluginsDir ?? ugenPluginsDirFor(this.sclangPath)
     this.bootTimeoutMs = opts.bootTimeoutMs ?? 90_000
     this.#requestedScsynthPort = opts.scsynthPort
+    this.stateDir = opts.stateDir ?? defaultStateDir()
   }
 
   /**

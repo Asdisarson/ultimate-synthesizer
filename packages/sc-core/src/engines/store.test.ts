@@ -1,0 +1,631 @@
+import { existsSync } from 'node:fs'
+import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { EngineStore, type EngineStoreOptions, PRESETS_FILE, STATE_FILE } from './store.js'
+
+/**
+ * EngineStore on a real temp dir. Every store here debounces for a minute, so
+ * nothing reaches the disk unless `flush()` or `dispose()` writes it — a test
+ * that sees a file proves the flush, not a timer that happened to fire.
+ * Expected values are read off catalog.ts by hand.
+ */
+
+let dir: string
+let stores: EngineStore[]
+let errors: Error[]
+const unlocked: string[] = []
+
+const NOW = new Date('2026-10-01T12:00:00.000Z')
+
+/** The subtractive engine's catalog defaults. */
+const SUBTRACTIVE_DEFAULTS = {
+  shape: 0,
+  pw: 0.5,
+  detune: 7,
+  sub: 0.3,
+  noise: 0,
+  cutoff: 2000,
+  res: 0.2,
+  envAmt: 0.3,
+  keyTrack: 0.5,
+  attack: 0.01,
+  decay: 0.3,
+  sustain: 0.7,
+  release: 0.4,
+  level: 0,
+}
+
+/** "Acid Bass": its overrides on the defaults above. */
+const ACID_BASS = {
+  ...SUBTRACTIVE_DEFAULTS,
+  detune: 0,
+  sub: 0.4,
+  cutoff: 250,
+  res: 0.85,
+  envAmt: 0.8,
+  keyTrack: 0.2,
+  attack: 0.002,
+  decay: 0.25,
+  sustain: 0.2,
+  release: 0.08,
+}
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'usyn-engine-store-'))
+  stores = []
+  errors = []
+})
+
+afterEach(async () => {
+  for (const store of stores) await store.dispose().catch(() => {})
+  for (const path of unlocked.splice(0)) await chmod(path, 0o644).catch(() => {})
+  await rm(dir, { recursive: true, force: true })
+})
+
+async function open(opts: EngineStoreOptions = {}): Promise<EngineStore> {
+  const store = await EngineStore.open(dir, {
+    debounceMs: 60_000,
+    onError: (err) => errors.push(err),
+    now: () => NOW,
+    ...opts,
+  })
+  stores.push(store)
+  return store
+}
+
+async function readJson(name: string): Promise<Record<string, unknown>> {
+  return JSON.parse(await readFile(join(dir, name), 'utf8')) as Record<string, unknown>
+}
+
+async function writeJson(name: string, value: unknown): Promise<void> {
+  await writeFile(join(dir, name), JSON.stringify(value), 'utf8')
+}
+
+async function corruptCopies(): Promise<string[]> {
+  return (await readdir(dir)).filter((name) => name.includes('.corrupt-'))
+}
+
+/** Make `name` unreadable (EACCES) until the test ends. */
+async function lock(name: string): Promise<void> {
+  const path = join(dir, name)
+  await chmod(path, 0o000)
+  unlocked.push(path)
+}
+
+describe('EngineStore.open', () => {
+  it('starts from the catalog defaults when there are no files, and writes none on its own', async () => {
+    const store = await open()
+    expect(store.loadOutcome).toEqual({
+      state: { status: 'missing' },
+      presets: { status: 'missing' },
+    })
+    expect(store.activeEngine).toBe('subtractive')
+    expect(store.params('subtractive')).toEqual(SUBTRACTIVE_DEFAULTS)
+    expect(store.samplePath('sampler')).toBeNull()
+    expect(store.status('subtractive')).toEqual({ name: null, factory: false, dirty: false })
+    expect(store.readOnly).toBe(false)
+    store.setParams('subtractive', { cutoff: 900 })
+    expect(existsSync(join(dir, STATE_FILE))).toBe(false)
+  })
+
+  it('round-trips the active engine, params, preset and sample through its two files', async () => {
+    const first = await open()
+    first.setActiveEngine('fm')
+    first.setParams('fm', { index: 7 })
+    first.setSamplePath('sampler', '/samples/voice.wav')
+    first.setParams('subtractive', { cutoff: 900 })
+    first.savePreset('subtractive', 'Dark Saw')
+    await first.dispose()
+
+    const second = await open()
+    expect(second.loadOutcome).toEqual({
+      state: { status: 'loaded' },
+      presets: { status: 'loaded' },
+    })
+    expect(second.activeEngine).toBe('fm')
+    expect(second.params('fm').index).toBe(7)
+    expect(second.params('subtractive')).toEqual({ ...SUBTRACTIVE_DEFAULTS, cutoff: 900 })
+    expect(second.samplePath('sampler')).toBe('/samples/voice.wav')
+    expect(second.status('subtractive')).toEqual({ name: 'Dark Saw', factory: false, dirty: false })
+    expect(second.presets('subtractive').user).toEqual([
+      {
+        name: 'Dark Saw',
+        factory: false,
+        params: { ...SUBTRACTIVE_DEFAULTS, cutoff: 900 },
+        updatedAt: NOW.toISOString(),
+      },
+    ])
+  })
+
+  it('dispose writes what the debounce window still held', async () => {
+    const store = await open()
+    store.setParams('subtractive', { cutoff: 900 })
+    store.savePreset('subtractive', 'Held')
+    expect(existsSync(join(dir, STATE_FILE))).toBe(false)
+    expect(existsSync(join(dir, PRESETS_FILE))).toBe(false)
+    await store.dispose()
+    const state = await readJson(STATE_FILE)
+    expect(state).toMatchObject({
+      version: 1,
+      activeEngine: 'subtractive',
+      engines: { subtractive: { params: { cutoff: 900 }, preset: 'Held' } },
+    })
+    expect(await readJson(PRESETS_FILE)).toMatchObject({
+      version: 1,
+      user: { subtractive: [{ name: 'Held', params: { cutoff: 900 } }] },
+    })
+  })
+
+  it('saves on its own once the debounce window passes', async () => {
+    const store = await open({ debounceMs: 10 })
+    store.setParams('subtractive', { cutoff: 900 })
+    const deadline = Date.now() + 2000
+    while (!existsSync(join(dir, STATE_FILE)) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    expect(await readJson(STATE_FILE)).toMatchObject({
+      engines: { subtractive: { params: { cutoff: 900 } } },
+    })
+  })
+
+  it('state.json holds the active engine and each engine’s params, preset and sample — nothing else', async () => {
+    const store = await open()
+    store.setSamplePath('granular', '/samples/texture.wav')
+    await store.flush()
+    const state = await readJson(STATE_FILE)
+    expect(Object.keys(state).sort()).toEqual(['activeEngine', 'engines', 'version'])
+    const engines = state.engines as Record<string, Record<string, unknown>>
+    expect(Object.keys(engines)).toEqual([
+      'subtractive',
+      'fm',
+      'wavetable',
+      'additive',
+      'sampler',
+      'granular',
+      'physical',
+    ])
+    expect(Object.keys(engines.subtractive ?? {}).sort()).toEqual(['params', 'preset'])
+    expect(engines.granular).toEqual({
+      params: expect.any(Object),
+      preset: null,
+      samplePath: '/samples/texture.wav',
+    })
+  })
+
+  it('an in-memory store never touches the disk', async () => {
+    const store = EngineStore.inMemory()
+    expect(store.dir).toBeNull()
+    store.setParams('subtractive', { cutoff: 900 })
+    store.savePreset('subtractive', 'Scratch')
+    await store.flush()
+    await store.dispose()
+    expect(await readdir(dir)).toEqual([])
+    expect(store.params('subtractive').cutoff).toBe(900)
+  })
+})
+
+describe('bad files', () => {
+  it('sets a corrupt state.json aside and starts from the defaults', async () => {
+    await writeFile(join(dir, STATE_FILE), '{"activeEngine": "fm", ', 'utf8')
+    const store = await open()
+    expect(store.loadOutcome.state).toMatchObject({ status: 'quarantined', reason: 'corrupt' })
+    expect(store.activeEngine).toBe('subtractive')
+    const [copy] = await corruptCopies()
+    expect(copy).toMatch(/^state\.json\.corrupt-/)
+    expect(await readFile(join(dir, copy as string), 'utf8')).toBe('{"activeEngine": "fm", ')
+    expect(store.readOnly).toBe(false)
+  })
+
+  it('sets a corrupt presets.json aside and starts with no user presets', async () => {
+    await writeFile(join(dir, PRESETS_FILE), 'not json', 'utf8')
+    const store = await open()
+    expect(store.loadOutcome.presets).toMatchObject({ status: 'quarantined', reason: 'corrupt' })
+    expect(store.presets('subtractive').user).toEqual([])
+    expect(await corruptCopies()).toEqual([expect.stringMatching(/^presets\.json\.corrupt-/)])
+  })
+
+  it('sets aside a file whose top level is not a store object, or a newer version', async () => {
+    await writeJson(STATE_FILE, [{ activeEngine: 'fm' }])
+    await writeJson(PRESETS_FILE, { version: 2, user: {} })
+    const store = await open()
+    expect(store.loadOutcome.state).toMatchObject({ status: 'quarantined', reason: 'invalid' })
+    expect(store.loadOutcome.presets).toMatchObject({ status: 'quarantined', reason: 'invalid' })
+    expect((await corruptCopies()).length).toBe(2)
+  })
+
+  it('never replaces a state.json it could not read: changes stay in memory and flush rejects', async () => {
+    const original = JSON.stringify({ version: 1, activeEngine: 'fm', engines: {} })
+    await writeFile(join(dir, STATE_FILE), original, 'utf8')
+    await lock(STATE_FILE)
+    const store = await open()
+    expect(store.loadOutcome.state.status).toBe('unreadable')
+    expect(store.readOnly).toBe(true)
+    store.setParams('subtractive', { cutoff: 900 })
+    expect(store.params('subtractive').cutoff).toBe(900)
+    await expect(store.flush()).rejects.toThrow(/not saved/)
+    await expect(store.dispose()).rejects.toThrow(/not saved/)
+    await chmod(join(dir, STATE_FILE), 0o644)
+    expect(await readFile(join(dir, STATE_FILE), 'utf8')).toBe(original)
+    expect(errors.length).toBeGreaterThan(0)
+  })
+
+  it('refuses to save or delete user presets when presets.json could not be read', async () => {
+    const original = JSON.stringify({
+      version: 1,
+      user: { subtractive: [{ name: 'Kept', params: {}, updatedAt: NOW.toISOString() }] },
+    })
+    await writeFile(join(dir, PRESETS_FILE), original, 'utf8')
+    await lock(PRESETS_FILE)
+    const store = await open()
+    expect(store.loadOutcome.presets.status).toBe('unreadable')
+    expect(() => store.savePreset('subtractive', 'New')).toThrow(
+      /presets.*(read-only|could not be read)/i,
+    )
+    expect(store.presets('subtractive').user).toEqual([])
+    expect(store.status('subtractive').name).toBeNull()
+    await chmod(join(dir, PRESETS_FILE), 0o644)
+    expect(await readFile(join(dir, PRESETS_FILE), 'utf8')).toBe(original)
+  })
+})
+
+describe('catalog drift', () => {
+  it('drops params the catalog no longer has and gives new ones their defaults, in place', async () => {
+    await writeJson(STATE_FILE, {
+      version: 1,
+      activeEngine: 'subtractive',
+      engines: { subtractive: { params: { cutoff: 900, oldKnob: 3 }, preset: null } },
+    })
+    const store = await open()
+    expect(store.loadOutcome.state).toEqual({ status: 'loaded' })
+    expect(store.params('subtractive')).toEqual({ ...SUBTRACTIVE_DEFAULTS, cutoff: 900 })
+    expect(await corruptCopies()).toEqual([])
+    // The next save writes the normalized set back.
+    store.setParams('fm', { index: 3 })
+    await store.flush()
+    const state = await readJson(STATE_FILE)
+    const engines = state.engines as Record<string, { params: Record<string, number> }>
+    expect(engines.subtractive?.params).toEqual({ ...SUBTRACTIVE_DEFAULTS, cutoff: 900 })
+  })
+
+  it('clamps a value whose range changed, and rounds whole-step params', async () => {
+    await writeJson(STATE_FILE, {
+      version: 1,
+      engines: {
+        subtractive: { params: { cutoff: 25_000, res: -0.5 } },
+        additive: { params: { partials: 40 } },
+        physical: { params: { model: 1.6 } },
+      },
+    })
+    const store = await open()
+    expect(store.loadOutcome.state).toEqual({ status: 'loaded' })
+    expect(store.params('subtractive')).toMatchObject({ cutoff: 18_000, res: 0 })
+    expect(store.params('additive').partials).toBe(32)
+    expect(store.params('physical').model).toBe(2)
+    expect(await corruptCopies()).toEqual([])
+  })
+
+  it('drops an engine the catalog no longer has; an unknown active engine falls back to subtractive', async () => {
+    await writeJson(STATE_FILE, {
+      version: 1,
+      activeEngine: 'theremin',
+      engines: { theremin: { params: { wobble: 1 } }, fm: { params: { index: 9 } } },
+    })
+    const store = await open()
+    expect(store.activeEngine).toBe('subtractive')
+    expect(store.params('fm').index).toBe(9)
+    store.setParams('fm', { index: 9 })
+    await store.flush()
+    expect(Object.keys((await readJson(STATE_FILE)).engines as object)).not.toContain('theremin')
+  })
+
+  it('tolerates wrong-typed fields without setting the file aside', async () => {
+    await writeJson(STATE_FILE, {
+      version: 1,
+      activeEngine: 7,
+      engines: {
+        fm: 'garbage',
+        subtractive: { params: [1, 2], preset: 42 },
+        sampler: { params: { cutoff: 'bright' }, samplePath: 5 },
+      },
+    })
+    const store = await open()
+    expect(store.loadOutcome.state).toEqual({ status: 'loaded' })
+    expect(store.activeEngine).toBe('subtractive')
+    expect(store.params('subtractive')).toEqual(SUBTRACTIVE_DEFAULTS)
+    expect(store.status('subtractive').name).toBeNull()
+    expect(store.params('sampler').cutoff).toBe(12_000)
+    expect(store.samplePath('sampler')).toBeNull()
+  })
+
+  it('keeps a sample path only on engines that play samples', async () => {
+    await writeJson(STATE_FILE, {
+      version: 1,
+      engines: {
+        fm: { params: {}, samplePath: '/x.wav' },
+        sampler: { params: {}, samplePath: '/y.wav' },
+      },
+    })
+    const store = await open()
+    expect(store.samplePath('fm')).toBeNull()
+    expect(store.samplePath('sampler')).toBe('/y.wav')
+    expect(() => store.setSamplePath('fm', '/x.wav')).toThrow(/does not play samples/)
+  })
+
+  it('normalizes user presets the same way', async () => {
+    await writeJson(PRESETS_FILE, {
+      version: 1,
+      user: {
+        subtractive: [
+          { name: 'Old', params: { cutoff: 99_999, oldKnob: 1 }, updatedAt: NOW.toISOString() },
+        ],
+        theremin: [{ name: 'Gone', params: {}, updatedAt: NOW.toISOString() }],
+      },
+    })
+    const store = await open()
+    expect(store.presets('subtractive').user).toEqual([
+      {
+        name: 'Old',
+        factory: false,
+        params: { ...SUBTRACTIVE_DEFAULTS, cutoff: 18_000 },
+        updatedAt: NOW.toISOString(),
+      },
+    ])
+  })
+
+  it('a preset that state.json names but presets.json lacks loads as no preset', async () => {
+    await writeJson(STATE_FILE, {
+      version: 1,
+      engines: { subtractive: { params: { cutoff: 900 }, preset: 'Vanished' } },
+    })
+    const store = await open()
+    expect(store.status('subtractive')).toEqual({ name: null, factory: false, dirty: false })
+  })
+
+  it('renames a user preset that a factory preset now shadows, instead of losing it', async () => {
+    await writeJson(PRESETS_FILE, {
+      version: 1,
+      user: {
+        subtractive: [
+          { name: 'acid bass', params: { cutoff: 600 }, updatedAt: NOW.toISOString() },
+          { name: 'Acid Bass (user)', params: { cutoff: 700 }, updatedAt: NOW.toISOString() },
+        ],
+      },
+    })
+    const store = await open()
+    const user = store.presets('subtractive').user
+    expect(user.map((preset) => [preset.name, preset.params.cutoff])).toEqual([
+      ['acid bass (user 2)', 600],
+      ['Acid Bass (user)', 700],
+    ])
+  })
+
+  it('keeps the newest of two user presets whose names differ only in case', async () => {
+    await writeJson(PRESETS_FILE, {
+      version: 1,
+      user: {
+        subtractive: [
+          { name: 'Pad', params: { cutoff: 600 }, updatedAt: '2026-09-01T00:00:00.000Z' },
+          { name: 'PAD', params: { cutoff: 700 }, updatedAt: '2026-09-02T00:00:00.000Z' },
+          { name: 'pad', params: { cutoff: 800 }, updatedAt: '2026-08-01T00:00:00.000Z' },
+        ],
+      },
+    })
+    const store = await open()
+    expect(store.presets('subtractive').user.map((p) => [p.name, p.params.cutoff])).toEqual([
+      ['PAD', 700],
+    ])
+  })
+
+  it('drops user presets whose name is unusable', async () => {
+    await writeJson(PRESETS_FILE, {
+      version: 1,
+      user: {
+        subtractive: [
+          { name: '   ', params: {}, updatedAt: NOW.toISOString() },
+          { name: 'x'.repeat(65), params: {}, updatedAt: NOW.toISOString() },
+          { name: 12, params: {}, updatedAt: NOW.toISOString() },
+          'not a preset',
+          { name: ' Fine ', params: {} },
+        ],
+      },
+    })
+    const store = await open()
+    expect(store.presets('subtractive').user).toEqual([
+      expect.objectContaining({ name: 'Fine', updatedAt: '1970-01-01T00:00:00.000Z' }),
+    ])
+  })
+})
+
+describe('presets', () => {
+  it('lists the engine’s factory presets, then the user’s, with the current status', async () => {
+    const store = await open()
+    store.savePreset('subtractive', 'Mine')
+    const listing = store.presets('subtractive')
+    expect(listing.engine).toBe('subtractive')
+    expect(listing.factory.map((preset) => preset.name)).toEqual([
+      'Warm Pad',
+      'Acid Bass',
+      'Bright Lead',
+    ])
+    expect(listing.factory[1]).toEqual({ name: 'Acid Bass', factory: true, params: ACID_BASS })
+    expect(listing.user.map((preset) => preset.name)).toEqual(['Mine'])
+    expect(listing.current).toEqual({ name: 'Mine', factory: false, dirty: false })
+  })
+
+  it('loading a factory preset sets its full params — defaults plus its overrides', async () => {
+    const store = await open()
+    store.setParams('subtractive', { shape: 0.9, cutoff: 7000 })
+    const loaded = store.loadPreset('subtractive', 'acid bass')
+    expect(loaded.name).toBe('Acid Bass')
+    expect(store.params('subtractive')).toEqual(ACID_BASS)
+    expect(store.status('subtractive')).toEqual({ name: 'Acid Bass', factory: true, dirty: false })
+  })
+
+  it('loading a user preset replaces the params rather than merging them', async () => {
+    const store = await open()
+    store.setParams('subtractive', { cutoff: 900 })
+    store.savePreset('subtractive', 'Dark')
+    store.setParams('subtractive', { shape: 1, cutoff: 5000 })
+    store.loadPreset('subtractive', 'Dark')
+    expect(store.params('subtractive')).toEqual({ ...SUBTRACTIVE_DEFAULTS, cutoff: 900 })
+  })
+
+  it('saving under an existing user name (any case) overwrites that preset', async () => {
+    let now = NOW
+    const store = await open({ now: () => now })
+    store.setParams('subtractive', { cutoff: 900 })
+    store.savePreset('subtractive', 'My Pad')
+    store.savePreset('subtractive', 'Other')
+    store.setParams('subtractive', { cutoff: 1200 })
+    now = new Date('2026-10-02T08:00:00.000Z')
+    store.savePreset('subtractive', 'MY PAD')
+    const user = store.presets('subtractive').user
+    expect(user.map((preset) => [preset.name, preset.params.cutoff, preset.updatedAt])).toEqual([
+      ['MY PAD', 1200, '2026-10-02T08:00:00.000Z'],
+      ['Other', 900, NOW.toISOString()],
+    ])
+    expect(store.status('subtractive')).toEqual({ name: 'MY PAD', factory: false, dirty: false })
+  })
+
+  it('factory names are reserved: save and delete refuse them in any case', async () => {
+    const store = await open()
+    expect(() => store.savePreset('subtractive', 'warm pad')).toThrow(/factory/)
+    expect(() => store.deletePreset('subtractive', 'Warm Pad')).toThrow(/factory/)
+    expect(store.presets('subtractive').user).toEqual([])
+    expect(store.presets('subtractive').factory.map((preset) => preset.name)).toContain('Warm Pad')
+  })
+
+  it('a name reserved on one engine is free on another, and user names are per engine', async () => {
+    const store = await open()
+    store.savePreset('fm', 'Warm Pad')
+    store.savePreset('subtractive', 'Shared')
+    store.savePreset('fm', 'Shared')
+    expect(store.presets('fm').user.map((preset) => preset.name)).toEqual(['Warm Pad', 'Shared'])
+    expect(store.presets('subtractive').user.map((preset) => preset.name)).toEqual(['Shared'])
+  })
+
+  it('validates and trims the name it saves', async () => {
+    const store = await open()
+    expect(() => store.savePreset('subtractive', '  ')).toThrow(/name/)
+    expect(() => store.savePreset('subtractive', 'x'.repeat(65))).toThrow(/64/)
+    expect(store.savePreset('subtractive', '  Trimmed  ').name).toBe('Trimmed')
+  })
+
+  it('load and delete refuse a name the engine does not have', async () => {
+    const store = await open()
+    store.savePreset('fm', 'Only On FM')
+    expect(() => store.loadPreset('subtractive', 'Only On FM')).toThrow(/no preset/)
+    expect(() => store.loadPreset('subtractive', 'Bell')).toThrow(/no preset/)
+    expect(() => store.deletePreset('subtractive', 'Only On FM')).toThrow(/no user preset/)
+  })
+
+  it('deleting the loaded preset leaves the params and clears the current preset; it stays deleted', async () => {
+    const store = await open()
+    store.setParams('subtractive', { cutoff: 900 })
+    store.savePreset('subtractive', 'Doomed')
+    store.deletePreset('subtractive', 'DOOMED')
+    expect(store.presets('subtractive').user).toEqual([])
+    expect(store.status('subtractive')).toEqual({ name: null, factory: false, dirty: false })
+    expect(store.params('subtractive').cutoff).toBe(900)
+    await store.dispose()
+    const reopened = await open()
+    expect(reopened.presets('subtractive').user).toEqual([])
+    expect(reopened.status('subtractive').name).toBeNull()
+  })
+
+  it('deleting another preset leaves the current one alone', async () => {
+    const store = await open()
+    store.savePreset('subtractive', 'Keep')
+    store.savePreset('subtractive', 'Drop')
+    store.loadPreset('subtractive', 'Keep')
+    store.deletePreset('subtractive', 'Drop')
+    expect(store.status('subtractive').name).toBe('Keep')
+  })
+})
+
+describe('dirty', () => {
+  it('a knob moved off the loaded preset makes it dirty; moved back, clean again', async () => {
+    const store = await open()
+    store.loadPreset('subtractive', 'Acid Bass')
+    store.setParams('subtractive', { cutoff: 260 })
+    expect(store.status('subtractive')).toEqual({ name: 'Acid Bass', factory: true, dirty: true })
+    store.setParams('subtractive', { cutoff: 250 })
+    expect(store.status('subtractive').dirty).toBe(false)
+  })
+
+  it('with no preset loaded nothing is dirty, whatever the knobs say', async () => {
+    const store = await open()
+    store.setParams('subtractive', { cutoff: 260 })
+    expect(store.status('subtractive')).toEqual({ name: null, factory: false, dirty: false })
+  })
+
+  it('dirtiness is per engine', async () => {
+    const store = await open()
+    store.loadPreset('subtractive', 'Acid Bass')
+    store.loadPreset('fm', 'Bell')
+    store.setParams('fm', { index: 1 })
+    expect(store.status('fm').dirty).toBe(true)
+    expect(store.status('subtractive').dirty).toBe(false)
+  })
+
+  it('survives a restart: a dirty preset reloads dirty', async () => {
+    const first = await open()
+    first.loadPreset('subtractive', 'Acid Bass')
+    first.setParams('subtractive', { cutoff: 260 })
+    await first.dispose()
+    const second = await open()
+    expect(second.status('subtractive')).toEqual({ name: 'Acid Bass', factory: true, dirty: true })
+  })
+})
+
+describe('samples in presets', () => {
+  it('a user preset on a sample engine keeps the sample; loading it brings the sample back', async () => {
+    const store = await open()
+    store.setSamplePath('sampler', '/samples/a.wav')
+    expect(store.savePreset('sampler', 'With A').samplePath).toBe('/samples/a.wav')
+    store.setSamplePath('sampler', '/samples/b.wav')
+    expect(store.status('sampler')).toEqual({ name: 'With A', factory: false, dirty: true })
+    store.loadPreset('sampler', 'With A')
+    expect(store.samplePath('sampler')).toBe('/samples/a.wav')
+    expect(store.status('sampler').dirty).toBe(false)
+  })
+
+  it('a factory preset leaves the loaded sample alone and never counts it as a change', async () => {
+    const store = await open()
+    store.setSamplePath('sampler', '/samples/a.wav')
+    store.loadPreset('sampler', 'Tape Voice')
+    expect(store.samplePath('sampler')).toBe('/samples/a.wav')
+    store.setSamplePath('sampler', '/samples/b.wav')
+    expect(store.status('sampler').dirty).toBe(false)
+  })
+
+  it('presets of engines without samples carry none', async () => {
+    const store = await open()
+    expect(store.savePreset('fm', 'Plain')).not.toHaveProperty('samplePath')
+  })
+})
+
+describe('dispose', () => {
+  it('refuses changes once disposed', async () => {
+    const store = await open()
+    await store.dispose()
+    expect(() => store.setParams('subtractive', { cutoff: 900 })).toThrow(/disposed/)
+    expect(() => store.setActiveEngine('fm')).toThrow(/disposed/)
+    expect(() => store.savePreset('subtractive', 'Late')).toThrow(/disposed/)
+    expect(store.activeEngine).toBe('subtractive')
+  })
+
+  it('writes both files even when one of them cannot be saved, then rejects', async () => {
+    await writeFile(join(dir, STATE_FILE), '{}', 'utf8')
+    await lock(STATE_FILE)
+    const store = await open()
+    store.setParams('subtractive', { cutoff: 900 })
+    store.savePreset('subtractive', 'Lands')
+    await expect(store.dispose()).rejects.toThrow(/not saved/)
+    expect(await readJson(PRESETS_FILE)).toMatchObject({
+      user: { subtractive: [{ name: 'Lands' }] },
+    })
+  })
+})

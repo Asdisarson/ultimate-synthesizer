@@ -14,7 +14,6 @@ import {
 } from './capture.js'
 import {
   clampParam,
-  defaultParams,
   ENGINE_IDS,
   ENGINES,
   type EngineDef,
@@ -22,8 +21,10 @@ import {
   getEngine,
   synthDefFor,
 } from './catalog.js'
-import { type EngineCommandInput, engineCommandSchema } from './commands.js'
+import { type EngineCommand, type EngineCommandInput, engineCommandSchema } from './commands.js'
 import { ParamCoalescer } from './param-coalescer.js'
+import type { PresetListing, PresetStatus } from './presets.js'
+import { EngineStore } from './store.js'
 import { engineSynthDefs, type SynthDefFailure } from './synthdefs.js'
 import {
   type NodeIdSource,
@@ -105,6 +106,14 @@ export interface EngineRackOptions {
   /** SynthDefs the session installs at boot. Default: every def with a body (synthdefs.ts). */
   readonly synthDefs?: readonly string[]
   readonly nodeIds?: NodeIdSource
+  /**
+   * Where the active engine, each engine's params and the user presets
+   * persist. The rack starts from it and writes every change through, so only
+   * the rack may change it (one store per rack). The rack never disposes it:
+   * the owner disposes the rack, then `await store.dispose()` (which flushes).
+   * Default: an in-memory store (nothing persists).
+   */
+  readonly store?: EngineStore
 }
 
 /** Everything the rack holds except its voices — what a UI mirrors. */
@@ -118,6 +127,8 @@ export interface RackState {
   readonly sustain: boolean
   /** Why each engine that can't sound right now can't; an engine absent here is playable. */
   readonly unavailable: Readonly<Partial<Record<EngineId, string>>>
+  /** Each engine's current preset and whether its knobs have moved off it. */
+  readonly presets: Readonly<Record<EngineId, PresetStatus>>
 }
 
 export interface RackVoice extends VoiceInfo {
@@ -143,6 +154,8 @@ export interface EngineResult {
   readonly engines?: readonly EngineDef[]
   /** `playNotes`: what was played (and heard). */
   readonly played?: PlayedPhrase
+  /** `presets`: the engine's presets after the action. */
+  readonly presets?: PresetListing
 }
 
 export interface EngineRackEvents {
@@ -205,6 +218,11 @@ type InstallerStatus =
  * pushed at boot: every voice spawns with the rack's full current params, and
  * a knob `/n_set`s its engine group to retune the voices already sounding.
  *
+ * Engine choice and knobs persist through the rack's EngineStore (`state.json`,
+ * with user presets in `presets.json`): a new rack starts where the last one
+ * left off, and the `presets` op lists, loads, saves and deletes presets.
+ * The wheels and the pedal are performance gestures and never persist.
+ *
  * Voices end only by `/n_end` (Panic/CmdPeriod included). Releases go out the
  * moment they happen, however soon after the spawn: a note-off in the same
  * tick as its note-on (a tap, a 1 ms `playNotes` note) reaches scsynth before
@@ -236,6 +254,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   #mod = 0
   #sustain = false
 
+  readonly #store: EngineStore
   readonly #router: VoiceRouter
   readonly #installers: readonly EngineInstaller[]
   readonly #installedDefs: ReadonlySet<string>
@@ -253,8 +272,10 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
 
   constructor(opts: EngineRackOptions = {}) {
     super()
+    this.#store = opts.store ?? EngineStore.inMemory()
+    this.#active = this.#store.activeEngine
     this.#params = Object.fromEntries(
-      ENGINES.map((engine) => [engine.id, defaultParams(engine)]),
+      ENGINES.map((engine) => [engine.id, this.#store.params(engine.id)]),
     ) as Record<EngineId, Record<string, number>>
     this.#router = new VoiceRouter({
       maxVoices: Object.fromEntries(ENGINES.map((engine) => [engine.id, engine.voiceCap])),
@@ -319,8 +340,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   /**
    * Validate an engine command (the shared zod union, `EngineCommandInput`)
    * and run it. Note commands while SC is off are dropped, like the fast paths
-   * (`state.unavailable` says why); `playNotes` rejects instead, and so do
-   * `loadSample` and `presets` until their tickets land.
+   * (`state.unavailable` says why); `playNotes` rejects instead, and so does
+   * `loadSample` until its ticket lands. `presets` works with SC off.
    */
   async execute(input: unknown): Promise<EngineResult> {
     const cmd = engineCommandSchema.parse(input)
@@ -358,8 +379,11 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         const played = await this.#playNotes(cmd.notes, cmd.capture === true)
         return { state: this.snapshot(), played }
       }
+      case 'presets': {
+        const presets = this.#presets(cmd)
+        return { state: this.snapshot(), presets }
+      }
       case 'loadSample':
-      case 'presets':
         throw new Error(`engine op '${cmd.op}' is not supported yet`)
     }
     return { state: this.snapshot() }
@@ -367,6 +391,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
 
   select(engine: EngineId): void {
     getEngine(engine)
+    this.#store.setActiveEngine(engine)
     this.#active = engine
     this.#stateEvents.request()
   }
@@ -392,10 +417,43 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       applied[id] = clampParam(param, value)
       if (param.scope === 'live') live[id] = applied[id]
     }
+    this.#store.setParams(engine, applied)
     Object.assign(this.#params[engine], applied)
     this.#retune(engine, live)
     this.#stateEvents.request()
     return applied
+  }
+
+  /**
+   * The `presets` op on `cmd.engine` (default: the active engine). A load
+   * replaces the engine's whole param set; its live params retune the
+   * sounding voices, the rest wait for the next note.
+   */
+  #presets(cmd: Extract<EngineCommand, { op: 'presets' }>): PresetListing {
+    const engine = cmd.engine ?? this.#active
+    switch (cmd.action) {
+      case 'list':
+        return this.#store.presets(engine)
+      case 'load': {
+        this.#store.loadPreset(engine, cmd.name)
+        const params = this.#store.params(engine)
+        this.#params[engine] = params
+        const live = getEngine(engine).params.filter((param) => param.scope === 'live')
+        this.#retune(
+          engine,
+          Object.fromEntries(live.map((param) => [param.id, params[param.id] as number])),
+        )
+        break
+      }
+      case 'save':
+        this.#store.savePreset(engine, cmd.name)
+        break
+      case 'delete':
+        this.#store.deletePreset(engine, cmd.name)
+        break
+    }
+    this.#stateEvents.request()
+    return this.#store.presets(engine)
   }
 
   /** Pitch wheel, normalized −1..1 (clamped); retunes the active engine's voices. */
@@ -663,6 +721,9 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       mod: this.#mod,
       sustain: this.#sustain,
       unavailable,
+      presets: Object.fromEntries(
+        ENGINE_IDS.map((engine) => [engine, this.#store.status(engine)]),
+      ) as Record<EngineId, PresetStatus>,
     }
   }
 

@@ -38,6 +38,14 @@ export {
   type RackVoice,
   velocityToAmp,
 } from './engines/rack.js'
+export {
+  EngineStore,
+  type EngineStoreLoadOutcome,
+  type EngineStoreOptions,
+  MAX_SAMPLE_PATH,
+  PRESETS_FILE,
+  STATE_FILE,
+} from './engines/store.js'
 export type { SynthDefFailure } from './engines/synthdefs.js'
 export {
   type NodeIdSource,
@@ -110,6 +118,7 @@ export {
 } from './server/sc-server.js'
 export {
   defaultAppSupportDir,
+  defaultStateDir,
   isPidAlive,
   type RecordingResult,
   type RecordOptions,
