@@ -175,6 +175,10 @@ anything from the places such a write once reached (#37). What is checked and wh
   if one exists, and scsynth still loads UGen plugins (`.scx`, such as sc3-plugins) from the
   system Extensions dir. Only root or that dir's owner can write either, and scsynth can no
   longer write there for anyone.
+
+  Code you evaluate (`sc_eval`, the Code drawer) runs under the same rules. `~` expands to
+  `run/sclang-home`, and `Buffer.read` of a file outside the audio dir fails, so copy the
+  file into the audio dir first.
 - **Not protected: another process running as you.** It can bind `127.0.0.1:<langPort>`
   with `SO_REUSEADDR` next to sclang's wildcard socket. From then on it receives every
   datagram Node sends to sclang, token included, and sclang receives none. It can also send
