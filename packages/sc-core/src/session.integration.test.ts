@@ -16,13 +16,23 @@ let dir: string
 let session: ScSession
 let sclangPid: number | undefined
 let scsynthPid: number | null = null
+let postsBeforeReady = 0
 
 beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'usyn-integration-'))
-  session = await ScSession.create({
-    runDir: join(dir, 'run'),
-    recordingsDir: join(dir, 'recordings'),
-  })
+  let posts = 0
+  session = await ScSession.create(
+    {
+      runDir: join(dir, 'run'),
+      recordingsDir: join(dir, 'recordings'),
+    },
+    (booting) => {
+      booting.on('post', () => {
+        posts += 1
+      })
+    },
+  )
+  postsBeforeReady = posts
 })
 
 afterAll(async () => {
@@ -37,6 +47,10 @@ describe('ScSession against real SuperCollider', () => {
     expect(status.sampleRate).toBeGreaterThan(22_000)
     // the master synth is running
     expect(status.numSynths).toBeGreaterThanOrEqual(1)
+  })
+
+  it('streams boot output to a listener attached before create resolves', () => {
+    expect(postsBeforeReady).toBeGreaterThanOrEqual(1)
   })
 
   it('evaluates sclang and returns the result over OSC', async () => {

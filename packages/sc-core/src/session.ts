@@ -120,8 +120,17 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     this.#requestedScsynthPort = opts.scsynthPort
   }
 
-  static async create(opts: ScSessionOptions = {}): Promise<ScSession> {
+  /**
+   * Boot a session. `attach` runs synchronously before the boot starts, so its
+   * listeners see the very first post line and state change — including the
+   * output of a boot that fails (which disposes the session and rejects).
+   */
+  static async create(
+    opts: ScSessionOptions = {},
+    attach?: (session: ScSession) => void,
+  ): Promise<ScSession> {
     const session = new ScSession(opts)
+    attach?.(session)
     try {
       await session.#boot()
     } catch (err) {
@@ -359,7 +368,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
       new Promise<never>((_, reject) => {
         proc.once('exit', (code) => {
           const recent = this.#postBuffer.tail(15).join('\n')
-          reject(new Error(`sclang exited (code ${code}) during boot. Recent output:\n${recent}`))
+          reject(new Error(`sclang exited (code ${code}) during boot.\nRecent output:\n${recent}`))
         })
       }),
     ])

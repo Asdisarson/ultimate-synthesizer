@@ -4,6 +4,7 @@ import { MasterVolume } from './components/MasterVolume.js'
 import { OutputLog } from './components/OutputLog.js'
 import { StatusBar } from './components/StatusBar.js'
 import { VuMeter } from './components/VuMeter.js'
+import { mergeSeed } from './post-log.js'
 import type { AppUiState, MeterFrame, ServerStatus } from './usyn-client.js'
 import { usyn } from './usyn-client.js'
 
@@ -22,12 +23,10 @@ export function App() {
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
-    void usyn.getState().then(setUiState)
-    // Seed from the ring buffer so a window opened after boot still shows history.
-    void usyn
-      .postLog(200)
-      .then((lines) => setLog((current) => (current.length > 0 ? current : lines)))
-    return usyn.onEvent((event) => {
+    let active = true
+    // Subscribe first, then seed from the ring buffer — a window opened mid-boot
+    // keeps both the history and the lines that streamed in while it loaded.
+    const unsubscribe = usyn.onEvent((event) => {
       switch (event.kind) {
         case 'post':
           setLog((lines) => [...lines.slice(-MAX_LOG_LINES + 1), event.line])
@@ -43,6 +42,17 @@ export function App() {
           break
       }
     })
+    void usyn.getState().then((state) => {
+      if (active) setUiState(state)
+    })
+    void usyn.postLog(MAX_LOG_LINES).then((history) => {
+      if (active) setLog((live) => mergeSeed(history, live).slice(-MAX_LOG_LINES))
+    })
+    return () => {
+      // StrictMode mounts twice; a stale seed must not merge into the live mount.
+      active = false
+      unsubscribe()
+    }
   }, [])
 
   const toggleBoot = async () => {
