@@ -1,0 +1,160 @@
+import { createSocket, type RemoteInfo, type Socket } from 'node:dgram'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { encodePacket } from './encode.js'
+import type { DecodedMessage, DecodedPacket } from './types.js'
+import { OscDecodeError, OscUdpPort } from './udp.js'
+
+/**
+ * Real loopback sockets, no SC: a stranger socket fires datagrams at an open
+ * OscUdpPort. A crash here surfaces as a Vitest "Unhandled Error" (exit 1),
+ * which is exactly the failure these tests exist to prevent.
+ */
+
+let port: OscUdpPort
+let sender: Socket
+let senderPort: number
+
+beforeEach(async () => {
+  port = new OscUdpPort()
+  await port.open()
+  sender = createSocket('udp4')
+  await new Promise<void>((resolve) => sender.bind(0, '127.0.0.1', resolve))
+  senderPort = sender.address().port
+})
+
+afterEach(async () => {
+  await port.close()
+  await new Promise<void>((resolve) => sender.close(() => resolve()))
+})
+
+function fire(bytes: Uint8Array): void {
+  sender.send(bytes, port.port, '127.0.0.1')
+}
+
+/** No NUL anywhere: the address string never terminates. */
+const UNTERMINATED = new TextEncoder().encode('definitely not OSC')
+/** '/x' + ',i' with the int32 payload missing: the reader runs off the end. */
+const TRUNCATED_INT = new Uint8Array([0x2f, 0x78, 0, 0, 0x2c, 0x69, 0, 0])
+
+/** Resolve with the next value `register` produces, or reject after `ms`. */
+function within<T>(ms: number, register: (resolve: (value: T) => void) => void): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`nothing within ${ms}ms`)), ms)
+    register((value) => {
+      clearTimeout(timer)
+      resolve(value)
+    })
+  })
+}
+
+function nextMessage(address: string): Promise<DecodedMessage> {
+  return within(2000, (resolve) => {
+    const onMessage = (packet: DecodedPacket) => {
+      if ('address' in packet && packet.address === address) {
+        port.off('message', onMessage)
+        resolve(packet)
+      }
+    }
+    port.on('message', onMessage)
+  })
+}
+
+describe('OscUdpPort receive path', () => {
+  it('delivers a valid datagram that follows garbage, with no error subscriber', async () => {
+    const delivered = nextMessage('/ok')
+    fire(UNTERMINATED)
+    fire(TRUNCATED_INT)
+    fire(encodePacket({ address: '/ok', args: [1] }))
+    const msg = await delivered
+    expect(msg.args).toEqual([{ type: 'i', value: 1 }])
+  })
+
+  it('reports each undecodable datagram as an OscDecodeError carrying the sender', async () => {
+    const errors: Error[] = []
+    port.on('error', (err) => errors.push(err))
+    const delivered = nextMessage('/ok')
+    fire(UNTERMINATED)
+    fire(TRUNCATED_INT)
+    fire(encodePacket({ address: '/ok', args: [] }))
+    await delivered
+
+    expect(errors).toHaveLength(2)
+    for (const err of errors) {
+      expect(err).toBeInstanceOf(OscDecodeError)
+      const { rinfo } = err as OscDecodeError
+      expect(rinfo.address).toBe('127.0.0.1')
+      expect(rinfo.port).toBe(senderPort)
+    }
+    expect((errors[0] as OscDecodeError).rinfo.size).toBe(UNTERMINATED.byteLength)
+    expect((errors[1] as OscDecodeError).rinfo.size).toBe(TRUNCATED_INT.byteLength)
+  })
+
+  it('isolates a throwing listener: later listeners still run, the throw is reported', async () => {
+    const errors: Error[] = []
+    port.on('error', (err) => errors.push(err))
+    port.on('message', () => {
+      throw new Error('listener boom')
+    })
+    const seen = within<[DecodedPacket, RemoteInfo]>(2000, (resolve) => {
+      port.on('message', (packet, rinfo) => resolve([packet, rinfo]))
+    })
+    fire(encodePacket({ address: '/still/here', args: [] }))
+
+    const [packet, rinfo] = await seen
+    expect(packet).toEqual({ address: '/still/here', args: [] })
+    expect(rinfo.port).toBe(senderPort)
+    expect(errors).toHaveLength(1)
+    expect(errors[0]?.message).toContain('/still/here')
+    expect(errors[0]?.cause).toEqual(new Error('listener boom'))
+  })
+
+  it('survives a throwing listener with no error subscriber', async () => {
+    port.on('message', () => {
+      throw new Error('listener boom')
+    })
+    const delivered = nextMessage('/second')
+    fire(encodePacket({ address: '/first', args: [] }))
+    fire(encodePacket({ address: '/second', args: [] }))
+    expect((await delivered).address).toBe('/second')
+  })
+
+  it('survives a throwing error listener', async () => {
+    port.on('error', () => {
+      throw new Error('error-listener boom')
+    })
+    const delivered = nextMessage('/ok')
+    fire(UNTERMINATED)
+    fire(encodePacket({ address: '/ok', args: [] }))
+    expect((await delivered).address).toBe('/ok')
+  })
+
+  it('still dispatches to the next listener when one removes itself mid-dispatch', async () => {
+    const order: string[] = []
+    const selfRemoving = () => {
+      order.push('self-removing')
+      port.off('message', selfRemoving)
+    }
+    port.on('message', selfRemoving)
+    const seen = within<void>(2000, (resolve) => {
+      port.on('message', () => {
+        order.push('next')
+        resolve()
+      })
+    })
+    fire(encodePacket({ address: '/once', args: [] }))
+    await seen
+    expect(order).toEqual(['self-removing', 'next'])
+  })
+
+  it('fires a once listener exactly once', async () => {
+    let calls = 0
+    port.once('message', () => {
+      calls += 1
+    })
+    const delivered = nextMessage('/b')
+    fire(encodePacket({ address: '/a', args: [] }))
+    fire(encodePacket({ address: '/b', args: [] }))
+    await delivered
+    expect(calls).toBe(1)
+  })
+})

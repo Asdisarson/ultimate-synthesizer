@@ -124,6 +124,20 @@ describe('ScSession against real SuperCollider', () => {
     expect(quiet.analysis.silent).toBe(false)
   })
 
+  it('survives a garbage datagram and posts a dropped-OSC line', async () => {
+    // Raw bytes from sclang's own socket to the session's: no NUL, so not OSC.
+    const sent = await session.eval('~usynAddr.sendRaw(Int8Array[1, 2, 3]); "sent"')
+    expect(sent.ok).toBe(true)
+    // The eval reply rode the same socket after the garbage, so the drop is already handled.
+    expect(session.state).toBe('ready')
+    expect(session.postLog(50)).toContainEqual(
+      expect.stringMatching(
+        /^\[usyn\] dropped OSC packet from 127\.0\.0\.1:\d+ \(3 bytes\): unterminated OSC string$/,
+      ),
+    )
+    expect((await session.eval('1 + 1')).result).toBe('2')
+  })
+
   it('disposes cleanly leaving no SC processes behind', async () => {
     // capture pids before disposal via the session internals we can observe
     const { readFile } = await import('node:fs/promises')

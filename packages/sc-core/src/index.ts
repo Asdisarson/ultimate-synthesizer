@@ -56,7 +56,7 @@ export {
   type TaggedOscArg,
   TIMETAG_IMMEDIATE,
 } from './osc/types.js'
-export { OscUdpPort } from './osc/udp.js'
+export { OscDecodeError, OscUdpPort } from './osc/udp.js'
 export {
   BlockAllocator,
   BUFNUM_BASE,

@@ -9,6 +9,7 @@ import { buildBootstrap, buildSclangConf } from './lang/bootstrap.js'
 import { type EvalResult, PendingEvals } from './lang/eval-protocol.js'
 import { PostBuffer } from './lang/post-buffer.js'
 import { SclangProcess } from './lang/sclang-process.js'
+import { OscDropLog } from './osc/drop-log.js'
 import { type DecodedMessage, isDecodedBundle, numericArgs, type OscMessage } from './osc/types.js'
 import { OscUdpPort } from './osc/udp.js'
 import { type BlockAllocator, createNodeIdAllocator } from './server/allocators.js'
@@ -290,6 +291,12 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     return join(this.runDir, 'eval.scd')
   }
 
+  /** A Node-side line in the post window, alongside sclang's own output. */
+  #post(line: string): void {
+    this.#postBuffer.push(line)
+    this.emit('post', line)
+  }
+
   #sendToLang(msg: OscMessage): void {
     this.#udp.send(msg, { port: this.#langPort })
   }
@@ -304,14 +311,17 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
       this.#requestedScsynthPort ??
       (await findFreeUdpPort(SCSYNTH_PORT_SCAN_START, SCSYNTH_PORT_SCAN_END))
     this.#langPort = await findFreeUdpPort(SCLANG_PORT_SCAN_START, SCLANG_PORT_SCAN_END)
-    await this.#udp.open()
     if (!this.#udpWired) {
       // Once per session, not per boot — crash-reboots must not stack listeners.
       this.#udpWired = true
       this.#udp.on('message', (packet) => {
         if (!isDecodedBundle(packet)) this.#onOscMessage(packet)
       })
+      // Socket errors, bad datagrams and throwing listeners: posted, never fatal.
+      const dropLog = new OscDropLog((line) => this.#post(line))
+      this.#udp.on('error', (err) => dropLog.report(err))
     }
+    await this.#udp.open()
 
     const confPath = join(this.runDir, 'sclang_conf.yaml')
     await writeFile(confPath, buildSclangConf(), 'utf8')
@@ -413,8 +423,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
       }
       case '/usyn/serverdied': {
         if (!this.#disposed && this.#state === 'ready') {
-          this.#postBuffer.push('[usyn] scsynth died unexpectedly')
-          this.emit('post', '[usyn] scsynth died unexpectedly')
+          this.#post('[usyn] scsynth died unexpectedly')
         }
         break
       }

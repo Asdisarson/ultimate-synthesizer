@@ -27,8 +27,21 @@ export class TypedEmitter<T extends ListenerMap<T>> {
     return this
   }
 
+  listenerCount<K extends keyof T & string>(event: K): number {
+    return this.#emitter.listenerCount(event)
+  }
+
   protected emit<K extends keyof T & string>(event: K, ...args: Parameters<T[K]>): boolean {
     return this.#emitter.emit(event, ...args)
+  }
+
+  /**
+   * Snapshot of an event's listeners, for subclasses that call each one in
+   * isolation. Raw, so a `once` listener is its self-removing wrapper; a copy,
+   * so a listener that calls `off()` mid-dispatch can't make the next one skip.
+   */
+  protected listeners<K extends keyof T & string>(event: K): T[K][] {
+    return this.#emitter.rawListeners(event) as T[K][]
   }
 
   removeAllListeners(): this {

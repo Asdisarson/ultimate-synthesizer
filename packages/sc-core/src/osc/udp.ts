@@ -2,17 +2,36 @@ import { createSocket, type RemoteInfo, type Socket } from 'node:dgram'
 import { TypedEmitter } from '../util/typed-emitter.js'
 import { decodePacket } from './decode.js'
 import { encodePacket } from './encode.js'
-import type { DecodedPacket, OscPacket } from './types.js'
+import { type DecodedPacket, isDecodedBundle, type OscPacket } from './types.js'
 
 interface OscUdpEvents {
   message: (packet: DecodedPacket, rinfo: RemoteInfo) => void
+  /** Socket errors, undecodable datagrams (OscDecodeError) and throwing message listeners. */
   error: (err: Error) => void
+}
+
+/** A datagram that is not valid OSC. Dropped, never fatal; `rinfo` says who sent it. */
+export class OscDecodeError extends Error {
+  constructor(
+    readonly rinfo: RemoteInfo,
+    cause: unknown,
+  ) {
+    super(`undecodable OSC packet from ${rinfo.address}:${rinfo.port}: ${errorMessage(cause)}`, {
+      cause,
+    })
+    this.name = 'OscDecodeError'
+  }
 }
 
 /**
  * The single UDP socket a session owns. Always bound to an EPHEMERAL local
  * port on loopback — never a well-known port (the predecessor bound 57120,
  * sclang's own default port, and could never have coexisted with sclang).
+ *
+ * Nothing that arrives on the socket can throw out of it: anything thrown in a
+ * dgram callback is an uncaught exception that kills the Electron main process
+ * or the MCP server. Bad datagrams, throwing listeners and socket errors all
+ * go to 'error' — and are dropped if nobody subscribes.
  */
 export class OscUdpPort extends TypedEmitter<OscUdpEvents> {
   #socket: Socket | null = null
@@ -23,17 +42,16 @@ export class OscUdpPort extends TypedEmitter<OscUdpEvents> {
     const socket = createSocket('udp4')
     this.#socket = socket
     socket.on('message', (data, rinfo) => {
+      let packet: DecodedPacket
       try {
-        this.emit(
-          'message',
-          decodePacket(new Uint8Array(data.buffer, data.byteOffset, data.byteLength)),
-          rinfo,
-        )
+        packet = decodePacket(new Uint8Array(data.buffer, data.byteOffset, data.byteLength))
       } catch (err) {
-        this.emit('error', err instanceof Error ? err : new Error(String(err)))
+        this.#report(new OscDecodeError(rinfo, err))
+        return
       }
+      this.#dispatch(packet, rinfo)
     })
-    socket.on('error', (err) => this.emit('error', err))
+    socket.on('error', (err) => this.#report(err))
     await new Promise<void>((resolve, reject) => {
       socket.once('error', reject)
       socket.bind(0, '127.0.0.1', () => {
@@ -62,4 +80,30 @@ export class OscUdpPort extends TypedEmitter<OscUdpEvents> {
     this.#port = 0
     await new Promise<void>((resolve) => socket.close(() => resolve()))
   }
+
+  /** Each listener in its own try/catch: one that throws can't starve the rest. */
+  #dispatch(packet: DecodedPacket, rinfo: RemoteInfo): void {
+    for (const listener of this.listeners('message')) {
+      try {
+        listener(packet, rinfo)
+      } catch (err) {
+        const what = isDecodedBundle(packet) ? 'a bundle' : packet.address
+        this.#report(new Error(`listener threw on ${what}: ${errorMessage(err)}`, { cause: err }))
+      }
+    }
+  }
+
+  #report(err: Error): void {
+    // Node throws an 'error' emit nobody listens to — from a socket callback, fatally.
+    if (this.listenerCount('error') === 0) return
+    try {
+      this.emit('error', err)
+    } catch {
+      /* an error listener threw; nowhere left to report it */
+    }
+  }
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
 }
