@@ -5,6 +5,7 @@ import {
   RESERVED_CONTROLS,
   synthDefNames,
 } from './catalog.js'
+import { BAR_BODY, STRING_BODY, TUBE_BODY } from './defs/physical.js'
 import { SUBTRACTIVE_BODY } from './defs/subtractive.js'
 
 /**
@@ -48,6 +49,9 @@ export const INSTALL_REPLY_PREFIX = 'usyn-defs:'
 /** Hand-written bodies by SynthDef name; an engine without one is not installed yet. */
 const BODIES: Readonly<Record<string, string>> = {
   'usyn-subtractive': SUBTRACTIVE_BODY,
+  'usyn-phys-string': STRING_BODY,
+  'usyn-phys-bar': BAR_BODY,
+  'usyn-phys-tube': TUBE_BODY,
 }
 
 /** Default values of the reserved controls the rack sets on every voice. */
