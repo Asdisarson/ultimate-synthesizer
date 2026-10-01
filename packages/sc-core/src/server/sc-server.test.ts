@@ -112,3 +112,51 @@ describe('ScServer accepts packets only from the scsynth port', () => {
     expect(frames).toEqual([{ peaks: [0.25], rms: [0.125] }])
   })
 })
+
+describe('ScServer.sync', () => {
+  let session: OscUdpPort
+  let scsynth: OscUdpPort
+  let stranger: OscUdpPort
+  let server: ScServer
+
+  beforeEach(async () => {
+    session = new OscUdpPort()
+    scsynth = new OscUdpPort()
+    stranger = new OscUdpPort()
+    await Promise.all([session.open(), scsynth.open(), stranger.open()])
+    server = new ScServer(session, { host: '127.0.0.1', port: scsynth.port })
+  })
+
+  afterEach(async () => {
+    server.dispose()
+    await Promise.all([session.close(), scsynth.close(), stranger.close()])
+  })
+
+  it('resolves on the /synced that echoes its own id — not a stranger’s or another id', async () => {
+    const ids: number[] = []
+    let answered = false
+    scsynth.on('message', (packet, rinfo) => {
+      if (!('address' in packet) || packet.address !== '/sync') return
+      const id = packet.args[0]?.value as number
+      ids.push(id)
+      // A forged /synced with the right id, and scsynth's reply to someone else's /sync, first.
+      stranger.send({ address: '/synced', args: [id] }, { port: session.port })
+      scsynth.send({ address: '/synced', args: [id + 1] }, { port: rinfo.port })
+      setTimeout(() => {
+        answered = true
+        scsynth.send({ address: '/synced', args: [id] }, { port: rinfo.port })
+      }, 30)
+    })
+    await server.sync()
+    expect(answered).toBe(true)
+    answered = false
+    await server.sync()
+    expect(answered).toBe(true)
+    expect(ids).toHaveLength(2)
+    expect(ids[0]).not.toBe(ids[1])
+  })
+
+  it('rejects when scsynth never answers', async () => {
+    await expect(server.sync(50)).rejects.toThrow(/\/synced/)
+  })
+})

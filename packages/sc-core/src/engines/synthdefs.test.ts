@@ -1,0 +1,173 @@
+import { describe, expect, it } from 'vitest'
+import { ENGINES, type EngineDef, getEngine } from './catalog.js'
+import { SUBTRACTIVE_BODY } from './defs/subtractive.js'
+import {
+  buildInstallCode,
+  controlPreamble,
+  engineSynthDefs,
+  INSTALL_REPLY_PREFIX,
+  MAX_SYNTHDEF_BYTES,
+  parseInstallReply,
+  type SynthDefSource,
+} from './synthdefs.js'
+
+const ALWAYS_RESERVED = ['freq', 'gate', 'amp', 'bend', 'mod', 'out', 'pan']
+
+function balanced(code: string): boolean {
+  const pairs: Record<string, string> = { ')': '(', '}': '{', ']': '[' }
+  const stack: string[] = []
+  for (const ch of code) {
+    if (ch === '(' || ch === '{' || ch === '[') stack.push(ch)
+    else if (ch in pairs && stack.pop() !== pairs[ch]) return false
+  }
+  return stack.length === 0
+}
+
+const word = (id: string) => new RegExp(`(?<![\\w\\\\])${id}(?!\\w)`)
+
+describe('controlPreamble', () => {
+  it.each(ENGINES.map((engine) => [engine.id, engine] as const))(
+    '%s: declares a NamedControl for every catalog param and reserved control',
+    (_id, engine) => {
+      const preamble = controlPreamble(engine)
+      for (const p of engine.params) expect(preamble).toContain(`\\${p.id}.kr(`)
+      for (const id of ALWAYS_RESERVED) expect(preamble).toContain(`\\${id}.kr(`)
+    },
+  )
+
+  it('adds buf only for sample engines and the wavetable controls only for wavetable engines', () => {
+    expect(controlPreamble(getEngine('sampler'))).toContain('\\buf.kr(')
+    expect(controlPreamble(getEngine('granular'))).toContain('\\buf.kr(')
+    expect(controlPreamble(getEngine('subtractive'))).not.toContain('\\buf.kr(')
+    const wavetable = controlPreamble(getEngine('wavetable'))
+    expect(wavetable).toContain('\\tableBase.kr(')
+    expect(wavetable).toContain('\\numTables.kr(')
+    expect(controlPreamble(getEngine('fm'))).not.toContain('\\tableBase.kr(')
+  })
+
+  it('renders each control’s catalog default and the catalog bend range', () => {
+    const preamble = controlPreamble(getEngine('subtractive'))
+    expect(preamble).toContain('var cutoff = \\cutoff.kr(2000);')
+    expect(preamble).toContain('var envAmt = \\envAmt.kr(0.3);')
+    expect(preamble).toContain('var level = \\level.kr(0);')
+    expect(preamble).toContain('var gate = \\gate.kr(1);')
+    expect(preamble).toContain('var bendRange = 2;')
+  })
+
+  it('is var declarations only, so a body may still declare its own vars', () => {
+    for (const engine of ENGINES) {
+      for (const line of controlPreamble(engine).split('\n')) {
+        expect(line).toMatch(
+          /^var [a-z][A-Za-z0-9]* = (\\[a-z][A-Za-z0-9]*\.kr\(-?[\d.e-]+\)|[\d.]+);$/,
+        )
+      }
+    }
+  })
+
+  it('refuses a param id that is not a plain sclang identifier', () => {
+    const subtractive = getEngine('subtractive')
+    const withParam = (id: string): EngineDef => ({
+      ...subtractive,
+      params: [{ ...(subtractive.params[0] as EngineDef['params'][number]), id }],
+    })
+    expect(() => controlPreamble(withParam('pi'))).toThrow(/pi/)
+    expect(() => controlPreamble(withParam('Cutoff'))).toThrow(/Cutoff/)
+    expect(() => controlPreamble(withParam('bad-id'))).toThrow(/bad-id/)
+    expect(() => controlPreamble(withParam('freq'))).toThrow(/freq/)
+  })
+})
+
+describe('engineSynthDefs', () => {
+  const defs = engineSynthDefs()
+
+  it('generates the subtractive engine’s SynthDef', () => {
+    expect(defs.map((def) => def.name)).toContain('usyn-subtractive')
+    const subtractive = defs.find((def) => def.name === 'usyn-subtractive') as SynthDefSource
+    expect(subtractive.engine).toBe('subtractive')
+    expect(subtractive.code.startsWith('SynthDef("usyn-subtractive", {')).toBe(true)
+  })
+
+  it.each(engineSynthDefs().map((def) => [def.name, def] as const))(
+    '%s: every catalog param is a NamedControl; frees itself; reads bend and mod',
+    (_name, def) => {
+      for (const p of getEngine(def.engine).params) expect(def.code).toContain(`\\${p.id}.kr(`)
+      expect(def.code).toContain('doneAction: 2')
+      expect(def.code).toMatch(word('bend'))
+      expect(def.code).toMatch(word('mod'))
+      expect(def.code).not.toContain('${')
+      expect(balanced(def.code)).toBe(true)
+    },
+  )
+})
+
+describe('the subtractive body', () => {
+  it('uses every param and the bend, mod, gate, amp, pan and out controls — no dead knob', () => {
+    const ids = [...getEngine('subtractive').params.map((p) => p.id), ...ALWAYS_RESERVED]
+    for (const id of ids) expect(SUBTRACTIVE_BODY).toMatch(word(id))
+    expect(SUBTRACTIVE_BODY).toMatch(word('bendRange'))
+  })
+
+  it('reads controls through the preamble’s vars, never a backslash symbol', () => {
+    // A TS string turns `\noise` into a newline + "oise": symbols belong to the generator.
+    expect(SUBTRACTIVE_BODY).not.toContain('\\')
+  })
+
+  it('clips the filter below Nyquist (a runaway RLPF emits NaN the limiter cannot catch)', () => {
+    expect(SUBTRACTIVE_BODY).toMatch(/\.clip\(20, SampleRate\.ir \* 0\.45\)/)
+  })
+})
+
+describe('buildInstallCode', () => {
+  const defs: SynthDefSource[] = [
+    { name: 'usyn-a', engine: 'subtractive', code: 'SynthDef("usyn-a", { Out.ar(0, 0) })' },
+    { name: 'usyn-b', engine: 'fm', code: 'SynthDef("usyn-b", { Out.ar(0, 0) })' },
+  ]
+  const code = buildInstallCode(defs)
+
+  it('builds and adds every def, each inside its own try', () => {
+    for (const def of defs) expect(code).toContain(`install.("${def.name}", { ${def.code} });`)
+    expect(code).toContain('try {')
+    expect(code).toContain('def.add')
+  })
+
+  it('refuses a def too large for /d_recv instead of letting .add write it to disk', () => {
+    expect(MAX_SYNTHDEF_BYTES).toBe(16_383)
+    expect(code).toContain('size = def.asBytes.size;')
+    expect(code).toContain(`if(size >= ${MAX_SYNTHDEF_BYTES})`)
+  })
+
+  it('adds synchronously in the eval, so a Node /sync after the reply is a barrier', () => {
+    // sc-reply-facts fact 3, case C: an .add inside fork/defer escapes the barrier.
+    for (const deferral of ['fork', 'defer', '.sync', 'Routine', 'waitForBoot', '.wait']) {
+      expect(code).not.toContain(deferral)
+    }
+  })
+
+  it('answers with the reply prefix and the failures', () => {
+    expect(code.trimEnd().endsWith(`"${INSTALL_REPLY_PREFIX}" ++ failures.join("\\n")`)).toBe(true)
+    expect(balanced(code)).toBe(true)
+  })
+})
+
+describe('parseInstallReply', () => {
+  const defs = ['usyn-a', 'usyn-b']
+
+  it('reads an empty failure list as every def installed', () => {
+    expect(parseInstallReply(INSTALL_REPLY_PREFIX, defs)).toEqual([])
+  })
+
+  it('reads one failure per line as def <tab> message', () => {
+    const reply = `${INSTALL_REPLY_PREFIX}usyn-b\tERROR: Message 'ar' not understood.\nusyn-a\ttoo large`
+    expect(parseInstallReply(reply, defs)).toEqual([
+      { def: 'usyn-b', error: "ERROR: Message 'ar' not understood." },
+      { def: 'usyn-a', error: 'too large' },
+    ])
+  })
+
+  it('fails every def when the reply is not an install reply', () => {
+    expect(parseInstallReply('2', defs)).toEqual([
+      { def: 'usyn-a', error: 'unexpected install reply: 2' },
+      { def: 'usyn-b', error: 'unexpected install reply: 2' },
+    ])
+  })
+})

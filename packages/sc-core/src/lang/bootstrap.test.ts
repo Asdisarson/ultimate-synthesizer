@@ -1,5 +1,18 @@
 import { describe, expect, it } from 'vitest'
+import { ENGINES_GROUP, engineGroupIds } from '../server/layout.js'
 import { buildBootstrap, buildSclangConf } from './bootstrap.js'
+
+/** The body of an `~name = { … };` assignment in the generated bootstrap. */
+function sclangFunction(code: string, name: string): string {
+  const start = code.indexOf(`${name} = {`)
+  if (start === -1) throw new Error(`${name} not found`)
+  let depth = 0
+  for (let i = code.indexOf('{', start); i < code.length; i++) {
+    if (code[i] === '{') depth++
+    else if (code[i] === '}' && --depth === 0) return code.slice(start, i + 1)
+  }
+  throw new Error(`${name} is unterminated`)
+}
 
 describe('buildBootstrap', () => {
   const code = buildBootstrap({
@@ -37,6 +50,7 @@ describe('buildBootstrap', () => {
       '/usyn/ready',
       '/usyn/eval',
       '/usyn/master',
+      '/usyn/recstarted',
       '/usyn/recdone',
       '/usyn/serverdied',
     ]) {
@@ -46,8 +60,8 @@ describe('buildBootstrap', () => {
 
   it('sends the token as the first argument of every reply to Node', () => {
     const sends = code.match(/nodeAddr\.sendMsg\([^\n]*/g) ?? []
-    // ready, master, recdone, serverdied, and eval's ok / error / syntax-error replies
-    expect(sends).toHaveLength(7)
+    // ready, master, recstarted, recdone, serverdied, and eval's ok / error / syntax-error replies
+    expect(sends).toHaveLength(8)
     for (const send of sends) {
       expect(send).toMatch(/^nodeAddr\.sendMsg\('\/usyn\/[a-z]+', token[,)]/)
     }
@@ -63,8 +77,62 @@ describe('buildBootstrap', () => {
     expect(code).toContain('s.recSampleFormat = "float"')
   })
 
-  it('respawns the master chain via ServerTree so CmdPeriod cannot kill metering', () => {
-    expect(code).toContain('ServerTree.add(~usynSpawnMaster)')
+  it('rebuilds the node tree via ServerTree so CmdPeriod cannot kill the engines or metering', () => {
+    expect(code).toContain('ServerTree.add(~usynSpawnTree)')
+    expect(code).not.toContain('~usynSpawnMaster')
+    // Spawned by hand first, then registered: boot runs ServerTree too, so the
+    // other order would spawn the tree twice.
+    expect(code.indexOf('~usynSpawnTree.value;')).toBeGreaterThan(-1)
+    expect(code.indexOf('~usynSpawnTree.value;')).toBeLessThan(
+      code.indexOf('ServerTree.add(~usynSpawnTree)'),
+    )
+  })
+
+  it('spawns the engines parent after group 1 and the engine groups inside it, in rail order', () => {
+    const children = engineGroupIds()
+      .map((id) => `, ${id}, 1, ${ENGINES_GROUP}`)
+      .join('')
+    expect(sclangFunction(code, '~usynSpawnTree')).toContain(
+      `server.sendMsg('/g_new', ${ENGINES_GROUP}, 3, 1${children});`,
+    )
+  })
+
+  it('reports the tree only after scsynth has it: groups, master at the root tail, sync, /usyn/master', () => {
+    const tree = sclangFunction(code, '~usynSpawnTree')
+    const order = [
+      "server.sendMsg('/g_new'",
+      'Synth.tail(RootNode(server), "usyn-master"',
+      'server.sync;',
+      "nodeAddr.sendMsg('/usyn/master', token, ~usynMaster.nodeID, era)",
+    ].map((step) => tree.indexOf(step))
+    expect(order.every((index) => index > -1)).toBe(true)
+    expect(order).toEqual([...order].sort((a, b) => a - b))
+  })
+
+  it('stamps /usyn/master with the CmdPeriod era it was built in, read before anything is sent', () => {
+    const tree = sclangFunction(code, '~usynSpawnTree')
+    expect(tree).toContain('var era = CmdPeriod.era;')
+    expect(tree.indexOf('var era = CmdPeriod.era;')).toBeLessThan(
+      tree.indexOf("server.sendMsg('/g_new'"),
+    )
+  })
+
+  it('sizes the server for the engines: 256 wire buffers, 64 MB real-time memory', () => {
+    expect(code).toContain('opts.numWireBufs = 256;')
+    expect(code).toContain('opts.memSize = 65536;')
+  })
+
+  it('reports the resource dir (home of the default sample) in /usyn/ready', () => {
+    expect(code).toContain(
+      "nodeAddr.sendMsg('/usyn/ready', token, s.addr.port, s.pid ? -1, ~usynMaster.nodeID, Platform.resourceDir);",
+    )
+  })
+
+  it('tells Node the recording has started, before it can report done', () => {
+    const record = code.slice(code.indexOf('OSCdef(\\usynRecord'), code.indexOf("'/usyn/record')"))
+    const started = record.indexOf("nodeAddr.sendMsg('/usyn/recstarted', token, id)")
+    expect(started).toBeGreaterThan(-1)
+    expect(started).toBeLessThan(record.indexOf("nodeAddr.sendMsg('/usyn/recdone'"))
   })
 
   it('escapes special characters in injected strings', () => {

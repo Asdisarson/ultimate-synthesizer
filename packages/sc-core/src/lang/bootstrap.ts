@@ -1,3 +1,4 @@
+import { ENGINES_GROUP, engineGroupIds } from '../server/layout.js'
 import { escapeScString } from './eval-protocol.js'
 
 /**
@@ -13,9 +14,10 @@ import { escapeScString } from './eval-protocol.js'
  *   → sclang: /usyn/evalfile [token, id]              interpret the scratch eval file
  *   → sclang: /usyn/record   [token, id, path, dur]   record master output to WAV
  *   → sclang: /usyn/shutdown [token]                  graceful quit
- *   ← Node:   /usyn/ready    [token, scsynthPort, scsynthPid, masterNodeId]
+ *   ← Node:   /usyn/ready    [token, scsynthPort, scsynthPid, masterNodeId, resourceDir]
  *   ← Node:   /usyn/eval     [token, id, ok, text]
- *   ← Node:   /usyn/master   [token, nodeId]          master respawned (boot + after CmdPeriod)
+ *   ← Node:   /usyn/master   [token, nodeId, era]     node tree (re)built: boot + after CmdPeriod
+ *   ← Node:   /usyn/recstarted [token, id]            the recorder is running
  *   ← Node:   /usyn/recdone  [token, id, path]
  *   ← Node:   /usyn/serverdied [token]
  *   ← Node:   /usyn/meter    [nodeId, replyId, peak/rms pairs]  (scsynth → notified client)
@@ -24,6 +26,14 @@ import { escapeScString } from './eval-protocol.js'
  * and incoming OSC strings intern as sclang Symbols forever — a fixed file
  * path interns exactly once. Syntax errors don't raise in sclang (`.compile`
  * returns nil), so the wrapper reports them explicitly.
+ *
+ * `~usynSpawnTree` builds the node tree of server/layout.ts — the engines
+ * parent after group 1, one child group per engine, `usyn-master` at the root
+ * tail — on boot and, via ServerTree, after every CmdPeriod. It syncs before it
+ * sends `/usyn/master`, so that message means "the tree is on the server"; its
+ * `era` is CmdPeriod.era as the rebuild began, so Node can tell the rebuild
+ * that follows a given CmdPeriod from an earlier one still in flight (a Node
+ * `/sync` can't: ServerTree runs in an AppClock fork).
  */
 export interface BootstrapParams {
   readonly nodePort: number
@@ -37,6 +47,11 @@ export function buildBootstrap(params: BootstrapParams): string {
   const { nodePort, scsynthPort, numOutputChannels } = params
   const token = escapeScString(params.token)
   const evalFilePath = escapeScString(params.evalFilePath)
+  // One /g_new: the parent after group 1 (addAfter = 3), each engine group at its tail (1).
+  const treeGroups = [
+    `${ENGINES_GROUP}, 3, 1`,
+    ...engineGroupIds().map((id) => `${id}, 1, ${ENGINES_GROUP}`),
+  ].join(', ')
   return `(
 var nodeAddr = NetAddr("127.0.0.1", ${nodePort});
 var token = "${token}";
@@ -81,7 +96,10 @@ OSCdef(\\usynRecord, { |msg|
       // def sync) can take time under load, and reporting done before the WAV
       // is closed hands the analyzer a half-written file.
       while { Server.default.recorder.isRecording.not and: { startWait < 10 } } {
-        0.05.wait; startWait = startWait + 0.05;
+        0.01.wait; startWait = startWait + 0.01;
+      };
+      if(Server.default.recorder.isRecording) {
+        nodeAddr.sendMsg('/usyn/recstarted', token, id);
       };
       while { Server.default.recorder.isRecording and: { stopWait < (dur + 10) } } {
         0.1.wait; stopWait = stopWait + 0.1;
@@ -102,15 +120,22 @@ OSCdef(\\usynShutdown, { |msg|
   };
 }, '/usyn/shutdown').permanent_(true);
 
-~usynSpawnMaster = {
-  ~usynMaster = Synth.tail(RootNode(Server.default), "usyn-master", [\\volumeDb, ~usynVolumeDb]);
-  nodeAddr.sendMsg('/usyn/master', token, ~usynMaster.nodeID);
+~usynSpawnTree = {
+  var era = CmdPeriod.era;
+  var server = Server.default;
+  server.sendMsg('/g_new', ${treeGroups});
+  ~usynMaster = Synth.tail(RootNode(server), "usyn-master", [\\volumeDb, ~usynVolumeDb]);
+  server.sync;
+  nodeAddr.sendMsg('/usyn/master', token, ~usynMaster.nodeID, era);
 };
 
 opts = ServerOptions.new;
 opts.numOutputBusChannels = numOut;
 opts.numInputBusChannels = 0;
 opts.maxLogins = 4;
+// Additive's 32 partials outgrow the default 64 wire buffers; delay lines need RT memory (KB).
+opts.numWireBufs = 256;
+opts.memSize = 65536;
 opts.bindAddress = "127.0.0.1";
 Server.default = Server(\\usyn, NetAddr("127.0.0.1", ${scsynthPort}), opts);
 s = Server.default;
@@ -136,9 +161,9 @@ s.waitForBoot({
       Out.ar(0, Pan2.ar(sig, pan));
     }).add;
     s.sync;
-    ~usynSpawnMaster.value;
-    ServerTree.add(~usynSpawnMaster);
-    nodeAddr.sendMsg('/usyn/ready', token, s.addr.port, s.pid ? -1, ~usynMaster.nodeID);
+    ~usynSpawnTree.value;
+    ServerTree.add(~usynSpawnTree);
+    nodeAddr.sendMsg('/usyn/ready', token, s.addr.port, s.pid ? -1, ~usynMaster.nodeID, Platform.resourceDir);
   };
 });
 )`

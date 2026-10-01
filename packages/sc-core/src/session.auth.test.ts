@@ -1,9 +1,11 @@
 import { type ChildProcess, spawn } from 'node:child_process'
 import { createSocket, type Socket } from 'node:dgram'
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { readFileSync } from 'node:fs'
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { engineSynthDefs, INSTALL_REPLY_PREFIX } from './engines/synthdefs.js'
 import { decodePacket } from './osc/decode.js'
 import { encodePacket } from './osc/encode.js'
 import { type DecodedMessage, isDecodedBundle, type OscMessage } from './osc/types.js'
@@ -63,16 +65,28 @@ const STATUS = (numUGens: number): OscMessage => ({
   args: [1, numUGens, 1, 2, 2, 0.5, 1.0, 48000, 48000],
 })
 
-/** Answers /notify and /status like scsynth. `beforeStatus` runs first; the reply follows a beat later. */
+/**
+ * Answers /notify, /status and /sync like scsynth. `beforeStatus` runs first;
+ * the status reply follows a beat later. `received` logs every address in order.
+ */
 class FakeScsynth {
   readonly socket = new OscUdpPort()
+  readonly received: string[] = []
   beforeStatus: (() => void) | null = null
 
   async open(): Promise<this> {
     await this.socket.open()
     this.socket.on('message', (packet, from) => {
       if (isDecodedBundle(packet)) return
-      if (packet.address === '/notify') {
+      this.received.push(packet.address)
+      if (packet.address === '/sync') {
+        this.socket.send(
+          { address: '/synced', args: [packet.args[0]?.value as number] },
+          {
+            port: from.port,
+          },
+        )
+      } else if (packet.address === '/notify') {
         this.socket.send({ address: '/done', args: ['/notify'] }, { port: from.port })
       } else if (packet.address === '/status') {
         const hook = this.beforeStatus
@@ -137,15 +151,63 @@ class Peer {
   }
 }
 
-/** Plays sclang on `peer`: answers evals with "2" and exits the fake process on shutdown. */
-function actAsSclang(peer: Peer, spawned: Spawned): void {
+/** An eval reply: ok flag + text, as sclang's /usyn/eval carries them. */
+type EvalReply = readonly [0 | 1, string]
+
+interface SclangScript {
+  /** The reply to the boot's SynthDef install eval. Default: everything installed. */
+  readonly install?: EvalReply
+  /** The reply to any other eval (its code is the scratch file). Default: [1, "2"]. */
+  readonly evalReply?: (code: string) => EvalReply
+}
+
+/** A silent, valid 16-bit mono WAV — what the fake "records". */
+function silentWav(frames = 4800): Uint8Array {
+  const buf = new Uint8Array(44 + frames * 2)
+  const view = new DataView(buf.buffer)
+  const ascii = (offset: number, text: string) => {
+    for (let i = 0; i < text.length; i++) buf[offset + i] = text.charCodeAt(i)
+  }
+  ascii(0, 'RIFF')
+  view.setUint32(4, 36 + frames * 2, true)
+  ascii(8, 'WAVE')
+  ascii(12, 'fmt ')
+  view.setUint32(16, 16, true)
+  view.setUint16(20, 1, true)
+  view.setUint16(22, 1, true)
+  view.setUint32(24, 48000, true)
+  view.setUint32(28, 96000, true)
+  view.setUint16(32, 2, true)
+  view.setUint16(34, 16, true)
+  ascii(36, 'data')
+  view.setUint32(40, frames * 2, true)
+  return buf
+}
+
+/**
+ * Plays sclang on `peer`: answers evals (reading the scratch file, so the
+ * boot's install eval gets an install reply), "records" (recstarted, a silent
+ * WAV, recdone) and exits the fake process on shutdown.
+ */
+function actAsSclang(peer: Peer, spawned: Spawned, script: SclangScript = {}): void {
   peer.onMessage = (msg, fromPort) => {
-    if (msg.address === '/usyn/evalfile' && msg.args[0]?.value === spawned.token) {
-      void peer.send(
-        { address: '/usyn/eval', args: [spawned.token, msg.args[1]?.value as string, 1, '2'] },
-        fromPort,
-      )
-    } else if (msg.address === '/usyn/shutdown' && msg.args[0]?.value === spawned.token) {
+    if (msg.args[0]?.value !== spawned.token) return
+    const id = msg.args[1]?.value as string
+    if (msg.address === '/usyn/evalfile') {
+      const code = readFileSync(join(dir, 'run', 'eval.scd'), 'utf8')
+      const [ok, text] = code.includes(INSTALL_REPLY_PREFIX)
+        ? (script.install ?? [1, INSTALL_REPLY_PREFIX])
+        : (script.evalReply?.(code) ?? [1, '2'])
+      void peer.send({ address: '/usyn/eval', args: [spawned.token, id, ok, text] }, fromPort)
+    } else if (msg.address === '/usyn/record') {
+      const path = msg.args[2]?.value as string
+      void (async () => {
+        await peer.send({ address: '/usyn/recstarted', args: [spawned.token, id] }, fromPort)
+        await mkdir(dirname(path), { recursive: true })
+        await writeFile(path, silentWav())
+        await peer.send({ address: '/usyn/recdone', args: [spawned.token, id, path] }, fromPort)
+      })()
+    } else if (msg.address === '/usyn/shutdown') {
       killQuietly(spawned.pid)
     }
   }
@@ -213,18 +275,29 @@ async function bootFake(scsynth: FakeScsynth, bootTimeoutMs = 5000) {
   return { created, next, session: () => session }
 }
 
+const RESOURCE_DIR = '/Applications/SuperCollider.app/Contents/Resources'
+
 const ready = (spawned: Spawned, scsynthPort: number, scsynthPid = -1): OscMessage => ({
   address: '/usyn/ready',
-  args: [spawned.token, scsynthPort, scsynthPid, 1000],
+  args: [spawned.token, scsynthPort, scsynthPid, 1000, RESOURCE_DIR],
 })
 
-/** Boot through a genuine handshake from the requested port. */
-async function bootReady(scsynth: FakeScsynth) {
+/**
+ * Boot through a genuine handshake from the requested port. `attach` sees the
+ * session before it is ready (as ScSession.create's own attach would).
+ */
+async function bootReady(
+  scsynth: FakeScsynth,
+  script: SclangScript = {},
+  attach?: (booting: ScSession) => void,
+) {
   const boot = await bootFake(scsynth)
   const spawned = await boot.next()
+  const booting = boot.session()
+  if (booting && attach) attach(booting)
   const lang = await Peer.bind(spawned.requestedPort)
   if (!lang) throw new Error(`requested lang port ${spawned.requestedPort} is taken`)
-  actAsSclang(lang, spawned)
+  actAsSclang(lang, spawned, script)
   await lang.send(ready(spawned, scsynth.port), spawned.nodePort)
   const session = await boot.created
   return { session, spawned, lang, boot }
@@ -328,7 +401,8 @@ describe('ScSession authenticates sclang→Node OSC', () => {
     await session.dispose()
 
     expect(squatter.received).toEqual([])
-    expect(lang.addresses()).toEqual(['/usyn/evalfile', '/usyn/shutdown'])
+    // The boot's SynthDef install eval, the test's eval, the graceful quit.
+    expect(lang.addresses()).toEqual(['/usyn/evalfile', '/usyn/evalfile', '/usyn/shutdown'])
   })
 
   it('never sends the token to the requested port when boot fails before /usyn/ready', async () => {
@@ -372,4 +446,178 @@ describe('ScSession authenticates sclang→Node OSC', () => {
     await genuine
     expect(masters).toEqual([6])
   }, 15_000)
+})
+
+/**
+ * The boot handshake after /usyn/ready — SynthDef install, the boot-time
+ * master, the resource dir — and the node-tree rebuild after stopAll, on the
+ * same fake sclang/scsynth (no SC).
+ */
+describe('ScSession boot: SynthDef install, node tree, recording', () => {
+  const installedDefs = engineSynthDefs().map((def) => def.name)
+
+  it('installs the engine SynthDefs in one eval, then /sync, before it reports ready', async () => {
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const evals: string[] = []
+    let syncsBeforeInstallReply = -1
+    const { session } = await bootReady(scsynth, {
+      get install(): EvalReply {
+        syncsBeforeInstallReply = scsynth.received.filter((a) => a === '/sync').length
+        return [1, INSTALL_REPLY_PREFIX]
+      },
+      evalReply: (code) => {
+        evals.push(code)
+        return [1, '2']
+      },
+    })
+    const installCode = readFileSync(join(dir, 'run', 'eval.scd'), 'utf8')
+
+    expect(session.state).toBe('ready')
+    expect(session.synthDefFailures).toEqual([])
+    expect(installCode).toContain('install.("usyn-subtractive", { SynthDef("usyn-subtractive", {')
+    expect(evals).toEqual([]) // the install was the boot's only eval
+    // The barrier follows the install reply and completes before ready.
+    expect(syncsBeforeInstallReply).toBe(0)
+    expect(scsynth.received.filter((a) => a === '/sync')).toHaveLength(1)
+  })
+
+  it('reports a def that fails to build by name — and the boot still reaches ready', async () => {
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const posts: string[] = []
+    const { session } = await bootReady(
+      scsynth,
+      {
+        install: [
+          1,
+          `${INSTALL_REPLY_PREFIX}usyn-subtractive\tERROR: Message 'ar' not understood.`,
+        ],
+      },
+      (booting) => booting.on('post', (line) => posts.push(line)),
+    )
+    expect(session.state).toBe('ready')
+    expect(session.synthDefFailures).toEqual([
+      { def: 'usyn-subtractive', error: "ERROR: Message 'ar' not understood." },
+    ])
+    expect(posts).toContain(
+      "[usyn] SynthDef usyn-subtractive failed to install: ERROR: Message 'ar' not understood.",
+    )
+  })
+
+  it('fails every def when the install eval itself fails — still ready, no 90 s timeout', async () => {
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const { session } = await bootReady(scsynth, {
+      install: [0, 'syntax error — see the post log for details'],
+    })
+    expect(session.state).toBe('ready')
+    expect(session.synthDefFailures).toEqual(
+      installedDefs.map((def) => ({
+        def,
+        error: 'syntax error — see the post log for details',
+      })),
+    )
+    // Nothing reached the server, so there is nothing to wait for.
+    expect(scsynth.received).not.toContain('/sync')
+  })
+
+  it('fails the boot when sclang dies during the install, instead of reporting ready', async () => {
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const boot = await bootFake(scsynth)
+    const spawned = await boot.next()
+    const lang = await Peer.bind(spawned.requestedPort)
+    if (!lang) throw new Error('requested lang port taken')
+    lang.onMessage = (msg) => {
+      if (msg.address === '/usyn/evalfile') killQuietly(spawned.pid) // dies mid-install
+    }
+    await lang.send(ready(spawned, scsynth.port), spawned.nodePort)
+    await expect(boot.created).rejects.toThrow(/sclang exited during boot/)
+  })
+
+  it('emits master for the boot-time tree, once, after ready', async () => {
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const masters: { nodeId: number; state: SessionState }[] = []
+    let session: ScSession | null = null
+    await bootReady(scsynth, {}, (booting) => {
+      session = booting
+      booting.on('master', (nodeId) => {
+        masters.push({ nodeId, state: (session as ScSession).state })
+      })
+    })
+    expect(masters).toEqual([{ nodeId: 1000, state: 'ready' }])
+  })
+
+  it('reads the resource dir (home of the default sample) from /usyn/ready', async () => {
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const { session } = await bootReady(scsynth)
+    expect(session.resourceDir).toBe(RESOURCE_DIR)
+  })
+
+  it('stopAll resolves once the tree of its own CmdPeriod is back — not an older one', async () => {
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    let answered: () => void = () => {}
+    const cmdPeriodAnswered = new Promise<void>((resolve) => {
+      answered = resolve
+    })
+    const { session, spawned, lang } = await bootReady(scsynth, {
+      // CmdPeriod.run; CmdPeriod.era → the era this CmdPeriod ended.
+      evalReply: (code) => {
+        if (!code.includes('CmdPeriod.run')) return [1, '2']
+        answered()
+        return [1, '3']
+      },
+    })
+    const masters: number[] = []
+    session.on('master', (nodeId) => masters.push(nodeId))
+    const master = (nodeId: number, era: number) =>
+      lang.send({ address: '/usyn/master', args: [spawned.token, nodeId, era] }, spawned.nodePort)
+    let stopped = false
+    const stopping = session.stopAll().then(() => {
+      stopped = true
+    })
+
+    // Rebuilds from earlier CmdPeriods (era 2) still in flight — one lands before
+    // the eval reply, one after stopAll is already waiting. Neither is ours.
+    await master(1001, 2)
+    await cmdPeriodAnswered
+    await beat()
+    await master(1002, 2)
+    await beat()
+    await beat()
+    expect(stopped).toBe(false)
+
+    await master(1003, 3)
+    await stopping
+    expect(masters).toEqual([1001, 1002, 1003])
+  })
+
+  it('stopAll rejects when the tree never comes back', async () => {
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const { session } = await bootReady(scsynth, {
+      evalReply: (code) => (code.includes('CmdPeriod.run') ? [1, '1'] : [1, '2']),
+    })
+    await expect(session.stopAll(200)).rejects.toThrow(/node tree/)
+  })
+
+  it('record calls onStarted when the recorder runs, before it resolves', async () => {
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const { session } = await bootReady(scsynth)
+    const order: string[] = []
+    const recording = session
+      .record({ seconds: 0.1, name: 'started-test', onStarted: () => order.push('started') })
+      .then((result) => {
+        order.push('done')
+        return result
+      })
+    const { analysis } = await recording
+    expect(order).toEqual(['started', 'done'])
+    expect(analysis.silent).toBe(true)
+  })
 })

@@ -1,10 +1,14 @@
+import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { analyzeWavFile } from './audio/analyze.js'
+import { ENGINE_IDS } from './engines/catalog.js'
+import { numericArgs, type OscArg } from './osc/types.js'
 import { OscUdpPort } from './osc/udp.js'
-import type { MeterFrame } from './server/sc-server.js'
+import { ENGINES_GROUP, engineGroupId, engineGroupIds } from './server/layout.js'
+import { ADD_TO_HEAD, type MeterFrame, ScServer } from './server/sc-server.js'
 import { isPidAlive, ScSession } from './session.js'
 
 /**
@@ -18,6 +22,13 @@ let session: ScSession
 let sclangPid: number | undefined
 let scsynthPid: number | null = null
 let postsBeforeReady = 0
+/** Every 'master' the session announced, from the boot on. */
+const masters: number[] = []
+/** A second scsynth client, registered for notifications: sees /n_go, answers /g_queryTree. */
+let probeSocket: OscUdpPort
+let probe: ScServer
+/** Probe voices: inside Node's ad-hoc block, far above what the session allocates. */
+let nextProbeNode = 1_499_000_000
 
 beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'usyn-integration-'))
@@ -31,15 +42,77 @@ beforeAll(async () => {
       booting.on('post', () => {
         posts += 1
       })
+      booting.on('master', (nodeId) => masters.push(nodeId))
     },
   )
   postsBeforeReady = posts
+  probeSocket = new OscUdpPort()
+  await probeSocket.open()
+  probe = new ScServer(probeSocket, { host: '127.0.0.1', port: session.scsynthPort })
+  await probe.notify()
 })
 
 afterAll(async () => {
+  if (probe) {
+    await probe
+      .request(
+        { address: '/notify', args: [0] },
+        '/done',
+        3000,
+        (r) => r.args[0]?.value === '/notify',
+      )
+      .catch(() => {})
+    probe.dispose()
+    await probeSocket.close()
+  }
   await session?.dispose()
   await rm(dir, { recursive: true, force: true })
 })
+
+interface TreeNode {
+  readonly id: number
+  /** null for a synth. */
+  readonly children: TreeNode[] | null
+}
+
+/** The server's node tree, from `/g_queryTree 0` (no controls: `[flag, id, n, (id, n …)…]`). */
+async function queryTree(): Promise<TreeNode> {
+  const reply = await probe.request({ address: '/g_queryTree', args: [0, 0] }, '/g_queryTree.reply')
+  const values = numericArgs(reply)
+  let i = 1
+  const read = (): TreeNode => {
+    const id = values[i++] as number
+    const count = values[i++] as number
+    if (count < 0) return { id, children: null }
+    return { id, children: Array.from({ length: count }, read) }
+  }
+  return read()
+}
+
+const childIds = (node: TreeNode | undefined) => (node?.children ?? []).map((child) => child.id)
+
+/** The tree of server/layout.ts: group 1 → ENGINES (7 engine groups) → … → master at the root tail. */
+async function expectEngineTree(master: number): Promise<TreeNode> {
+  const root = await queryTree()
+  const top = childIds(root)
+  expect(top[top.indexOf(1) + 1]).toBe(ENGINES_GROUP)
+  expect(top.indexOf(master)).toBeGreaterThan(top.indexOf(ENGINES_GROUP))
+  const engines = root.children?.find((node) => node.id === ENGINES_GROUP)
+  expect(childIds(engines)).toEqual(engineGroupIds())
+  for (const group of engines?.children ?? []) expect(group.children).not.toBeNull()
+  return root
+}
+
+/** `/s_new` a voice into `group` from the probe; resolves with its `/n_go` [id, parent, …]. */
+async function spawnInto(group: number, params: Record<string, number>): Promise<number[]> {
+  const nodeId = nextProbeNode++
+  const args: OscArg[] = ['usyn-subtractive', nodeId, ADD_TO_HEAD, group]
+  for (const [key, value] of Object.entries(params)) args.push(key, value)
+  const go = await probe.request({ address: '/s_new', args }, '/n_go', 3000, (reply) => {
+    return reply.args[0]?.value === nodeId
+  })
+  return numericArgs(go)
+}
 
 describe('ScSession against real SuperCollider', () => {
   it('boots to ready with a live scsynth', async () => {
@@ -52,6 +125,29 @@ describe('ScSession against real SuperCollider', () => {
 
   it('streams boot output to a listener attached before create resolves', () => {
     expect(postsBeforeReady).toBeGreaterThanOrEqual(1)
+  })
+
+  it('installs every engine SynthDef during boot: the failure list is empty', () => {
+    expect(session.synthDefFailures).toEqual([])
+  })
+
+  it('announces the boot-time tree, and builds it: group 1 → ENGINES → master at the root tail', async () => {
+    expect(masters).toHaveLength(1)
+    const root = await expectEngineTree(masters[0] as number)
+    expect(childIds(root).at(-1)).toBe(masters[0])
+  })
+
+  it('reports SuperCollider’s resource dir, where the default sample lives', () => {
+    expect(session.resourceDir).not.toBeNull()
+    expect(existsSync(join(session.resourceDir as string, 'sounds', 'a11wlk01.wav'))).toBe(true)
+  })
+
+  it('/s_new into each engine group gets /n_go there', async () => {
+    for (const engine of ENGINE_IDS) {
+      const [nodeId, parent] = await spawnInto(engineGroupId(engine), { amp: 0 })
+      expect(parent).toBe(engineGroupId(engine))
+      probe.nFree(nodeId as number)
+    }
   })
 
   it('evaluates sclang and returns the result over OSC', async () => {
@@ -125,6 +221,46 @@ describe('ScSession against real SuperCollider', () => {
     // master respawned by ServerTree: still at least one synth alive
     const status = await session.status()
     expect(status.numSynths).toBeGreaterThanOrEqual(1)
+  })
+
+  it('stopAll returns with the tree rebuilt: /s_new into each engine group gets /n_go at once', async () => {
+    await spawnInto(engineGroupId('subtractive'), { amp: 0 })
+    const before = masters.length
+    await session.stopAll()
+    // Resolved by THIS CmdPeriod's /usyn/master, so the new tree is already there.
+    expect(masters.length).toBe(before + 1)
+    for (const engine of ENGINE_IDS) {
+      const [nodeId, parent] = await spawnInto(engineGroupId(engine), { amp: 0 })
+      expect(parent).toBe(engineGroupId(engine))
+      probe.nFree(nodeId as number)
+    }
+    await expectEngineTree(masters.at(-1) as number)
+  })
+
+  it('recstarted arrives before recdone; a subtractive voice started on it is heard, recorder after master', async () => {
+    const started: { at?: number; voice?: Promise<number[]>; tree?: Promise<TreeNode> } = {}
+    const { analysis } = await session.record({
+      seconds: 1,
+      name: 'subtractive-test',
+      onStarted: () => {
+        started.at = Date.now()
+        started.voice = spawnInto(engineGroupId('subtractive'), { freq: 220, amp: 0.05 })
+        started.tree = queryTree()
+      },
+    })
+    const doneAt = Date.now()
+    const [voice] = (await started.voice) ?? []
+    if (voice !== undefined) probe.nFree(voice)
+
+    expect(started.at).toBeDefined()
+    expect(started.at as number).toBeLessThan(doneAt)
+    expect(analysis.silent).toBe(false)
+    expect(analysis.rmsDb).toBeGreaterThan(-50)
+    expect(analysis.clipped).toBe(false)
+    expect(Number.isFinite(analysis.peak)).toBe(true)
+    // Server.record puts its recorder at the root tail, right after the master.
+    const top = childIds(await started.tree)
+    expect(top.at(-2)).toBe(masters.at(-1))
   })
 
   it('sets master volume over the direct OSC fast path', async () => {

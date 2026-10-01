@@ -16,6 +16,7 @@ export {
   writeLockfile,
 } from './discovery/lockfile.js'
 export { KNOB_WINDOW_MS, ParamCoalescer } from './engines/param-coalescer.js'
+export type { SynthDefFailure } from './engines/synthdefs.js'
 export {
   type NodeIdSource,
   RELEASE_GATE,
@@ -68,6 +69,7 @@ export {
   NODE_ID_BASE,
   VOICE_NODE_ID_BASE,
 } from './server/allocators.js'
+export { ENGINES_GROUP, engineGroupId, engineGroupIds } from './server/layout.js'
 export {
   ADD_TO_HEAD,
   ADD_TO_TAIL,
@@ -82,6 +84,7 @@ export {
   defaultAppSupportDir,
   isPidAlive,
   type RecordingResult,
+  type RecordOptions,
   ScSession,
   type ScSessionEvents,
   type ScSessionOptions,

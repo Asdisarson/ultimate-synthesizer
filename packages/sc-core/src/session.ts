@@ -5,6 +5,12 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { getSystemErrorMap } from 'node:util'
 import { analyzeWavFile, type WavAnalysis } from './audio/analyze.js'
+import {
+  buildInstallCode,
+  engineSynthDefs,
+  parseInstallReply,
+  type SynthDefFailure,
+} from './engines/synthdefs.js'
 import { findSclang } from './find-sc.js'
 import { buildBootstrap, buildSclangConf } from './lang/bootstrap.js'
 import { type EvalResult, PendingEvals } from './lang/eval-protocol.js'
@@ -55,11 +61,22 @@ export interface SynthHandle {
   free(): void
 }
 
+export interface RecordOptions {
+  readonly seconds: number
+  readonly name?: string
+  /** Called once the recorder is running (`/usyn/recstarted`) — start the notes to capture here. */
+  readonly onStarted?: () => void
+}
+
 export interface ScSessionEvents {
   state: (state: SessionState, detail?: string) => void
   post: (line: string) => void
   status: (status: ServerStatus) => void
   meter: (meter: MeterFrame) => void
+  /**
+   * The node tree (engine groups + `usyn-master`) is on the server: once per
+   * boot, right after `ready`, and again after every CmdPeriod rebuild.
+   */
   master: (nodeId: number) => void
 }
 
@@ -75,11 +92,25 @@ const SCLANG_PORT_SCAN_END = 57230
 const SCLANG_DEFAULT_PORT = 57120
 
 const MAX_REBOOT_ATTEMPTS = 3
+/** Building + sending every engine SynthDef; far below the boot timeout, so a hang is reported. */
+const INSTALL_EVAL_TIMEOUT_MS = 30_000
+const INSTALL_SYNC_TIMEOUT_MS = 10_000
+/** How long stopAll waits for ServerTree to rebuild the node tree after CmdPeriod. */
+const TREE_REBUILD_TIMEOUT_MS = 10_000
 
 interface PendingRecording {
   resolve: (path: string) => void
   reject: (err: Error) => void
   timer: NodeJS.Timeout
+  onStarted?: () => void
+}
+
+/** A stopAll waiting for the tree rebuilt in (at least) its CmdPeriod's era. */
+interface TreeWaiter {
+  readonly era: number
+  readonly resolve: () => void
+  readonly reject: (err: Error) => void
+  readonly timer: NodeJS.Timeout
 }
 
 /**
@@ -100,6 +131,11 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
   #postBuffer = new PostBuffer()
   #nodeIds: BlockAllocator = createNodeIdAllocator()
   #masterNodeId: number | null = null
+  /** CmdPeriod.era of the newest node tree sclang reported; a fresh sclang starts at 0. */
+  #treeEra = 0
+  #treeWaiters = new Set<TreeWaiter>()
+  #synthDefFailures: readonly SynthDefFailure[] = []
+  #resourceDir: string | null = null
   #scsynthPid: number | null = null
   #desiredVolumeDb = 0
   #rebootAttempts = 0
@@ -167,6 +203,16 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     return this.#desiredVolumeDb
   }
 
+  /** Engine SynthDefs this boot could not install (empty = every engine is playable). */
+  get synthDefFailures(): readonly SynthDefFailure[] {
+    return this.#synthDefFailures
+  }
+
+  /** SuperCollider's resource dir (`Platform.resourceDir`) — `sounds/a11wlk01.wav` lives here. */
+  get resourceDir(): string | null {
+    return this.#resourceDir
+  }
+
   lastStatus(): ServerStatus | null {
     return this.#server?.lastStatus ?? null
   }
@@ -182,8 +228,13 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
    */
   eval(code: string, timeoutMs = 10_000): Promise<EvalResult> {
     this.#assertReady()
+    return this.#queueEval(code, timeoutMs, 'ready')
+  }
+
+  /** Queue an eval that runs only if the session is still `during` when its turn comes. */
+  #queueEval(code: string, timeoutMs: number, during: SessionState): Promise<EvalResult> {
     const run = this.#evalQueue.then(async (): Promise<EvalResult> => {
-      if (this.#state !== 'ready') {
+      if (this.#state !== during) {
         return { ok: false, error: `session is ${this.#state}`, durationMs: 0 }
       }
       const id = randomUUID()
@@ -196,10 +247,17 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     return run
   }
 
-  /** CmdPeriod: free all nodes, stop patterns. The master chain respawns via ServerTree. */
-  async stopAll(): Promise<void> {
-    const result = await this.eval('CmdPeriod.run')
+  /**
+   * CmdPeriod: free all nodes, stop patterns. Resolves once ServerTree has
+   * rebuilt the node tree (engine groups + master) for THIS CmdPeriod — its
+   * `/usyn/master` carries the era — so a voice can be spawned right away.
+   */
+  async stopAll(timeoutMs = TREE_REBUILD_TIMEOUT_MS): Promise<void> {
+    const result = await this.eval('CmdPeriod.run; CmdPeriod.era')
     if (!result.ok) throw new Error(result.error ?? 'CmdPeriod failed')
+    const era = Number(result.result)
+    if (!Number.isInteger(era)) throw new Error(`unexpected CmdPeriod.era: ${result.result}`)
+    await this.#treeRebuilt(era, timeoutMs)
   }
 
   setMasterVolume(db: number): void {
@@ -232,7 +290,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
   }
 
   /** Record the master output to WAV and analyze it — how a caller "hears" the result. */
-  async record(opts: { seconds: number; name?: string }): Promise<RecordingResult> {
+  async record(opts: RecordOptions): Promise<RecordingResult> {
     this.#assertReady()
     const seconds = Math.max(0.1, Math.min(60, opts.seconds))
     const safeName = (opts.name ?? `rec-${Date.now()}`).replace(/[^\w.-]/g, '_')
@@ -247,7 +305,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
         },
         (seconds + 15) * 1000,
       )
-      this.#pendingRecordings.set(id, { resolve, reject, timer })
+      this.#pendingRecordings.set(id, { resolve, reject, timer, onStarted: opts.onStarted })
     })
 
     this.#sendToLang({
@@ -272,6 +330,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     this.#server?.dispose()
     this.#pendingEvals.rejectAll('session disposed')
     this.#rejectRecordings(new Error('session disposed'))
+    this.#rejectTreeWaiters(new Error('session disposed'))
 
     const proc = this.#proc
     if (proc && !proc.exited) {
@@ -404,6 +463,9 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     const [serverPort, scsynthPid, masterNodeId] = ready.map(numberValue)
     this.#scsynthPid = scsynthPid !== undefined && scsynthPid > 0 ? scsynthPid : null
     this.#masterNodeId = masterNodeId ?? null
+    this.#treeEra = 0
+    const resourceDir = ready[3]?.value
+    this.#resourceDir = typeof resourceDir === 'string' ? resourceDir : null
 
     const server = new ScServer(this.#udp, {
       host: '127.0.0.1',
@@ -415,6 +477,12 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     await server.notify()
     await server.status()
     server.startPolling(500)
+    this.#synthDefFailures = await this.#installSynthDefs(server)
+    // An exit mid-boot doesn't reboot (#onSclangExit) — fail the boot, never report ready.
+    if (proc.exited) throw new Error('sclang exited during boot (while installing SynthDefs)')
+    for (const { def, error } of this.#synthDefFailures) {
+      this.#post(`[usyn] SynthDef ${def} failed to install: ${error}`)
+    }
 
     await writeFile(
       this.#pidsPath(),
@@ -424,6 +492,70 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
 
     this.#rebootAttempts = 0
     this.#setState('ready')
+    // The boot-time /usyn/master lands before /usyn/ready and is dropped (the
+    // port isn't proven yet); ready carries its node id, so announce it here.
+    if (this.#masterNodeId !== null) this.#applyMaster(this.#masterNodeId)
+  }
+
+  /**
+   * Every engine SynthDef, in one eval that `.add`s synchronously, then a Node
+   * `/sync` — the barrier for those `/d_recv`s (sc-reply-facts fact 3). A def
+   * that fails comes back by name; the boot carries on to ready either way.
+   */
+  async #installSynthDefs(server: ScServer): Promise<SynthDefFailure[]> {
+    const defs = engineSynthDefs()
+    if (defs.length === 0) return []
+    const names = defs.map((def) => def.name)
+    const failAll = (error: string) => names.map((def) => ({ def, error }))
+    const result = await this.#queueEval(buildInstallCode(defs), INSTALL_EVAL_TIMEOUT_MS, 'booting')
+    if (!result.ok) return failAll(result.error ?? 'install eval failed')
+    const failures = parseInstallReply(result.result ?? '', names)
+    if (failures.length === names.length) return failures
+    try {
+      await server.sync(INSTALL_SYNC_TIMEOUT_MS)
+    } catch (err) {
+      return failAll(`scsynth did not confirm the install: ${errorText(err)}`)
+    }
+    return failures
+  }
+
+  /** A (re)built node tree: track its master, restore the volume, and announce it. */
+  #applyMaster(nodeId: number): void {
+    this.#masterNodeId = nodeId
+    if (this.#desiredVolumeDb !== 0) {
+      this.#server?.nSet(nodeId, { volumeDb: this.#desiredVolumeDb })
+    }
+    this.emit('master', nodeId)
+  }
+
+  /** Resolves once a tree built in CmdPeriod era `era` (or later) has been reported. */
+  #treeRebuilt(era: number, timeoutMs: number): Promise<void> {
+    if (this.#treeEra >= era) return Promise.resolve()
+    return new Promise((resolve, reject) => {
+      const waiter: TreeWaiter = {
+        era,
+        resolve: () => {
+          clearTimeout(waiter.timer)
+          this.#treeWaiters.delete(waiter)
+          resolve()
+        },
+        reject: (err) => {
+          clearTimeout(waiter.timer)
+          this.#treeWaiters.delete(waiter)
+          reject(err)
+        },
+        timer: setTimeout(() => {
+          waiter.reject(
+            new Error(`the node tree was not rebuilt within ${timeoutMs}ms of CmdPeriod`),
+          )
+        }, timeoutMs),
+      }
+      this.#treeWaiters.add(waiter)
+    })
+  }
+
+  #rejectTreeWaiters(err: Error): void {
+    for (const waiter of [...this.#treeWaiters]) waiter.reject(err)
   }
 
   /** sclang's replies. Anything not authenticated as sclang's (lang-auth.ts) is dropped here. */
@@ -454,13 +586,29 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
         break
       }
       case '/usyn/master': {
-        const nodeId = args[0]?.value
-        if (typeof nodeId === 'number') {
-          this.#masterNodeId = nodeId
-          if (this.#desiredVolumeDb !== 0) {
-            this.#server?.nSet(nodeId, { volumeDb: this.#desiredVolumeDb })
+        const [nodeId, era] = args
+        if (typeof nodeId?.value === 'number') {
+          if (typeof era?.value === 'number' && era.value > this.#treeEra) {
+            this.#treeEra = era.value
           }
-          this.emit('master', nodeId)
+          this.#applyMaster(nodeId.value)
+          for (const waiter of [...this.#treeWaiters]) {
+            if (this.#treeEra >= waiter.era) waiter.resolve()
+          }
+        }
+        break
+      }
+      case '/usyn/recstarted': {
+        const id = args[0]?.value
+        const pending = typeof id === 'string' ? this.#pendingRecordings.get(id) : undefined
+        const onStarted = pending?.onStarted
+        if (pending && onStarted) {
+          pending.onStarted = undefined
+          try {
+            onStarted()
+          } catch (err) {
+            this.#post(`[usyn] record onStarted threw: ${errorText(err)}`)
+          }
         }
         break
       }
@@ -505,6 +653,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
   #onSclangExit(code: number | null): void {
     this.#pendingEvals.rejectAll(`sclang exited (code ${code})`)
     this.#rejectRecordings(new Error(`sclang exited (code ${code})`))
+    this.#rejectTreeWaiters(new Error(`sclang exited (code ${code})`))
     this.#server?.dispose()
     this.#server = null
     this.#proc = null
@@ -570,6 +719,10 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
 function describeSystemError(err: NodeJS.ErrnoException): string {
   const known = err.errno === undefined ? undefined : getSystemErrorMap().get(err.errno)
   return known ? `${known[1]} (${known[0]})` : err.message
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
 }
 
 function numberValue(arg: TaggedOscArg): number | undefined {

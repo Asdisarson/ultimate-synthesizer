@@ -67,8 +67,15 @@ return peak/RMS/pitch analysis. Claude hears what it makes.
   sclang as token-authenticated OSC to its own UDP port; eval code travels via a scratch
   file (no UDP size limit, no symbol-interning leak); results return over OSC. stdout is
   a display-only post stream.
-- **CmdPeriod-safe:** control OSCdefs are `permanent`; the master chain (volume + limiter +
-  `SendPeakRMS` meters) respawns via `ServerTree`.
+- **CmdPeriod-safe:** control OSCdefs are `permanent`; the node tree respawns via
+  `ServerTree` — an `ENGINES` group after group 1 holding one group per engine (constant
+  ids from 999 990 000, `sc-core/src/server/layout.ts`), then the master chain (volume +
+  limiter + `SendPeakRMS` meters) at the root tail. `stopAll` resolves once that rebuild is
+  on the server.
+- **Engine SynthDefs** are a generated NamedControl preamble (one control per catalog
+  param) plus a hand-written body; the session installs them in one eval after
+  `/usyn/ready`, then `/sync`s from Node before it reports ready. Failures are listed by
+  name (`session.synthDefFailures`), not a boot timeout.
 - **Ports:** scsynth scans from 57117 (57110 left for a user-launched SC IDE); sclang gets
   an explicit port from 57200+; local UDP is always ephemeral (never 57120 — that's
   sclang's own default port); the WS control server tries 47110, and the lockfile at
@@ -78,7 +85,7 @@ return peak/RMS/pitch analysis. Claude hears what it makes.
 ## Security notes
 
 - **Inbound OSC is authenticated.** Any local process can send datagrams to the session
-  socket, so Node accepts sclang's replies (`/usyn/ready|eval|master|recdone|serverdied`)
+  socket, so Node accepts sclang's replies (`/usyn/ready|eval|master|recstarted|recdone|serverdied`)
   only from `127.0.0.1`, only from the port sclang proved it holds, and only with the
   per-session token as the first argument. Replies and meters from scsynth are accepted
   from the scsynth port only.

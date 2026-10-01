@@ -76,6 +76,7 @@ interface ScServerEvents {
 export class ScServer extends TypedEmitter<ScServerEvents> {
   #pollTimer: NodeJS.Timeout | null = null
   #lastStatus: ServerStatus | null = null
+  #nextSyncId = 1
   #meterListener: (packet: DecodedPacket, from: OscSender) => void
 
   constructor(
@@ -137,6 +138,21 @@ export class ScServer extends TypedEmitter<ScServerEvents> {
       '/done',
       3000,
       (reply) => reply.args[0]?.value === '/notify',
+    )
+  }
+
+  /**
+   * `/sync` → `/synced`: resolves once scsynth has completed every asynchronous
+   * command it received before this one — from any client, including a
+   * `/d_recv` sclang sent before an eval reply (sc-reply-facts fact 3).
+   */
+  async sync(timeoutMs = 5000): Promise<void> {
+    const id = this.#nextSyncId++
+    await this.request(
+      { address: '/sync', args: [id] },
+      '/synced',
+      timeoutMs,
+      (reply) => reply.args[0]?.value === id,
     )
   }
 
