@@ -4,6 +4,9 @@ import { decodePacket } from './decode.js'
 import { encodePacket } from './encode.js'
 import { type DecodedPacket, isDecodedBundle, type OscPacket } from './types.js'
 
+/** Who sent a datagram — the part of dgram's RemoteInfo that authentication checks. */
+export type OscSender = Pick<RemoteInfo, 'address' | 'port'>
+
 interface OscUdpEvents {
   message: (packet: DecodedPacket, rinfo: RemoteInfo) => void
   /** Socket errors, undecodable datagrams (OscDecodeError) and throwing message listeners. */

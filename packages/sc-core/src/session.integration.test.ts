@@ -1,8 +1,9 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { analyzeWavFile } from './audio/analyze.js'
+import { OscUdpPort } from './osc/udp.js'
 import type { MeterFrame } from './server/sc-server.js'
 import { isPidAlive, ScSession } from './session.js'
 
@@ -149,6 +150,37 @@ describe('ScSession against real SuperCollider', () => {
       ),
     )
     expect((await session.eval('1 + 1')).result).toBe('2')
+  })
+
+  it('ignores forged sclang and scsynth replies from a stranger socket', async () => {
+    const bootstrap = await readFile(join(dir, 'run', 'bootstrap.scd'), 'utf8')
+    const token = /var token = "([^"]+)";/.exec(bootstrap)?.[1] as string
+    const nodePort = Number(/var nodeAddr = NetAddr\("127\.0\.0\.1", (\d+)\);/.exec(bootstrap)?.[1])
+    const stranger = new OscUdpPort()
+    await stranger.open()
+    const tone = session.playTestTone(440, 0.2)
+    try {
+      // Hijack the master node id — with the token (as if leaked) and without.
+      stranger.send({ address: '/usyn/master', args: [token, 999_999] }, { port: nodePort })
+      stranger.send({ address: '/usyn/master', args: [999_998] }, { port: nodePort })
+      // Race scsynth's genuine reply with a forged one (scsynth answers on its next block).
+      const pending = session.status()
+      stranger.send(
+        { address: '/status.reply', args: [1, 0, 0, 0, 0, 0, 0, 12_345, 12_345] },
+        { port: nodePort },
+      )
+      expect((await pending).sampleRate).toBeGreaterThan(22_000)
+      // Still the real master: the fast-path volume still attenuates.
+      session.setMasterVolume(-30)
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      const { analysis } = await session.record({ seconds: 1, name: 'forged-test' })
+      expect(analysis.silent).toBe(false)
+      expect(analysis.rmsDb).toBeLessThan(-30)
+    } finally {
+      session.setMasterVolume(0)
+      tone.release()
+      await stranger.close()
+    }
   })
 
   it('disposes cleanly leaving no SC processes behind', async () => {

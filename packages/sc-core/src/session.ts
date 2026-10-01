@@ -8,11 +8,17 @@ import { analyzeWavFile, type WavAnalysis } from './audio/analyze.js'
 import { findSclang } from './find-sc.js'
 import { buildBootstrap, buildSclangConf } from './lang/bootstrap.js'
 import { type EvalResult, PendingEvals } from './lang/eval-protocol.js'
+import { acceptLangMessage } from './lang/lang-auth.js'
 import { PostBuffer } from './lang/post-buffer.js'
 import { SclangProcess } from './lang/sclang-process.js'
 import { OscDropLog } from './osc/drop-log.js'
-import { type DecodedMessage, isDecodedBundle, numericArgs, type OscMessage } from './osc/types.js'
-import { OscUdpPort } from './osc/udp.js'
+import {
+  type DecodedMessage,
+  isDecodedBundle,
+  type OscMessage,
+  type TaggedOscArg,
+} from './osc/types.js'
+import { type OscSender, OscUdpPort } from './osc/udp.js'
 import { type BlockAllocator, createNodeIdAllocator } from './server/allocators.js'
 import {
   ADD_TO_HEAD,
@@ -100,7 +106,15 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
   #disposed = false
   #evalQueue: Promise<unknown> = Promise.resolve()
   #token = randomUUID()
-  #langPort = 0
+  /** The -u port sclang is told to bind; chosen afresh on every (re)boot. */
+  #requestedLangPort = 0
+  /**
+   * The port sclang proved it holds: learned from this boot's token-verified
+   * /usyn/ready (sclang silently falls back to -u + 1…9 when -u is taken).
+   * Null until then — nothing is sent to sclang, and only /usyn/ready accepted.
+   */
+  #langPort: number | null = null
+  #onReady: ((payload: readonly TaggedOscArg[]) => void) | null = null
   #scsynthPort = 0
   #udpWired = false
 
@@ -261,12 +275,16 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
 
     const proc = this.#proc
     if (proc && !proc.exited) {
-      try {
-        this.#sendToLang({ address: '/usyn/shutdown', args: [this.#token] })
-      } catch {
-        /* socket already closed */
+      // Graceful quit only via a port sclang proved it holds; before /usyn/ready
+      // (a failed or timed-out boot) the requested port may be someone else's.
+      if (this.#langPort !== null) {
+        try {
+          this.#sendToLang({ address: '/usyn/shutdown', args: [this.#token] })
+        } catch {
+          /* socket already closed */
+        }
+        await waitForExit(proc, 3000)
       }
-      await waitForExit(proc, 3000)
       proc.kill()
     }
     if (this.#scsynthPid !== null && isPidAlive(this.#scsynthPid)) {
@@ -307,7 +325,9 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     this.emit('post', line)
   }
 
+  /** Every message to sclang carries the token, so it only ever goes to the port sclang proved it holds. */
   #sendToLang(msg: OscMessage): void {
+    if (this.#langPort === null) throw new Error('sclang has not proved its port yet')
     this.#udp.send(msg, { port: this.#langPort })
   }
 
@@ -320,12 +340,13 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     this.#scsynthPort =
       this.#requestedScsynthPort ??
       (await findFreeUdpPort(SCSYNTH_PORT_SCAN_START, SCSYNTH_PORT_SCAN_END))
-    this.#langPort = await findFreeUdpPort(SCLANG_PORT_SCAN_START, SCLANG_PORT_SCAN_END)
+    this.#langPort = null
+    this.#requestedLangPort = await findFreeUdpPort(SCLANG_PORT_SCAN_START, SCLANG_PORT_SCAN_END)
     if (!this.#udpWired) {
       // Once per session, not per boot — crash-reboots must not stack listeners.
       this.#udpWired = true
-      this.#udp.on('message', (packet) => {
-        if (!isDecodedBundle(packet)) this.#onOscMessage(packet)
+      this.#udp.on('message', (packet, from) => {
+        if (!isDecodedBundle(packet)) this.#onOscMessage(packet, from)
       })
       // Socket errors, bad datagrams and throwing listeners: posted, never fatal.
       const dropLog = new OscDropLog((line) => this.#post(line))
@@ -352,7 +373,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
       sclangPath: this.sclangPath,
       confPath,
       bootstrapPath,
-      langPort: this.#langPort,
+      langPort: this.#requestedLangPort,
       cwd: this.runDir,
     })
     this.#proc = proc
@@ -362,10 +383,11 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     })
     proc.on('exit', (code) => this.#onSclangExit(code))
 
-    // Ready = the bootstrap booted scsynth and sent /usyn/ready. An early
-    // sclang exit (compile failure, bad config) rejects instead of hanging.
-    const readyMsg = await Promise.race([
-      this.#waitForOsc('/usyn/ready', this.bootTimeoutMs),
+    // Ready = the bootstrap booted scsynth and sent a token-verified
+    // /usyn/ready. An early sclang exit (compile failure, bad config) rejects
+    // instead of hanging.
+    const ready = await Promise.race([
+      this.#waitForReady(this.bootTimeoutMs),
       new Promise<never>((_, reject) => {
         proc.once('exit', (code, startError) => {
           if (startError) {
@@ -379,7 +401,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
       }),
     ])
 
-    const [serverPort, scsynthPid, masterNodeId] = numericArgs(readyMsg)
+    const [serverPort, scsynthPid, masterNodeId] = ready.map(numberValue)
     this.#scsynthPid = scsynthPid !== undefined && scsynthPid > 0 ? scsynthPid : null
     this.#masterNodeId = masterNodeId ?? null
 
@@ -404,17 +426,35 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     this.#setState('ready')
   }
 
-  #onOscMessage(msg: DecodedMessage): void {
+  /** sclang's replies. Anything not authenticated as sclang's (lang-auth.ts) is dropped here. */
+  #onOscMessage(msg: DecodedMessage, from: OscSender): void {
+    const peer = {
+      token: this.#token,
+      requestedPort: this.#requestedLangPort,
+      langPort: this.#langPort,
+    }
+    if (!acceptLangMessage(msg, from, peer)) return
+    // args[0] is the token; every payload follows it.
+    const [, ...args] = msg.args
     switch (msg.address) {
+      case '/usyn/ready': {
+        // The first verified ready of a boot pins sclang's real port. (The
+        // boot-time /usyn/master lands just before it and is dropped — ready
+        // carries the master node id itself.)
+        if (this.#langPort !== null) break
+        this.#langPort = from.port
+        this.#onReady?.(args)
+        break
+      }
       case '/usyn/eval': {
-        const [id, ok, text] = msg.args
+        const [id, ok, text] = args
         if (typeof id?.value === 'string') {
           this.#pendingEvals.resolve(id.value, ok?.value === 1, String(text?.value ?? ''))
         }
         break
       }
       case '/usyn/master': {
-        const nodeId = msg.args[0]?.value
+        const nodeId = args[0]?.value
         if (typeof nodeId === 'number') {
           this.#masterNodeId = nodeId
           if (this.#desiredVolumeDb !== 0) {
@@ -425,7 +465,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
         break
       }
       case '/usyn/recdone': {
-        const [id, path] = msg.args
+        const [id, path] = args
         if (typeof id?.value === 'string') {
           const pending = this.#pendingRecordings.get(id.value)
           if (pending) {
@@ -447,24 +487,18 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     }
   }
 
-  #waitForOsc(address: string, timeoutMs: number): Promise<DecodedMessage> {
+  /** The payload (after the token) of this boot's first token-verified /usyn/ready. */
+  #waitForReady(timeoutMs: number): Promise<readonly TaggedOscArg[]> {
     return new Promise((resolve, reject) => {
-      const onMessage = (packet: DecodedMessage | { timetag: bigint }) => {
-        if (isDecodedBundle(packet as never)) return
-        const msg = packet as DecodedMessage
-        if (msg.address !== address) return
-        cleanup()
-        resolve(msg)
-      }
       const timer = setTimeout(() => {
-        cleanup()
-        reject(new Error(`timed out after ${timeoutMs}ms waiting for ${address}`))
+        this.#onReady = null
+        reject(new Error(`timed out after ${timeoutMs}ms waiting for /usyn/ready`))
       }, timeoutMs)
-      const cleanup = () => {
+      this.#onReady = (payload) => {
         clearTimeout(timer)
-        this.#udp.off('message', onMessage)
+        this.#onReady = null
+        resolve(payload)
       }
-      this.#udp.on('message', onMessage)
     })
   }
 
@@ -475,6 +509,8 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     this.#server = null
     this.#proc = null
     this.#masterNodeId = null
+    // The port died with sclang; anyone may hold it now.
+    this.#langPort = null
     if (this.#disposed || this.#state === 'booting') return
 
     if (this.#rebootAttempts < MAX_REBOOT_ATTEMPTS) {
@@ -534,6 +570,10 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
 function describeSystemError(err: NodeJS.ErrnoException): string {
   const known = err.errno === undefined ? undefined : getSystemErrorMap().get(err.errno)
   return known ? `${known[1]} (${known[0]})` : err.message
+}
+
+function numberValue(arg: TaggedOscArg): number | undefined {
+  return typeof arg.value === 'number' ? arg.value : undefined
 }
 
 export function isPidAlive(pid: number): boolean {

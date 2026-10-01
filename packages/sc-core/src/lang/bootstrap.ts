@@ -5,16 +5,19 @@ import { escapeScString } from './eval-protocol.js'
  * passed to sclang as its file argument — sclang executes it after the class
  * library compiles and stays resident. SC 3.14's terminal client ignores piped
  * stdin entirely (verified empirically), so ALL control flows over OSC to
- * sclang's own UDP port, authenticated by a per-session token:
+ * sclang's own UDP port, authenticated by a per-session token — in BOTH
+ * directions. Node accepts a reply only from loopback, from the port sclang
+ * proved it holds, with the token first (lang-auth.ts); meters come from
+ * scsynth and are accepted from the scsynth port only (ScServer):
  *
  *   → sclang: /usyn/evalfile [token, id]              interpret the scratch eval file
  *   → sclang: /usyn/record   [token, id, path, dur]   record master output to WAV
  *   → sclang: /usyn/shutdown [token]                  graceful quit
- *   ← Node:   /usyn/ready    [scsynthPort, scsynthPid, masterNodeId]
- *   ← Node:   /usyn/eval     [id, ok, text]
- *   ← Node:   /usyn/master   [nodeId]                 master respawned (boot + after CmdPeriod)
- *   ← Node:   /usyn/recdone  [id, path]
- *   ← Node:   /usyn/serverdied
+ *   ← Node:   /usyn/ready    [token, scsynthPort, scsynthPid, masterNodeId]
+ *   ← Node:   /usyn/eval     [token, id, ok, text]
+ *   ← Node:   /usyn/master   [token, nodeId]          master respawned (boot + after CmdPeriod)
+ *   ← Node:   /usyn/recdone  [token, id, path]
+ *   ← Node:   /usyn/serverdied [token]
  *   ← Node:   /usyn/meter    [nodeId, replyId, peak/rms pairs]  (scsynth → notified client)
  *
  * Eval code travels via the scratch file (not OSC args): no UDP size ceiling,
@@ -53,14 +56,14 @@ OSCdef(\\usynEvalFile, { |msg|
       code = File.readAllString(evalPath);
       func = code.compile;
       if(func.isNil) {
-        nodeAddr.sendMsg('/usyn/eval', id, 0, "syntax error — see the post log for details");
+        nodeAddr.sendMsg('/usyn/eval', token, id, 0, "syntax error — see the post log for details");
       } {
         result = func.value;
-        nodeAddr.sendMsg('/usyn/eval', id, 1, result.asString.keep(8000));
+        nodeAddr.sendMsg('/usyn/eval', token, id, 1, result.asString.keep(8000));
       };
     } { |err|
       emsg = if(err.respondsTo(\\errorString)) { err.errorString } { err.asString };
-      nodeAddr.sendMsg('/usyn/eval', id, 0, emsg.asString.keep(8000));
+      nodeAddr.sendMsg('/usyn/eval', token, id, 0, emsg.asString.keep(8000));
     };
   };
 }, '/usyn/evalfile').permanent_(true);
@@ -84,7 +87,7 @@ OSCdef(\\usynRecord, { |msg|
         0.1.wait; stopWait = stopWait + 0.1;
       };
       0.3.wait;
-      nodeAddr.sendMsg('/usyn/recdone', id, path);
+      nodeAddr.sendMsg('/usyn/recdone', token, id, path);
     };
   };
 }, '/usyn/record').permanent_(true);
@@ -101,7 +104,7 @@ OSCdef(\\usynShutdown, { |msg|
 
 ~usynSpawnMaster = {
   ~usynMaster = Synth.tail(RootNode(Server.default), "usyn-master", [\\volumeDb, ~usynVolumeDb]);
-  nodeAddr.sendMsg('/usyn/master', ~usynMaster.nodeID);
+  nodeAddr.sendMsg('/usyn/master', token, ~usynMaster.nodeID);
 };
 
 opts = ServerOptions.new;
@@ -114,7 +117,7 @@ s = Server.default;
 s.recHeaderFormat = "wav";
 s.recSampleFormat = "float";
 
-ServerQuit.add({ nodeAddr.sendMsg('/usyn/serverdied') });
+ServerQuit.add({ nodeAddr.sendMsg('/usyn/serverdied', token) });
 
 s.waitForBoot({
   fork {
@@ -135,7 +138,7 @@ s.waitForBoot({
     s.sync;
     ~usynSpawnMaster.value;
     ServerTree.add(~usynSpawnMaster);
-    nodeAddr.sendMsg('/usyn/ready', s.addr.port, s.pid ? -1, ~usynMaster.nodeID);
+    nodeAddr.sendMsg('/usyn/ready', token, s.addr.port, s.pid ? -1, ~usynMaster.nodeID);
   };
 });
 )`

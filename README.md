@@ -74,6 +74,24 @@ return peak/RMS/pitch analysis. Claude hears what it makes.
   `~/Library/Application Support/ultimate-synthesizer/run/control.json` is the source of
   truth. WS upgrades require the lockfile token and reject any browser `Origin`.
 
+## Security notes
+
+- **Inbound OSC is authenticated.** Any local process can send datagrams to the session
+  socket, so Node accepts sclang's replies (`/usyn/ready|eval|master|recdone|serverdied`)
+  only from `127.0.0.1`, only from the port sclang proved it holds, and only with the
+  per-session token as the first argument. Replies and meters from scsynth are accepted
+  from the scsynth port only.
+- **sclang's port is learned, not assumed.** When its `-u` port is taken, sclang silently
+  binds one of the next nine. Node learns the real port from the token-verified
+  `/usyn/ready` and sends nothing to sclang before that. A boot that fails or times out
+  before `/usyn/ready` kills sclang without the graceful `/usyn/shutdown`. That way the
+  token never reaches whoever holds the requested port.
+- **sclang can't be bound to loopback.** SuperCollider 3.14.1 has no bind-address option
+  (`sclang -h` offers only `-u <port>`), and its socket listens on all interfaces
+  (`*:<port>`). On the network side, the token guard on its control OSCdefs is the only
+  protection. The token never leaves loopback. scsynth itself binds `127.0.0.1`.
+  Evidence: `docs/research/sc-reply-facts.md` on the `research/sc-reply-facts` branch.
+
 ## Roadmap
 
 Phased build: **P2** seven synthesis engines (subtractive, FM, wavetable, additive, sampler,

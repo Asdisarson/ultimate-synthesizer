@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest'
-import type { DecodedMessage } from '../osc/types.js'
-import { parseMeter, parseStatusReply } from './sc-server.js'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { DecodedMessage, OscMessage } from '../osc/types.js'
+import { OscUdpPort } from '../osc/udp.js'
+import { type MeterFrame, parseMeter, parseStatusReply, ScServer } from './sc-server.js'
 
 function msg(address: string, values: (number | string)[]): DecodedMessage {
   return {
@@ -46,5 +47,68 @@ describe('parseMeter', () => {
       rms: [0.2],
     })
     expect(parseMeter(msg('/usyn/meter', [1001, 3]))).toEqual({ peaks: [], rms: [] })
+  })
+})
+
+/**
+ * Real loopback sockets, no SC: `scsynth` is the server's target, `stranger`
+ * is any other local process. Each case sends the forgery FIRST, then the
+ * genuine packet — a filter-less ScServer would take the forgery.
+ */
+describe('ScServer accepts packets only from the scsynth port', () => {
+  let session: OscUdpPort
+  let scsynth: OscUdpPort
+  let stranger: OscUdpPort
+  let server: ScServer
+
+  beforeEach(async () => {
+    session = new OscUdpPort()
+    scsynth = new OscUdpPort()
+    stranger = new OscUdpPort()
+    await Promise.all([session.open(), scsynth.open(), stranger.open()])
+    server = new ScServer(session, { host: '127.0.0.1', port: scsynth.port })
+  })
+
+  afterEach(async () => {
+    server.dispose()
+    await Promise.all([session.close(), scsynth.close(), stranger.close()])
+  })
+
+  const statusReply = (numUGens: number): OscMessage => ({
+    address: '/status.reply',
+    args: [1, numUGens, 3, 2, 5, 0.1, 0.2, 48000, 48000.5],
+  })
+
+  it('ignores a forged /status.reply from a stranger port', async () => {
+    scsynth.on('message', (packet, rinfo) => {
+      if (!('address' in packet) || packet.address !== '/status') return
+      stranger.send(statusReply(666), { port: session.port })
+      // A beat later, so the forgery is first in line on the session socket.
+      setTimeout(() => scsynth.send(statusReply(7), { port: rinfo.port }), 20)
+    })
+    const status = await server.status()
+    expect(status.numUGens).toBe(7)
+    expect(server.lastStatus?.numUGens).toBe(7)
+  })
+
+  it('ignores a forged /usyn/meter from a stranger port', async () => {
+    const frames: MeterFrame[] = []
+    const genuine = new Promise<void>((resolve) => {
+      server.on('meter', (frame) => {
+        frames.push(frame)
+        if (frame.peaks[0] === 0.25) resolve()
+      })
+    })
+    stranger.send({ address: '/usyn/meter', args: [1000, 3, 0.99, 0.9] }, { port: session.port })
+    setTimeout(
+      () =>
+        scsynth.send(
+          { address: '/usyn/meter', args: [1000, 3, 0.25, 0.125] },
+          { port: session.port },
+        ),
+      20,
+    )
+    await genuine
+    expect(frames).toEqual([{ peaks: [0.25], rms: [0.125] }])
   })
 })

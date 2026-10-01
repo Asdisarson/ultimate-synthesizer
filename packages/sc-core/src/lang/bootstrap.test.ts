@@ -44,6 +44,15 @@ describe('buildBootstrap', () => {
     }
   })
 
+  it('sends the token as the first argument of every reply to Node', () => {
+    const sends = code.match(/nodeAddr\.sendMsg\([^\n]*/g) ?? []
+    // ready, master, recdone, serverdied, and eval's ok / error / syntax-error replies
+    expect(sends).toHaveLength(7)
+    for (const send of sends) {
+      expect(send).toMatch(/^nodeAddr\.sendMsg\('\/usyn\/[a-z]+', token[,)]/)
+    }
+  })
+
   it('compiles user code before running it (syntax errors do not raise in sclang)', () => {
     expect(code).toContain('code.compile')
     expect(code).toContain('func.isNil')

@@ -5,7 +5,7 @@ import {
   numericArgs,
   type OscMessage,
 } from '../osc/types.js'
-import type { OscUdpPort } from '../osc/udp.js'
+import type { OscSender, OscUdpPort } from '../osc/udp.js'
 import { TypedEmitter } from '../util/typed-emitter.js'
 
 export interface ServerStatus {
@@ -67,19 +67,24 @@ interface ScServerEvents {
  * The direct-OSC fast path to scsynth: no interpreter in the loop, so a knob
  * twist is a single UDP datagram. Structural/compositional work goes through
  * sclang eval instead (see ScSession.eval).
+ *
+ * The session socket is reachable by any local process, so every listener here
+ * takes a packet only from the scsynth address it targets — a stranger can't
+ * forge status, meters (SendPeakRMS replies come from scsynth, not sclang) or
+ * request replies.
  */
 export class ScServer extends TypedEmitter<ScServerEvents> {
   #pollTimer: NodeJS.Timeout | null = null
   #lastStatus: ServerStatus | null = null
-  #meterListener: (packet: DecodedPacket) => void
+  #meterListener: (packet: DecodedPacket, from: OscSender) => void
 
   constructor(
     private readonly udp: OscUdpPort,
     private readonly target: { host: string; port: number },
   ) {
     super()
-    this.#meterListener = (packet) => {
-      if (isDecodedBundle(packet)) return
+    this.#meterListener = (packet, from) => {
+      if (isDecodedBundle(packet) || !this.#fromServer(from)) return
       if (packet.address === '/usyn/meter') this.emit('meter', parseMeter(packet))
     }
     udp.on('message', this.#meterListener)
@@ -105,8 +110,8 @@ export class ScServer extends TypedEmitter<ScServerEvents> {
     match?: (reply: DecodedMessage) => boolean,
   ): Promise<DecodedMessage> {
     return new Promise((resolve, reject) => {
-      const onMessage = (packet: DecodedPacket) => {
-        if (isDecodedBundle(packet)) return
+      const onMessage = (packet: DecodedPacket, from: OscSender) => {
+        if (isDecodedBundle(packet) || !this.#fromServer(from)) return
         if (packet.address !== replyAddress) return
         if (match && !match(packet)) return
         cleanup()
@@ -190,5 +195,9 @@ export class ScServer extends TypedEmitter<ScServerEvents> {
       clearInterval(this.#pollTimer)
       this.#pollTimer = null
     }
+  }
+
+  #fromServer(from: OscSender): boolean {
+    return from.address === this.target.host && from.port === this.target.port
   }
 }
