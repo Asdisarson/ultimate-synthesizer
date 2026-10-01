@@ -1,0 +1,644 @@
+import { BufnumAllocator } from '../server/allocators.js'
+import { engineGroupId } from '../server/layout.js'
+import { ADD_TO_TAIL } from '../server/sc-server.js'
+import type { RecordingResult, RecordOptions, ScSessionEvents, SessionState } from '../session.js'
+import { TypedEmitter } from '../util/typed-emitter.js'
+import {
+  captureSeconds,
+  type PhraseNote,
+  type PhrasePlayback,
+  phraseEvents,
+  phraseSeconds,
+  playPhrase,
+} from './capture.js'
+import {
+  clampParam,
+  defaultParams,
+  ENGINE_IDS,
+  ENGINES,
+  type EngineDef,
+  type EngineId,
+  getEngine,
+  synthDefFor,
+} from './catalog.js'
+import { type EngineCommandInput, engineCommandSchema } from './commands.js'
+import { ParamCoalescer } from './param-coalescer.js'
+import { engineSynthDefs, type SynthDefFailure } from './synthdefs.js'
+import {
+  type NodeIdSource,
+  type VoiceInfo,
+  type VoiceIntent,
+  VoiceRouter,
+} from './voice-manager.js'
+
+/** A `playNotes` command as a sender writes it (velocity optional, default 100). */
+type PlayNotesCommand = Extract<EngineCommandInput, { op: 'playNotes' }>
+
+/** Full velocity (127) plays at this amp — headroom so a chord stays out of the master limiter. */
+export const MAX_VOICE_AMP = 0.3
+/** `state` / `voices` events go out at most 30 times a second (leading edge, then trailing). */
+export const RACK_EVENT_WINDOW_MS = Math.ceil(1000 / 30)
+
+/** MIDI velocity 1–127 → the voice's `amp`, linear up to MAX_VOICE_AMP. */
+export function velocityToAmp(velocity: number): number {
+  return (MAX_VOICE_AMP * velocity) / 127
+}
+
+/** Equal temperament, A4 (69) = 440 Hz. */
+export function midiToFreq(note: number): number {
+  return 440 * 2 ** ((note - 69) / 12)
+}
+
+/**
+ * The slice of ScSession the rack drives (ScSession satisfies it; unit tests
+ * use a FakePort). Sends go over the direct OSC fast path to scsynth.
+ */
+export interface RackPort {
+  readonly state: SessionState
+  /** SynthDefs this boot could not install. */
+  readonly synthDefFailures: readonly SynthDefFailure[]
+  on<K extends keyof ScSessionEvents & string>(event: K, listener: ScSessionEvents[K]): unknown
+  off<K extends keyof ScSessionEvents & string>(event: K, listener: ScSessionEvents[K]): unknown
+  sNew(
+    def: string,
+    nodeId: number,
+    addAction: number,
+    targetId: number,
+    params?: Record<string, number>,
+  ): void
+  nSet(nodeId: number, params: Record<string, number>): void
+  record(opts: RecordOptions): Promise<RecordingResult>
+}
+
+export interface InstallContext {
+  readonly port: RackPort
+  /** This generation's bufnums (256–1023), fresh for every new scsynth. */
+  readonly bufnums: BufnumAllocator
+}
+
+/**
+ * Per-generation setup an engine needs before it can sound — e.g. the
+ * wavetable set, which lives in server buffers: a new scsynth has none, while
+ * CmdPeriod keeps them. Runs once per scsynth generation, after the session is
+ * ready; its engines stay unplayable until it resolves.
+ */
+export interface EngineInstaller {
+  readonly name: string
+  readonly engines: readonly EngineId[]
+  /** Resolves with reserved controls (e.g. `tableBase`) every new voice of `engines` gets. */
+  install(ctx: InstallContext): Promise<Readonly<Record<string, number>> | undefined>
+}
+
+export interface EngineRackOptions {
+  readonly installers?: readonly EngineInstaller[]
+  /** SynthDefs the session installs at boot. Default: every def with a body (synthdefs.ts). */
+  readonly synthDefs?: readonly string[]
+  readonly nodeIds?: NodeIdSource
+}
+
+/** Everything the rack holds except its voices — what a UI mirrors. */
+export interface RackState {
+  readonly activeEngine: EngineId
+  readonly params: Readonly<Record<EngineId, Readonly<Record<string, number>>>>
+  /** Pitch wheel, normalized −1..1 (× the engine's `bendRange` semitones). */
+  readonly bend: number
+  /** Mod wheel 0..1, applied inside each SynthDef to its macro target. */
+  readonly mod: number
+  readonly sustain: boolean
+  /** Why each engine that can't sound right now can't; an engine absent here is playable. */
+  readonly unavailable: Readonly<Partial<Record<EngineId, string>>>
+}
+
+export interface RackVoice extends VoiceInfo {
+  readonly engine: EngineId
+}
+
+export interface RackSnapshot extends RackState {
+  readonly voices: readonly RackVoice[]
+}
+
+export interface PlayedPhrase {
+  readonly engine: EngineId
+  readonly notes: number
+  /** From the phrase start to its last note-off. */
+  readonly seconds: number
+  /** With `capture`: the recording of the phrase and its release tail, analyzed. */
+  readonly recording?: RecordingResult
+}
+
+export interface EngineResult {
+  readonly state: RackSnapshot
+  /** `list`: the engine catalog. */
+  readonly engines?: readonly EngineDef[]
+  /** `playNotes`: what was played (and heard). */
+  readonly played?: PlayedPhrase
+}
+
+export interface EngineRackEvents {
+  state: (state: RackState) => void
+  /** The full current voice set (self-healing: a missed event loses nothing). */
+  voices: (voices: readonly RackVoice[]) => void
+}
+
+/** Leading edge at once, then at most one trailing call per window. */
+class Throttle {
+  #timer: NodeJS.Timeout | null = null
+  #dirty = false
+
+  constructor(
+    private readonly fire: () => void,
+    private readonly windowMs: number,
+  ) {}
+
+  request(): void {
+    if (this.#timer !== null) {
+      this.#dirty = true
+      return
+    }
+    this.fire()
+    this.#open()
+  }
+
+  dispose(): void {
+    if (this.#timer !== null) clearTimeout(this.#timer)
+    this.#timer = null
+    this.#dirty = false
+  }
+
+  #open(): void {
+    this.#timer = setTimeout(() => this.#close(), this.windowMs)
+    this.#timer.unref()
+  }
+
+  #close(): void {
+    this.#timer = null
+    if (!this.#dirty) return
+    this.#dirty = false
+    this.fire()
+    this.#open()
+  }
+}
+
+type InstallerStatus =
+  | { readonly kind: 'running' }
+  | { readonly kind: 'failed'; readonly error: string }
+
+/**
+ * The instrument's engine state and voices — the one place note and knob
+ * commands become voices on the server.
+ *
+ * The rack outlives sessions: its owner (InstrumentHost in the app, the
+ * headless session holder in MCP) keeps one rack and `attach`es each session
+ * it boots. Knobs, engine choice, wheels and the pedal work while SC is off;
+ * notes need a ready session. Engine groups hold no state, so nothing is
+ * pushed at boot: every voice spawns with the rack's full current params, and
+ * a knob `/n_set`s its engine group to retune the voices already sounding.
+ *
+ * Voices end only by `/n_end` (Panic/CmdPeriod included). A new scsynth
+ * generation — the session leaving `ready`, as on a crash-reboot — sends no
+ * `/n_end` for the old nodes, so the rack forgets them itself, and runs the
+ * per-generation installers again once the session is back.
+ *
+ * Known limit: a note started in the instant between CmdPeriod freeing the
+ * tree and ServerTree rebuilding it targets a missing group; scsynth `/fail`s
+ * the `/s_new` (with no node id), so that voice is tracked until the next
+ * generation without ever sounding.
+ */
+export class EngineRack extends TypedEmitter<EngineRackEvents> {
+  #port: RackPort | null = null
+  /** A ready scsynth generation the rack is playing on. */
+  #live = false
+  /** Bumped whenever a generation starts or ends — async work from an older one is dropped. */
+  #generation = 0
+  #disposed = false
+
+  #active: EngineId = 'subtractive'
+  #params: Record<EngineId, Record<string, number>>
+  #bend = 0
+  #mod = 0
+  #sustain = false
+
+  readonly #router: VoiceRouter
+  readonly #installers: readonly EngineInstaller[]
+  readonly #installedDefs: ReadonlySet<string>
+  #defFailures = new Map<string, string>()
+  #installerStatus = new Map<EngineInstaller, InstallerStatus>()
+  #voiceControls = new Map<EngineId, Readonly<Record<string, number>>>()
+  #bufnums = new BufnumAllocator()
+  #coalescers = new Map<EngineId, ParamCoalescer>()
+  #phrases = new Set<PhrasePlayback>()
+  #phraseCount = 0
+  readonly #stateEvents: Throttle
+  readonly #voiceEvents: Throttle
+
+  constructor(opts: EngineRackOptions = {}) {
+    super()
+    this.#params = Object.fromEntries(
+      ENGINES.map((engine) => [engine.id, defaultParams(engine)]),
+    ) as Record<EngineId, Record<string, number>>
+    this.#router = new VoiceRouter({
+      maxVoices: Object.fromEntries(ENGINES.map((engine) => [engine.id, engine.voiceCap])),
+      nodeIds: opts.nodeIds,
+    })
+    this.#installers = opts.installers ?? []
+    this.#installedDefs = new Set(opts.synthDefs ?? engineSynthDefs().map((def) => def.name))
+    this.#stateEvents = new Throttle(() => this.emit('state', this.#state()), RACK_EVENT_WINDOW_MS)
+    this.#voiceEvents = new Throttle(
+      () => this.emit('voices', this.#voices()),
+      RACK_EVENT_WINDOW_MS,
+    )
+  }
+
+  /** Play on `port` from its next (or current) ready generation on; detaches any previous one. */
+  attach(port: RackPort): void {
+    if (this.#disposed) throw new Error('the engine rack is disposed')
+    if (this.#port === port) return
+    this.detach()
+    this.#port = port
+    port.on('state', this.#onState)
+    port.on('nodeEnd', this.#onNodeEnd)
+    if (port.state === 'ready') this.#startGeneration()
+  }
+
+  /** Stop playing on the attached session. Its voices are forgotten; the knobs stay. */
+  detach(): void {
+    const port = this.#port
+    if (!port) return
+    port.off('state', this.#onState)
+    port.off('nodeEnd', this.#onNodeEnd)
+    this.#endGeneration()
+    this.#port = null
+  }
+
+  dispose(): void {
+    if (this.#disposed) return
+    this.detach()
+    this.#disposed = true
+    this.#stateEvents.dispose()
+    this.#voiceEvents.dispose()
+    this.removeAllListeners()
+  }
+
+  snapshot(): RackSnapshot {
+    return { ...this.#state(), voices: this.#voices() }
+  }
+
+  /**
+   * Validate an engine command (the shared zod union, `EngineCommandInput`)
+   * and run it. Note commands while SC is off are dropped, like the fast paths
+   * (`state.unavailable` says why); `playNotes` rejects instead, and so do
+   * `loadSample` and `presets` until their tickets land.
+   */
+  async execute(input: unknown): Promise<EngineResult> {
+    const cmd = engineCommandSchema.parse(input)
+    switch (cmd.op) {
+      case 'list':
+        return { state: this.snapshot(), engines: ENGINES }
+      case 'select':
+        this.select(cmd.engine)
+        break
+      case 'setParams':
+        this.setParams(cmd.params, cmd.engine)
+        break
+      case 'noteOn':
+        this.noteOn(cmd.note, cmd.velocity, cmd.source)
+        break
+      case 'noteOff':
+        this.noteOff(cmd.note, cmd.source)
+        break
+      case 'releaseSource':
+        this.releaseSource(cmd.source)
+        break
+      case 'sustain':
+        this.sustain(cmd.on)
+        break
+      case 'bend':
+        this.bend(cmd.value)
+        break
+      case 'mod':
+        this.mod(cmd.value)
+        break
+      case 'allNotesOff':
+        this.allNotesOff()
+        break
+      case 'playNotes': {
+        const played = await this.#playNotes(cmd.notes, cmd.capture === true)
+        return { state: this.snapshot(), played }
+      }
+      case 'loadSample':
+      case 'presets':
+        throw new Error(`engine op '${cmd.op}' is not supported yet`)
+    }
+    return { state: this.snapshot() }
+  }
+
+  select(engine: EngineId): void {
+    getEngine(engine)
+    this.#active = engine
+    this.#stateEvents.request()
+  }
+
+  /**
+   * Set params of `engine` (default: the active one). Every id must be one of
+   * the engine's params; values are clamped (and rounded for int/choice).
+   * Returns what was stored. Live-scope params retune the sounding voices.
+   */
+  setParams(
+    params: Readonly<Record<string, number>>,
+    engine: EngineId = this.#active,
+  ): Record<string, number> {
+    const def = getEngine(engine)
+    const applied: Record<string, number> = {}
+    const live: Record<string, number> = {}
+    for (const [id, value] of Object.entries(params)) {
+      const param = def.params.find((candidate) => candidate.id === id)
+      if (!param) throw new Error(`engine '${engine}' has no param '${id}'`)
+      if (!Number.isFinite(value)) {
+        throw new Error(`param '${engine}.${id}' must be a finite number`)
+      }
+      applied[id] = clampParam(param, value)
+      if (param.scope === 'live') live[id] = applied[id]
+    }
+    Object.assign(this.#params[engine], applied)
+    this.#retune(engine, live)
+    this.#stateEvents.request()
+    return applied
+  }
+
+  /** Pitch wheel, normalized −1..1 (clamped); retunes the active engine's voices. */
+  bend(value: number): void {
+    this.#bend = clampFinite('bend', value, -1, 1)
+    this.#retune(this.#active, { bend: this.#bend })
+    this.#stateEvents.request()
+  }
+
+  /** Mod wheel 0..1 (clamped); the active engine's SynthDef applies it to its macro target. */
+  mod(value: number): void {
+    this.#mod = clampFinite('mod', value, 0, 1)
+    this.#retune(this.#active, { mod: this.#mod })
+    this.#stateEvents.request()
+  }
+
+  sustain(on: boolean): void {
+    this.#sustain = on
+    this.#apply(this.#router.sustain(on))
+    this.#stateEvents.request()
+  }
+
+  /** Start a note on the active engine. Returns the voice's node id, or null if nothing sounded. */
+  noteOn(note: number, velocity: number, source: string): number | null {
+    return this.#noteOn(this.#active, note, velocity, source)
+  }
+
+  /** Release `source`'s note in whichever engine holds it (held notes outlive a switch). */
+  noteOff(note: number, source: string): void {
+    this.#apply(this.#router.noteOff(source, note))
+  }
+
+  /** Release every note `source` holds, pedal or not (stuck-note safety). */
+  releaseSource(source: string): void {
+    this.#apply(this.#router.releaseSource(source))
+  }
+
+  /** Release every held and sustained voice in every engine. */
+  allNotesOff(): void {
+    this.#apply(this.#router.releaseAll())
+  }
+
+  /**
+   * Play a timed phrase on the engine active now (switching mid-phrase doesn't
+   * move it). With `capture`, the phrase starts once the recorder runs, and the
+   * recording (phrase + release tail) comes back analyzed.
+   */
+  async playNotes(
+    notes: PlayNotesCommand['notes'],
+    opts: { readonly capture?: boolean } = {},
+  ): Promise<PlayedPhrase> {
+    const { played } = await this.execute({ op: 'playNotes', notes, capture: opts.capture })
+    if (!played) throw new Error('playNotes played nothing')
+    return played
+  }
+
+  async #playNotes(notes: readonly PhraseNote[], capture: boolean): Promise<PlayedPhrase> {
+    const engine = this.#active
+    const port = this.#readyPort()
+    if (!port) throw new Error('SuperCollider is not running')
+    const reason = this.#unavailableReason(engine)
+    if (reason) throw new Error(`engine '${engine}' can't play: ${reason}`)
+
+    const source = `play:${++this.#phraseCount}`
+    const events = phraseEvents(notes)
+    const phrase: { playback: PhrasePlayback | null } = { playback: null }
+    const start = () => {
+      phrase.playback = playPhrase(events, (event) => {
+        if (event.kind === 'on') this.#noteOn(engine, event.note, event.velocity, source)
+        else this.noteOff(event.note, source)
+      })
+      this.#phrases.add(phrase.playback)
+    }
+    const played = { engine, notes: notes.length, seconds: phraseSeconds(notes) }
+    try {
+      if (!capture) {
+        start()
+        await phrase.playback?.done
+        return played
+      }
+      const recording = await port.record({
+        seconds: captureSeconds(notes, this.#params[engine].release ?? 0),
+        name: `play-${engine}-${Date.now()}`,
+        onStarted: start,
+      })
+      if (!phrase.playback) throw new Error('the recorder never started; nothing was played')
+      await phrase.playback.done
+      return { ...played, recording }
+    } finally {
+      if (phrase.playback) {
+        phrase.playback.cancel(new Error('playNotes ended'))
+        this.#phrases.delete(phrase.playback)
+      }
+      this.releaseSource(source)
+    }
+  }
+
+  #noteOn(engine: EngineId, note: number, velocity: number, source: string): number | null {
+    if (!Number.isInteger(note) || note < 0 || note > 127) {
+      throw new RangeError(`note ${note} is outside MIDI 0–127`)
+    }
+    if (!Number.isInteger(velocity) || velocity < 1 || velocity > 127) {
+      throw new RangeError(`velocity ${velocity} is outside 1–127`)
+    }
+    if (!this.#readyPort() || this.#unavailableReason(engine)) return null
+    const intents = this.#router.noteOn(engine, source, note, velocity)
+    this.#apply(intents)
+    return intents.find((intent) => intent.type === 'spawn')?.nodeId ?? null
+  }
+
+  /**
+   * Turn voice intents into `/s_new` / `/n_set gate` on the server, and report
+   * the voices — even with no intents, since a pedal-held note-off still turns
+   * a held voice into a sustained one.
+   */
+  #apply(intents: readonly VoiceIntent[]): void {
+    const port = this.#readyPort()
+    if (port) {
+      for (const intent of intents) {
+        if (intent.type === 'release') {
+          port.nSet(intent.nodeId, { gate: intent.gate })
+          continue
+        }
+        const engine = intent.engine as EngineId
+        const params = this.#params[engine]
+        port.sNew(
+          synthDefFor(getEngine(engine), params),
+          intent.nodeId,
+          ADD_TO_TAIL,
+          engineGroupId(engine),
+          {
+            ...params,
+            ...this.#voiceControls.get(engine),
+            freq: midiToFreq(intent.note),
+            amp: velocityToAmp(intent.velocity),
+            bend: this.#bend,
+            mod: this.#mod,
+          },
+        )
+      }
+    }
+    this.#voiceEvents.request()
+  }
+
+  /** `/n_set` the engine group (coalesced to ≤ 60 Hz) — every voice in it retunes. */
+  #retune(engine: EngineId, params: Record<string, number>): void {
+    if (!this.#live || Object.keys(params).length === 0) return
+    let coalescer = this.#coalescers.get(engine)
+    if (!coalescer) {
+      const group = engineGroupId(engine)
+      coalescer = new ParamCoalescer((merged) => this.#readyPort()?.nSet(group, merged))
+      this.#coalescers.set(engine, coalescer)
+    }
+    coalescer.set(params)
+  }
+
+  #readyPort(): RackPort | null {
+    const port = this.#port
+    return port && this.#live && port.state === 'ready' ? port : null
+  }
+
+  #onState = (state: SessionState): void => {
+    if (state === 'ready') {
+      if (!this.#live) this.#startGeneration()
+    } else if (this.#live) {
+      this.#endGeneration()
+    }
+  }
+
+  #onNodeEnd = (nodeId: number): void => {
+    if (this.#router.nodeEnded(nodeId) !== null) this.#voiceEvents.request()
+  }
+
+  #startGeneration(): void {
+    const port = this.#port
+    if (!port) return
+    this.#live = true
+    const generation = ++this.#generation
+    this.#router.reset()
+    // A fresh allocator, not a reset: an install still running from the old
+    // generation keeps its own and can't take the new generation's bufnums.
+    this.#bufnums = new BufnumAllocator()
+    this.#voiceControls.clear()
+    this.#defFailures = new Map(port.synthDefFailures.map(({ def, error }) => [def, error]))
+    this.#installerStatus = new Map(
+      this.#installers.map((installer) => [installer, { kind: 'running' }]),
+    )
+    this.#stateEvents.request()
+    this.#voiceEvents.request()
+    void this.#runInstallers(port, generation)
+  }
+
+  #endGeneration(): void {
+    const wasLive = this.#live
+    this.#live = false
+    this.#generation += 1
+    this.#router.reset()
+    for (const coalescer of this.#coalescers.values()) coalescer.dispose()
+    this.#coalescers.clear()
+    for (const phrase of this.#phrases) {
+      phrase.cancel(new Error('SuperCollider stopped during playNotes'))
+    }
+    this.#phrases.clear()
+    this.#voiceControls.clear()
+    this.#installerStatus.clear()
+    if (wasLive) {
+      this.#stateEvents.request()
+      this.#voiceEvents.request()
+    }
+  }
+
+  async #runInstallers(port: RackPort, generation: number): Promise<void> {
+    const bufnums = this.#bufnums
+    for (const installer of this.#installers) {
+      let status: InstallerStatus | null = null
+      let controls: Readonly<Record<string, number>> | undefined
+      try {
+        controls = await installer.install({ port, bufnums })
+      } catch (err) {
+        status = { kind: 'failed', error: err instanceof Error ? err.message : String(err) }
+      }
+      if (generation !== this.#generation) return
+      if (status) {
+        this.#installerStatus.set(installer, status)
+      } else {
+        this.#installerStatus.delete(installer)
+        for (const engine of installer.engines) {
+          this.#voiceControls.set(engine, { ...this.#voiceControls.get(engine), ...controls })
+        }
+      }
+      this.#stateEvents.request()
+    }
+  }
+
+  /** Why `engine` can't sound right now, or null when it can. */
+  #unavailableReason(engine: EngineId): string | null {
+    if (!this.#live) return 'SuperCollider is not running'
+    const def = synthDefFor(getEngine(engine), this.#params[engine])
+    const failure = this.#defFailures.get(def)
+    if (failure !== undefined) return `SynthDef ${def} failed to install: ${failure}`
+    if (!this.#installedDefs.has(def)) return `SynthDef ${def} is not installed`
+    for (const [installer, status] of this.#installerStatus) {
+      if (!installer.engines.includes(engine)) continue
+      return status.kind === 'running'
+        ? `installing ${installer.name}…`
+        : `${installer.name} failed: ${status.error}`
+    }
+    return null
+  }
+
+  #state(): RackState {
+    const unavailable: Partial<Record<EngineId, string>> = {}
+    for (const engine of ENGINE_IDS) {
+      const reason = this.#unavailableReason(engine)
+      if (reason) unavailable[engine] = reason
+    }
+    return {
+      activeEngine: this.#active,
+      params: Object.fromEntries(
+        ENGINE_IDS.map((engine) => [engine, { ...this.#params[engine] }]),
+      ) as Record<EngineId, Record<string, number>>,
+      bend: this.#bend,
+      mod: this.#mod,
+      sustain: this.#sustain,
+      unavailable,
+    }
+  }
+
+  #voices(): RackVoice[] {
+    return ENGINE_IDS.flatMap((engine) =>
+      this.#router.voices(engine).map((voice) => ({ engine, ...voice })),
+    )
+  }
+}
+
+function clampFinite(name: string, value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) throw new Error(`${name} must be a finite number`)
+  return Math.min(max, Math.max(min, value))
+}

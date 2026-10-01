@@ -137,6 +137,11 @@ export class VoiceManager {
     )
   }
 
+  /** Release every held or sustained voice of every source now, pedal or not (all notes off). */
+  releaseAll(): VoiceIntent[] {
+    return this.#releaseWhere((voice) => voice.state === 'held' || voice.state === 'sustained')
+  }
+
   /** `/n_end` arrived. Returns false for ids this manager never created. */
   nodeEnded(nodeId: number): boolean {
     const voice = this.#voices.get(nodeId)
@@ -253,6 +258,10 @@ export class VoiceRouter {
 
   releaseSource(source: string): VoiceIntent[] {
     return this.#everyEngine((manager) => manager.releaseSource(source))
+  }
+
+  releaseAll(): VoiceIntent[] {
+    return this.#everyEngine((manager) => manager.releaseAll())
   }
 
   /** `/n_end` arrived: the engine that owned the node, or null if no voice had that id. */

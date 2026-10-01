@@ -15,7 +15,29 @@ export {
   removeLockfile,
   writeLockfile,
 } from './discovery/lockfile.js'
+export {
+  CAPTURE_MARGIN_SECONDS,
+  CAPTURE_TAIL_MAX_SECONDS,
+  type PhraseNote,
+} from './engines/capture.js'
 export { KNOB_WINDOW_MS, ParamCoalescer } from './engines/param-coalescer.js'
+export {
+  type EngineInstaller,
+  EngineRack,
+  type EngineRackEvents,
+  type EngineRackOptions,
+  type EngineResult,
+  type InstallContext,
+  MAX_VOICE_AMP,
+  midiToFreq,
+  type PlayedPhrase,
+  RACK_EVENT_WINDOW_MS,
+  type RackPort,
+  type RackSnapshot,
+  type RackState,
+  type RackVoice,
+  velocityToAmp,
+} from './engines/rack.js'
 export type { SynthDefFailure } from './engines/synthdefs.js'
 export {
   type NodeIdSource,

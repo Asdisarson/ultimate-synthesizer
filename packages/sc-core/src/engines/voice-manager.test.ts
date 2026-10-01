@@ -189,6 +189,30 @@ describe('VoiceManager', () => {
     })
   })
 
+  describe('releaseAll', () => {
+    it('releases every held and sustained voice of every source, pedal or not', () => {
+      const vm = fm(8)
+      vm.noteOn('kbd', 59, 0.5)
+      vm.noteOff('kbd', 59) // 1000 already released: not released twice
+      vm.sustain(true)
+      vm.noteOn('kbd', 60, 0.5) // 1001 held
+      vm.noteOn('kbd', 61, 0.5)
+      vm.noteOff('kbd', 61) // 1002 sustained by the pedal
+      vm.noteOn('midi', 62, 0.5) // 1003 held, another source
+      expect(vm.releaseAll()).toEqual([release(1001), release(1002), release(1003)])
+      expect(states(vm).every(([, state]) => state === 'released')).toBe(true)
+      expect(vm.noteOff('kbd', 60)).toEqual([])
+    })
+
+    it('sends nothing to voices already released or stolen', () => {
+      const vm = fm(1)
+      vm.noteOn('kbd', 60, 0.5)
+      vm.noteOn('kbd', 61, 0.5) // steals 1000
+      vm.noteOff('kbd', 61)
+      expect(vm.releaseAll()).toEqual([])
+    })
+  })
+
   describe('/n_end bookkeeping', () => {
     it('removes an ended voice whatever its state', () => {
       const vm = fm(2)
@@ -304,6 +328,18 @@ describe('VoiceRouter', () => {
     expect(r.nodeEnded(2)).toBeNull()
     expect(r.voices('granular')).toEqual([])
     expect(r.voices('subtractive')).toHaveLength(1)
+  })
+
+  it('releaseAll spans every engine and every source', () => {
+    const r = router()
+    r.noteOn('subtractive', 'kbd', 60, 0.5)
+    r.noteOn('subtractive', 'midi', 62, 0.5)
+    r.noteOn('granular', 'kbd', 64, 0.5)
+    expect(r.releaseAll()).toEqual([
+      release(1000, 'subtractive'),
+      release(1001, 'subtractive'),
+      release(1002, 'granular'),
+    ])
   })
 
   it('reset clears every engine', () => {

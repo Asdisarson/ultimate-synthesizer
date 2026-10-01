@@ -61,6 +61,8 @@ export const DEFAULT_GROUP = 1
 interface ScServerEvents {
   status: (status: ServerStatus) => void
   meter: (meter: MeterFrame) => void
+  /** `/n_end`: a node ended and was freed (needs `/notify 1`). After CmdPeriod its parent is −1. */
+  nodeEnd: (nodeId: number) => void
 }
 
 /**
@@ -71,10 +73,10 @@ interface ScServerEvents {
  * The session socket is reachable by any local process, so every listener here
  * takes a packet only from the scsynth address it targets: a stranger's own
  * socket can't pose as scsynth for status, meters (SendPeakRMS replies come
- * from scsynth, not sclang) or request replies. That authenticates the sender,
- * not the content — scsynth takes commands from any local process, so a
- * stranger can make the real scsynth send meters or a /status.reply of its own
- * numbers (a SendReply synth; README, Security notes).
+ * from scsynth, not sclang), node notifications or request replies. That
+ * authenticates the sender, not the content — scsynth takes commands from any
+ * local process, so a stranger can make the real scsynth send meters or a
+ * /status.reply of its own numbers (a SendReply synth; README, Security notes).
  * Once scsynth dies its port is anyone's: the session disposes this object on
  * sclang's /usyn/serverdied, which also fails every request still in flight.
  */
@@ -82,7 +84,7 @@ export class ScServer extends TypedEmitter<ScServerEvents> {
   #pollTimer: NodeJS.Timeout | null = null
   #lastStatus: ServerStatus | null = null
   #nextSyncId = 1
-  #meterListener: (packet: DecodedPacket, from: OscSender) => void
+  #notificationListener: (packet: DecodedPacket, from: OscSender) => void
   /** Fails a request in flight; dispose() calls every one. */
   #inFlight = new Set<(err: Error) => void>()
   #disposed = false
@@ -92,11 +94,16 @@ export class ScServer extends TypedEmitter<ScServerEvents> {
     private readonly target: { host: string; port: number },
   ) {
     super()
-    this.#meterListener = (packet, from) => {
+    this.#notificationListener = (packet, from) => {
       if (isDecodedBundle(packet) || !this.#fromServer(from)) return
-      if (packet.address === '/usyn/meter') this.emit('meter', parseMeter(packet))
+      if (packet.address === '/usyn/meter') {
+        this.emit('meter', parseMeter(packet))
+      } else if (packet.address === '/n_end') {
+        const nodeId = packet.args[0]?.value
+        if (typeof nodeId === 'number') this.emit('nodeEnd', nodeId)
+      }
     }
-    udp.on('message', this.#meterListener)
+    udp.on('message', this.#notificationListener)
   }
 
   /** Unsubscribe from the shared socket, stop polling, fail every request in
@@ -107,7 +114,7 @@ export class ScServer extends TypedEmitter<ScServerEvents> {
   dispose(): void {
     this.#disposed = true
     this.stopPolling()
-    this.udp.off('message', this.#meterListener)
+    this.udp.off('message', this.#notificationListener)
     for (const fail of [...this.#inFlight]) fail(new Error('scsynth connection disposed'))
     this.removeAllListeners()
   }

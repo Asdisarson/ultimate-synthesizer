@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  clampParam,
   defaultParams,
   ENGINES,
   type EngineDef,
@@ -532,5 +533,29 @@ describe('synthDefFor / synthDefNames', () => {
     const physical = getEngine('physical')
     expect(synthDefNames(physical)).toEqual(['usyn-phys-string', 'usyn-phys-bar', 'usyn-phys-tube'])
     expect(synthDefFor(physical, { model: 2 })).toBe('usyn-phys-tube')
+  })
+})
+
+describe('clampParam', () => {
+  const paramOf = (engine: EngineId, id: string): ParamDef => {
+    const param = getEngine(engine).params.find((candidate) => candidate.id === id)
+    if (!param) throw new Error(`no ${engine}.${id}`)
+    return param
+  }
+
+  it('keeps a continuous value inside its range, unrounded', () => {
+    const cutoff = paramOf('subtractive', 'cutoff')
+    expect(clampParam(cutoff, 99_999)).toBe(18_000)
+    expect(clampParam(cutoff, 1)).toBe(30)
+    expect(clampParam(cutoff, 440.25)).toBe(440.25)
+    expect(clampParam(paramOf('subtractive', 'envAmt'), -5)).toBe(-1)
+  })
+
+  it('rounds int, toggle and choice params onto whole steps', () => {
+    expect(clampParam(paramOf('additive', 'partials'), 7.6)).toBe(8)
+    expect(clampParam(paramOf('additive', 'partials'), 99)).toBe(32)
+    expect(clampParam(paramOf('sampler', 'loop'), 0.4)).toBe(0)
+    expect(clampParam(paramOf('physical', 'model'), 1.6)).toBe(2)
+    expect(clampParam(paramOf('physical', 'model'), -1)).toBe(0)
   })
 })

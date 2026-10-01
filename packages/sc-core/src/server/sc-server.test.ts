@@ -150,6 +150,31 @@ describe('ScServer accepts packets only from the scsynth port', () => {
 
     expect(reachedOldPort).toEqual([])
   })
+
+  it('emits nodeEnd for scsynth’s /n_end — never for a forged one from a stranger port', async () => {
+    const ended: number[] = []
+    const genuine = new Promise<void>((resolve) => {
+      server.on('nodeEnd', (nodeId) => {
+        ended.push(nodeId)
+        if (nodeId === 1_500_000_001) resolve()
+      })
+    })
+    // A forged /n_end would free a voice slot (and its ownership) that is still sounding.
+    stranger.send(
+      { address: '/n_end', args: [1_500_000_000, -1, -1, -1, 0] },
+      { port: session.port },
+    )
+    setTimeout(
+      () =>
+        scsynth.send(
+          { address: '/n_end', args: [1_500_000_001, -1, -1, -1, 0] },
+          { port: session.port },
+        ),
+      20,
+    )
+    await genuine
+    expect(ended).toEqual([1_500_000_001])
+  })
 })
 
 describe('ScServer.sync', () => {

@@ -78,6 +78,12 @@ export interface ScSessionEvents {
    * boot, right after `ready`, and again after every CmdPeriod rebuild.
    */
   master: (nodeId: number) => void
+  /**
+   * scsynth freed a node (`/n_end`) — every node, including each one CmdPeriod
+   * frees (with parent −1, so attribute it by id alone). A new scsynth
+   * generation sends none for the old one's nodes.
+   */
+  nodeEnd: (nodeId: number) => void
 }
 
 export function defaultAppSupportDir(): string {
@@ -289,6 +295,22 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     }
   }
 
+  /** `/s_new` over the direct OSC fast path (scsynth answers with `/n_go`, or a `/fail`). */
+  sNew(
+    def: string,
+    nodeId: number,
+    addAction: number,
+    targetId: number,
+    params: Record<string, number> = {},
+  ): void {
+    this.#readyServer().sNew(def, nodeId, addAction, targetId, params)
+  }
+
+  /** `/n_set` over the direct OSC fast path — on a group, it sets every node inside. */
+  nSet(nodeId: number, params: Record<string, number>): void {
+    this.#readyServer().nSet(nodeId, params)
+  }
+
   /** Spawn the built-in test tone over the direct OSC fast path. */
   playTestTone(freq = 440, amp = 0.2): SynthHandle {
     this.#assertReady()
@@ -385,6 +407,12 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     if (this.#state !== 'ready') {
       throw new Error(`session is ${this.#state}, not ready`)
     }
+  }
+
+  #readyServer(): ScServer {
+    this.#assertReady()
+    if (!this.#server) throw new Error('server missing')
+    return this.#server
   }
 
   #setState(state: SessionState, detail?: string): void {
@@ -504,6 +532,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     this.#server = server
     server.on('status', (status) => this.emit('status', status))
     server.on('meter', (meter) => this.emit('meter', meter))
+    server.on('nodeEnd', (nodeId) => this.emit('nodeEnd', nodeId))
     try {
       await server.notify()
       await server.status()

@@ -1,0 +1,267 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import type { WavAnalysis } from '../audio/analyze.js'
+import { numericArgs } from '../osc/types.js'
+import { OscUdpPort } from '../osc/udp.js'
+import { engineGroupId } from '../server/layout.js'
+import { ScServer } from '../server/sc-server.js'
+import { isPidAlive, ScSession } from '../session.js'
+import { EngineRack, midiToFreq, type RackVoice } from './rack.js'
+
+/**
+ * The subtractive engine played through the EngineRack on real SuperCollider
+ * (SC_INTEGRATION=1). One boot for the file; the rack is built — and its knobs
+ * set — before SC is up, then attached. Sound: one voice at velocity 64
+ * (amp ≈ 0.15) at a time, plus a −40 dB, velocity-20 cluster for the cap test.
+ */
+
+let dir: string
+let session: ScSession
+const rack = new EngineRack()
+/** A second scsynth client: answers /g_queryTree and /sync without touching the session. */
+let probeSocket: OscUdpPort
+let probe: ScServer
+
+const GROUP = engineGroupId('subtractive')
+const A3 = 57
+
+/** A plain, steady patch: one saw pair, no sub/noise/detune, a fixed filter, full sustain. */
+const STEADY = {
+  shape: 0,
+  detune: 0,
+  sub: 0,
+  noise: 0,
+  cutoff: 2000,
+  res: 0.1,
+  envAmt: 0,
+  keyTrack: 0,
+  attack: 0.005,
+  decay: 0.05,
+  sustain: 1,
+  release: 0.05,
+  level: 0,
+}
+
+beforeAll(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'usyn-rack-'))
+  // Knobs work while SC is off: the patch is set before there is any session.
+  rack.setParams(STEADY)
+  session = await ScSession.create({
+    runDir: join(dir, 'run'),
+    recordingsDir: join(dir, 'recordings'),
+  })
+  rack.attach(session)
+  probeSocket = new OscUdpPort()
+  await probeSocket.open()
+  probe = new ScServer(probeSocket, { host: '127.0.0.1', port: session.scsynthPort })
+  await probe.notify()
+})
+
+afterAll(async () => {
+  rack.dispose()
+  if (probe) {
+    await probe
+      .request(
+        { address: '/notify', args: [0] },
+        '/done',
+        3000,
+        (r) => r.args[0]?.value === '/notify',
+      )
+      .catch(() => {})
+    probe.dispose()
+    await probeSocket.close()
+  }
+  await session?.dispose()
+  await rm(dir, { recursive: true, force: true })
+})
+
+/** Resolves with the rack's voices once `done` holds — re-checked on every `voices` event. */
+function voicesUntil(
+  done: (voices: readonly RackVoice[]) => boolean,
+  timeoutMs = 5000,
+): Promise<readonly RackVoice[]> {
+  return new Promise((resolve, reject) => {
+    const check = () => {
+      const { voices } = rack.snapshot()
+      if (!done(voices)) return
+      clearTimeout(timer)
+      rack.off('voices', check)
+      resolve(voices)
+    }
+    const timer = setTimeout(() => {
+      rack.off('voices', check)
+      reject(new Error(`voices never settled: ${JSON.stringify(rack.snapshot().voices)}`))
+    }, timeoutMs)
+    rack.on('voices', check)
+    check()
+  })
+}
+
+/** The synth node ids inside `group`, from `/g_queryTree`. */
+async function synthsIn(group: number): Promise<number[]> {
+  const reply = await probe.request(
+    { address: '/g_queryTree', args: [group, 0] },
+    '/g_queryTree.reply',
+    3000,
+    (r) => r.args[1]?.value === group,
+  )
+  // [flag, group, n, (childId, childCount)…] — synths report a child count of −1.
+  const values = numericArgs(reply)
+  const ids: number[] = []
+  for (let i = 3; i + 1 < values.length; i += 2) {
+    if (values[i + 1] === -1) ids.push(values[i] as number)
+  }
+  return ids
+}
+
+/** Hold A3 at velocity 64 (amp ≈ 0.15) on `source` while `body` runs, then release it and wait for its /n_end. */
+async function holding<T>(source: string, body: () => Promise<T>): Promise<T> {
+  expect(rack.noteOn(A3, 64, source)).not.toBeNull()
+  try {
+    return await body()
+  } finally {
+    rack.noteOff(A3, source)
+    await voicesUntil((voices) => voices.every((voice) => voice.source !== source))
+  }
+}
+
+/** One second of the master output. */
+async function take(name: string): Promise<WavAnalysis> {
+  // scsynth handles commands in arrival order, so a probe round trip proves the
+  // rack's /n_set is in place before the recorder (via sclang) starts.
+  await probe.sync()
+  const { analysis } = await session.record({ seconds: 1, name })
+  return analysis
+}
+
+const within = (actual: number | null | undefined, expected: number, tolerance: number) => {
+  expect(actual).not.toBeNull()
+  expect(actual).toBeDefined()
+  expect(Math.abs((actual as number) - expected) / expected).toBeLessThanOrEqual(tolerance)
+}
+
+describe('the subtractive engine through the EngineRack (real SuperCollider)', () => {
+  it('attaches to the booted session with the knobs set while SC was off', () => {
+    expect(session.state).toBe('ready')
+    expect(session.synthDefFailures).toEqual([])
+    const { params, unavailable } = rack.snapshot()
+    expect(params.subtractive).toMatchObject(STEADY)
+    expect(unavailable.subtractive).toBeUndefined()
+  })
+
+  it('20 notes → at most 16 synths: the 4 oldest are stolen and end', async () => {
+    rack.setParams({ level: -40 })
+    try {
+      for (let i = 0; i < 20; i++) expect(rack.noteOn(48 + i, 20, 'cap')).not.toBeNull()
+      // The stolen voices' 20 ms forced release ends in /n_end; then 16 are left, all held.
+      const voices = await voicesUntil(
+        (current) => current.length === 16 && current.every((voice) => voice.state === 'held'),
+      )
+      expect(voices.map((voice) => voice.note)).toEqual(
+        Array.from({ length: 16 }, (_, i) => 52 + i),
+      )
+      const synths = await synthsIn(GROUP)
+      expect(synths.length).toBeLessThanOrEqual(16)
+      expect([...synths].sort()).toEqual(voices.map((voice) => voice.nodeId).sort())
+    } finally {
+      rack.setParams({ level: 0 })
+    }
+  })
+
+  it('stopAll empties the voices through /n_end, and the next note sounds', async () => {
+    expect(rack.snapshot().voices.length).toBeGreaterThan(0) // the cap test's 16 are still held
+    await session.stopAll()
+    await voicesUntil((voices) => voices.length === 0)
+    expect(await synthsIn(GROUP)).toEqual([])
+
+    let nodeId: number | null = null
+    const { analysis } = await session.record({
+      seconds: 1,
+      name: 'rack-after-stopall',
+      onStarted: () => {
+        nodeId = rack.noteOn(A3, 64, 'after-stop')
+      },
+    })
+    rack.noteOff(A3, 'after-stop')
+    await voicesUntil((voices) => voices.length === 0)
+    expect(nodeId).not.toBeNull()
+    expect(analysis.silent).toBe(false)
+    expect(analysis.rmsDb).toBeGreaterThan(-40)
+    expect(analysis.clipped).toBe(false)
+  })
+
+  it('master at −30 dB lowers the engine’s RMS by ≥ 20 dB: the voices run before the master', async () => {
+    const [loud, quiet] = await holding('master', async () => {
+      const unity = await take('rack-master-0db')
+      session.setMasterVolume(-30)
+      try {
+        return [unity, await take('rack-master-30db')]
+      } finally {
+        session.setMasterVolume(0)
+      }
+    })
+    expect(loud.silent).toBe(false)
+    expect(quiet.silent).toBe(false)
+    expect(loud.rmsDb - quiet.rmsDb).toBeGreaterThanOrEqual(20)
+  })
+
+  it('+2 st of bend moves A3 from 220 Hz to 246.9 Hz (±3%)', async () => {
+    const [flat, bent] = await holding('bend', async () => {
+      const unbent = await take('rack-bend-0')
+      rack.bend(1) // normalized: × bendRange 2 st, on the engine group
+      try {
+        return [unbent, await take('rack-bend-2st')]
+      } finally {
+        rack.bend(0)
+      }
+    })
+    within(flat.f0Hz, midiToFreq(A3), 0.03)
+    within(bent.f0Hz, midiToFreq(A3 + 2), 0.03)
+    expect(midiToFreq(A3 + 2)).toBeCloseTo(246.94, 1)
+  })
+
+  it('cutoff 300 vs 6000 Hz: the spectral centroid rises ≥ 2×', async () => {
+    rack.setParams({ cutoff: 300 })
+    const [dark, bright] = await holding('cutoff', async () => {
+      const low = await take('rack-cutoff-300')
+      rack.setParams({ cutoff: 6000 }) // retunes the sounding voice through its group
+      return [low, await take('rack-cutoff-6000')]
+    })
+    rack.setParams({ cutoff: STEADY.cutoff })
+    const darkCentroid = dark.spectrum?.centroidHz as number
+    const brightCentroid = bright.spectrum?.centroidHz as number
+    expect(darkCentroid).toBeGreaterThan(0)
+    expect(brightCentroid / darkCentroid).toBeGreaterThanOrEqual(2)
+  })
+
+  it('execute playNotes with capture records the phrase and hears its pitch', async () => {
+    const { played, state } = await rack.execute({
+      op: 'playNotes',
+      notes: [{ note: A3, velocity: 64, start: 0, duration: 1 }],
+      capture: true,
+    })
+    expect(played?.engine).toBe('subtractive')
+    const analysis = played?.recording?.analysis
+    expect(analysis?.silent).toBe(false)
+    expect(analysis?.clipped).toBe(false)
+    within(analysis?.f0Hz, midiToFreq(A3), 0.03)
+    // The phrase's own source released its note; the voice ends on its own.
+    expect(state.voices.every((voice) => voice.state !== 'held')).toBe(true)
+    await voicesUntil((voices) => voices.length === 0)
+  })
+
+  it('disposes cleanly, leaving no SC processes behind', async () => {
+    const pids = JSON.parse(await readFile(join(dir, 'run', 'pids.json'), 'utf8')) as {
+      sclang: number | null
+      scsynth: number | null
+    }
+    rack.dispose()
+    await session.dispose()
+    expect(rack.snapshot().voices).toEqual([])
+    await new Promise((resolve) => setTimeout(resolve, 1000))
+    if (pids.sclang) expect(isPidAlive(pids.sclang)).toBe(false)
+    if (pids.scsynth) expect(isPidAlive(pids.scsynth)).toBe(false)
+  })
+})

@@ -1,0 +1,859 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { MonotonicAllocator } from '../server/allocators.js'
+import { ENGINES_GROUP } from '../server/layout.js'
+import type { RecordingResult, RecordOptions, ScSessionEvents, SessionState } from '../session.js'
+import { TypedEmitter } from '../util/typed-emitter.js'
+import { defaultParams, ENGINE_IDS, type EngineId, getEngine } from './catalog.js'
+import {
+  EngineRack,
+  type EngineRackOptions,
+  type InstallContext,
+  MAX_VOICE_AMP,
+  RACK_EVENT_WINDOW_MS,
+  type RackPort,
+  type RackState,
+  type RackVoice,
+  velocityToAmp,
+} from './rack.js'
+import type { SynthDefFailure } from './synthdefs.js'
+
+/**
+ * EngineRack against a FakePort: the slice of ScSession the rack drives, with
+ * the session's events driven by hand and every fast-path send recorded — no
+ * sockets, no SC. Node ids count from 1000 so expectations stay readable.
+ */
+
+type Sent =
+  | {
+      readonly op: '/s_new'
+      readonly def: string
+      readonly nodeId: number
+      readonly addAction: number
+      readonly target: number
+      readonly params: Record<string, number>
+    }
+  | { readonly op: '/n_set'; readonly nodeId: number; readonly params: Record<string, number> }
+
+class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
+  state: SessionState = 'idle'
+  synthDefFailures: readonly SynthDefFailure[] = []
+  readonly sent: Sent[] = []
+  readonly recordings: RecordOptions[] = []
+
+  sNew(
+    def: string,
+    nodeId: number,
+    addAction: number,
+    target: number,
+    params: Record<string, number> = {},
+  ): void {
+    this.#assertReady()
+    this.sent.push({ op: '/s_new', def, nodeId, addAction, target, params: { ...params } })
+  }
+
+  nSet(nodeId: number, params: Record<string, number>): void {
+    this.#assertReady()
+    this.sent.push({ op: '/n_set', nodeId, params: { ...params } })
+  }
+
+  /** Starts "recording" at once, and finishes `seconds` later (fake timers). */
+  record(opts: RecordOptions): Promise<RecordingResult> {
+    this.recordings.push(opts)
+    opts.onStarted?.()
+    return new Promise((resolve) => {
+      setTimeout(
+        () => resolve({ path: '/tmp/capture.wav', seconds: opts.seconds, analysis: SILENT }),
+        opts.seconds * 1000,
+      )
+    })
+  }
+
+  setState(state: SessionState): void {
+    this.state = state
+    this.emit('state', state)
+  }
+
+  /** scsynth's `/n_end`, as the session forwards it. */
+  endNode(nodeId: number): void {
+    this.emit('nodeEnd', nodeId)
+  }
+
+  master(nodeId = 1000): void {
+    this.emit('master', nodeId)
+  }
+
+  spawns(): Extract<Sent, { op: '/s_new' }>[] {
+    return this.sent.filter((s): s is Extract<Sent, { op: '/s_new' }> => s.op === '/s_new')
+  }
+
+  sets(): Extract<Sent, { op: '/n_set' }>[] {
+    return this.sent.filter((s): s is Extract<Sent, { op: '/n_set' }> => s.op === '/n_set')
+  }
+
+  #assertReady(): void {
+    if (this.state !== 'ready') throw new Error(`session is ${this.state}, not ready`)
+  }
+}
+
+const SILENT = {
+  durationSeconds: 0,
+  sampleRate: 48000,
+  channels: 2,
+  peak: 0,
+  peakDb: Number.NEGATIVE_INFINITY,
+  rms: 0,
+  rmsDb: Number.NEGATIVE_INFINITY,
+  clipped: false,
+  silent: true,
+  f0Hz: null,
+}
+
+const GROUP: Record<EngineId, number> = Object.fromEntries(
+  ENGINE_IDS.map((id, index) => [id, ENGINES_GROUP + 1 + index]),
+) as Record<EngineId, number>
+const ADD_TO_TAIL = 1
+const RELEASE = { gate: 0 }
+const STEAL = { gate: -1.02 }
+
+let racks: EngineRack[]
+
+beforeEach(() => {
+  racks = []
+})
+
+afterEach(() => {
+  for (const rack of racks) rack.dispose()
+  vi.useRealTimers()
+})
+
+function makeRack(opts: EngineRackOptions = {}): EngineRack {
+  const rack = new EngineRack({ nodeIds: new MonotonicAllocator(1000, 9999), ...opts })
+  racks.push(rack)
+  return rack
+}
+
+function readyPort(): FakePort {
+  const port = new FakePort()
+  port.state = 'ready'
+  return port
+}
+
+/** A rack attached to a ready FakePort. */
+function playing(opts: EngineRackOptions = {}): { rack: EngineRack; port: FakePort } {
+  const rack = makeRack(opts)
+  const port = readyPort()
+  rack.attach(port)
+  return { rack, port }
+}
+
+const subtractiveDefaults = () => defaultParams(getEngine('subtractive'))
+const voiceStates = (rack: EngineRack) =>
+  rack.snapshot().voices.map((v) => [v.engine, v.nodeId, v.state])
+
+describe('EngineRack: knobs while SC is off', () => {
+  it('stores clamped params with no session and sends nothing', () => {
+    const rack = makeRack()
+    expect(rack.setParams({ cutoff: 99_999, res: -1 })).toEqual({ cutoff: 18_000, res: 0 })
+    expect(rack.snapshot().params.subtractive).toMatchObject({ cutoff: 18_000, res: 0 })
+    expect(rack.snapshot().params.fm).toEqual(defaultParams(getEngine('fm')))
+  })
+
+  it('rounds int, toggle and choice params', () => {
+    const rack = makeRack()
+    expect(rack.setParams({ model: 1.6 }, 'physical')).toEqual({ model: 2 })
+    expect(rack.setParams({ loop: 0.4 }, 'sampler')).toEqual({ loop: 0 })
+  })
+
+  it('rejects an unknown param — or a reserved control — without storing any of the change', () => {
+    const rack = makeRack()
+    expect(() => rack.setParams({ cutoff: 500, wobble: 1 })).toThrow(/subtractive.*wobble/)
+    expect(() => rack.setParams({ gate: 0 })).toThrow(/gate/)
+    expect(() => rack.setParams({ cutoff: Number.NaN })).toThrow(/finite/)
+    expect(rack.snapshot().params.subtractive.cutoff).toBe(subtractiveDefaults().cutoff)
+  })
+
+  it('rejects an unknown engine', () => {
+    const rack = makeRack()
+    expect(() => rack.select('theremin' as EngineId)).toThrow(/theremin/)
+    expect(() => rack.setParams({ cutoff: 1 }, 'theremin' as EngineId)).toThrow(/theremin/)
+    expect(rack.snapshot().activeEngine).toBe('subtractive')
+  })
+
+  it('selects engines, sets bend, mod and the pedal while SC is off', () => {
+    const rack = makeRack()
+    rack.select('fm')
+    rack.bend(0.5)
+    rack.mod(0.25)
+    rack.sustain(true)
+    expect(rack.snapshot()).toMatchObject({
+      activeEngine: 'fm',
+      bend: 0.5,
+      mod: 0.25,
+      sustain: true,
+    })
+  })
+
+  it('drops notes while SC is off: every engine reports why', () => {
+    const rack = makeRack()
+    expect(rack.noteOn(60, 100, 'kbd')).toBeNull()
+    const { voices, unavailable } = rack.snapshot()
+    expect(voices).toEqual([])
+    for (const id of ENGINE_IDS) expect(unavailable[id]).toMatch(/not running/)
+  })
+})
+
+describe('EngineRack: attach', () => {
+  it('attaching to a ready session plays at once, with the params set while SC was off', () => {
+    const rack = makeRack()
+    rack.setParams({ cutoff: 640, sub: 0 })
+    const port = readyPort()
+    rack.attach(port)
+    expect(rack.noteOn(57, 127, 'kbd')).toBe(1000)
+    expect(port.sent).toEqual([
+      {
+        op: '/s_new',
+        def: 'usyn-subtractive',
+        nodeId: 1000,
+        addAction: ADD_TO_TAIL,
+        target: GROUP.subtractive,
+        params: {
+          ...subtractiveDefaults(),
+          cutoff: 640,
+          sub: 0,
+          freq: 220,
+          amp: MAX_VOICE_AMP,
+          bend: 0,
+          mod: 0,
+        },
+      },
+    ])
+  })
+
+  it('attaching to a booting session waits for ready', () => {
+    const rack = makeRack()
+    const port = new FakePort()
+    port.state = 'booting'
+    rack.attach(port)
+    expect(rack.noteOn(60, 100, 'kbd')).toBeNull()
+    port.setState('ready')
+    expect(rack.noteOn(60, 100, 'kbd')).toBe(1000)
+    expect(port.spawns()).toHaveLength(1)
+  })
+
+  it('a second attach moves the rack to the new session', () => {
+    const { rack, port: first } = playing()
+    const second = readyPort()
+    rack.attach(second)
+    expect(first.listenerCount('state')).toBe(0)
+    expect(first.listenerCount('nodeEnd')).toBe(0)
+    rack.noteOn(60, 100, 'kbd')
+    expect(first.sent).toEqual([])
+    expect(second.spawns()).toHaveLength(1)
+  })
+
+  it('detach stops listening and sending, and keeps the knobs', () => {
+    const { rack, port } = playing()
+    rack.setParams({ cutoff: 700 })
+    rack.detach()
+    expect(port.listenerCount('state')).toBe(0)
+    expect(port.listenerCount('nodeEnd')).toBe(0)
+    expect(rack.noteOn(60, 100, 'kbd')).toBeNull()
+    expect(rack.snapshot().params.subtractive.cutoff).toBe(700)
+  })
+})
+
+describe('EngineRack: notes', () => {
+  it('maps velocity linearly onto amp, at most 0.3', () => {
+    expect(MAX_VOICE_AMP).toBe(0.3)
+    expect(velocityToAmp(127)).toBe(0.3)
+    expect(velocityToAmp(1)).toBeCloseTo(0.3 / 127)
+    const { rack, port } = playing()
+    rack.noteOn(69, 64, 'kbd')
+    expect(port.spawns()[0]?.params).toMatchObject({ freq: 440, amp: (0.3 * 64) / 127 })
+  })
+
+  it('note-off releases the voice through its envelope (gate 0)', () => {
+    const { rack, port } = playing()
+    rack.noteOn(60, 100, 'kbd')
+    rack.noteOff(60, 'kbd')
+    expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1000, params: RELEASE }])
+    expect(voiceStates(rack)).toEqual([['subtractive', 1000, 'released']])
+  })
+
+  it('20 notes on the 16-voice engine: 4 forced releases, never more than 16 voices', () => {
+    const { rack, port } = playing()
+    for (let i = 0; i < 20; i++) rack.noteOn(40 + i, 10, 'kbd')
+    expect(port.spawns()).toHaveLength(20)
+    expect(port.sets()).toEqual(
+      [1000, 1001, 1002, 1003].map((nodeId) => ({
+        op: '/n_set',
+        nodeId,
+        params: STEAL,
+      })),
+    )
+    const counted = rack.snapshot().voices.filter((v) => v.state !== 'stolen')
+    expect(counted).toHaveLength(16)
+    for (const nodeId of [1000, 1001, 1002, 1003]) port.endNode(nodeId)
+    expect(rack.snapshot().voices).toHaveLength(16)
+  })
+
+  it('/n_end from the session removes the voice; ids it never spawned are ignored', () => {
+    const { rack, port } = playing()
+    rack.noteOn(60, 100, 'kbd')
+    rack.noteOn(62, 100, 'kbd')
+    port.endNode(1) // sclang's default group
+    port.endNode(GROUP.subtractive)
+    port.endNode(1000)
+    expect(voiceStates(rack)).toEqual([['subtractive', 1001, 'held']])
+    // A CmdPeriod ends every node: the voices empty through /n_end alone.
+    port.endNode(1001)
+    port.master(1001)
+    expect(rack.snapshot().voices).toEqual([])
+    expect(rack.noteOn(64, 100, 'kbd')).toBe(1002)
+  })
+
+  it('held notes ring out across an engine switch and still end in their own engine', () => {
+    const { rack, port } = playing({ synthDefs: ['usyn-subtractive', 'usyn-fm'] })
+    rack.noteOn(60, 100, 'kbd')
+    rack.select('fm')
+    rack.noteOn(64, 100, 'kbd')
+    expect(port.spawns().map((s) => [s.def, s.target])).toEqual([
+      ['usyn-subtractive', GROUP.subtractive],
+      ['usyn-fm', GROUP.fm],
+    ])
+    rack.noteOff(60, 'kbd')
+    expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1000, params: RELEASE }])
+    expect(voiceStates(rack)).toEqual([
+      ['subtractive', 1000, 'released'],
+      ['fm', 1001, 'held'],
+    ])
+  })
+
+  it('spawns every voice with the engine’s own full param set', () => {
+    const { rack, port } = playing({ synthDefs: ['usyn-subtractive', 'usyn-fm'] })
+    rack.setParams({ index: 7 }, 'fm')
+    rack.select('fm')
+    rack.noteOn(60, 100, 'kbd')
+    const params = port.spawns()[0]?.params ?? {}
+    expect(params).toMatchObject({ ...defaultParams(getEngine('fm')), index: 7 })
+    expect(params).not.toHaveProperty('cutoff')
+  })
+
+  it('refuses a note on an engine whose SynthDef is not installed', () => {
+    const { rack, port } = playing()
+    rack.select('fm')
+    expect(rack.noteOn(60, 100, 'kbd')).toBeNull()
+    expect(port.sent).toEqual([])
+    expect(rack.snapshot().voices).toEqual([])
+    expect(rack.snapshot().unavailable.fm).toMatch(/usyn-fm/)
+    expect(rack.snapshot().unavailable.subtractive).toBeUndefined()
+  })
+
+  it('refuses a note on an engine whose SynthDef failed to install, with the reason', () => {
+    const rack = makeRack()
+    const port = readyPort()
+    port.synthDefFailures = [{ def: 'usyn-subtractive', error: "Message 'ar' not understood" }]
+    rack.attach(port)
+    expect(rack.noteOn(60, 100, 'kbd')).toBeNull()
+    expect(port.sent).toEqual([])
+    expect(rack.snapshot().unavailable.subtractive).toMatch(/usyn-subtractive.*'ar' not understood/)
+  })
+
+  it('picks the physical model’s SynthDef at note-on', () => {
+    const defs = ['usyn-phys-string', 'usyn-phys-bar', 'usyn-phys-tube']
+    const { rack, port } = playing({ synthDefs: defs })
+    rack.select('physical')
+    rack.setParams({ model: 1 }, 'physical')
+    rack.noteOn(60, 100, 'kbd')
+    expect(port.spawns()[0]).toMatchObject({ def: 'usyn-phys-bar', target: GROUP.physical })
+  })
+
+  it('the pedal defers releases until it comes up', () => {
+    const { rack, port } = playing()
+    rack.noteOn(60, 100, 'kbd')
+    rack.sustain(true)
+    rack.noteOff(60, 'kbd')
+    expect(port.sets()).toEqual([])
+    expect(voiceStates(rack)).toEqual([['subtractive', 1000, 'sustained']])
+    rack.sustain(false)
+    expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1000, params: RELEASE }])
+  })
+
+  it('allNotesOff releases every held and sustained voice in every engine and source', () => {
+    const { rack, port } = playing({ synthDefs: ['usyn-subtractive', 'usyn-fm'] })
+    rack.sustain(true)
+    rack.noteOn(60, 100, 'kbd')
+    rack.noteOff(60, 'kbd')
+    rack.noteOn(62, 100, 'midi:a')
+    rack.select('fm')
+    rack.noteOn(64, 100, 'kbd')
+    rack.allNotesOff()
+    expect(port.sets().map((s) => [s.nodeId, s.params.gate])).toEqual([
+      [1000, 0],
+      [1001, 0],
+      [1002, 0],
+    ])
+  })
+
+  it('releaseSource releases one source and spares the others', () => {
+    const { rack, port } = playing()
+    rack.noteOn(60, 100, 'kbd')
+    rack.noteOn(62, 100, 'midi:a')
+    rack.releaseSource('kbd')
+    expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1000, params: RELEASE }])
+    expect(voiceStates(rack)).toEqual([
+      ['subtractive', 1000, 'released'],
+      ['subtractive', 1001, 'held'],
+    ])
+  })
+
+  it('rejects a note outside MIDI range or a velocity outside 1–127', () => {
+    const { rack } = playing()
+    expect(() => rack.noteOn(128, 100, 'kbd')).toThrow(RangeError)
+    expect(() => rack.noteOn(60.5, 100, 'kbd')).toThrow(RangeError)
+    expect(() => rack.noteOn(60, 0, 'kbd')).toThrow(RangeError)
+    expect(() => rack.noteOn(60, 128, 'kbd')).toThrow(RangeError)
+  })
+})
+
+describe('EngineRack: live controls', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  it('retunes the engine group with live params only, at most one /n_set per 16 ms', () => {
+    const { rack, port } = playing()
+    rack.setParams({ cutoff: 500 })
+    rack.setParams({ cutoff: 600, res: 0.5 })
+    rack.setParams({ cutoff: 700 })
+    expect(port.sets()).toEqual([
+      { op: '/n_set', nodeId: GROUP.subtractive, params: { cutoff: 500 } },
+    ])
+    vi.advanceTimersByTime(16)
+    expect(port.sets()).toEqual([
+      { op: '/n_set', nodeId: GROUP.subtractive, params: { cutoff: 500 } },
+      { op: '/n_set', nodeId: GROUP.subtractive, params: { cutoff: 700, res: 0.5 } },
+    ])
+  })
+
+  it('a note-on-scope param is stored for the next note but never sent to sounding voices', () => {
+    const { rack, port } = playing()
+    rack.setParams({ start: 0.5 }, 'sampler')
+    vi.advanceTimersByTime(100)
+    expect(port.sent).toEqual([])
+    expect(rack.snapshot().params.sampler.start).toBe(0.5)
+  })
+
+  it('retunes the group of the engine the params belong to', () => {
+    const { rack, port } = playing()
+    rack.setParams({ index: 9 }, 'fm')
+    expect(port.sets()).toEqual([{ op: '/n_set', nodeId: GROUP.fm, params: { index: 9 } }])
+  })
+
+  it('bends the active engine group (normalized, clamped) and spawns new voices bent', () => {
+    const { rack, port } = playing()
+    rack.bend(0.5)
+    rack.bend(3)
+    vi.advanceTimersByTime(16)
+    rack.bend(-3)
+    expect(port.sets()).toEqual([
+      { op: '/n_set', nodeId: GROUP.subtractive, params: { bend: 0.5 } },
+      { op: '/n_set', nodeId: GROUP.subtractive, params: { bend: 1 } },
+    ])
+    vi.advanceTimersByTime(16)
+    expect(port.sets().at(-1)?.params).toEqual({ bend: -1 })
+    expect(rack.snapshot().bend).toBe(-1)
+    rack.noteOn(60, 100, 'kbd')
+    expect(port.spawns()[0]?.params).toMatchObject({ bend: -1 })
+  })
+
+  it('sends the mod wheel to the active engine group; the macro’s knob never moves', () => {
+    const { rack, port } = playing({ synthDefs: ['usyn-subtractive', 'usyn-fm'] })
+    rack.select('fm')
+    rack.mod(2)
+    expect(port.sets()).toEqual([{ op: '/n_set', nodeId: GROUP.fm, params: { mod: 1 } }])
+    expect(rack.snapshot().params.fm.index).toBe(
+      getEngine('fm').params.find((p) => p.id === 'index')?.default,
+    )
+    rack.noteOn(60, 100, 'kbd')
+    expect(port.spawns()[0]?.params).toMatchObject({ mod: 1 })
+  })
+
+  it('rejects a non-finite bend or mod', () => {
+    const rack = makeRack()
+    expect(() => rack.bend(Number.NaN)).toThrow(/finite/)
+    expect(() => rack.mod(Number.POSITIVE_INFINITY)).toThrow(/finite/)
+  })
+})
+
+describe('EngineRack: scsynth generations', () => {
+  it('a new generation forgets every voice and sends nothing to the old nodes', () => {
+    const { rack, port } = playing()
+    rack.noteOn(60, 100, 'kbd')
+    port.setState('booting') // sclang crashed; the session reboots in place
+    expect(rack.snapshot().voices).toEqual([])
+    rack.noteOff(60, 'kbd')
+    expect(port.sets()).toEqual([])
+    port.setState('ready')
+    expect(rack.noteOn(60, 100, 'kbd')).toBe(1001)
+    expect(port.sets()).toEqual([])
+  })
+
+  it('drops knob sends still pending when the generation ends', () => {
+    vi.useFakeTimers()
+    const { rack, port } = playing()
+    rack.setParams({ cutoff: 500 })
+    rack.setParams({ cutoff: 600 })
+    port.setState('crashed')
+    vi.advanceTimersByTime(100)
+    expect(port.sets()).toEqual([
+      { op: '/n_set', nodeId: GROUP.subtractive, params: { cutoff: 500 } },
+    ])
+    expect(rack.snapshot().params.subtractive.cutoff).toBe(600)
+  })
+
+  it('never delivers an old generation’s pending knob send to the next one', () => {
+    vi.useFakeTimers()
+    const { rack, port } = playing()
+    rack.setParams({ cutoff: 500 })
+    rack.setParams({ cutoff: 600 }) // pending in the 16 ms window
+    port.setState('booting')
+    port.setState('ready') // back within the window
+    vi.advanceTimersByTime(100)
+    expect(port.sets()).toEqual([
+      { op: '/n_set', nodeId: GROUP.subtractive, params: { cutoff: 500 } },
+    ])
+    rack.noteOn(60, 100, 'kbd') // the new generation's voices still get the latest knobs
+    expect(port.spawns()[0]?.params.cutoff).toBe(600)
+  })
+})
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (err: Error) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+describe('EngineRack: per-generation installers', () => {
+  it('runs once per scsynth generation — not on a CmdPeriod rebuild — and its engine waits', async () => {
+    const contexts: InstallContext[] = []
+    let pending = deferred<Record<string, number> | undefined>()
+    const installer = {
+      name: 'test tables',
+      engines: ['subtractive'] as const,
+      install: (ctx: InstallContext) => {
+        contexts.push(ctx)
+        return pending.promise
+      },
+    }
+    const { rack, port } = playing({ installers: [installer] })
+    expect(contexts).toHaveLength(1)
+    expect(rack.noteOn(60, 100, 'kbd')).toBeNull()
+    expect(rack.snapshot().unavailable.subtractive).toMatch(/test tables/)
+
+    pending.resolve({ tableBase: 256, numTables: 8 })
+    await vi.waitFor(() => expect(rack.snapshot().unavailable.subtractive).toBeUndefined())
+    rack.noteOn(60, 100, 'kbd')
+    expect(port.spawns()[0]?.params).toMatchObject({ tableBase: 256, numTables: 8 })
+
+    port.master(1001) // CmdPeriod rebuilt the tree: same scsynth, same tables
+    expect(contexts).toHaveLength(1)
+
+    pending = deferred()
+    port.setState('booting')
+    port.setState('ready')
+    expect(contexts).toHaveLength(2)
+    expect(contexts[1]?.port).toBe(port)
+  })
+
+  it('a failing installer leaves its engines unplayable with the reason; others play', async () => {
+    const installer = {
+      name: 'broken tables',
+      engines: ['fm'] as const,
+      install: async () => {
+        throw new Error('b_gen failed')
+      },
+    }
+    const { rack } = playing({
+      installers: [installer],
+      synthDefs: ['usyn-subtractive', 'usyn-fm'],
+    })
+    await vi.waitFor(() =>
+      expect(rack.snapshot().unavailable.fm).toMatch(/broken tables.*b_gen failed/),
+    )
+    expect(rack.noteOn(60, 100, 'kbd')).toBe(1000)
+    rack.select('fm')
+    expect(rack.noteOn(60, 100, 'kbd')).toBeNull()
+  })
+
+  it('discards an install that outlives its generation', async () => {
+    const pending = deferred<Record<string, number> | undefined>()
+    let calls = 0
+    const installer = {
+      name: 'slow tables',
+      engines: ['subtractive'] as const,
+      install: () => {
+        calls += 1
+        return calls === 1 ? pending.promise : new Promise<never>(() => {})
+      },
+    }
+    const { rack, port } = playing({ installers: [installer] })
+    port.setState('booting')
+    port.setState('ready') // a new scsynth, whose own install never finishes
+    pending.resolve({ tableBase: 300 }) // the old generation's install lands now
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(calls).toBe(2)
+    expect(rack.noteOn(60, 100, 'kbd')).toBeNull()
+    expect(rack.snapshot().unavailable.subtractive).toMatch(/slow tables/)
+    expect(port.spawns()).toEqual([])
+  })
+
+  it('hands each generation fresh bufnums from 256', async () => {
+    const bases: number[] = []
+    const installer = {
+      name: 'tables',
+      engines: ['subtractive'] as const,
+      install: async ({ bufnums }: InstallContext) => {
+        bases.push(bufnums.alloc(8))
+        return undefined
+      },
+    }
+    const { port } = playing({ installers: [installer] })
+    await vi.waitFor(() => expect(bases).toHaveLength(1))
+    port.setState('booting')
+    port.setState('ready')
+    await vi.waitFor(() => expect(bases).toHaveLength(2))
+    expect(bases).toEqual([256, 256])
+  })
+})
+
+describe('EngineRack: installer bufnums across generations', () => {
+  it('an install still running from an old generation cannot take the new one’s bufnums', async () => {
+    const gates = [deferred<void>(), deferred<void>()]
+    const bases: number[][] = [[], []]
+    let generation = 0
+    const installer = {
+      name: 'tables',
+      engines: ['subtractive'] as const,
+      install: async ({ bufnums }: InstallContext) => {
+        const mine = generation++
+        if (mine === 1) bases[1]?.push(bufnums.alloc(8))
+        await gates[mine]?.promise
+        bases[mine]?.push(bufnums.alloc(8))
+        return undefined
+      },
+    }
+    const { port } = playing({ installers: [installer] })
+    port.setState('booting')
+    port.setState('ready')
+    gates[0]?.resolve() // the old generation's install finishes late
+    await vi.waitFor(() => expect(bases[0]).toHaveLength(1))
+    gates[1]?.resolve()
+    await vi.waitFor(() => expect(bases[1]).toHaveLength(2))
+    expect(bases[1]).toEqual([256, 264])
+  })
+})
+
+describe('EngineRack: events', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  it('coalesces state events to 30 Hz, the last one carrying the latest knobs', () => {
+    expect(RACK_EVENT_WINDOW_MS).toBeGreaterThanOrEqual(1000 / 30)
+    const rack = makeRack()
+    const events: { at: number; state: RackState }[] = []
+    rack.on('state', (state) => events.push({ at: Date.now(), state }))
+    let cutoff = 100
+    for (let ms = 0; ms < 1000; ms++) {
+      rack.setParams({ cutoff: cutoff++ })
+      vi.advanceTimersByTime(1)
+    }
+    vi.advanceTimersByTime(100)
+    expect(events.length).toBeLessThanOrEqual(31)
+    expect(events.length).toBeGreaterThanOrEqual(25)
+    for (let i = 1; i < events.length; i++) {
+      expect((events[i]?.at ?? 0) - (events[i - 1]?.at ?? 0)).toBeGreaterThanOrEqual(1000 / 30)
+    }
+    expect(events[0]?.state.params.subtractive.cutoff).toBe(100)
+    expect(events.at(-1)?.state.params.subtractive.cutoff).toBe(1099)
+  })
+
+  it('coalesces voices events, and the last one is the full current set', () => {
+    const { rack } = playing()
+    vi.advanceTimersByTime(RACK_EVENT_WINDOW_MS) // let the attach-time window close
+    const events: (readonly RackVoice[])[] = []
+    rack.on('voices', (voices) => events.push(voices))
+    for (let i = 0; i < 10; i++) rack.noteOn(60 + i, 100, 'kbd')
+    expect(events).toHaveLength(1)
+    expect(events[0]).toHaveLength(1)
+    vi.advanceTimersByTime(RACK_EVENT_WINDOW_MS)
+    expect(events).toHaveLength(2)
+    expect(events[1]?.map((v) => v.note)).toEqual([60, 61, 62, 63, 64, 65, 66, 67, 68, 69])
+  })
+
+  it('a note-off held by the pedal still reports the voice as sustained', () => {
+    const { rack } = playing()
+    rack.sustain(true)
+    rack.noteOn(60, 100, 'kbd')
+    vi.advanceTimersByTime(RACK_EVENT_WINDOW_MS)
+    const events: (readonly RackVoice[])[] = []
+    rack.on('voices', (voices) => events.push(voices))
+    rack.noteOff(60, 'kbd') // no server message: the pedal holds it
+    vi.advanceTimersByTime(RACK_EVENT_WINDOW_MS)
+    expect(events.at(-1)?.map((v) => v.state)).toEqual(['sustained'])
+  })
+
+  it('stops emitting once disposed', () => {
+    const { rack } = playing()
+    vi.advanceTimersByTime(RACK_EVENT_WINDOW_MS)
+    const states: RackState[] = []
+    rack.on('state', (state) => states.push(state))
+    rack.setParams({ cutoff: 300 })
+    rack.setParams({ cutoff: 400 })
+    rack.dispose()
+    vi.advanceTimersByTime(100)
+    expect(states).toHaveLength(1)
+  })
+})
+
+describe('EngineRack.execute', () => {
+  it('validates every command against the shared schema', async () => {
+    const rack = makeRack()
+    await expect(
+      rack.execute({ op: 'noteOn', note: 200, velocity: 100, source: 'mcp' }),
+    ).rejects.toThrow()
+    await expect(rack.execute({ op: 'bend', value: 1, extra: true })).rejects.toThrow()
+    await expect(rack.execute({ op: 'warp' })).rejects.toThrow()
+  })
+
+  it('dispatches each op to its fast path and answers with the rack snapshot', async () => {
+    const { rack, port } = playing({ synthDefs: ['usyn-subtractive', 'usyn-fm'] })
+    await rack.execute({ op: 'select', engine: 'fm' })
+    await rack.execute({ op: 'setParams', params: { index: 5 } })
+    await rack.execute({ op: 'setParams', engine: 'subtractive', params: { cutoff: 900 } })
+    await rack.execute({ op: 'sustain', on: true })
+    await rack.execute({ op: 'noteOn', note: 60, velocity: 127, source: 'mcp' })
+    await rack.execute({ op: 'noteOff', note: 60, source: 'mcp' })
+    await rack.execute({ op: 'noteOn', note: 62, velocity: 127, source: 'kbd' })
+    await rack.execute({ op: 'bend', value: -0.5 })
+    await rack.execute({ op: 'mod', value: 0.75 })
+    const { state } = await rack.execute({ op: 'releaseSource', source: 'kbd' })
+    expect(state).toMatchObject({ activeEngine: 'fm', sustain: true, bend: -0.5, mod: 0.75 })
+    expect(state.params.fm.index).toBe(5)
+    expect(state.params.subtractive.cutoff).toBe(900)
+    expect(state.voices.map((v) => [v.engine, v.note, v.state])).toEqual([
+      ['fm', 60, 'sustained'],
+      ['fm', 62, 'released'],
+    ])
+    await rack.execute({ op: 'allNotesOff' })
+    expect(rack.snapshot().voices.every((v) => v.state === 'released')).toBe(true)
+    expect(port.spawns().map((s) => s.def)).toEqual(['usyn-fm', 'usyn-fm'])
+  })
+
+  it('list answers with the engine catalog and the rack snapshot', async () => {
+    const rack = makeRack()
+    const result = await rack.execute({ op: 'list' })
+    expect(result.engines?.map((engine) => engine.id)).toEqual([...ENGINE_IDS])
+    expect(result.state.activeEngine).toBe('subtractive')
+  })
+
+  it('loadSample and presets are not supported yet', async () => {
+    const rack = makeRack()
+    await expect(rack.execute({ op: 'loadSample', path: '/tmp/a.wav' })).rejects.toThrow(
+      /loadSample.*not supported yet/,
+    )
+    await expect(rack.execute({ op: 'presets', action: 'list' })).rejects.toThrow(
+      /presets.*not supported yet/,
+    )
+  })
+})
+
+describe('EngineRack.playNotes', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  const phrase = [
+    { note: 57, velocity: 64, start: 0, duration: 0.5 },
+    { note: 60, velocity: 64, start: 0.25, duration: 0.5 },
+  ]
+
+  it('plays the phrase on the active engine on schedule, resolving when it ends', async () => {
+    const { rack, port } = playing()
+    let resolved = false
+    const played = rack.execute({ op: 'playNotes', notes: phrase }).then((result) => {
+      resolved = true
+      return result
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(port.spawns().map((s) => s.params.freq)).toEqual([220])
+    await vi.advanceTimersByTimeAsync(250)
+    expect(port.spawns()).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(249)
+    expect(port.sets()).toEqual([])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1000, params: RELEASE }])
+    expect(resolved).toBe(false)
+    await vi.advanceTimersByTimeAsync(250)
+    const { played: result } = await played
+    expect(result).toEqual({ engine: 'subtractive', notes: 2, seconds: 0.75 })
+    expect(port.sets().map((s) => s.nodeId)).toEqual([1000, 1001])
+    expect(port.recordings).toEqual([])
+  })
+
+  it('with capture, starts the phrase when the recorder runs and returns the recording', async () => {
+    const { rack, port } = playing()
+    rack.setParams({ release: 0.4 })
+    const played = rack.execute({ op: 'playNotes', notes: phrase, capture: true })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(port.recordings).toHaveLength(1)
+    expect(port.recordings[0]?.seconds).toBeCloseTo(0.75 + 0.4 + 0.25)
+    expect(port.spawns()).toHaveLength(1) // started from onStarted
+    await vi.advanceTimersByTimeAsync(2000)
+    const { played: result } = await played
+    expect(result?.recording?.path).toBe('/tmp/capture.wav')
+    expect(result?.seconds).toBe(0.75)
+  })
+
+  it('with capture, fails rather than return a recording of nothing when the recorder never ran', async () => {
+    const { rack, port } = playing()
+    port.record = async (opts) => ({ path: '/tmp/x.wav', seconds: opts.seconds, analysis: SILENT })
+    await expect(rack.playNotes(phrase, { capture: true })).rejects.toThrow(
+      /recorder never started/,
+    )
+    expect(port.spawns()).toEqual([])
+  })
+
+  it('locks the phrase to the engine it started on', async () => {
+    const { rack, port } = playing({ synthDefs: ['usyn-subtractive', 'usyn-fm'] })
+    const played = rack.playNotes(phrase)
+    rack.select('fm')
+    await vi.advanceTimersByTimeAsync(1000)
+    await played
+    expect(port.spawns().map((s) => s.def)).toEqual(['usyn-subtractive', 'usyn-subtractive'])
+  })
+
+  it('rejects while SC is off, or when the active engine cannot play', async () => {
+    await expect(makeRack().playNotes(phrase)).rejects.toThrow(/not running/)
+    const { rack } = playing()
+    rack.select('fm')
+    await expect(rack.playNotes(phrase)).rejects.toThrow(/fm.*usyn-fm/)
+  })
+
+  it('a phrase dies with its generation, and its notes do not leak into the next one', async () => {
+    const { rack, port } = playing()
+    const played = rack.playNotes(phrase)
+    played.catch(() => {})
+    await vi.advanceTimersByTimeAsync(100)
+    port.setState('booting')
+    await expect(played).rejects.toThrow(/stopped/)
+    port.setState('ready')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(port.spawns()).toHaveLength(1)
+  })
+})

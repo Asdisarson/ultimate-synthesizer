@@ -666,6 +666,15 @@ export function defaultParams(engine: EngineDef): Record<string, number> {
   return Object.fromEntries(engine.params.map((p) => [p.id, p.default]))
 }
 
+/**
+ * A value as the engine will hold it: clamped into the param's range, and
+ * rounded for `int`, `toggle` and `choice` params (which hold whole steps).
+ */
+export function clampParam(param: ParamDef, value: number): number {
+  const clamped = Math.min(param.max, Math.max(param.min, value))
+  return param.kind === 'continuous' ? clamped : Math.round(clamped)
+}
+
 /** A preset's full param set: its overrides on top of the engine defaults. */
 export function presetParams(engine: EngineDef, preset: PresetDef): Record<string, number> {
   return { ...defaultParams(engine), ...preset.params }

@@ -90,6 +90,10 @@ const STATUS = (numUGens: number): OscMessage => ({
 class FakeScsynth {
   readonly socket = new OscUdpPort()
   readonly received: string[] = []
+  /** Every message, args included, in arrival order. */
+  readonly messages: DecodedMessage[] = []
+  /** The session's socket, learned from its /notify (where scsynth sends notifications). */
+  clientPort: number | null = null
   beforeStatus: (() => void) | null = null
 
   async open(): Promise<this> {
@@ -97,6 +101,7 @@ class FakeScsynth {
     this.socket.on('message', (packet, from) => {
       if (isDecodedBundle(packet)) return
       this.received.push(packet.address)
+      this.messages.push(packet)
       if (packet.address === '/sync') {
         this.socket.send(
           { address: '/synced', args: [packet.args[0]?.value as number] },
@@ -105,6 +110,7 @@ class FakeScsynth {
           },
         )
       } else if (packet.address === '/notify') {
+        this.clientPort = from.port
         this.socket.send({ address: '/done', args: ['/notify'] }, { port: from.port })
       } else if (packet.address === '/status') {
         const hook = this.beforeStatus
@@ -702,6 +708,53 @@ describe('ScSession boot: SynthDef install, node tree, recording', () => {
       evalReply: (code) => (code.includes('CmdPeriod.run') ? [1, '1'] : [1, '2']),
     })
     await expect(session.stopAll(200)).rejects.toThrow(/node tree/)
+  })
+
+  it('forwards scsynth’s /n_end as nodeEnd — a stranger’s forged one is dropped', async () => {
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const { session, spawned } = await bootReady(scsynth)
+    const outsider = await stranger()
+    const ended: number[] = []
+    const genuine = new Promise<void>((resolve) => {
+      session.on('nodeEnd', (nodeId) => {
+        ended.push(nodeId)
+        if (nodeId === 1_500_000_001) resolve()
+      })
+    })
+    const nEnd = (nodeId: number) => ({ address: '/n_end', args: [nodeId, -1, -1, -1, 0] })
+    outsider.send(nEnd(1_500_000_000), { port: spawned.nodePort })
+    await beat()
+    scsynth.socket.send(nEnd(1_500_000_001), { port: scsynth.clientPort as number })
+    await genuine
+    expect(ended).toEqual([1_500_000_001])
+  })
+
+  it('sends /s_new and /n_set to scsynth over the fast path', async () => {
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const { session } = await bootReady(scsynth)
+    session.sNew('usyn-subtractive', 1_500_000_000, 1, 999_990_001, { freq: 220, amp: 0.25 })
+    session.nSet(999_990_001, { cutoff: 800 })
+    await session.status() // a round trip: both sends have landed
+    const sent = scsynth.messages
+      .filter((msg) => msg.address === '/s_new' || msg.address === '/n_set')
+      .map((msg) => [msg.address, ...msg.args.map((arg) => arg.value)])
+    expect(sent).toEqual([
+      ['/s_new', 'usyn-subtractive', 1_500_000_000, 1, 999_990_001, 'freq', 220, 'amp', 0.25],
+      ['/n_set', 999_990_001, 'cutoff', 800],
+    ])
+  })
+
+  it('refuses fast-path sends unless ready', async () => {
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const { session } = await bootReady(scsynth)
+    await session.dispose()
+    expect(() => session.sNew('usyn-subtractive', 1_500_000_000, 1, 999_990_001)).toThrow(
+      /not ready/,
+    )
+    expect(() => session.nSet(999_990_001, { cutoff: 800 })).toThrow(/not ready/)
   })
 
   it('record calls onStarted when the recorder runs, before it resolves', async () => {

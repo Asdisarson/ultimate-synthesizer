@@ -3,6 +3,7 @@
  * the renderer, the MCP server and sc-core itself share.
  */
 export {
+  clampParam,
   defaultParams,
   ENGINE_IDS,
   ENGINES,
