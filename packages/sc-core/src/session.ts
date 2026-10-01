@@ -338,6 +338,15 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     this.#readyServer().nSet(nodeId, params)
   }
 
+  /**
+   * An asynchronous buffer command over the direct OSC fast path, bufnum first
+   * (`/b_alloc`, `/b_gen`, `/b_free`, …): resolves on scsynth's `/done`,
+   * rejects with its reason on a `/fail` — and at once when scsynth goes away.
+   */
+  async bufferCommand(msg: OscMessage, timeoutMs?: number): Promise<void> {
+    await this.#readyServer().bufferCommand(msg, timeoutMs)
+  }
+
   /** Spawn the built-in test tone over the direct OSC fast path. */
   playTestTone(freq = 440, amp = 0.2): SynthHandle {
     this.#assertReady()

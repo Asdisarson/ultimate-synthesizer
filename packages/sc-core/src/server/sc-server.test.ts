@@ -224,3 +224,118 @@ describe('ScServer.sync', () => {
     await expect(server.sync(50)).rejects.toThrow(/\/synced/)
   })
 })
+
+describe('ScServer.bufferCommand', () => {
+  let session: OscUdpPort
+  let scsynth: OscUdpPort
+  let stranger: OscUdpPort
+  let server: ScServer
+  /** Set the moment scsynth sends the genuine reply (after every decoy). */
+  let genuineSent: boolean
+
+  beforeEach(async () => {
+    session = new OscUdpPort()
+    scsynth = new OscUdpPort()
+    stranger = new OscUdpPort()
+    await Promise.all([session.open(), scsynth.open(), stranger.open()])
+    server = new ScServer(session, { host: '127.0.0.1', port: scsynth.port })
+    genuineSent = false
+  })
+
+  afterEach(async () => {
+    server.dispose()
+    await Promise.all([session.close(), scsynth.close(), stranger.close()])
+  })
+
+  /**
+   * scsynth answers `address` with `replies(bufnum)`: every reply but the last
+   * is a decoy scsynth sends at once; the last one comes from a stranger at
+   * once, and from scsynth 30 ms later.
+   */
+  function answer(address: string, replies: (bufnum: number) => OscMessage[]): void {
+    scsynth.on('message', (packet, rinfo) => {
+      if (!('address' in packet) || packet.address !== address) return
+      const all = replies(packet.args[0]?.value as number)
+      const genuine = all.at(-1) as OscMessage
+      for (const decoy of all.slice(0, -1)) scsynth.send(decoy, { port: rinfo.port })
+      stranger.send(genuine, { port: session.port })
+      setTimeout(() => {
+        genuineSent = true
+        scsynth.send(genuine, { port: rinfo.port })
+      }, 30)
+    })
+  }
+
+  it('resolves on scsynth’s /done for its own command and bufnum — not another bufnum, command or sender', async () => {
+    answer('/b_alloc', (bufnum) => [
+      { address: '/done', args: ['/b_alloc', bufnum + 1] },
+      { address: '/done', args: ['/b_gen', bufnum] },
+      { address: '/done', args: ['/b_alloc', bufnum] },
+    ])
+    await server.bufferCommand({ address: '/b_alloc', args: [256, 2048, 1] }, 2000)
+    expect(genuineSent).toBe(true)
+  })
+
+  it('rejects at once on scsynth’s /fail for its bufnum, with the reason (newline trimmed)', async () => {
+    answer('/b_alloc', (bufnum) => [
+      { address: '/fail', args: ['/b_alloc', 'someone else’s\n', bufnum + 1] },
+      { address: '/fail', args: ['/b_gen', 'another command\n', bufnum] },
+      { address: '/fail', args: ['/b_alloc', 'out of memory\n', bufnum] },
+    ])
+    const started = Date.now()
+    await expect(
+      server.bufferCommand({ address: '/b_alloc', args: [300, 2048, 1] }, 2000),
+    ).rejects.toThrow(/^\/b_alloc 300 failed: out of memory$/)
+    expect(genuineSent).toBe(true)
+    expect(Date.now() - started).toBeLessThan(1000)
+  })
+
+  it('takes a /fail that names no bufnum — scsynth could not parse the command — as its own', async () => {
+    answer('/b_gen', () => [
+      { address: '/fail', args: ['/b_free', 'not mine'] },
+      { address: '/fail', args: ['/b_gen', 'Buffer generator not found'] },
+    ])
+    await expect(
+      server.bufferCommand({ address: '/b_gen', args: [256, 'nonsense', 7, 1] }, 2000),
+    ).rejects.toThrow(/^\/b_gen 256 failed: Buffer generator not found$/)
+    expect(genuineSent).toBe(true)
+  })
+
+  it('rejects when scsynth never answers', async () => {
+    await expect(
+      server.bufferCommand({ address: '/b_alloc', args: [256, 2048, 1] }, 50),
+    ).rejects.toThrow(/\/b_alloc 256.*\/done/)
+  })
+
+  it('refuses a command whose first argument is not a bufnum, sending nothing', async () => {
+    const seen: string[] = []
+    scsynth.on('message', (packet) => {
+      if ('address' in packet) seen.push(packet.address)
+    })
+    await expect(server.bufferCommand({ address: '/b_alloc', args: ['x', 2048] })).rejects.toThrow(
+      /bufnum/,
+    )
+    await expect(server.bufferCommand({ address: '/b_alloc', args: [1.5, 2048] })).rejects.toThrow(
+      /bufnum/,
+    )
+    await expect(server.bufferCommand({ address: '/b_alloc', args: [] })).rejects.toThrow(/bufnum/)
+    // A round trip: anything sent before it has arrived by the time it times out.
+    await server.sync(100).catch(() => {})
+    expect(seen).toEqual(['/sync'])
+  })
+
+  it('a disposed server sends nothing and rejects at once', async () => {
+    const seen: string[] = []
+    scsynth.on('message', (packet) => {
+      if ('address' in packet) seen.push(packet.address)
+    })
+    server.dispose()
+    const started = Date.now()
+    await expect(
+      server.bufferCommand({ address: '/b_alloc', args: [256, 2048, 1] }, 2000),
+    ).rejects.toThrow(/disposed/)
+    expect(Date.now() - started).toBeLessThan(500)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(seen).toEqual([])
+  })
+})

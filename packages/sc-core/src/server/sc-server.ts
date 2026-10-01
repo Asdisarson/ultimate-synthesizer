@@ -132,23 +132,64 @@ export class ScServer extends TypedEmitter<ScServerEvents> {
     timeoutMs = 3000,
     match?: (reply: DecodedMessage) => boolean,
   ): Promise<DecodedMessage> {
+    return this.#exchange(
+      msg,
+      timeoutMs,
+      `no ${replyAddress} reply within ${timeoutMs}ms`,
+      (reply) => (reply.address === replyAddress && (!match || match(reply)) ? { reply } : null),
+    )
+  }
+
+  /**
+   * An asynchronous buffer command, bufnum first (`/b_alloc`, `/b_gen`,
+   * `/b_free`, …): resolves on scsynth's `/done [address, bufnum]`, and
+   * rejects at once on its `/fail [address, reason, bufnum]` — or on a `/fail`
+   * for `address` that names no bufnum, which is how scsynth refuses a command
+   * it can't parse (e.g. an unknown `/b_gen` generator). `/done` and `/fail`
+   * go only to the sender, so only this socket's commands can match.
+   */
+  async bufferCommand(msg: OscMessage, timeoutMs = 10_000): Promise<void> {
+    const bufnum = msg.args[0]
+    if (typeof bufnum !== 'number' || !Number.isInteger(bufnum)) {
+      throw new Error(`${msg.address}: the first argument must be a bufnum`)
+    }
+    const command = `${msg.address} ${bufnum}`
+    await this.#exchange(msg, timeoutMs, `${command}: no /done within ${timeoutMs}ms`, (reply) => {
+      const [address, second, third] = reply.args.map((arg) => arg.value)
+      if (address !== msg.address) return null
+      if (reply.address === '/done' && second === bufnum) return { reply }
+      if (reply.address === '/fail' && (third === undefined || third === bufnum)) {
+        return { error: new Error(`${command} failed: ${String(second ?? '').trimEnd()}`) }
+      }
+      return null
+    })
+  }
+
+  /**
+   * Send `msg` and settle on the first packet from scsynth that `settle` maps
+   * to a reply or an error (null = not ours, keep listening).
+   */
+  #exchange(
+    msg: OscMessage,
+    timeoutMs: number,
+    timeoutMessage: string,
+    settle: (packet: DecodedMessage) => { reply: DecodedMessage } | { error: Error } | null,
+  ): Promise<DecodedMessage> {
     if (this.#disposed) return Promise.reject(new Error('scsynth connection disposed'))
     return new Promise((resolve, reject) => {
       const onMessage = (packet: DecodedPacket, from: OscSender) => {
         if (isDecodedBundle(packet) || !this.#fromServer(from)) return
-        if (packet.address !== replyAddress) return
-        if (match && !match(packet)) return
+        const outcome = settle(packet)
+        if (!outcome) return
         cleanup()
-        resolve(packet)
+        if ('error' in outcome) reject(outcome.error)
+        else resolve(outcome.reply)
       }
       const fail = (err: Error) => {
         cleanup()
         reject(err)
       }
-      const timer = setTimeout(
-        () => fail(new Error(`no ${replyAddress} reply within ${timeoutMs}ms`)),
-        timeoutMs,
-      )
+      const timer = setTimeout(() => fail(new Error(timeoutMessage)), timeoutMs)
       const cleanup = () => {
         clearTimeout(timer)
         this.udp.off('message', onMessage)
