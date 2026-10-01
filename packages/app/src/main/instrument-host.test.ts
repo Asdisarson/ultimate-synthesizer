@@ -215,3 +215,28 @@ describe('InstrumentHost boot output', () => {
     }
   })
 })
+
+describe('InstrumentHost session dirs', () => {
+  it('boots its default session in the dirs it was given (a shared run dir would reap the other instance’s SC pids)', async () => {
+    const boot = controlledBoot()
+    const create = vi
+      .spyOn(ScSession, 'create')
+      .mockImplementation((_opts, attach) => boot.createSession(attach as never) as never)
+    try {
+      const host = new InstrumentHost({ runDir: '/tmp/h/run', recordingsDir: '/tmp/h/recordings' })
+
+      const booted = host.boot()
+      await boot.attached
+      boot.succeed()
+      await booted
+
+      expect(create).toHaveBeenCalledWith(
+        { runDir: '/tmp/h/run', recordingsDir: '/tmp/h/recordings' },
+        expect.any(Function),
+      )
+      await host.dispose()
+    } finally {
+      create.mockRestore()
+    }
+  })
+})

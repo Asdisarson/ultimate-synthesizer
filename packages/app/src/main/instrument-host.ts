@@ -31,6 +31,13 @@ export interface HostSession {
 export type CreateSession = (attach: (session: HostSession) => void) => Promise<HostSession>
 
 export interface InstrumentHostOptions {
+  /**
+   * Where sessions keep their pids/scratch files and recordings (see
+   * app-paths.ts). A hermetic instance needs its own: a shared run dir would
+   * reap the other instance's SC pids.
+   */
+  readonly runDir?: string
+  readonly recordingsDir?: string
   readonly createSession?: CreateSession
 }
 
@@ -57,7 +64,9 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
 
   constructor(opts: InstrumentHostOptions = {}) {
     super()
-    this.#createSession = opts.createSession ?? ((attach) => ScSession.create({}, attach))
+    const { runDir, recordingsDir } = opts
+    this.#createSession =
+      opts.createSession ?? ((attach) => ScSession.create({ runDir, recordingsDir }, attach))
   }
 
   getState(): AppUiState {

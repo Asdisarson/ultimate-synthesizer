@@ -33,6 +33,7 @@ npm run dev            # launch the Electron app (dev, HMR)
 npm test               # unit tests (no SC needed)
 npm run test:integration  # real-SC integration suite (boots sclang+scsynth, makes sound)
 npm run smoke          # end-to-end MCP smoke test (spawns the MCP like Claude Code does)
+npm run smoke:app      # drives the built app over CDP beside your own instance (scripts/app-driver.mjs)
 npm run lint           # biome
 ```
 

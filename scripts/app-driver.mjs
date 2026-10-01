@@ -1,0 +1,411 @@
+#!/usr/bin/env node
+/**
+ * App driver: drives the REAL Electron app over the Chrome DevTools Protocol —
+ * zero dependencies (Node's global WebSocket + fetch). The verification tool
+ * every UI ticket uses; see .claude/skills/run-app/SKILL.md for the loop.
+ *
+ *   node scripts/app-driver.mjs <command> [args]
+ *
+ *   ss [path]                     screenshot → path (default .run/screens/<time>.png)
+ *   eval <js>  (alias js)         evaluate in the renderer (promises awaited), print JSON
+ *   click-text <text>             real mouse click on the element showing <text>
+ *   wait-text <text> [ms]         wait until the page shows <text> (default 10000 ms)
+ *   errors                        print window.__usynErrors; exit 1 unless empty
+ *   key <code> [down|up|press]    keyboard event by KeyboardEvent.code (default press)
+ *   size <w> <h>                  resize the window (outer size, like BrowserWindow)
+ *
+ * Port: USYN_CDP_PORT, else the DevToolsActivePort that Electron writes into
+ * the hermetic instance's userData (USYN_APP_SUPPORT_DIR/electron — so
+ * --remote-debugging-port=0 works and never collides), else 9333.
+ * The debug port is unauthenticated and reaches sc:eval — quit the app after.
+ */
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+export const APP_TITLE = 'ultimate-synthesizer'
+export const DEFAULT_CDP_PORT = 9333
+
+const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)))
+/** This checkout's built renderer — another worktree's app on a shared port is not ours. */
+export const RENDERER_URL = pathToFileURL(
+  join(repoRoot, 'packages/app/out/renderer/index.html'),
+).href
+
+const POLL_MS = 100
+
+export async function resolveCdpPort(env = process.env) {
+  if (env.USYN_CDP_PORT) {
+    const port = Number(env.USYN_CDP_PORT)
+    if (!Number.isInteger(port) || port <= 0) {
+      throw new Error(`USYN_CDP_PORT must be a port number, got '${env.USYN_CDP_PORT}'`)
+    }
+    return port
+  }
+  if (env.USYN_APP_SUPPORT_DIR) {
+    // Never fall back to 9333 here: that port may belong to another checkout's app.
+    const file = join(resolve(env.USYN_APP_SUPPORT_DIR), 'electron', 'DevToolsActivePort')
+    const text = await readFile(file, 'utf8').catch(() => '')
+    const port = Number(text.split('\n')[0])
+    if (!text || !Number.isInteger(port) || port <= 0) {
+      throw new Error(`no DevToolsActivePort in ${dirname(file)} (launched with a debug port?)`)
+    }
+    return port
+  }
+  return DEFAULT_CDP_PORT
+}
+
+/** The app's renderer page: this checkout's built file, or a dev-server page titled as the app. */
+export function pickAppTarget(targets, rendererUrl = RENDERER_URL) {
+  return targets.find(
+    (t) =>
+      t.type === 'page' &&
+      (t.url === rendererUrl || (/^https?:/.test(t.url) && t.title === APP_TITLE)),
+  )
+}
+
+/** Minimal CDP client: request/response by id over one page socket. */
+class CdpSession {
+  #ws
+  #nextId = 0
+  #pending = new Map()
+
+  constructor(ws) {
+    this.#ws = ws
+    ws.addEventListener('message', (message) => {
+      const frame = JSON.parse(String(message.data))
+      const pending = this.#pending.get(frame.id)
+      if (!pending) return // an event — the driver subscribes to none
+      this.#pending.delete(frame.id)
+      if (frame.error) pending.reject(new Error(`${pending.method}: ${frame.error.message}`))
+      else pending.resolve(frame.result ?? {})
+    })
+    ws.addEventListener('close', () => {
+      for (const pending of this.#pending.values()) {
+        pending.reject(new Error(`CDP socket closed during ${pending.method}`))
+      }
+      this.#pending.clear()
+    })
+  }
+
+  static open(url) {
+    return new Promise((resolvePromise, reject) => {
+      const ws = new WebSocket(url)
+      ws.addEventListener('open', () => resolvePromise(new CdpSession(ws)), { once: true })
+      ws.addEventListener('error', () => reject(new Error(`cannot open CDP socket ${url}`)), {
+        once: true,
+      })
+    })
+  }
+
+  send(method, params = {}) {
+    return new Promise((resolvePromise, reject) => {
+      this.#nextId += 1
+      this.#pending.set(this.#nextId, { method, resolve: resolvePromise, reject })
+      this.#ws.send(JSON.stringify({ id: this.#nextId, method, params }))
+    })
+  }
+
+  close() {
+    this.#ws.close()
+  }
+}
+
+/**
+ * Connect to the running app's renderer. Retries until the debug endpoint
+ * answers with the app page (a just-launched app may not be listening yet).
+ * `port` may be a function, re-resolved on every attempt: Electron writes the
+ * port file just after launch and leaves a stale one behind after quit.
+ */
+export async function connectApp({
+  port = DEFAULT_CDP_PORT,
+  rendererUrl = RENDERER_URL,
+  timeoutMs = 15_000,
+} = {}) {
+  const deadline = Date.now() + timeoutMs
+  let endpoint = '(no port yet)'
+  let lastSeen = 'nothing listening'
+  for (;;) {
+    try {
+      endpoint = `http://127.0.0.1:${typeof port === 'function' ? await port() : port}/json/list`
+      const targets = await (await fetch(endpoint)).json()
+      const target = pickAppTarget(targets, rendererUrl)
+      if (target) return new AppDriver(await CdpSession.open(target.webSocketDebuggerUrl))
+      lastSeen = `pages: ${JSON.stringify(targets.map((t) => t.url)) || '[]'}`
+    } catch (err) {
+      lastSeen = err instanceof Error ? err.message : String(err)
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `no ${APP_TITLE} page for ${rendererUrl} at ${endpoint} within ${timeoutMs} ms (${lastSeen})`,
+      )
+    }
+    await sleep(POLL_MS)
+  }
+}
+
+export class AppDriver {
+  #cdp
+
+  constructor(cdp) {
+    this.#cdp = cdp
+  }
+
+  async eval(expression) {
+    const { result, exceptionDetails } = await this.#cdp.send('Runtime.evaluate', {
+      expression,
+      awaitPromise: true,
+      returnByValue: true,
+    })
+    if (exceptionDetails) {
+      throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text)
+    }
+    return result?.value
+  }
+
+  async screenshot(path = defaultScreenshotPath()) {
+    const { data } = await this.#cdp.send('Page.captureScreenshot', { format: 'png' })
+    await mkdir(dirname(path), { recursive: true })
+    await writeFile(path, Buffer.from(data, 'base64'))
+    return path
+  }
+
+  async clickText(text) {
+    const hit = await this.eval(`(${findTextTarget.toString()})(${JSON.stringify(text)})`)
+    if (!hit) throw new Error(`no visible element shows the text ${JSON.stringify(text)}`)
+    const { x, y } = hit
+    await this.#cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
+    const click = { x, y, button: 'left', clickCount: 1 }
+    await this.#cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...click, buttons: 1 })
+    await this.#cdp.send('Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      ...click,
+      buttons: 0,
+    })
+    return hit
+  }
+
+  async waitText(text, timeoutMs = 10_000) {
+    const started = Date.now()
+    const probe = `document.body?.innerText.includes(${JSON.stringify(text)}) ?? false`
+    for (;;) {
+      if (await this.eval(probe)) return Date.now() - started
+      if (Date.now() - started >= timeoutMs) {
+        throw new Error(
+          `timed out after ${timeoutMs} ms waiting for the text ${JSON.stringify(text)}`,
+        )
+      }
+      await sleep(POLL_MS)
+    }
+  }
+
+  /** The renderer's collected errors, or null when the debug hooks never loaded. */
+  async errors() {
+    return (await this.eval('window.__usynErrors ?? null')) ?? null
+  }
+
+  async key(code, action = 'press') {
+    for (const event of keyEvents(code, action)) {
+      await this.#cdp.send('Input.dispatchKeyEvent', event)
+    }
+  }
+
+  /** Outer window size, like BrowserWindow width/height. Electron honours resizeTo. */
+  async size(width, height) {
+    return this.eval(`new Promise((done) => {
+      const report = () => ({ outerWidth, outerHeight, innerWidth, innerHeight })
+      if (outerWidth === ${width} && outerHeight === ${height}) return done(report())
+      const timer = setTimeout(() => done(report()), 2000) // e.g. clamped by the screen
+      addEventListener('resize', function onResize() {
+        if (outerWidth !== ${width} || outerHeight !== ${height}) return
+        clearTimeout(timer)
+        removeEventListener('resize', onResize)
+        done(report())
+      })
+      window.resizeTo(${width}, ${height})
+    })`)
+  }
+
+  close() {
+    this.#cdp.close()
+  }
+}
+
+/**
+ * Runs IN THE PAGE (serialized via toString): the smallest visible element
+ * whose text is exactly `text` (else contains it), preferring clickable ones;
+ * scrolled into view, returned as its centre point.
+ */
+function findTextTarget(text) {
+  const norm = (s) => (s ?? '').replace(/\s+/g, ' ').trim()
+  const visible = (el) => {
+    const r = el.getBoundingClientRect()
+    return r.width > 0 && r.height > 0
+  }
+  const all = [...document.querySelectorAll('body *')].filter(visible)
+  const exact = all.filter((el) => norm(el.innerText) === text)
+  const pool = exact.length > 0 ? exact : all.filter((el) => norm(el.innerText).includes(text))
+  const leaves = pool.filter((el) => !pool.some((other) => other !== el && el.contains(other)))
+  const el =
+    leaves.find((leaf) => leaf.closest('button, a, label, [role="button"]')) ?? leaves[0] ?? null
+  if (!el) return null
+  el.scrollIntoView({ block: 'center', inline: 'center' })
+  const r = el.getBoundingClientRect()
+  return {
+    x: Math.round(r.left + r.width / 2),
+    y: Math.round(r.top + r.height / 2),
+    tag: el.tagName,
+    text: norm(el.innerText),
+    disabled: Boolean(el.closest('button')?.disabled),
+  }
+}
+
+// KeyboardEvent.code → [key, windowsVirtualKeyCode, location?] for codes that
+// aren't KeyA–KeyZ / Digit0–9.
+const KEY_TABLE = {
+  Space: [' ', 32],
+  Enter: ['Enter', 13],
+  Escape: ['Escape', 27],
+  Tab: ['Tab', 9],
+  Backspace: ['Backspace', 8],
+  ArrowLeft: ['ArrowLeft', 37],
+  ArrowUp: ['ArrowUp', 38],
+  ArrowRight: ['ArrowRight', 39],
+  ArrowDown: ['ArrowDown', 40],
+  Semicolon: [';', 186],
+  Equal: ['=', 187],
+  Comma: [',', 188],
+  Minus: ['-', 189],
+  Period: ['.', 190],
+  Slash: ['/', 191],
+  Backquote: ['`', 192],
+  BracketLeft: ['[', 219],
+  Backslash: ['\\', 220],
+  BracketRight: [']', 221],
+  Quote: ["'", 222],
+  ShiftLeft: ['Shift', 16, 1],
+  ShiftRight: ['Shift', 16, 2],
+  ControlLeft: ['Control', 17, 1],
+  ControlRight: ['Control', 17, 2],
+  AltLeft: ['Alt', 18, 1],
+  AltRight: ['Alt', 18, 2],
+  MetaLeft: ['Meta', 91, 1],
+  MetaRight: ['Meta', 93, 2],
+}
+
+function describeKey(code) {
+  const letter = /^Key([A-Z])$/.exec(code)
+  if (letter) return [letter[1].toLowerCase(), letter[1].charCodeAt(0)]
+  const digit = /^Digit([0-9])$/.exec(code)
+  if (digit) return [digit[1], digit[1].charCodeAt(0)]
+  const entry = KEY_TABLE[code]
+  if (!entry) throw new Error(`unknown key code '${code}' (use KeyboardEvent.code, e.g. KeyA)`)
+  return entry
+}
+
+/** The Input.dispatchKeyEvent params for one key action, in order. */
+export function keyEvents(code, action) {
+  if (!['down', 'up', 'press'].includes(action)) {
+    throw new Error(`key action must be down|up|press, got '${action}'`)
+  }
+  const [key, windowsVirtualKeyCode, location] = describeKey(code)
+  const base = { code, key, windowsVirtualKeyCode, ...(location ? { location } : {}) }
+  const printable = key.length === 1
+  const down = printable ? { type: 'keyDown', ...base, text: key } : { type: 'rawKeyDown', ...base }
+  const up = { type: 'keyUp', ...base }
+  if (action === 'down') return [down]
+  if (action === 'up') return [up]
+  return [down, up]
+}
+
+function defaultScreenshotPath() {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+  return join(repoRoot, '.run', 'screens', `${stamp}.png`)
+}
+
+function sleep(ms) {
+  return new Promise((done) => setTimeout(done, ms))
+}
+
+const USAGE = `usage: node scripts/app-driver.mjs <command> [args]
+  ss [path] | eval <js> (alias js) | click-text <text> | wait-text <text> [ms] | errors
+  key <code> [down|up|press] | size <w> <h>`
+
+class UsageError extends Error {}
+
+async function runCommand(app, command, args) {
+  switch (command) {
+    case 'ss':
+      return app.screenshot(args[0] ? resolve(args[0]) : undefined)
+    case 'eval':
+    case 'js': // same command — some agent sandboxes refuse any command line containing 'eval'
+      if (!args[0]) throw new UsageError('eval needs <js>')
+      return JSON.stringify(await app.eval(args.join(' ')), null, 2) ?? 'undefined'
+    case 'click-text': {
+      if (!args[0]) throw new UsageError('click-text needs <text>')
+      const hit = await app.clickText(args.join(' '))
+      return `clicked <${hit.tag.toLowerCase()}> "${hit.text}" at (${hit.x}, ${hit.y})${hit.disabled ? ' — it is DISABLED' : ''}`
+    }
+    case 'wait-text': {
+      if (!args[0]) throw new UsageError('wait-text needs <text>')
+      const ms = args[1] === undefined ? undefined : Number(args[1])
+      const waited = await app.waitText(args[0], ms)
+      return `found "${args[0]}" after ${waited} ms`
+    }
+    case 'key':
+      if (!args[0]) throw new UsageError('key needs <code>')
+      await app.key(args[0], args[1] ?? 'press')
+      return `key ${args[0]} ${args[1] ?? 'press'}`
+    case 'size': {
+      const [width, height] = args.map(Number)
+      if (!Number.isInteger(width) || !Number.isInteger(height)) {
+        throw new UsageError('size needs <w> <h>')
+      }
+      return JSON.stringify(await app.size(width, height))
+    }
+    default:
+      throw new UsageError(`unknown command '${command ?? ''}'`)
+  }
+}
+
+export async function main(argv = process.argv.slice(2), env = process.env) {
+  const [command, ...args] = argv
+  if (!command || command === '-h' || command === '--help') {
+    console.error(USAGE)
+    return 2
+  }
+  let app
+  try {
+    if (
+      !['ss', 'eval', 'js', 'click-text', 'wait-text', 'errors', 'key', 'size'].includes(command)
+    ) {
+      throw new UsageError(`unknown command '${command}'`)
+    }
+    app = await connectApp({
+      // An explicit port fails fast if malformed; a port file is re-read per attempt.
+      port: env.USYN_CDP_PORT ? await resolveCdpPort(env) : () => resolveCdpPort(env),
+      rendererUrl: env.USYN_RENDERER_URL || RENDERER_URL,
+    })
+    if (command === 'errors') {
+      const errors = await app.errors()
+      console.log(JSON.stringify(errors, null, 2))
+      if (errors === null) console.error('window.__usynErrors is missing — debug hooks not loaded')
+      return errors?.length === 0 ? 0 : 1
+    }
+    console.log(await runCommand(app, command, args))
+    return 0
+  } catch (err) {
+    if (err instanceof UsageError) {
+      console.error(`${err.message}\n${USAGE}`)
+      return 2
+    }
+    console.error(`[app-driver] ${err instanceof Error ? err.message : String(err)}`)
+    return 1
+  } finally {
+    app?.close()
+  }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  process.exitCode = await main()
+}

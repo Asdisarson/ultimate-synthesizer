@@ -19,7 +19,8 @@
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "mcp": "node packages/mcp/dist/index.js",
-    "smoke": "node scripts/e2e-smoke.mjs"
+    "smoke": "node scripts/e2e-smoke.mjs",
+    "smoke:app": "node scripts/app-smoke.mjs"
   },
   "overrides": {
     "react": "19.2.8",

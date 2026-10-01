@@ -1,13 +1,19 @@
 import { join } from 'node:path'
-import { defaultAppSupportDir, type JsonLoadOutcome } from '@usyn/sc-core'
+import type { JsonLoadOutcome } from '@usyn/sc-core'
 import { app, BrowserWindow } from 'electron'
+import { resolveAppEnv } from './app-paths.js'
 import { ControlServer } from './control-server.js'
 import { InstrumentHost } from './instrument-host.js'
 import { registerIpc } from './ipc.js'
 import { autoBootEnabled, SettingsStore, settingsPath } from './settings-store.js'
 import { hardenWebContents } from './window-hardening.js'
 
-const host = new InstrumentHost()
+const appEnv = resolveAppEnv()
+// Must precede requestSingleInstanceLock(): the lock lives in userData, so a
+// hermetic instance (USYN_APP_SUPPORT_DIR) runs beside the user's own app.
+if (appEnv.userDataDir) app.setPath('userData', appEnv.userDataDir)
+
+const host = new InstrumentHost({ runDir: appEnv.runDir, recordingsDir: appEnv.recordingsDir })
 let settings: SettingsStore | null = null
 let controlServer: ControlServer | null = null
 let window: BrowserWindow | null = null
@@ -60,7 +66,7 @@ if (!singleInstance) {
     settings = await SettingsStore.open(path)
     reportSettingsLoad(path, settings.loadOutcome)
     registerIpc(host, settings, () => window)
-    controlServer = await ControlServer.start(host, join(defaultAppSupportDir(), 'run'))
+    controlServer = await ControlServer.start(host, appEnv.runDir)
     createWindow()
     if (autoBootEnabled(settings.get())) {
       // The host reports "booting" at once, and a failed boot lands in the post window.

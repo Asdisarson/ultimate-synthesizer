@@ -32,6 +32,8 @@ knob fast path. Full architecture rationale in README.md.
 - `npm run test:integration` — REAL SC: boots, makes sound briefly, records. Run before
   claiming any audio-path change works.
 - `npm run smoke` — MCP e2e (build first: `npm run build`)
+- `npm run smoke:app` — app e2e over CDP (build first); driving the app by hand: the `run-app`
+  skill (`.claude/skills/run-app/SKILL.md`)
 - `npm run lint` / `npm run typecheck`
 
 ## MCP dogfooding
