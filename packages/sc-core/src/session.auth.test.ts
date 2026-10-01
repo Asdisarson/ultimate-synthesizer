@@ -862,15 +862,19 @@ describe('ScSession after sclang reports scsynth died (#5 review note 8)', () =>
     expect(pids).toEqual({ sclang: spawned.pid, scsynth: null })
     await session.dispose()
     expect(isPidAlive(reuserPid)).toBe(true)
-    // sclang survived scsynth, so it still got the graceful quit.
-    expect(lang.addresses()).toEqual(['/usyn/shutdown'])
+    // The boot's SynthDef install eval; sclang survived scsynth, so it still got the graceful quit.
+    expect(lang.addresses()).toEqual(['/usyn/evalfile', '/usyn/shutdown'])
   }, 15_000)
 
   it('fails a recording in flight at once instead of leaving it to its timeout', async () => {
     const scsynth = await new FakeScsynth().open()
     cleanups.push(() => scsynth.socket.close())
     const { session, spawned, lang } = await bootReady(scsynth)
-    // The fake never answers /usyn/record: only its 20 s timeout would end this one.
+    // This sclang never answers /usyn/record: only its 20 s timeout would end this one.
+    const actingAsSclang = lang.onMessage
+    lang.onMessage = (msg, fromPort) => {
+      if (msg.address !== '/usyn/record') actingAsSclang?.(msg, fromPort)
+    }
     const recording = session.record({ seconds: 5 })
     await lang.send(serverDied(spawned), spawned.nodePort)
     const outcome = await Promise.race([
