@@ -96,6 +96,14 @@ describe('SettingsStore', () => {
     ['an unknown key', { theme: 'light' }],
     ['the version', { version: 2 }],
     ['a non-object', 'autoBoot=false'],
+    // IPC structured-clones the patch, which keeps a key whose value is undefined.
+    ['an explicit undefined autoBoot', structuredClone({ autoBoot: undefined })],
+    ['an explicit undefined MIDI input', structuredClone({ midiInput: undefined })],
+    ['an explicit undefined octave', structuredClone({ qwertyOctave: undefined })],
+    [
+      'one good field beside an undefined one',
+      structuredClone({ autoBoot: false, qwertyOctave: undefined }),
+    ],
   ])('rejects an update with %s and keeps the current settings', async (_label, patch) => {
     const store = await SettingsStore.open(path)
 
@@ -104,6 +112,18 @@ describe('SettingsStore', () => {
 
     expect(store.get()).toEqual({ version: 1, autoBoot: true, midiInput: null, qwertyOctave: 4 })
     expect(existsSync(path)).toBe(false)
+  })
+
+  it('keeps a saved auto-boot off when an update sends it as undefined', async () => {
+    const store = await SettingsStore.open(path)
+    store.update({ autoBoot: false })
+    await store.flush()
+
+    expect(() => store.update(structuredClone({ autoBoot: undefined }))).toThrow()
+    await store.flush()
+
+    expect(store.get().autoBoot).toBe(false)
+    expect((await SettingsStore.open(path)).get().autoBoot).toBe(false)
   })
 })
 

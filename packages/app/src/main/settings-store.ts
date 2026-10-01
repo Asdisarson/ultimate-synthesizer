@@ -26,8 +26,16 @@ const settingsSchema: z.ZodType<AppSettings> = z.object({
   qwertyOctave: fields.qwertyOctave.default(4),
 })
 
-/** Over IPC the renderer is untrusted: only known fields, each fully valid. */
-const patchSchema = z.strictObject(fields).partial()
+/**
+ * Over IPC the renderer is untrusted: only known fields, each absent or fully valid.
+ * Not `.partial()` — that admits a key present as `undefined` (structured clone keeps
+ * it), and merging one would blank the field in memory and drop it from disk.
+ */
+const patchSchema = z.strictObject({
+  autoBoot: fields.autoBoot.exactOptional(),
+  midiInput: fields.midiInput.exactOptional(),
+  qwertyOctave: fields.qwertyOctave.exactOptional(),
+})
 
 function defaultSettings(): AppSettings {
   return { version: 1, autoBoot: true, midiInput: null, qwertyOctave: 4 }
@@ -74,7 +82,10 @@ export class SettingsStore {
     return this.#settings
   }
 
-  /** Apply a partial change; throws (changing nothing) unless every field is valid. */
+  /**
+   * Apply a partial change; throws (changing nothing) unless every field present is
+   * valid — a field sent as `undefined` is invalid, not "unchanged".
+   */
   update(patch: unknown): AppSettings {
     const changes = patchSchema.parse(patch)
     this.#settings = { ...this.#settings, ...changes }

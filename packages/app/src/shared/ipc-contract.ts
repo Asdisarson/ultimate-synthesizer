@@ -26,7 +26,10 @@ export interface AppSettings {
   readonly qwertyOctave: number
 }
 
-/** A partial settings change; main validates it before applying. */
+/**
+ * A partial settings change; main validates it before applying. Omit a field to leave
+ * it unchanged — one sent as `undefined` is rejected (the type can't forbid it).
+ */
 export type AppSettingsPatch = Partial<Omit<AppSettings, 'version'>>
 
 export interface IpcCommands {
