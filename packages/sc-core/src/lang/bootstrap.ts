@@ -80,7 +80,7 @@ function ugenPluginsPathForSclang(dir: string): string {
   if (/[:\n]/.test(dir)) {
     throw new Error(`UGen plugins dir ${JSON.stringify(dir)} has a colon or newline in it`)
   }
-  return dir.replace(/[^A-Za-z0-9 /._\-\u0080-￿]/g, '\\$&')
+  return dir.replace(/[^A-Za-z0-9 /._\-\u0080-\uffff]/g, '\\$&')
 }
 
 export function buildBootstrap(params: BootstrapParams): string {

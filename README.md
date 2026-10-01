@@ -216,7 +216,8 @@ from the places a write through scsynth once reached. What is checked and what i
   loader: both binaries use the hardened runtime without the entitlement that would allow
   it.)
 
-  Code you evaluate (`sc_eval`, the Code drawer) runs under the same rules. `~` expands to
+  Code you evaluate (`sc_eval`, the Code drawer) runs under the same rules, except in a
+  server it boots itself (see above). `~` expands to
   `run/sclang-home`, and `Buffer.read` of a file outside the audio dir fails, so copy the
   file into the audio dir first.
 - **Not protected: another process running as you.** It can bind `127.0.0.1:<langPort>`
