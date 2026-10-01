@@ -34,11 +34,14 @@ async function fakeSclang(): Promise<string> {
  * on it (session.auth.test.ts) can't collide with it. It never proves its port with
  * /usyn/ready, so dispose() kills it rather than sending /usyn/shutdown; the timer
  * bounds its life if a test dies mid-way. No SC.
+ *
+ * The executable is a `#!/bin/sh` wrapper that execs node on a separate script: a
+ * shebang can't quote, so `#!<node path>` would break on a node path with a space.
  */
 async function garbageSendingSclang(): Promise<string> {
   const path = join(dir, 'garbage-sclang')
-  const script = `#!${process.execPath}
-const { readFileSync } = require('node:fs')
+  const scriptPath = join(dir, 'garbage-sclang.cjs')
+  const script = `const { readFileSync } = require('node:fs')
 const { createSocket } = require('node:dgram')
 const args = process.argv.slice(2)
 const nodePort = Number(/NetAddr\\("127\\.0\\.0\\.1", (\\d+)\\)/.exec(readFileSync(args.at(-1), 'utf8'))[1])
@@ -46,9 +49,19 @@ const socket = createSocket('udp4')
 socket.bind(0, '127.0.0.1', () => socket.send(Buffer.from('not OSC'), nodePort, '127.0.0.1'))
 setTimeout(() => process.exit(0), 30_000)
 `
-  await writeFile(path, script, 'utf8')
+  await writeFile(scriptPath, script, 'utf8')
+  await writeFile(
+    path,
+    `#!/bin/sh\nexec ${shQuote(process.execPath)} ${shQuote(scriptPath)} "$@"\n`,
+    'utf8',
+  )
   await chmod(path, 0o755)
   return path
+}
+
+/** One single-quoted sh word: spaces and quotes in `value` stay literal. */
+function shQuote(value: string): string {
+  return `'${value.replaceAll("'", `'\\''`)}'`
 }
 
 describe('ScSession OSC drop log', () => {

@@ -519,6 +519,11 @@ describe('synthDefFor / synthDefNames', () => {
     expect(synthDefFor(modelled(), { model: Number.NaN })).toBe('usyn-test-b')
   })
 
+  it('treats ±Infinity like NaN — the selector default, not clamped to an end def', () => {
+    expect(synthDefFor(modelled(), { model: Number.POSITIVE_INFINITY })).toBe('usyn-test-b')
+    expect(synthDefFor(modelled(), { model: Number.NEGATIVE_INFINITY })).toBe('usyn-test-b')
+  })
+
   it('lists every SynthDef a modelled engine installs', () => {
     expect(synthDefNames(modelled())).toEqual(['usyn-test-a', 'usyn-test-b', 'usyn-test-c'])
   })
