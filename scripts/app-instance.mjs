@@ -24,12 +24,14 @@
  *
  * With no live app (it crashed, or its pid was reused), pids.json's
  * sclang/scsynth are still recorded and stopped the same way — SIGTERM each,
- * poll, SIGKILL if unchanged — as long as their command line still runs the
- * sclang/scsynth binary. A crashed app's SC from before pids.json exists
- * (mid-boot) has no record left; nothing here finds it.
+ * poll, SIGKILL if unchanged — as long as each is still the SC pids.json
+ * recorded: its executable (argv[0], never an argument) is the sclang/scsynth
+ * binary, and it started no later than pids.json was last written. A crashed
+ * app's SC from before pids.json exists (mid-boot) has no record left; nothing
+ * here finds it.
  *
  * Last, once the app is gone, pids.json is re-read and cut down to the pids
- * that still run their SC binary, or removed when none do. A graceful quit has
+ * that are still the SC it recorded, or removed when none are. A graceful quit has
  * removed it already; after a crash or a SIGKILL it would keep naming stopped
  * pids, and the next SC boot SIGKILLs every live pid listed there without
  * checking what runs it — whoever reused one. An SC still listed is still
@@ -37,7 +39,7 @@
  */
 import { execFile, spawn } from 'node:child_process'
 import { closeSync, openSync } from 'node:fs'
-import { mkdir, readFile, readlink, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readlink, rm, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -211,22 +213,22 @@ export async function teardownInstance(
     }
   }
   // pids.json's sclang/scsynth — even with no app: one that crashed left them
-  // running, and nothing else will stop them. A pid there that no longer runs
-  // sclang/scsynth was reused, and is never signalled.
-  const sc = await readJson(paths.pidsFile)
+  // running, and nothing else will stop them. A pid there that is no longer the
+  // SC it recorded was reused, and is never signalled.
+  const sc = await readPidsFile(paths.pidsFile)
   for (const role of ['sclang', 'scsynth']) {
-    const scPid = sc?.[role]
+    const scPid = sc?.pids[role]
     if (!Number.isInteger(scPid) || scPid <= 0 || seen.has(scPid) || !pidAlive(scPid)) continue
     seen.add(scPid)
-    const scCommand = await commandOf(scPid)
-    if (scCommand === null) continue
-    if (!runsScBinary(scCommand, role)) {
+    const listed = await listedScProcess(scPid, role, sc.writtenMs)
+    if (listed === null) continue // gone
+    if (listed.notSc) {
       notes.push(
-        `pids.json's ${role} pid ${scPid} (${scCommand}) is not sclang/scsynth any more — a reused pid? Not signalling it`,
+        `pids.json's ${role} pid ${scPid} (${listed.command}) ${listed.notSc} — a reused pid? Not signalling it`,
       )
       continue
     }
-    recorded.push({ pid: scPid, role: `${role} (pids.json)`, command: scCommand })
+    recorded.push({ pid: scPid, role: `${role} (pids.json)`, command: listed.command })
   }
   if (app === null && recorded.length > 0) {
     notes.push(`stopping the ${recorded.length} SC process(es) it left running (pids.json)`)
@@ -276,14 +278,15 @@ export async function teardownInstance(
  * named there, without checking what runs it — so a pid that was stopped (or
  * was never SC) must not stay listed for another process to reuse. Re-read
  * here, not reused from before the quit: a mid-boot app may have written a
- * fresh scsynth pid since. Kept: each pid that still runs its SC binary (the
- * next boot reaps it), also returned in `stillRunning` — a live SC teardown
- * must report. Nothing kept: the file is removed. While the app that owns it
- * is still alive, it is left to that app.
+ * fresh scsynth pid since. Kept: each pid that is still the SC it recorded
+ * (listedScProcess; the next boot reaps it), also returned in `stillRunning` —
+ * a live SC teardown must report. Nothing kept: the file is removed. While the
+ * app that owns it is still alive, it is left to that app.
  */
 async function settlePidsFile(file, appStillAlive) {
-  const pids = await readJson(file)
-  if (pids === null) return { left: null, stillRunning: [], note: null }
+  const read = await readPidsFile(file)
+  if (read === null) return { left: null, stillRunning: [], note: null }
+  const { pids, writtenMs } = read
   if (appStillAlive) {
     return { left: pids, stillRunning: [], note: 'left run/pids.json to the app, still running' }
   }
@@ -292,10 +295,10 @@ async function settlePidsFile(file, appStillAlive) {
   for (const role of ['sclang', 'scsynth']) {
     const pid = pids[role]
     if (!Number.isInteger(pid) || pid <= 0 || !pidAlive(pid)) continue
-    const command = await commandOf(pid)
-    if (command === null || !runsScBinary(command, role)) continue
+    const listed = await listedScProcess(pid, role, writtenMs)
+    if (listed === null || listed.notSc) continue
     left[role] = pid
-    stillRunning.push({ pid, role: `${role} (pids.json, after the quit)`, command })
+    stillRunning.push({ pid, role: `${role} (pids.json, after the quit)`, command: listed.command })
   }
   if (stillRunning.length === 0) {
     await rm(file, { force: true })
@@ -315,11 +318,57 @@ async function settlePidsFile(file, appStillAlive) {
 }
 
 /**
- * Does `command` run SuperCollider's `role` binary — an executable path ending
- * in `/sclang` or `/scsynth` (`…/MacOS/sclang -D …`, `…/Resources/scsynth -u …`)?
+ * run/pids.json and when it was last written (its mtime, ms), or null. Read
+ * first, stat second: a rewrite in between only makes the mtime later than
+ * what was read, so a pid it names never looks started after its own write.
  */
-function runsScBinary(command, role) {
-  return new RegExp(`(^|/)${role}( |$)`).test(command)
+async function readPidsFile(file) {
+  const pids = await readJson(file)
+  if (pids === null || typeof pids !== 'object') return null
+  const info = await stat(file).catch(() => null)
+  return { pids, writtenMs: info?.mtimeMs ?? null }
+}
+
+/**
+ * Is live `pid`, listed in pids.json as `role`, still the SC process it
+ * recorded? Null once it is gone; otherwise its command line, plus `notSc` (why
+ * not) unless it is:
+ * - its executable (argv[0], `ps -o comm=`) is SC's `role` binary — the
+ *   arguments never count, so `vim …/notes/scsynth` is not scsynth;
+ * - and it started no later than pids.json was last written (`writtenMs`): a
+ *   pid reused since — even by another app's or agent's sclang/scsynth, the
+ *   same binary — started after it. `ps -o lstart=` has whole seconds, floored,
+ *   so a process that started before the write always passes; one that started
+ *   later in the write's own second does too. A start time that can't be read
+ *   counts as passing: wrongly calling a crashed app's SC "not SC" leaves it
+ *   running and drops it from pids.json, with no record left to find it by.
+ */
+async function listedScProcess(pid, role, writtenMs) {
+  const [command, executable, startedMs] = await Promise.all([
+    commandOf(pid),
+    executableOf(pid),
+    startTimeOf(pid),
+  ])
+  if (command === null || executable === null) return null
+  if (!isScExecutable(executable, role)) {
+    return { command, notSc: `is not sclang/scsynth any more (its executable is ${executable})` }
+  }
+  if (writtenMs !== null && startedMs !== null && startedMs > writtenMs) {
+    return {
+      command,
+      notSc: `started after pids.json was written (${new Date(startedMs).toISOString()} > ${new Date(writtenMs).toISOString()})`,
+    }
+  }
+  return { command }
+}
+
+/**
+ * Is `executable` (a process's argv[0]) SuperCollider's `role` binary — a path
+ * ending in `/sclang` or `/scsynth`, or the bare name (launched from PATH)?
+ * E.g. `…/MacOS/sclang`, `…/Resources/../Resources/scsynth`.
+ */
+export function isScExecutable(executable, role) {
+  return executable === role || executable.endsWith(`/${role}`)
 }
 
 /** Is `pid` this app: does its command line contain `appCommand` (default: our Electron)? */
@@ -335,6 +384,41 @@ async function commandOf(pid) {
     return stdout.trim() || null
   } catch {
     return null // ps exits 1 for a pid that is gone
+  }
+}
+
+/**
+ * A live pid's argv[0] — what macOS `ps -o comm=` prints, whole, spaces and
+ * all (Linux prints the bare name) — or null.
+ */
+async function executableOf(pid) {
+  try {
+    const { stdout } = await run('ps', ['-p', String(pid), '-o', 'comm='])
+    return stdout.trim() || null
+  } catch {
+    return null
+  }
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+/**
+ * When a live pid started (ms since the epoch, whole seconds), or null. `ps -o
+ * lstart=` in the C locale and UTC: one fixed format ("Thu Oct  1 18:45:17
+ * 2026"), no daylight-saving hour that could read twice.
+ */
+async function startTimeOf(pid) {
+  try {
+    const { stdout } = await run('ps', ['-p', String(pid), '-o', 'lstart='], {
+      env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
+    })
+    const match = /^\w{3} (\w{3}) +(\d{1,2}) (\d{2}):(\d{2}):(\d{2}) (\d{4})$/.exec(stdout.trim())
+    const month = match ? MONTHS.indexOf(match[1]) : -1
+    if (!match || month < 0) return null
+    const [, , day, hours, minutes, seconds, year] = match.map(Number)
+    return Date.UTC(year, month, day, hours, minutes, seconds)
+  } catch {
+    return null
   }
 }
 

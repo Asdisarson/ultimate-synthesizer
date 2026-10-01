@@ -1,6 +1,6 @@
 import { type ChildProcess, execFile, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import type { IncomingMessage } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { hostname, tmpdir } from 'node:os'
@@ -12,6 +12,7 @@ import { WebSocketServer } from 'ws'
 import {
   InstanceBusyError,
   instancePaths,
+  isScExecutable,
   launchInstance,
   liveInstance,
   teardownInstance,
@@ -235,10 +236,34 @@ async function deadAppPid(): Promise<number> {
   return gone.pid as number
 }
 
-function idle(): ChildProcess {
-  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+/** An idle Node process; `args` only show in its command line (`node -e … <args>`). */
+function idle(args: string[] = []): ChildProcess {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', ...args], {
+    stdio: 'ignore',
+  })
   spawned.push(child)
   return child
+}
+
+/**
+ * Not SC, though its command line names SC binaries: Node whose arguments are
+ * paths ending in /sclang and /scsynth (`vim …/notes/scsynth`, `codesign -dv
+ * …/Resources/scsynth`). Resolves once each is up.
+ */
+async function scLookalikes(): Promise<{ sclang: ChildProcess; scsynth: ChildProcess }> {
+  const lookalikes = {
+    sclang: idle([join(dir, 'MacOS', 'sclang'), '-D']),
+    scsynth: idle([join(dir, 'notes', 'scsynth')]),
+  }
+  for (const [role, child] of Object.entries(lookalikes)) {
+    await waitFor(async () => {
+      const { stdout } = await run('ps', ['-p', String(child.pid), '-o', 'command=']).catch(() => ({
+        stdout: '',
+      }))
+      return stdout.includes(`/${role}`)
+    })
+  }
+  return lookalikes
 }
 
 describe('liveInstance', () => {
@@ -493,10 +518,91 @@ describe('teardownInstance', () => {
     expect(exited(scsynth)).toBe(true)
   })
 
+  it('leaves alone a pids.json pid that only names sclang/scsynth in its arguments — its executable decides', async () => {
+    await writeControl(await deadAppPid())
+    const lookalikes = await scLookalikes()
+    await writePids({
+      sclang: lookalikes.sclang.pid as number,
+      scsynth: lookalikes.scsynth.pid as number,
+    })
+
+    const result = await teardownInstance(supportDir, { deadlineMs: 300 })
+    expect(result.recorded).toEqual([])
+    expect(result.killed).toEqual([])
+    for (const [role, child] of Object.entries(lookalikes)) {
+      expect(result.note).toMatch(new RegExp(`${role} pid ${child.pid} .*not sclang/scsynth`))
+    }
+    // Still listed, the next boot's stale-pid sweep would SIGKILL them.
+    expect(await pidsFileNow()).toBeNull()
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(exited(lookalikes.sclang)).toBe(false)
+    expect(exited(lookalikes.scsynth)).toBe(false)
+  })
+
+  it('drops a lookalike pid that pids.json gained after it was read (a mid-boot write) — never kept for the next boot', async () => {
+    const { scsynth: lookalike } = await scLookalikes()
+    const { script, tree } = await startTree('graceful', {
+      sclang: null,
+      scsynth: lookalike.pid as number,
+    })
+    await writeControl(tree.app)
+
+    const result = await teardownInstance(supportDir, { appCommand: script, deadlineMs: 2_000 })
+    expect(await pidsFileNow()).toBeNull()
+    expect(result.pidsLeft).toBeNull()
+    expect(result.leftovers).toEqual([])
+    expect(exited(lookalike)).toBe(false)
+  })
+
+  it('leaves alone a pids.json sclang/scsynth that started after pids.json was written (its pid reused by another SC)', async () => {
+    await writeControl(await deadAppPid())
+    // Another app's (or agent's) scsynth — the same binary — that took a freed pid.
+    const other = await leftBehind('scsynth')
+    await writePids({ sclang: null, scsynth: other.pid as number })
+    const written = new Date(Date.now() - 60_000) // a minute before it started
+    await utimes(instancePaths(supportDir).pidsFile, written, written)
+
+    const result = await teardownInstance(supportDir, { deadlineMs: 300 })
+    expect(result.recorded).toEqual([])
+    expect(result.note).toMatch(
+      new RegExp(`scsynth pid ${other.pid} .*started after pids\\.json was written`),
+    )
+    expect(await pidsFileNow()).toBeNull()
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(exited(other)).toBe(false)
+  })
+
   it('reports an empty dir as nothing to tear down', async () => {
     const result = await teardownInstance(supportDir)
     expect(result).toMatchObject({ appPid: null, recorded: [], killed: [], leftovers: [] })
     expect(result.note).toMatch(/no app instance/)
+  })
+})
+
+describe('isScExecutable', () => {
+  // SC's own launches on macOS: sclang by its path, scsynth via OSXPlatform's
+  // `exec '<Resources>/../Resources'/scsynth` (Server.program).
+  it.each([
+    ['sclang', '/Applications/SuperCollider.app/Contents/MacOS/sclang'],
+    ['scsynth', '/Applications/SuperCollider.app/Contents/Resources/../Resources/scsynth'],
+    ['scsynth', '/Applications/SuperCollider.app/Contents/Resources/scsynth'],
+    ['sclang', '/Applications/Audio Tools/SuperCollider.app/Contents/MacOS/sclang'],
+    ['scsynth', './scsynth'],
+    ['scsynth', 'scsynth'], // launched from PATH; Linux ps's comm is the bare name
+  ])('%s: %s is it', (role, executable) => {
+    expect(isScExecutable(executable, role)).toBe(true)
+  })
+
+  it.each([
+    ['scsynth', '/usr/bin/vim'],
+    ['scsynth', '/usr/bin/codesign'],
+    ['sclang', '/usr/bin/lldb'],
+    ['scsynth', '/Applications/SuperCollider.app/Contents/MacOS/sclang'],
+    ['scsynth', '/Applications/SuperCollider.app/Contents/Resources/scsynth-helper'],
+    ['sclang', '/opt/sclang/bin/node'],
+    ['scsynth', ''],
+  ])('%s: %s is not', (role, executable) => {
+    expect(isScExecutable(executable, role)).toBe(false)
   })
 })
 
@@ -523,6 +629,20 @@ describe('app-instance CLI', () => {
     expect(stdout).toContain('removed run/pids.json')
     expect(await pidsFileNow()).toBeNull()
     await waitFor(() => exited(scsynth))
+  })
+
+  it('teardown never signals a pids.json pid that only names scsynth in its arguments: exit 0, named as not SC', async () => {
+    await writeControl(await deadAppPid())
+    const { scsynth: lookalike } = await scLookalikes()
+    await writePids({ sclang: null, scsynth: lookalike.pid as number })
+
+    const { stdout } = await run('node', [instanceCli, 'teardown', supportDir])
+    expect(stdout).toMatch(new RegExp(`scsynth pid ${lookalike.pid} .*not sclang/scsynth`))
+    expect(stdout).not.toContain('stopping the')
+    expect(stdout).toContain('removed run/pids.json')
+    expect(await pidsFileNow()).toBeNull()
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(exited(lookalike)).toBe(false)
   })
 
   it('an unknown command exits 2 with usage', async () => {

@@ -88,19 +88,25 @@ Shell state doesn't persist between calls, so every command names the dir inline
      deadline is SIGKILLed only if its command line is unchanged, so a reused pid is never hit;
    - checks that the debug port no longer answers;
    - never signals a lockfile pid that isn't this checkout's Electron;
-   - once the app is gone, re-reads `pids.json` and keeps only the pids that still run sclang or
-     scsynth. It removes the file when none do. A graceful quit has already removed it. After a
-     crash, or a quit that fell back to SIGKILL, the file would otherwise still name stopped pids.
-     The next SC boot SIGKILLs every live pid listed there, so it would hit whatever process
-     reused one. The output says whether the file was removed or rewritten. A rewritten file
+   - once the app is gone, re-reads `pids.json` and keeps only the pids that are still the
+     sclang or scsynth it recorded (the check below). It removes the file when none are. A
+     graceful quit has already removed it. After a crash, or a quit that fell back to SIGKILL,
+     the file would otherwise still name stopped pids. The next SC boot SIGKILLs every live pid
+     listed there, so it would hit whatever process reused one. The output says whether the file was removed or rewritten. A rewritten file
      means an SC is still running, for example one written mid-boot after teardown read the
      file. Teardown names it as STILL ALIVE and exits 1.
 
    **The app already crashed?** Teardown still reads `pids.json`. It SIGTERMs the sclang/scsynth
-   pids listed there, polls, and SIGKILLs any that are left. A listed pid is touched only if its
-   command line still runs the `sclang` or `scsynth` binary. A pid that some other program has
-   reused is named in the output and left alone. Teardown then drops that pid from `pids.json`
-   along with the stopped ones.
+   pids listed there, polls, and SIGKILLs any that are left. A listed pid is touched only if it
+   is still the SC that `pids.json` recorded:
+   - its executable (argv[0], `ps -o comm=`) is the `sclang` or `scsynth` binary. Arguments never
+     count, so `vim …/notes/scsynth` or `codesign -dv …/Resources/scsynth` is not SC;
+   - it started (`ps -o lstart=`) no later than `pids.json` was last written. A pid reused since
+     then, even by another agent's real sclang/scsynth, started after the file was written. Only
+     a reuse within the write's own second gets past this, because `lstart` counts whole seconds.
+
+   A pid that fails either check is named in the output and left alone. Teardown then drops it
+   from `pids.json` along with the stopped ones.
 
    Exit 0 means every pid teardown recorded is gone. Exit 1 lists what survived. One gap remains:
    if the app crashed mid-boot, before `pids.json` was written, the SC processes it started have
