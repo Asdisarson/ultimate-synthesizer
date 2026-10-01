@@ -1,0 +1,527 @@
+import { describe, expect, it } from 'vitest'
+import {
+  defaultParams,
+  ENGINES,
+  type EngineDef,
+  type EngineId,
+  getEngine,
+  PARAM_GROUPS,
+  type ParamDef,
+  presetParams,
+  synthDefFor,
+  synthDefNames,
+} from './catalog.js'
+
+/** Straight from the design: the rack owns these controls on every engine SynthDef. */
+const RESERVED = [
+  'freq',
+  'gate',
+  'amp',
+  'bend',
+  'mod',
+  'out',
+  'pan',
+  'buf',
+  'tableBase',
+  'numTables',
+]
+/** Every engine has an ADSR + a level control (grill: "Engine designs"). */
+const REQUIRED = ['attack', 'decay', 'sustain', 'release', 'level']
+/** Valid as a JS identifier, an `engine.param` path segment and an sclang `\symbol`. */
+const IDENTIFIER = /^[a-z][A-Za-z0-9]*$/
+const DEF_NAME = /^usyn-[a-z]+(-[a-z]+)*$/
+
+/**
+ * Every invariant the ticket's acceptance list names, as readable issues
+ * (empty = valid). Lives here, not in production: nothing at runtime needs to
+ * re-validate a constant catalog — the tests below prove each check fires.
+ */
+function catalogIssues(engines: readonly EngineDef[]): string[] {
+  const issues: string[] = []
+  const engineIds = new Set<string>()
+  const groupOrder = PARAM_GROUPS.map((group) => group.id as string)
+
+  for (const engine of engines) {
+    const e = engine.id
+    if (!IDENTIFIER.test(e)) issues.push(`${e}: engine id is not an identifier`)
+    if (engineIds.has(e)) issues.push(`${e}: duplicate engine id`)
+    engineIds.add(e)
+    if (!Number.isInteger(engine.voiceCap) || engine.voiceCap < 1) {
+      issues.push(`${e}: voiceCap must be a positive integer`)
+    }
+    if (!(engine.bendRange > 0)) issues.push(`${e}: bendRange must be positive`)
+
+    const byId = new Map<string, ParamDef>()
+    let lastGroup = 0
+    for (const p of engine.params) {
+      const at = `${e}.${p.id}`
+      if (!IDENTIFIER.test(p.id)) issues.push(`${at}: param id is not an identifier`)
+      if (byId.has(p.id)) issues.push(`${at}: duplicate param id`)
+      byId.set(p.id, p)
+      if (RESERVED.includes(p.id)) issues.push(`${at}: reserved control name`)
+      if (!(p.min < p.max)) issues.push(`${at}: min must be below max`)
+      if (!(p.default >= p.min && p.default <= p.max)) issues.push(`${at}: default out of range`)
+      if (p.curve === 'exp' && !(p.min > 0)) issues.push(`${at}: exp curve needs min > 0`)
+      if (!(p.step > 0)) issues.push(`${at}: step must be positive`)
+      if (p.kind !== 'continuous') {
+        const bounds = [p.min, p.max, p.default]
+        if (!bounds.every(Number.isInteger) || p.step !== 1 || p.curve !== 'lin') {
+          issues.push(`${at}: ${p.kind} params need integer bounds, step 1 and a lin curve`)
+        }
+      }
+      if (p.kind === 'toggle' && (p.min !== 0 || p.max !== 1)) {
+        issues.push(`${at}: toggles run 0..1`)
+      }
+      if (p.kind === 'choice') {
+        if (p.min !== 0 || p.choices?.length !== p.max + 1) {
+          issues.push(`${at}: choice params run 0..choices.length-1`)
+        }
+      } else if (p.choices !== undefined) {
+        issues.push(`${at}: only choice params carry choices`)
+      }
+      const group = groupOrder.indexOf(p.group)
+      if (group < 0) issues.push(`${at}: unknown group ${p.group}`)
+      else if (group < lastGroup) issues.push(`${at}: listed out of group order`)
+      else lastGroup = group
+    }
+    for (const id of REQUIRED) {
+      if (!byId.has(id)) issues.push(`${e}: missing required param ${id}`)
+    }
+
+    const target = byId.get(engine.macro.target)
+    if (!target) issues.push(`${e}: macro target ${engine.macro.target} does not exist`)
+    else if (target.kind !== 'continuous' || target.scope !== 'live') {
+      issues.push(`${e}: macro target ${target.id} must be a live continuous param`)
+    }
+
+    if (typeof engine.synthDef === 'string') {
+      if (!DEF_NAME.test(engine.synthDef)) issues.push(`${e}: bad SynthDef name`)
+    } else {
+      const { byParam, defs } = engine.synthDef
+      const selector = byId.get(byParam)
+      if (selector?.kind !== 'choice' || selector.scope !== 'noteOn') {
+        issues.push(`${e}: SynthDef selector ${byParam} must be a noteOn choice param`)
+      } else if (defs.length !== selector.choices?.length) {
+        issues.push(`${e}: one SynthDef per ${byParam} choice`)
+      }
+      if (!defs.every((def) => DEF_NAME.test(def))) issues.push(`${e}: bad SynthDef name`)
+    }
+
+    if (engine.presets.length !== 3) {
+      issues.push(`${e}: expected exactly 3 presets, found ${engine.presets.length}`)
+    }
+    const presetNames = new Set<string>()
+    for (const preset of engine.presets) {
+      const at = `${e} preset "${preset.name}"`
+      if (preset.name.trim().length === 0 || preset.name.length > 64) {
+        issues.push(`${at}: name must be 1-64 chars`)
+      }
+      if (presetNames.has(preset.name)) issues.push(`${at}: duplicate preset name`)
+      presetNames.add(preset.name)
+      if (Object.keys(preset.params).length === 0) issues.push(`${at}: sets no params`)
+      for (const [id, value] of Object.entries(preset.params)) {
+        const p = byId.get(id)
+        if (!p) issues.push(`${at}: unknown param ${id}`)
+        else if (!(value >= p.min && value <= p.max)) issues.push(`${at}: ${id} out of range`)
+        else if (p.kind !== 'continuous' && !Number.isInteger(value)) {
+          issues.push(`${at}: ${id} must be an integer`)
+        }
+      }
+    }
+  }
+  return issues
+}
+
+const timeParam = (id: string, value: number): ParamDef => ({
+  id,
+  label: id,
+  group: 'env',
+  kind: 'continuous',
+  min: 0.001,
+  max: 10,
+  default: value,
+  step: 0.001,
+  curve: 'exp',
+  unit: 's',
+  scope: 'live',
+})
+
+/** A minimal hand-built engine that satisfies every invariant. */
+function fixture(): EngineDef {
+  return {
+    id: 'test' as EngineId,
+    label: 'Test',
+    synthDef: 'usyn-test',
+    voiceCap: 16,
+    macro: { target: 'cutoff', label: 'Cutoff +4 oct' },
+    needs: [],
+    bendRange: 2,
+    params: [
+      {
+        id: 'cutoff',
+        label: 'Cutoff',
+        group: 'tone',
+        kind: 'continuous',
+        min: 30,
+        max: 18_000,
+        default: 2000,
+        step: 1,
+        curve: 'exp',
+        unit: 'Hz',
+        scope: 'live',
+      },
+      timeParam('attack', 0.01),
+      timeParam('decay', 0.3),
+      { ...timeParam('sustain', 0.7), min: 0, max: 1, curve: 'lin', unit: '%' },
+      timeParam('release', 0.5),
+      {
+        id: 'level',
+        label: 'Level',
+        group: 'amp',
+        kind: 'continuous',
+        min: -60,
+        max: 6,
+        default: 0,
+        step: 0.1,
+        curve: 'lin',
+        unit: 'dB',
+        scope: 'live',
+      },
+    ],
+    presets: [
+      { name: 'Dark', params: { cutoff: 300 } },
+      { name: 'Bright', params: { cutoff: 9000, release: 1 } },
+      { name: 'Quiet', params: { level: -12 } },
+    ],
+  }
+}
+
+const physicalModel: ParamDef = {
+  id: 'model',
+  label: 'Model',
+  group: 'source',
+  kind: 'choice',
+  min: 0,
+  max: 2,
+  default: 0,
+  step: 1,
+  curve: 'lin',
+  unit: '',
+  choices: ['String', 'Bar', 'Tube'],
+  scope: 'noteOn',
+}
+
+function withParam(engine: EngineDef, id: string, patch: Partial<ParamDef>): EngineDef {
+  return { ...engine, params: engine.params.map((p) => (p.id === id ? { ...p, ...patch } : p)) }
+}
+
+describe('catalog invariant checks', () => {
+  it('accept the hand-built fixture', () => {
+    expect(catalogIssues([fixture()])).toEqual([])
+  })
+
+  const breaks: Array<[string, (engine: EngineDef) => EngineDef, RegExp]> = [
+    [
+      'an engine id that is not an identifier',
+      (e) => ({ ...e, id: 'my engine' as EngineId }),
+      /engine id is not an identifier/,
+    ],
+    [
+      'a param id that is not an identifier',
+      (e) => withParam(e, 'cutoff', { id: 'cut-off' }),
+      /param id is not an identifier/,
+    ],
+    [
+      'a duplicate param id',
+      (e) => ({ ...e, params: [...e.params, timeParam('attack', 1)] }),
+      /duplicate param id/,
+    ],
+    [
+      'a reserved control name',
+      (e) => withParam(e, 'cutoff', { id: 'freq' }),
+      /reserved control name/,
+    ],
+    [
+      'a default above max',
+      (e) => withParam(e, 'cutoff', { default: 20_000 }),
+      /default out of range/,
+    ],
+    ['a default below min', (e) => withParam(e, 'level', { default: -61 }), /default out of range/],
+    [
+      'an exp curve starting at 0',
+      (e) => withParam(e, 'cutoff', { min: 0 }),
+      /exp curve needs min > 0/,
+    ],
+    [
+      'an int param with a fractional default',
+      (e) => withParam(e, 'level', { kind: 'int', step: 1, default: 0.5 }),
+      /integer bounds/,
+    ],
+    [
+      'a toggle that runs past 1',
+      (e) => withParam(e, 'level', { kind: 'toggle', step: 1, min: 0, max: 2, default: 0 }),
+      /toggles run 0..1/,
+    ],
+    [
+      'a choice param whose range misses a choice',
+      (e) => ({ ...e, params: [{ ...physicalModel, max: 1 }, ...e.params] }),
+      /choices.length/,
+    ],
+    [
+      'choices on a continuous param',
+      (e) => withParam(e, 'cutoff', { choices: ['a', 'b'] }),
+      /only choice params/,
+    ],
+    [
+      'params listed out of group order',
+      (e) => ({ ...e, params: [...e.params].reverse() }),
+      /out of group order/,
+    ],
+    [
+      'a missing level param',
+      (e) => ({ ...e, params: e.params.filter((p) => p.id !== 'level') }),
+      /missing required param level/,
+    ],
+    [
+      'a missing release param',
+      (e) => ({ ...e, params: e.params.filter((p) => p.id !== 'release') }),
+      /missing required param release/,
+    ],
+    [
+      'two presets',
+      (e) => ({ ...e, presets: e.presets.slice(0, 2) }),
+      /exactly 3 presets, found 2/,
+    ],
+    [
+      'four presets',
+      (e) => ({ ...e, presets: [...e.presets, { name: 'More', params: { cutoff: 50 } }] }),
+      /exactly 3 presets, found 4/,
+    ],
+    [
+      'a duplicate preset name',
+      (e) => ({
+        ...e,
+        presets: [e.presets[0], e.presets[0], e.presets[1]] as EngineDef['presets'],
+      }),
+      /duplicate preset name/,
+    ],
+    [
+      'a preset naming an unknown param',
+      (e) => ({ ...e, presets: [{ name: 'X', params: { cutof: 300 } }, ...e.presets.slice(1)] }),
+      /unknown param cutof/,
+    ],
+    [
+      'a preset value out of range',
+      (e) => ({ ...e, presets: [{ name: 'X', params: { cutoff: 5 } }, ...e.presets.slice(1)] }),
+      /cutoff out of range/,
+    ],
+    [
+      'a macro target that does not exist',
+      (e) => ({ ...e, macro: { target: 'cutof', label: 'x' } }),
+      /macro target cutof does not exist/,
+    ],
+    [
+      'a noteOn macro target',
+      (e) => withParam(e, 'cutoff', { scope: 'noteOn' }),
+      /must be a live continuous param/,
+    ],
+    [
+      'a model selector with one SynthDef too few',
+      (e) => ({
+        ...e,
+        params: [physicalModel, ...e.params],
+        synthDef: { byParam: 'model', defs: ['usyn-a', 'usyn-b'] },
+      }),
+      /one SynthDef per model choice/,
+    ],
+    [
+      'a SynthDef selected by a missing param',
+      (e) => ({ ...e, synthDef: { byParam: 'model', defs: ['usyn-a'] } }),
+      /selector model must be a noteOn choice/,
+    ],
+  ]
+
+  it.each(breaks)('flag %s', (_, mutate, expected) => {
+    const issues = catalogIssues([mutate(fixture())])
+    expect(
+      issues.some((issue) => expected.test(issue)),
+      issues.join('\n'),
+    ).toBe(true)
+  })
+
+  it('flag a duplicate engine id across the catalog', () => {
+    expect(catalogIssues([fixture(), fixture()])).toContain('test: duplicate engine id')
+  })
+})
+
+describe('ENGINES', () => {
+  it('passes every catalog invariant', () => {
+    expect(catalogIssues(ENGINES)).toEqual([])
+  })
+
+  it('lists the seven engines in rail order', () => {
+    expect(ENGINES.map((engine) => engine.id)).toEqual([
+      'subtractive',
+      'fm',
+      'wavetable',
+      'additive',
+      'sampler',
+      'granular',
+      'physical',
+    ])
+  })
+
+  it('builds each engine from the param set in the design table', () => {
+    const env = ['attack', 'decay', 'sustain', 'release', 'level']
+    const expected: Record<EngineId, string[]> = {
+      subtractive: ['shape', 'pw', 'detune', 'sub', 'noise', 'cutoff', 'res', 'envAmt', 'keyTrack'],
+      fm: ['ratio', 'index', 'indexEnv', 'modDecay', 'feedback'],
+      wavetable: ['position', 'lfoRate', 'lfoDepth', 'detune', 'cutoff', 'res'],
+      additive: ['partials', 'tilt', 'evenLevel', 'stretch', 'shimmer'],
+      sampler: ['root', 'tune', 'start', 'loop', 'cutoff', 'res'],
+      granular: ['density', 'size', 'position', 'spray', 'scan', 'pitchJitter', 'spread', 'root'],
+      // The table's resonator `decay` would collide with the ADSR `decay` control.
+      physical: ['model', 'brightness', 'decayTime', 'damping', 'material', 'breath', 'noise'],
+    }
+    for (const [id, designParams] of Object.entries(expected)) {
+      const ids = getEngine(id as EngineId).params.map((p) => p.id)
+      expect(ids.sort(), id).toEqual([...designParams, ...env].sort())
+    }
+  })
+
+  it('ships the 21 factory presets named in the design', () => {
+    const names = Object.fromEntries(ENGINES.map((e) => [e.id, e.presets.map((p) => p.name)]))
+    expect(names).toEqual({
+      subtractive: ['Warm Pad', 'Acid Bass', 'Bright Lead'],
+      fm: ['E-Piano', 'Bell', 'Growl Bass'],
+      wavetable: ['Morph Pad', 'Digital Pluck', 'Glass Lead'],
+      additive: ['Organ', 'Hollow Clarinet', 'Shimmer Choir'],
+      sampler: ['Tape Voice', 'Looped Texture', 'Low Drone'],
+      granular: ['Cloud', 'Frozen', 'Stutter'],
+      physical: ['Nylon Pluck', 'Marimba', 'Breathy Flute'],
+    })
+  })
+
+  it('gives every factory preset a sound of its own', () => {
+    for (const engine of ENGINES) {
+      const sounds = engine.presets.map((preset) => JSON.stringify(presetParams(engine, preset)))
+      expect(new Set([JSON.stringify(defaultParams(engine)), ...sounds]).size, engine.id).toBe(4)
+    }
+  })
+
+  it('wires each mod wheel macro to its design target', () => {
+    const targets = Object.fromEntries(ENGINES.map((e) => [e.id, e.macro.target]))
+    expect(targets).toEqual({
+      subtractive: 'cutoff',
+      fm: 'index',
+      wavetable: 'position',
+      additive: 'tilt',
+      sampler: 'cutoff',
+      granular: 'spray',
+      physical: 'brightness',
+    })
+  })
+
+  it('caps granular at 8 voices and every other engine at 16', () => {
+    const caps = Object.fromEntries(ENGINES.map((e) => [e.id, e.voiceCap]))
+    expect(caps).toEqual({
+      subtractive: 16,
+      fm: 16,
+      wavetable: 16,
+      additive: 16,
+      sampler: 16,
+      granular: 8,
+      physical: 16,
+    })
+  })
+
+  it('declares the buffers the sample and wavetable engines need', () => {
+    const needs = Object.fromEntries(ENGINES.map((e) => [e.id, [...e.needs]]))
+    expect(needs).toEqual({
+      subtractive: [],
+      fm: [],
+      wavetable: ['wavetables'],
+      additive: [],
+      sampler: ['sample'],
+      granular: ['sample'],
+      physical: [],
+    })
+  })
+})
+
+describe('getEngine', () => {
+  it('finds an engine by id', () => {
+    expect(getEngine('granular').label).toBe('Granular')
+  })
+
+  it('throws on an id outside the catalog', () => {
+    expect(() => getEngine('chiptune' as EngineId)).toThrow(/unknown engine: chiptune/)
+  })
+})
+
+describe('defaultParams / presetParams', () => {
+  it('maps every param to its default', () => {
+    expect(defaultParams(fixture())).toEqual({
+      cutoff: 2000,
+      attack: 0.01,
+      decay: 0.3,
+      sustain: 0.7,
+      release: 0.5,
+      level: 0,
+    })
+  })
+
+  it('lays a preset over the defaults so unset params fall back', () => {
+    const engine = fixture()
+    expect(presetParams(engine, { name: 'Bright', params: { cutoff: 9000, release: 1 } })).toEqual({
+      cutoff: 9000,
+      attack: 0.01,
+      decay: 0.3,
+      sustain: 0.7,
+      release: 1,
+      level: 0,
+    })
+  })
+})
+
+describe('synthDefFor / synthDefNames', () => {
+  /** The fixture turned into a three-model engine whose model defaults to the middle def. */
+  function modelled(): EngineDef {
+    const base = fixture()
+    return {
+      ...base,
+      synthDef: { byParam: 'model', defs: ['usyn-test-a', 'usyn-test-b', 'usyn-test-c'] },
+      params: [{ ...physicalModel, default: 1 }, ...base.params],
+    }
+  }
+
+  it('returns the single SynthDef of a plain engine', () => {
+    expect(synthDefFor(fixture(), { cutoff: 300 })).toBe('usyn-test')
+    expect(synthDefNames(fixture())).toEqual(['usyn-test'])
+  })
+
+  it('picks the SynthDef matching the selector param', () => {
+    expect(synthDefFor(modelled(), { model: 0 })).toBe('usyn-test-a')
+    expect(synthDefFor(modelled(), { model: 2 })).toBe('usyn-test-c')
+  })
+
+  it('falls back to the selector default when the param is unset', () => {
+    expect(synthDefFor(modelled(), {})).toBe('usyn-test-b')
+  })
+
+  it('rounds and clamps a stray selector value onto a real SynthDef', () => {
+    expect(synthDefFor(modelled(), { model: 1.6 })).toBe('usyn-test-c')
+    expect(synthDefFor(modelled(), { model: 7 })).toBe('usyn-test-c')
+    expect(synthDefFor(modelled(), { model: -3 })).toBe('usyn-test-a')
+  })
+
+  it('lists every SynthDef a modelled engine installs', () => {
+    expect(synthDefNames(modelled())).toEqual(['usyn-test-a', 'usyn-test-b', 'usyn-test-c'])
+  })
+
+  it('maps the physical models onto the string, bar and tube SynthDefs', () => {
+    const physical = getEngine('physical')
+    expect(synthDefNames(physical)).toEqual(['usyn-phys-string', 'usyn-phys-bar', 'usyn-phys-tube'])
+    expect(synthDefFor(physical, { model: 2 })).toBe('usyn-phys-tube')
+  })
+})

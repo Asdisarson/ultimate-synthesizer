@@ -1,0 +1,93 @@
+import { describe, expect, it } from 'vitest'
+import { engineCommandSchema } from './commands.js'
+
+const note = (start: number, duration: number) => ({ note: 60, start, duration })
+
+describe('engineCommandSchema', () => {
+  const valid: Array<[string, Record<string, unknown>]> = [
+    ['list', { op: 'list' }],
+    ['select', { op: 'select', engine: 'fm' }],
+    ['setParams on the active engine', { op: 'setParams', params: { cutoff: 800 } }],
+    ['setParams on a named engine', { op: 'setParams', engine: 'fm', params: { index: 3 } }],
+    ['noteOn', { op: 'noteOn', note: 60, velocity: 100, source: 'typing' }],
+    ['noteOn at velocity 1', { op: 'noteOn', note: 0, velocity: 1, source: 'typing' }],
+    ['noteOn at velocity 127', { op: 'noteOn', note: 127, velocity: 127, source: 'typing' }],
+    ['noteOff', { op: 'noteOff', note: 60, source: 'midi:IAC Bus 1' }],
+    ['releaseSource', { op: 'releaseSource', source: 'midi:IAC Bus 1' }],
+    ['sustain', { op: 'sustain', on: true }],
+    ['bend at full down', { op: 'bend', value: -1 }],
+    ['mod at full', { op: 'mod', value: 1 }],
+    ['allNotesOff', { op: 'allNotesOff' }],
+    ['playNotes with capture', { op: 'playNotes', notes: [note(0, 0.5)], capture: true }],
+    ['loadSample', { op: 'loadSample', engine: 'granular', path: '/tmp/voice.wav' }],
+    ['loadSample on the active engine', { op: 'loadSample', path: '/tmp/voice.wav' }],
+    ['presets list', { op: 'presets', action: 'list' }],
+    ['presets load', { op: 'presets', action: 'load', engine: 'fm', name: 'Bell' }],
+    ['presets save', { op: 'presets', action: 'save', name: 'My Bell' }],
+    ['presets delete', { op: 'presets', action: 'delete', name: 'My Bell' }],
+  ]
+
+  it.each(valid)('accepts %s', (_, command) => {
+    expect(engineCommandSchema.parse(command)).toMatchObject(command)
+  })
+
+  const invalid: Array<[string, Record<string, unknown>]> = [
+    ['an unknown op', { op: 'panic' }],
+    ['an engine outside the catalog', { op: 'select', engine: 'chiptune' }],
+    [
+      'velocity 0 (MIDI note-off in disguise)',
+      { op: 'noteOn', note: 60, velocity: 0, source: 'm' },
+    ],
+    ['velocity 128', { op: 'noteOn', note: 60, velocity: 128, source: 'm' }],
+    ['a fractional velocity', { op: 'noteOn', note: 60, velocity: 64.5, source: 'm' }],
+    ['note 128', { op: 'noteOn', note: 128, velocity: 100, source: 'm' }],
+    ['a negative note', { op: 'noteOff', note: -1, source: 'm' }],
+    ['a noteOn without a source', { op: 'noteOn', note: 60, velocity: 100 }],
+    ['an empty source', { op: 'releaseSource', source: '' }],
+    ['a non-boolean sustain', { op: 'sustain', on: 1 }],
+    ['bend past +1', { op: 'bend', value: 1.01 }],
+    ['bend past -1', { op: 'bend', value: -1.01 }],
+    ['mod below 0', { op: 'mod', value: -0.01 }],
+    ['mod above 1', { op: 'mod', value: 1.01 }],
+    ['a namespaced param key', { op: 'setParams', params: { 'fm.index': 3 } }],
+    ['a non-finite param value', { op: 'setParams', params: { cutoff: Number.POSITIVE_INFINITY } }],
+    ['playNotes with no notes', { op: 'playNotes', notes: [] }],
+    [
+      'playNotes with 129 notes',
+      { op: 'playNotes', notes: Array.from({ length: 129 }, (_, i) => note(i * 0.1, 0.1)) },
+    ],
+    ['a note ending after 30 s', { op: 'playNotes', notes: [note(29.5, 0.6)] }],
+    ['a zero-length note', { op: 'playNotes', notes: [note(0, 0)] }],
+    ['a note starting before 0', { op: 'playNotes', notes: [note(-0.1, 0.5)] }],
+    ['a misspelt field', { op: 'playNotes', notes: [note(0, 1)], captrue: true }],
+    ['loadSample on an engine without samples', { op: 'loadSample', engine: 'fm', path: '/a.wav' }],
+    ['loadSample with an empty path', { op: 'loadSample', engine: 'sampler', path: '' }],
+    ['presets save without a name', { op: 'presets', action: 'save' }],
+    ['a blank preset name', { op: 'presets', action: 'save', name: '   ' }],
+    ['a preset name over 64 chars', { op: 'presets', action: 'save', name: 'x'.repeat(65) }],
+    ['an unknown presets action', { op: 'presets', action: 'rename', name: 'x' }],
+  ]
+
+  it.each(invalid)('rejects %s', (_, command) => {
+    expect(engineCommandSchema.safeParse(command).success).toBe(false)
+  })
+
+  it('accepts 128 notes with the last ending at exactly 30 s', () => {
+    const notes = Array.from({ length: 128 }, (_, i) => note(i * 0.2, 0.2))
+    notes[127] = note(29.5, 0.5)
+    expect(engineCommandSchema.safeParse({ op: 'playNotes', notes }).success).toBe(true)
+  })
+
+  it('defaults a played note to velocity 100', () => {
+    const command = engineCommandSchema.parse({ op: 'playNotes', notes: [note(0, 1)] })
+    expect(command).toEqual({
+      op: 'playNotes',
+      notes: [{ note: 60, velocity: 100, start: 0, duration: 1 }],
+    })
+  })
+
+  it('trims preset names', () => {
+    const command = engineCommandSchema.parse({ op: 'presets', action: 'save', name: '  Pad 2 ' })
+    expect(command).toEqual({ op: 'presets', action: 'save', name: 'Pad 2' })
+  })
+})

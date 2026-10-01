@@ -1,0 +1,37 @@
+/**
+ * `@usyn/sc-core/engines` — the browser-safe entry (zod + data, no `node:*`)
+ * the renderer, the MCP server and sc-core itself share.
+ */
+export {
+  defaultParams,
+  ENGINE_IDS,
+  ENGINES,
+  type EngineDef,
+  type EngineId,
+  type EngineNeed,
+  getEngine,
+  type MacroDef,
+  PARAM_GROUPS,
+  type ParamCurve,
+  type ParamDef,
+  type ParamGroup,
+  type ParamKind,
+  type ParamScope,
+  type ParamUnit,
+  type PresetDef,
+  presetParams,
+  RESERVED_CONTROLS,
+  type SynthDefSelector,
+  synthDefFor,
+  synthDefNames,
+} from './catalog.js'
+export {
+  type EngineCommand,
+  type EngineCommandInput,
+  type EngineOp,
+  engineCommandSchema,
+  engineIdSchema,
+  MAX_PLAY_NOTES,
+  MAX_PLAY_SECONDS,
+  MAX_PRESET_NAME,
+} from './commands.js'
