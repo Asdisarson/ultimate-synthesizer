@@ -155,6 +155,25 @@ describe('analyzeWavData', () => {
     expect(withF0.spectrum?.harmonicity as number).toBeGreaterThan(0.95)
   })
 
+  it('keeps a summary between −80 and −60 dBFS null-or-finite, never NaN', () => {
+    // RMS −70 dBFS: above the −80 dBFS silence rule, so a summary is attached, but
+    // every frame is under the −60 dBFS activity gate, so nothing can be measured.
+    const wav = decodeWav(
+      buildWav({
+        format: 'float32',
+        sampleRate: 48000,
+        channels: 1,
+        samples: sine(440, 48000, 1, Math.SQRT2 * 10 ** (-70 / 20)),
+      }),
+    )
+    const analysis = analyzeWavData(wav, { f0Hz: 440 })
+    expect(analysis.silent).toBe(false)
+    expect(analysis.spectrum).toBeDefined()
+    for (const [key, value] of Object.entries(analysis.spectrum ?? {})) {
+      expect(value === null || Number.isFinite(value), `${key} = ${value}`).toBe(true)
+    }
+  })
+
   it('omits the spectral summary for silence, like the pitch', () => {
     const wav = decodeWav(
       buildWav({

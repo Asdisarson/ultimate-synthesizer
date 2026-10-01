@@ -104,6 +104,23 @@ describe('analyzeSpectrum — spectral shape', () => {
     expect(sawSummary.centroidHz as number).toBeGreaterThan((sineSummary.centroidHz as number) * 2)
   })
 
+  it('weights frames by their energy: a quiet tail barely moves the centroid', () => {
+    // 1 s of loud 1 kHz, then 1 s of 4 kHz at −40 dBFS RMS (still above the −60 dBFS gate).
+    // Energy-weighted ≈ 1002 Hz; weighting every frame equally would read ≈ 2.5 kHz.
+    const quietAmp = Math.SQRT2 * 10 ** (-40 / 20)
+    const summary = analyzeSpectrum(
+      mono(
+        render(2, (t) =>
+          t < 1
+            ? 0.5 * Math.sin(2 * Math.PI * 1000 * t)
+            : quietAmp * Math.sin(2 * Math.PI * 4000 * t),
+        ),
+      ),
+    )
+    expect(summary.centroidHz as number).toBeGreaterThan(990)
+    expect(summary.centroidHz as number).toBeLessThan(1300)
+  })
+
   it('leaves harmonicity and evenOddRatio null without a known f0', () => {
     const summary = analyzeSpectrum(mono(saw(220, 0.5, 0.3)))
     expect(summary.harmonicity).toBeNull()

@@ -1,5 +1,5 @@
-import { createSocket, type RemoteInfo, type Socket } from 'node:dgram'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { createSocket, type RemoteInfo, Socket } from 'node:dgram'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { encodePacket } from './encode.js'
 import type { DecodedMessage, DecodedPacket } from './types.js'
 import { OscDecodeError, OscUdpPort } from './udp.js'
@@ -220,5 +220,53 @@ describe('OscUdpPort receive path', () => {
     fire(encodePacket({ address: '/b', args: [] }))
     await delivered
     expect(calls).toBe(1)
+  })
+})
+
+/**
+ * The second crash path: an 'error' the dgram socket itself emits. send() passes
+ * no callback, so a failed address lookup is emitted on the socket — fatal if
+ * nothing handles it. `.invalid` never resolves (RFC 6761); with no network the
+ * lookup fails too, just as fast. No SC needed.
+ */
+describe('OscUdpPort socket errors', () => {
+  const UNRESOLVABLE = { host: 'nonexistent.invalid', port: 9 }
+  /** Room for a slow resolver: the lookup is the only wait in these tests. */
+  const LOOKUP_MS = 10_000
+
+  it('reports a socket-level error to error subscribers and keeps receiving', {
+    timeout: 2 * LOOKUP_MS,
+  }, async () => {
+    const reported = within<Error>(LOOKUP_MS, (resolve) => {
+      port.on('error', resolve)
+    })
+    port.send({ address: '/lost', args: [] }, UNRESOLVABLE)
+    const err = await reported
+    expect(err).not.toBeInstanceOf(OscDecodeError)
+    expect(err.message).toContain('nonexistent.invalid')
+
+    const delivered = nextMessage('/ok')
+    fire(encodePacket({ address: '/ok', args: [] }))
+    expect((await delivered).address).toBe('/ok')
+  })
+
+  it('survives a socket-level error with no error subscriber', {
+    timeout: 2 * LOOKUP_MS,
+  }, async () => {
+    // Watches the socket's own emit (calls through) to know when the error has fired.
+    const emit = vi.spyOn(Socket.prototype, 'emit')
+    try {
+      port.send({ address: '/lost', args: [] }, UNRESOLVABLE)
+      await vi.waitFor(
+        () => expect(emit.mock.calls.some(([event]) => event === 'error')).toBe(true),
+        { timeout: LOOKUP_MS },
+      )
+    } finally {
+      emit.mockRestore()
+    }
+
+    const delivered = nextMessage('/ok')
+    fire(encodePacket({ address: '/ok', args: [] }))
+    expect((await delivered).address).toBe('/ok')
   })
 })

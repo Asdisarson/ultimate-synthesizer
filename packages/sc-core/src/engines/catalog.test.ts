@@ -515,6 +515,10 @@ describe('synthDefFor / synthDefNames', () => {
     expect(synthDefFor(modelled(), { model: -3 })).toBe('usyn-test-a')
   })
 
+  it('treats a NaN selector value as unset: the selector default, never undefined', () => {
+    expect(synthDefFor(modelled(), { model: Number.NaN })).toBe('usyn-test-b')
+  })
+
   it('lists every SynthDef a modelled engine installs', () => {
     expect(synthDefNames(modelled())).toEqual(['usyn-test-a', 'usyn-test-b', 'usyn-test-c'])
   })

@@ -68,4 +68,17 @@ describe('OscDropLog', () => {
     expect(line.length).toBe(300)
     expect(line.endsWith('…')).toBe(true)
   })
+
+  it('neutralizes Unicode line/paragraph separators and bidi overrides from the packet', () => {
+    const { log, lines } = harness()
+    // U+2028 LINE SEPARATOR and U+2029 PARAGRAPH SEPARATOR break lines (UAX #14);
+    // U+202E RIGHT-TO-LEFT OVERRIDE and U+200B ZERO WIDTH SPACE are format characters.
+    log.report(
+      decodeError('malformed OSC type tag string: a\u2028[usyn] forged\u2029b\u202Ec\u200Bd'),
+    )
+    expect(lines).toEqual([
+      '[usyn] dropped OSC packet from 127.0.0.1:5555 (18 bytes): ' +
+        'malformed OSC type tag string: a\uFFFD[usyn] forged\uFFFDb\uFFFDc\uFFFDd',
+    ])
+  })
 })

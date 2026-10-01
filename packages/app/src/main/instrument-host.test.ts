@@ -108,6 +108,25 @@ describe('InstrumentHost boot output', () => {
     expect(lastSessionState(events)).toBe('off')
   })
 
+  it('reports booting, then the failure line and off, when the factory throws before attach', async () => {
+    // e.g. findSclang throwing inside ScSession.create: no session ever exists to emit state
+    const host = new InstrumentHost({
+      createSession: async () => {
+        throw new Error('sclang not found. Tried: /nowhere/sclang.\nInstall SuperCollider')
+      },
+    })
+    const events = recordEvents(host)
+
+    await expect(host.boot()).rejects.toThrow('sclang not found')
+    const states = events.flatMap((e) => (e.kind === 'state' ? [e.state.sessionState] : []))
+    expect(states[0]).toBe('booting')
+    expect(states.at(-1)).toBe('off')
+    expect(host.postLog(10)).toEqual([
+      '[usyn] boot failed: sclang not found. Tried: /nowhere/sclang.',
+    ])
+    expect(host.getState().sessionState).toBe('off')
+  })
+
   it("keeps a failed boot's output when the next boot starts posting", async () => {
     const first = controlledBoot()
     const second = controlledBoot()
@@ -161,6 +180,37 @@ describe('InstrumentHost boot output', () => {
       ])
       expect(host.getState().sessionState).toBe('off')
     } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('names why a non-executable USYN_SCLANG could not start, not "code null"', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'usyn-host-'))
+    try {
+      // Exists, so findSclang takes it — a missing path would fall through to the real sclang.
+      const notExecutable = join(dir, 'sclang')
+      await writeFile(notExecutable, '#!/bin/sh\nexit 0\n', 'utf8')
+      await chmod(notExecutable, 0o644)
+      vi.stubEnv('USYN_SCLANG', notExecutable)
+      const host = new InstrumentHost({
+        createSession: (attach) =>
+          ScSession.create(
+            {
+              runDir: join(dir, 'run'),
+              recordingsDir: join(dir, 'recordings'),
+              bootTimeoutMs: 10_000,
+            },
+            attach,
+          ),
+      })
+
+      await expect(host.boot()).rejects.toThrow(`could not start sclang at ${notExecutable}`)
+      expect(host.postLog(10)).toEqual([
+        `[usyn] boot failed: could not start sclang at ${notExecutable}: permission denied (EACCES).`,
+      ])
+      expect(host.getState().sessionState).toBe('off')
+    } finally {
+      vi.unstubAllEnvs()
       await rm(dir, { recursive: true, force: true })
     }
   })

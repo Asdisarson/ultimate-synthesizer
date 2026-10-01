@@ -3,6 +3,7 @@ import { createSocket } from 'node:dgram'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { getSystemErrorMap } from 'node:util'
 import { analyzeWavFile, type WavAnalysis } from './audio/analyze.js'
 import { findSclang } from './find-sc.js'
 import { buildBootstrap, buildSclangConf } from './lang/bootstrap.js'
@@ -366,7 +367,12 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     const readyMsg = await Promise.race([
       this.#waitForOsc('/usyn/ready', this.bootTimeoutMs),
       new Promise<never>((_, reject) => {
-        proc.once('exit', (code) => {
+        proc.once('exit', (code, startError) => {
+          if (startError) {
+            const reason = describeSystemError(startError)
+            reject(new Error(`could not start sclang at ${this.sclangPath}: ${reason}.`))
+            return
+          }
           const recent = this.#postBuffer.tail(15).join('\n')
           reject(new Error(`sclang exited (code ${code}) during boot.\nRecent output:\n${recent}`))
         })
@@ -522,6 +528,12 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     }
     await rm(this.#pidsPath(), { force: true }).catch(() => {})
   }
+}
+
+/** `permission denied (EACCES)` from a system error's errno; its own message otherwise. */
+function describeSystemError(err: NodeJS.ErrnoException): string {
+  const known = err.errno === undefined ? undefined : getSystemErrorMap().get(err.errno)
+  return known ? `${known[1]} (${known[0]})` : err.message
 }
 
 export function isPidAlive(pid: number): boolean {

@@ -26,6 +26,58 @@ async function fakeSclang(): Promise<string> {
   return path
 }
 
+/**
+ * A fake sclang that speaks UDP like the real one: it binds its `-u` port, fires a
+ * datagram that is not OSC at the session's socket (the port the bootstrap hands
+ * NetAddr), then exits on the first datagram it receives — dispose()'s
+ * /usyn/shutdown. Reply-driven both ways, no SC.
+ */
+async function garbageSendingSclang(): Promise<string> {
+  const path = join(dir, 'garbage-sclang')
+  const script = `#!${process.execPath}
+const { readFileSync } = require('node:fs')
+const { createSocket } = require('node:dgram')
+const args = process.argv.slice(2)
+const langPort = Number(args[args.indexOf('-u') + 1])
+const nodePort = Number(/NetAddr\\("127\\.0\\.0\\.1", (\\d+)\\)/.exec(readFileSync(args.at(-1), 'utf8'))[1])
+const socket = createSocket('udp4')
+socket.on('message', () => process.exit(0))
+socket.bind(langPort, '127.0.0.1', () => socket.send(Buffer.from('not OSC'), nodePort, '127.0.0.1'))
+`
+  await writeFile(path, script, 'utf8')
+  await chmod(path, 0o755)
+  return path
+}
+
+describe('ScSession OSC drop log', () => {
+  it('posts a dropped-OSC line for a garbage datagram on its socket', async () => {
+    const sclangPath = await garbageSendingSclang()
+    const posts: string[] = []
+    const created = ScSession.create(
+      {
+        sclangPath,
+        runDir: join(dir, 'run'),
+        recordingsDir: join(dir, 'recordings'),
+        bootTimeoutMs: 5_000,
+      },
+      (session) => {
+        session.on('post', (line) => {
+          posts.push(line)
+          if (line.startsWith('[usyn] dropped OSC')) void session.dispose()
+        })
+      },
+    )
+
+    // The fake never sends /usyn/ready, so the boot ends either way; the line is the point.
+    await expect(created).rejects.toThrow()
+    expect(posts).toContainEqual(
+      expect.stringMatching(
+        /^\[usyn\] dropped OSC packet from 127\.0\.0\.1:\d+ \(7 bytes\): unterminated OSC string$/,
+      ),
+    )
+  }, 15_000)
+})
+
 describe('ScSession.create', () => {
   it('attaches listeners before booting, so a failed boot still delivers its output', async () => {
     const posts: string[] = []

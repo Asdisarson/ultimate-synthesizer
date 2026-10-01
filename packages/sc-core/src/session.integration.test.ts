@@ -118,10 +118,9 @@ describe('ScSession against real SuperCollider', () => {
     await new Promise((resolve) => setTimeout(resolve, 700))
     const { analysis } = await session.record({ seconds: 1, name: 'silence-test' })
     expect(analysis.rmsDb).toBeLessThan(-60)
-    // below the −60 dBFS gate: any spectral summary is null-or-finite, never NaN
-    for (const value of Object.values(analysis.spectrum ?? {})) {
-      expect(value === null || Number.isFinite(value)).toBe(true)
-    }
+    // a silent clip (< −80 dBFS) carries no spectral summary; the −80…−60 dBFS
+    // null-or-finite guarantee is a unit test in audio.test.ts
+    expect(analysis.spectrum === undefined).toBe(analysis.silent)
     // master respawned by ServerTree: still at least one synth alive
     const status = await session.status()
     expect(status.numSynths).toBeGreaterThanOrEqual(1)

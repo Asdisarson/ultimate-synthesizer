@@ -13,7 +13,8 @@ export interface SclangSpawnOptions {
 
 interface SclangProcessEvents {
   line: (line: string, stream: 'stdout' | 'stderr') => void
-  exit: (code: number | null) => void
+  /** `startError` is set when the process never started (e.g. EACCES: not executable). */
+  exit: (code: number | null, startError?: Error) => void
 }
 
 /**
@@ -50,10 +51,11 @@ export class SclangProcess extends TypedEmitter<SclangProcessEvents> {
       proc.#exited = true
       proc.emit('exit', code)
     })
-    child.on('error', () => {
+    // A failed spawn emits only 'error', never 'exit' — and leaves no pid.
+    child.on('error', (err) => {
       if (!proc.#exited) {
         proc.#exited = true
-        proc.emit('exit', null)
+        proc.emit('exit', null, child.pid === undefined ? err : undefined)
       }
     })
     return proc

@@ -211,6 +211,14 @@ describe('VoiceManager', () => {
       expect(vm.noteOn('kbd', 63, 0.5)).toEqual([spawn(1003, 63)])
     })
 
+    it("keeps the retriggered voice owned when the old voice's /n_end arrives late", () => {
+      const vm = fm()
+      vm.noteOn('kbd', 60, 0.5) // 1000
+      vm.noteOn('kbd', 60, 0.5) // releases 1000, spawns 1001
+      vm.nodeEnded(1000) // the old voice's release tail ends after the retrigger
+      expect(vm.noteOff('kbd', 60)).toEqual([release(1001)])
+    })
+
     it('ignores node ids it never created (master, default groups, engine groups)', () => {
       const vm = fm()
       vm.noteOn('kbd', 60, 0.5)

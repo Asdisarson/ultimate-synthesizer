@@ -37,8 +37,10 @@ export interface SpectralSummary {
   readonly flatness: number | null
   /**
    * Share of power within ±min(2 bins, f0/4) of a harmonic of the known f0 (null without one).
-   * Resolution-limited once f0/4 drops below about a bin (f0 ≲ 50 Hz at 48 kHz): the
-   * harmonic bands then cover a large share of the spectrum and noise reads high.
+   * The bands cover min(4·binHz/f0, 0.5) of the spectrum, so that is what white noise
+   * reads (the chance level): ≈ 0.2 at 220 Hz, but 0.5 from f0 ≈ 94 Hz down at 48 kHz.
+   * Unreliable below ~100 Hz at 48 kHz, and true tones under ~55 Hz can read below
+   * 0.95 — tests that check harmonicity should play notes at or above ~150 Hz.
    */
   readonly harmonicity: number | null
   /** Power in even harmonics (2f0, 4f0, …) over odd ones (f0, 3f0, …); null without f0. */

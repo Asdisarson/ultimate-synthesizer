@@ -44,8 +44,9 @@ export class OscDropLog {
     this.#postedInWindow += 1
     const suffix = this.#suppressed > 0 ? ` (+${this.#suppressed} more suppressed)` : ''
     this.#suppressed = 0
-    // Control characters become U+FFFD: a newline in a packet must not forge a post line.
-    const body = describe(err).replace(/\p{Cc}/gu, '�')
+    // Control, format (bidi overrides, zero-width) and line/paragraph-separator characters
+    // become U+FFFD: a line break in a packet must not forge a post line, nor reorder one.
+    const body = describe(err).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '\uFFFD')
     const room = MAX_LINE_LENGTH - suffix.length
     this.#post((body.length > room ? `${body.slice(0, room - 1)}…` : body) + suffix)
   }

@@ -26,9 +26,13 @@ function requireFrom(pkg: string): NodeRequire {
   throw new Error(`${pkg} is not installed under a node_modules directory`)
 }
 
-/** Every vite each consumer would load, keyed by consumer. */
+/**
+ * Every vite each consumer would load, keyed by consumer. Each resolves from its
+ * own package folder, so a vite nested under that consumer can't hide behind the
+ * root copy that the first test uses as its baseline.
+ */
 const consumers = {
-  'vitest (root)': rootRequire,
+  vitest: requireFrom('vitest'),
   'electron-vite': requireFrom('electron-vite'),
   '@vitejs/plugin-react': requireFrom('@vitejs/plugin-react'),
 }

@@ -678,13 +678,16 @@ export function synthDefNames(engine: EngineDef): readonly string[] {
 
 /**
  * The SynthDef a new note on this engine uses. A selector value is rounded and
- * clamped onto the def list (unset → the selector's default), so a stray value
- * still plays something instead of `/s_new`-ing an undefined def.
+ * clamped onto the def list (unset or non-finite → the selector's default), so a
+ * stray value still plays something instead of `/s_new`-ing an undefined def.
  */
 export function synthDefFor(engine: EngineDef, params: Readonly<Record<string, number>>): string {
   if (typeof engine.synthDef === 'string') return engine.synthDef
   const { byParam, defs } = engine.synthDef
   const fallback = engine.params.find((p) => p.id === byParam)?.default ?? 0
-  const index = Math.min(Math.max(Math.round(params[byParam] ?? fallback), 0), defs.length - 1)
-  return defs[index] as string
+  const raw = params[byParam]
+  const value = typeof raw === 'number' && Number.isFinite(raw) ? raw : fallback
+  const def = defs[Math.min(Math.max(Math.round(value), 0), defs.length - 1)]
+  if (def === undefined) throw new Error(`engine '${engine.id}' has no SynthDef for ${byParam}`)
+  return def
 }
