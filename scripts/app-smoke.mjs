@@ -197,6 +197,18 @@ try {
     userDuring.pid === null ? 'none' : `held by pid ${userDuring.pid}`,
   )
 
+  phase = 'shell'
+  const shell = await app.eval(`({
+    rail: [...document.querySelectorAll('.rail-item')].map((el) => el.innerText.trim()),
+    knobs: document.querySelectorAll('.engine-panel .knob-face').length,
+    keys: document.querySelectorAll('.keyboard-strip .key').length,
+  })`)
+  driveCheck(
+    'instrument shell renders: 7 engines in the rail, knobs, keyboard strip',
+    shell?.rail.length === 7 && shell.knobs > 0 && shell.keys > 0,
+    JSON.stringify(shell),
+  )
+
   phase = 'errors'
   const startupErrors = await app.errors()
   driveCheck(

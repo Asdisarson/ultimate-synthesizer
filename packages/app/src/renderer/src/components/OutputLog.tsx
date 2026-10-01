@@ -14,15 +14,20 @@ export function OutputLog({ lines }: { lines: string[] }) {
 
   return (
     <div className="output-log">
-      <label htmlFor="post-log">post window</label>
+      <div className="field-head">
+        <label className="field-label" htmlFor="post-log">
+          Post window
+        </label>
+      </div>
       <pre
         id="post-log"
         ref={scrollRef}
+        data-empty={lines.length === 0}
         onScroll={(event) => {
           pinnedRef.current = isPinnedToBottom(event.currentTarget)
         }}
       >
-        {lines.length > 0 ? lines.join('\n') : '— boot SuperCollider to see output —'}
+        {lines.length > 0 ? lines.join('\n') : 'Boot SC to see its output here.'}
       </pre>
     </div>
   )

@@ -1,0 +1,495 @@
+/* The engine panel and the instrument controls: modules, knobs, envelope, sample, macro, keys, fader. */
+
+/* ---------- Engine panel ---------- */
+
+.engine-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--panel-gap);
+}
+
+.engine-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-4);
+  margin-bottom: var(--space-1);
+}
+
+.engine-heading h2 {
+  font-size: var(--text-xl);
+  letter-spacing: -0.015em;
+  line-height: var(--leading-tight);
+}
+
+.engine-heading p {
+  margin-top: 3px;
+  color: var(--text-secondary);
+}
+
+.preset-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.module {
+  min-width: 0;
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+}
+
+.module-title {
+  margin-bottom: var(--space-3);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: 16px;
+}
+
+/* Groups wrap into rows; within a row each grows by its knob count, so edges line up. */
+.groups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--panel-gap);
+}
+
+.group {
+  flex: var(--group-cells) 1 calc(var(--group-cells) * var(--knob-cell) + 2 * var(--space-4) + 2px);
+}
+
+.group-body {
+  display: flex;
+  align-items: flex-start;
+}
+
+/* ---------- One parameter ---------- */
+
+.param {
+  display: flex;
+  flex: var(--cells) 1 calc(var(--cells) * var(--knob-cell));
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+}
+
+.param-control {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--knob-size);
+  margin-bottom: 7px;
+}
+
+.param-label,
+.param-value {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: var(--text-sm);
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.param-label {
+  color: var(--text-secondary);
+}
+
+.param-value {
+  margin-top: 1px;
+  color: var(--text-primary);
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Knob face ---------- */
+
+.knob-face {
+  display: block;
+  width: var(--knob-size);
+  height: var(--knob-size);
+  overflow: visible;
+}
+
+.knob-track,
+.knob-value {
+  stroke-width: 3.5;
+  stroke-linecap: round;
+}
+
+.knob-track {
+  stroke: var(--knob-track);
+}
+
+.knob-value {
+  stroke: var(--accent);
+}
+
+.knob-body {
+  fill: var(--knob-body);
+  stroke: var(--knob-body-edge);
+  stroke-width: 1;
+}
+
+.knob-sheen {
+  stroke: rgb(255 255 255 / 0.07);
+  stroke-width: 1.25;
+  stroke-linecap: round;
+}
+
+.knob-pointer {
+  stroke: var(--knob-pointer);
+  stroke-width: 2.25;
+  stroke-linecap: round;
+}
+
+.knob-mod-reach {
+  stroke: var(--text-tertiary);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-dasharray: 0.1 2.75;
+}
+
+.knob-mod-now {
+  stroke: var(--accent-hover);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+
+/* ---------- Envelope view ---------- */
+
+.envelope-view {
+  position: relative;
+  flex: 3 1 calc(3 * var(--knob-cell));
+  height: calc(var(--knob-size) + 40px);
+  margin-right: var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-inset);
+}
+
+.envelope-view svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.envelope-area {
+  fill: var(--accent-soft);
+}
+
+.envelope-line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.75;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.envelope-guide {
+  stroke: var(--border-default);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+  vector-effect: non-scaling-stroke;
+}
+
+.envelope-node {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  margin: -3.5px 0 0 -3.5px;
+  border: 1.5px solid var(--accent);
+  border-radius: 50%;
+  background: var(--surface-inset);
+}
+
+/* ---------- Sample ---------- */
+
+.sample-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-5);
+}
+
+.sample-wave {
+  position: relative;
+  height: var(--wave-height);
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-inset);
+}
+
+.sample-wave svg {
+  position: absolute;
+  top: 10px;
+  left: 0;
+  width: 100%;
+  height: calc(100% - 20px);
+}
+
+.sample-axis {
+  stroke: var(--border-default);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.sample-bar {
+  fill: var(--text-secondary);
+}
+
+.sample-bar.before {
+  fill: var(--text-disabled);
+}
+
+.sample-marker {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: 1.5px solid var(--accent);
+}
+
+.sample-marker-label {
+  position: absolute;
+  top: 5px;
+  left: 5px;
+  color: var(--accent);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  line-height: 1;
+}
+
+.sample-info {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 260px;
+}
+
+.sample-name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.sample-file {
+  overflow: hidden;
+  font-weight: var(--weight-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sample-facts {
+  display: flex;
+  gap: var(--space-5);
+}
+
+.sample-facts div {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.sample-facts dt {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.sample-facts dd {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+}
+
+.sample-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+/* ---------- Mod-wheel macro ---------- */
+
+.macro-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  height: 44px;
+  padding: 0 var(--space-4);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+}
+
+.macro-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.macro-target {
+  font-size: var(--text-sm);
+}
+
+.macro-meter {
+  position: relative;
+  flex: 0 1 240px;
+  height: 6px;
+  margin-left: auto;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--surface-inset);
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+}
+
+.macro-fill {
+  position: absolute;
+  inset: 0;
+  background: var(--accent);
+  transform-origin: left;
+}
+
+.macro-value {
+  width: 36px;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+/* ---------- Keyboard keys ---------- */
+
+.kb-keys {
+  position: relative;
+  height: var(--keys-height);
+  min-width: 0;
+}
+
+.kb-range {
+  position: absolute;
+  top: 0;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--accent-line);
+}
+
+.kb-bed {
+  position: absolute;
+  inset: 8px 0 0;
+}
+
+.key {
+  position: absolute;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 1px;
+  padding-bottom: 5px;
+  line-height: 1;
+}
+
+.key-white {
+  bottom: 0;
+  border-right: 1px solid var(--surface-1);
+  border-radius: 0 0 var(--radius-xs) var(--radius-xs);
+  background: linear-gradient(180deg, var(--key-white-edge), var(--key-white) 14px);
+}
+
+.key-black {
+  z-index: 1;
+  height: 60%;
+  padding-bottom: 4px;
+  border-radius: 0 0 2px 2px;
+  background: var(--key-black);
+  box-shadow:
+    inset 0 -2px 0 rgb(255 255 255 / 0.06),
+    0 2px 3px rgb(0 0 0 / 0.4);
+}
+
+.key-white[data-state="held"],
+.key-black[data-state="held"] {
+  background: var(--accent);
+}
+
+.key-white[data-state="sustained"] {
+  background: color-mix(in srgb, var(--accent) 42%, var(--key-white));
+}
+
+.key-black[data-state="sustained"] {
+  background: color-mix(in srgb, var(--accent) 42%, var(--key-black));
+}
+
+.key-letter {
+  color: var(--key-label);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+}
+
+.key-black .key-letter {
+  color: var(--text-tertiary);
+  font-size: 9px;
+}
+
+.key-octave {
+  color: var(--text-tertiary);
+  font-size: 9px;
+  font-weight: var(--weight-medium);
+}
+
+.key[data-state="held"] .key-letter,
+.key[data-state="held"] .key-octave {
+  color: var(--accent-ink);
+}
+
+/* ---------- Header fader ---------- */
+
+.fader {
+  width: clamp(96px, 9vw, 150px);
+  height: 16px;
+  margin: 0;
+  background: transparent;
+  appearance: none;
+}
+
+.fader::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(
+    90deg,
+    var(--text-secondary) 0 var(--fill),
+    var(--surface-4) var(--fill) 100%
+  );
+}
+
+.fader::-webkit-slider-thumb {
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--text-primary);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.5);
+  appearance: none;
+}
+
+.fader:disabled::-webkit-slider-runnable-track {
+  background: linear-gradient(
+    90deg,
+    var(--text-disabled) 0 var(--fill),
+    var(--surface-3) var(--fill) 100%
+  );
+}
+
+.fader:disabled::-webkit-slider-thumb {
+  background: var(--text-disabled);
+  box-shadow: none;
+}

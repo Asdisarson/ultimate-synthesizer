@@ -19,12 +19,22 @@ let controlServer: ControlServer | null = null
 let window: BrowserWindow | null = null
 let cleanedUp = false
 
+/** The renderer's --surface-0, so the window never flashes another colour while loading. */
+const WINDOW_BACKGROUND = '#18191c'
+
 function createWindow(): void {
+  const mac = process.platform === 'darwin'
   window = new BrowserWindow({
-    width: 1100,
-    height: 760,
+    width: 1360,
+    height: 860,
+    minWidth: 1280,
+    minHeight: 800,
     title: 'ultimate-synthesizer',
-    backgroundColor: '#101014',
+    backgroundColor: WINDOW_BACKGROUND,
+    // macOS: the header is the title bar — traffic lights inset, centred in its 52 px.
+    ...(mac
+      ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 20, y: 19 } }
+      : {}),
     webPreferences: {
       preload: join(import.meta.dirname, '../preload/index.mjs'),
       contextIsolation: true,

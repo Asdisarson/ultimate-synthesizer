@@ -1,0 +1,155 @@
+/**
+ * The UI's small line icons — inline SVG on a 20 px grid, 1.5 px strokes in
+ * currentColor, so they take the text colour of whatever holds them.
+ */
+import type { EngineId } from '@usyn/sc-core/engines'
+import type { ReactNode } from 'react'
+
+function Icon({ children, size = 20 }: { children: ReactNode; size?: number }) {
+  return (
+    <svg
+      className="icon"
+      width={size}
+      height={size}
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.5}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {children}
+    </svg>
+  )
+}
+
+const ENGINE_GLYPHS: Record<EngineId, ReactNode> = {
+  // A sawtooth.
+  subtractive: <path d="M2.5 14.5 L8.5 5.5 V14.5 L14.5 5.5 V14.5 L17.5 10" />,
+  // A sine whose cycles tighten — the modulator at work.
+  fm: (
+    <path d="M2 10 Q3.75 3.5 5.5 10 T9 10 Q10 4 11 10 T13 10 Q13.6 5 14.2 10 T15.4 10 Q15.8 6 16.2 10 T17 10 L18 10" />
+  ),
+  // Three waves stepping back in depth.
+  wavetable: (
+    <>
+      <path d="M2 15.5 Q4.5 10 7 15.5 T12 15.5" />
+      <path d="M5 11.5 Q7.5 6 10 11.5 T15 11.5" opacity={0.7} />
+      <path d="M8 7.5 Q10.5 2 13 7.5 T18 7.5" opacity={0.45} />
+    </>
+  ),
+  // A harmonic spectrum.
+  additive: <path d="M4 16.5 V4.5 M7.5 16.5 V8 M11 16.5 V10.5 M14.5 16.5 V12.5 M18 16.5 V14" />,
+  // A recorded waveform.
+  sampler: (
+    <path d="M2.5 10 V10 M5 8 V12 M7.5 5 V15 M10 7 V13 M12.5 3.5 V16.5 M15 8.5 V11.5 M17.5 9.5 V10.5" />
+  ),
+  // Scattered grains.
+  granular: (
+    <>
+      <circle cx="4" cy="12" r="1.2" />
+      <circle cx="7.5" cy="6.5" r="1.2" />
+      <circle cx="9.5" cy="13.5" r="1.2" />
+      <circle cx="12.5" cy="9" r="1.2" />
+      <circle cx="15.5" cy="5" r="1.2" />
+      <circle cx="16.5" cy="14" r="1.2" />
+    </>
+  ),
+  // A plucked string between two bridges.
+  physical: (
+    <>
+      <path d="M3 13 Q10 4 17 13" />
+      <path d="M2 13 H4 M16 13 H18" />
+    </>
+  ),
+}
+
+export function EngineGlyph({ engine }: { engine: EngineId }) {
+  return <Icon>{ENGINE_GLYPHS[engine]}</Icon>
+}
+
+export function PowerIcon() {
+  return (
+    <Icon size={16}>
+      <path d="M10 3 V9.5" />
+      <path d="M6 5.5 A6 6 0 1 0 14 5.5" />
+    </Icon>
+  )
+}
+
+export function StopIcon() {
+  return (
+    <Icon size={16}>
+      <rect x="5" y="5" width="10" height="10" rx="1.5" />
+    </Icon>
+  )
+}
+
+export function CodeIcon() {
+  return (
+    <Icon size={16}>
+      <path d="M7 6 L3 10 L7 14 M13 6 L17 10 L13 14" />
+    </Icon>
+  )
+}
+
+/** Settings: three sliders. */
+export function SlidersIcon() {
+  return (
+    <Icon size={18}>
+      <path d="M3 5.5 H9 M13 5.5 H17 M3 10 H5 M9 10 H17 M3 14.5 H11 M15 14.5 H17" />
+      <circle cx="11" cy="5.5" r="2" />
+      <circle cx="7" cy="10" r="2" />
+      <circle cx="13" cy="14.5" r="2" />
+    </Icon>
+  )
+}
+
+export function CloseIcon() {
+  return (
+    <Icon size={16}>
+      <path d="M5 5 L15 15 M15 5 L5 15" />
+    </Icon>
+  )
+}
+
+export function ChevronIcon() {
+  return (
+    <Icon size={14}>
+      <path d="M6 8 L10 12 L14 8" />
+    </Icon>
+  )
+}
+
+export function ModWheelIcon() {
+  return (
+    <Icon size={16}>
+      <rect x="6" y="2.5" width="8" height="15" rx="3" />
+      <path d="M8.5 7 H11.5 M8.5 10 H11.5 M8.5 13 H11.5" />
+    </Icon>
+  )
+}
+
+/** The wordmark's mark: a knob at three o'clock. */
+export function LogoMark() {
+  return (
+    <svg className="logo-mark" width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+      <path
+        d="M4.7 15.3 A7.5 7.5 0 1 1 15.3 15.3"
+        fill="none"
+        stroke="var(--border-strong)"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
+      <path
+        d="M4.7 15.3 A7.5 7.5 0 1 1 17.5 10"
+        fill="none"
+        stroke="var(--accent)"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
+      <path d="M10 10 L14 10" stroke="var(--text-primary)" strokeWidth="2" strokeLinecap="round" />
+    </svg>
+  )
+}

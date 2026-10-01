@@ -21,15 +21,22 @@ export function EvalBox({ disabled }: { disabled: boolean }) {
 
   return (
     <div className="eval-box">
-      <label htmlFor="eval-input">
-        sclang <span className="hint">⌘⏎ to run</span>
-      </label>
+      <div className="field-head">
+        <label className="field-label" htmlFor="eval-input">
+          SuperCollider code
+        </label>
+        <span className="hint">
+          <kbd>⌘</kbd>
+          <kbd>↩</kbd> to run
+        </span>
+      </div>
       <textarea
         id="eval-input"
+        className="code-input"
         value={code}
-        placeholder={PLACEHOLDER}
+        placeholder={disabled ? 'Boot SC to run code' : PLACEHOLDER}
         spellCheck={false}
-        rows={5}
+        rows={6}
         disabled={disabled}
         onChange={(event) => setCode(event.target.value)}
         onKeyDown={(event) => {
@@ -40,11 +47,16 @@ export function EvalBox({ disabled }: { disabled: boolean }) {
         }}
       />
       <div className="eval-actions">
-        <button type="button" onClick={() => void run()} disabled={disabled || running}>
-          {running ? 'Running…' : 'Eval'}
+        <button
+          type="button"
+          className="button button-primary"
+          onClick={() => void run()}
+          disabled={disabled || running}
+        >
+          {running ? 'Running…' : 'Run'}
         </button>
         {result && (
-          <code className={result.ok ? 'eval-ok' : 'eval-err'}>
+          <code className={result.ok ? 'eval-result eval-ok' : 'eval-result eval-err'}>
             {result.ok ? `→ ${result.result}` : `✗ ${result.error}`}
           </code>
         )}

@@ -4,9 +4,15 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { App } from './App.js'
 import { installDropGuard } from './drop-guard.js'
-import './styles.css'
+import './styles/tokens.css'
+import './styles/base.css'
+import './styles/shell.css'
+import './styles/controls.css'
 
 installDropGuard(window)
+
+// macOS runs a hidden-inset title bar: the header leaves room for the traffic lights.
+document.documentElement.classList.toggle('is-mac', /Macintosh/.test(navigator.userAgent))
 
 const root = document.getElementById('root')
 if (root) {
