@@ -1,5 +1,6 @@
 import { join, resolve } from 'node:path'
 import { defaultAppSupportDir } from '@usyn/sc-core'
+import { DEFAULT_CONTROL_PORT } from '@usyn/sc-core/protocol'
 
 /** Where this app instance keeps its state, resolved once from the environment. */
 export interface AppEnv {
@@ -9,6 +10,12 @@ export interface AppEnv {
   readonly recordingsDir: string
   /** Electron `userData` override; null = Electron's default. */
   readonly userDataDir: string | null
+  /**
+   * The control server's first-choice port: the well-known one for the user's
+   * instance, 0 (ephemeral only) for a hermetic one — which must leave the
+   * user's port free for the user's app.
+   */
+  readonly controlPort: number
   /**
    * False when `USYN_NO_AUTOBOOT=1|true` keeps a scripted instance silent — the
    * environment's veto on auto-boot (D12); settings-store's autoBootEnabled ANDs it
@@ -31,6 +38,7 @@ export function resolveAppEnv(env: NodeJS.ProcessEnv = process.env): AppEnv {
     runDir: join(supportDir, 'run'),
     recordingsDir: join(supportDir, 'recordings'),
     userDataDir: override ? join(supportDir, 'electron') : null,
+    controlPort: override ? 0 : DEFAULT_CONTROL_PORT,
     autoBoot: !isTruthy(env.USYN_NO_AUTOBOOT),
   }
 }

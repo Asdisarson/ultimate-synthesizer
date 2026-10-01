@@ -78,7 +78,9 @@ return peak/RMS/pitch analysis. Claude hears what it makes.
   name (`session.synthDefFailures`), not a boot timeout.
 - **Ports:** scsynth scans from 57117 (57110 left for a user-launched SC IDE); sclang gets
   an explicit port from 57200+; local UDP is always ephemeral (never 57120 — that's
-  sclang's own default port); the WS control server tries 47110, and the lockfile at
+  sclang's own default port); the WS control server tries 47110 (a hermetic
+  `USYN_APP_SUPPORT_DIR` instance listens on an ephemeral port only, leaving 47110 to the
+  user's app), and the lockfile at
   `~/Library/Application Support/ultimate-synthesizer/run/control.json` is the source of
   truth. WS upgrades require the lockfile token and reject any browser `Origin`.
 

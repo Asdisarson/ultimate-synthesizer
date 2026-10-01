@@ -50,35 +50,45 @@ export class ControlServer {
     this.#runDir = runDir
   }
 
-  static async start(host: ControlHost, runDir: string): Promise<ControlServer> {
+  /**
+   * `port` is the one to try first: the user's instance tries the well-known
+   * DEFAULT_CONTROL_PORT and falls back to an ephemeral one; 0 (a hermetic
+   * instance) listens ephemeral-only, leaving the well-known port to the user.
+   */
+  static async start(
+    host: ControlHost,
+    runDir: string,
+    port: number = DEFAULT_CONTROL_PORT,
+  ): Promise<ControlServer> {
     const token = randomUUID()
     const verifyClient = (info: { origin?: string; req: IncomingMessage }): boolean => {
       if (info.origin) return false
       return info.req.headers['x-usyn-token'] === token
     }
 
-    const listen = (port: number): Promise<WebSocketServer> =>
+    const listen = (listenPort: number): Promise<WebSocketServer> =>
       new Promise((resolve, reject) => {
-        const wss = new WebSocketServer({ host: '127.0.0.1', port, verifyClient })
+        const wss = new WebSocketServer({ host: '127.0.0.1', port: listenPort, verifyClient })
         wss.once('listening', () => resolve(wss))
         wss.once('error', reject)
       })
 
     let wss: WebSocketServer
     try {
-      wss = await listen(DEFAULT_CONTROL_PORT)
-    } catch {
+      wss = await listen(port)
+    } catch (err) {
+      if (port === 0) throw err
       wss = await listen(0) // the lockfile is the source of truth, not the well-known port
     }
-    const port = (wss.address() as AddressInfo).port
+    const bound = (wss.address() as AddressInfo).port
 
-    const server = new ControlServer(wss, token, port, runDir)
+    const server = new ControlServer(wss, token, bound, runDir)
     wss.on('connection', (ws) => server.#onConnection(ws, host))
     host.on('event', (event) => server.#broadcast(event))
 
     await writeLockfile(runDir, {
       pid: process.pid,
-      port,
+      port: bound,
       token,
       startedAt: new Date().toISOString(),
       version: PROTOCOL_VERSION,

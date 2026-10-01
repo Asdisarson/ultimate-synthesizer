@@ -6,22 +6,24 @@ import { claimInstance, resolveAppEnv } from './app-paths.js'
 const userSupport = join(homedir(), 'Library', 'Application Support', 'ultimate-synthesizer')
 
 describe('resolveAppEnv', () => {
-  it("uses the user's real support dirs and leaves userData alone when unset", () => {
+  it("uses the user's real support dirs, userData and well-known control port when unset", () => {
     expect(resolveAppEnv({})).toEqual({
       supportDir: userSupport,
       runDir: join(userSupport, 'run'),
       recordingsDir: join(userSupport, 'recordings'),
       userDataDir: null,
+      controlPort: 47110,
       autoBoot: true,
     })
   })
 
-  it('roots every dir, including Electron userData, under USYN_APP_SUPPORT_DIR', () => {
+  it('roots every dir under USYN_APP_SUPPORT_DIR and leaves the control port 47110 to the user', () => {
     expect(resolveAppEnv({ USYN_APP_SUPPORT_DIR: '/tmp/usyn-smoke' })).toEqual({
       supportDir: '/tmp/usyn-smoke',
       runDir: '/tmp/usyn-smoke/run',
       recordingsDir: '/tmp/usyn-smoke/recordings',
       userDataDir: '/tmp/usyn-smoke/electron',
+      controlPort: 0,
       autoBoot: true,
     })
   })

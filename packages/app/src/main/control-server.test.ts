@@ -7,6 +7,19 @@ import WebSocket from 'ws'
 import type { AppUiState, IpcEvent } from '../shared/ipc-contract.js'
 import { type ControlHost, ControlServer } from './control-server.js'
 
+/** Every port a WebSocketServer was asked to listen on, in order (servers are real: call-through). */
+const listenedPorts = vi.hoisted(() => [] as (number | undefined)[])
+vi.mock('ws', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('ws')>()
+  class RecordingServer extends actual.WebSocketServer {
+    constructor(...args: ConstructorParameters<typeof actual.WebSocketServer>) {
+      listenedPorts.push(args[0]?.port)
+      super(...args)
+    }
+  }
+  return { ...actual, WebSocketServer: RecordingServer }
+})
+
 class FakeHost extends TypedEmitter<{ event: (event: IpcEvent) => void }> implements ControlHost {
   state: AppUiState = { sessionState: 'ready', booted: true, masterVolumeDb: 0, lastEval: null }
   getState = () => this.state
@@ -36,7 +49,8 @@ let server: ControlServer
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'usyn-ctl-'))
   host = new FakeHost()
-  server = await ControlServer.start(host, dir)
+  // Ephemeral, like a hermetic instance: the suite leaves the user's 47110 alone.
+  server = await ControlServer.start(host, dir, 0)
 })
 
 afterEach(async () => {
@@ -74,6 +88,37 @@ function request(
     ws.send(JSON.stringify({ id, method, params }))
   })
 }
+
+describe('ControlServer port choice', () => {
+  it('given port 0 (a hermetic instance), listens on an ephemeral port and never tries 47110', async () => {
+    listenedPorts.length = 0
+    const hermeticDir = await mkdtemp(join(tmpdir(), 'usyn-ctl-hermetic-'))
+    const hermetic = await ControlServer.start(new FakeHost(), hermeticDir, 0)
+    try {
+      expect(listenedPorts).toEqual([0])
+      expect(hermetic.port).toBeGreaterThan(0)
+      expect(hermetic.port).not.toBe(47110)
+      expect((await readLockfile(hermeticDir))?.port).toBe(hermetic.port)
+    } finally {
+      await hermetic.close()
+      await rm(hermeticDir, { recursive: true, force: true })
+    }
+  })
+
+  it("by default (the user's instance), tries the well-known 47110 first", async () => {
+    listenedPorts.length = 0
+    const userDir = await mkdtemp(join(tmpdir(), 'usyn-ctl-user-'))
+    const user = await ControlServer.start(new FakeHost(), userDir)
+    try {
+      expect(listenedPorts[0]).toBe(47110)
+      // 47110 if it was free; otherwise the ephemeral fallback the lockfile names.
+      expect(listenedPorts.slice(1)).toEqual(user.port === 47110 ? [] : [0])
+    } finally {
+      await user.close()
+      await rm(userDir, { recursive: true, force: true })
+    }
+  })
+})
 
 describe('ControlServer', () => {
   it('writes a valid lockfile and removes it on close', async () => {

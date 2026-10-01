@@ -81,7 +81,7 @@ if (!singleInstance) {
     settings = await SettingsStore.open(path)
     reportSettingsLoad(path, settings)
     registerIpc(host, settings, () => window)
-    controlServer = await ControlServer.start(host, appEnv.runDir)
+    controlServer = await ControlServer.start(host, appEnv.runDir, appEnv.controlPort)
     createWindow()
     if (autoBootEnabled(settings.get())) {
       // The host reports "booting" at once, and a failed boot lands in the post window.
