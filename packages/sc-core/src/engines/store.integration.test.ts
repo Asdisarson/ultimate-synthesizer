@@ -60,12 +60,25 @@ afterAll(async () => {
   await rm(dir, { recursive: true, force: true })
 })
 
+/** Boot a session; a failed boot reports sclang's last post lines, so its cause is on record. */
 async function boot(name: string): Promise<ScSession> {
-  return ScSession.create({
-    runDir: join(dir, `run-${name}`),
-    recordingsDir: join(dir, 'recordings'),
-    stateDir,
-  })
+  const posts: string[] = []
+  const onPost = (line: string) => {
+    posts.push(line)
+  }
+  let booted: ScSession | null = null
+  try {
+    booted = await ScSession.create(
+      { runDir: join(dir, `run-${name}`), recordingsDir: join(dir, 'recordings'), stateDir },
+      (starting) => starting.on('post', onPost),
+    )
+    return booted
+  } catch (err) {
+    const tail = posts.slice(-40).join('\n')
+    throw new Error(`boot ${name} failed: ${(err as Error).message}\n--- sclang post ---\n${tail}`)
+  } finally {
+    booted?.off('post', onPost)
+  }
 }
 
 async function openProbe(port: number): Promise<ScServer> {
