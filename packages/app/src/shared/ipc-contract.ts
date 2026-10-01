@@ -15,6 +15,20 @@ export interface AppUiState {
   readonly lastEval: string | null
 }
 
+/** App-level preferences persisted by main (`settings.json` in the app-support dir). */
+export interface AppSettings {
+  readonly version: 1
+  /** Boot SuperCollider when the app launches (D12). */
+  readonly autoBoot: boolean
+  /** The Web MIDI input to play from; null = all inputs. */
+  readonly midiInput: string | null
+  /** Musical typing: the octave the A key plays C in (C4 = MIDI 60). */
+  readonly qwertyOctave: number
+}
+
+/** A partial settings change; main validates it before applying. */
+export type AppSettingsPatch = Partial<Omit<AppSettings, 'version'>>
+
 export interface IpcCommands {
   'sc:boot': () => Promise<AppUiState>
   'sc:quit': () => Promise<AppUiState>
@@ -24,6 +38,9 @@ export interface IpcCommands {
   'sc:record': (seconds: number) => Promise<RecordingResult>
   'sc:getState': () => Promise<AppUiState>
   'sc:postLog': (lines: number) => Promise<string[]>
+  'sc:getSettings': () => Promise<AppSettings>
+  /** Rejects (changing nothing) unless every field in the patch is valid. */
+  'sc:setSettings': (patch: AppSettingsPatch) => Promise<AppSettings>
 }
 
 export type IpcChannel = keyof IpcCommands

@@ -1,11 +1,14 @@
 import { join } from 'node:path'
-import { defaultAppSupportDir } from '@usyn/sc-core'
+import { defaultAppSupportDir, type JsonLoadOutcome } from '@usyn/sc-core'
 import { app, BrowserWindow } from 'electron'
 import { ControlServer } from './control-server.js'
 import { InstrumentHost } from './instrument-host.js'
 import { registerIpc } from './ipc.js'
+import { autoBootEnabled, SettingsStore, settingsPath } from './settings-store.js'
+import { hardenWebContents } from './window-hardening.js'
 
 const host = new InstrumentHost()
+let settings: SettingsStore | null = null
 let controlServer: ControlServer | null = null
 let window: BrowserWindow | null = null
 let cleanedUp = false
@@ -34,14 +37,37 @@ function createWindow(): void {
   }
 }
 
+function reportSettingsLoad(path: string, outcome: JsonLoadOutcome): void {
+  if (outcome.status === 'quarantined') {
+    const where = outcome.movedTo ? `moved to ${outcome.movedTo}` : 'could not be moved'
+    console.error(`[usyn] settings file ${path} was ${outcome.reason} (${where}); using defaults`)
+  } else if (outcome.status === 'unreadable') {
+    console.error(`[usyn] cannot read ${path} (${outcome.error.message}); using defaults`)
+  }
+}
+
+// Every web contents — the main window and anything created later — stays on the app page.
+app.on('web-contents-created', (_event, contents) => {
+  hardenWebContents(contents)
+})
+
 const singleInstance = app.requestSingleInstanceLock()
 if (!singleInstance) {
   app.quit()
 } else {
   app.whenReady().then(async () => {
-    registerIpc(host, () => window)
+    const path = settingsPath()
+    settings = await SettingsStore.open(path)
+    reportSettingsLoad(path, settings.loadOutcome)
+    registerIpc(host, settings, () => window)
     controlServer = await ControlServer.start(host, join(defaultAppSupportDir(), 'run'))
     createWindow()
+    if (autoBootEnabled(settings.get())) {
+      // The host reports "booting" at once, and a failed boot lands in the post window.
+      host.boot().catch((err: unknown) => {
+        console.error(`[usyn] auto-boot failed: ${err instanceof Error ? err.message : err}`)
+      })
+    }
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow()
     })
@@ -58,6 +84,9 @@ app.on('will-quit', (event) => {
   cleanedUp = true
   void (async () => {
     try {
+      await settings?.flush().catch((err: unknown) => {
+        console.error(`[usyn] could not save settings: ${err instanceof Error ? err.message : err}`)
+      })
       await controlServer?.close()
       await host.dispose()
     } finally {

@@ -1,0 +1,148 @@
+import { existsSync } from 'node:fs'
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { autoBootEnabled, SettingsStore, settingsPath } from './settings-store.js'
+
+let dir: string
+let path: string
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'usyn-settings-'))
+  path = join(dir, 'settings.json')
+})
+
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true })
+})
+
+describe('SettingsStore', () => {
+  it('starts a first launch from the defaults: auto-boot on, all MIDI inputs, octave 4', async () => {
+    const store = await SettingsStore.open(path)
+
+    expect(store.get()).toEqual({ version: 1, autoBoot: true, midiInput: null, qwertyOctave: 4 })
+    expect(store.loadOutcome).toEqual({ status: 'missing' })
+  })
+
+  it('reads saved settings back', async () => {
+    await writeFile(
+      path,
+      JSON.stringify({ version: 1, autoBoot: false, midiInput: 'IAC Bus 1', qwertyOctave: 2 }),
+    )
+
+    const store = await SettingsStore.open(path)
+
+    expect(store.get()).toEqual({
+      version: 1,
+      autoBoot: false,
+      midiInput: 'IAC Bus 1',
+      qwertyOctave: 2,
+    })
+  })
+
+  it('fills fields an older file lacks with their defaults', async () => {
+    await writeFile(path, JSON.stringify({ version: 1, autoBoot: false }))
+
+    const store = await SettingsStore.open(path)
+
+    expect(store.get()).toEqual({ version: 1, autoBoot: false, midiInput: null, qwertyOctave: 4 })
+  })
+
+  it('sets a corrupt settings file aside and starts from the defaults', async () => {
+    await writeFile(path, '{"version": 1, "autoBoot": fal')
+
+    const store = await SettingsStore.open(path)
+
+    expect(store.get().autoBoot).toBe(true)
+    expect(store.loadOutcome).toMatchObject({ status: 'quarantined', reason: 'corrupt' })
+    expect(await readdir(dir)).toEqual([expect.stringMatching(/^settings\.json\.corrupt-/)])
+  })
+
+  it('sets aside a file whose values are out of range', async () => {
+    await writeFile(path, JSON.stringify({ version: 1, autoBoot: true, qwertyOctave: 40 }))
+
+    const store = await SettingsStore.open(path)
+
+    expect(store.get().qwertyOctave).toBe(4)
+    expect(store.loadOutcome).toMatchObject({ status: 'quarantined', reason: 'invalid' })
+  })
+
+  it('merges an update, returns the result, and persists it on flush', async () => {
+    const store = await SettingsStore.open(path)
+
+    const next = store.update({ autoBoot: false, qwertyOctave: 3 })
+    await store.flush()
+
+    expect(next).toEqual({ version: 1, autoBoot: false, midiInput: null, qwertyOctave: 3 })
+    expect(store.get()).toEqual(next)
+    expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(next)
+    expect((await SettingsStore.open(path)).get()).toEqual(next)
+  })
+
+  it('clears the MIDI input back to all inputs with null', async () => {
+    const store = await SettingsStore.open(path)
+    store.update({ midiInput: 'IAC Bus 1' })
+
+    expect(store.update({ midiInput: null }).midiInput).toBeNull()
+  })
+
+  it.each([
+    ['a wrong type', { autoBoot: 'yes' }],
+    ['a fractional octave', { qwertyOctave: 3.5 }],
+    ['an octave above the MIDI range', { qwertyOctave: 9 }],
+    ['an octave below the MIDI range', { qwertyOctave: -2 }],
+    ['an empty MIDI input name', { midiInput: '' }],
+    ['an unknown key', { theme: 'light' }],
+    ['the version', { version: 2 }],
+    ['a non-object', 'autoBoot=false'],
+  ])('rejects an update with %s and keeps the current settings', async (_label, patch) => {
+    const store = await SettingsStore.open(path)
+
+    expect(() => store.update(patch)).toThrow()
+    await store.flush()
+
+    expect(store.get()).toEqual({ version: 1, autoBoot: true, midiInput: null, qwertyOctave: 4 })
+    expect(existsSync(path)).toBe(false)
+  })
+})
+
+describe('settingsPath', () => {
+  it('lives in USYN_APP_SUPPORT_DIR when it is set', () => {
+    expect(settingsPath({ USYN_APP_SUPPORT_DIR: '/tmp/usyn-hermetic' })).toBe(
+      '/tmp/usyn-hermetic/settings.json',
+    )
+  })
+
+  it('resolves a relative USYN_APP_SUPPORT_DIR against the working directory', () => {
+    expect(settingsPath({ USYN_APP_SUPPORT_DIR: '.run/app' })).toBe(
+      join(process.cwd(), '.run/app/settings.json'),
+    )
+  })
+
+  it.each([
+    ['unset', {}],
+    ['empty', { USYN_APP_SUPPORT_DIR: '' }],
+  ])('falls back to the default app-support dir when the override is %s', (_label, env) => {
+    expect(settingsPath(env)).toBe(
+      join(homedir(), 'Library', 'Application Support', 'ultimate-synthesizer', 'settings.json'),
+    )
+  })
+})
+
+describe('autoBootEnabled', () => {
+  const on = { version: 1, autoBoot: true, midiInput: null, qwertyOctave: 4 } as const
+  const off = { ...on, autoBoot: false }
+
+  it.each([
+    ['boots: on in settings, no override', on, {}, true],
+    ['stays off: off in settings', off, {}, false],
+    ['stays off: USYN_NO_AUTOBOOT=1', on, { USYN_NO_AUTOBOOT: '1' }, false],
+    ['stays off: USYN_NO_AUTOBOOT=true', on, { USYN_NO_AUTOBOOT: 'true' }, false],
+    ['stays off: USYN_NO_AUTOBOOT=TRUE', on, { USYN_NO_AUTOBOOT: 'TRUE' }, false],
+    ['boots: USYN_NO_AUTOBOOT=0', on, { USYN_NO_AUTOBOOT: '0' }, true],
+    ['boots: USYN_NO_AUTOBOOT empty', on, { USYN_NO_AUTOBOOT: '' }, true],
+  ])('%s', (_label, settings, env, expected) => {
+    expect(autoBootEnabled(settings, env)).toBe(expected)
+  })
+})

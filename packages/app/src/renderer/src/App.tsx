@@ -69,7 +69,9 @@ export function App() {
     <div className="app">
       <header className="header">
         <h1>ultimate-synthesizer</h1>
-        <span className={`badge badge-${uiState.sessionState}`}>{uiState.sessionState}</span>
+        <span className={`badge badge-${uiState.sessionState}`}>
+          {uiState.sessionState === 'booting' ? 'booting…' : uiState.sessionState}
+        </span>
         <div className="header-actions">
           <button type="button" onClick={toggleBoot} disabled={busy}>
             {uiState.booted ? 'Quit SC' : 'Boot SC'}

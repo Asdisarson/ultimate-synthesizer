@@ -1,5 +1,11 @@
 import type { EvalResult, MeterFrame, RecordingResult, ServerStatus } from '@usyn/sc-core'
-import type { AppUiState, IpcEvent, UsynBridge } from '../../shared/ipc-contract.js'
+import type {
+  AppSettings,
+  AppSettingsPatch,
+  AppUiState,
+  IpcEvent,
+  UsynBridge,
+} from '../../shared/ipc-contract.js'
 
 declare global {
   interface Window {
@@ -17,7 +23,18 @@ export const usyn = {
   record: (seconds: number): Promise<RecordingResult> => window.usyn.invoke('sc:record', seconds),
   getState: (): Promise<AppUiState> => window.usyn.invoke('sc:getState'),
   postLog: (lines: number): Promise<string[]> => window.usyn.invoke('sc:postLog', lines),
+  getSettings: (): Promise<AppSettings> => window.usyn.invoke('sc:getSettings'),
+  setSettings: (patch: AppSettingsPatch): Promise<AppSettings> =>
+    window.usyn.invoke('sc:setSettings', patch),
   onEvent: (callback: (event: IpcEvent) => void): (() => void) => window.usyn.onEvent(callback),
 }
 
-export type { AppUiState, EvalResult, IpcEvent, MeterFrame, ServerStatus }
+export type {
+  AppSettings,
+  AppSettingsPatch,
+  AppUiState,
+  EvalResult,
+  IpcEvent,
+  MeterFrame,
+  ServerStatus,
+}

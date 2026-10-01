@@ -88,4 +88,12 @@ export {
   type SessionState,
   type SynthHandle,
 } from './session.js'
+export {
+  DebouncedJsonWriter,
+  type DebouncedJsonWriterOptions,
+  type JsonLoadOutcome,
+  type JsonLoadResult,
+  readJsonFile,
+  writeJsonFileAtomic,
+} from './util/json-file.js'
 export { TypedEmitter } from './util/typed-emitter.js'
