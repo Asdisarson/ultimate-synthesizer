@@ -4,7 +4,58 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import { DebouncedJsonWriter, readJsonFile, writeJsonFileAtomic } from './json-file.js'
+import {
+  DebouncedJsonWriter,
+  openJsonFile,
+  readJsonFile,
+  writeJsonFileAtomic,
+} from './json-file.js'
+
+/**
+ * Pass-through fs, with hooks for what a real disk does rarely and can't be
+ * staged reliably (EIO on read, a failed rename) and a log of the calls that
+ * make a write durable. Hooks are reset after every test.
+ */
+const fsHooks = vi.hoisted(() => ({
+  /** Throw from here to fail a readFile of that path. */
+  beforeReadFile: null as ((path: string) => void) | null,
+  /** Throw from here to fail that rename. */
+  beforeRename: null as ((from: string, to: string) => void) | null,
+  /** When an array: FileHandle.sync and rename calls, in order. */
+  log: null as string[] | null,
+}))
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...actual,
+    readFile: (async (path: string, ...rest: unknown[]) => {
+      fsHooks.beforeReadFile?.(String(path))
+      return (actual.readFile as (...args: unknown[]) => unknown)(path, ...rest)
+    }) as typeof actual.readFile,
+    rename: async (from: string, to: string) => {
+      fsHooks.beforeRename?.(String(from), String(to))
+      fsHooks.log?.push(`rename ${from} -> ${to}`)
+      return actual.rename(from, to)
+    },
+    open: (async (path: string, ...rest: unknown[]) => {
+      const handle = await (actual.open as (...args: unknown[]) => Promise<FileHandleLike>)(
+        path,
+        ...rest,
+      )
+      const sync = handle.sync.bind(handle)
+      handle.sync = async () => {
+        fsHooks.log?.push(`sync ${path}`)
+        return sync()
+      }
+      return handle
+    }) as typeof actual.open,
+  }
+})
+
+interface FileHandleLike {
+  sync(): Promise<void>
+}
 
 let dir: string
 
@@ -14,8 +65,15 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.useRealTimers()
+  fsHooks.beforeReadFile = null
+  fsHooks.beforeRename = null
+  fsHooks.log = null
   await rm(dir, { recursive: true, force: true })
 })
+
+function errnoError(code: string): NodeJS.ErrnoException {
+  return Object.assign(new Error(`${code}: staged by the test`), { code })
+}
 
 const schema = z.object({ count: z.number().int(), label: z.string().default('none') })
 const defaults = () => ({ count: 0, label: 'default' })
@@ -104,6 +162,20 @@ describe('writeJsonFileAtomic', () => {
     expect(await readdir(dir)).toEqual(['state.json'])
   })
 
+  it('syncs the temp file to disk before renaming it over the target', async () => {
+    const path = join(dir, 'state.json')
+    fsHooks.log = []
+
+    await writeJsonFileAtomic(path, { count: 1 })
+
+    // Without the sync, a crash after the rename can leave the target empty or torn.
+    const [synced, renamed, ...rest] = fsHooks.log
+    const tmp = synced?.replace(/^sync /, '') ?? ''
+    expect(synced).toMatch(/^sync .*state\.json\.\d+-[0-9a-f]{8}\.tmp$/)
+    expect(renamed).toBe(`rename ${tmp} -> ${path}`)
+    expect(rest).toEqual([])
+  })
+
   it('removes its temp file when the final rename fails', async () => {
     const path = join(dir, 'state.json')
     await mkdir(path) // a directory where the file should go — rename fails
@@ -112,6 +184,96 @@ describe('writeJsonFileAtomic', () => {
     await expect(writeJsonFileAtomic(path, { count: 1 })).rejects.toThrow()
 
     expect(await readdir(dir)).toEqual(['state.json'])
+  })
+})
+
+describe('openJsonFile', () => {
+  it('loads the value and hands back a writer that saves to the same file', async () => {
+    const path = join(dir, 'state.json')
+    await writeFile(path, '{"count": 3}')
+
+    const { value, outcome, writer } = await openJsonFile(path, schema, defaults, {
+      debounceMs: 60_000,
+    })
+    writer.save({ ...value, count: 4 })
+    await writer.flush()
+
+    expect(outcome).toEqual({ status: 'loaded' })
+    expect(writer.readOnly).toBe(false)
+    expect(await readJson(path)).toEqual({ count: 4, label: 'none' })
+  })
+
+  it.each([
+    ['missing', async () => {}],
+    ['quarantined', (path: string) => writeFile(path, '{"count": 3,')],
+  ])('saves over a %s file — nothing unread is left at the path', async (_label, stage) => {
+    const path = join(dir, 'state.json')
+    await stage(path)
+
+    const { writer } = await openJsonFile(path, schema, defaults, { debounceMs: 60_000 })
+    writer.save({ count: 1 })
+    await writer.flush()
+
+    expect(await readJson(path)).toEqual({ count: 1 })
+  })
+
+  it('never replaces a file it could not read: saves are held and flush rejects', async () => {
+    const path = join(dir, 'state.json')
+    await writeFile(path, '{"count": 42, "label": "the user\'s"}')
+    fsHooks.beforeReadFile = (read) => {
+      if (read === path) throw errnoError('EIO') // a transient read error at load
+    }
+    const onError = vi.fn()
+
+    const { value, outcome, writer } = await openJsonFile(path, schema, defaults, {
+      debounceMs: 10,
+      onError,
+    })
+    expect(outcome.status).toBe('unreadable')
+    expect(value).toEqual({ count: 0, label: 'default' })
+    expect(writer.readOnly).toBe(true)
+
+    fsHooks.beforeReadFile = null
+    writer.save({ count: 1 })
+    writer.save({ count: 2 })
+    await expect(writer.flush()).rejects.toThrow(/not saved.*could not be read/)
+
+    expect(await readFile(path, 'utf8')).toBe('{"count": 42, "label": "the user\'s"}')
+    expect(writer.pending).toBe(true)
+    // Reported once, not on every knob move.
+    expect(onError).toHaveBeenCalledOnce()
+  })
+
+  it('never replaces a bad file it could not set aside', async () => {
+    const path = join(dir, 'state.json')
+    await writeFile(path, '{"count": 3,')
+    fsHooks.beforeRename = (from) => {
+      if (from === path) throw errnoError('EACCES') // the quarantine rename
+    }
+
+    const { outcome, writer } = await openJsonFile(path, schema, defaults, {
+      debounceMs: 10,
+      onError: () => {},
+    })
+    expect(outcome).toMatchObject({ status: 'quarantined', reason: 'corrupt', movedTo: null })
+    expect(writer.readOnly).toBe(true)
+
+    fsHooks.beforeRename = null
+    writer.save({ count: 1 })
+    await expect(writer.flush()).rejects.toThrow(/not saved.*could not be set aside/)
+    expect(await readFile(path, 'utf8')).toBe('{"count": 3,')
+  })
+
+  it('a held writer with nothing saved flushes cleanly', async () => {
+    const path = join(dir, 'state.json')
+    await writeFile(path, '{"count": 3}')
+    fsHooks.beforeReadFile = () => {
+      throw errnoError('EMFILE')
+    }
+
+    const { writer } = await openJsonFile(path, schema, defaults)
+
+    await expect(writer.flush()).resolves.toBeUndefined()
   })
 })
 
@@ -176,7 +338,8 @@ describe('DebouncedJsonWriter', () => {
 
     writer.save({ count: 1 })
     vi.advanceTimersByTime(100)
-    await writer.flush()
+    // The value is still unsaved, so flush retries it — and says it failed.
+    await expect(writer.flush()).rejects.toThrow()
     expect(onError).toHaveBeenCalledOnce()
     expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(Error)
 
@@ -184,6 +347,64 @@ describe('DebouncedJsonWriter', () => {
     writer.save({ count: 2 })
     await writer.flush()
     expect(await readJson(path)).toEqual({ count: 2 })
+  })
+
+  it('flush retries a value whose background write failed, and resolves once it is on disk', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const path = join(dir, 'state.json')
+    let diskFull = true
+    fsHooks.beforeRename = (_from, to) => {
+      if (to === path && diskFull) throw errnoError('ENOSPC')
+    }
+    const onError = vi.fn()
+    const writer = new DebouncedJsonWriter(path, { debounceMs: 100, onError })
+
+    writer.save({ count: 1 })
+    vi.advanceTimersByTime(100)
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledOnce())
+    expect(writer.pending).toBe(true)
+
+    diskFull = false
+    await writer.flush()
+    expect(await readJson(path)).toEqual({ count: 1 })
+    expect(writer.pending).toBe(false)
+  })
+
+  it('flush rejects, never resolves, while a failed background write still cannot land', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const path = join(dir, 'state.json')
+    fsHooks.beforeRename = (_from, to) => {
+      if (to === path) throw errnoError('EIO')
+    }
+    const writer = new DebouncedJsonWriter(path, { debounceMs: 100, onError: () => {} })
+
+    writer.save({ count: 1 })
+    vi.advanceTimersByTime(100) // the background write starts, and will fail
+
+    await expect(writer.flush()).rejects.toThrow(/EIO/)
+    expect(existsSync(path)).toBe(false)
+  })
+
+  it('a newer save wins over an older value whose write failed', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const path = join(dir, 'state.json')
+    let failNext = true
+    fsHooks.beforeRename = (_from, to) => {
+      if (to === path && failNext) {
+        failNext = false
+        throw errnoError('EIO')
+      }
+    }
+    const writer = new DebouncedJsonWriter(path, { debounceMs: 100, onError: () => {} })
+
+    writer.save({ count: 1 })
+    vi.advanceTimersByTime(100) // write of 1 starts (and fails)
+    writer.save({ count: 2 })
+    vi.advanceTimersByTime(100) // write of 2 queues behind it
+
+    await writer.flush()
+    expect(await readJson(path)).toEqual({ count: 2 })
+    expect(writer.pending).toBe(false)
   })
 
   it('flush rejects when the write it starts fails', async () => {

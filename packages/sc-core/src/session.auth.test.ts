@@ -4,8 +4,9 @@ import { readFileSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { engineSynthDefs, INSTALL_REPLY_PREFIX } from './engines/synthdefs.js'
+import { PendingEvals } from './lang/eval-protocol.js'
 import { decodePacket } from './osc/decode.js'
 import { encodePacket } from './osc/encode.js'
 import { type DecodedMessage, isDecodedBundle, type OscMessage } from './osc/types.js'
@@ -22,6 +23,22 @@ import { isPidAlive, ScSession, type SessionState } from './session.js'
  * same contract real sclang gets. Strangers are other local sockets.
  */
 
+/** Pass-through fs; a test can run code in the middle of the session's writeFile of a path. */
+const fsHooks = vi.hoisted(() => ({
+  duringWriteFile: null as ((path: string) => Promise<void>) | null,
+}))
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...actual,
+    writeFile: (async (path: string, ...rest: unknown[]) => {
+      await fsHooks.duringWriteFile?.(String(path))
+      return (actual.writeFile as (...args: unknown[]) => Promise<void>)(path, ...rest)
+    }) as typeof actual.writeFile,
+  }
+})
+
 let dir: string
 let cleanups: (() => unknown)[]
 
@@ -31,6 +48,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  fsHooks.duringWriteFile = null
   for (const cleanup of cleanups.reverse()) {
     try {
       await cleanup()
@@ -620,4 +638,53 @@ describe('ScSession boot: SynthDef install, node tree, recording', () => {
     expect(order).toEqual(['started', 'done'])
     expect(analysis.silent).toBe(true)
   })
+})
+
+describe('ScSession.eval racing the end of sclang', () => {
+  /** Every PendingEvals table an eval registered into; each must end up empty. */
+  function watchPendingEvals() {
+    const register = vi.spyOn(PendingEvals.prototype, 'register')
+    cleanups.push(() => register.mockRestore())
+    return () => register.mock.contexts.map((table) => table.size)
+  }
+
+  it('resolves {ok:false} and arms nothing when sclang exits during the scratch-file write', async () => {
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const { session, spawned } = await bootReady(scsynth)
+    const pendingSizes = watchPendingEvals()
+    fsHooks.duringWriteFile = async (path) => {
+      if (!path.endsWith('eval.scd')) return
+      fsHooks.duringWriteFile = null
+      const exited = nextState(session, 'booting') // the exit handler has run: the port is gone
+      killQuietly(spawned.pid)
+      await exited
+    }
+
+    const result = await session.eval('1 + 1', 60_000)
+
+    expect(result).toMatchObject({ ok: false, error: 'session is booting' })
+    expect(pendingSizes().every((size) => size === 0)).toBe(true)
+  }, 15_000)
+
+  it('never sends an eval after dispose() has begun, and resolves {ok:false}', async () => {
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const { session, lang } = await bootReady(scsynth)
+    const sentDuringBoot = lang.addresses().length // the boot's SynthDef install eval
+    const pendingSizes = watchPendingEvals()
+    let disposed: Promise<void> = Promise.resolve()
+    fsHooks.duringWriteFile = async (path) => {
+      if (!path.endsWith('eval.scd')) return
+      fsHooks.duringWriteFile = null
+      disposed = session.dispose() // still 'ready' with a live port until it finishes
+    }
+
+    const result = await session.eval('1 + 1', 60_000)
+    await disposed
+
+    expect(result).toMatchObject({ ok: false })
+    expect(lang.addresses().slice(sentDuringBoot)).toEqual(['/usyn/shutdown'])
+    expect(pendingSizes().every((size) => size === 0)).toBe(true)
+  }, 15_000)
 })

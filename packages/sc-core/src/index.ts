@@ -94,8 +94,10 @@ export {
 export {
   DebouncedJsonWriter,
   type DebouncedJsonWriterOptions,
+  type JsonFileHandle,
   type JsonLoadOutcome,
   type JsonLoadResult,
+  openJsonFile,
   readJsonFile,
   writeJsonFileAtomic,
 } from './util/json-file.js'

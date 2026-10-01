@@ -6,7 +6,10 @@ import type { z } from 'zod'
 /**
  * Small JSON stores (app settings, engine state, presets) that must survive
  * crashes and hand edits: a read never throws, a bad file is set aside rather
- * than overwritten, and a write never leaves a half-written file behind.
+ * than overwritten, a file that could not be read or set aside is never
+ * overwritten, and a write never leaves a half-written file behind. Stores
+ * open their file with `openJsonFile`, which pairs the load with a writer
+ * that honours what the load found.
  */
 
 /** What a read found on disk — the value is usable whatever the outcome. */
@@ -17,10 +20,16 @@ export type JsonLoadOutcome =
       readonly status: 'quarantined'
       /** corrupt = not JSON; invalid = JSON the schema rejects. */
       readonly reason: 'corrupt' | 'invalid'
-      /** Where the bad file now lives; null if it could not be moved. */
+      /**
+       * Where the bad file now lives; null if it could not be moved — it then
+       * stays at the path, and openJsonFile's writer never replaces it.
+       */
       readonly movedTo: string | null
     }
-  /** Exists but could not be read (permissions, a directory…) — left untouched. */
+  /**
+   * Exists but could not be read (permissions, EIO, EMFILE, a directory…) — left
+   * untouched: openJsonFile's writer never replaces it.
+   */
   | { readonly status: 'unreadable'; readonly error: Error }
 
 export interface JsonLoadResult<T> {
@@ -30,8 +39,10 @@ export interface JsonLoadResult<T> {
 
 /**
  * Read and zod-validate a JSON file. Missing → defaults. Corrupt or invalid →
- * the file is renamed to `<path>.corrupt-<ts>` (kept for the user, never
- * clobbered by the next save) and the defaults are returned.
+ * the file is renamed to `<path>.corrupt-<ts>` (kept for the user) and the
+ * defaults are returned. Unreadable → defaults, the file left in place. This
+ * only reads: a store saves through openJsonFile's writer, which never
+ * replaces a file this read left in place.
  */
 export async function readJsonFile<T>(
   path: string,
@@ -86,23 +97,80 @@ export async function writeJsonFileAtomic(path: string, value: unknown): Promise
 export interface DebouncedJsonWriterOptions {
   /** Quiet period after the last save before writing. Default 250 ms. */
   readonly debounceMs?: number
-  /** Failures of background (timer-driven) writes. Default: one line on stderr. */
+  /**
+   * Failures of background (timer-driven) writes, and — once — the first save a
+   * read-only writer holds. Default: one line on stderr.
+   */
   readonly onError?: (err: Error) => void
+  /**
+   * Set when the file must never be replaced (its load could not read it or set
+   * it aside — openJsonFile sets this): saves are held in memory, never written,
+   * and `flush()` rejects with this reason while anything is unsaved.
+   */
+  readonly readOnlyReason?: string
 }
 
 const DEFAULT_DEBOUNCE_MS = 250
 
+export interface JsonFileHandle<T> extends JsonLoadResult<T> {
+  /** Saves to the same file — read-only when the load left something unread there. */
+  readonly writer: DebouncedJsonWriter
+}
+
+/**
+ * How a store opens its JSON file: readJsonFile, plus the writer it saves
+ * through. When the load could not read the file, or could not set a bad one
+ * aside, the writer is read-only for its whole life — writing in-memory state
+ * built on the defaults would clobber what the user has. The next successful
+ * load (the next launch) gets a writable one.
+ */
+export async function openJsonFile<T>(
+  path: string,
+  schema: z.ZodType<T>,
+  defaults: () => T,
+  opts: Omit<DebouncedJsonWriterOptions, 'readOnlyReason'> = {},
+): Promise<JsonFileHandle<T>> {
+  const { value, outcome } = await readJsonFile(path, schema, defaults)
+  const writer = new DebouncedJsonWriter(path, {
+    ...opts,
+    readOnlyReason: readOnlyReason(outcome),
+  })
+  return { value, outcome, writer }
+}
+
+/** Why a load left a file at the path that no save may replace; undefined when none did. */
+function readOnlyReason(outcome: JsonLoadOutcome): string | undefined {
+  if (outcome.status === 'unreadable') {
+    return `it could not be read when loaded (${outcome.error.message}), so it is left as it is`
+  }
+  if (outcome.status === 'quarantined' && outcome.movedTo === null) {
+    return `it was ${outcome.reason} and could not be set aside, so it is left as it is`
+  }
+  return undefined
+}
+
+interface Saved {
+  readonly value: unknown
+  /** Save order — a failed write never puts back a value a newer save replaced. */
+  readonly seq: number
+}
+
 /**
  * Debounced, serialized atomic writes of the latest saved value: a burst of
  * saves (a knob drag, a settings toggle) becomes one write. Call `flush()`
- * before quitting — it writes any pending value at once and resolves when
- * the disk holds the last saved value.
+ * before quitting — it writes any unsaved value at once (including one whose
+ * background write failed) and resolves only when the disk holds the last
+ * saved value; otherwise it rejects.
  */
 export class DebouncedJsonWriter {
   readonly path: string
   readonly #debounceMs: number
   readonly #onError: (err: Error) => void
-  #pending: { value: unknown } | null = null
+  readonly #readOnlyReason: string | undefined
+  #reportedReadOnly = false
+  /** Saved but not on disk, and no write of it in flight. */
+  #pending: Saved | null = null
+  #lastSeq = 0
   #timer: NodeJS.Timeout | null = null
   /** Every write runs after the previous one, so renames land in save order. */
   #chain: Promise<void> = Promise.resolve()
@@ -110,18 +178,36 @@ export class DebouncedJsonWriter {
   constructor(path: string, opts: DebouncedJsonWriterOptions = {}) {
     this.path = path
     this.#debounceMs = opts.debounceMs ?? DEFAULT_DEBOUNCE_MS
+    this.#readOnlyReason = opts.readOnlyReason
     this.#onError =
       opts.onError ?? ((err) => console.error(`[usyn] could not save ${this.path}: ${err.message}`))
   }
 
-  /** True while a saved value is waiting for its debounce window to close. */
+  /** True when saves are held in memory and never written (see `readOnlyReason`). */
+  get readOnly(): boolean {
+    return this.#readOnlyReason !== undefined
+  }
+
+  /**
+   * True while a saved value is not on disk and no write of it is in flight:
+   * waiting for its debounce window, held by a read-only writer, or put back
+   * after its background write failed (the next flush retries it).
+   */
   get pending(): boolean {
     return this.#pending !== null
   }
 
   /** Schedule `value` (a snapshot — it is serialized when the write starts). */
   save(value: unknown): void {
-    this.#pending = { value }
+    this.#lastSeq += 1
+    this.#pending = { value, seq: this.#lastSeq }
+    if (this.#readOnlyReason !== undefined) {
+      if (!this.#reportedReadOnly) {
+        this.#reportedReadOnly = true
+        this.#onError(this.#readOnlyError())
+      }
+      return
+    }
     if (this.#timer) clearTimeout(this.#timer)
     this.#timer = setTimeout(() => {
       this.#timer = null
@@ -129,25 +215,44 @@ export class DebouncedJsonWriter {
     }, this.#debounceMs)
   }
 
-  /** Write any pending value now; resolves once every started write is done. */
-  flush(): Promise<void> {
+  /**
+   * Write any unsaved value now. Resolves once the disk holds the last saved
+   * value; rejects when it does not (the write failed, or the writer is read-only).
+   */
+  async flush(): Promise<void> {
     if (this.#timer) {
       clearTimeout(this.#timer)
       this.#timer = null
     }
-    return this.#startWrite() ?? this.#chain
+    if (this.#readOnlyReason !== undefined) {
+      if (this.#pending) throw this.#readOnlyError()
+      return
+    }
+    // A write in flight settles first; if it failed, its value is pending again.
+    await this.#chain
+    await this.#startWrite()
   }
 
   #startWrite(): Promise<void> | null {
-    const pending = this.#pending
-    if (!pending) return null
+    const saved = this.#pending
+    if (!saved) return null
     this.#pending = null
-    const write = this.#chain.then(() => writeJsonFileAtomic(this.path, pending.value))
+    const write = this.#chain
+      .then(() => writeJsonFileAtomic(this.path, saved.value))
+      .catch((err: unknown) => {
+        // Still unsaved — unless a newer save has replaced it.
+        if (this.#pending === null && saved.seq === this.#lastSeq) this.#pending = saved
+        throw err
+      })
     this.#chain = write.then(
       () => {},
       () => {},
     )
     return write
+  }
+
+  #readOnlyError(): Error {
+    return new Error(`${this.path} not saved: ${this.#readOnlyReason}`)
   }
 }
 

@@ -41,6 +41,17 @@ export interface InstrumentHostOptions {
   readonly createSession?: CreateSession
 }
 
+/** One boot in flight. Quit and dispose abort it — they never wait for it to finish. */
+interface BootAttempt {
+  aborted: boolean
+  /** Settles the attempt at once, whatever its session's boot is still doing. */
+  readonly abort: () => void
+  readonly abortedSignal: Promise<null>
+  /** The session still booting: wired (its posts flow) but not yet ready to drive. */
+  pending: HostSession | null
+  done: Promise<void>
+}
+
 /**
  * The single owner of the ScSession and the app's instrument state. The
  * renderer (via IPC) and the MCP (via the WS control server) both call these
@@ -54,9 +65,7 @@ export interface InstrumentHostOptions {
 export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   #createSession: CreateSession
   #session: HostSession | null = null
-  /** A session still booting: wired (its posts flow) but not yet ready to drive. */
-  #pending: HostSession | null = null
-  #booting: Promise<void> | null = null
+  #attempt: BootAttempt | null = null
   #postBuffer = new PostBuffer()
   #masterVolumeDb = 0
   #lastEval: string | null = null
@@ -70,8 +79,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   }
 
   getState(): AppUiState {
-    // #pending also covers the boot's synchronous start, before #booting is assigned.
-    const state = this.#session?.state ?? (this.#pending || this.#booting ? 'booting' : 'off')
+    const state = this.#session?.state ?? (this.#attempt ? 'booting' : 'off')
     return {
       sessionState: state,
       booted: state === 'ready',
@@ -91,23 +99,14 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   async boot(): Promise<AppUiState> {
     const state = this.#session?.state
     if (this.#session && state !== 'disposed' && state !== 'crashed') return this.getState()
-    if (!this.#booting) {
-      this.#booting = this.#boot().finally(() => {
-        this.#booting = null
-        this.#emitState()
-      })
-      // "booting" shows at once, before SC has printed a line.
-      this.#emitState()
-    }
-    await this.#booting
+    const attempt = this.#attempt ?? this.#startBoot()
+    await attempt.done
     return this.getState()
   }
 
+  /** Stop SC — a boot in flight is aborted, not waited for. */
   async quit(): Promise<AppUiState> {
-    if (this.#booting) await this.#booting.catch(() => null)
-    const session = this.#session
-    this.#session = null
-    if (session) await session.dispose()
+    await this.#stop()
     this.#emitState()
     return this.getState()
   }
@@ -142,35 +141,85 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     return this.#postBuffer.tail(lines)
   }
 
+  /**
+   * Quitting the app: stops SC at once — a boot in flight is aborted, never
+   * waited for (a stalled boot would hold the quit, and the single-instance
+   * lock, for up to its 90 s boot timeout).
+   */
   async dispose(): Promise<void> {
     if (this.#disposed) return
     this.#disposed = true
-    if (this.#booting) await this.#booting.catch(() => null)
-    const session = this.#session
-    this.#session = null
-    if (session) await session.dispose()
+    await this.#stop()
   }
 
-  async #boot(): Promise<void> {
+  /** Dispose the session and the session still booting, and release the boot's waiters. */
+  async #stop(): Promise<void> {
+    const attempt = this.#attempt
+    this.#attempt = null
+    const session = this.#session
+    this.#session = null
+    const disposals: Promise<void>[] = []
+    if (attempt) {
+      attempt.aborted = true
+      attempt.abort()
+      if (attempt.pending) disposals.push(attempt.pending.dispose())
+    }
+    if (session) disposals.push(session.dispose())
+    await Promise.all(disposals)
+  }
+
+  #startBoot(): BootAttempt {
+    let abort!: () => void
+    const abortedSignal = new Promise<null>((resolve) => {
+      abort = () => resolve(null)
+    })
+    const attempt: BootAttempt = {
+      aborted: false,
+      abort,
+      abortedSignal,
+      pending: null,
+      done: Promise.resolve(),
+    }
+    this.#attempt = attempt
+    attempt.done = this.#boot(attempt).finally(() => {
+      if (this.#attempt === attempt) this.#attempt = null
+      this.#emitState()
+    })
+    // "booting" shows at once, before SC has printed a line.
+    this.#emitState()
+    return attempt
+  }
+
+  async #boot(attempt: BootAttempt): Promise<void> {
     const crashed = this.#session
     this.#session = null
     if (crashed) await crashed.dispose().catch(() => {})
-    let session: HostSession
+    if (attempt.aborted) return
+    const created = this.#createSession((pending) => {
+      attempt.pending = pending
+      this.#wire(pending)
+      // Attached only after a quit: nothing may keep it.
+      if (attempt.aborted) pending.dispose().catch(() => {})
+    })
+    let session: HostSession | null
     try {
-      session = await this.#createSession((pending) => {
-        this.#pending = pending
-        this.#wire(pending)
-      })
+      session = await Promise.race([created, attempt.abortedSignal])
     } catch (err) {
       // The rest of a boot error repeats output the post log already holds.
       const reason = (err instanceof Error ? err.message : String(err)).split('\n')[0]
       this.#post(`[usyn] boot failed: ${reason}`)
       throw err
-    } finally {
-      this.#pending = null
     }
-    if (this.#disposed) {
-      // Quit won the race — never leave SC running with no owner.
+    if (session === null) {
+      // Aborted by a quit, which disposed the pending session. A boot that
+      // still completes must not leave SC running with no owner.
+      created.then((late) => late.dispose()).catch(() => {})
+      this.#post('[usyn] boot cancelled')
+      return
+    }
+    attempt.pending = null
+    if (attempt.aborted || this.#disposed) {
+      // The quit landed between the boot finishing and this line.
       await session.dispose()
       return
     }

@@ -1,4 +1,5 @@
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -78,6 +79,46 @@ describe('ScSession OSC drop log', () => {
     )
   }, 15_000)
 })
+
+/** A fake sclang that records its pid in `marker` the moment it starts, then idles (bounded). */
+async function markerSclang(marker: string): Promise<string> {
+  const path = join(dir, 'marker-sclang')
+  await writeFile(path, `#!/bin/sh\necho $$ > "${marker}"\nexec sleep 10\n`, 'utf8')
+  await chmod(path, 0o755)
+  return path
+}
+
+describe('ScSession.dispose during boot', () => {
+  it('never spawns sclang once dispose() has run, even before the boot reached the spawn', async () => {
+    const marker = join(dir, 'spawned.pid')
+    const created = ScSession.create(
+      {
+        sclangPath: await markerSclang(marker),
+        runDir: join(dir, 'run'),
+        recordingsDir: join(dir, 'recordings'),
+        bootTimeoutMs: 2_000,
+      },
+      // Quit lands while the boot is still preparing (dirs, ports, bootstrap).
+      (session) => void session.dispose(),
+    )
+
+    try {
+      await expect(created).rejects.toThrow(/disposed during boot/)
+      expect(existsSync(marker)).toBe(false)
+    } finally {
+      // Only on failure: never leave the fake behind.
+      if (existsSync(marker)) killQuietly(Number(await readFile(marker, 'utf8')))
+    }
+  })
+})
+
+function killQuietly(pid: number): void {
+  try {
+    process.kill(pid, 'SIGKILL')
+  } catch {
+    /* already gone */
+  }
+}
 
 describe('ScSession.create', () => {
   it('attaches listeners before booting, so a failed boot still delivers its output', async () => {

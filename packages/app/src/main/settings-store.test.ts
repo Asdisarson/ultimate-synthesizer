@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -125,6 +125,27 @@ describe('SettingsStore', () => {
     expect(store.get().autoBoot).toBe(false)
     expect((await SettingsStore.open(path)).get().autoBoot).toBe(false)
   })
+
+  // root reads a 000 file anyway, so the load would succeed and prove nothing.
+  it.skipIf(process.getuid?.() === 0)(
+    'never overwrites a settings file it could not read (EACCES on the file, the dir writable)',
+    async () => {
+      const saved = `${JSON.stringify({ version: 1, autoBoot: false, midiInput: 'IAC Bus 1', qwertyOctave: 2 })}\n`
+      await writeFile(path, saved)
+      await chmod(path, 0o000)
+
+      const store = await SettingsStore.open(path)
+      expect(store.loadOutcome.status).toBe('unreadable')
+      expect(store.readOnly).toBe(true)
+      // The session still works from memory…
+      expect(store.update({ qwertyOctave: 6 }).qwertyOctave).toBe(6)
+      // …but quitting says the change was not saved, and the user's file survives.
+      await expect(store.flush()).rejects.toThrow(/not saved/)
+
+      await chmod(path, 0o644)
+      expect(await readFile(path, 'utf8')).toBe(saved)
+    },
+  )
 })
 
 describe('settingsPath', () => {

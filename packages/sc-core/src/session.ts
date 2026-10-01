@@ -239,6 +239,12 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
       }
       const id = randomUUID()
       await writeFile(this.#evalFilePath(), code, 'utf8')
+      // sclang may have exited (taking its port) or dispose() begun during the
+      // write — then nothing is sent and nothing is left pending.
+      if (this.#disposed || this.#state !== during || this.#langPort === null) {
+        const state = this.#disposed ? 'disposed' : this.#state
+        return { ok: false, error: `session is ${state}`, durationMs: 0 }
+      }
       const promise = this.#pendingEvals.register(id, timeoutMs)
       this.#sendToLang({ address: '/usyn/evalfile', args: [this.#token, id] })
       return promise
@@ -428,6 +434,12 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
       'utf8',
     )
 
+    // dispose() may have run during any await above. It found no sclang to stop,
+    // so none may start now: a detached sclang nobody owns outlives the app.
+    if (this.#disposed) {
+      await this.#udp.close()
+      throw new Error('session disposed during boot')
+    }
     const proc = SclangProcess.spawn({
       sclangPath: this.sclangPath,
       confPath,

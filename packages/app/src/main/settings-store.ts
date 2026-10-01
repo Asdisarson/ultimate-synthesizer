@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import { DebouncedJsonWriter, type JsonLoadOutcome, readJsonFile } from '@usyn/sc-core'
+import { type DebouncedJsonWriter, type JsonLoadOutcome, openJsonFile } from '@usyn/sc-core'
 import { z } from 'zod'
 import type { AppSettings } from '../shared/ipc-contract.js'
 import { resolveAppEnv } from './app-paths.js'
@@ -59,7 +59,9 @@ export function autoBootEnabled(
 /**
  * The app's persisted preferences, owned by main. Reads are synchronous from
  * memory; updates are validated, applied at once and written debounced and
- * atomically — `flush()` on quit makes the last change durable.
+ * atomically — `flush()` on quit makes the last change durable, or rejects.
+ * A settings file the load could not read (or could not set aside) is never
+ * overwritten: the store is then read-only for the session (see openJsonFile).
  */
 export class SettingsStore {
   /** What loading found — main reports a set-aside or unreadable file. */
@@ -67,15 +69,24 @@ export class SettingsStore {
   #settings: AppSettings
   readonly #writer: DebouncedJsonWriter
 
-  private constructor(path: string, settings: AppSettings, loadOutcome: JsonLoadOutcome) {
+  private constructor(
+    settings: AppSettings,
+    loadOutcome: JsonLoadOutcome,
+    writer: DebouncedJsonWriter,
+  ) {
     this.#settings = settings
     this.loadOutcome = loadOutcome
-    this.#writer = new DebouncedJsonWriter(path)
+    this.#writer = writer
   }
 
   static async open(path: string): Promise<SettingsStore> {
-    const { value, outcome } = await readJsonFile(path, settingsSchema, defaultSettings)
-    return new SettingsStore(path, value, outcome)
+    const { value, outcome, writer } = await openJsonFile(path, settingsSchema, defaultSettings)
+    return new SettingsStore(value, outcome, writer)
+  }
+
+  /** True when changes apply in memory but are never written (the file was left unread). */
+  get readOnly(): boolean {
+    return this.#writer.readOnly
   }
 
   get(): AppSettings {

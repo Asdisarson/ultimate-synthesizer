@@ -59,6 +59,33 @@ function controlledBoot() {
   }
 }
 
+/** A createSession factory whose boot never settles — SC stalled, as up to bootTimeoutMs (90 s). */
+function hangingBoot() {
+  const session = new FakeSession()
+  let attached!: () => void
+  const wasAttached = new Promise<void>((resolve) => {
+    attached = resolve
+  })
+  const createSession = (attach: (session: HostSession) => void) => {
+    attach(session)
+    attached()
+    session.setState('booting')
+    return new Promise<HostSession>(() => {})
+  }
+  return { session, createSession, attached: wasAttached }
+}
+
+/** 'settled' if `promise` settles within `ms`, else 'stalled' — so a hang fails as a hang. */
+function settlesWithin(promise: Promise<unknown>, ms = 1_000): Promise<'settled' | 'stalled'> {
+  return Promise.race([
+    promise.then(
+      () => 'settled' as const,
+      () => 'settled' as const,
+    ),
+    new Promise<'stalled'>((resolve) => setTimeout(() => resolve('stalled'), ms)),
+  ])
+}
+
 function recordEvents(host: InstrumentHost): IpcEvent[] {
   const events: IpcEvent[] = []
   host.on('event', (event) => events.push(event))
@@ -213,6 +240,82 @@ describe('InstrumentHost boot output', () => {
       vi.unstubAllEnvs()
       await rm(dir, { recursive: true, force: true })
     }
+  })
+})
+
+describe('InstrumentHost quit during boot', () => {
+  it('dispose() aborts a boot that never finishes instead of waiting for it', async () => {
+    const boot = hangingBoot()
+    const host = new InstrumentHost({ createSession: boot.createSession })
+    const booted = host.boot()
+    await boot.attached
+
+    expect(await settlesWithin(host.dispose())).toBe('settled')
+    expect(boot.session.dispose).toHaveBeenCalledOnce()
+    // The boot's own caller is released too, with nothing running.
+    expect(await settlesWithin(booted)).toBe('settled')
+    expect(host.getState().sessionState).toBe('off')
+  })
+
+  it('quit() aborts a boot in flight: off at once, no failure reported, and a new boot starts fresh', async () => {
+    const stalled = hangingBoot()
+    const fresh = controlledBoot()
+    const createSession = vi
+      .fn()
+      .mockImplementationOnce(stalled.createSession)
+      .mockImplementationOnce(fresh.createSession)
+    const host = new InstrumentHost({ createSession })
+    const events = recordEvents(host)
+    const booted = host.boot()
+    await stalled.attached
+
+    const quit = host.quit()
+    expect(await settlesWithin(quit)).toBe('settled')
+    expect((await quit).sessionState).toBe('off')
+    expect(lastSessionState(events)).toBe('off')
+    expect(stalled.session.dispose).toHaveBeenCalledOnce()
+    expect((await booted).sessionState).toBe('off')
+    expect(host.postLog(10).some((line) => line.includes('boot failed'))).toBe(false)
+
+    const rebooted = host.boot()
+    await fresh.attached
+    fresh.succeed()
+    expect((await rebooted).sessionState).toBe('ready')
+    expect(createSession).toHaveBeenCalledTimes(2)
+  })
+
+  it('disposes a session whose boot completes after quit() instead of installing it', async () => {
+    const boot = controlledBoot()
+    // Like a boot that reached ready just as the quit landed: disposing it doesn't fail the boot.
+    boot.session.dispose.mockImplementation(async () => {})
+    const host = new InstrumentHost({ createSession: boot.createSession })
+    const booted = host.boot()
+    await boot.attached
+
+    await host.quit()
+    boot.succeed()
+    await booted
+
+    expect(host.getState().sessionState).toBe('off')
+    await vi.waitFor(() => expect(boot.session.dispose).toHaveBeenCalledTimes(2))
+  })
+
+  it('disposes a session that attaches only after the host was disposed', async () => {
+    const late = new FakeSession()
+    let attachLate!: () => void
+    const host = new InstrumentHost({
+      createSession: (attach) =>
+        new Promise<HostSession>(() => {
+          attachLate = () => attach(late)
+        }),
+    })
+    void host.boot()
+
+    await host.dispose()
+    attachLate()
+
+    expect(late.dispose).toHaveBeenCalledOnce()
+    expect(host.getState().sessionState).toBe('off')
   })
 })
 

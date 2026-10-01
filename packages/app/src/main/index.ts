@@ -1,5 +1,4 @@
 import { join } from 'node:path'
-import type { JsonLoadOutcome } from '@usyn/sc-core'
 import { app, BrowserWindow } from 'electron'
 import { claimInstance, resolveAppEnv } from './app-paths.js'
 import { ControlServer } from './control-server.js'
@@ -53,12 +52,19 @@ function createWindow(): void {
   }
 }
 
-function reportSettingsLoad(path: string, outcome: JsonLoadOutcome): void {
+function reportSettingsLoad(path: string, store: SettingsStore): void {
+  const outcome = store.loadOutcome
+  // A file the load left in place is never overwritten (json-file's openJsonFile).
+  const unsaved = store.readOnly
+    ? `; it is left as it is and changes this session won't be saved`
+    : ''
   if (outcome.status === 'quarantined') {
     const where = outcome.movedTo ? `moved to ${outcome.movedTo}` : 'could not be moved'
-    console.error(`[usyn] settings file ${path} was ${outcome.reason} (${where}); using defaults`)
+    console.error(
+      `[usyn] settings file ${path} was ${outcome.reason} (${where}); using defaults${unsaved}`,
+    )
   } else if (outcome.status === 'unreadable') {
-    console.error(`[usyn] cannot read ${path} (${outcome.error.message}); using defaults`)
+    console.error(`[usyn] cannot read ${path} (${outcome.error.message}); using defaults${unsaved}`)
   }
 }
 
@@ -73,7 +79,7 @@ if (!singleInstance) {
   app.whenReady().then(async () => {
     const path = settingsPath()
     settings = await SettingsStore.open(path)
-    reportSettingsLoad(path, settings.loadOutcome)
+    reportSettingsLoad(path, settings)
     registerIpc(host, settings, () => window)
     controlServer = await ControlServer.start(host, appEnv.runDir)
     createWindow()
@@ -103,6 +109,10 @@ app.on('will-quit', (event) => {
         console.error(`[usyn] could not save settings: ${err instanceof Error ? err.message : err}`)
       })
       await controlServer?.close()
+      if (host.getState().sessionState === 'booting') {
+        // The host aborts the boot rather than waiting for it (up to its 90 s timeout).
+        console.error('[usyn] quit while SC was booting; aborting the boot')
+      }
       await host.dispose()
     } finally {
       app.exit(0)
