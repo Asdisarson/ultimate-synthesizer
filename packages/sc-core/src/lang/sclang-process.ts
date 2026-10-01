@@ -20,8 +20,9 @@ interface SclangProcessEvents {
 /**
  * Owns the sclang child process: spawn with explicit ports/config, line-split
  * stdout/stderr into the post stream. Spawned detached into its own process
- * group so a group-kill also reaps anything it started. -D skips the user's
- * startup.scd (their personal config can't fight the workstation's).
+ * group so a group-kill also reaps anything it started. -D is sclang's daemon
+ * mode. It does NOT skip the user's startup.scd: sclang 3.14.1 still runs it on
+ * every boot (verified with a marker file; README, Security notes).
  */
 export class SclangProcess extends TypedEmitter<SclangProcessEvents> {
   #child: ChildProcess

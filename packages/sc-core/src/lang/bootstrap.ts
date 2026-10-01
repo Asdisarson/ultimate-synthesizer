@@ -14,8 +14,8 @@ import { escapeScString } from './eval-protocol.js'
  * scsynth and are accepted from the scsynth port only (ScServer), until
  * /usyn/serverdied says that port is free for anyone. What this does not stop —
  * same-user co-binds, and scsynth's own command port, which takes any command
- * from any local process (file writes as this user included, e.g. a class into
- * the Extensions dirs sclang compiles at boot) — is in the README's Security notes:
+ * from any local process (file writes as this user included, e.g. into the
+ * startup file or Extensions dirs sclang loads at boot) — is in the README's Security notes:
  *
  *   → sclang: /usyn/evalfile [token, id]              interpret the scratch eval file
  *   → sclang: /usyn/record   [token, id, path, dur]   record master output to WAV
@@ -176,10 +176,9 @@ s.waitForBoot({
 }
 
 /** Minimal sclang_conf.yaml: no include paths, so the user's quarks (listed in
- * their own conf) stay out — and, combined with the -D flag, their startup. The
- * default class library paths stay in, and they include the system and user
- * Extensions dirs, which sclang compiles at every boot (README, Security notes;
- * #37 drops them). */
+ * their own conf) stay out. Still loaded at every boot: the default class
+ * library paths, which include the system and user Extensions dirs, and the
+ * user's startup.scd, which -D does not skip (README, Security notes; #37). */
 export function buildSclangConf(): string {
   return 'includePaths: []\nexcludePaths: []\npostInlineWarnings: false\n'
 }

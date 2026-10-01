@@ -133,13 +133,17 @@ path is tracked separately in #37. What is checked and what is not:
   over UDP. Such a process can:
   - write arbitrary bytes to any file you can write (`/b_alloc`, `/b_setn`, then `/b_write`
     with header format `raw`), so that its code runs as you. A shell startup file is one
-    target. SuperCollider's Extensions dirs are a quicker one: this app's sclang compiles
-    every class file in `~/Library/Application Support/SuperCollider/Extensions` at every
-    boot, and in `/Library/Application Support/SuperCollider/Extensions` too, which may also
-    be writable by you. The generated `sclang_conf.yaml` keeps SuperCollider's default class
-    library paths, and those include both dirs. A class planted there runs inside the app's
-    sclang from the next boot on. There it can read each boot's token and has the whole
-    Node↔sclang channel;
+    target. SuperCollider's own files are quicker ones, because this app's sclang loads them
+    at every boot:
+    - it runs `~/Library/Application Support/SuperCollider/startup.scd`. sclang is started
+      with `-D`, which is daemon mode and does not skip the startup file;
+    - it compiles every class file in that dir's `Extensions` subdir, and in
+      `/Library/Application Support/SuperCollider/Extensions`, which may also be writable
+      by you. The generated `sclang_conf.yaml` keeps SuperCollider's default class library
+      paths, and those include both dirs.
+
+    Code planted in any of these runs inside the app's sclang from the next boot on. There
+    it can read each boot's token and has the whole Node↔sclang channel;
   - load and start its own synths (`/d_recv`, `/s_new`), including after `usyn-master`,
     where the limiter no longer guards your speakers;
   - free or change the master and every other node (`/n_free`, `/n_set`), or stop scsynth
@@ -148,10 +152,10 @@ path is tracked separately in #37. What is checked and what is not:
     command name; replies go to every notified client, Node included), such as
     `/usyn/meter` or a `/status.reply` whose numbers Node takes as scsynth's status.
 
-  Today scsynth runs without `-P <restricted-path>`, and sclang compiles the Extensions dirs.
-  #37 tracks both: scsynth's file commands confined to the app's own dir (sample files copied
-  in first), and the Extensions dirs dropped from sclang's class path. `-P` would not stop
-  the synth, node or `/quit` commands.
+  Today scsynth runs without `-P <restricted-path>`, and sclang runs the startup file and
+  compiles the Extensions dirs. #37 tracks confining scsynth's file commands to the app's own
+  dir (sample files copied in first) and dropping the Extensions dirs from sclang's class
+  path. `-P` would not stop the synth, node or `/quit` commands.
 - **Not protected: another process running as you.** It can bind `127.0.0.1:<langPort>`
   with `SO_REUSEADDR` next to sclang's wildcard socket. From then on it receives every
   datagram Node sends to sclang, token included, and sclang receives none. It can also send
@@ -165,20 +169,22 @@ path is tracked separately in #37. What is checked and what is not:
   users for non-root processes, `~/Library` is `0700`, and capturing loopback traffic needs
   root by default (`/dev/bpf*` is `root`-only unless a packet-capture tool has opened it
   up). So another user can't intercept the Node↔sclang channel or read the token
-  *directly*. Indirectly they can: through scsynth's command port they can plant a class in
-  an Extensions dir (see above). From your next boot on, that class runs as you inside
-  sclang and holds the channel, token included.
+  *directly*. Indirectly they can: through scsynth's command port they can plant code in
+  sclang's startup file or an Extensions dir (see above). From your next boot on, that code
+  runs as you inside sclang and holds the channel, token included.
 - **What the per-boot token limits.** A token stolen during one boot stops working at the
   next boot. It can't forge the next boot's `/usyn/ready`, so it can't pick the scsynth pid
   that the session's `dispose()` kills, or point Node's scsynth traffic elsewhere.
   Rotation doesn't stop the interception itself. Nor does it stop code running inside
-  sclang, such as a planted Extensions class, which sees every boot's token.
+  sclang, such as a planted startup file or Extensions class, which sees every boot's token.
 
 Evidence: `docs/research/sc-reply-facts.md` on the `research/sc-reply-facts` branch, the
 review notes on issues #5 and #36, and `scsynth -h` (SuperCollider 3.14.1) for `-p` and `-P`.
-For the class path: sclang 3.14.1, started with this app's flags (`-D -u <port> -l
-<generated conf>`), posts `Compiling directory` for the system and user Extensions dirs, and
-reports `LanguageConfig.excludeDefaultPaths` as `false`.
+For what sclang loads, sclang 3.14.1 was started with this app's flags (`-D -u <port> -l
+<generated conf>`). It posts `Compiling directory` for the system and user Extensions dirs,
+reports `LanguageConfig.excludeDefaultPaths` as `false`, and runs a marker `startup.scd`
+placed in `Platform.userConfigDir` (probed with `HOME` pointed at a scratch dir).
+`sclang -h` describes `-D` as "Enter daemon mode".
 
 ## Roadmap
 
