@@ -21,6 +21,12 @@
  * poll `kill -0` until every recorded pid is gone. Anything still alive at the
  * deadline is SIGKILLed only if its command line is unchanged (so a reused pid
  * is never hit). It never signals a lockfile pid that isn't this app.
+ *
+ * With no live app (it crashed, or its pid was reused), pids.json's
+ * sclang/scsynth are still recorded and stopped the same way — SIGTERM each,
+ * poll, SIGKILL if unchanged — as long as their command line still runs the
+ * sclang/scsynth binary. A crashed app's SC from before pids.json exists
+ * (mid-boot) has no record left; nothing here finds it.
  */
 import { execFile, spawn } from 'node:child_process'
 import { closeSync, openSync } from 'node:fs'
@@ -160,54 +166,70 @@ export async function teardownInstance(
   { appPid, appCommand, deadlineMs = 15_000 } = {},
 ) {
   const paths = instancePaths(supportDir)
-  const nothing = { appPid: null, recorded: [], killed: [], leftovers: [] }
   const lock = await readJson(paths.lockfile)
   const lockPid = Number.isInteger(lock?.pid) ? lock.pid : null
   const pid = appPid ?? lockPid ?? (await singletonLockPid(paths.singletonLock))
+  const recorded = []
+  const seen = new Set()
+  const notes = []
+  let app = null
   if (pid === null || !pidAlive(pid)) {
-    return {
-      ...nothing,
-      debugPortOpen: await debugPortOpen(paths),
-      note: `no app instance running in ${paths.supportDir}`,
-    }
-  }
-  const command = await commandOf(pid)
-  if (command === null || !command.includes(appCommand ?? electronBinary())) {
-    return {
-      ...nothing,
-      note: `pid ${pid} (${command ?? 'gone'}) is alive but is not this app — a reused pid? Not signalling it`,
-    }
-  }
-
-  const recorded = [{ pid, role: 'app', command }]
-  const seen = new Set([pid])
-  const record = async (child, role) => {
-    if (seen.has(child)) return
-    seen.add(child)
-    const childCommand = await commandOf(child)
-    if (childCommand !== null) recorded.push({ pid: child, role, command: childCommand })
-  }
-  // The tree under the app, level by level: helpers, sclang, sclang's scsynth.
-  for (let frontier = [pid]; frontier.length > 0; ) {
-    const next = []
-    for (const parent of frontier) {
-      for (const child of await childrenOf(parent)) {
-        if (seen.has(child)) continue
-        await record(child, `under pid ${parent}`)
-        next.push(child)
+    notes.push(`no app instance running in ${paths.supportDir}`)
+  } else {
+    const command = await commandOf(pid)
+    seen.add(pid) // recorded below only if it is this app; never signalled otherwise
+    if (command === null || !command.includes(appCommand ?? electronBinary())) {
+      notes.push(
+        `pid ${pid} (${command ?? 'gone'}) is alive but is not this app — a reused pid? Not signalling it`,
+      )
+    } else {
+      app = pid
+      recorded.push({ pid, role: 'app', command })
+      // The tree under the app, level by level: helpers, sclang, sclang's scsynth.
+      for (let frontier = [pid]; frontier.length > 0; ) {
+        const next = []
+        for (const parent of frontier) {
+          for (const child of await childrenOf(parent)) {
+            if (seen.has(child)) continue
+            seen.add(child)
+            const childCommand = await commandOf(child)
+            if (childCommand === null) continue
+            recorded.push({ pid: child, role: `under pid ${parent}`, command: childCommand })
+            next.push(child)
+          }
+        }
+        frontier = next
       }
     }
-    frontier = next
   }
+  // pids.json's sclang/scsynth — even with no app: one that crashed left them
+  // running, and nothing else will stop them. A pid there that no longer runs
+  // sclang/scsynth was reused, and is never signalled.
   const sc = await readJson(paths.pidsFile)
   for (const role of ['sclang', 'scsynth']) {
     const scPid = sc?.[role]
-    if (Number.isInteger(scPid) && scPid > 0 && pidAlive(scPid)) {
-      await record(scPid, `${role} (pids.json)`)
+    if (!Number.isInteger(scPid) || scPid <= 0 || seen.has(scPid) || !pidAlive(scPid)) continue
+    seen.add(scPid)
+    const scCommand = await commandOf(scPid)
+    if (scCommand === null) continue
+    if (!runsScBinary(scCommand, role)) {
+      notes.push(
+        `pids.json's ${role} pid ${scPid} (${scCommand}) is not sclang/scsynth any more — a reused pid? Not signalling it`,
+      )
+      continue
     }
+    recorded.push({ pid: scPid, role: `${role} (pids.json)`, command: scCommand })
+  }
+  if (app === null && recorded.length > 0) {
+    notes.push(`stopping the ${recorded.length} SC process(es) it left running (pids.json)`)
   }
 
-  signal(pid, 'SIGTERM') // graceful: SC disposed, lockfile + pids.json removed, debug port closed
+  if (app !== null) {
+    signal(app, 'SIGTERM') // graceful: SC disposed, lockfile + pids.json removed, debug port closed
+    notes.push(`quit app pid ${app} and ${recorded.length - 1} process(es) it ran`)
+  } else {
+    for (const entry of recorded) signal(entry.pid, 'SIGTERM')
+  }
   const stillAlive = await untilGone(recorded, deadlineMs)
   const killed = []
   for (const entry of stillAlive) {
@@ -221,13 +243,21 @@ export async function teardownInstance(
     KILL_GRACE_MS,
   )
   return {
-    appPid: pid,
+    appPid: app,
     recorded,
     killed,
     leftovers,
     debugPortOpen: await debugPortOpen(paths),
-    note: `quit app pid ${pid} and ${recorded.length - 1} process(es) it ran`,
+    note: notes.join('; '),
   }
+}
+
+/**
+ * Does `command` run SuperCollider's `role` binary — an executable path ending
+ * in `/sclang` or `/scsynth` (`…/MacOS/sclang -D …`, `…/Resources/scsynth -u …`)?
+ */
+function runsScBinary(command, role) {
+  return new RegExp(`(^|/)${role}( |$)`).test(command)
 }
 
 /** Is `pid` this app: does its command line contain `appCommand` (default: our Electron)? */

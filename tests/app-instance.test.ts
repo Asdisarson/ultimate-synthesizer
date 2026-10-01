@@ -92,13 +92,28 @@ setInterval(() => {}, 1000)
 }
 
 /**
- * A process tree like the app's mid-boot: app → "sclang" → "scsynth", each
- * writing <dir>/<role>.pid when up. On SIGTERM the app stops its children
- * (FAKE_TREE_MODE=graceful, slowly, like a real dispose) or exits leaving
- * them orphaned (orphan).
+ * `<dir>/bin/sclang` and `<dir>/bin/scsynth`: Node under SC's executable names,
+ * so `ps -o command=` reads `…/bin/sclang …` the way it reads
+ * `…/MacOS/sclang -D …` for the real one.
+ */
+async function scBinaries(): Promise<string> {
+  const bin = join(dir, 'bin')
+  if (!existsSync(bin)) {
+    await mkdir(bin)
+    for (const role of ['sclang', 'scsynth']) await symlink(process.execPath, join(bin, role))
+  }
+  return bin
+}
+
+/**
+ * A process tree like the app's mid-boot: app → "sclang" → "scsynth" (each run
+ * as `<bin>/<role>`), each writing <dir>/<role>.pid when up. On SIGTERM the
+ * app stops its children (FAKE_TREE_MODE=graceful, slowly, like a real
+ * dispose) or exits leaving them orphaned (orphan).
  */
 async function fakeAppTree(): Promise<string> {
   const path = join(dir, 'fake-app-tree.cjs')
+  const bin = await scBinaries()
   await writeFile(
     path,
     `const { spawn } = require('node:child_process')
@@ -107,7 +122,7 @@ const { join } = require('node:path')
 const role = process.argv[2] ?? 'app'
 const out = process.env.FAKE_TREE_DIR
 const next = { app: 'sclang', sclang: 'scsynth' }[role]
-const child = next ? spawn(process.execPath, [__filename, next], { stdio: 'ignore' }) : null
+const child = next ? spawn(join(${JSON.stringify(bin)}, next), [__filename, next], { stdio: 'ignore' }) : null
 writeFileSync(join(out, role + '.pid'), String(process.pid))
 process.on('SIGTERM', () => {
   if (role === 'app' && process.env.FAKE_TREE_MODE === 'orphan') process.exit(0)
@@ -165,6 +180,32 @@ async function answeringControlServer(token: string): Promise<number> {
     }),
   )
   return (wss.address() as AddressInfo).port
+}
+
+/**
+ * An sclang/scsynth (by its executable name) that a crashed app left running.
+ * `ignoreTerm`: only SIGKILL ends it. Resolves once it is up (handler installed).
+ */
+async function leftBehind(role: 'sclang' | 'scsynth', ignoreTerm = false): Promise<ChildProcess> {
+  const code = `${ignoreTerm ? "process.on('SIGTERM', () => {});" : ''} setInterval(() => {}, 1000); console.log('up')`
+  const child = spawn(join(await scBinaries(), role), ['-e', code], {
+    stdio: ['ignore', 'pipe', 'ignore'],
+  })
+  spawned.push(child)
+  await new Promise((resolve) => child.stdout?.once('data', resolve))
+  return child
+}
+
+/** Reaped by Node: a zombie still answers `kill -0`, so ask Node instead. */
+function exited(child: ChildProcess): boolean {
+  return child.exitCode !== null || child.signalCode !== null
+}
+
+/** A pid that was this dir's app and has since exited. */
+async function deadAppPid(): Promise<number> {
+  const gone = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' })
+  await new Promise((resolve) => gone.once('exit', resolve))
+  return gone.pid as number
 }
 
 function idle(): ChildProcess {
@@ -286,7 +327,7 @@ describe('teardownInstance', () => {
 
   it('also records the SC pids in pids.json (a scsynth no longer under the app)', async () => {
     const { script, tree } = await startTree('graceful')
-    const stray = spawn(process.execPath, [script, 'scsynth'], {
+    const stray = spawn(join(await scBinaries(), 'scsynth'), [script, 'scsynth'], {
       stdio: 'ignore',
       env: { ...process.env, FAKE_TREE_DIR: join(dir, 'stray') },
     })
@@ -315,6 +356,60 @@ describe('teardownInstance', () => {
     expect(alive(stranger.pid as number)).toBe(true)
   })
 
+  it('stops the sclang/scsynth a crashed app left running (dead app pid, live pids.json)', async () => {
+    await writeControl(await deadAppPid())
+    const sclang = await leftBehind('sclang')
+    const scsynth = await leftBehind('scsynth', true) // only SIGKILL ends it
+    await writeFile(
+      instancePaths(supportDir).pidsFile,
+      JSON.stringify({ sclang: sclang.pid, scsynth: scsynth.pid }),
+    )
+
+    const result = await teardownInstance(supportDir, { deadlineMs: 500 })
+    expect(result.appPid).toBeNull()
+    expect(result.note).toMatch(/no app instance running/)
+    expect(result.recorded).toEqual([
+      expect.objectContaining({ pid: sclang.pid, role: 'sclang (pids.json)' }),
+      expect.objectContaining({ pid: scsynth.pid, role: 'scsynth (pids.json)' }),
+    ])
+    expect(result.killed).toEqual([scsynth.pid]) // SIGTERM ended sclang; scsynth needed SIGKILL
+    expect(result.leftovers).toEqual([])
+    expect(exited(sclang)).toBe(true)
+    expect(exited(scsynth)).toBe(true)
+  })
+
+  it('never signals a lockfile pid that is not this app — but still stops pids.json’s SC', async () => {
+    const stranger = idle()
+    await writeControl(stranger.pid as number)
+    const sclang = await leftBehind('sclang')
+    await writeFile(
+      instancePaths(supportDir).pidsFile,
+      JSON.stringify({ sclang: sclang.pid, scsynth: null }),
+    )
+
+    const result = await teardownInstance(supportDir, { appCommand: '/not/this/app' })
+    expect(result.note).toMatch(new RegExp(`pid ${stranger.pid} .*not this app`))
+    expect(result.recorded.map((p: { pid: number }) => p.pid)).toEqual([sclang.pid])
+    expect(result.leftovers).toEqual([])
+    expect(exited(sclang)).toBe(true)
+    expect(alive(stranger.pid as number)).toBe(true)
+  })
+
+  it('leaves alone a pids.json pid that is no longer sclang/scsynth (a reused pid)', async () => {
+    await writeControl(await deadAppPid())
+    const reused = idle()
+    await writeFile(
+      instancePaths(supportDir).pidsFile,
+      JSON.stringify({ sclang: reused.pid, scsynth: null }),
+    )
+
+    const result = await teardownInstance(supportDir, { deadlineMs: 300 })
+    expect(result.recorded).toEqual([])
+    expect(result.note).toMatch(new RegExp(`pid ${reused.pid} .*not sclang`))
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(exited(reused)).toBe(false)
+  })
+
   it('reports an empty dir as nothing to tear down', async () => {
     const result = await teardownInstance(supportDir)
     expect(result).toMatchObject({ appPid: null, recorded: [], killed: [], leftovers: [] })
@@ -330,6 +425,19 @@ describe('app-instance CLI', () => {
       code: 1,
       stderr: expect.stringContaining(`already holds a live app instance (pid ${app.pid}`),
     })
+  })
+
+  it('teardown of a crashed app’s dir stops what it left running: exit 0, naming each pid', async () => {
+    await writeControl(await deadAppPid())
+    const scsynth = await leftBehind('scsynth')
+    await writeFile(
+      instancePaths(supportDir).pidsFile,
+      JSON.stringify({ sclang: null, scsynth: scsynth.pid }),
+    )
+    const { stdout } = await run('node', [instanceCli, 'teardown', supportDir])
+    expect(stdout).toContain(`pid ${scsynth.pid} (scsynth (pids.json))`)
+    expect(stdout).toContain('every recorded pid is gone')
+    await waitFor(() => exited(scsynth))
   })
 
   it('an unknown command exits 2 with usage', async () => {

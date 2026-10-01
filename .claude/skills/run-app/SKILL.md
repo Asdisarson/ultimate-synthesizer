@@ -87,8 +87,15 @@ Shell state doesn't persist between calls, so every command names the dir inline
    - checks that the debug port no longer answers;
    - never signals a lockfile pid that isn't this checkout's Electron.
 
-   Exit 0 means everything is gone. Exit 1 lists what survived. `pgrep -fl "sclang|scsynth"` is
-   informational only, because other agents' runs show up there too.
+   **The app already crashed?** Teardown still reads `pids.json`. It SIGTERMs the sclang/scsynth
+   pids listed there, polls, and SIGKILLs any that are left. A listed pid is touched only if its
+   command line still runs the `sclang` or `scsynth` binary. A pid that some other program has
+   reused is named in the output and left alone.
+
+   Exit 0 means every pid teardown recorded is gone. Exit 1 lists what survived. One gap remains:
+   if the app crashed mid-boot, before `pids.json` was written, the SC processes it started have
+   no record left. Teardown can't find them. `pgrep -fl "sclang|scsynth"` shows them, but other
+   agents' runs show up there too, so kill only a pid you can tie to your own run.
 
 ## Sound
 
