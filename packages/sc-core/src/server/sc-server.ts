@@ -85,6 +85,7 @@ export class ScServer extends TypedEmitter<ScServerEvents> {
   #meterListener: (packet: DecodedPacket, from: OscSender) => void
   /** Fails a request in flight; dispose() calls every one. */
   #inFlight = new Set<(err: Error) => void>()
+  #disposed = false
 
   constructor(
     private readonly udp: OscUdpPort,
@@ -98,17 +99,22 @@ export class ScServer extends TypedEmitter<ScServerEvents> {
     udp.on('message', this.#meterListener)
   }
 
-  /** Unsubscribe from the shared socket, stop polling and fail every request in
-   * flight — MUST be called when a server generation dies, or reboots stack
-   * duplicate listeners per crash and a dead scsynth's port stays trusted. */
+  /** Unsubscribe from the shared socket, stop polling, fail every request in
+   * flight and send nothing more — MUST be called when a server generation
+   * dies, or reboots stack duplicate listeners per crash and a dead scsynth's
+   * port stays trusted. Handles captured earlier (SynthHandle, ParamCoalescer)
+   * keep this object; after dispose their datagrams are dropped here. */
   dispose(): void {
+    this.#disposed = true
     this.stopPolling()
     this.udp.off('message', this.#meterListener)
     for (const fail of [...this.#inFlight]) fail(new Error('scsynth connection disposed'))
     this.removeAllListeners()
   }
 
+  /** Fire-and-forget; dropped once disposed (the old port may be anyone's). */
   send(msg: OscMessage): void {
+    if (this.#disposed) return
     this.udp.send(msg, this.target)
   }
 
@@ -119,6 +125,7 @@ export class ScServer extends TypedEmitter<ScServerEvents> {
     timeoutMs = 3000,
     match?: (reply: DecodedMessage) => boolean,
   ): Promise<DecodedMessage> {
+    if (this.#disposed) return Promise.reject(new Error('scsynth connection disposed'))
     return new Promise((resolve, reject) => {
       const onMessage = (packet: DecodedPacket, from: OscSender) => {
         if (isDecodedBundle(packet) || !this.#fromServer(from)) return
@@ -209,7 +216,7 @@ export class ScServer extends TypedEmitter<ScServerEvents> {
   }
 
   startPolling(intervalMs = 500): void {
-    if (this.#pollTimer) return
+    if (this.#pollTimer || this.#disposed) return
     this.#pollTimer = setInterval(() => {
       this.status(intervalMs).then(
         (status) => this.emit('status', status),

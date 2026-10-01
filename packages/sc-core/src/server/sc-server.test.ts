@@ -129,6 +129,27 @@ describe('ScServer accepts packets only from the scsynth port', () => {
     await expect(pending).rejects.toThrow(/disposed/)
     expect(server.lastStatus).toBeNull()
   })
+
+  it('a disposed server sends nothing to the old port: no knobs, frees, polls or requests', async () => {
+    // A SynthHandle (or ParamCoalescer) captured before scsynth died still holds
+    // this object; whoever binds the freed port must hear none of it.
+    const reachedOldPort: string[] = []
+    scsynth.on('message', (packet) => {
+      if ('address' in packet) reachedOldPort.push(packet.address)
+    })
+    server.dispose()
+
+    server.sNew('usyn-test-tone', 1000, 0, 1, { freq: 440 })
+    server.nSet(1000, { freq: 880 })
+    server.nFree(1000)
+    server.startPolling(20)
+    const started = Date.now()
+    await expect(server.status(2000)).rejects.toThrow(/disposed/)
+    expect(Date.now() - started).toBeLessThan(500) // at once, not at the 2 s timeout
+    await new Promise((resolve) => setTimeout(resolve, 150)) // several poll intervals
+
+    expect(reachedOldPort).toEqual([])
+  })
 })
 
 describe('ScServer.sync', () => {

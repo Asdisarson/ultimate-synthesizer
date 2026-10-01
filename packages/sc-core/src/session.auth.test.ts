@@ -810,6 +810,29 @@ describe('ScSession after sclang reports scsynth died (#5 review note 8)', () =>
     expect(session.lastStatus()).toBeNull()
   }, 15_000)
 
+  it('a voice handle taken before the death sends nothing to the old port afterwards', async () => {
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const { session, spawned, lang } = await bootReady(scsynth)
+    const handle = session.playTestTone(440, 0.1)
+    const died = nextPost(session, SERVER_DIED_POST)
+    await lang.send(serverDied(spawned), spawned.nodePort)
+    await died
+
+    const toOldPort: string[] = []
+    scsynth.socket.on('message', (packet) => {
+      if (!isDecodedBundle(packet)) toOldPort.push(packet.address)
+    })
+    handle.set({ freq: 880 })
+    handle.release()
+    handle.free()
+    await beat()
+    await beat()
+
+    expect(session.state).toBe('crashed')
+    expect(toOldPort).toEqual([])
+  }, 15_000)
+
   it('is terminal: sclang exiting afterwards does not reboot the session behind its owner', async () => {
     const scsynth = await new FakeScsynth().open()
     cleanups.push(() => scsynth.socket.close())
