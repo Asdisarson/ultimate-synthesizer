@@ -11,7 +11,7 @@ import {
   parseInstallReply,
   type SynthDefFailure,
 } from './engines/synthdefs.js'
-import { classLibraryDirFor, findSclang } from './find-sc.js'
+import { classLibraryDirFor, findSclang, ugenPluginsDirFor } from './find-sc.js'
 import { buildBootstrap, buildSclangConf } from './lang/bootstrap.js'
 import { type EvalResult, PendingEvals } from './lang/eval-protocol.js'
 import { acceptLangMessage } from './lang/lang-auth.js'
@@ -51,6 +51,12 @@ export interface ScSessionOptions {
    * hold nothing that is read as code or config. Default `<support dir>/audio`.
    */
   readonly audioDir?: string
+  /**
+   * The one dir scsynth loads UGen plugins from (`-U`, exclusive). Default: the
+   * core plugins dir of the SuperCollider install sclang belongs to
+   * (`ugenPluginsDirFor`). No Extensions dir or SC_PLUGIN_PATH dir is loaded.
+   */
+  readonly ugenPluginsDir?: string
   readonly bootTimeoutMs?: number
 }
 
@@ -188,6 +194,8 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
   readonly audioDir: string
   /** `<audioDir>/recordings`: scsynth writes recordings itself, so they live in its dir. */
   readonly recordingsDir: string
+  /** scsynth's only UGen plugins dir (`-U`). */
+  readonly ugenPluginsDir: string
   readonly bootTimeoutMs: number
   #requestedScsynthPort: number | undefined
 
@@ -198,6 +206,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     this.runDir = opts.runDir ?? join(defaultAppSupportDir(), 'run')
     this.audioDir = opts.audioDir ?? join(defaultAppSupportDir(), 'audio')
     this.recordingsDir = join(this.audioDir, 'recordings')
+    this.ugenPluginsDir = opts.ugenPluginsDir ?? ugenPluginsDirFor(this.sclangPath)
     this.bootTimeoutMs = opts.bootTimeoutMs ?? 90_000
     this.#requestedScsynthPort = opts.scsynthPort
   }
@@ -494,6 +503,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
         token: this.#token,
         evalFilePath: this.#evalFilePath(),
         restrictedDir: this.audioDir,
+        ugenPluginsDir: this.ugenPluginsDir,
       }),
       'utf8',
     )

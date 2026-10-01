@@ -269,10 +269,37 @@ describe('ScSession hardening (#37)', () => {
     ).rejects.toThrow(/sclang exited \(code 3\) during boot/)
     const bootstrap = await readFile(join(runDir, 'bootstrap.scd'), 'utf8')
     expect(bootstrap).toContain(`opts.restrictedPath = "${audioDir}/".shellQuote;`)
+    expect(bootstrap).toContain(
+      `opts.ugenPluginsPath = ["${join(base, 'Fake.app', 'Contents', 'Resources', 'plugins')}"];`,
+    )
     const conf = await readFile(join(runDir, 'sclang_conf.yaml'), 'utf8')
     expect(conf).toContain('excludeDefaultPaths: true')
     expect(conf).toContain(
       `includePaths:\n  - "${join(base, 'Fake.app', 'Contents', 'Resources', 'SCClassLibrary')}"\n`,
+    )
+  })
+
+  it('loads UGen plugins from the ugenPluginsDir it is given instead, when one is', async () => {
+    const runDir = join(dir, 'run')
+    const ugenPluginsDir = join(dir, 'core plugins')
+    let seen: string | undefined
+    await expect(
+      ScSession.create(
+        {
+          sclangPath: await fakeSclang(),
+          runDir,
+          audioDir: join(dir, 'audio'),
+          ugenPluginsDir,
+          bootTimeoutMs: 10_000,
+        },
+        (session) => {
+          seen = session.ugenPluginsDir
+        },
+      ),
+    ).rejects.toThrow(/sclang exited \(code 3\) during boot/)
+    expect(seen).toBe(ugenPluginsDir)
+    expect(await readFile(join(runDir, 'bootstrap.scd'), 'utf8')).toContain(
+      `opts.ugenPluginsPath = ["${ugenPluginsDir}"];`,
     )
   })
 

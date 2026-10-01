@@ -90,9 +90,10 @@ The control channel between Node and sclang (Node's commands to sclang and sclan
 resists attacks from other users' processes and from the network: they can't share its
 ports, sniff it or read its token. It is **not** protected against code running as you.
 **scsynth's command port is not protected:** any local process, under any user, can command
-scsynth: play sound, feed Node meters and status of its choosing, and quit it. It can no
-longer read or write files as you outside the app's audio dir, and sclang no longer loads
-anything from the places such a write once reached (#37). What is checked and what is not:
+scsynth: play sound, feed Node meters and status of its choosing, and quit it. Since #37,
+scsynth's file commands reach only the app's audio dir, and the only UGen plugins it loads
+are SuperCollider's core ones, none of which opens a file. sclang no longer loads anything
+from the places a write through scsynth once reached. What is checked and what is not:
 
 - **Node → sclang.** Every control message (`/usyn/evalfile|record|shutdown`) carries a
   random token as its first argument. sclang's control OSCdefs act on a message only if
@@ -137,6 +138,10 @@ anything from the places such a write once reached (#37). What is checked and wh
   - make scsynth send Node messages of its choosing through a `SendReply` synth (any
     command name; replies go to every notified client, Node included), such as
     `/usyn/meter` or a `/status.reply` whose numbers Node takes as scsynth's status;
+  - use every core UGen, the UI ones included. Those read the pointer position, the mouse
+    buttons and which keys are down (`MouseX`, `MouseY`, `MouseButton`, `KeyState`), and a
+    `SendReply` synth can send what they read back to the process. Whether macOS asks for
+    a permission before `KeyState` can read keys was not checked;
   - read and write files, but only in the app's **audio dir**,
     `~/Library/Application Support/ultimate-synthesizer/audio/` (see the next point). There
     it can still write any bytes (`/b_alloc`, `/b_setn`, then `/b_write` with header
@@ -154,6 +159,19 @@ anything from the places such a write once reached (#37). What is checked and wh
   control lockfile) and `settings.json` all live outside it. scsynth can't read a sample
   where it lies, SuperCollider's bundled `a11wlk01.wav` included, so the sampler copies a
   sample into the audio dir before it loads it.
+- **scsynth loads the core UGen plugins only.** `-P` confines scsynth's own file commands.
+  It does not confine a plugin: a plugin is native code inside scsynth and can open any
+  file you can. sc3-plugins' `FeatureSave` is one example. Its `createfile` unit command
+  opens the path it is given for writing, with no check. So scsynth runs with
+  `-U <core plugins dir>`, the install's own plugins, which is `Contents/Resources/plugins`
+  in SuperCollider.app and is derived from sclang's path. A `-U` dir is exclusive. With it,
+  scsynth loads no plugin from the system Extensions dir
+  (`/Library/Application Support/SuperCollider/Extensions`, where sc3-plugins usually
+  lives), from the user one or from `SC_PLUGIN_PATH`, whatever the environment says. None
+  of the core plugins imports a function that opens a file. `DiskIO_UGens` (`DiskIn`,
+  `DiskOut`) reads and writes only sound files that `/b_read` or `/b_write` opened, and
+  `-P` checks those. The engines use core UGens only (D4). An engine that needed another
+  plugin would need its dir added to `-U`, and with it that plugin's code trusted.
 - **sclang loads nothing that another user could have planted.** Before #37, a write
   through scsynth could plant code that this app's sclang ran at its next boot, and that
   code had the whole Node↔sclang channel, token included. Every place found is closed:
@@ -172,20 +190,27 @@ anything from the places such a write once reached (#37). What is checked and wh
     `HOME=<support dir>/run/sclang-home`, which is emptied before every boot, and the app
     removes `XDG_CONFIG_HOME` and `XDG_DATA_HOME` from sclang's environment as well as
     replacing `HOME`.
-  - **scsynth's plugins and SynthDefs.** scsynth inherits sclang's environment. At boot it
-    loads UGen plugins (`.scx`, native code) from the user Extensions dir and from the dirs
-    in `SC_PLUGIN_PATH`, and SynthDefs from the user's `synthdefs` dir, or from the dirs in
-    `SC_SYNTHDEF_PATH` instead. The user dirs follow `XDG_DATA_HOME` too, so they resolve
-    into the empty sandbox, and the app removes `SC_PLUGIN_PATH` and `SC_SYNTHDEF_PATH`
-    from sclang's environment as well.
+  - **scsynth's SynthDefs.** scsynth inherits sclang's environment. At boot it loads
+    SynthDefs from the user's `synthdefs` dir, or from the dirs in `SC_SYNTHDEF_PATH`
+    instead. The user dir follows `XDG_DATA_HOME` and `HOME`, so it resolves into the empty
+    sandbox. The app also removes `SC_SYNTHDEF_PATH` from sclang's environment. It removes
+    `SC_PLUGIN_PATH` as well, though `-U` already overrides that one (see the point above).
 
   Those four variables and `HOME` are the only ones SuperCollider 3.14.1 itself reads
   from its environment, apart from JACK port names on Linux.
 
   What is left: sclang still runs `/Library/Application Support/SuperCollider/startup.rtf`
-  if one exists, and scsynth still loads UGen plugins (`.scx`, such as sc3-plugins) from the
-  system Extensions dir. Only root or that dir's owner can write either, and scsynth can no
-  longer write there for anyone. Variables that SuperCollider doesn't read itself still pass
+  if one exists, and scsynth loads every plugin in the core plugins dir. Whoever can write
+  either dir can put code into sclang or scsynth. On the machine this was checked on, both
+  are `drwxr-xr-x` and owned by the user who installed SuperCollider:
+  `/Library/Application Support/SuperCollider` with group `admin`, and
+  `SuperCollider.app/Contents/Resources/plugins` with group `staff`. So only that user and
+  root can write them, and scsynth can write neither for anyone. Two things still load
+  plugins from outside the core dir. The first is a server that code you evaluate boots
+  itself, such as `Server.local.boot` in `sc_eval` or the Code drawer. It starts with
+  SuperCollider's default options: no `-P`, and plugins from the system Extensions dir. The
+  second is a SuperCollider IDE you run yourself, which starts its own scsynth the same way,
+  outside this app. Variables that SuperCollider doesn't read itself still pass
   from whatever starts the app to sclang and scsynth, such as `QT_PLUGIN_PATH`, which the Qt
   libraries sclang links read. Another user can't set them. (`DYLD_*` doesn't reach the
   loader: both binaries use the hardened runtime without the entitlement that would allow
@@ -207,9 +232,10 @@ anything from the places such a write once reached (#37). What is checked and wh
   users for non-root processes, `~/Library` is `0700`, and capturing loopback traffic needs
   root by default (`/dev/bpf*` is `root`-only unless a packet-capture tool has opened it
   up). So another user can't intercept the Node↔sclang channel or read the token
-  *directly*. Nor can they get there through scsynth's command port any more: its file
-  commands stay inside the audio dir, which nothing reads as code, and sclang loads nothing
-  from the places such writes once reached (see above).
+  *directly*. Nor can they get there through scsynth's command port any more. Its file
+  commands stay inside the audio dir, which nothing reads as code. It loads no plugin that
+  opens files. And sclang loads nothing from the places such writes once reached (see
+  above).
 - **What the per-boot token limits.** A token stolen during one boot stops working at the
   next boot. It can't forge the next boot's `/usyn/ready`, so it can't pick the scsynth pid
   that the session's `dispose()` kills, or point Node's scsynth traffic elsewhere.
@@ -222,7 +248,24 @@ and `-P`. `-P` was checked against scsynth's source
 (`allocAndRestrictPath` in `server/scsynth/SC_SequencedCommand.cpp`, tag `Version-3.14.1`)
 and by experiment. A raw `/b_write` of `Hi!\n` outside the dir fails with "No such file or
 directory", and its re-rooted path appears in the error. Without the trailing slash, the
-same write into a sibling dir succeeds. For what sclang loads, sclang 3.14.1 was started
+same write into a sibling dir succeeds. `-U` was checked against scsynth's source
+(`initialize_library` in `server/scsynth/SC_Lib_Cintf.cpp`, same tag). A supplied plugin
+path "is exclusive". Without one, scsynth loads its Resources `plugins` dir, both
+Extensions dirs and `SC_PLUGIN_PATH`. sclang passes each `-U` dir through
+`formatPathForCmdLine` (`Platform.sc`), which escapes spaces only, so the app
+backslash-escapes every other shell character itself. `nm -u` was run on each scsynth
+plugin in `Contents/Resources/plugins`. None imports a symbol that opens, creates, links,
+renames, removes or truncates a file: no `open`, `fopen`, C++ file stream, `opendir`,
+`mkstemp`, `link`, `rename`, `unlink`, `mkdir`, `chmod` or `truncate`. `DiskIO_UGens`
+imports only `sf_readf_float`, `sf_writef_float` and `sf_seek` for file I/O. `UIUGens`
+imports `NSEvent`, `CGEventSourceKeyState` and `CGDisplayBounds`. sc3-plugins'
+`FeatureSave.scx` imports `fopen` and `fwrite`, and its source
+(`source/SCMIRUGens/FeatureSave.cpp`) opens the `createfile` argument in mode `wb+`. The
+hardening test runs on a machine with sc3-plugins in the system Extensions dir. It boots
+scsynth with a copy of the core plugins under a dir whose name has a space and an
+apostrophe. `lsof` shows every plugin scsynth has mapped coming from that copy, and every
+engine SynthDef instantiates. `src/session.integration.test.ts` checks that a default boot
+gives scsynth the install's own plugins dir. For what sclang loads, sclang 3.14.1 was started
 with this app's flags (`-D -u <port> -l <generated conf>`) and `HOME` pointed at a scratch
 dir holding a marker `startup.scd`, a marker `archive.sctxar` and a marker Extensions
 class. With the old conf (`includePaths: []`), all three ran, and 3372 classes compiled

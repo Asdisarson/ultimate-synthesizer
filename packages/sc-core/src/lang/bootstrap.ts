@@ -15,7 +15,8 @@ import { escapeScString } from './eval-protocol.js'
  * /usyn/serverdied says that port is free for anyone. What this does not stop —
  * same-user co-binds, and scsynth's own command port, which takes any command
  * from any local process (its file commands confined to the audio dir by `-P`,
- * see `restrictedDir`) — is in the README's Security notes:
+ * see `restrictedDir`, and its UGen plugins to the core ones by `-U`, see
+ * `ugenPluginsDir`) — is in the README's Security notes:
  *
  *   → sclang: /usyn/evalfile [token, id]              interpret the scratch eval file
  *   → sclang: /usyn/record   [token, id, path, dur]   record master output to WAV
@@ -54,6 +55,32 @@ export interface BootstrapParams {
    * names nothing. Nothing in it may be read as code or config by anyone.
    */
   readonly restrictedDir: string
+  /**
+   * The one dir scsynth loads UGen plugins from (`-U`, which is exclusive): the
+   * install's core plugins dir (`ugenPluginsDirFor`). scsynth then loads none
+   * from the system or user Extensions dir or SC_PLUGIN_PATH. Their native code
+   * would run inside scsynth and could open files without `-P`'s check (README,
+   * Security notes).
+   */
+  readonly ugenPluginsDir: string
+}
+
+/**
+ * `dir` as sclang must hold it for `ServerOptions.ugenPluginsPath`. sclang
+ * splices it into scsynth's shell command line after
+ * `Platform.formatPathForCmdLine`, which escapes spaces and nothing else
+ * (3.14.1, Unix: `path.escapeChar($ )`); so every other ASCII character but a
+ * letter, digit, `/`, `.`, `_` or `-` gets a backslash here, which out of quotes
+ * makes sh read it as itself. Non-ASCII characters are no shell syntax and stay
+ * as they are. A colon can't be passed at all — scsynth splits
+ * `-U` into dirs at each one — and neither can a newline, which a backslash
+ * would only join to the next line.
+ */
+function ugenPluginsPathForSclang(dir: string): string {
+  if (/[:\n]/.test(dir)) {
+    throw new Error(`UGen plugins dir ${JSON.stringify(dir)} has a colon or newline in it`)
+  }
+  return dir.replace(/[^A-Za-z0-9 /._\-\u0080-￿]/g, '\\$&')
 }
 
 export function buildBootstrap(params: BootstrapParams): string {
@@ -65,6 +92,7 @@ export function buildBootstrap(params: BootstrapParams): string {
   const restrictedPath = escapeScString(
     params.restrictedDir.endsWith('/') ? params.restrictedDir : `${params.restrictedDir}/`,
   )
+  const ugenPluginsPath = escapeScString(ugenPluginsPathForSclang(params.ugenPluginsDir))
   // One /g_new: the parent after group 1 (addAfter = 3), each engine group at its tail (1).
   const treeGroups = [
     `${ENGINES_GROUP}, 3, 1`,
@@ -157,6 +185,8 @@ opts.memSize = 65536;
 opts.bindAddress = "127.0.0.1";
 // sclang splices this into scsynth's shell command line unquoted.
 opts.restrictedPath = "${restrictedPath}".shellQuote;
+// The core UGen plugins and no others (-U is exclusive). Escaped for the shell already.
+opts.ugenPluginsPath = ["${ugenPluginsPath}"];
 Server.default = Server(\\usyn, NetAddr("127.0.0.1", ${scsynthPort}), opts);
 s = Server.default;
 s.recHeaderFormat = "wav";

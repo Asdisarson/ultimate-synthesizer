@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { ENGINES_GROUP, engineGroupIds } from '../server/layout.js'
 import { buildBootstrap, buildSclangConf } from './bootstrap.js'
+import { escapeScString } from './eval-protocol.js'
 
 /** The body of an `~name = { … };` assignment in the generated bootstrap. */
 function sclangFunction(code: string, name: string): string {
@@ -22,6 +23,7 @@ describe('buildBootstrap', () => {
     token: 'test-token-123',
     evalFilePath: '/tmp/usyn run/eval.scd',
     restrictedDir: '/tmp/usyn support/audio',
+    ugenPluginsDir: '/Applications/SuperCollider.app/Contents/Resources/plugins',
   })
 
   it('injects the node port, scsynth port, and channel count', () => {
@@ -153,6 +155,7 @@ describe('buildBootstrap', () => {
       token: 'quote"back\\slash',
       evalFilePath: '/tmp/eval.scd',
       restrictedDir: '/tmp/audio',
+      ugenPluginsDir: '/tmp/plugins',
     })
     expect(tricky).toContain('var token = "quote\\"back\\\\slash";')
   })
@@ -178,6 +181,7 @@ describe('buildBootstrap: scsynth file access (#37)', () => {
       token: 't',
       evalFilePath: '/tmp/eval.scd',
       restrictedDir,
+      ugenPluginsDir: '/tmp/plugins',
     })
 
   it('confines scsynth to the dir and everything under it: the path ends in a slash', () => {
@@ -202,6 +206,60 @@ describe('buildBootstrap: scsynth file access (#37)', () => {
     expect(code.indexOf('opts.restrictedPath')).toBeLessThan(
       code.indexOf('Server.default = Server('),
     )
+  })
+})
+
+describe('buildBootstrap: scsynth loads the core UGen plugins only (#37)', () => {
+  const CORE = '/Applications/SuperCollider.app/Contents/Resources/plugins'
+  const boot = (ugenPluginsDir: string) =>
+    buildBootstrap({
+      nodePort: 1,
+      scsynthPort: 2,
+      numOutputChannels: 2,
+      token: 't',
+      evalFilePath: '/tmp/eval.scd',
+      restrictedDir: '/tmp/audio',
+      ugenPluginsDir,
+    })
+
+  it('names the core plugins dir as scsynth’s one plugin dir (-U, exclusive)', () => {
+    expect(boot(CORE)).toContain(`opts.ugenPluginsPath = ["${CORE}"];`)
+  })
+
+  it('sets it before the server is created and booted', () => {
+    const code = boot(CORE)
+    expect(code.indexOf('opts.ugenPluginsPath')).toBeGreaterThan(-1)
+    expect(code.indexOf('opts.ugenPluginsPath')).toBeLessThan(
+      code.indexOf('Server.default = Server('),
+    )
+  })
+
+  it('leaves spaces as they are: SuperCollider escapes those itself (formatPathForCmdLine)', () => {
+    // Quoting the path as well would leave SuperCollider's backslashes inside the quotes.
+    expect(boot('/Users/me/My Apps/SC.app/Contents/Resources/plugins')).toContain(
+      'opts.ugenPluginsPath = ["/Users/me/My Apps/SC.app/Contents/Resources/plugins"];',
+    )
+  })
+
+  it('backslash-escapes every other ASCII character the shell could read as syntax', () => {
+    // sclang splices the path into scsynth's shell command line after
+    // formatPathForCmdLine, which escapes spaces only. Out of quotes, sh reads `\x` as x.
+    const dir = '/a/it\'s "b" $c `d` ~e;f&(g)|h\\i/plugins'
+    const forTheShell = '/a/it\\\'s \\"b\\" \\$c \\`d\\` \\~e\\;f\\&\\(g\\)\\|h\\\\i/plugins'
+    expect(boot(dir)).toContain(`opts.ugenPluginsPath = ["${escapeScString(forTheShell)}"];`)
+  })
+
+  it('leaves letters, digits, / . _ - and non-ASCII characters unescaped', () => {
+    expect(boot('/Users/jón/Tónlist_2-x.y/plugins')).toContain(
+      'opts.ugenPluginsPath = ["/Users/jón/Tónlist_2-x.y/plugins"];',
+    )
+  })
+
+  it.each([
+    ['a colon: scsynth splits -U into dirs at each one', '/a:b/plugins'],
+    ['a newline: the shell would join the two lines', '/a\nb/plugins'],
+  ])('refuses a dir with %s', (_why, dir) => {
+    expect(() => boot(dir)).toThrow(/UGen plugins dir/)
   })
 })
 

@@ -1,8 +1,12 @@
+import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { engineSynthDefs } from './engines/synthdefs.js'
+import { findSclang, ugenPluginsDirFor } from './find-sc.js'
 import { escapeScString } from './lang/eval-protocol.js'
 import { isDecodedBundle } from './osc/types.js'
 import { OscUdpPort } from './osc/udp.js'
@@ -13,16 +17,24 @@ import { isPidAlive, ScSession } from './session.js'
  * scsynth's open command port (#37). scsynth's file commands are confined to
  * the session's audio dir, and sclang neither runs the user's startup files
  * nor compiles the Extensions dirs, whether HOME or XDG_CONFIG_HOME and
- * XDG_DATA_HOME point at them. Gated behind SC_INTEGRATION=1.
+ * XDG_DATA_HOME point at them; scsynth loads UGen plugins from one dir only.
+ * Gated behind SC_INTEGRATION=1.
  *
- * The root has a space in it, like `~/Library/Application Support`: sclang
- * builds scsynth's command line as a shell string.
+ * The root has a space in it, like `~/Library/Application Support`, and the
+ * plugins dir (a copy of the core one) sits under a dir with a space and an
+ * apostrophe in its name: sclang builds scsynth's command line as a shell
+ * string.
  */
+
+const execFileAsync = promisify(execFile)
+const PLUGIN_EXTENSION = process.platform === 'darwin' ? '.scx' : '.so'
 
 let root: string
 let runDir: string
 let audioDir: string
 let markers: string
+/** scsynth's -U dir: a copy of the install's core plugins dir, at a path the shell must not split. */
+let ugenPluginsDir: string
 let session: ScSession
 /** Whoever sends scsynth commands without any credentials: here, a fresh local socket. */
 let stranger: OscUdpPort
@@ -70,7 +82,8 @@ function setEnv(values: Readonly<Record<string, string>>): () => void {
 }
 
 beforeAll(async () => {
-  root = await mkdtemp(join(tmpdir(), 'usyn hardening '))
+  // realpath: macOS's tmpdir is behind the /var → /private/var symlink, and lsof reports real paths.
+  root = await realpath(await mkdtemp(join(tmpdir(), 'usyn hardening ')))
   runDir = join(root, 'run')
   audioDir = join(root, 'audio')
   markers = join(root, 'markers')
@@ -89,9 +102,16 @@ beforeAll(async () => {
   const xdgConfig = join(root, 'xdg-config')
   const xdgData = join(root, 'xdg-data')
   await plantScDirs(join(xdgConfig, 'SuperCollider'), join(xdgData, 'SuperCollider'), 'xdg-')
+  // A copy of the core plugins in the bundle's shape: DiskIO_UGens links
+  // @loader_path/../../Frameworks/libsndfile.dylib, so Frameworks sits beside it.
+  const corePlugins = ugenPluginsDirFor(findSclang())
+  const contents = join(root, "SC's core", 'Contents')
+  ugenPluginsDir = join(contents, 'Resources', 'plugins')
+  await cp(corePlugins, ugenPluginsDir, { recursive: true })
+  await symlink(join(corePlugins, '..', '..', 'Frameworks'), join(contents, 'Frameworks'))
   const restoreEnv = setEnv({ HOME: home, XDG_CONFIG_HOME: xdgConfig, XDG_DATA_HOME: xdgData })
   try {
-    session = await ScSession.create({ runDir, audioDir })
+    session = await ScSession.create({ runDir, audioDir, ugenPluginsDir })
   } finally {
     restoreEnv()
   }
@@ -216,6 +236,53 @@ describe('ScSession hardened against other local users (real SuperCollider)', ()
       'Class.allClasses.reject { |c| c.filenameSymbol.asString.beginsWith(Platform.classLibraryDir) }.size',
     )
     expect(foreign.result).toBe('0')
+  })
+
+  it('scsynth has UGen plugins mapped from its one plugins dir only, the core ones included', async () => {
+    // -U is exclusive: no plugin from the system or user Extensions dir (sc3-plugins
+    // included), SC_PLUGIN_PATH, or the install's own plugins dir, which this boot
+    // was pointed past. The dir's path has a space and an apostrophe, so its plugins
+    // being mapped at all shows the path reached scsynth whole.
+    const { scsynth } = JSON.parse(await readFile(join(runDir, 'pids.json'), 'utf8')) as {
+      scsynth: number
+    }
+    const { stdout } = await execFileAsync('lsof', ['-n', '-P', '-p', String(scsynth), '-F', 'n'])
+    const mapped = stdout
+      .split('\n')
+      .filter((line) => line.startsWith('n') && line.endsWith(PLUGIN_EXTENSION))
+      .map((line) => line.slice(1))
+    expect(mapped).toContain(join(ugenPluginsDir, `OscUGens${PLUGIN_EXTENSION}`))
+    expect(mapped.filter((path) => !path.startsWith(`${ugenPluginsDir}/`))).toEqual([])
+  })
+
+  it('every engine SynthDef instantiates on scsynth, with UGens from the core plugins only', async () => {
+    // The install eval reports what sclang failed to build; a UGen scsynth lacks
+    // shows only on scsynth: the def is dropped, so /s_new finds no def and the
+    // node never exists. /s_get answers the sender (/n_set) for a node that does.
+    const to = { port: session.scsynthPort, host: '127.0.0.1' }
+    const defs = engineSynthDefs().map((def) => def.name)
+    expect(defs.length).toBeGreaterThan(0)
+    const missing: string[] = []
+    for (const [i, def] of defs.entries()) {
+      const nodeId = 1_400_000_000 + i
+      const seen = replies.length
+      stranger.send({ address: '/s_new', args: [def, nodeId, 1, 1, 'amp', 0] }, to)
+      stranger.send({ address: '/s_get', args: [nodeId, 'amp'] }, to)
+      let reply: { address: string; args: unknown[] } | undefined
+      for (let waited = 0; !reply && waited < 3000; waited += 20) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        reply = replies
+          .slice(seen)
+          .find(
+            (r) =>
+              (r.address === '/n_set' && r.args[0] === nodeId) ||
+              (r.address === '/fail' && r.args[0] === '/s_get'),
+          )
+      }
+      stranger.send({ address: '/n_free', args: [nodeId] }, to)
+      if (reply?.address !== '/n_set') missing.push(def)
+    }
+    expect(missing).toEqual([])
   })
 
   it('disposes cleanly leaving no SC processes behind', async () => {

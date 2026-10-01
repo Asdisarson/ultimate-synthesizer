@@ -32,6 +32,10 @@ knob fast path. Full architecture rationale in README.md.
   HOME) + a generated conf that compiles SCClassLibrary only (`excludeDefaultPaths`: no
   Extensions dirs, so no sc3-plugins classes); `-a` would break the class library
   (verified — standalone mode excludes it).
+- scsynth loads UGen plugins from the install's core plugins dir only
+  (`ServerOptions.ugenPluginsPath` → `-U`, exclusive; `Contents/Resources/plugins`): no
+  sc3-plugins, nothing from either Extensions dir or `SC_PLUGIN_PATH`. Engines use core
+  UGens only (D4).
 - OSCdefs must be `.permanent_(true)` or CmdPeriod silently kills the control channel
   (this bug cost an hour — see bootstrap.ts).
 

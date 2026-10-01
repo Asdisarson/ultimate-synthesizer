@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { analyzeWavFile } from './audio/analyze.js'
 import { ENGINE_IDS } from './engines/catalog.js'
+import { ugenPluginsDirFor } from './find-sc.js'
 import { encodePacket } from './osc/encode.js'
 import { numericArgs, type OscArg } from './osc/types.js'
 import { OscUdpPort } from './osc/udp.js'
@@ -142,6 +143,15 @@ describe('ScSession against real SuperCollider', () => {
   it('reports SuperCollider’s resource dir, where the default sample lives', () => {
     expect(session.resourceDir).not.toBeNull()
     expect(existsSync(join(session.resourceDir as string, 'sounds', 'a11wlk01.wav'))).toBe(true)
+  })
+
+  it('gives scsynth the install’s core plugins dir as its only UGen plugins dir', async () => {
+    // asOptionsString turned the one-dir array into scsynth's -U argument.
+    expect(session.ugenPluginsDir).toBe(ugenPluginsDirFor(session.sclangPath))
+    const configured = await session.eval('Server.default.options.ugenPluginsPath.asArray.size')
+    expect(configured.result).toBe('1')
+    const first = await session.eval('Server.default.options.ugenPluginsPath.asArray.first')
+    expect(first.result).toBe(session.ugenPluginsDir)
   })
 
   it('/s_new into each engine group gets /n_go there', async () => {
