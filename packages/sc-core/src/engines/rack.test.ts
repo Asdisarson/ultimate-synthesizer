@@ -554,6 +554,15 @@ describe('EngineRack: live controls', () => {
     expect(port.spawns()[0]?.params).toMatchObject({ bend: -1 })
   })
 
+  it('bends whichever engine is active, not a fixed group', () => {
+    const { rack, port } = playing({ synthDefs: ['usyn-subtractive', 'usyn-fm'] })
+    rack.select('fm')
+    rack.bend(1)
+    expect(port.sets()).toEqual([{ op: '/n_set', nodeId: GROUP.fm, params: { bend: 1 } }])
+    rack.noteOn(60, 100, 'kbd')
+    expect(port.spawns()[0]).toMatchObject({ def: 'usyn-fm', params: { bend: 1 } })
+  })
+
   it('sends the mod wheel to the active engine group; the macro’s knob never moves', () => {
     const { rack, port } = playing({ synthDefs: ['usyn-subtractive', 'usyn-fm'] })
     rack.select('fm')
@@ -819,6 +828,7 @@ describe('EngineRack.execute', () => {
   })
 
   it('dispatches each op to its fast path and answers with the rack snapshot', async () => {
+    vi.useFakeTimers()
     const { rack, port } = playing({ synthDefs: ['usyn-subtractive', 'usyn-fm'] })
     await rack.execute({ op: 'select', engine: 'fm' })
     await rack.execute({ op: 'setParams', params: { index: 5 } })
@@ -840,6 +850,13 @@ describe('EngineRack.execute', () => {
     await rack.execute({ op: 'allNotesOff' })
     expect(rack.snapshot().voices.every((v) => v.state === 'released')).toBe(true)
     expect(port.spawns().map((s) => s.def)).toEqual(['usyn-fm', 'usyn-fm'])
+    // Group sends: each knob on its own engine's group, the wheels on the active one.
+    vi.advanceTimersByTime(16)
+    expect(port.sets().filter((s) => s.nodeId > ENGINES_GROUP)).toEqual([
+      { op: '/n_set', nodeId: GROUP.fm, params: { index: 5 } },
+      { op: '/n_set', nodeId: GROUP.subtractive, params: { cutoff: 900 } },
+      { op: '/n_set', nodeId: GROUP.fm, params: { bend: -0.5, mod: 0.75 } },
+    ])
   })
 
   it('list answers with the engine catalog and the rack snapshot', async () => {
