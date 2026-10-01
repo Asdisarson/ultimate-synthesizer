@@ -8,6 +8,22 @@ import { withFileLock } from './file-lock.js'
 
 /** withFileLock on a real temp dir; "another process" is a lock file this test plants. */
 
+/** Pass-through fs with one hook: run code just before a rename (reset after every test). */
+const fsHooks = vi.hoisted(() => ({
+  beforeRename: null as ((from: string, to: string) => Promise<void>) | null,
+}))
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...actual,
+    rename: async (from: string, to: string) => {
+      await fsHooks.beforeRename?.(String(from), String(to))
+      return actual.rename(from, to)
+    },
+  }
+})
+
 let dir: string
 let lockPath: string
 
@@ -18,6 +34,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.useRealTimers()
+  fsHooks.beforeRename = null
   await rm(dir, { recursive: true, force: true })
 })
 
@@ -147,6 +164,33 @@ describe('withFileLock', () => {
       { staleMs: 10_000, timeoutMs: 1000 },
     )
     expect(ran).toBe(true)
+  })
+
+  it('a takeover that moved a fresh lock (taken since it looked) puts that lock back', async () => {
+    await plant({ pid: deadPid(), nonce: 'crashed' })
+    // Between our look at the stale lock and our rename, another process took it over.
+    fsHooks.beforeRename = async (from, to) => {
+      if (from !== lockPath || !to.includes('.stale-')) return
+      fsHooks.beforeRename = null
+      await rm(lockPath)
+      await plant({ pid: process.pid, nonce: 'fresh' })
+    }
+    let ran = false
+    await expect(
+      withFileLock(
+        lockPath,
+        async () => {
+          ran = true
+        },
+        { timeoutMs: 200 },
+      ),
+    ).rejects.toThrow(/held by pid/)
+    expect(ran).toBe(false)
+    expect(JSON.parse(await readFile(lockPath, 'utf8'))).toEqual({
+      pid: process.pid,
+      nonce: 'fresh',
+    })
+    expect(await readdir(dir)).toEqual(['data.json.lock'])
   })
 
   it('never removes a lock it no longer owns', async () => {

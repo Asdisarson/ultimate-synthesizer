@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EngineStore, type EngineStoreOptions, PRESETS_FILE, STATE_FILE } from './store.js'
 
 /**
@@ -11,6 +11,22 @@ import { EngineStore, type EngineStoreOptions, PRESETS_FILE, STATE_FILE } from '
  * that sees a file proves the flush, not a timer that happened to fire.
  * Expected values are read off catalog.ts by hand.
  */
+
+/** Pass-through fs with one hook: run code just before a rename lands (reset after every test). */
+const fsHooks = vi.hoisted(() => ({
+  beforeRename: null as ((from: string, to: string) => void) | null,
+}))
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...actual,
+    rename: async (from: string, to: string) => {
+      fsHooks.beforeRename?.(String(from), String(to))
+      return actual.rename(from, to)
+    },
+  }
+})
 
 let dir: string
 let stores: EngineStore[]
@@ -59,6 +75,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  fsHooks.beforeRename = null
   for (const store of stores) await store.dispose().catch(() => {})
   for (const path of unlocked.splice(0)) await chmod(path, 0o644).catch(() => {})
   await rm(dir, { recursive: true, force: true })
@@ -810,6 +827,72 @@ describe('two stores on one dir', () => {
       user: { subtractive: [{ name: 'Waits' }] },
     })
     expect(existsSync(lockPath)).toBe(false)
+  })
+
+  it('a change already written is never replayed: what the other deleted since stays deleted', async () => {
+    const a = await open()
+    const b = await open()
+    a.savePreset('subtractive', 'Mine')
+    await a.flush()
+    await b.reloadPresets()
+    b.deletePreset('subtractive', 'Mine')
+    await b.flush()
+    a.savePreset('subtractive', 'Next')
+    await a.flush()
+    expect(userNames(await open())).toEqual(['Next'])
+    expect(userNames(a)).toEqual(['Next'])
+  })
+
+  /** Runs `change` once, just before the next write of `file` lands. */
+  function whileWriting(file: string, change: () => void): void {
+    fsHooks.beforeRename = (_from, to) => {
+      if (to !== join(dir, file)) return
+      fsHooks.beforeRename = null
+      change()
+    }
+  }
+
+  it('a preset saved while a presets write is landing is written next, not dropped', async () => {
+    const store = await open()
+    store.savePreset('subtractive', 'First')
+    whileWriting(PRESETS_FILE, () => store.savePreset('fm', 'Mid Write'))
+    await store.flush()
+    expect(fsHooks.beforeRename).toBeNull() // the change did run mid-write
+    expect(userNames(store, 'fm')).toEqual(['Mid Write'])
+    const reopened = await open()
+    expect(userNames(reopened)).toEqual(['First'])
+    expect(userNames(reopened, 'fm')).toEqual(['Mid Write'])
+  })
+
+  it('a knob or engine choice changed while a state write is landing is written next, not dropped', async () => {
+    const store = await open()
+    store.setActiveEngine('fm')
+    store.setParams('subtractive', { cutoff: 900 })
+    // The same engine and the active engine again: the write in flight took in the first change only.
+    whileWriting(STATE_FILE, () => {
+      store.setParams('subtractive', { res: 0.9 })
+      store.setActiveEngine('physical')
+    })
+    await store.flush()
+    expect(fsHooks.beforeRename).toBeNull()
+    const reopened = await open()
+    expect(reopened.params('subtractive')).toMatchObject({ cutoff: 900, res: 0.9 })
+    expect(reopened.activeEngine).toBe('physical')
+  })
+
+  it('reloadPresets reads under the file’s lock, so never between another write and its commit', async () => {
+    const lockPath = join(dir, `${PRESETS_FILE}.lock`)
+    const store = await open()
+    await writeFile(lockPath, JSON.stringify({ pid: process.pid, nonce: 'another-process' }))
+    let reloaded = false
+    const reload = store.reloadPresets().then(() => {
+      reloaded = true
+    })
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(reloaded).toBe(false)
+    await rm(lockPath)
+    await reload
+    expect(reloaded).toBe(true)
   })
 })
 
