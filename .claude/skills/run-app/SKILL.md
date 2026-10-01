@@ -16,11 +16,20 @@ runs beside the user's app and never touches their files.
 npm run build && npm run smoke:app
 ```
 
-Launches, waits for the page, asserts `errors` is empty, writes `.run/screens/app-smoke.png`,
-exercises every driver command, tears down and checks nothing is left. If the user's own app is
-running, it checks that instance is still alive and its lockfile untouched afterwards; with none
-running it reports that clause `NOT EXERCISED` (`-- --require-user-instance` makes that a
-failure). A hang anywhere fails the run at `USYN_SMOKE_DEADLINE_MS` (default 120 s), torn down.
+Three hermetic launches, each torn down and checked that nothing is left:
+- **drive** (`USYN_NO_AUTOBOOT=1`): waits for the page, asserts `errors` is empty, writes
+  `.run/screens/app-smoke.png`, exercises every driver command, then checks a setting changed
+  just before quit is on disk (the `will-quit` flush).
+- **auto-boot**: boots **real SC** on launch with no click until the badge reads `ready`
+  (`.run/screens/app-smoke-ready.png`); `window.open` and navigation away are blocked; its sclang
+  and scsynth are gone after the quit.
+- **quit-mid-boot**: quits while SC is still booting; the boot is aborted and no sclang/scsynth
+  survives.
+
+So it needs SuperCollider installed (no sound is played). If the user's own app is running, it
+checks that instance is still alive and its lockfile untouched afterwards; with none running it
+reports that clause `NOT EXERCISED` (`-- --require-user-instance` makes that a failure). A hang
+anywhere fails the run at `USYN_SMOKE_DEADLINE_MS` (default 240 s), torn down.
 
 ## Interactive loop
 
