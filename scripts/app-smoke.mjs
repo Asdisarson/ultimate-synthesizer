@@ -5,15 +5,18 @@
  * debug port — so they run beside the user's own app, and drives them over CDP.
  * Three launches, one after another, each quit with SIGTERM (a graceful quit):
  *
- *   drive          USYN_NO_AUTOBOOT=1. The page renders, the renderer logged no
- *                  errors, a screenshot lands in .run/screens/, and every driver
- *                  command works against real Chromium. Then a setting changed
+ *   drive          USYN_NO_AUTOBOOT=1. The instrument shell renders (7 engines in
+ *                  the rail, knobs, the keyboard strip), the renderer logged no
+ *                  errors, a screenshot lands in .run/screens/, every driver
+ *                  command works against real Chromium, and at 1280×800 every
+ *                  engine panel fits without scrolling. Then a setting changed
  *                  immediately before the quit must be on disk afterwards: with
  *                  no SC to dispose, the app exits well inside the settings
  *                  writer's 250 ms debounce, so only will-quit's flush saves it.
  *   auto-boot      No USYN_NO_AUTOBOOT. SC boots on launch with no click and the
- *                  badge reaches "ready"; window.open is denied and navigation
- *                  away is cancelled; after the quit, the sclang and scsynth that
+ *                  header's session pill reaches data-state "ready", reading
+ *                  "Ready"; window.open is denied and navigation away is
+ *                  cancelled; after the quit, the sclang and scsynth that
  *                  pids.json named are gone.
  *   quit-mid-boot  The quit lands once sclang and scsynth exist but before ready.
  *                  The boot is aborted, not waited for: pids.json (written at
@@ -67,6 +70,8 @@ const NAVIGATION_SETTLE_MS = 1_000
 /** Not the default octave (4), so the file can only hold it if the change was saved. */
 const FLUSH_OCTAVE = 6
 const QUIT_MID_BOOT_LINE = '[usyn] quit while SC was booting; aborting the boot'
+/** The header's session pill label at data-state "ready" (Header.tsx SESSION_LABELS). */
+const READY_LABEL = 'Ready'
 const USAGE = 'usage: node scripts/app-smoke.mjs [--require-user-instance]'
 
 const args = process.argv.slice(2)
@@ -522,25 +527,27 @@ async function drive(instance) {
 async function autoBoot(instance) {
   const { app, supportDir } = instance
 
-  // Never clicked: the app boots SC itself. The body text "ready" can come from
-  // SC's own post lines first, so the badge decides.
-  phase = 'auto-boot: wait-text ready'
-  const waited = await app.waitText('ready', BOOT_DEADLINE_MS).catch(() => null)
-  const badge =
-    waited === null
-      ? null
-      : await waitFor(
-          app,
-          `document.querySelector('.badge')?.textContent === 'ready' && 'ready'`,
-          BOOT_DEADLINE_MS,
-        )
+  // Never clicked: the app boots SC itself. The header's session pill decides —
+  // its data-state, not body text that SC's own post lines could also supply.
+  phase = 'auto-boot: session pill ready'
+  const pill = await waitFor(
+    app,
+    `(() => {
+      const pill = document.querySelector('.session-pill')
+      return pill?.dataset.state === 'ready' && pill.textContent.trim()
+    })()`,
+    BOOT_DEADLINE_MS,
+  )
+  // The user-visible word, through the driver's wait-text: there by now, or never.
+  phase = 'auto-boot: wait-text Ready'
+  const waited = await app.waitText(READY_LABEL, CALL_TIMEOUT_MS).catch(() => null)
   const state = await app.eval(`window.usyn.invoke('sc:getState')`)
   // Whatever SC exists is checked at teardown — even one that never got as far as pids.json.
   await recordScTree(instance)
   driveCheck(
-    'auto-boot: SC boots on launch with no click — the badge reads "ready"',
-    waited !== null && badge === 'ready' && state?.sessionState === 'ready' && state.booted,
-    `wait-text ${waited} ms, badge ${badge}, state ${JSON.stringify(state)}`,
+    `auto-boot: SC boots on launch with no click — the session pill reads "${READY_LABEL}"`,
+    pill === READY_LABEL && waited !== null && state?.sessionState === 'ready' && state.booted,
+    `session pill ${JSON.stringify(pill)}, wait-text ${waited} ms, state ${JSON.stringify(state)}`,
   )
 
   const pids = await readFile(join(supportDir, 'run/pids.json'), 'utf8').then(

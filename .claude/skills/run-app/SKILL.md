@@ -17,12 +17,13 @@ npm run build && npm run smoke:app
 ```
 
 Three hermetic launches, each torn down and checked that nothing is left:
-- **drive** (`USYN_NO_AUTOBOOT=1`): waits for the page, asserts `errors` is empty, writes
-  `.run/screens/app-smoke.png`, exercises every driver command, then checks a setting changed
-  just before quit is on disk (the `will-quit` flush).
-- **auto-boot**: boots **real SC** on launch with no click until the badge reads `ready`
-  (`.run/screens/app-smoke-ready.png`); `window.open` and navigation away are blocked; its sclang
-  and scsynth are gone after the quit.
+- **drive** (`USYN_NO_AUTOBOOT=1`): waits for the page, checks the instrument shell (7 rail
+  engines, knobs, keyboard strip), asserts `errors` is empty, writes `.run/screens/app-smoke.png`,
+  exercises every driver command, checks every engine panel fits 1280×800 without scrolling, then
+  checks a setting changed just before quit is on disk (the `will-quit` flush).
+- **auto-boot**: boots **real SC** on launch with no click until the header's session pill
+  (`.session-pill[data-state="ready"]`) reads `Ready` (`.run/screens/app-smoke-ready.png`);
+  `window.open` and navigation away are blocked; its sclang and scsynth are gone after the quit.
 - **quit-mid-boot**: quits while SC is still booting; the boot is aborted and no sclang/scsynth
   survives.
 
