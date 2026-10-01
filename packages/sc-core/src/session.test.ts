@@ -27,10 +27,12 @@ async function fakeSclang(): Promise<string> {
 }
 
 /**
- * A fake sclang that speaks UDP like the real one: it binds its `-u` port, fires a
- * datagram that is not OSC at the session's socket (the port the bootstrap hands
- * NetAddr), then exits on the first datagram it receives — dispose()'s
- * /usyn/shutdown. Reply-driven both ways, no SC.
+ * A fake sclang that fires a datagram that is not OSC at the session's socket (the
+ * port the bootstrap hands NetAddr) from an ephemeral port — any sender reaches the
+ * drop log, and the `-u` port is left alone so parallel test files that play sclang
+ * on it (session.auth.test.ts) can't collide with it. It never proves its port with
+ * /usyn/ready, so dispose() kills it rather than sending /usyn/shutdown; the timer
+ * bounds its life if a test dies mid-way. No SC.
  */
 async function garbageSendingSclang(): Promise<string> {
   const path = join(dir, 'garbage-sclang')
@@ -38,11 +40,10 @@ async function garbageSendingSclang(): Promise<string> {
 const { readFileSync } = require('node:fs')
 const { createSocket } = require('node:dgram')
 const args = process.argv.slice(2)
-const langPort = Number(args[args.indexOf('-u') + 1])
 const nodePort = Number(/NetAddr\\("127\\.0\\.0\\.1", (\\d+)\\)/.exec(readFileSync(args.at(-1), 'utf8'))[1])
 const socket = createSocket('udp4')
-socket.on('message', () => process.exit(0))
-socket.bind(langPort, '127.0.0.1', () => socket.send(Buffer.from('not OSC'), nodePort, '127.0.0.1'))
+socket.bind(0, '127.0.0.1', () => socket.send(Buffer.from('not OSC'), nodePort, '127.0.0.1'))
+setTimeout(() => process.exit(0), 30_000)
 `
   await writeFile(path, script, 'utf8')
   await chmod(path, 0o755)
