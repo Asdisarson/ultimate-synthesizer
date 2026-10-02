@@ -1,27 +1,13 @@
 /**
- * Display helpers for the static instrument shell: where a param's value sits
- * on its knob, and how its value reads. Deliberately small — the knob/param
- * math ticket (#22) owns fromNorm, step quantizing and the rest.
+ * How a param reads on the panel: its value as text under the knob (Hz↔kHz,
+ * ms↔s, dB, %, st…), and whether its arc starts from zero. Where a value sits
+ * on the knob, and the values it may hold, is param-math.ts.
  */
 import type { ParamDef } from '@usyn/sc-core/engines'
+import { toNorm } from './param-math.js'
 
 const MINUS = '−'
 const NOTE_NAMES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'] as const
-
-function clamp01(value: number): number {
-  if (!Number.isFinite(value)) return 0
-  return Math.min(1, Math.max(0, value))
-}
-
-/** The value's position on the knob, 0..1 — geometric for `exp` params. */
-export function toNorm(param: ParamDef, value: number): number {
-  if (!Number.isFinite(value)) return 0
-  if (param.curve === 'exp') {
-    if (value <= param.min) return 0
-    return clamp01(Math.log(value / param.min) / Math.log(param.max / param.min))
-  }
-  return clamp01((value - param.min) / (param.max - param.min))
-}
 
 /** A range that straddles zero draws its arc from zero (a dB trim still fills from the bottom). */
 export function isBipolar(param: ParamDef): boolean {
@@ -54,19 +40,43 @@ function decimalsForStep(step: number): number {
   return Math.min(3, Math.max(0, Math.ceil(-Math.log10(step) - 1e-9)))
 }
 
-function formatHz(value: number): string {
-  if (value >= 10_000) return `${num(value / 1000, 1)} kHz`
-  if (value >= 1000) return `${num(value / 1000, 2)} kHz`
-  if (value >= 100) return `${num(value, 0)} Hz`
-  if (value >= 10) return `${num(value, 1)} Hz`
-  return `${num(value, 2)} Hz`
+/** One display band: values below `below` (in the param's own unit) show `scale`d to `digits`. */
+interface Band {
+  readonly below: number
+  readonly scale: number
+  readonly digits: number
+  readonly unit: string
 }
 
-function formatSeconds(value: number): string {
-  if (value >= 10) return `${num(value, 1)} s`
-  if (value >= 1) return `${num(value, 2)} s`
-  const ms = value * 1000
-  return ms < 10 ? `${num(ms, 1)} ms` : `${num(ms, 0)} ms`
+const HZ_BANDS: readonly Band[] = [
+  { below: 10, scale: 1, digits: 2, unit: 'Hz' },
+  { below: 100, scale: 1, digits: 1, unit: 'Hz' },
+  { below: 1000, scale: 1, digits: 0, unit: 'Hz' },
+  { below: 10_000, scale: 1e-3, digits: 2, unit: 'kHz' },
+  { below: Number.POSITIVE_INFINITY, scale: 1e-3, digits: 1, unit: 'kHz' },
+]
+
+const SECOND_BANDS: readonly Band[] = [
+  { below: 0.01, scale: 1000, digits: 1, unit: 'ms' },
+  { below: 1, scale: 1000, digits: 0, unit: 'ms' },
+  { below: 10, scale: 1, digits: 2, unit: 's' },
+  { below: Number.POSITIVE_INFINITY, scale: 1, digits: 1, unit: 's' },
+]
+
+/**
+ * The first band the value still sits below once it is rounded the way that
+ * band shows it — so 9 999 Hz reads "10.0 kHz", not "10.00 kHz", and 999.6 Hz
+ * reads "1.00 kHz", not "1000 Hz".
+ */
+function banded(value: number, bands: readonly Band[]): string {
+  const magnitude = Math.abs(value)
+  const band =
+    bands.find(({ below, scale, digits }) => {
+      const shown = Number((magnitude * scale).toFixed(digits)) / scale
+      return shown < below
+    }) ?? bands[bands.length - 1]
+  if (!band) return num(value, 0)
+  return `${num(value * band.scale, band.digits)} ${band.unit}`
 }
 
 /** A param value as the panel shows it under the knob. */
@@ -78,9 +88,9 @@ export function formatParamValue(param: ParamDef, value: number): string {
     case 'note':
       return noteName(value)
     case 'Hz':
-      return formatHz(value)
+      return banded(value, HZ_BANDS)
     case 's':
-      return formatSeconds(value)
+      return banded(value, SECOND_BANDS)
     case 'dB':
       return `${num(value, 1, true)} dB`
     case '%':

@@ -28,8 +28,10 @@ const SUSTAIN_SHARE = 0.22
 /** Keeps an all-zero envelope finite (equal tiny stages instead of 0 / 0). */
 const EPSILON = 1e-6
 
+/** A non-finite time reads as zero: NaN or ∞ in one stage would otherwise blank every point. */
 function stageWeight(seconds: number): number {
-  return Math.log1p(Math.max(0, seconds) / TIME_KNEE_S) + EPSILON
+  const time = Number.isFinite(seconds) ? Math.max(0, seconds) : 0
+  return Math.log1p(time / TIME_KNEE_S) + EPSILON
 }
 
 /** Start, peak, decay end, sustain end, release end — x monotonic, all inside the inset box. */

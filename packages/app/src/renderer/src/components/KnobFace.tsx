@@ -3,8 +3,8 @@
  * for bipolar params), a flat body with a pointer, and — on the mod-wheel
  * target — an outer ring, clear of the value arc and drawn in a different
  * shape: a hairline for how far the wheel reaches, a dot for where it is.
- * Pure SVG on a 52-unit grid that scales with --knob-size. Interaction (drag,
- * wheel, keys, role="slider") arrives with the knob ticket (#22), which wraps this.
+ * Pure SVG on a 52-unit grid that scales with --knob-size. Knob.tsx wraps it
+ * with the interaction (drag, wheel, keys, role="slider").
  */
 import { angleFor, arcPath, polar } from '../lib/knob-arc.js'
 

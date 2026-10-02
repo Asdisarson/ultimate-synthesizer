@@ -170,6 +170,16 @@
 
 /* ---------- Knob face ---------- */
 
+/* The slider box is exactly the face, so the focus ring is a circle around it. */
+.knob {
+  width: var(--knob-size);
+  height: var(--knob-size);
+  border-radius: 50%;
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+}
+
 .knob-face {
   display: block;
   width: var(--knob-size);

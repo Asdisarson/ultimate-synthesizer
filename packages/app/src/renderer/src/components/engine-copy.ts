@@ -4,7 +4,7 @@
  * pushes the macro target (drawn as the ring around that knob).
  */
 import type { EngineDef, EngineId } from '@usyn/sc-core/engines'
-import { toNorm } from '../lib/param-display.js'
+import { toNorm } from '../lib/param-math.js'
 
 export const ENGINE_DESCRIPTIONS: Readonly<Record<EngineId, string>> = {
   subtractive: 'Two detuned oscillators and a sub, shaped by a resonant low-pass filter.',

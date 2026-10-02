@@ -52,6 +52,38 @@ describe('adsrPoints', () => {
     }
   })
 
+  it('reads a non-finite stage time as zero, so one bad value cannot blank the drawing', () => {
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      for (const stage of ['attack', 'decay', 'release'] as const) {
+        const drawn = adsrPoints({ ...env, [stage]: bad }, box)
+        expect(drawn).toEqual(adsrPoints({ ...env, [stage]: 0 }, box))
+      }
+    }
+  })
+
+  it('stays in bounds with monotonic x across the whole knob range', () => {
+    // Every stage at the catalog's extremes (1 ms … 20 s), sustain 0..1.
+    const times = [0, 0.001, 0.01, 0.1, 1, 10, 20]
+    for (const attack of times) {
+      for (const decay of times) {
+        for (const release of times) {
+          for (const sustain of [0, 0.5, 1]) {
+            const drawn = adsrPoints({ attack, decay, sustain, release }, box)
+            for (let i = 1; i < drawn.length; i++) {
+              expect(drawn[i]?.x).toBeGreaterThanOrEqual(drawn[i - 1]?.x ?? Number.NaN)
+            }
+            for (const point of drawn) {
+              expect(point.x).toBeGreaterThanOrEqual(4)
+              expect(point.x).toBeLessThanOrEqual(236)
+              expect(point.y).toBeGreaterThanOrEqual(4)
+              expect(point.y).toBeLessThanOrEqual(76)
+            }
+          }
+        }
+      }
+    }
+  })
+
   it('clamps sustain to 0..1', () => {
     const loud = adsrPoints({ ...env, sustain: 3 }, box)
     expect(loud[2]?.y).toBe(4)

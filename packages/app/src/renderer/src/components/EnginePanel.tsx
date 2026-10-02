@@ -24,9 +24,17 @@ const MAX_GAP_PX = 24
 export const EnginePanel = memo(function EnginePanel({ engine }: { engine: EngineDef }) {
   useRenderCount('panel')
   const [presetName, setPresetName] = useState<string | null>(null)
+  // Knob turns, on top of the preset. Local to the panel and never sent to the
+  // engine: the UI store (#26) and the live panel (#27) take this over.
+  const [edits, setEdits] = useState<Readonly<Record<string, number>>>({})
   const preset = engine.presets.find((p) => p.name === presetName)
-  const values = preset ? presetParams(engine, preset) : defaultParams(engine)
+  const values = { ...(preset ? presetParams(engine, preset) : defaultParams(engine)), ...edits }
   const paramValue = (param: ParamDef) => values[param.id] ?? param.default
+  const selectPreset = (name: string | null) => {
+    setPresetName(name)
+    setEdits({})
+  }
+  const editParam = (id: string, value: number) => setEdits((prev) => ({ ...prev, [id]: value }))
   const layout = panelLayout(engine)
 
   const macroTarget = engine.macro.target
@@ -55,7 +63,7 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
           <h2 id="engine-title">{engine.label}</h2>
           <p>{ENGINE_DESCRIPTIONS[engine.id]}</p>
         </div>
-        <PresetBar engine={engine} selected={presetName} onSelect={setPresetName} />
+        <PresetBar engine={engine} selected={presetName} onSelect={selectPreset} />
       </header>
 
       {layout.hasSample && (
@@ -98,6 +106,7 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
                     key={param.id}
                     param={param}
                     value={paramValue(param)}
+                    onChange={(value) => editParam(param.id, value)}
                     mod={modFor(param)}
                   />
                 ))}

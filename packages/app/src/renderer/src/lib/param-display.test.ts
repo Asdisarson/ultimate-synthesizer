@@ -1,36 +1,12 @@
 import { getEngine, type ParamDef } from '@usyn/sc-core/engines'
 import { describe, expect, it } from 'vitest'
-import { formatParamValue, isBipolar, noteName, toNorm, zeroNorm } from './param-display.js'
+import { formatParamValue, isBipolar, noteName, zeroNorm } from './param-display.js'
 
 function paramOf(engineId: Parameters<typeof getEngine>[0], id: string): ParamDef {
   const param = getEngine(engineId).params.find((p) => p.id === id)
   if (!param) throw new Error(`no param ${engineId}.${id}`)
   return param
 }
-
-describe('toNorm', () => {
-  it('maps a linear param onto 0..1', () => {
-    const sub = paramOf('subtractive', 'sub')
-    expect(toNorm(sub, 0)).toBe(0)
-    expect(toNorm(sub, 0.25)).toBeCloseTo(0.25)
-    expect(toNorm(sub, 1)).toBe(1)
-  })
-
-  it('maps an exp param geometrically', () => {
-    const cutoff = paramOf('subtractive', 'cutoff') // 30..18000
-    expect(toNorm(cutoff, 30)).toBe(0)
-    expect(toNorm(cutoff, 18_000)).toBeCloseTo(1)
-    // The geometric midpoint sits at the knob's centre.
-    expect(toNorm(cutoff, Math.sqrt(30 * 18_000))).toBeCloseTo(0.5)
-  })
-
-  it('clamps out-of-range and non-finite values', () => {
-    const cutoff = paramOf('subtractive', 'cutoff')
-    expect(toNorm(cutoff, 5)).toBe(0)
-    expect(toNorm(cutoff, 40_000)).toBe(1)
-    expect(toNorm(cutoff, Number.NaN)).toBe(0)
-  })
-})
 
 describe('bipolar params', () => {
   it('are the ones whose range straddles zero, except dB trims', () => {
@@ -68,6 +44,25 @@ describe('formatParamValue', () => {
     expect(fmt('subtractive', 'cutoff', 900)).toBe('900 Hz')
     expect(fmt('subtractive', 'cutoff', 30)).toBe('30.0 Hz')
     expect(fmt('wavetable', 'lfoRate', 0.5)).toBe('0.50 Hz')
+  })
+
+  it('picks the frequency band from the value as it rounds, so a band edge never shows twice', () => {
+    expect(fmt('subtractive', 'cutoff', 9999)).toBe('10.0 kHz')
+    expect(fmt('subtractive', 'cutoff', 9994)).toBe('9.99 kHz')
+    expect(fmt('subtractive', 'cutoff', 999.6)).toBe('1.00 kHz')
+    expect(fmt('subtractive', 'cutoff', 999.4)).toBe('999 Hz')
+    expect(fmt('subtractive', 'cutoff', 99.96)).toBe('100 Hz')
+    expect(fmt('wavetable', 'lfoRate', 9.996)).toBe('10.0 Hz')
+    expect(fmt('wavetable', 'lfoRate', 9.99)).toBe('9.99 Hz')
+  })
+
+  it('picks the time band from the value as it rounds', () => {
+    expect(fmt('subtractive', 'release', 9.999)).toBe('10.0 s')
+    expect(fmt('subtractive', 'release', 9.99)).toBe('9.99 s')
+    expect(fmt('subtractive', 'release', 0.9996)).toBe('1.00 s')
+    expect(fmt('subtractive', 'release', 0.999)).toBe('999 ms')
+    expect(fmt('subtractive', 'attack', 0.00996)).toBe('10 ms')
+    expect(fmt('subtractive', 'attack', 0.0099)).toBe('9.9 ms')
   })
 
   it('formats times in ms below a second', () => {
