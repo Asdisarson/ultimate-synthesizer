@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { analyzeWavData, type WavAnalysis } from '../audio/analyze.js'
+import { fft } from '../audio/fft.js'
 import type { SpectralSummary } from '../audio/spectrum.js'
 import { decodeWav, type WavData } from '../audio/wav.js'
 import { OscUdpPort } from '../osc/udp.js'
@@ -15,8 +16,8 @@ import { EngineRack, midiToFreq, type RackVoice } from './rack.js'
  * (SC_INTEGRATION=1), one boot for the file. Its signature: phase modulation at
  * a whole-number ratio keeps every sideband on a harmonic of the note, while
  * the index widens the spectrum — and no setting leaves a DC offset on the
- * output. Sound: one voice at a time, A3 at velocity 64 (amp ≈ 0.15), about
- * 20 s in all.
+ * output or drives the feedback modulator into Nyquist hash. Sound: one voice
+ * at a time at velocity 64 (amp ≈ 0.15), A3 except one A1, about 22 s in all.
  */
 
 let dir: string
@@ -28,7 +29,8 @@ let probe: ScServer
 
 /** A3: above the ~150 Hz floor where the analyzer's harmonicity is reliable (#8). */
 const A3 = 57
-const F0 = midiToFreq(A3)
+/** A1, 55 Hz: at ratio 0.25 a 13.75 Hz modulator — the slower it is, the less margin SinOscFB has. */
+const A1 = 33
 
 /** A steady patch: ratio 1, no feedback, a constant index (no index envelope), full sustain. */
 const STEADY = {
@@ -101,15 +103,15 @@ function voicesUntil(
 }
 
 /**
- * Hold A3 at velocity 64 on `source` while `body` runs, then release it and
+ * Hold `note` at velocity 64 on `source` while `body` runs, then release it and
  * wait for its /n_end — so a voice that never frees itself fails the test.
  */
-async function holding<T>(source: string, body: () => Promise<T>): Promise<T> {
-  expect(rack.noteOn(A3, 64, source)).not.toBeNull()
+async function holding<T>(source: string, body: () => Promise<T>, note = A3): Promise<T> {
+  expect(rack.noteOn(note, 64, source)).not.toBeNull()
   try {
     return await body()
   } finally {
-    rack.noteOff(A3, source)
+    rack.noteOff(note, source)
     await voicesUntil((voices) => voices.every((voice) => voice.source !== source))
   }
 }
@@ -117,6 +119,7 @@ async function holding<T>(source: string, body: () => Promise<T>): Promise<T> {
 interface Take {
   readonly analysis: WavAnalysis
   readonly spectrum: SpectralSummary
+  readonly wav: WavData
   /**
    * Channel 0's mean over its peak: the DC share of the output. The analyzer's
    * spectrum drops the DC bin, so this is the only metric that sees an offset.
@@ -125,23 +128,50 @@ interface Take {
 }
 
 /** One second of the master output, analyzed against the note's known f0. */
-async function take(name: string): Promise<Take> {
+async function take(name: string, note = A3): Promise<Take> {
   // scsynth handles commands in arrival order, so a probe round trip proves the
   // rack's /n_set is in place before the recorder (via sclang) starts.
   await probe.sync()
   const { path } = await session.record({ seconds: 1, name })
   const buf = await readFile(path)
-  const data = decodeWav(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength))
+  const wav = decodeWav(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength))
   // record() analyzes without an f0, which leaves harmonicity and evenOddRatio null.
-  const analysis = analyzeWavData(data, { f0Hz: F0 })
+  const analysis = analyzeWavData(wav, { f0Hz: midiToFreq(note) })
   expect(analysis.silent).toBe(false)
   expect(analysis.clipped).toBe(false)
   expect(analysis.spectrum).toBeDefined()
   return {
     analysis,
     spectrum: analysis.spectrum as SpectralSummary,
-    dcRatio: channelZeroDcRatio(data),
+    wav,
+    dcRatio: channelZeroDcRatio(wav),
   }
+}
+
+/**
+ * Channel 0's share of its power at or above `hz`, over half-overlapping
+ * 4096-point Hann frames. SinOscFB's hunting puts its power at 20–24 kHz.
+ */
+function highBandShare({ wav }: Take, hz: number): number {
+  const size = 4096
+  const firstBin = Math.ceil(hz / (wav.sampleRate / size))
+  let high = 0
+  let total = 0
+  for (let start = 0; start + size <= wav.frames; start += size / 2) {
+    const re = new Float64Array(size)
+    const im = new Float64Array(size)
+    for (let i = 0; i < size; i++) {
+      const hann = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / size)
+      re[i] = (wav.samples[(start + i) * wav.channels] as number) * hann
+    }
+    fft(re, im)
+    for (let k = 1; k <= size / 2; k++) {
+      const power = (re[k] as number) ** 2 + (im[k] as number) ** 2
+      total += power
+      if (k >= firstBin) high += power
+    }
+  }
+  return total > 0 ? high / total : 0
 }
 
 /** Channel 0's mean / peak; the samples are interleaved, so it strides by the channel count. */
@@ -220,17 +250,37 @@ describe('the FM engine through the EngineRack (real SuperCollider)', () => {
     expect(metric(two.spectrum.harmonicity)).toBeGreaterThanOrEqual(0.8)
   })
 
-  it('feedback bends the modulator from a sine toward a saw: at index 1, full feedback widens the spread ≥ 2×', async () => {
-    rack.setParams({ index: 1 })
+  it('feedback bends the modulator from a sine toward a saw: at index 2, full feedback widens the spread ≥ 2×', async () => {
     const [plain, fed] = await holding('feedback', async () => {
       const sine = await take('fm-feedback-0')
       rack.setParams({ feedback: 1 })
       return [sine, await take('fm-feedback-1')]
     })
-    rack.setParams({ index: STEADY.index, feedback: STEADY.feedback })
+    rack.setParams({ feedback: STEADY.feedback })
     expect(metric(fed.spectrum.spreadHz) / metric(plain.spectrum.spreadHz)).toBeGreaterThanOrEqual(
       2,
     )
+  })
+
+  // SinOscFB feeds its last sample straight back into its phase. Past 1 rad
+  // that loop period-doubles into a tone at the sample rate's Nyquist — hash,
+  // not the saw the knob promises — and the wider the excursion, the more power
+  // goes there. A fresh note per case: the voice never sees a knob move.
+  it('full feedback stays out of SinOscFB’s hunting at A3 (ratio 1, index 2): < 1% of channel 0’s power at ≥ 12 kHz, harmonicity ≥ 0.9', async () => {
+    rack.setParams({ feedback: 1 })
+    const fed = await holding('feedback-max-a3', () => take('fm-feedback-max-a3'))
+    rack.setParams({ feedback: STEADY.feedback })
+    expect(highBandShare(fed, 12_000)).toBeLessThan(0.01)
+    expect(metric(fed.spectrum.harmonicity)).toBeGreaterThanOrEqual(0.9)
+  })
+
+  it('full feedback stays out of SinOscFB’s hunting on the slowest modulator, A1 at ratio 0.25 (index 2): < 1% of channel 0’s power at ≥ 12 kHz', async () => {
+    // 13.75 Hz: the one-sample loop is least damped on a slow modulator. No
+    // harmonicity check: it is unreliable below ~150 Hz (#8).
+    rack.setParams({ ratio: 0.25, feedback: 1 })
+    const fed = await holding('feedback-max-a1', () => take('fm-feedback-max-a1', A1), A1)
+    rack.setParams({ ratio: STEADY.ratio, feedback: STEADY.feedback })
+    expect(highBandShare(fed, 12_000)).toBeLessThan(0.01)
   })
 
   it('the index envelope decays the brightness without ending the note', async () => {
@@ -271,7 +321,8 @@ describe('the FM engine through the EngineRack (real SuperCollider)', () => {
 
   it('full feedback puts no DC on the output: channel 0 mean < 1% of its peak', async () => {
     // A saw-like modulator breaks the odd symmetry that keeps sine-on-sine PM at
-    // zero mean: without the voice's DC blocker this reads 13% (defs/fm.ts).
+    // zero mean: without the voice's DC blocker this reads 2.9% (defs/fm.ts).
+    // Index 2 is near that offset's peak: offline, index 3 gives ≈ 1.2%.
     rack.setParams({ feedback: 1 })
     const fed = await holding('feedback-dc', () => take('fm-feedback-dc'))
     rack.setParams({ feedback: STEADY.feedback })

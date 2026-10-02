@@ -330,7 +330,7 @@ export const ENGINES: readonly EngineDef[] = [
           index: 8,
           indexEnv: 0.3,
           modDecay: 0.4,
-          feedback: 0.6,
+          feedback: 0.99, // ≈ 0.94 rad (defs/fm.ts scales the knob to 0–0.95 rad)
           attack: 0.005,
           decay: 0.5,
           sustain: 0.6,

@@ -219,6 +219,14 @@ describe('the FM body', () => {
     expect(FM_BODY).toMatch(/var carrier = LeakDC\.ar\(SinOsc\.ar\(pitch, [^;]*\), 0\.999\);/)
     expect(FM_BODY).toMatch(/Pan2\.ar\(carrier \* env/)
   })
+
+  it('tops the feedback knob out at 0.95 rad, under the 1 rad where SinOscFB starts hunting at Nyquist', () => {
+    // SC 3.14.1, the slowest reachable modulator (MIDI 0 bent down, ratio
+    // 0.25: 1.82 Hz): 1.00 rad is clean, 1.01 rad already puts 0.26% of the
+    // power at ≥ 20 kHz. The integration tests' notes sit far enough from that
+    // edge that 1.0 would pass them, so this pins the margin.
+    expect(FM_BODY).toMatch(/var modulator = SinOscFB\.ar\(pitch \* ratio, feedback \* 0\.95\);/)
+  })
 })
 
 describe('the additive body', () => {
