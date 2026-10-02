@@ -28,7 +28,9 @@
  *                  then gone after scsynth's /n_end) in both the renderer and a
  *                  WS client, and so does a zero-gap tap (noteOn + noteOff in
  *                  one tick) and a WS playNotes of a 1 ms note — the WS client
- *                  gets no meter frames while the renderer does; window.open is
+ *                  gets no meter frames while the renderer does; the wavetable
+ *                  engine becomes playable (its tables built over the session's
+ *                  buffer commands); window.open is
  *                  denied and navigation away is cancelled; quit by
  *                  app-instance.mjs's teardown, every pid it
  *                  recorded (the app, its tree, pids.json's SC) is gone with none
@@ -830,6 +832,21 @@ async function driveVoices(instance) {
       'auto-boot: meter frames reach the renderer but never the WS (MCP) client',
       rendererMeters > 0 && wsMeters === 0,
       `renderer ${rendererMeters}, WS ${wsMeters} (of ${client.events.length} WS event frames)`,
+    )
+
+    // The wavetable engine plays only once the rack has built this scsynth's
+    // tables (/b_alloc + /b_gen) over the session's buffer commands; until
+    // then, or if that install failed, the rack lists it as unavailable.
+    const listUnavailable = `window.usyn.invoke('sc:engine', { op: 'list' }).then((r) => JSON.stringify(r.state.unavailable))`
+    const tablesBuilt = await waitFor(
+      app,
+      `${listUnavailable}.then((u) => ('wavetable' in JSON.parse(u) ? null : u))`,
+      CALL_TIMEOUT_MS,
+    )
+    driveCheck(
+      'auto-boot: the wavetable engine is playable — the app built its tables over the session’s buffer commands',
+      tablesBuilt !== null,
+      `unavailable ${tablesBuilt ?? (await app.eval(listUnavailable).catch((err) => String(err)))}`,
     )
   } finally {
     await app.eval(`window.usyn.invoke('sc:engine', { op: 'allNotesOff' })`).catch(() => {})

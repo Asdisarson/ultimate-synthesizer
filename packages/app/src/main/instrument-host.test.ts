@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   engineGroupId,
+  type OscMessage,
   RACK_EVENT_WINDOW_MS,
   RELEASE_GATE,
   ScSession,
@@ -33,6 +34,13 @@ class FakeSession extends TypedEmitter<ScSessionEvents> implements HostSession {
       this.#assertReady(),
   )
   nSet = vi.fn((_nodeId: number, _params: Record<string, number>) => this.#assertReady())
+  /** Every buffer command the rack sent (the wavetable install), in order. */
+  readonly buffers: OscMessage[] = []
+  /** Like ScSession: settles as on an instant `/done`, and rejects unless ready. */
+  bufferCommand = vi.fn(async (msg: OscMessage, _timeoutMs?: number) => {
+    this.#assertReady()
+    this.buffers.push(msg)
+  })
 
   #assertReady(): void {
     if (this.state !== 'ready') throw new Error(`session is ${this.state}, not ready`)
@@ -521,6 +529,45 @@ describe('InstrumentHost engine commands', () => {
 
     expect(first.session.sNew).not.toHaveBeenCalled()
     expect(second.session.sNew).toHaveBeenCalledOnce()
+    await host.dispose()
+  })
+
+  it('builds the wavetables on every ready session through its bufferCommand, so the wavetable engine plays in the app', async () => {
+    // The tables live in scsynth's buffers: each new session (a crash-reboot's
+    // too) needs its own eight, sent over the session's buffer-command path.
+    const tableCommands = Array.from({ length: 8 }, (_, i) => 256 + i).flatMap((bufnum) => [
+      `/b_alloc ${bufnum}`,
+      `/b_gen ${bufnum}`,
+    ])
+    const sent = (session: FakeSession) => session.buffers.map((m) => `${m.address} ${m.args[0]}`)
+    const first = controlledBoot()
+    const second = controlledBoot()
+    const createSession = vi
+      .fn()
+      .mockImplementationOnce(first.createSession)
+      .mockImplementationOnce(second.createSession)
+    const host = new InstrumentHost({ createSession })
+    const booted = host.boot()
+    await first.attached
+    first.succeed()
+    await booted
+
+    await vi.waitFor(() => expect(sent(first.session)).toEqual(tableCommands))
+    const { state } = await host.engine({ op: 'select', engine: 'wavetable' })
+    expect(state.unavailable.wavetable).toBeUndefined()
+    await host.engine({ op: 'noteOn', note: 57, velocity: 80, source: 'typing' })
+    const [def, , , target, params] = first.session.sNew.mock.calls.at(-1) ?? []
+    expect(def).toBe('usyn-wavetable')
+    expect(target).toBe(engineGroupId('wavetable'))
+    expect(params).toMatchObject({ tableBase: 256, numTables: 8 })
+
+    first.session.setState('crashed')
+    const rebooted = host.boot()
+    await second.attached
+    second.succeed()
+    await rebooted
+    await vi.waitFor(() => expect(sent(second.session)).toEqual(tableCommands))
+    expect(sent(first.session)).toEqual(tableCommands)
     await host.dispose()
   })
 

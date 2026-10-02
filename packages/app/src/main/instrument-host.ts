@@ -21,8 +21,10 @@ interface InstrumentHostEvents {
 
 /**
  * The slice of ScSession the host drives — the seam tests inject a fake
- * through. It is also the engine rack's port (notes and knobs go straight to
- * scsynth over the session's OSC fast path).
+ * through. It is also the engine rack's port: notes and knobs go straight to
+ * scsynth over the session's OSC fast path, and so do the buffer commands
+ * (`bufferCommand`, settled by scsynth's `/done` or `/fail`) with which the
+ * rack builds each new session's wavetables.
  */
 export interface HostSession extends RackPort {
   readonly state: SessionState
