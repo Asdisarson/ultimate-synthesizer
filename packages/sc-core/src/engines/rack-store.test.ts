@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { OscMessage } from '../osc/types.js'
 import { MonotonicAllocator } from '../server/allocators.js'
 import { ENGINES_GROUP } from '../server/layout.js'
 import type { RecordingResult, ScSessionEvents, SessionState } from '../session.js'
@@ -38,6 +39,9 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   record(): Promise<RecordingResult> {
     return Promise.reject(new Error('no recorder in this fake'))
   }
+
+  /** The rack's default wavetable install: every buffer command settles as on an instant `/done`. */
+  async bufferCommand(_msg: OscMessage): Promise<void> {}
 
   spawns() {
     return this.sent.filter((s): s is Extract<Sent, { op: '/s_new' }> => s.op === '/s_new')
