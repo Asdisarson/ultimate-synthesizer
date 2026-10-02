@@ -18,7 +18,9 @@
  *                  mirrored to the renderer and to a WS (MCP-style) client, a WS
  *                  engine command and a namespaced setParams are mirrored back
  *                  to the renderer, and the preload refuses channels outside
- *                  its allowlist. Then a setting changed immediately before the
+ *                  its allowlist. A reloaded window starts from main's
+ *                  snapshot (the engine an MCP client selected before the
+ *                  reload, which no later event carries). Then a setting changed immediately before the
  *                  quit must be on disk afterwards: with no SC to dispose, the
  *                  app exits well inside the settings writer's 250 ms debounce,
  *                  so only will-quit's flush saves it.
@@ -28,7 +30,8 @@
  *                  then gone after scsynth's /n_end) in both the renderer and a
  *                  WS client, and so does a zero-gap tap (noteOn + noteOff in
  *                  one tick) and a WS playNotes of a 1 ms note — the WS client
- *                  gets no meter frames while the renderer does; the wavetable
+ *                  gets no meter frames while the renderer does, and there they
+ *                  re-render the meter bars but never the engine panel; the wavetable
  *                  engine becomes playable (its tables built over the session's
  *                  buffer commands); window.open is
  *                  denied and navigation away is cancelled; quit by
@@ -492,6 +495,7 @@ async function drive(instance) {
   )
 
   await driveEngineChannel(instance)
+  await driveSnapshotReload(instance)
 
   phase = 'drive: second launch'
   const portFileBefore = await readFile(paths.portFile, 'utf8')
@@ -709,6 +713,86 @@ async function driveEngineChannel(instance) {
     await app.eval(`window.usyn.invoke('sc:engine', { op: 'select', engine: 'subtractive' })`)
     client.close()
   }
+}
+
+/** The rail's active engine label, as a page expression. */
+const ACTIVE_RAIL_LABEL = `document.querySelector('.rail-item[aria-current="true"] .rail-label')?.textContent`
+
+/** Poll a page expression across a reload (an eval in a page going away throws): its value, or null. */
+async function waitAcrossReload(app, expression, timeoutMs) {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const value = await app.eval(expression).catch(() => null)
+    if (value) return value
+    if (Date.now() >= deadline) return null
+    await sleep(100)
+  }
+}
+
+/**
+ * A window mirrors main from a snapshot (#26): it subscribes, reads the
+ * snapshot, then applies only newer events. A reload is a new window on a
+ * running instrument: it must come back on the engine an MCP client selected
+ * before it, though no event after the reload carries that — only the
+ * snapshot can. Leaves the subtractive engine active, as it started.
+ */
+async function driveSnapshotReload(instance) {
+  const { app, paths } = instance
+  phase = 'drive: snapshot after a reload'
+  const client = await controlClient(paths.lockfile)
+  try {
+    await client.request('engine', { op: 'select', engine: 'granular' })
+    const before = await waitFor(
+      app,
+      `${ACTIVE_RAIL_LABEL} === 'Granular' && ${ACTIVE_RAIL_LABEL}`,
+      CALL_TIMEOUT_MS,
+    )
+    await app.eval('window.__smokeOldPage = true; setTimeout(() => location.reload(), 0); true')
+    const after = await waitAcrossReload(
+      app,
+      `window.__smokeOldPage !== true && document.querySelectorAll('.rail-item').length === 7 && (${ACTIVE_RAIL_LABEL} ?? 'none')`,
+      CALL_TIMEOUT_MS,
+    )
+    const errors = await app.errors()
+    driveCheck(
+      'drive: a reloaded window starts from main’s snapshot — on the engine an MCP client selected before it, no renderer errors (#26)',
+      before === 'Granular' && after === 'Granular' && errors?.length === 0,
+      `rail before the reload ${JSON.stringify(before)}, after ${JSON.stringify(after)}, errors ${JSON.stringify(errors)}`,
+    )
+  } finally {
+    await client.request('engine', { op: 'select', engine: 'subtractive' })
+    client.close()
+  }
+}
+
+/**
+ * Meter frames (20 Hz) re-render the meter bars and nothing else (#26): the
+ * stores keep them out of the knob tree, so the engine panel's render count
+ * (window.__usynRenders, counted per commit) stays put while the bars' climbs.
+ * The master is at −90 dB here, so the frames are silence: what is checked is
+ * that each one reaches the bars, not how far they swing.
+ */
+async function driveMeters(instance) {
+  const { app } = instance
+  phase = 'auto-boot: meters re-render alone'
+  const before = await app.eval('({ ...window.__usynRenders })')
+  const after = await waitFor(
+    app,
+    `(() => {
+      const renders = window.__usynRenders ?? {}
+      return (renders.meters ?? 0) - ${before?.meters ?? 0} >= 20 ? { ...renders } : null
+    })()`,
+    CALL_TIMEOUT_MS,
+  )
+  const errors = await app.errors()
+  driveCheck(
+    'auto-boot: 20 Hz meter frames re-render the meter bars (20+ times) but never the engine panel; no renderer errors (#26)',
+    (before?.panel ?? 0) >= 1 &&
+      after !== null &&
+      after.panel === before.panel &&
+      errors?.length === 0,
+    `renders before ${JSON.stringify(before)}, after ${JSON.stringify(after)}, errors ${JSON.stringify(errors)}`,
+  )
 }
 
 /**
@@ -1172,6 +1256,7 @@ async function autoBoot(instance) {
   await app.screenshot(readyScreenshotPath)
 
   await driveVoices(instance)
+  await driveMeters(instance)
   await driveTyping(instance)
 
   phase = 'auto-boot: window.open'
