@@ -53,7 +53,7 @@ beforeAll(async () => {
   rack.setParams(STEADY)
   session = await ScSession.create({
     runDir: join(dir, 'run'),
-    recordingsDir: join(dir, 'recordings'),
+    audioDir: join(dir, 'audio'),
   })
   rack.attach(session)
   probeSocket = new OscUdpPort()
