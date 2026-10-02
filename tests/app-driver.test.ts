@@ -447,6 +447,39 @@ describe('AppDriver — a renderer or endpoint that stops answering', () => {
   })
 })
 
+describe('AppDriver — crashRenderer', () => {
+  it('sends Page.crash after enabling Inspector, and resolves true on Inspector.targetCrashed without waiting for a reply', async () => {
+    fake.handlers['Page.crash'] = () => {
+      // Like Chromium: the renderer dies, so Page.crash is never answered.
+      setTimeout(() => fake.emit('Inspector.targetCrashed', {}), 20)
+      return NO_REPLY
+    }
+    const app = await connect()
+    const started = Date.now()
+    await expect(app.crashRenderer(2_000)).resolves.toBe(true)
+    expect(Date.now() - started).toBeLessThan(1_000)
+    expect(fake.methods()).toEqual(['Page.enable', 'Inspector.enable', 'Page.crash'])
+  })
+
+  it('resolves true when the page socket closes instead', async () => {
+    fake.handlers['Page.crash'] = () => {
+      setTimeout(() => fake.dropConnections(), 20)
+      return NO_REPLY
+    }
+    const app = await connect()
+    await expect(app.crashRenderer(2_000)).resolves.toBe(true)
+  })
+
+  it('resolves false at its deadline when the renderer neither crashes nor goes away', async () => {
+    fake.handlers['Page.crash'] = () => NO_REPLY
+    const app = await connect()
+    const { ms } = await settle(app.crashRenderer(300))
+    await expect(app.crashRenderer(300)).resolves.toBe(false)
+    expect(ms).toBeGreaterThanOrEqual(290)
+    expect(ms).toBeLessThan(1_000)
+  })
+})
+
 describe('keyEvents', () => {
   it.each([
     ['KeyA', { key: 'a', text: 'a', windowsVirtualKeyCode: 65 }],

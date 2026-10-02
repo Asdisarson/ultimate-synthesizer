@@ -100,6 +100,7 @@ class CdpSession {
   #nextId = 0
   #pending = new Map()
   #listeners = new Map()
+  #closeListeners = []
   #closed = false
   #callTimeoutMs
 
@@ -126,6 +127,7 @@ class CdpSession {
         pending.reject(closedError('during', pending.method))
       }
       this.#pending.clear()
+      for (const listener of this.#closeListeners.splice(0)) listener()
     })
   }
 
@@ -158,6 +160,12 @@ class CdpSession {
   /** Listen for a CDP event (a frame with a method and no id). */
   on(method, listener) {
     this.#listeners.set(method, [...(this.#listeners.get(method) ?? []), listener])
+  }
+
+  /** Called once the page socket closes — at once if it already has. */
+  onClose(listener) {
+    if (this.#closed) listener()
+    else this.#closeListeners.push(listener)
   }
 
   send(method, params = {}, timeoutMs = this.#callTimeoutMs) {
@@ -352,6 +360,29 @@ export class AppDriver {
   async key(code, action = 'press') {
     for (const event of keyEvents(code, action)) {
       await this.#cdp.send('Input.dispatchKeyEvent', event)
+    }
+  }
+
+  /**
+   * Crash the renderer process (CDP Page.crash), as a renderer bug or an OOM
+   * kill would — for stuck-note checks. Page.crash is never answered (the
+   * renderer dies first), so this waits for Chromium's Inspector.targetCrashed
+   * or the page socket closing: true, or false if neither comes in `timeoutMs`.
+   * The driver can do nothing more with the page afterwards.
+   */
+  async crashRenderer(timeoutMs = 5_000) {
+    let timer
+    const crashed = new Promise((resolvePromise) => {
+      this.#cdp.on('Inspector.targetCrashed', () => resolvePromise(true))
+      this.#cdp.onClose(() => resolvePromise(true))
+      timer = setTimeout(() => resolvePromise(false), timeoutMs)
+    })
+    await this.#cdp.send('Inspector.enable')
+    this.#cdp.send('Page.crash').catch(() => {})
+    try {
+      return await crashed
+    } finally {
+      clearTimeout(timer)
     }
   }
 

@@ -98,6 +98,8 @@ const NAVIGATION_SETTLE_MS = 1_000
 /** Not the default octave (4), so the file can only hold it if the change was saved. */
 const FLUSH_OCTAVE = 6
 const QUIT_MID_BOOT_LINE = '[usyn] quit while SC was booting; aborting the boot'
+/** Musical typing's voice source (renderer input/use-musical-typing.ts). */
+const TYPING_SOURCE = 'typing'
 /** The header's session pill label at data-state "ready" (Header.tsx SESSION_LABELS). */
 const READY_LABEL = 'Ready'
 const USAGE = 'usage: node scripts/app-smoke.mjs [--require-user-instance]'
@@ -854,6 +856,283 @@ async function driveVoices(instance) {
   }
 }
 
+/** A WS voices frame's typing voices, as `engine:note:state`. */
+function typingVoices(frame) {
+  return frame.data.voices
+    .filter((voice) => voice.source === TYPING_SOURCE)
+    .map((voice) => `${voice.engine}:${voice.note}:${voice.state}`)
+}
+
+/** Whether a voices frame holds a typing voice on `note`, in any state. */
+function holdsTypingNote(frame, note) {
+  return typingVoices(frame).some((voice) => voice.split(':')[1] === String(note))
+}
+
+/**
+ * Musical typing with SC up (the master is still at −90 dB: nothing is heard),
+ * through the real keyboard path — CDP key events into the window — and seen
+ * as the rack reports it to a WS (MCP) client: a key down is a held `typing`
+ * voice and its key up ends it; ⌘ going down releases a key still held; X / Z
+ * move the octave (the strip and the saved setting follow); the rail's engine
+ * is the one typing plays, whether the rail or the MCP selected it; the window
+ * losing focus or the page going hidden releases a key still held; and the
+ * Code drawer opens without taking focus
+ * (keys keep playing), its editor types instead of playing, Esc leaves the
+ * editor (keys play again) and a second Esc closes the drawer.
+ */
+async function driveTyping(instance) {
+  const { app, paths } = instance
+  phase = 'auto-boot: musical typing'
+  const client = await controlClient(paths.lockfile)
+  const frames = () => client.eventsOf('voices')
+  const mark = () => frames().length
+  /** A typing voice `entry` (engine:note:state) was reported after `from`. */
+  const sawVoice = (entry, from) =>
+    until(
+      () =>
+        frames()
+          .slice(from)
+          .some((frame) => typingVoices(frame).includes(entry)),
+      CALL_TIMEOUT_MS,
+    )
+  /** After `from`, a frame held `note`, and the latest frame holds no typing voice at all. */
+  const typingEnded = (note, from) =>
+    until(() => {
+      const later = frames().slice(from)
+      return (
+        later.some((frame) => holdsTypingNote(frame, note)) &&
+        typingVoices(later.at(-1)).length === 0
+      )
+    }, CALL_TIMEOUT_MS)
+  /** Down: a held voice; up: gone after its /n_end. */
+  const playKey = async (code, entry) => {
+    const from = mark()
+    await app.key(code, 'down')
+    const held = await sawVoice(entry, from)
+    await app.key(code, 'up')
+    const ended = await typingEnded(Number(entry.split(':')[1]), from)
+    return { held, ended }
+  }
+  const focused = () =>
+    app.eval(`(() => {
+      const el = document.activeElement
+      if (!el) return null
+      const tag = el.tagName.toLowerCase()
+      if (el.id) return tag + '#' + el.id
+      if (tag === 'button') return 'button "' + el.textContent.trim() + '"'
+      return el.className ? tag + '.' + String(el.className).split(' ')[0] : tag
+    })()`)
+  const drawerIs = (open) =>
+    waitFor(
+      app,
+      `document.querySelector('.code-drawer')?.dataset.open === '${open}'`,
+      CALL_TIMEOUT_MS,
+    )
+  const savedOctave = () =>
+    app.eval(`window.usyn.invoke('sc:getSettings').then((settings) => settings.qwertyOctave)`)
+  const activeEngineIs = (engine) =>
+    waitFor(
+      app,
+      `window.usyn.invoke('sc:getState').then((state) => state.activeEngine === '${engine}')`,
+      CALL_TIMEOUT_MS,
+    )
+  /** The rail marks `label` as the active engine. */
+  const railShows = (label) =>
+    waitFor(
+      app,
+      `document.querySelector('.rail-item[aria-current="true"] .rail-label')?.textContent === '${label}'`,
+      CALL_TIMEOUT_MS,
+    )
+
+  try {
+    const keyA = await playKey('KeyA', 'subtractive:60:held')
+    driveCheck(
+      'auto-boot: key KeyA down starts a typing note (C4 held, in the voices event) and up stops it',
+      keyA.held && keyA.ended,
+      JSON.stringify(keyA),
+    )
+
+    let from = mark()
+    await app.key('KeyS', 'down')
+    const sHeld = await sawVoice('subtractive:62:held', from)
+    await app.key('MetaLeft', 'down') // macOS drops keyups while ⌘ is held
+    const sReleased = await typingEnded(62, from)
+    await app.key('MetaLeft', 'up')
+    await app.key('KeyS', 'up')
+    driveCheck(
+      'auto-boot: ⌘ going down releases a typing key still held — before its keyup',
+      sHeld && sReleased,
+      JSON.stringify({ held: sHeld, releasedBeforeKeyup: sReleased }),
+    )
+
+    await app.key('KeyX', 'press')
+    const raised = await playKey('KeyA', 'subtractive:72:held')
+    const savedUp = await savedOctave()
+    const label = await app.eval(
+      `document.querySelector('.keyboard-strip .stepper-value')?.textContent ?? null`,
+    )
+    await app.key('KeyZ', 'press')
+    const savedBack = await savedOctave()
+    driveCheck(
+      'auto-boot: X moves typing up an octave (A plays C5, the strip reads C5, the setting is saved); Z moves it back',
+      raised.held && raised.ended && savedUp === 5 && label === 'C5' && savedBack === 4,
+      JSON.stringify({ ...raised, savedUp, label, savedBack }),
+    )
+
+    phase = 'auto-boot: musical typing — rail'
+    await app.clickText('Physical')
+    const selected = (await activeEngineIs('physical')) && (await railShows('Physical'))
+    from = mark()
+    await app.key('KeyD', 'down')
+    const onPhysical = await sawVoice('physical:64:held', from)
+    await app.key('KeyD', 'up')
+    const physicalEnded = await typingEnded(64, from)
+    driveCheck(
+      'auto-boot: a rail click selects the engine in main and typing plays it (Physical)',
+      selected === true && onPhysical && physicalEnded,
+      JSON.stringify({ selected, onPhysical, ended: physicalEnded }),
+    )
+
+    // The other way round: an MCP select moves the rail, and typing plays what it shows.
+    const mcpSelect = await client.request('engine', { op: 'select', engine: 'subtractive' })
+    const railFollowed = await railShows('Subtractive')
+    from = mark()
+    await app.key('KeyD', 'down')
+    const onSubtractive = await sawVoice('subtractive:64:held', from)
+    await app.key('KeyD', 'up')
+    const subtractiveEnded = await typingEnded(64, from)
+    driveCheck(
+      'auto-boot: an MCP (WS) select moves the rail back to Subtractive, and typing plays it',
+      mcpSelect.result?.state?.activeEngine === 'subtractive' &&
+        railFollowed === true &&
+        onSubtractive &&
+        subtractiveEnded,
+      JSON.stringify({ railFollowed, onSubtractive, ended: subtractiveEnded }),
+    )
+
+    phase = 'auto-boot: musical typing — blur / hidden'
+    from = mark()
+    await app.key('KeyJ', 'down')
+    const jHeld = await sawVoice('subtractive:71:held', from)
+    await app.eval(`window.dispatchEvent(new Event('blur'))`)
+    const blurReleased = await typingEnded(71, from)
+    await app.key('KeyJ', 'up')
+    driveCheck(
+      'auto-boot: the window losing focus (blur) releases a typing key still held — before its keyup',
+      jHeld && blurReleased,
+      JSON.stringify({ held: jHeld, releasedBeforeKeyup: blurReleased }),
+    )
+
+    from = mark()
+    await app.key('KeyK', 'down')
+    const kHeld = await sawVoice('subtractive:72:held', from)
+    // Chromium fires visibilitychange at the document (it bubbles to the window).
+    await app.eval(`(() => {
+      Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
+      document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))
+      delete document.visibilityState
+      return document.visibilityState
+    })()`)
+    const hiddenReleased = await typingEnded(72, from)
+    await app.key('KeyK', 'up')
+    driveCheck(
+      'auto-boot: the page going hidden (visibilitychange) releases a typing key still held — before its keyup',
+      kHeld && hiddenReleased,
+      JSON.stringify({ held: kHeld, releasedBeforeKeyup: hiddenReleased }),
+    )
+
+    phase = 'auto-boot: musical typing — Code drawer'
+    await app.clickText('Code')
+    const opened = await drawerIs(true)
+    const focusOnOpen = await focused()
+    const whileOpen = await playKey('KeyF', 'subtractive:65:held')
+    driveCheck(
+      'auto-boot: the Code drawer opens without taking focus — keys keep playing notes',
+      opened === true && focusOnOpen !== 'textarea#eval-input' && whileOpen.held && whileOpen.ended,
+      JSON.stringify({ opened, focus: focusOnOpen, ...whileOpen }),
+    )
+
+    await app.clickText('SuperCollider code') // the editor's label: a real click into it
+    const focusInEditor = await focused()
+    from = mark()
+    await app.key('KeyG', 'press')
+    // A marker note sent after G's keydown: once the rack reports it, G had its chance.
+    await app.eval(
+      `window.usyn.invoke('sc:engine', { op: 'noteOn', note: 40, velocity: 1, source: '${TYPING_SOURCE}' })`,
+    )
+    const markerSeen = await sawVoice('subtractive:40:held', from)
+    await app.eval(
+      `window.usyn.invoke('sc:engine', { op: 'releaseSource', source: '${TYPING_SOURCE}' })`,
+    )
+    const gPlayed = frames()
+      .slice(from)
+      .some((frame) => holdsTypingNote(frame, 67))
+    const typed = await app.eval(`document.getElementById('eval-input')?.value ?? null`)
+    driveCheck(
+      'auto-boot: in the editor a key types instead of playing (G types "g", no note)',
+      focusInEditor === 'textarea#eval-input' && markerSeen && !gPlayed && typed === 'g',
+      JSON.stringify({ focus: focusInEditor, markerSeen, gPlayed, typed }),
+    )
+
+    await app.key('Escape', 'press')
+    const focusAfterEsc = await focused()
+    const stillOpen = await drawerIs(true)
+    const afterEsc = await playKey('KeyH', 'subtractive:69:held')
+    driveCheck(
+      'auto-boot: Esc leaves the editor with the drawer still open — keys play again',
+      focusAfterEsc !== 'textarea#eval-input' &&
+        stillOpen === true &&
+        afterEsc.held &&
+        afterEsc.ended,
+      JSON.stringify({ focus: focusAfterEsc, open: stillOpen, ...afterEsc }),
+    )
+
+    await app.key('Escape', 'press')
+    const closed = await drawerIs(false)
+    const focusAfterClose = await focused()
+    driveCheck(
+      'auto-boot: a second Esc (focus outside the editor) closes the drawer, focus back on the Code button',
+      closed === true && focusAfterClose === 'button "Code"',
+      JSON.stringify({ closed, focus: focusAfterClose }),
+    )
+  } finally {
+    await app.eval(`window.usyn.invoke('sc:engine', { op: 'allNotesOff' })`).catch(() => {})
+    client.close()
+  }
+}
+
+/**
+ * The renderer crashes while a key is held: no keyup will ever come, so main
+ * must release the renderer's notes itself (render-process-gone). Seen from a
+ * WS (MCP) client — the renderer is gone.
+ */
+async function driveRendererCrash(instance) {
+  const { app, paths } = instance
+  phase = 'auto-boot: renderer crash'
+  const client = await controlClient(paths.lockfile)
+  try {
+    const frames = () => client.eventsOf('voices')
+    await app.key('KeyJ', 'down')
+    const held = await until(
+      () => frames().some((frame) => typingVoices(frame).includes('subtractive:71:held')),
+      CALL_TIMEOUT_MS,
+    )
+    const crashAt = frames().length
+    const crashed = await app.crashRenderer(CALL_TIMEOUT_MS)
+    const released = await until(() => {
+      const later = frames().slice(crashAt)
+      return later.length > 0 && typingVoices(later.at(-1)).length === 0
+    }, CALL_TIMEOUT_MS)
+    driveCheck(
+      'auto-boot: the renderer crashes holding a key — main releases its typing note (render-process-gone), seen by a WS (MCP) client',
+      held && crashed && released,
+      JSON.stringify({ held, crashed, released }),
+    )
+  } finally {
+    client.close()
+  }
+}
+
 /** Auto-boot on launch: ready with no click, hardening, then SC gone after the quit. */
 async function autoBoot(instance) {
   const { app, paths } = instance
@@ -893,6 +1172,7 @@ async function autoBoot(instance) {
   await app.screenshot(readyScreenshotPath)
 
   await driveVoices(instance)
+  await driveTyping(instance)
 
   phase = 'auto-boot: window.open'
   const opened = await app.eval(`window.open('https://example.com/') === null`)
@@ -916,6 +1196,9 @@ async function autoBoot(instance) {
   phase = 'auto-boot: errors'
   const errors = await app.errors()
   driveCheck('auto-boot: no renderer errors', errors?.length === 0, JSON.stringify(errors))
+
+  // Last: the renderer is gone after this.
+  await driveRendererCrash(instance)
 }
 
 /** Quit once sclang and scsynth exist but SC is not ready: the boot is aborted, nothing leaks. */

@@ -34,9 +34,17 @@ left:
   note sent over `sc:engine` is a voice (held, released, gone after `/n_end`) in the renderer and
   a WS client, and so are a zero-gap tap (`noteOn` + `noteOff` sent in one tick, so the release
   reaches scsynth before the synth's first block) and a WS `playNotes` of a 1 ms note; the WS
-  client gets no meter frames while the renderer does; `window.open` and navigation away are
-  blocked. It quits through `app-instance.mjs teardown`, which must see every pid it
-  recorded gone with none SIGKILLed; its sclang and scsynth are gone.
+  client gets no meter frames while the renderer does. Musical typing through real key events:
+  `key KeyA down` is a held `typing` voice and `up` ends it; ⌘ going down releases a key still
+  held; X / Z move the octave (strip label and saved setting follow); a rail click selects the
+  engine typing plays (Physical), and an MCP (WS) select moves the rail back (Subtractive) and
+  typing follows; a window `blur` and a `visibilitychange` to hidden each release a key still
+  held; the Code drawer opens without taking focus (keys still play), its editor types instead of
+  playing, Esc leaves the editor (keys play again) and a second Esc closes the drawer.
+  `window.open` and navigation away are blocked. Last, the renderer is crashed (CDP `Page.crash`)
+  with a key held, and main must release that note. It quits through `app-instance.mjs
+  teardown`, which must see every pid it recorded gone with none SIGKILLed; its sclang and
+  scsynth are gone.
 - **quit-mid-boot**: quits while SC is still booting; the boot is aborted and no sclang/scsynth
   survives.
 
