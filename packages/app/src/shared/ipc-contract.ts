@@ -23,6 +23,15 @@ export const IPC_EVENT_CHANNEL = 'usyn:event'
 /** The app state main reports — the WS protocol's `appStateSchema`, so the two can't drift. */
 export type AppUiState = Readonly<AppState>
 
+/**
+ * Musical typing's octave range: the A key plays C of the octave (C4 = MIDI 60), so
+ * octave −1 starts at MIDI 0 and octave 8's top key (+16) is MIDI 124. Main validates
+ * `qwertyOctave` against it; the renderer clamps Z / X and the strip's −/+ to it.
+ */
+export const QWERTY_OCTAVE_MIN = -1
+export const QWERTY_OCTAVE_MAX = 8
+export const QWERTY_OCTAVE_DEFAULT = 4
+
 /** App-level preferences persisted by main (`settings.json` in the app-support dir). */
 export interface AppSettings {
   readonly version: 1

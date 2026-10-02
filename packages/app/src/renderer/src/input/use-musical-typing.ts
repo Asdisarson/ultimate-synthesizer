@@ -1,0 +1,186 @@
+/**
+ * Musical typing (D3): the computer keyboard plays the active engine. One set
+ * of window listeners turns key events into engine commands on the `typing`
+ * source — the same `sc:engine` channel MIDI and the MCP use.
+ *
+ * Stuck-note safety (D13): a key's keyup is always honoured, wherever focus is
+ * and whatever modifier is down; and every typing note is released at once
+ * when keyups can no longer be trusted to arrive — ⌘ goes down (macOS drops
+ * the keyups of keys let go while ⌘ is held), the window loses focus, the page
+ * is hidden, or the listeners are detached.
+ */
+import type { EngineCommandInput } from '@usyn/sc-core/engines'
+import { useEffect, useLayoutEffect, useRef } from 'react'
+import { usyn } from '../usyn-client.js'
+import { HeldNotes } from './held-notes.js'
+import { octaveStep, QWERTY_VELOCITY, qwertyNote, stepOctave } from './qwerty.js'
+
+/** The voice manager's owner for every musical-typing note. */
+export const TYPING_SOURCE = 'typing'
+
+/** Opt-out marker: keys pressed inside an element carrying it type, not play. */
+export const TYPING_ZONE_SELECTOR = '[data-typing-zone]'
+
+/** Inputs that take no text: letters never type into them, so keys keep playing. */
+const NON_TEXT_INPUT_TYPES = new Set([
+  'button',
+  'checkbox',
+  'color',
+  'file',
+  'hidden',
+  'image',
+  'radio',
+  'range',
+  'reset',
+  'submit',
+])
+
+/** The KeyboardEvent fields the handlers read. */
+interface KeyFields {
+  readonly code: string
+  readonly key: string
+  readonly repeat: boolean
+  readonly metaKey: boolean
+  readonly ctrlKey: boolean
+  readonly altKey: boolean
+}
+
+/** Duck-typed so the predicate runs on DOM elements and on test stand-ins alike. */
+interface FocusedElement {
+  readonly tagName?: string
+  readonly type?: string
+  readonly isContentEditable?: boolean
+  closest?(selector: string): unknown
+}
+
+/**
+ * Where letters are text, not notes: text fields (a textarea, a text-like
+ * input, contenteditable) and anything inside `[data-typing-zone]`. A select,
+ * the fader and buttons are not — keys keep playing there (and a select never
+ * gets the key for its type-ahead, so playing can't change a preset).
+ */
+export function isTypingZone(target: unknown): boolean {
+  if (typeof target !== 'object' || target === null) return false
+  const element = target as FocusedElement
+  if (typeof element.closest === 'function' && element.closest(TYPING_ZONE_SELECTOR)) return true
+  if (element.isContentEditable === true) return true
+  const tag = element.tagName?.toUpperCase()
+  if (tag === 'TEXTAREA') return true
+  if (tag === 'INPUT') return !NON_TEXT_INPUT_TYPES.has((element.type || 'text').toLowerCase())
+  return false
+}
+
+function isMetaKey(event: KeyFields): boolean {
+  return (
+    event.metaKey || event.key === 'Meta' || event.code === 'MetaLeft' || event.code === 'MetaRight'
+  )
+}
+
+export interface MusicalTypingOptions {
+  /** Send one engine command. Fire-and-forget: the sender reports a failure. */
+  readonly send: (cmd: EngineCommandInput) => void
+  /** The typing octave now (the A key plays its C; C4 = MIDI 60). */
+  readonly getOctave: () => number
+  /** Z / X moved the octave (already clamped). */
+  readonly setOctave: (octave: number) => void
+  /** Whether the page is hidden now (`document.visibilityState === 'hidden'`). */
+  readonly isHidden: () => boolean
+}
+
+/**
+ * Listen for musical typing on `target` (the window: key events, its blur,
+ * and the document's `visibilitychange`, which bubbles to it). Returns
+ * `detach`, which removes every listener and releases every typing note — so
+ * React StrictMode's mount → unmount → mount leaves exactly one set.
+ */
+export function attachMusicalTyping(target: EventTarget, opts: MusicalTypingOptions): () => void {
+  const held = new HeldNotes()
+
+  // One command for every held note, even ones this tracker lost track of.
+  const releaseAll = () => {
+    held.clear()
+    opts.send({ op: 'releaseSource', source: TYPING_SOURCE })
+  }
+
+  const onKeyDown = (event: Event) => {
+    const key = event as Event & KeyFields
+    if (isMetaKey(key)) {
+      releaseAll()
+      return
+    }
+    if (key.ctrlKey || key.altKey) return
+    if (isTypingZone(event.target)) return
+    const step = octaveStep(key.code)
+    const note = qwertyNote(key.code, opts.getOctave())
+    if (step === 0 && note === null) return
+    // Ours, repeat or not: a focused control must not act on it too.
+    event.preventDefault()
+    if (key.repeat) return
+    if (step !== 0) {
+      const octave = stepOctave(opts.getOctave(), step)
+      if (octave !== opts.getOctave()) opts.setOctave(octave)
+      return
+    }
+    if (note === null) return
+    for (const stale of held.press(key.code, note)) {
+      opts.send({ op: 'noteOff', note: stale, source: TYPING_SOURCE })
+    }
+    opts.send({ op: 'noteOn', note, velocity: QWERTY_VELOCITY, source: TYPING_SOURCE })
+  }
+
+  // Always honoured — in a text field, with a modifier down — or the note sticks.
+  const onKeyUp = (event: Event) => {
+    const note = held.release((event as Event & KeyFields).code)
+    if (note !== null) opts.send({ op: 'noteOff', note, source: TYPING_SOURCE })
+  }
+
+  const onVisibilityChange = () => {
+    if (opts.isHidden()) releaseAll()
+  }
+
+  target.addEventListener('keydown', onKeyDown)
+  target.addEventListener('keyup', onKeyUp)
+  target.addEventListener('blur', releaseAll)
+  target.addEventListener('visibilitychange', onVisibilityChange)
+  return () => {
+    target.removeEventListener('keydown', onKeyDown)
+    target.removeEventListener('keyup', onKeyUp)
+    target.removeEventListener('blur', releaseAll)
+    target.removeEventListener('visibilitychange', onVisibilityChange)
+    releaseAll()
+  }
+}
+
+function sendToMain(cmd: EngineCommandInput): void {
+  usyn.engine(cmd).catch((err: unknown) => {
+    const reason = err instanceof Error ? err.message : String(err)
+    console.error(`[usyn] musical typing: ${cmd.op} failed: ${reason}`)
+  })
+}
+
+/**
+ * Musical typing for the app's lifetime, on the window. `octave` is the typing
+ * octave the app shows (the keyboard strip's); Z / X call `onOctave`.
+ */
+export function useMusicalTyping(octave: number, onOctave: (octave: number) => void): void {
+  const octaveRef = useRef(octave)
+  const onOctaveRef = useRef(onOctave)
+  useLayoutEffect(() => {
+    octaveRef.current = octave
+    onOctaveRef.current = onOctave
+  })
+  useEffect(
+    () =>
+      attachMusicalTyping(window, {
+        send: sendToMain,
+        getOctave: () => octaveRef.current,
+        setOctave: (next) => {
+          // Before React re-renders: a second Z in the same frame steps from here.
+          octaveRef.current = next
+          onOctaveRef.current(next)
+        },
+        isHidden: () => document.visibilityState === 'hidden',
+      }),
+    [],
+  )
+}

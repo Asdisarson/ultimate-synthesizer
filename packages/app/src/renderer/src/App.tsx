@@ -1,5 +1,6 @@
 import { ENGINES, type EngineId, getEngine } from '@usyn/sc-core/engines'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { QWERTY_OCTAVE_DEFAULT } from '../../shared/ipc-contract.js'
 import { CodeDrawer } from './components/CodeDrawer.js'
 import { EnginePanel } from './components/EnginePanel.js'
 import { EngineRail } from './components/EngineRail.js'
@@ -11,6 +12,7 @@ import {
   FIXTURE_RINGING,
   FIXTURE_SUSTAINED_NOTES,
 } from './dev/fixture-state.js'
+import { useMusicalTyping } from './input/use-musical-typing.js'
 import { mergeSeed } from './post-log.js'
 import type { AppSettings, AppUiState, MeterFrame, ServerStatus } from './usyn-client.js'
 import { usyn } from './usyn-client.js'
@@ -21,7 +23,8 @@ const MAX_LOG_LINES = 500
  * The instrument-first shell (D1): header, engine rail, engine panel, keyboard
  * strip, and the Code drawer. Engines, params and presets come from the real
  * catalog; held notes, the ringing dot, the mod wheel and the sample are static
- * fixtures until their tickets wire them (see dev/fixture-state.ts).
+ * fixtures until their tickets wire them (see dev/fixture-state.ts). The
+ * computer keyboard plays the rail's engine (musical typing).
  */
 export function App() {
   const [uiState, setUiState] = useState<AppUiState>({
@@ -60,10 +63,16 @@ export function App() {
         case 'state':
           setUiState(event.state)
           break
+        case 'engine':
+          // The rack's own report: what typing, MIDI and the MCP play right now.
+          setEngineId(event.state.activeEngine)
+          break
       }
     })
     void usyn.getState().then((state) => {
-      if (active) setUiState(state)
+      if (!active) return
+      setUiState(state)
+      setEngineId(state.activeEngine)
     })
     void usyn.postLog(MAX_LOG_LINES).then((history) => {
       if (active) setLog((live) => mergeSeed(history, live).slice(-MAX_LOG_LINES))
@@ -85,6 +94,25 @@ export function App() {
       setMeter(null)
     }
   }, [uiState.booted])
+
+  // The rail shows the engine main plays, so a switch made elsewhere (an MCP
+  // select) moves it too; a click selects in main and shows it at once.
+  const selectEngine = useCallback((engine: EngineId) => {
+    setEngineId(engine)
+    usyn.engine({ op: 'select', engine }).catch((err: unknown) => {
+      console.error(`[usyn] could not select ${engine}: ${errorText(err)}`)
+    })
+  }, [])
+
+  // One typing octave for the keys, the strip's labels and −/+, and settings.json.
+  const typingOctave = octave ?? settings?.qwertyOctave ?? QWERTY_OCTAVE_DEFAULT
+  const changeOctave = useCallback((next: number) => {
+    setOctave(next)
+    usyn.setSettings({ qwertyOctave: next }).catch((err: unknown) => {
+      console.error(`[usyn] could not save the typing octave: ${errorText(err)}`)
+    })
+  }, [])
+  useMusicalTyping(typingOctave, changeOctave)
 
   // Every way out of the drawer (Escape, its X, the Code toggle) hands focus back
   // to the Code button before the drawer goes inert.
@@ -133,7 +161,7 @@ export function App() {
           engines={ENGINES}
           active={engineId}
           ringing={FIXTURE_RINGING}
-          onSelect={setEngineId}
+          onSelect={selectEngine}
         />
         {/* The drawer is a sheet over the panel: the covered panel is dimmed and inert,
             so Tab can't land on controls behind it. Musical typing stays global. */}
@@ -147,14 +175,20 @@ export function App() {
           booted={uiState.booted}
           lines={log}
           onClose={closeCode}
+          // Esc in the editor: keys play again, the drawer stays open.
+          onLeaveEditor={() => codeButton.current?.focus()}
         />
       </div>
       <KeyboardStrip
-        octave={octave ?? settings?.qwertyOctave ?? 4}
+        octave={typingOctave}
         held={FIXTURE_HELD_NOTES}
         sustained={FIXTURE_SUSTAINED_NOTES}
-        onOctave={setOctave}
+        onOctave={changeOctave}
       />
     </div>
   )
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
 }

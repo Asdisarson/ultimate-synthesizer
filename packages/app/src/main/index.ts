@@ -3,7 +3,7 @@ import { app, BrowserWindow } from 'electron'
 import { claimInstance, resolveAppEnv } from './app-paths.js'
 import { ControlServer } from './control-server.js'
 import { InstrumentHost } from './instrument-host.js'
-import { registerIpc } from './ipc.js'
+import { type RendererNotes, registerIpc, releaseNotesWhenRendererGone } from './ipc.js'
 import { autoBootEnabled, SettingsStore, settingsPath } from './settings-store.js'
 import { hardenWebContents } from './window-hardening.js'
 
@@ -15,6 +15,7 @@ const singleInstance = claimInstance(app, appEnv)
 const host = new InstrumentHost({ runDir: appEnv.runDir, audioDir: appEnv.audioDir })
 let settings: SettingsStore | null = null
 let controlServer: ControlServer | null = null
+let rendererNotes: RendererNotes | null = null
 let window: BrowserWindow | null = null
 let cleanedUp = false
 
@@ -44,6 +45,8 @@ function createWindow(): void {
   window.on('closed', () => {
     window = null
   })
+  // A crashed renderer sends no more keyups: its held notes are released here.
+  if (rendererNotes) releaseNotesWhenRendererGone(window.webContents, rendererNotes)
   const devUrl = process.env.ELECTRON_RENDERER_URL
   if (devUrl) {
     void window.loadURL(devUrl)
@@ -80,7 +83,7 @@ if (!singleInstance) {
     const path = settingsPath()
     settings = await SettingsStore.open(path)
     reportSettingsLoad(path, settings)
-    registerIpc(host, settings, () => window)
+    rendererNotes = registerIpc(host, settings, () => window)
     controlServer = await ControlServer.start(host, appEnv.runDir, appEnv.controlPort)
     createWindow()
     if (autoBootEnabled(settings.get())) {

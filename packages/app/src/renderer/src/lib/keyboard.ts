@@ -2,32 +2,9 @@
  * Layout for the display-only keyboard strip: which keys are black, where each
  * key sits, and which computer key plays which note in musical typing.
  */
+import { TYPING_KEYS } from '../input/qwerty.js'
 
 const BLACK_PITCH_CLASSES = new Set([1, 3, 6, 8, 10])
-
-/**
- * Musical typing, one row: A plays C of the typing octave, the black keys sit
- * on the row above, and ; reaches E an octave up (17 keys). Z / X move the octave.
- */
-export const TYPING_ROW = [
-  'A',
-  'W',
-  'S',
-  'E',
-  'D',
-  'F',
-  'T',
-  'G',
-  'Y',
-  'H',
-  'U',
-  'J',
-  'K',
-  'O',
-  'L',
-  'P',
-  ';',
-] as const
 
 export function isBlackKey(midi: number): boolean {
   return BLACK_PITCH_CLASSES.has(((midi % 12) + 12) % 12)
@@ -58,8 +35,11 @@ export function pianoKeys(lo: number, hi: number): PianoKey[] {
   return keys
 }
 
-/** MIDI note → computer-key label for the typing octave (C4 = 60, so octave 4 puts A on 60). */
+/**
+ * MIDI note → computer-key label for the typing octave (C4 = 60, so octave 4 puts A
+ * on 60) — the table musical typing plays from (input/qwerty.ts), so they can't drift.
+ */
 export function typingLabels(octave: number): Map<number, string> {
   const base = (octave + 1) * 12
-  return new Map(TYPING_ROW.map((label, i) => [base + i, label]))
+  return new Map(TYPING_KEYS.map(({ label }, i) => [base + i, label]))
 }

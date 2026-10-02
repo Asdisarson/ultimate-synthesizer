@@ -6,6 +6,7 @@
  * clickable — playing happens on the computer keyboard or a MIDI controller.
  */
 import { useMemo } from 'react'
+import { QWERTY_OCTAVE_MAX, QWERTY_OCTAVE_MIN } from '../../../shared/ipc-contract.js'
 import { isBlackKey, pianoKeys, typingLabels } from '../lib/keyboard.js'
 import { noteName } from '../lib/param-display.js'
 
@@ -48,7 +49,7 @@ export function KeyboardStrip({
             type="button"
             className="stepper-button"
             aria-label="Octave down (Z)"
-            disabled={octave <= -1}
+            disabled={octave <= QWERTY_OCTAVE_MIN}
             onClick={() => onOctave(octave - 1)}
           >
             −
@@ -60,7 +61,7 @@ export function KeyboardStrip({
             type="button"
             className="stepper-button"
             aria-label="Octave up (X)"
-            disabled={octave >= 8}
+            disabled={octave >= QWERTY_OCTAVE_MAX}
             onClick={() => onOctave(octave + 1)}
           >
             +

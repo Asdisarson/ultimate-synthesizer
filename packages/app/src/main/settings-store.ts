@@ -1,12 +1,13 @@
 import { join } from 'node:path'
 import { type DebouncedJsonWriter, type JsonLoadOutcome, openJsonFile } from '@usyn/sc-core'
 import { z } from 'zod'
-import type { AppSettings } from '../shared/ipc-contract.js'
+import {
+  type AppSettings,
+  QWERTY_OCTAVE_DEFAULT,
+  QWERTY_OCTAVE_MAX,
+  QWERTY_OCTAVE_MIN,
+} from '../shared/ipc-contract.js'
 import { resolveAppEnv } from './app-paths.js'
-
-/** A-row C of octave −1 is MIDI 0; of octave 8, the top key (+16) is MIDI 124. */
-const QWERTY_OCTAVE_MIN = -1
-const QWERTY_OCTAVE_MAX = 8
 
 const fields = {
   autoBoot: z.boolean(),
@@ -19,7 +20,7 @@ const settingsSchema: z.ZodType<AppSettings> = z.object({
   version: z.literal(1),
   autoBoot: fields.autoBoot.default(true),
   midiInput: fields.midiInput.default(null),
-  qwertyOctave: fields.qwertyOctave.default(4),
+  qwertyOctave: fields.qwertyOctave.default(QWERTY_OCTAVE_DEFAULT),
 })
 
 /**
@@ -34,7 +35,7 @@ const patchSchema = z.strictObject({
 })
 
 function defaultSettings(): AppSettings {
-  return { version: 1, autoBoot: true, midiInput: null, qwertyOctave: 4 }
+  return { version: 1, autoBoot: true, midiInput: null, qwertyOctave: QWERTY_OCTAVE_DEFAULT }
 }
 
 /**
