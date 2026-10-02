@@ -5,9 +5,10 @@
  * sizes come from the height the panel has (controls.css, .engine-panel).
  */
 import { defaultParams, type EngineDef, type ParamDef, presetParams } from '@usyn/sc-core/engines'
-import { type CSSProperties, useState } from 'react'
+import { type CSSProperties, memo, useState } from 'react'
 import { FIXTURE_MOD_WHEEL, FIXTURE_SAMPLE } from '../dev/fixture-state.js'
 import { panelLayout } from '../lib/panel-layout.js'
+import { useRenderCount } from '../use-render-count.js'
 import { EnvelopeView } from './EnvelopeView.js'
 import { ENGINE_DESCRIPTIONS, macroReach } from './engine-copy.js'
 import { MacroRow } from './MacroRow.js'
@@ -19,7 +20,9 @@ import { SampleArea } from './SampleArea.js'
 const MODULE_CHROME_PX = 34
 const MAX_GAP_PX = 24
 
-export function EnginePanel({ engine }: { engine: EngineDef }) {
+/** Memoized: the app re-rendering (a volume change, a settings read) leaves the panel be. */
+export const EnginePanel = memo(function EnginePanel({ engine }: { engine: EngineDef }) {
+  useRenderCount('panel')
   const [presetName, setPresetName] = useState<string | null>(null)
   const preset = engine.presets.find((p) => p.name === presetName)
   const values = preset ? presetParams(engine, preset) : defaultParams(engine)
@@ -107,4 +110,4 @@ export function EnginePanel({ engine }: { engine: EngineDef }) {
       <MacroRow engine={engine} amount={FIXTURE_MOD_WHEEL} />
     </section>
   )
-}
+})

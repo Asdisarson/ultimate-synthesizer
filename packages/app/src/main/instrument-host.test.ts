@@ -12,6 +12,7 @@ import {
   type SynthDefFailure,
   TypedEmitter,
 } from '@usyn/sc-core'
+import { getEngine, presetParams } from '@usyn/sc-core/engines'
 import { appStateSchema } from '@usyn/sc-core/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import type { IpcEvent } from '../shared/ipc-contract.js'
@@ -404,7 +405,7 @@ describe('InstrumentHost engine commands', () => {
     const host = new InstrumentHost({ createSession: hangingBoot().createSession })
     const events = recordEvents(host)
 
-    const result = await host.engine({ op: 'select', engine: 'fm' })
+    const result = await host.engine({ op: 'select', engine: 'fm' }, 'ui')
 
     expect(result.state.activeEngine).toBe('fm')
     expect(host.getState().activeEngine).toBe('fm')
@@ -418,8 +419,8 @@ describe('InstrumentHost engine commands', () => {
     const host = new InstrumentHost({ createSession: hangingBoot().createSession })
     const events = recordEvents(host)
 
-    await host.engine({ op: 'setParams', params: { cutoff: 500 } })
-    await host.engine({ op: 'setParams', params: { cutoff: 600 } })
+    await host.engine({ op: 'setParams', params: { cutoff: 500 } }, 'ui')
+    await host.engine({ op: 'setParams', params: { cutoff: 600 } }, 'ui')
     await vi.waitFor(() => expect(engineEvents(events).at(-1)?.params.subtractive.cutoff).toBe(600))
 
     expect(activeEngines(events)).toEqual([])
@@ -428,9 +429,11 @@ describe('InstrumentHost engine commands', () => {
 
   it('rejects a malformed command and changes nothing', async () => {
     const host = new InstrumentHost({ createSession: hangingBoot().createSession })
-    await expect(host.engine({ op: 'select', engine: 'theremin' })).rejects.toThrow()
-    await expect(host.engine({ op: 'panic' })).rejects.toThrow()
-    await expect(host.engine({ op: 'setParams', params: { wobble: 1 } })).rejects.toThrow(/wobble/)
+    await expect(host.engine({ op: 'select', engine: 'theremin' }, 'ui')).rejects.toThrow()
+    await expect(host.engine({ op: 'panic' }, 'ui')).rejects.toThrow()
+    await expect(host.engine({ op: 'setParams', params: { wobble: 1 } }, 'ui')).rejects.toThrow(
+      /wobble/,
+    )
     expect(host.getState().activeEngine).toBe('subtractive')
     await host.dispose()
   })
@@ -438,13 +441,13 @@ describe('InstrumentHost engine commands', () => {
   it('keeps knobs turned while SC is off: the first note after the boot plays with them', async () => {
     const boot = controlledBoot()
     const host = new InstrumentHost({ createSession: boot.createSession })
-    await host.engine({ op: 'setParams', params: { cutoff: 500 } })
+    await host.engine({ op: 'setParams', params: { cutoff: 500 } }, 'ui')
 
     const booted = host.boot()
     await boot.attached
     boot.succeed()
     await booted
-    await host.engine({ op: 'noteOn', note: 60, velocity: 80, source: 'typing' })
+    await host.engine({ op: 'noteOn', note: 60, velocity: 80, source: 'typing' }, 'ui')
 
     expect(boot.session.sNew).toHaveBeenCalledOnce()
     const [def, , , target, params] = boot.session.sNew.mock.calls[0] ?? []
@@ -458,7 +461,7 @@ describe('InstrumentHost engine commands', () => {
     const { host } = await readyHost()
     const events = recordEvents(host)
 
-    await host.engine({ op: 'noteOn', note: 60, velocity: 80, source: 'typing' })
+    await host.engine({ op: 'noteOn', note: 60, velocity: 80, source: 'typing' }, 'ui')
     await vi.waitFor(() =>
       expect(voiceEvents(events).at(-1)).toEqual([
         expect.objectContaining({ engine: 'subtractive', note: 60, state: 'held' }),
@@ -469,7 +472,7 @@ describe('InstrumentHost engine commands', () => {
 
   it('quit releases a held note on the live scsynth before disposing it — no stuck note', async () => {
     const { host, session } = await readyHost()
-    await host.engine({ op: 'noteOn', note: 60, velocity: 80, source: 'typing' })
+    await host.engine({ op: 'noteOn', note: 60, velocity: 80, source: 'typing' }, 'ui')
     const nodeId = session.sNew.mock.calls[0]?.[1]
 
     await host.quit()
@@ -482,7 +485,7 @@ describe('InstrumentHost engine commands', () => {
 
   it('dispose releases a held note before disposing the session, then refuses commands', async () => {
     const { host, session } = await readyHost()
-    await host.engine({ op: 'noteOn', note: 64, velocity: 80, source: 'mcp' })
+    await host.engine({ op: 'noteOn', note: 64, velocity: 80, source: 'mcp' }, 'ui')
     const nodeId = session.sNew.mock.calls[0]?.[1]
 
     await host.dispose()
@@ -490,15 +493,15 @@ describe('InstrumentHost engine commands', () => {
     expect(session.nSet).toHaveBeenCalledWith(nodeId, { gate: RELEASE_GATE })
     const released = session.nSet.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY
     expect(released).toBeLessThan(session.dispose.mock.invocationCallOrder[0] ?? 0)
-    await expect(host.engine({ op: 'select', engine: 'fm' })).rejects.toThrow(/disposed/)
+    await expect(host.engine({ op: 'select', engine: 'fm' }, 'ui')).rejects.toThrow(/disposed/)
   })
 
   it('emits nothing after dispose — not even a rack event that was still throttled', async () => {
     const host = new InstrumentHost({ createSession: hangingBoot().createSession })
     const events = recordEvents(host)
     // The first change goes out at once; the second waits for the rack's 30 Hz window.
-    await host.engine({ op: 'setParams', params: { cutoff: 500 } })
-    await host.engine({ op: 'setParams', params: { cutoff: 600 } })
+    await host.engine({ op: 'setParams', params: { cutoff: 500 } }, 'ui')
+    await host.engine({ op: 'setParams', params: { cutoff: 600 } }, 'ui')
     await host.dispose()
     const atDispose = events.length
 
@@ -525,7 +528,7 @@ describe('InstrumentHost engine commands', () => {
     await second.attached
     second.succeed()
     await rebooted
-    await host.engine({ op: 'noteOn', note: 60, velocity: 80, source: 'typing' })
+    await host.engine({ op: 'noteOn', note: 60, velocity: 80, source: 'typing' }, 'ui')
 
     expect(first.session.sNew).not.toHaveBeenCalled()
     expect(second.session.sNew).toHaveBeenCalledOnce()
@@ -553,9 +556,9 @@ describe('InstrumentHost engine commands', () => {
     await booted
 
     await vi.waitFor(() => expect(sent(first.session)).toEqual(tableCommands))
-    const { state } = await host.engine({ op: 'select', engine: 'wavetable' })
+    const { state } = await host.engine({ op: 'select', engine: 'wavetable' }, 'ui')
     expect(state.unavailable.wavetable).toBeUndefined()
-    await host.engine({ op: 'noteOn', note: 57, velocity: 80, source: 'typing' })
+    await host.engine({ op: 'noteOn', note: 57, velocity: 80, source: 'typing' }, 'ui')
     const [def, , , target, params] = first.session.sNew.mock.calls.at(-1) ?? []
     expect(def).toBe('usyn-wavetable')
     expect(target).toBe(engineGroupId('wavetable'))
@@ -575,9 +578,158 @@ describe('InstrumentHost engine commands', () => {
     const boot = controlledBoot()
     const createSession = vi.fn(boot.createSession)
     const host = new InstrumentHost({ createSession })
-    const result = await host.engine({ op: 'noteOn', note: 60, velocity: 80, source: 'typing' })
+    const result = await host.engine(
+      { op: 'noteOn', note: 60, velocity: 80, source: 'typing' },
+      'ui',
+    )
     expect(result.state.voices).toEqual([])
     expect(createSession).not.toHaveBeenCalled()
+    await host.dispose()
+  })
+})
+
+const paramEvents = (events: IpcEvent[]) => events.filter((e) => e.kind === 'params')
+
+describe('InstrumentHost param events', () => {
+  it('reports a setParams at once as a params event: the stored (clamped) values and who sent it', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+
+    await host.engine({ op: 'setParams', params: { cutoff: 99_000, res: 0.5 } }, 'ui')
+    await host.engine({ op: 'setParams', engine: 'fm', params: { index: 7.5 } }, 'mcp')
+
+    expect(paramEvents(events)).toEqual([
+      { kind: 'params', engine: 'subtractive', params: { cutoff: 18_000, res: 0.5 }, origin: 'ui' },
+      { kind: 'params', engine: 'fm', params: { index: 7.5 }, origin: 'mcp' },
+    ])
+    await host.dispose()
+  })
+
+  it('names the engine a setParams changed even when the command left it to the active one', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+    await host.engine({ op: 'select', engine: 'fm' }, 'ui')
+
+    await host.engine({ op: 'setParams', params: { index: 3 } }, 'midi')
+
+    expect(paramEvents(events)).toEqual([
+      { kind: 'params', engine: 'fm', params: { index: 3 }, origin: 'midi' },
+    ])
+    await host.dispose()
+  })
+
+  it('reports a preset load as a params event from the preset: every param of its engine', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+    const fm = getEngine('fm')
+    const bell = fm.presets.find((preset) => preset.name === 'Bell')
+    if (!bell) throw new Error('the catalog has no fm Bell preset')
+
+    await host.engine({ op: 'presets', action: 'load', engine: 'fm', name: 'Bell' }, 'ui')
+
+    expect(paramEvents(events)).toEqual([
+      { kind: 'params', engine: 'fm', params: presetParams(fm, bell), origin: 'preset' },
+    ])
+    await host.dispose()
+  })
+
+  it('sends no params event for a command that changed no param', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+
+    await host.engine({ op: 'select', engine: 'fm' }, 'ui')
+    await host.engine({ op: 'noteOn', note: 60, velocity: 80, source: 'typing' }, 'ui')
+    await host.engine({ op: 'presets', action: 'list' }, 'ui')
+    await expect(
+      host.engine({ op: 'setParams', params: { index: 1, wobble: 1 } }, 'ui'),
+    ).rejects.toThrow(/wobble/)
+
+    expect(paramEvents(events)).toEqual([])
+    await host.dispose()
+  })
+})
+
+describe('InstrumentHost state events follow the active engine', () => {
+  it('reports a switch in a state event before the command answers, even inside the rack’s 30 Hz window', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+    // Opens the rack's event window: the switch's own engine event now waits for it.
+    await host.engine({ op: 'setParams', params: { cutoff: 500 } }, 'ui')
+
+    await host.engine({ op: 'select', engine: 'fm' }, 'ui')
+
+    expect(activeEngines(events)).toEqual(['fm'])
+    await host.dispose()
+  })
+
+  it('reports each engine switch once, back to the default too, and no knob in between', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+    await host.engine({ op: 'select', engine: 'fm' }, 'ui')
+    await vi.waitFor(() => expect(engineEvents(events).at(-1)?.activeEngine).toBe('fm'))
+    const statesAfterSwitch = activeEngines(events).length
+    await host.engine({ op: 'setParams', params: { index: 4 } }, 'ui')
+    await vi.waitFor(() => expect(engineEvents(events).at(-1)?.params.fm.index).toBe(4))
+    expect(activeEngines(events).length).toBe(statesAfterSwitch)
+    await host.engine({ op: 'select', engine: 'subtractive' }, 'ui')
+    await vi.waitFor(() => expect(engineEvents(events).at(-1)?.activeEngine).toBe('subtractive'))
+    expect(activeEngines(events)).toEqual(['fm', 'subtractive'])
+    await host.dispose()
+  })
+
+  it('never leaves the last state event on an engine the rack has left (#21 note 4)', async () => {
+    vi.useFakeTimers()
+    try {
+      const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+      const events = recordEvents(host)
+      await host.engine({ op: 'setParams', params: { cutoff: 500 } }, 'ui')
+      await host.engine({ op: 'select', engine: 'fm' }, 'ui')
+      host.setVolume(-6)
+      await host.engine({ op: 'select', engine: 'subtractive' }, 'ui')
+      await vi.advanceTimersByTimeAsync(RACK_EVENT_WINDOW_MS * 2)
+
+      expect(activeEngines(events).at(-1)).toBe('subtractive')
+      expect(host.getState().activeEngine).toBe('subtractive')
+      await host.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('InstrumentHost snapshot', () => {
+  it('holds everything a new window needs at one instant: app state, rack, voices, status, post log', async () => {
+    const { host, session } = await readyHost()
+    session.post('line 1')
+    session.post('line 2')
+    session.post('line 3')
+    session.lastStatus = () => ({ numSynths: 3 }) as never
+    await host.engine({ op: 'setParams', engine: 'fm', params: { index: 9 } }, 'ui')
+    await host.engine({ op: 'noteOn', note: 60, velocity: 80, source: 'typing' }, 'ui')
+    host.setVolume(-12)
+
+    const snapshot = host.snapshot(2)
+
+    expect(snapshot.state).toEqual(host.getState())
+    expect(snapshot.state.masterVolumeDb).toBe(-12)
+    expect(snapshot.engine.params.fm.index).toBe(9)
+    expect(snapshot.engine).not.toHaveProperty('voices')
+    expect(snapshot.voices).toEqual([
+      expect.objectContaining({ engine: 'subtractive', note: 60, state: 'held' }),
+    ])
+    expect(snapshot.status).toEqual({ numSynths: 3 })
+    expect(snapshot.postLog).toEqual(['line 2', 'line 3'])
+    await host.dispose()
+  })
+
+  it('has no status while SC is off — not even the last one a crashed session still holds', async () => {
+    const off = new InstrumentHost({ createSession: hangingBoot().createSession })
+    expect(off.snapshot(10).status).toBeNull()
+
+    const { host, session } = await readyHost()
+    session.lastStatus = () => ({ numSynths: 3 }) as never
+    session.setState('crashed')
+    expect(host.snapshot(10).status).toBeNull()
     await host.dispose()
   })
 })

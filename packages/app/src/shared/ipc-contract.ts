@@ -9,7 +9,7 @@ import type {
   RecordingResult,
   ServerStatus,
 } from '@usyn/sc-core'
-import type { EngineCommandInput } from '@usyn/sc-core/engines'
+import type { EngineCommandInput, EngineId } from '@usyn/sc-core/engines'
 import type { AppState } from '@usyn/sc-core/protocol'
 
 /**
@@ -49,6 +49,37 @@ export interface AppSettings {
  */
 export type AppSettingsPatch = Partial<Omit<AppSettings, 'version'>>
 
+/**
+ * Who sent an engine command, as main tells it from the channel it arrived on:
+ * the window's own controls (`ui`), its MIDI input (`midi`, which the renderer
+ * names when it sends), or Claude over the control server (`mcp`). Never read
+ * from the command itself: the command schema is shared with the MCP.
+ */
+export type CommandOrigin = 'ui' | 'midi' | 'mcp'
+
+/** Where a param change came from — a command's origin, or a preset load (`preset`). */
+export type ParamOrigin = CommandOrigin | 'preset'
+
+/** How many post-log lines a snapshot carries — the renderer's log ring holds as many. */
+export const SNAPSHOT_POST_LINES = 1000
+
+/**
+ * Everything a window mirrors, read in main at one instant. `seq` is the seq of
+ * the last event sent before it was read: the renderer subscribes first, then
+ * applies the snapshot, then only events with a higher seq.
+ */
+export interface UiSnapshot {
+  readonly seq: number
+  readonly state: AppUiState
+  /** The rack's state: active engine, every engine's params, wheels, pedal. */
+  readonly engine: RackState
+  readonly voices: readonly RackVoice[]
+  /** The last server status; null while SC is not running. */
+  readonly status: ServerStatus | null
+  /** The post log's last SNAPSHOT_POST_LINES lines, oldest first. */
+  readonly postLog: readonly string[]
+}
+
 export interface IpcCommands {
   'sc:boot': () => Promise<AppUiState>
   'sc:quit': () => Promise<AppUiState>
@@ -63,9 +94,12 @@ export interface IpcCommands {
   'sc:setSettings': (patch: AppSettingsPatch) => Promise<AppSettings>
   /**
    * One engine command (`engineCommandSchema`) — the same union the MCP sends
-   * as the WS `engine` method; main validates it. Never boots SC.
+   * as the WS `engine` method; main validates it. Never boots SC. `origin` says
+   * which of the window's inputs sent it (default `ui`); anything else counts as `ui`.
    */
-  'sc:engine': (cmd: EngineCommandInput) => Promise<EngineResult>
+  'sc:engine': (cmd: EngineCommandInput, origin?: 'ui' | 'midi') => Promise<EngineResult>
+  /** The state to mirror, read at one instant, and the seq of the last event sent before it. */
+  'sc:getSnapshot': () => Promise<UiSnapshot>
 }
 
 export type IpcChannel = keyof IpcCommands
@@ -87,6 +121,7 @@ const IPC_CHANNEL_ALLOWLIST = {
   'sc:getSettings': true,
   'sc:setSettings': true,
   'sc:engine': true,
+  'sc:getSnapshot': true,
 } as const satisfies Record<IpcChannel, true>
 
 export const IPC_CHANNELS = Object.keys(IPC_CHANNEL_ALLOWLIST) as readonly IpcChannel[]
@@ -96,6 +131,7 @@ export function isIpcChannel(channel: unknown): channel is IpcChannel {
   return typeof channel === 'string' && Object.hasOwn(IPC_CHANNEL_ALLOWLIST, channel)
 }
 
+/** What the host emits — the control server broadcasts these too (an allowlist of kinds). */
 export type IpcEvent =
   | { kind: 'post'; line: string }
   | { kind: 'status'; status: ServerStatus }
@@ -105,13 +141,30 @@ export type IpcEvent =
   | { kind: 'engine'; state: RackState }
   /** The full current voice set (self-healing: a missed event loses nothing). */
   | { kind: 'voices'; voices: readonly RackVoice[] }
+  /**
+   * Params one command changed, sent at once (the `engine` event follows at
+   * ≤ 30 Hz): the values the rack stored (clamped) and who changed them. The
+   * window tells its own knob echoes (`ui`) from Claude's or a preset's.
+   */
+  | {
+      kind: 'params'
+      engine: EngineId
+      params: Readonly<Record<string, number>>
+      origin: ParamOrigin
+    }
+
+/**
+ * An event as the window receives it: numbered in the order main sent it, so
+ * the window can drop what its snapshot already holds (`seq` ≤ the snapshot's).
+ */
+export type SequencedEvent = IpcEvent & { readonly seq: number }
 
 export interface UsynBridge {
   invoke<C extends IpcChannel>(
     channel: C,
     ...args: Parameters<IpcCommands[C]>
   ): ReturnType<IpcCommands[C]>
-  onEvent(callback: (event: IpcEvent) => void): () => void
+  onEvent(callback: (event: SequencedEvent) => void): () => void
   /** The path of a dropped or picked file (`webUtils.getPathForFile`; `File.path` is gone). */
   pathForFile(file: File): string
 }

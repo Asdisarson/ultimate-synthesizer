@@ -1,7 +1,7 @@
 /**
  * The Code drawer: the sclang eval box over the post window. It stays mounted
  * while closed (hidden and inert), so a half-written snippet survives a toggle;
- * the post log itself lives in App, so it fills while the drawer is shut.
+ * the post log itself lives in the log store, so it fills while the drawer is shut.
  * Opening it takes no focus (the user's call, #13): musical typing keeps
  * playing until the editor is clicked, and Esc in the editor hands focus back
  * (`onLeaveEditor`) so the keys play again. App hands focus back on close.
@@ -15,14 +15,12 @@ export function CodeDrawer({
   ref,
   open,
   booted,
-  lines,
   onClose,
   onLeaveEditor,
 }: {
   ref?: Ref<HTMLElement>
   open: boolean
   booted: boolean
-  lines: string[]
   onClose: () => void
   onLeaveEditor: () => void
 }) {
@@ -40,7 +38,7 @@ export function CodeDrawer({
         </button>
       </header>
       <EvalBox booted={booted} onLeave={onLeaveEditor} />
-      <OutputLog lines={lines} />
+      <OutputLog />
     </aside>
   )
 }

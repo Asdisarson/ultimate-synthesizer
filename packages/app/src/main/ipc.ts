@@ -1,7 +1,14 @@
 import { engineCommandSchema } from '@usyn/sc-core/engines'
 import type { BrowserWindow, RenderProcessGoneDetails } from 'electron'
 import { ipcMain } from 'electron'
-import { IPC_EVENT_CHANNEL, type IpcEvent } from '../shared/ipc-contract.js'
+import {
+  type CommandOrigin,
+  IPC_EVENT_CHANNEL,
+  type IpcEvent,
+  type SequencedEvent,
+  SNAPSHOT_POST_LINES,
+  type UiSnapshot,
+} from '../shared/ipc-contract.js'
 import type { InstrumentHost } from './instrument-host.js'
 import type { SettingsStore } from './settings-store.js'
 
@@ -18,6 +25,7 @@ export interface IpcHost
     | 'getState'
     | 'postLog'
     | 'engine'
+    | 'snapshot'
   > {
   on(event: 'event', listener: (event: IpcEvent) => void): unknown
 }
@@ -37,11 +45,21 @@ function noteOnSource(cmd: unknown): string | null {
   return parsed.success && parsed.data.op === 'noteOn' ? parsed.data.source : null
 }
 
+/** The window may name its MIDI input as a command's origin; anything else is its own controls. */
+function windowOrigin(origin: unknown): CommandOrigin {
+  return origin === 'midi' ? 'midi' : 'ui'
+}
+
 /**
  * Bind the typed IPC contract onto the host, and push host events to the
  * renderer. Every channel here is one the preload allows (IPC_CHANNELS); a
  * test holds the two lists equal. Returns the renderer's note sources, so main
  * can release them if the renderer dies holding notes.
+ *
+ * Every pushed event carries a `seq`, counted here over every event the host
+ * emits (whether or not a window is open), and `sc:getSnapshot` answers with
+ * the seq of the last one: both are read in one synchronous step, so the
+ * window replays exactly the events its snapshot doesn't hold.
  */
 export function registerIpc(
   host: IpcHost,
@@ -63,15 +81,22 @@ export function registerIpc(
   // The patch is untrusted renderer input — the store validates it.
   ipcMain.handle('sc:setSettings', (_event, patch: unknown) => settings.update(patch))
   // So is the command — the rack validates it against the shared zod union.
-  ipcMain.handle('sc:engine', (_event, cmd: unknown) => {
+  ipcMain.handle('sc:engine', (_event, cmd: unknown, origin: unknown) => {
     // Recorded before the host runs it: a crash mid-command still releases the note.
     const source = noteOnSource(cmd)
     if (source !== null) rendererSources.add(source)
-    return host.engine(cmd)
+    return host.engine(cmd, windowOrigin(origin))
   })
 
+  let seq = 0
+  ipcMain.handle(
+    'sc:getSnapshot',
+    (): UiSnapshot => ({ seq, ...host.snapshot(SNAPSHOT_POST_LINES) }),
+  )
   host.on('event', (event) => {
-    getWindow()?.webContents.send(IPC_EVENT_CHANNEL, event)
+    seq += 1
+    const sequenced: SequencedEvent = { ...event, seq }
+    getWindow()?.webContents.send(IPC_EVENT_CHANNEL, sequenced)
   })
 
   return {
@@ -80,7 +105,7 @@ export function registerIpc(
       rendererSources.clear()
       await Promise.all(
         sources.map((source) =>
-          host.engine({ op: 'releaseSource', source }).then(
+          host.engine({ op: 'releaseSource', source }, 'ui').then(
             () => {},
             (err: unknown) => {
               const reason = err instanceof Error ? err.message : String(err)

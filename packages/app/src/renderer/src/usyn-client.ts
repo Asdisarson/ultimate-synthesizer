@@ -13,6 +13,8 @@ import type {
   AppSettingsPatch,
   AppUiState,
   IpcEvent,
+  SequencedEvent,
+  UiSnapshot,
   UsynBridge,
 } from '../../shared/ipc-contract.js'
 
@@ -35,11 +37,18 @@ export const usyn = {
   getSettings: (): Promise<AppSettings> => window.usyn.invoke('sc:getSettings'),
   setSettings: (patch: AppSettingsPatch): Promise<AppSettings> =>
     window.usyn.invoke('sc:setSettings', patch),
-  /** One engine command — the same channel MIDI, musical typing and the panel use. */
-  engine: (cmd: EngineCommandInput): Promise<EngineResult> => window.usyn.invoke('sc:engine', cmd),
+  /**
+   * One engine command — the same channel MIDI, musical typing and the panel use.
+   * `origin`: which of the window's inputs sent it (default: its own controls).
+   */
+  engine: (cmd: EngineCommandInput, origin?: 'ui' | 'midi'): Promise<EngineResult> =>
+    window.usyn.invoke('sc:engine', cmd, origin),
+  /** What the window mirrors, read in main at one instant, with the seq of the last event before it. */
+  getSnapshot: (): Promise<UiSnapshot> => window.usyn.invoke('sc:getSnapshot'),
   /** The path of a dropped or picked file, for `loadSample`. */
   pathForFile: (file: File): string => window.usyn.pathForFile(file),
-  onEvent: (callback: (event: IpcEvent) => void): (() => void) => window.usyn.onEvent(callback),
+  onEvent: (callback: (event: SequencedEvent) => void): (() => void) =>
+    window.usyn.onEvent(callback),
 }
 
 export type {
@@ -53,5 +62,7 @@ export type {
   MeterFrame,
   RackState,
   RackVoice,
+  SequencedEvent,
   ServerStatus,
+  UiSnapshot,
 }

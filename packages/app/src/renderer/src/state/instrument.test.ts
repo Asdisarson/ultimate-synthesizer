@@ -1,0 +1,385 @@
+import { EngineRack, type RackState, type RackVoice } from '@usyn/sc-core'
+import { describe, expect, it } from 'vitest'
+import type {
+  AppUiState,
+  IpcEvent,
+  SequencedEvent,
+  UiSnapshot,
+} from '../../../shared/ipc-contract.js'
+import {
+  applyEvent,
+  applySnapshot,
+  editParam,
+  engineParamsSelector,
+  INITIAL_INSTRUMENT_STATE,
+  type InstrumentState,
+  paramKey,
+  paramsFailed,
+  paramsSent,
+  releaseParam,
+  selectActiveEngine,
+  selectApp,
+  selectParam,
+} from './instrument.js'
+
+/** The rack state main sends, from a real rack (every engine, every param), as a structured clone. */
+function rackState(change?: (state: RackState) => void): RackState {
+  const rack = new EngineRack()
+  const { voices: _voices, ...state } = rack.snapshot()
+  rack.dispose()
+  const clone = structuredClone(state) as RackState
+  change?.(clone as never)
+  return clone
+}
+
+const APP: AppUiState = {
+  sessionState: 'ready',
+  booted: true,
+  masterVolumeDb: 0,
+  lastEval: null,
+  activeEngine: 'subtractive',
+}
+
+const STATUS = {
+  numUGens: 10,
+  numSynths: 2,
+  numGroups: 9,
+  numSynthDefs: 12,
+  avgCpu: 1.5,
+  peakCpu: 2,
+  sampleRate: 48_000,
+  actualSampleRate: 48_000,
+}
+
+const VOICE: RackVoice = {
+  engine: 'subtractive',
+  nodeId: 1_500_000_001,
+  source: 'typing',
+  note: 60,
+  state: 'held',
+}
+
+function snapshot(seq: number, overrides: Partial<UiSnapshot> = {}): UiSnapshot {
+  return {
+    seq,
+    state: APP,
+    engine: rackState(),
+    voices: [],
+    status: STATUS,
+    postLog: [],
+    ...overrides,
+  }
+}
+
+/** Synced at `seq` from a default snapshot. */
+function synced(seq = 10, overrides: Partial<UiSnapshot> = {}): InstrumentState {
+  return applySnapshot(INITIAL_INSTRUMENT_STATE, snapshot(seq, overrides))
+}
+
+function at(seq: number, event: IpcEvent): SequencedEvent {
+  return { ...event, seq }
+}
+
+/** Apply events in order, numbering them from `from`. */
+function applyAll(state: InstrumentState, events: IpcEvent[], from: number): InstrumentState {
+  return events.reduce((s, event, i) => applyEvent(s, at(from + i, event)), state)
+}
+
+const cutoffIs = (value: number): IpcEvent => ({
+  kind: 'engine',
+  state: rackState((state) => {
+    ;(state.params.subtractive as Record<string, number>).cutoff = value
+  }),
+})
+const uiEcho = (cutoff: number): IpcEvent => ({
+  kind: 'params',
+  engine: 'subtractive',
+  params: { cutoff },
+  origin: 'ui',
+})
+const cutoff = (state: InstrumentState) => selectParam(state, 'subtractive', 'cutoff')
+
+describe('applySnapshot', () => {
+  it("takes main's app state, rack, voices and status, at the snapshot's seq", () => {
+    const engine = rackState((state) => {
+      ;(state as { activeEngine: string }).activeEngine = 'fm'
+    })
+    const state = synced(7, { engine, voices: [VOICE] })
+
+    expect(state.seq).toBe(7)
+    expect(state.app).toEqual(APP)
+    expect(state.rack).toEqual(engine)
+    expect(state.voices).toEqual([VOICE])
+    expect(state.status).toEqual(STATUS)
+    // The rack's own report: what typing, MIDI and the MCP play now.
+    expect(selectActiveEngine(state)).toBe('fm')
+  })
+
+  it('shows no server status while SC is off', () => {
+    const state = synced(3, { state: { ...APP, sessionState: 'off', booted: false } })
+    expect(state.status).toBeNull()
+  })
+
+  it('ignores a snapshot older than what the store already applied', () => {
+    const state = synced(10)
+    expect(applySnapshot(state, snapshot(9, { voices: [VOICE] }))).toBe(state)
+  })
+})
+
+describe('applyEvent', () => {
+  it('drops an event whose seq is not newer than the last one applied — the snapshot already holds it', () => {
+    const state = synced(10)
+    const stale = { kind: 'voices', voices: [VOICE] } as const
+    expect(applyEvent(state, at(10, stale))).toBe(state)
+    expect(applyEvent(state, at(9, stale))).toBe(state)
+    expect(applyEvent(state, at(11, stale)).voices).toEqual([VOICE])
+  })
+
+  it('applies a newer event and records its seq, so a replay of it is dropped', () => {
+    const once = applyEvent(synced(10), at(11, { kind: 'voices', voices: [VOICE] }))
+    expect(once.seq).toBe(11)
+    expect(applyEvent(once, at(11, { kind: 'voices', voices: [] }))).toBe(once)
+  })
+
+  it('takes the active engine from whichever of the state and engine events is newer', () => {
+    const fm = rackState((state) => {
+      ;(state as { activeEngine: string }).activeEngine = 'fm'
+    })
+    let state = synced(10)
+    state = applyEvent(state, at(11, { kind: 'engine', state: fm }))
+    expect(selectActiveEngine(state)).toBe('fm')
+    state = applyEvent(
+      state,
+      at(12, { kind: 'state', state: { ...APP, activeEngine: 'additive' } }),
+    )
+    expect(selectActiveEngine(state)).toBe('additive')
+    state = applyEvent(state, at(13, { kind: 'engine', state: fm }))
+    expect(selectActiveEngine(state)).toBe('fm')
+  })
+
+  it('clears the server status when SC goes down, and keeps it while it stays up', () => {
+    let state = synced(10)
+    state = applyEvent(state, at(11, { kind: 'state', state: { ...APP, masterVolumeDb: -6 } }))
+    expect(state.status).toEqual(STATUS)
+    state = applyEvent(state, at(12, { kind: 'state', state: { ...APP, booted: false } }))
+    expect(state.status).toBeNull()
+    state = applyEvent(state, at(13, { kind: 'status', status: { ...STATUS, numSynths: 5 } }))
+    expect(state.status?.numSynths).toBe(5)
+  })
+
+  it('takes each voices event as the whole voice set', () => {
+    let state = synced(10, { voices: [VOICE, { ...VOICE, nodeId: 2, note: 64 }] })
+    state = applyEvent(state, at(11, { kind: 'voices', voices: [{ ...VOICE, state: 'released' }] }))
+    expect(state.voices).toEqual([{ ...VOICE, state: 'released' }])
+  })
+
+  it('applies a params event to its engine at once, before the next engine event', () => {
+    const state = applyEvent(
+      synced(10),
+      at(11, { kind: 'params', engine: 'fm', params: { index: 7.5 }, origin: 'mcp' }),
+    )
+    expect(selectParam(state, 'fm', 'index')).toBe(7.5)
+  })
+
+  it('keeps unchanged branches by reference, so their selectors stay stable', () => {
+    const state = synced(10)
+    const same = applyEvent(state, at(11, { kind: 'engine', state: rackState() }))
+    expect(same.rack).toBe(state.rack)
+
+    const turned = applyEvent(same, at(12, cutoffIs(1234)))
+    expect(turned.rack).not.toBe(state.rack)
+    expect(turned.rack?.params.subtractive).not.toBe(state.rack?.params.subtractive)
+    expect(turned.rack?.params.fm).toBe(state.rack?.params.fm)
+    expect(turned.rack?.presets).toBe(state.rack?.presets)
+
+    const again = applyEvent(state, at(11, { kind: 'state', state: { ...APP } }))
+    expect(selectApp(again)).toBe(selectApp(state))
+    const voices = applyEvent(state, at(11, { kind: 'voices', voices: [] }))
+    expect(voices.voices).toBe(state.voices)
+  })
+
+  it('leaves the instrument state untouched by meter and post events (other stores take them)', () => {
+    const state = synced(10)
+    expect(applyEvent(state, at(11, { kind: 'meter', meter: { peaks: [1], rms: [1] } }))).toBe(
+      state,
+    )
+    expect(applyEvent(state, at(12, { kind: 'post', line: 'x' }))).toBe(state)
+  })
+})
+
+describe('drag-echo suppression (a local value over main’s)', () => {
+  it('shows the drag’s value while it is held, whatever late echoes and engine events say', () => {
+    let state = synced(10)
+    state = editParam(state, 'subtractive', 'cutoff', 500, true)
+    state = paramsSent(state, [paramKey('subtractive', 'cutoff')])
+    state = editParam(state, 'subtractive', 'cutoff', 700, true)
+    state = paramsSent(state, [paramKey('subtractive', 'cutoff')])
+    state = editParam(state, 'subtractive', 'cutoff', 900, true)
+
+    // Main echoes the 500 and the 700 back, and its throttled engine events lag behind.
+    state = applyAll(state, [uiEcho(500), cutoffIs(500), uiEcho(700), cutoffIs(700)], 11)
+
+    expect(cutoff(state)).toBe(900)
+  })
+
+  it('after the release, keeps the dragged value until main has echoed every send, then shows main’s', () => {
+    let state = synced(10)
+    state = editParam(state, 'subtractive', 'cutoff', 500, true)
+    state = paramsSent(state, [paramKey('subtractive', 'cutoff')])
+    state = editParam(state, 'subtractive', 'cutoff', 900, true)
+    state = paramsSent(state, [paramKey('subtractive', 'cutoff')])
+    state = releaseParam(state, 'subtractive', 'cutoff')
+
+    state = applyAll(state, [uiEcho(500), cutoffIs(500)], 11)
+    expect(cutoff(state)).toBe(900) // the 500 is an echo of an earlier send: no snap back
+
+    state = applyEvent(state, at(13, uiEcho(900)))
+    expect(state.local).toEqual({})
+    // Claude moves it next: shown at once, nothing local in the way.
+    state = applyEvent(
+      state,
+      at(14, { kind: 'params', engine: 'subtractive', params: { cutoff: 2000 }, origin: 'mcp' }),
+    )
+    expect(cutoff(state)).toBe(2000)
+  })
+
+  it('does not count Claude’s or a preset’s change as an echo of the drag', () => {
+    let state = synced(10)
+    state = editParam(state, 'subtractive', 'cutoff', 900, true)
+    state = paramsSent(state, [paramKey('subtractive', 'cutoff')])
+    state = releaseParam(state, 'subtractive', 'cutoff')
+
+    state = applyEvent(
+      state,
+      at(11, { kind: 'params', engine: 'subtractive', params: { cutoff: 2000 }, origin: 'mcp' }),
+    )
+    state = applyEvent(
+      state,
+      at(12, { kind: 'params', engine: 'subtractive', params: { cutoff: 300 }, origin: 'preset' }),
+    )
+    expect(cutoff(state)).toBe(900)
+
+    // Main ran the drag's send after them: its value is main's last word.
+    state = applyEvent(state, at(13, uiEcho(900)))
+    expect(cutoff(state)).toBe(900)
+    expect(state.local).toEqual({})
+  })
+
+  it('shows main’s latest value once settled, even when Claude moved it after the drag’s send', () => {
+    let state = synced(10)
+    state = editParam(state, 'subtractive', 'cutoff', 900, false)
+    state = paramsSent(state, [paramKey('subtractive', 'cutoff')])
+    state = applyAll(
+      state,
+      [
+        uiEcho(900),
+        { kind: 'params', engine: 'subtractive', params: { cutoff: 2000 }, origin: 'mcp' },
+      ],
+      11,
+    )
+    expect(cutoff(state)).toBe(2000)
+  })
+
+  it('keeps a value still waiting for its frame when an earlier send is echoed', () => {
+    let state = synced(10)
+    state = editParam(state, 'subtractive', 'cutoff', 500, false)
+    state = paramsSent(state, [paramKey('subtractive', 'cutoff')])
+    state = editParam(state, 'subtractive', 'cutoff', 900, false) // queued, not sent yet
+
+    state = applyAll(state, [uiEcho(500), cutoffIs(500)], 11)
+
+    expect(cutoff(state)).toBe(900)
+  })
+
+  it('lets go of a send main refused: no echo will come for it', () => {
+    let state = synced(10)
+    state = editParam(state, 'subtractive', 'cutoff', 900, true)
+    state = paramsSent(state, [paramKey('subtractive', 'cutoff')])
+    state = releaseParam(state, 'subtractive', 'cutoff')
+
+    state = paramsFailed(state, [paramKey('subtractive', 'cutoff')])
+
+    expect(state.local).toEqual({})
+    expect(cutoff(state)).toBe(state.rack?.params.subtractive.cutoff)
+  })
+
+  it('keeps a held knob where the hand is, every send echoed, until the release lets go at once', () => {
+    let state = synced(10)
+    state = editParam(state, 'subtractive', 'cutoff', 900, true)
+    state = paramsSent(state, [paramKey('subtractive', 'cutoff')])
+    state = applyEvent(state, at(11, uiEcho(900)))
+    // Claude moves it while the hand still holds it (not moving): the hand wins until it lets go.
+    state = applyEvent(
+      state,
+      at(12, { kind: 'params', engine: 'subtractive', params: { cutoff: 2000 }, origin: 'mcp' }),
+    )
+    expect(cutoff(state)).toBe(900)
+
+    state = releaseParam(state, 'subtractive', 'cutoff')
+    expect(state.local).toEqual({})
+    expect(cutoff(state)).toBe(2000)
+  })
+
+  it('masks only the dragged param: others move with main during the drag', () => {
+    let state = synced(10)
+    state = editParam(state, 'subtractive', 'cutoff', 900, true)
+    state = applyEvent(
+      state,
+      at(11, { kind: 'params', engine: 'subtractive', params: { res: 0.7 }, origin: 'mcp' }),
+    )
+    state = applyEvent(state, at(12, uiEcho(400)))
+    expect(selectParam(state, 'subtractive', 'res')).toBe(0.7)
+    expect(cutoff(state)).toBe(900)
+  })
+})
+
+describe('selectors', () => {
+  it('selectParam is undefined before the snapshot, then main’s value', () => {
+    expect(selectParam(INITIAL_INSTRUMENT_STATE, 'fm', 'index')).toBeUndefined()
+    const state = synced(10, {
+      engine: rackState((s) => {
+        ;(s.params.fm as Record<string, number>).index = 4
+      }),
+    })
+    expect(selectParam(state, 'fm', 'index')).toBe(4)
+  })
+
+  it('engineParamsSelector hands back the same object until one of that engine’s params changes', () => {
+    const fmParams = engineParamsSelector('fm')
+    let state = synced(10)
+    const first = fmParams(state)
+    expect(first?.index).toBe(state.rack?.params.fm.index)
+    expect(fmParams(state)).toBe(first)
+
+    state = applyAll(state, [cutoffIs(1234), { kind: 'voices', voices: [VOICE] }], 11)
+    expect(fmParams(state)).toBe(first)
+
+    state = applyEvent(
+      state,
+      at(13, { kind: 'params', engine: 'fm', params: { index: 9 }, origin: 'mcp' }),
+    )
+    const changed = fmParams(state)
+    expect(changed).not.toBe(first)
+    expect(changed?.index).toBe(9)
+  })
+
+  it('engineParamsSelector shows a local value, stably, and main’s again once it settles', () => {
+    const subtractive = engineParamsSelector('subtractive')
+    let state = editParam(synced(10), 'subtractive', 'cutoff', 900, true)
+    const edited = subtractive(state)
+    expect(edited?.cutoff).toBe(900)
+    expect(edited?.res).toBe(state.rack?.params.subtractive.res)
+    expect(subtractive(state)).toBe(edited)
+    expect(subtractive(applyEvent(state, at(11, { kind: 'voices', voices: [VOICE] })))).toBe(edited)
+    // Another engine's local edit leaves this engine's merge as it was.
+    expect(subtractive(editParam(state, 'fm', 'index', 3, true))).toBe(edited)
+
+    state = releaseParam(
+      paramsSent(state, [paramKey('subtractive', 'cutoff')]),
+      'subtractive',
+      'cutoff',
+    )
+    state = applyEvent(state, at(12, uiEcho(900)))
+    expect(subtractive(state)).toBe(state.rack?.params.subtractive)
+  })
+})

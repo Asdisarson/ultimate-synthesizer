@@ -1,6 +1,5 @@
 import { ENGINES, type EngineId, getEngine } from '@usyn/sc-core/engines'
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { QWERTY_OCTAVE_DEFAULT } from '../../shared/ipc-contract.js'
+import { useCallback, useRef, useState } from 'react'
 import { CodeDrawer } from './components/CodeDrawer.js'
 import { EnginePanel } from './components/EnginePanel.js'
 import { EngineRail } from './components/EngineRail.js'
@@ -13,11 +12,10 @@ import {
   FIXTURE_SUSTAINED_NOTES,
 } from './dev/fixture-state.js'
 import { useMusicalTyping } from './input/use-musical-typing.js'
-import { mergeSeed } from './post-log.js'
-import type { AppSettings, AppUiState, MeterFrame, ServerStatus } from './usyn-client.js'
+import { inputActions, readTypingOctave, useInput, useInstrument } from './state/app-stores.js'
+import { selectSettings, selectTypingOctave } from './state/input.js'
+import { selectActiveEngine, selectApp } from './state/instrument.js'
 import { usyn } from './usyn-client.js'
-
-const MAX_LOG_LINES = 500
 
 /**
  * The instrument-first shell (D1): header, engine rail, engine panel, keyboard
@@ -25,94 +23,33 @@ const MAX_LOG_LINES = 500
  * catalog; held notes, the ringing dot, the mod wheel and the sample are static
  * fixtures until their tickets wire them (see dev/fixture-state.ts). The
  * computer keyboard plays the rail's engine (musical typing).
+ *
+ * What main holds comes from the stores (state/app-stores.ts), which mirror
+ * every change whoever made it; App reads only the slow slices (app state,
+ * active engine, settings). Meters, readouts and the post log read their own
+ * stores, so their updates re-render them alone.
  */
 export function App() {
-  const [uiState, setUiState] = useState<AppUiState>({
-    sessionState: 'off',
-    booted: false,
-    masterVolumeDb: 0,
-    lastEval: null,
-    activeEngine: 'subtractive',
-  })
-  const [status, setStatus] = useState<ServerStatus | null>(null)
-  const [meter, setMeter] = useState<MeterFrame | null>(null)
-  const [log, setLog] = useState<string[]>([])
+  const uiState = useInstrument(selectApp)
+  // The rack's own report: what typing, MIDI and the MCP play right now.
+  const engineId = useInstrument(selectActiveEngine)
+  const settings = useInput(selectSettings)
+  const typingOctave = useInput(selectTypingOctave)
   const [busy, setBusy] = useState(false)
-  const [settings, setSettings] = useState<AppSettings | null>(null)
-  const [engineId, setEngineId] = useState<EngineId>('subtractive')
   const [codeOpen, setCodeOpen] = useState(false)
-  const [octave, setOctave] = useState<number | null>(null)
   const codeButton = useRef<HTMLButtonElement>(null)
   const drawer = useRef<HTMLElement>(null)
 
-  useEffect(() => {
-    let active = true
-    // Subscribe first, then seed from the ring buffer — a window opened mid-boot
-    // keeps both the history and the lines that streamed in while it loaded.
-    const unsubscribe = usyn.onEvent((event) => {
-      switch (event.kind) {
-        case 'post':
-          setLog((lines) => [...lines.slice(-MAX_LOG_LINES + 1), event.line])
-          break
-        case 'status':
-          setStatus(event.status)
-          break
-        case 'meter':
-          setMeter(event.meter)
-          break
-        case 'state':
-          setUiState(event.state)
-          break
-        case 'engine':
-          // The rack's own report: what typing, MIDI and the MCP play right now.
-          setEngineId(event.state.activeEngine)
-          break
-      }
-    })
-    void usyn.getState().then((state) => {
-      if (!active) return
-      setUiState(state)
-      setEngineId(state.activeEngine)
-    })
-    void usyn.postLog(MAX_LOG_LINES).then((history) => {
-      if (active) setLog((live) => mergeSeed(history, live).slice(-MAX_LOG_LINES))
-    })
-    void usyn.getSettings().then((loaded) => {
-      if (active) setSettings(loaded)
-    })
-    return () => {
-      // StrictMode mounts twice; a stale seed must not merge into the live mount.
-      active = false
-      unsubscribe()
-    }
-  }, [])
-
-  // A stopped server sends no more status or meter frames — don't leave the last ones up.
-  useEffect(() => {
-    if (!uiState.booted) {
-      setStatus(null)
-      setMeter(null)
-    }
-  }, [uiState.booted])
-
   // The rail shows the engine main plays, so a switch made elsewhere (an MCP
-  // select) moves it too; a click selects in main and shows it at once.
+  // select) moves it too; a click selects in main, which reports it at once.
   const selectEngine = useCallback((engine: EngineId) => {
-    setEngineId(engine)
     usyn.engine({ op: 'select', engine }).catch((err: unknown) => {
       console.error(`[usyn] could not select ${engine}: ${errorText(err)}`)
     })
   }, [])
 
   // One typing octave for the keys, the strip's labels and −/+, and settings.json.
-  const typingOctave = octave ?? settings?.qwertyOctave ?? QWERTY_OCTAVE_DEFAULT
-  const changeOctave = useCallback((next: number) => {
-    setOctave(next)
-    usyn.setSettings({ qwertyOctave: next }).catch((err: unknown) => {
-      console.error(`[usyn] could not save the typing octave: ${errorText(err)}`)
-    })
-  }, [])
-  useMusicalTyping(typingOctave, changeOctave)
+  useMusicalTyping(readTypingOctave, inputActions.setOctave)
 
   // Every way out of the drawer (Escape, its X, the Code toggle) hands focus back
   // to the Code button before the drawer goes inert.
@@ -122,30 +59,20 @@ export function App() {
   }, [])
   useDismissLayer(codeOpen, closeCode)
 
+  // Main reports each step of a boot or quit as a state event; the stores show it.
   const toggleBoot = async () => {
     setBusy(true)
     try {
-      const next = uiState.booted ? await usyn.quit() : await usyn.boot()
-      setUiState(next)
+      await (uiState.booted ? usyn.quit() : usyn.boot())
     } finally {
       setBusy(false)
     }
-  }
-
-  const setAutoBoot = (autoBoot: boolean) => {
-    // A refused patch changes nothing in main — show what main actually holds.
-    void usyn
-      .setSettings({ autoBoot })
-      .catch(() => usyn.getSettings())
-      .then(setSettings)
   }
 
   return (
     <div className="app">
       <Header
         uiState={uiState}
-        status={status}
-        meter={meter}
         busy={busy}
         codeOpen={codeOpen}
         codeButton={codeButton}
@@ -154,7 +81,7 @@ export function App() {
         onPanic={() => void usyn.stopAll()}
         onVolume={(db) => void usyn.setVolume(db)}
         onToggleCode={() => (codeOpen ? closeCode() : setCodeOpen(true))}
-        onAutoBoot={setAutoBoot}
+        onAutoBoot={(on) => void inputActions.setAutoBoot(on)}
       />
       <div className="workspace">
         <EngineRail
@@ -173,7 +100,6 @@ export function App() {
           ref={drawer}
           open={codeOpen}
           booted={uiState.booted}
-          lines={log}
           onClose={closeCode}
           // Esc in the editor: keys play again, the drawer stays open.
           onLeaveEditor={() => codeButton.current?.focus()}
@@ -183,7 +109,7 @@ export function App() {
         octave={typingOctave}
         held={FIXTURE_HELD_NOTES}
         sustained={FIXTURE_SUSTAINED_NOTES}
-        onOctave={changeOctave}
+        onOctave={inputActions.setOctave}
       />
     </div>
   )

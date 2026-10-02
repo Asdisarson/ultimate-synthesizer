@@ -21,7 +21,7 @@ import {
   setVolumeParamsSchema,
 } from '@usyn/sc-core/protocol'
 import { type WebSocket, WebSocketServer } from 'ws'
-import type { AppUiState, IpcEvent } from '../shared/ipc-contract.js'
+import type { AppUiState, CommandOrigin, IpcEvent } from '../shared/ipc-contract.js'
 
 /** The narrow surface the control server needs — InstrumentHost satisfies it,
  * and tests drive the server with a fake. */
@@ -34,8 +34,8 @@ export interface ControlHost {
   setVolume(db: number): void
   record(seconds: number, name?: string): Promise<RecordingResult>
   postLog(lines: number): string[]
-  /** One engine command, untrusted — the host's rack validates it. */
-  engine(cmd: unknown): Promise<EngineResult>
+  /** One engine command, untrusted — the host's rack validates it. Ours are all `mcp`. */
+  engine(cmd: unknown, origin: CommandOrigin): Promise<EngineResult>
   on(event: 'event', listener: (event: IpcEvent) => void): unknown
 }
 
@@ -210,7 +210,7 @@ export class ControlServer {
         return this.#setParams(host, values)
       }
       case 'engine':
-        return host.engine(params)
+        return host.engine(params, 'mcp')
       default:
         throw new Error(`unknown method ${method}`)
     }
@@ -237,7 +237,7 @@ export class ControlServer {
       EngineId,
       Record<string, number>,
     ][]) {
-      const { state } = await host.engine({ op: 'setParams', engine, params: engineParams })
+      const { state } = await host.engine({ op: 'setParams', engine, params: engineParams }, 'mcp')
       for (const [id, value] of Object.entries(engineParams)) {
         applied[`${engine}.${id}`] = state.params[engine][id] ?? value
       }

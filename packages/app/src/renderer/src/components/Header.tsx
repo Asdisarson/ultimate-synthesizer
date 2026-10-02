@@ -5,7 +5,9 @@
  * control opts out of dragging in CSS.
  */
 import { type RefObject, useCallback, useRef, useState } from 'react'
-import type { AppSettings, AppUiState, MeterFrame, ServerStatus } from '../usyn-client.js'
+import { useInstrument } from '../state/app-stores.js'
+import { selectStatus } from '../state/instrument.js'
+import type { AppSettings, AppUiState } from '../usyn-client.js'
 import { CodeIcon, LogoMark, PowerIcon, SlidersIcon, StopIcon } from './icons.js'
 import { MasterSection } from './MasterSection.js'
 import { SettingsPopover } from './SettingsPopover.js'
@@ -34,7 +36,9 @@ function SessionPill({ state }: { state: string }) {
   )
 }
 
-function Readouts({ status }: { status: ServerStatus | null }) {
+/** SR and CPU from the server's status (2 Hz) — read here, so they re-render nothing else. */
+function Readouts() {
+  const status = useInstrument(selectStatus)
   const rate = status ? `${(status.sampleRate / 1000).toFixed(1)} kHz` : '—'
   const cpu = status ? `${status.avgCpu.toFixed(1)}%` : '—'
   const detail = status
@@ -56,8 +60,6 @@ function Readouts({ status }: { status: ServerStatus | null }) {
 
 export interface HeaderProps {
   uiState: AppUiState
-  status: ServerStatus | null
-  meter: MeterFrame | null
   busy: boolean
   codeOpen: boolean
   /** The Code toggle — where focus returns when the drawer closes. */
@@ -103,7 +105,7 @@ export function Header(props: HeaderProps) {
             {uiState.booted ? 'Quit SC' : 'Boot SC'}
           </button>
         </div>
-        <Readouts status={props.status} />
+        <Readouts />
       </div>
 
       <div className="header-end">
@@ -122,7 +124,6 @@ export function Header(props: HeaderProps) {
         <MasterSection
           db={uiState.masterVolumeDb}
           disabled={!uiState.booted}
-          meter={props.meter}
           onChange={props.onVolume}
         />
         <span className="header-divider" aria-hidden="true" />

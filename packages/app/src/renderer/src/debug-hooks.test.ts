@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
-import { type DebugScope, installDebugHooks, MAX_DEBUG_ERRORS } from './debug-hooks.js'
+import {
+  type DebugScope,
+  installDebugHooks,
+  MAX_DEBUG_ERRORS,
+  recordRender,
+} from './debug-hooks.js'
 
 function setup() {
   const scope = new EventTarget() as EventTarget & DebugScope
@@ -66,5 +71,15 @@ describe('installDebugHooks', () => {
     con.error('once')
     scope.dispatchEvent(errorEvent('also once'))
     expect(scope.__usynErrors).toHaveLength(2)
+  })
+})
+
+describe('recordRender', () => {
+  it('counts each committed render per component name, from the first', () => {
+    const scope: { __usynRenders?: Record<string, number> } = {}
+    recordRender(scope, 'panel')
+    recordRender(scope, 'meters')
+    recordRender(scope, 'meters')
+    expect(scope.__usynRenders).toEqual({ panel: 1, meters: 2 })
   })
 })

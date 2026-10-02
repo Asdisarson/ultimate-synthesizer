@@ -1,0 +1,65 @@
+/**
+ * The input store: how the window plays — the typing octave, and later the
+ * MIDI input — held as the app settings main persists (`settings.json`), so
+ * the octave the keys play and the one saved are one value. Settings have no
+ * event channel: the window reads them once at start and writes its changes.
+ */
+import {
+  type AppSettings,
+  type AppSettingsPatch,
+  QWERTY_OCTAVE_DEFAULT,
+} from '../../../shared/ipc-contract.js'
+import type { Store } from './store.js'
+
+export interface InputState {
+  /** Null until main's settings load. */
+  readonly settings: AppSettings | null
+}
+
+export const INITIAL_INPUT_STATE: InputState = { settings: null }
+
+export const selectSettings = (state: InputState): AppSettings | null => state.settings
+
+/** The octave musical typing plays (the A key's C), the strip shows and Z / X step. */
+export const selectTypingOctave = (state: InputState): number =>
+  state.settings?.qwertyOctave ?? QWERTY_OCTAVE_DEFAULT
+
+/** The slice of the usyn client the actions use. */
+export interface SettingsSource {
+  getSettings(): Promise<AppSettings>
+  setSettings(patch: AppSettingsPatch): Promise<AppSettings>
+}
+
+export interface InputActions {
+  /** Read main's settings. */
+  load(): Promise<void>
+  /**
+   * Move the typing octave: shown at once, then saved. Ignored until the
+   * settings load — stepping from the default would overwrite the saved one.
+   */
+  setOctave(octave: number): void
+  /** Boot SC on launch or not — shown as main holds it once it answers. */
+  setAutoBoot(on: boolean): Promise<void>
+}
+
+export function createInputActions(store: Store<InputState>, main: SettingsSource): InputActions {
+  const show = (settings: AppSettings) => store.set({ ...store.getState(), settings })
+  return {
+    async load() {
+      show(await main.getSettings())
+    },
+    setOctave(octave) {
+      const { settings } = store.getState()
+      if (!settings) return
+      show({ ...settings, qwertyOctave: octave })
+      main.setSettings({ qwertyOctave: octave }).catch((err: unknown) => {
+        const reason = err instanceof Error ? err.message : String(err)
+        console.error(`[usyn] could not save the typing octave: ${reason}`)
+      })
+    },
+    async setAutoBoot(autoBoot) {
+      // A refused patch changes nothing in main — show what main actually holds.
+      show(await main.setSettings({ autoBoot }).catch(() => main.getSettings()))
+    },
+  }
+}

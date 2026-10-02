@@ -284,7 +284,8 @@ describe('ControlServer engine method', () => {
     const ws = await connect({ token: server.token })
     const cmd = { op: 'select', engine: 'fm' }
     const reply = await request(ws, 'engine', cmd)
-    expect(host.engine).toHaveBeenCalledExactlyOnceWith(cmd)
+    // From Claude: the params events it causes say so, and the window mirrors them as such.
+    expect(host.engine).toHaveBeenCalledExactlyOnceWith(cmd, 'mcp')
     expect(reply.result).toEqual({ state: { activeEngine: 'fm', params: {} } })
     ws.close()
   })
@@ -305,8 +306,8 @@ describe('ControlServer namespaced setParams', () => {
       params: { 'fm.index': 5, 'fm.ratio': 2, 'subtractive.cutoff': 800 },
     })
     expect(host.engine.mock.calls).toEqual([
-      [{ op: 'setParams', engine: 'fm', params: { index: 5, ratio: 2 } }],
-      [{ op: 'setParams', engine: 'subtractive', params: { cutoff: 800 } }],
+      [{ op: 'setParams', engine: 'fm', params: { index: 5, ratio: 2 } }, 'mcp'],
+      [{ op: 'setParams', engine: 'subtractive', params: { cutoff: 800 } }, 'mcp'],
     ])
     expect(host.setVolume).not.toHaveBeenCalled()
     // What the rack stored (clamped), not what was asked for.
@@ -320,11 +321,10 @@ describe('ControlServer namespaced setParams', () => {
     const ws = await connect({ token: server.token })
     const reply = await request(ws, 'setParams', { params: { masterVolumeDb: -6, 'fm.index': 3 } })
     expect(host.setVolume).toHaveBeenCalledExactlyOnceWith(-6)
-    expect(host.engine).toHaveBeenCalledExactlyOnceWith({
-      op: 'setParams',
-      engine: 'fm',
-      params: { index: 3 },
-    })
+    expect(host.engine).toHaveBeenCalledExactlyOnceWith(
+      { op: 'setParams', engine: 'fm', params: { index: 3 } },
+      'mcp',
+    )
     expect(reply.result).toEqual({ applied: { masterVolumeDb: -6, 'fm.index': 3 } })
     ws.close()
   })
@@ -382,6 +382,15 @@ describe('ControlServer broadcast', () => {
     host.trigger({ kind: 'post', line: 'after the meters' })
     // Frames arrive in send order: a meter that got through would come first.
     expect((await received).map((frame) => frame.event)).toEqual(['status', 'post'])
+    ws.close()
+  })
+
+  it('keeps params events (the window’s echo bookkeeping) in the app — the MCP gets the engine state', async () => {
+    const ws = await connect({ token: server.token })
+    const received = nextEvents(ws, 1)
+    host.trigger({ kind: 'params', engine: 'fm', params: { index: 3 }, origin: 'ui' })
+    host.trigger({ kind: 'post', line: 'after the params' })
+    expect((await received).map((frame) => frame.event)).toEqual(['post'])
     ws.close()
   })
 })

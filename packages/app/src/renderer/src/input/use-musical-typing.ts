@@ -159,26 +159,26 @@ function sendToMain(cmd: EngineCommandInput): void {
 }
 
 /**
- * Musical typing for the app's lifetime, on the window. `octave` is the typing
- * octave the app shows (the keyboard strip's); Z / X call `onOctave`.
+ * Musical typing for the app's lifetime, on the window. `getOctave` reads the
+ * typing octave the app shows (the keyboard strip's) from its store, at the
+ * moment of each key — so a second Z in the same frame steps from the first's
+ * octave, and a change the store refuses (settings not loaded yet) plays on in
+ * the octave it kept. Z / X call `onOctave`.
  */
-export function useMusicalTyping(octave: number, onOctave: (octave: number) => void): void {
-  const octaveRef = useRef(octave)
-  const onOctaveRef = useRef(onOctave)
+export function useMusicalTyping(
+  getOctave: () => number,
+  onOctave: (octave: number) => void,
+): void {
+  const latest = useRef({ getOctave, onOctave })
   useLayoutEffect(() => {
-    octaveRef.current = octave
-    onOctaveRef.current = onOctave
+    latest.current = { getOctave, onOctave }
   })
   useEffect(
     () =>
       attachMusicalTyping(window, {
         send: sendToMain,
-        getOctave: () => octaveRef.current,
-        setOctave: (next) => {
-          // Before React re-renders: a second Z in the same frame steps from here.
-          octaveRef.current = next
-          onOctaveRef.current(next)
-        },
+        getOctave: () => latest.current.getOctave(),
+        setOctave: (next) => latest.current.onOctave(next),
         isHidden: () => document.visibilityState === 'hidden',
       }),
     [],

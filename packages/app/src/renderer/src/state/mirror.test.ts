@@ -1,0 +1,106 @@
+import { describe, expect, it, vi } from 'vitest'
+import type { AppUiState, SequencedEvent, UiSnapshot } from '../../../shared/ipc-contract.js'
+import { createMirrorStores, LOG_LINES, storesTarget } from './mirror.js'
+
+const UP: AppUiState = {
+  sessionState: 'ready',
+  booted: true,
+  masterVolumeDb: 0,
+  lastEval: null,
+  activeEngine: 'subtractive',
+}
+const FRAME = { peaks: [0.5, 0.4], rms: [0.2, 0.1] }
+
+function snapshot(overrides: Partial<UiSnapshot> = {}): UiSnapshot {
+  return {
+    seq: 3,
+    state: UP,
+    engine: { activeEngine: 'fm', params: {} } as never,
+    voices: [],
+    status: null,
+    postLog: ['booting', 'ready'],
+    ...overrides,
+  }
+}
+
+function setup() {
+  const stores = createMirrorStores()
+  const target = storesTarget(stores)
+  target.snapshot(snapshot())
+  return { stores, target }
+}
+
+describe('storesTarget', () => {
+  it('seeds every store from the snapshot: the instrument, and the post log as main holds it', () => {
+    const { stores } = setup()
+    expect(stores.instrument.getState().seq).toBe(3)
+    expect(stores.instrument.getState().activeEngine).toBe('fm')
+    expect(stores.log.getState()).toEqual(['booting', 'ready'])
+  })
+
+  it('keeps 20 Hz meter frames out of the instrument store: its subscribers never hear of them', () => {
+    const { stores, target } = setup()
+    const instrumentListener = vi.fn()
+    stores.instrument.subscribe(instrumentListener)
+    const before = stores.instrument.getState()
+
+    target.event({ kind: 'meter', meter: FRAME, seq: 4 })
+    target.event({ kind: 'meter', meter: { ...FRAME }, seq: 5 })
+
+    expect(stores.meter.getState()).toEqual(FRAME)
+    expect(stores.instrument.getState()).toBe(before)
+    expect(instrumentListener).not.toHaveBeenCalled()
+  })
+
+  it('appends post lines to the log, and nothing else', () => {
+    const { stores, target } = setup()
+    const meterListener = vi.fn()
+    stores.meter.subscribe(meterListener)
+    target.event({ kind: 'post', line: 'hello', seq: 4 })
+    expect(stores.log.getState()).toEqual(['booting', 'ready', 'hello'])
+    expect(meterListener).not.toHaveBeenCalled()
+  })
+
+  it('holds the last LOG_LINES lines, dropping the oldest (a ring)', () => {
+    const stores = createMirrorStores()
+    const target = storesTarget(stores)
+    const seeded = Array.from({ length: LOG_LINES + 5 }, (_, i) => `seed ${i}`)
+    target.snapshot(snapshot({ postLog: seeded }))
+    expect(stores.log.getState()).toHaveLength(LOG_LINES)
+    expect(stores.log.getState()[0]).toBe('seed 5')
+
+    target.event({ kind: 'post', line: 'new', seq: 4 })
+    const lines = stores.log.getState()
+    expect(lines).toHaveLength(LOG_LINES)
+    expect(lines[0]).toBe('seed 6')
+    expect(lines.at(-1)).toBe('new')
+    expect(LOG_LINES).toBe(1000)
+  })
+
+  it('clears the meters when SC goes down — no more frames will come to replace the last', () => {
+    const { stores, target } = setup()
+    target.event({ kind: 'meter', meter: FRAME, seq: 4 })
+    target.event({ kind: 'state', state: { ...UP, masterVolumeDb: -6 }, seq: 5 })
+    expect(stores.meter.getState()).toEqual(FRAME)
+    target.event({ kind: 'state', state: { ...UP, sessionState: 'off', booted: false }, seq: 6 })
+    expect(stores.meter.getState()).toBeNull()
+  })
+
+  it('starts with no meters from a snapshot taken while SC is off', () => {
+    const stores = createMirrorStores()
+    stores.meter.set(FRAME)
+    storesTarget(stores).snapshot(snapshot({ state: { ...UP, booted: false } }))
+    expect(stores.meter.getState()).toBeNull()
+  })
+
+  it('hands every other event to the instrument reducer', () => {
+    const { stores, target } = setup()
+    const events: SequencedEvent[] = [
+      { kind: 'voices', voices: [], seq: 4 },
+      { kind: 'state', state: { ...UP, activeEngine: 'granular' }, seq: 5 },
+    ]
+    for (const event of events) target.event(event)
+    expect(stores.instrument.getState().seq).toBe(5)
+    expect(stores.instrument.getState().activeEngine).toBe('granular')
+  })
+})

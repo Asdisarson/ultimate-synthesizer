@@ -13,7 +13,8 @@ import {
   type SessionState,
   TypedEmitter,
 } from '@usyn/sc-core'
-import type { AppUiState, IpcEvent } from '../shared/ipc-contract.js'
+import type { EngineCommandInput } from '@usyn/sc-core/engines'
+import type { AppUiState, CommandOrigin, IpcEvent, UiSnapshot } from '../shared/ipc-contract.js'
 
 interface InstrumentHostEvents {
   event: (event: IpcEvent) => void
@@ -165,13 +166,42 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   }
 
   /**
+   * Everything a window mirrors, read at one instant — nothing can change
+   * between its parts, so it matches exactly the events emitted before it
+   * (the IPC layer pairs it with their seq). No status while SC isn't ready.
+   */
+  snapshot(postLines: number): Omit<UiSnapshot, 'seq'> {
+    const { voices, ...engine } = this.#rack.snapshot()
+    const state = this.getState()
+    return {
+      state,
+      engine,
+      voices,
+      status: state.booted ? this.serverStatus() : null,
+      postLog: this.postLog(postLines),
+    }
+  }
+
+  /**
    * Run one engine command (untrusted: the rack validates it against the
    * shared zod union). Never boots SC — knobs and engine choice work while it
    * is off, and notes are dropped until a session is ready.
+   *
+   * `origin` is who sent it, as the caller's channel tells it. The params a
+   * command changes go out at once as a `params` event carrying it (a preset
+   * load's as `preset`), and a switch of engine as a `state` event — neither
+   * waits for the rack's throttled `engine` event.
    */
-  async engine(cmd: unknown): Promise<EngineResult> {
+  async engine(cmd: unknown, origin: CommandOrigin): Promise<EngineResult> {
     if (this.#disposed) throw new Error('the instrument is disposed')
-    return this.#rack.execute(cmd)
+    const result = await this.#rack.execute(cmd)
+    if (this.#disposed) return result
+    if (this.#rack.activeEngine !== this.#reportedEngine) this.#emitState()
+    // The rack accepted it, so it is a valid command, and the fields read here
+    // are as sent (strict objects; nothing on them is transformed).
+    const change = paramChange(cmd as EngineCommandInput, result, origin)
+    if (change) this.emit('event', change)
+    return result
   }
 
   /**
@@ -286,14 +316,39 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   }
 
   #emitState(): void {
+    // Whoever sends it, a state event reports the active engine (#21 note 4).
+    this.#reportedEngine = this.#rack.activeEngine
     this.emit('event', { kind: 'state', state: this.getState() })
   }
 
   /** Mirror the rack; the app state's `activeEngine` changes only on a switch, not per knob. */
   #onRackState(state: RackState): void {
     this.emit('event', { kind: 'engine', state })
-    if (state.activeEngine === this.#reportedEngine) return
-    this.#reportedEngine = state.activeEngine
-    this.#emitState()
+    if (state.activeEngine !== this.#reportedEngine) this.#emitState()
   }
+}
+
+type ParamsEvent = Extract<IpcEvent, { kind: 'params' }>
+
+/** The params event a command that ran causes — what the rack stored — or null if it changed none. */
+function paramChange(
+  cmd: EngineCommandInput,
+  result: EngineResult,
+  origin: CommandOrigin,
+): ParamsEvent | null {
+  if (cmd.op === 'setParams') {
+    // Read right after the command ran: an engine left unnamed was the active one.
+    const engine = cmd.engine ?? result.state.activeEngine
+    const stored = result.state.params[engine]
+    // The rack refuses an id its engine lacks, so every one sent is stored.
+    const params = Object.fromEntries(
+      Object.keys(cmd.params).map((id) => [id, stored[id] as number]),
+    )
+    return { kind: 'params', engine, params, origin }
+  }
+  if (cmd.op === 'presets' && cmd.action === 'load' && result.presets) {
+    const { engine } = result.presets
+    return { kind: 'params', engine, params: result.state.params[engine], origin: 'preset' }
+  }
+  return null
 }

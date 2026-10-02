@@ -22,6 +22,7 @@ export interface DebugScope {
 declare global {
   interface Window {
     __usynErrors?: DebugError[]
+    __usynRenders?: Record<string, number>
   }
 }
 
@@ -48,6 +49,21 @@ export function installDebugHooks(scope: DebugScope, con: Pick<Console, 'error'>
     record('console.error', args.map(describe).join(' '))
     original.apply(con, args)
   }
+}
+
+/** Where `recordRender` counts. */
+export interface RenderScope {
+  __usynRenders?: Record<string, number>
+}
+
+/**
+ * Count one committed render of `name` in `window.__usynRenders`, so the app
+ * driver can tell which components a change re-rendered — e.g. that 20 Hz
+ * meter frames re-render the meter bars and never the engine panel.
+ */
+export function recordRender(scope: RenderScope, name: string): void {
+  scope.__usynRenders ??= {}
+  scope.__usynRenders[name] = (scope.__usynRenders[name] ?? 0) + 1
 }
 
 function describe(value: unknown): string {

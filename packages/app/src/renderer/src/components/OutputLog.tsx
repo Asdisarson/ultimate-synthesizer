@@ -1,7 +1,10 @@
 import { useLayoutEffect, useRef } from 'react'
 import { isPinnedToBottom } from '../post-log.js'
+import { useLogLines } from '../state/app-stores.js'
 
-export function OutputLog({ lines }: { lines: string[] }) {
+/** The post window: the log store's lines, following new output unless scrolled up. */
+export function OutputLog() {
+  const lines = useLogLines()
   const scrollRef = useRef<HTMLPreElement>(null)
   // Follow new output unless the user scrolled up to read; scrolling back down re-pins.
   const pinnedRef = useRef(true)

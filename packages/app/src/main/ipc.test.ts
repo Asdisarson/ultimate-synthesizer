@@ -1,7 +1,13 @@
 import { EventEmitter } from 'node:events'
 import { TypedEmitter } from '@usyn/sc-core'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { IPC_CHANNELS, IPC_EVENT_CHANNEL, type IpcEvent } from '../shared/ipc-contract.js'
+import {
+  IPC_CHANNELS,
+  IPC_EVENT_CHANNEL,
+  type IpcEvent,
+  SNAPSHOT_POST_LINES,
+  type UiSnapshot,
+} from '../shared/ipc-contract.js'
 
 /** ipcMain.handle, recorded: channel → handler. */
 const handlers = vi.hoisted(
@@ -28,7 +34,16 @@ class FakeHost extends TypedEmitter<{ event: (event: IpcEvent) => void }> {
   record = vi.fn(async () => ({}) as never)
   getState = vi.fn(() => ({}) as never)
   postLog = vi.fn(() => [])
-  engine = vi.fn(async (cmd: unknown) => ({ ran: cmd }) as never)
+  engine = vi.fn(async (cmd: unknown, _origin: string) => ({ ran: cmd }) as never)
+  /** Read at one instant, like the host's: the post log is what has been posted so far. */
+  posted: string[] = []
+  snapshot = vi.fn((postLines: number) => ({
+    state: { sessionState: 'off' } as never,
+    engine: { activeEngine: 'fm' } as never,
+    voices: [],
+    status: null,
+    postLog: this.posted.slice(-postLines),
+  }))
 
   trigger(event: IpcEvent): void {
     this.emit('event', event)
@@ -70,10 +85,25 @@ describe('registerIpc', () => {
     expect([...handlers.keys()].sort()).toEqual([...IPC_CHANNELS].sort())
   })
 
-  it('sc:engine hands the (untrusted) command to the host as sent and returns its result', async () => {
+  it('sc:engine hands the (untrusted) command to the host as sent, from the ui, and returns its result', async () => {
     const cmd = { op: 'select', engine: 'fm' }
     await expect(handlers.get('sc:engine')?.(RENDERER, cmd)).resolves.toEqual({ ran: cmd })
-    expect(host.engine).toHaveBeenCalledExactlyOnceWith(cmd)
+    expect(host.engine).toHaveBeenCalledExactlyOnceWith(cmd, 'ui')
+  })
+
+  it('sc:engine takes midi as the origin the window names, and anything else as ui', async () => {
+    const cmd = { op: 'setParams', params: { cutoff: 900 } }
+    for (const named of ['midi', 'ui', 'mcp', 'preset', undefined, 7]) {
+      await handlers.get('sc:engine')?.(RENDERER, cmd, named)
+    }
+    expect(host.engine.mock.calls.map(([, origin]) => origin)).toEqual([
+      'midi',
+      'ui',
+      'ui',
+      'ui',
+      'ui',
+      'ui',
+    ])
   })
 
   it('pushes host events — engine and voices included — to the window', () => {
@@ -83,7 +113,41 @@ describe('registerIpc', () => {
       { kind: 'post', line: 'x' },
     ]
     for (const event of events) host.trigger(event)
-    expect(send.mock.calls).toEqual(events.map((event) => [IPC_EVENT_CHANNEL, event]))
+    expect(send.mock.calls).toEqual([
+      [IPC_EVENT_CHANNEL, { kind: 'engine', state: { activeEngine: 'fm' }, seq: 1 }],
+      [IPC_EVENT_CHANNEL, { kind: 'voices', voices: [], seq: 2 }],
+      [IPC_EVENT_CHANNEL, { kind: 'post', line: 'x', seq: 3 }],
+    ])
+  })
+
+  it('numbers events in the order the host emitted them — those sent while no window was open too', () => {
+    host.trigger({ kind: 'post', line: 'a' })
+    window = null
+    host.trigger({ kind: 'post', line: 'b' })
+    window = { webContents: { send } }
+    host.trigger({ kind: 'post', line: 'c' })
+    expect(send.mock.calls.map(([, event]) => (event as { seq: number }).seq)).toEqual([1, 3])
+  })
+
+  it('sc:getSnapshot answers the host snapshot with the seq of the last event sent before it', async () => {
+    host.posted.push('first')
+    host.trigger({ kind: 'post', line: 'first' })
+    host.trigger({ kind: 'voices', voices: [] })
+    const snapshot = (await handlers.get('sc:getSnapshot')?.(RENDERER)) as UiSnapshot
+    host.posted.push('second')
+    host.trigger({ kind: 'post', line: 'second' })
+
+    expect(snapshot.seq).toBe(2)
+    expect(snapshot.postLog).toEqual(['first'])
+    expect(snapshot.engine).toEqual({ activeEngine: 'fm' })
+    expect(host.snapshot).toHaveBeenCalledExactlyOnceWith(SNAPSHOT_POST_LINES)
+    // The one line posted after it comes as an event the snapshot doesn't hold.
+    expect(send.mock.calls.at(-1)?.[1]).toEqual({ kind: 'post', line: 'second', seq: 3 })
+  })
+
+  it('sc:getSnapshot answers seq 0 before any event', async () => {
+    const snapshot = (await handlers.get('sc:getSnapshot')?.(RENDERER)) as UiSnapshot
+    expect(snapshot.seq).toBe(0)
   })
 
   it('drops events while there is no window', () => {

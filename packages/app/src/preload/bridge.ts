@@ -1,15 +1,15 @@
 import {
   IPC_EVENT_CHANNEL,
-  type IpcEvent,
   isIpcChannel,
+  type SequencedEvent,
   type UsynBridge,
 } from '../shared/ipc-contract.js'
 
 /** The slice of `ipcRenderer` the bridge uses (tests pass a fake: no Electron here). */
 export interface BridgeIpc {
   invoke(channel: string, ...args: unknown[]): Promise<unknown>
-  on(channel: string, listener: (event: unknown, payload: IpcEvent) => void): unknown
-  off(channel: string, listener: (event: unknown, payload: IpcEvent) => void): unknown
+  on(channel: string, listener: (event: unknown, payload: SequencedEvent) => void): unknown
+  off(channel: string, listener: (event: unknown, payload: SequencedEvent) => void): unknown
 }
 
 /** The slice of Electron's `webUtils` the bridge uses. */
@@ -32,7 +32,7 @@ export function createBridge(ipc: BridgeIpc, webUtils: BridgeWebUtils): UsynBrid
       return ipc.invoke(channel, ...args) as never
     },
     onEvent: (callback) => {
-      const listener = (_event: unknown, payload: IpcEvent) => callback(payload)
+      const listener = (_event: unknown, payload: SequencedEvent) => callback(payload)
       ipc.on(IPC_EVENT_CHANNEL, listener)
       return () => {
         ipc.off(IPC_EVENT_CHANNEL, listener)
