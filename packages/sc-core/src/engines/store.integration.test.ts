@@ -69,7 +69,7 @@ async function boot(name: string): Promise<ScSession> {
   let booted: ScSession | null = null
   try {
     booted = await ScSession.create(
-      { runDir: join(dir, `run-${name}`), recordingsDir: join(dir, 'recordings'), stateDir },
+      { runDir: join(dir, `run-${name}`), audioDir: join(dir, 'audio'), stateDir },
       (starting) => starting.on('post', onPost),
     )
     return booted
