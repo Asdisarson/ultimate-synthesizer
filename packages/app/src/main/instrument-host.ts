@@ -309,6 +309,9 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   }
 
   #wire(session: HostSession): void {
+    // The level the header shows, set before or between boots: a new session
+    // starts at 0 dB, and applies this once its master node exists.
+    session.setMasterVolume(this.#masterVolumeDb)
     session.on('post', (line) => this.#post(line))
     session.on('status', (status) => this.emit('event', { kind: 'status', status }))
     session.on('meter', (meter) => this.emit('event', { kind: 'meter', meter }))

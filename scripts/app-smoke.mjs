@@ -17,10 +17,16 @@
  *                  leaves the user's port alone, and a JS dialog a command opens
  *                  is dismissed. The engine command channel, with SC off: an
  *                  sc:engine select from the renderer reaches main and is
- *                  mirrored to the renderer and to a WS (MCP-style) client, a WS
- *                  engine command and a namespaced setParams are mirrored back
- *                  to the renderer, and the preload refuses channels outside
- *                  its allowlist. A reloaded window starts from main's
+ *                  shown on the page (rail + panel) and sent to a WS (MCP-style)
+ *                  client, a WS engine command and a namespaced setParams show
+ *                  on the page (rail, panel, FM's Index knob), and the preload
+ *                  refuses channels outside its allowlist. The live panel
+ *                  (app-smoke-panel.mjs): a real click on FM and a real drag
+ *                  on its Index knob reach main and a WS client; a held knob
+ *                  ignores MCP changes until the drag ends, and window blur,
+ *                  lost capture, a button-up move and an unmount mid-drag each
+ *                  end it; a WS preset load and mod-wheel move show; a segment
+ *                  click reaches main. A reloaded window starts from main's
  *                  snapshot (the engine an MCP client selected before the
  *                  reload, which no later event carries). Then a setting changed immediately before the
  *                  quit must be on disk afterwards: with no SC to dispose, the
@@ -33,7 +39,11 @@
  *                  WS client, and so does a zero-gap tap (noteOn + noteOff in
  *                  one tick) and a WS playNotes of a 1 ms note — the WS client
  *                  gets no meter frames while the renderer does, and there they
- *                  re-render the meter bars but never the engine panel; the wavetable
+ *                  re-render the meter bars but never the engine panel, App or
+ *                  the Header; a held note lights its key and an engine switch
+ *                  dots the engine still sounding; an sclang error badges the
+ *                  Code button until the drawer opens; a knob turned after Quit
+ *                  SC survives Boot SC (both from the header); the wavetable
  *                  engine becomes playable (its tables built over the session's
  *                  buffer commands), and so does the sampler (SC's bundled
  *                  a11wlk01.wav loaded from a copy in the instance's audio
@@ -84,6 +94,7 @@ import {
   teardownInstance,
 } from './app-instance.mjs'
 import { driveKnob } from './app-smoke-knob.mjs'
+import { driveLivePanel } from './app-smoke-panel.mjs'
 import { besideUserInstance, pidAlive, snapshotInstance } from './user-instance.mjs'
 
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -502,6 +513,17 @@ async function drive(instance) {
   await driveEngineChannel(instance)
   await driveSnapshotReload(instance)
 
+  // The live panel (#27): knobs edit main and follow it (app-smoke-panel.mjs).
+  phase = 'drive: live panel'
+  const panelClient = await controlClient(paths.lockfile)
+  try {
+    for (const { label, ok, detail } of await driveLivePanel(app, panelClient)) {
+      driveCheck(label, ok, detail)
+    }
+  } finally {
+    panelClient.close()
+  }
+
   phase = 'drive: second launch'
   const portFileBefore = await readFile(paths.portFile, 'utf8')
   const second = await launchInstance({ supportDir, timeoutMs: 5_000 }).then(
@@ -656,50 +678,41 @@ async function driveEngineChannel(instance) {
   phase = 'drive: engine channel'
   const client = await controlClient(paths.lockfile)
   try {
-    await app.eval(`(() => {
-      window.__smokeEngine = []
-      window.usyn.onEvent((e) => {
-        if (e.kind === 'engine') __smokeEngine.push(['engine', e.state.activeEngine, e.state.params.fm.index])
-        if (e.kind === 'state') __smokeEngine.push(['state', e.state.activeEngine])
-      })
-    })()`)
+    // What the page shows (#26 review): the rail's active engine and the panel's title.
+    const shows = (label) => `${ACTIVE_RAIL_LABEL} === '${label}' && ${PANEL_TITLE} === '${label}'`
     const selected = await app.eval(`(async () => {
       const result = await window.usyn.invoke('sc:engine', { op: 'select', engine: 'fm' })
       const state = await window.usyn.invoke('sc:getState')
       return { answered: result.state.activeEngine, getState: state.activeEngine }
     })()`)
-    const rendererSaw = await waitFor(
-      app,
-      `['engine', 'state'].every((kind) => __smokeEngine.some(([k, engine]) => k === kind && engine === 'fm'))`,
-      CALL_TIMEOUT_MS,
-    )
+    const pageShows = await waitFor(app, shows('FM'), CALL_TIMEOUT_MS)
     const clientSaw = await until(
       () => client.eventsOf('engine').some((frame) => frame.data.state.activeEngine === 'fm'),
       CALL_TIMEOUT_MS,
     )
     driveCheck(
-      'drive: sc:engine select (SC off) — main answers fm, getState and the renderer mirror it, and so does a WS (MCP) client',
-      selected?.answered === 'fm' &&
-        selected.getState === 'fm' &&
-        rendererSaw === true &&
-        clientSaw,
-      `${JSON.stringify(selected)}, renderer ${rendererSaw}, WS ${clientSaw}`,
+      'drive: sc:engine select (SC off) — main answers fm, getState and the page (rail + panel) show it, and a WS (MCP) client is sent it',
+      selected?.answered === 'fm' && selected.getState === 'fm' && pageShows === true && clientSaw,
+      `${JSON.stringify(selected)}, page ${pageShows}, WS ${clientSaw}`,
     )
 
     const fromMcp = await client.request('engine', { op: 'select', engine: 'additive' })
+    const onAdditive = await waitFor(app, shows('Additive'), CALL_TIMEOUT_MS)
     const set = await client.request('setParams', { params: { 'fm.index': 7.5 } })
-    const mirrored = await waitFor(
+    await client.request('engine', { op: 'select', engine: 'fm' })
+    const knob = await waitFor(
       app,
-      `__smokeEngine.some(([k, engine]) => k === 'engine' && engine === 'additive') &&
-        __smokeEngine.some(([k, , index]) => k === 'engine' && index === 7.5)`,
+      `${shows('FM')} &&
+        document.querySelector('.engine-panel [data-param="index"] .knob')?.getAttribute('aria-valuenow') === '7.5'`,
       CALL_TIMEOUT_MS,
     )
     driveCheck(
-      'drive: a WS engine command and a namespaced setParams (the MCP path) are mirrored in the renderer',
+      'drive: a WS engine select and a namespaced setParams (the MCP path) show on the page: the rail and panel move to Additive, and FM’s Index knob reads 7.5',
       fromMcp.result?.state?.activeEngine === 'additive' &&
+        onAdditive === true &&
         set.result?.applied?.['fm.index'] === 7.5 &&
-        mirrored === true,
-      `engine → ${JSON.stringify(fromMcp.result?.state?.activeEngine ?? fromMcp.error)}, setParams → ${JSON.stringify(set.result ?? set.error)}, renderer ${mirrored}`,
+        knob === true,
+      `engine → ${JSON.stringify(fromMcp.result?.state?.activeEngine ?? fromMcp.error)}, page on Additive ${onAdditive}, setParams → ${JSON.stringify(set.result ?? set.error)}, FM Index knob 7.5 ${knob}`,
     )
 
     const guard = await app.eval(`(async () => {
@@ -726,6 +739,8 @@ async function driveEngineChannel(instance) {
 
 /** The rail's active engine label, as a page expression. */
 const ACTIVE_RAIL_LABEL = `document.querySelector('.rail-item[aria-current="true"] .rail-label')?.textContent`
+/** The engine panel's title, as a page expression. */
+const PANEL_TITLE = `document.querySelector('#engine-title')?.textContent`
 
 /** Poll a page expression across a reload (an eval in a page going away throws): its value, or null. */
 async function waitAcrossReload(app, expression, timeoutMs) {
@@ -776,8 +791,9 @@ async function driveSnapshotReload(instance) {
 
 /**
  * Meter frames (20 Hz) re-render the meter bars and nothing else (#26): the
- * stores keep them out of the knob tree, so the engine panel's render count
- * (window.__usynRenders, counted per commit) stays put while the bars' climbs.
+ * stores keep them out of the knob tree, so the render counts of the engine
+ * panel, App and the Header (window.__usynRenders, counted per commit) stay put
+ * while the bars' climbs.
  * The master is at −90 dB here, so the frames are silence: what is checked is
  * that each one reaches the bars, not how far they swing.
  */
@@ -795,10 +811,12 @@ async function driveMeters(instance) {
   )
   const errors = await app.errors()
   driveCheck(
-    'auto-boot: 20 Hz meter frames re-render the meter bars (20+ times) but never the engine panel; no renderer errors (#26)',
-    (before?.panel ?? 0) >= 1 &&
+    'auto-boot: 20 Hz meter frames re-render the meter bars (20+ times) but never the engine panel, App or the Header; no renderer errors (#26, #27)',
+    ['panel', 'app', 'header'].every((name) => (before?.[name] ?? 0) >= 1) &&
       after !== null &&
       after.panel === before.panel &&
+      after.app === before.app &&
+      after.header === before.header &&
       errors?.length === 0,
     `renders before ${JSON.stringify(before)}, after ${JSON.stringify(after)}, errors ${JSON.stringify(errors)}`,
   )
@@ -1247,6 +1265,133 @@ async function driveRendererCrash(instance) {
   }
 }
 
+/** The keyboard strip's key for a MIDI note (the strip draws C2 = 36 upward), as a page expression. */
+const STRIP_KEY = (note) => `document.querySelectorAll('.keyboard-strip .key')[${note - 36}]`
+/** The rail row for an engine label, as a page expression. */
+const RAIL_ITEM = (label) =>
+  `[...document.querySelectorAll('.rail-item')].find((el) => el.querySelector('.rail-label')?.textContent === '${label}')`
+const SESSION_STATE = `document.querySelector('.session-pill')?.dataset.state`
+/** The Code button's unread count as drawn (the badge's visible part), or null with no badge. */
+const CODE_BADGE = `(document.querySelector('.header .badge [aria-hidden="true"]')?.textContent ?? null)`
+
+/**
+ * The live header and panel with SC up (#27), all read off the page: a held
+ * note lights its key; switching engines while it sounds dots the old engine
+ * in the rail until the voice ends; an sclang error badges the Code button
+ * until the drawer opens; and a knob turned while SC is off (quit from the
+ * header) stays on the knob and in main across a boot from the header. The
+ * reboot's SC joins what teardown checks, and the master goes back to −90 dB.
+ */
+async function driveLiveSession(instance) {
+  const { app, paths } = instance
+  const client = await controlClient(paths.lockfile)
+  try {
+    phase = 'auto-boot: live keys and ringing dot'
+    await client.request('engine', { op: 'select', engine: 'subtractive' })
+    await app.eval(
+      `window.usyn.invoke('sc:engine', { op: 'noteOn', note: 60, velocity: 64, source: 'smoke-live' })`,
+    )
+    const lit = await waitFor(app, `${STRIP_KEY(60)}?.dataset.state === 'held'`, CALL_TIMEOUT_MS)
+    await client.request('engine', { op: 'select', engine: 'fm' })
+    const dotted = await waitFor(
+      app,
+      `!!${RAIL_ITEM('Subtractive')}?.querySelector('.ringing-dot') && !${RAIL_ITEM('FM')}?.querySelector('.ringing-dot')`,
+      CALL_TIMEOUT_MS,
+    )
+    await app.eval(
+      `window.usyn.invoke('sc:engine', { op: 'noteOff', note: 60, source: 'smoke-live' })`,
+    )
+    const cleared = await waitFor(
+      app,
+      `${STRIP_KEY(60)}?.dataset.state === undefined && !${RAIL_ITEM('Subtractive')}?.querySelector('.ringing-dot')`,
+      CALL_TIMEOUT_MS,
+    )
+    await client.request('engine', { op: 'select', engine: 'subtractive' })
+    driveCheck(
+      'auto-boot: a held note lights its key; an engine switch while it sounds dots the old engine in the rail; both clear once the voice ends (#27)',
+      lit === true && dotted === true && cleared === true,
+      `lit ${lit}, ringing dot ${dotted}, cleared ${cleared}`,
+    )
+
+    phase = 'auto-boot: unread-error badge'
+    const badgeBefore = Number(await app.eval(CODE_BADGE)) || 0
+    // An error the eval's own reply can't carry: one in a routine, which sclang
+    // only posts (`ERROR: Message … not understood.`). The eval itself succeeds.
+    const result = await app.eval(
+      `window.usyn.invoke('sc:eval', 'fork { 1.usynSmokeNoSuchMethod }; nil')`,
+    )
+    const badged = await waitFor(
+      app,
+      `(Number(${CODE_BADGE}) || 0) > ${badgeBefore} && ${CODE_BADGE}`,
+      CALL_TIMEOUT_MS,
+    )
+    const codeButton = `document.querySelector('.header button[aria-pressed]')`
+    await app.eval(`${codeButton}.click()`)
+    const readOnOpen = await waitFor(
+      app,
+      `${codeButton}.getAttribute('aria-pressed') === 'true' && ${CODE_BADGE} === null`,
+      CALL_TIMEOUT_MS,
+    )
+    await app.eval(`${codeButton}.click()`)
+    const closedRead = await waitFor(
+      app,
+      `${codeButton}.getAttribute('aria-pressed') === 'false' && ${CODE_BADGE} === null`,
+      CALL_TIMEOUT_MS,
+    )
+    driveCheck(
+      'auto-boot: an sclang error posted while the drawer is shut badges the Code button with its unread count; opening the drawer reads it, and closing leaves no badge (#27)',
+      result?.ok === true && badged !== null && readOnOpen === true && closedRead === true,
+      `eval ${JSON.stringify(result)}, badge ${badgeBefore} → ${JSON.stringify(badged)}, on open ${readOnOpen}, after close ${closedRead}`,
+    )
+
+    // Knobs work while SC is off and apply on boot (the #27 acceptance), from the header.
+    phase = 'auto-boot: knob while SC is off, then boot'
+    await app.clickText('Quit SC')
+    const off = await waitFor(app, `${SESSION_STATE} === 'off'`, BOOT_DEADLINE_MS)
+    const cutoff = `document.querySelector('.engine-panel [data-param="cutoff"] .knob')`
+    const start = await app.eval(`${cutoff}.getAttribute('aria-valuenow')`)
+    await app.eval(`${cutoff}.focus()`)
+    await app.key('ArrowUp')
+    const turned = await waitFor(
+      app,
+      `(() => {
+        const now = ${cutoff}.getAttribute('aria-valuenow')
+        return now !== ${JSON.stringify(start)} && now
+      })()`,
+      CALL_TIMEOUT_MS,
+    )
+    const storedOff = await until(async () => {
+      const snapshot = await app.eval(`window.usyn.invoke('sc:getSnapshot')`)
+      return String(snapshot?.engine.params.subtractive.cutoff) === turned
+    }, CALL_TIMEOUT_MS)
+    await app.eval(`document.activeElement?.blur()`)
+    await app.clickText('Boot SC')
+    const ready = await waitFor(app, `${SESSION_STATE} === 'ready'`, BOOT_DEADLINE_MS)
+    await app.eval(`window.usyn.invoke('sc:setVolume', -90)`) // nothing heard, as before
+    await recordScTree(instance)
+    const pids = await readFile(paths.pidsFile, 'utf8').then(JSON.parse, () => null)
+    for (const pid of [pids?.sclang, pids?.scsynth]) {
+      if (Number.isInteger(pid) && pid > 1) instance.scPids.add(pid)
+    }
+    const after = await app.eval(`(async () => ({
+      knob: ${cutoff}.getAttribute('aria-valuenow'),
+      main: (await window.usyn.invoke('sc:getSnapshot')).engine.params.subtractive.cutoff,
+    }))()`)
+    driveCheck(
+      'auto-boot: Quit SC from the header, turn a knob (SC off): main stores it; Boot SC from the header: the knob and main still hold it (#27 acceptance; the rack plays stored params on the next boot — rack.test.ts, instrument-host.test.ts)',
+      off === true &&
+        typeof turned === 'string' &&
+        storedOff &&
+        ready === true &&
+        after?.knob === turned &&
+        String(after?.main) === turned,
+      `off ${off}, cutoff ${start} → ${turned}, stored while off ${storedOff}, ready ${ready}, after boot ${JSON.stringify(after)}`,
+    )
+  } finally {
+    client.close()
+  }
+}
+
 /** Auto-boot on launch: ready with no click, hardening, then SC gone after the quit. */
 async function autoBoot(instance) {
   const { app, paths } = instance
@@ -1288,6 +1433,7 @@ async function autoBoot(instance) {
   await driveVoices(instance)
   await driveMeters(instance)
   await driveTyping(instance)
+  await driveLiveSession(instance)
 
   phase = 'auto-boot: window.open'
   const opened = await app.eval(`window.open('https://example.com/') === null`)

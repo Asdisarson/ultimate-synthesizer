@@ -1,5 +1,6 @@
 /**
- * Header master section: the output fader (wired to sc:setVolume) and the
+ * Header master section: the output fader (wired to sc:setVolume, −90…+6 dB,
+ * live while SC is off — main sets the level on every boot) and the
  * L/R peak meters fed by live meter frames. Meters move by transform only, and
  * read the meter store themselves: a 20 Hz frame re-renders the bars, nothing else.
  */
@@ -8,15 +9,7 @@ import { faderFill, formatDb, MASTER_MAX_DB, MASTER_MIN_DB, meterPosition } from
 import { useMeterFrame } from '../state/app-stores.js'
 import { useRenderCount } from '../use-render-count.js'
 
-export function MasterSection({
-  db,
-  disabled,
-  onChange,
-}: {
-  db: number
-  disabled: boolean
-  onChange: (db: number) => void
-}) {
+export function MasterSection({ db, onChange }: { db: number; onChange: (db: number) => void }) {
   return (
     <div className="master">
       <label className="master-label" htmlFor="master-volume">
@@ -31,7 +24,6 @@ export function MasterSection({
         step={0.5}
         value={db}
         aria-valuetext={formatDb(db)}
-        disabled={disabled}
         style={{ '--fill': `${faderFill(db) * 100}%` } as CSSProperties}
         onChange={(event) => onChange(Number(event.target.value))}
       />

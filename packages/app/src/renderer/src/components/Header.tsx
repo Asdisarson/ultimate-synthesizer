@@ -164,11 +164,8 @@ export function Header(props: HeaderProps) {
         </button>
 
         <span className="header-divider" aria-hidden="true" />
-        <MasterSection
-          db={uiState.masterVolumeDb}
-          disabled={!uiState.booted}
-          onChange={props.onVolume}
-        />
+        {/* Live while SC is off too: main keeps the level and sets it on every boot. */}
+        <MasterSection db={uiState.masterVolumeDb} onChange={props.onVolume} />
         <span className="header-divider" aria-hidden="true" />
 
         <div className="header-group">

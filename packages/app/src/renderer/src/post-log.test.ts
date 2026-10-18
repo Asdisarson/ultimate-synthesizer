@@ -21,6 +21,8 @@ describe('isErrorLine (the Code button’s unread-error badge — display only)'
     '-> a Synth',
     'Server booted: ERROR-free',
     '  ERROR indented is a quoted string, not sclang’s error line',
+    // SC 3.14 repeats a runtime error under its backtrace: one error, one count.
+    "^^ ERROR: Message 'usynSmokeNoSuchMethod' not understood.",
     '[usyn] boot cancelled',
     '[usyn] dropped OSC packet from 127.0.0.1:5555 (18 bytes): a',
     '',

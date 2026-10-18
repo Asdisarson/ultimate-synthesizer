@@ -11,10 +11,60 @@ export interface FrameScheduler {
   cancel(handle: number): void
 }
 
-export const animationFrames: FrameScheduler = {
-  request: (callback) => requestAnimationFrame(callback),
-  cancel: (handle) => cancelAnimationFrame(handle),
+/** A one-shot timer clock: `setTimeout` in the window, a fake in tests. */
+export interface TimerScheduler {
+  request(callback: () => void, ms: number): number
+  cancel(handle: number): void
 }
+
+/** The longest an edit waits when no frame comes. */
+export const FRAME_TIMEOUT_MS = 50
+
+/**
+ * The next frame, or FRAME_TIMEOUT_MS, whichever comes first. A hidden or
+ * occluded window gets no animation frames at all, so a frame clock alone
+ * could hold an edit (a click, a key) back from main until the window shows.
+ */
+export function frameOrTimeout(frames: FrameScheduler, timers: TimerScheduler): FrameScheduler {
+  let next = 1
+  const live = new Map<number, { frame: number; timer: number }>()
+  return {
+    request(callback) {
+      const handle = next++
+      const fire = () => {
+        const pending = live.get(handle)
+        if (!pending) return
+        live.delete(handle)
+        frames.cancel(pending.frame)
+        timers.cancel(pending.timer)
+        callback()
+      }
+      live.set(handle, {
+        frame: frames.request(fire),
+        timer: timers.request(fire, FRAME_TIMEOUT_MS),
+      })
+      return handle
+    },
+    cancel(handle) {
+      const pending = live.get(handle)
+      if (!pending) return
+      live.delete(handle)
+      frames.cancel(pending.frame)
+      timers.cancel(pending.timer)
+    },
+  }
+}
+
+export const animationFrames: FrameScheduler = frameOrTimeout(
+  {
+    request: (callback) => requestAnimationFrame(callback),
+    cancel: (handle) => cancelAnimationFrame(handle),
+  },
+  {
+    request: (callback, ms) => window.setTimeout(callback, ms),
+    cancel: (handle) => window.clearTimeout(handle),
+  },
+)
 
 export class FrameCoalescer<V> {
   readonly #send: (batch: ReadonlyMap<string, V>) => void

@@ -467,6 +467,29 @@ describe('InstrumentHost engine commands', () => {
     await host.dispose()
   })
 
+  it('gives every new session the master volume it reports — the header fader never shows one level while SC plays another', async () => {
+    const first = controlledBoot()
+    let next = first
+    const host = new InstrumentHost({ createSession: (attach) => next.createSession(attach) })
+    host.setVolume(-30)
+    const booted = host.boot()
+    await first.attached
+    expect(first.session.setMasterVolume).toHaveBeenCalledWith(-30)
+    first.succeed()
+    await booted
+
+    host.setVolume(-90)
+    await host.quit()
+    next = controlledBoot()
+    const again = host.boot()
+    await next.attached
+    expect(next.session.setMasterVolume).toHaveBeenCalledWith(-90)
+    next.succeed()
+    await again
+    expect(host.getState().masterVolumeDb).toBe(-90)
+    await host.dispose()
+  })
+
   it('reports every voice change as a voices event (the UI, MCP and MIDI paths alike)', async () => {
     const { host } = await readyHost()
     const events = recordEvents(host)

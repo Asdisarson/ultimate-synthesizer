@@ -31,14 +31,21 @@ left:
   WS client on the control server (the MCP's path), a WS `engine` command and a namespaced
   `setParams` (`fm.index`) are mirrored back to the renderer, and the preload refuses channels
   outside its allowlist. A reloaded window starts from main's snapshot (`sc:getSnapshot`): it
-  comes back on the engine a WS client selected before the reload.
+  comes back on the engine a WS client selected before the reload. The live panel
+  (`scripts/app-smoke-panel.mjs`): a real click on FM and a real drag on its Index knob reach
+  main and a WS client; a held knob ignores MCP changes until the drag ends, and window blur,
+  lost capture, a button-up move and an unmount mid-drag each end it; a WS preset load and
+  mod-wheel move show; a segment click reaches main. These checks read the page, not the bridge.
 - **auto-boot**: boots **real SC** on launch with no click until the header's session pill
   (`.session-pill[data-state="ready"]`) reads `Ready` (`.run/screens/app-smoke-ready.png`); one
   note sent over `sc:engine` is a voice (held, released, gone after `/n_end`) in the renderer and
   a WS client, and so are a zero-gap tap (`noteOn` + `noteOff` sent in one tick, so the release
   reaches scsynth before the synth's first block) and a WS `playNotes` of a 1 ms note; the WS
   client gets no meter frames while the renderer does, and there they re-render the meter bars
-  but never the engine panel (`window.__usynRenders`, render counts per component). Musical
+  but never the engine panel, App or the Header (`window.__usynRenders`, render counts per
+  component). A held note lights its key and an engine switch dots the engine still sounding;
+  an sclang error posted while the Code drawer is shut badges the Code button until it opens;
+  a knob turned after **Quit SC** is still on the knob and in main after **Boot SC**. Musical
   typing through real key events:
   `key KeyA down` is a held `typing` voice and `up` ends it; ⌘ going down releases a key still
   held; X / Z move the octave (strip label and saved setting follow); a rail click selects the

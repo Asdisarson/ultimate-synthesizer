@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { FakeFrames } from './fake-frames.js'
-import { FrameCoalescer } from './frame-coalescer.js'
+import { FRAME_TIMEOUT_MS, FrameCoalescer, frameOrTimeout } from './frame-coalescer.js'
 
 function setup() {
   const frames = new FakeFrames()
@@ -76,5 +76,63 @@ describe('FrameCoalescer', () => {
     expect(batches).toEqual([{ 'fm.index': 1 }])
     frames.frame()
     expect(batches).toEqual([{ 'fm.index': 1 }, { 'fm.index': 99 }])
+  })
+})
+
+// A hidden or occluded window gets no animation frames at all, so a frame
+// clock alone would keep an edit from ever reaching main (#27).
+describe('frameOrTimeout', () => {
+  function setupClocks() {
+    const frames = new FakeFrames()
+    const timers = new FakeFrames()
+    const delays: number[] = []
+    const clock = frameOrTimeout(frames, {
+      request: (callback, ms) => {
+        delays.push(ms)
+        return timers.request(callback)
+      },
+      cancel: (handle) => timers.cancel(handle),
+    })
+    return { frames, timers, delays, clock }
+  }
+
+  it('runs the callback once, on the next frame, and drops the timer', () => {
+    const { frames, timers, delays, clock } = setupClocks()
+    const callback = vi.fn()
+    clock.request(callback)
+    expect(delays).toEqual([FRAME_TIMEOUT_MS])
+    frames.frame()
+    expect(callback).toHaveBeenCalledOnce()
+    expect(timers.pending.size).toBe(0)
+    timers.frame()
+    expect(callback).toHaveBeenCalledOnce()
+  })
+
+  it('runs it on the timer when no frame comes (a hidden window), and drops the frame', () => {
+    const { frames, timers, clock } = setupClocks()
+    const callback = vi.fn()
+    clock.request(callback)
+    timers.frame()
+    expect(callback).toHaveBeenCalledOnce()
+    expect(frames.pending.size).toBe(0)
+  })
+
+  it('cancel drops both', () => {
+    const { frames, timers, clock } = setupClocks()
+    const callback = vi.fn()
+    clock.cancel(clock.request(callback))
+    frames.frame()
+    timers.frame()
+    expect(callback).not.toHaveBeenCalled()
+    expect(frames.pending.size + timers.pending.size).toBe(0)
+  })
+
+  it('drives a coalescer that still sends when the window gets no frames', () => {
+    const { timers, clock } = setupClocks()
+    const batches: Array<Record<string, number>> = []
+    const coalescer = new FrameCoalescer<number>((b) => batches.push(Object.fromEntries(b)), clock)
+    coalescer.set('physical.model', 2)
+    timers.frame()
+    expect(batches).toEqual([{ 'physical.model': 2 }])
   })
 })
