@@ -65,6 +65,7 @@ describe('buildBootstrap', () => {
       '/usyn/recstarted',
       '/usyn/recdone',
       '/usyn/serverdied',
+      '/usyn/bootfailed',
     ]) {
       expect(code).toContain(`'${address}'`)
     }
@@ -72,8 +73,8 @@ describe('buildBootstrap', () => {
 
   it('sends the token as the first argument of every reply to Node', () => {
     const sends = code.match(/nodeAddr\.sendMsg\([^\n]*/g) ?? []
-    // ready, master, recstarted, recdone, serverdied, and eval's ok / error / syntax-error replies
-    expect(sends).toHaveLength(8)
+    // ready, bootfailed, master, recstarted, recdone, serverdied, and eval's ok / error / syntax-error replies
+    expect(sends).toHaveLength(9)
     for (const send of sends) {
       expect(send).toMatch(/^nodeAddr\.sendMsg\('\/usyn\/[a-z]+', token[,)]/)
     }
@@ -136,7 +137,7 @@ describe('buildBootstrap', () => {
 
   it('reports the resource dir (home of the default sample) in /usyn/ready', () => {
     expect(code).toContain(
-      "nodeAddr.sendMsg('/usyn/ready', token, s.addr.port, s.pid ? -1, ~usynMaster.nodeID, Platform.resourceDir);",
+      "nodeAddr.sendMsg('/usyn/ready', token, s.addr.port, s.pid, ~usynMaster.nodeID, Platform.resourceDir);",
     )
   })
 
@@ -169,6 +170,57 @@ describe('buildBootstrap', () => {
     expect(counts['(']).toBe(counts[')'])
     expect(counts['{']).toBe(counts['}'])
     expect(counts['[']).toBe(counts[']'])
+  })
+})
+
+describe('buildBootstrap: never quits or adopts a scsynth it did not start (#39)', () => {
+  const code = buildBootstrap({
+    nodePort: 1,
+    scsynthPort: 57117,
+    numOutputChannels: 2,
+    token: 't',
+    evalFilePath: '/tmp/eval.scd',
+    restrictedDir: '/tmp/audio',
+    ugenPluginsDir: '/tmp/plugins',
+  })
+  const statements = code.replace(/\/\/[^\n]*/g, '')
+
+  it('boots its own scsynth without Server.boot, whose ping /quits whatever answers on the port', () => {
+    // Server.boot → prPingApp: anything answering /sync on the port within 0.25 s
+    // gets /quit, and the boot starts over — another session's scsynth (#39).
+    expect(statements).not.toMatch(/\.boot\b|waitForBoot|prPingApp|\.reboot\b/)
+    expect(statements).toContain('s.bootServerApp(')
+    expect(statements.indexOf('s.bootServerApp(')).toBeGreaterThan(
+      statements.indexOf('Server.default = Server('),
+    )
+  })
+
+  it('reports a scsynth that ended before it booted as /usyn/bootfailed, and never /quits the port after', () => {
+    const failed = sclangFunction(statements, '~usynBootFailed')
+    expect(failed).toContain("nodeAddr.sendMsg('/usyn/bootfailed', token)")
+    expect(failed).toContain('s.sendQuit = false')
+    // Our process ended: sclang cleared its pid (Server:prOnServerProcessExit).
+    const watch = /s\.addDependant\([^\n]*/.exec(statements)?.[0] ?? ''
+    for (const part of ['\\serverRunning', 's.pid.isNil', '~usynBootFailed.value']) {
+      expect(watch).toContain(part)
+    }
+  })
+
+  it('sends /usyn/ready only while the scsynth it started still runs — never for one that answered in its place', () => {
+    const ready = statements.indexOf("nodeAddr.sendMsg('/usyn/ready'")
+    const guard = statements.lastIndexOf('if(s.pid.isNil) { ~usynBootFailed.value }', ready)
+    expect(guard).toBeGreaterThan(-1)
+    expect(statements.slice(guard, ready)).not.toContain('~usynSpawnTree')
+    expect(statements.slice(ready)).toMatch(
+      /^nodeAddr\.sendMsg\('\/usyn\/ready', token, s\.addr\.port, s\.pid,/,
+    )
+  })
+
+  it('stops /quitting the port once its own scsynth has exited: neither its shutdown nor sclang’s own may reach the next holder', () => {
+    // Server.quitAll (its own and Main:shutdown's) quits only a server whose sendQuit is true.
+    expect(statements).toMatch(
+      /ServerQuit\.add\(\{\s*if\(s\.pid\.isNil\) \{ s\.sendQuit = false \};/,
+    )
   })
 })
 

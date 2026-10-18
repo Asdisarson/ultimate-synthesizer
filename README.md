@@ -83,6 +83,16 @@ return peak/RMS/pitch analysis. Claude hears what it makes.
   user's app), and the lockfile at
   `~/Library/Application Support/ultimate-synthesizer/run/control.json` is the source of
   truth. WS upgrades require the lockfile token and reject any browser `Origin`.
+- **Sessions side by side** (the app beside a headless MCP, two app instances, two test
+  runs): each session leases its scsynth port — a lock file per port in a per-user dir
+  under the temp dir, kept until the session is disposed (`sc-core/src/server/port-lease.ts`)
+  — so two sessions never pick one port, even while the first one's scsynth is still
+  starting. sclang boots only the scsynth it starts on that port: never `Server.boot`,
+  whose ping `/quit`s whatever already answers there and boots again. If its scsynth ends
+  before the boot is done (its port was taken), sclang says so with `/usyn/bootfailed` and
+  the boot fails at once, adopting nothing. One live session per run dir (`run/session.lock`);
+  the stale-pid reaping at boot kills a listed pid only while it still runs sclang or
+  scsynth.
 
 ## Security notes
 

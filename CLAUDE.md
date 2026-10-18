@@ -38,6 +38,10 @@ knob fast path. Full architecture rationale in README.md.
   UGens only (D4).
 - OSCdefs must be `.permanent_(true)` or CmdPeriod silently kills the control channel
   (this bug cost an hour — see bootstrap.ts).
+- Never boot scsynth with `Server.boot`/`waitForBoot`: its ping `/quit`s any scsynth
+  already answering on the port (another session's) and boots again. The bootstrap boots
+  its own scsynth without it and reports `/usyn/bootfailed` if that one ends first; the
+  session leases its scsynth port (`server/port-lease.ts`) so sessions never share one (#39).
 
 ## Commands
 - `npm test` — unit suite, CI-safe, no SC

@@ -1,10 +1,10 @@
-import { spawnSync } from 'node:child_process'
+import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { withFileLock } from './file-lock.js'
+import { holdFileLock, withFileLock } from './file-lock.js'
 
 /** withFileLock on a real temp dir; "another process" is a lock file this test plants. */
 
@@ -198,6 +198,63 @@ describe('withFileLock', () => {
       // Judged stale and taken over by someone else while fn ran.
       await writeFile(lockPath, JSON.stringify({ pid: process.pid, nonce: 'took-over' }))
     })
+    expect(JSON.parse(await readFile(lockPath, 'utf8'))).toEqual({
+      pid: process.pid,
+      nonce: 'took-over',
+    })
+  })
+})
+
+/** A live process that is not this one; killed after the test. */
+function liveOtherPid(): number {
+  const child: ChildProcess = spawn('sleep', ['30'], { stdio: 'ignore' })
+  if (typeof child.pid !== 'number') throw new Error('could not spawn a child')
+  others.push(child)
+  return child.pid
+}
+const others: ChildProcess[] = []
+afterEach(() => {
+  for (const child of others.splice(0)) child.kill('SIGKILL')
+})
+
+describe('holdFileLock — a lock held for as long as its holder lives', () => {
+  it('takes a free lock and keeps it until release; meanwhile anyone else is refused, told who holds it', async () => {
+    const first = await holdFileLock(lockPath)
+    if (!('held' in first)) throw new Error('a free lock was refused')
+    // Even this process, under another nonce, is "anyone else": two sessions in one app.
+    expect(await holdFileLock(lockPath)).toEqual({ heldBy: { pid: process.pid } })
+    await first.held.release()
+    expect(existsSync(lockPath)).toBe(false)
+    const second = await holdFileLock(lockPath)
+    expect('held' in second).toBe(true)
+  })
+
+  it('never ages out: a lock its live holder took an hour ago is still refused', async () => {
+    const pid = liveOtherPid()
+    await plant({ pid, nonce: 'long-session' }, 3_600_000)
+    expect(await holdFileLock(lockPath)).toEqual({ heldBy: { pid } })
+    expect(JSON.parse(await readFile(lockPath, 'utf8'))).toEqual({ pid, nonce: 'long-session' })
+  })
+
+  it('takes over a lock whose holder is gone (a crashed session)', async () => {
+    await plant({ pid: deadPid(), nonce: 'crashed' })
+    const result = await holdFileLock(lockPath)
+    expect('held' in result).toBe(true)
+    expect(JSON.parse(await readFile(lockPath, 'utf8'))).toMatchObject({ pid: process.pid })
+  })
+
+  it('refuses a lock with no holder written yet while it is young, takes it over once it is old', async () => {
+    await plant('')
+    expect(await holdFileLock(lockPath)).toEqual({ heldBy: {} })
+    await plant('', 60_000)
+    expect('held' in (await holdFileLock(lockPath))).toBe(true)
+  })
+
+  it('release never removes a lock someone else holds now', async () => {
+    const result = await holdFileLock(lockPath)
+    if (!('held' in result)) throw new Error('a free lock was refused')
+    await writeFile(lockPath, JSON.stringify({ pid: process.pid, nonce: 'took-over' }))
+    await result.held.release()
     expect(JSON.parse(await readFile(lockPath, 'utf8'))).toEqual({
       pid: process.pid,
       nonce: 'took-over',

@@ -22,6 +22,7 @@ import { escapeScString } from './eval-protocol.js'
  *   → sclang: /usyn/record   [token, id, path, dur]   record master output to WAV
  *   → sclang: /usyn/shutdown [token]                  graceful quit
  *   ← Node:   /usyn/ready    [token, scsynthPort, scsynthPid, masterNodeId, resourceDir]
+ *   ← Node:   /usyn/bootfailed [token]          the scsynth this boot started ended before it booted
  *   ← Node:   /usyn/eval     [token, id, ok, text]
  *   ← Node:   /usyn/master   [token, nodeId, era]     node tree (re)built: boot + after CmdPeriod
  *   ← Node:   /usyn/recstarted [token, id]            the recorder is running
@@ -41,6 +42,13 @@ import { escapeScString } from './eval-protocol.js'
  * `era` is CmdPeriod.era as the rebuild began, so Node can tell the rebuild
  * that follows a given CmdPeriod from an earlier one still in flight (a Node
  * `/sync` can't: ServerTree runs in an AppClock fork).
+ *
+ * Other sessions on the machine (#39): sclang boots the scsynth on the port
+ * the session leased, and touches no other. It skips Server:boot's ping — which
+ * /quits any scsynth already answering on the port — and never adopts one: if
+ * the scsynth it started ends before the boot is done (it can't bind a port
+ * someone holds), it sends /usyn/bootfailed instead of /usyn/ready, and once
+ * that process is gone nothing sends /quit to the port again.
  */
 export interface BootstrapParams {
   readonly nodePort: number
@@ -192,10 +200,39 @@ s = Server.default;
 s.recHeaderFormat = "wav";
 s.recSampleFormat = "float";
 
-ServerQuit.add({ nodeAddr.sendMsg('/usyn/serverdied', token) });
+ServerQuit.add({
+  // Our scsynth's process has exited (Server:prOnServerProcessExit cleared its
+  // pid): the port is anyone's now. Server.quitAll — /usyn/shutdown's, and
+  // sclang's own on exit (Main:shutdown) — /quits only a server whose
+  // sendQuit is true, so it must not reach whoever holds the port next.
+  if(s.pid.isNil) { s.sendQuit = false };
+  nodeAddr.sendMsg('/usyn/serverdied', token);
+});
 
-s.waitForBoot({
-  fork {
+// The scsynth this boot started ended before the boot was done: it never binds
+// a port another process holds (it exits), or it failed to start. Say so, so
+// Node fails the boot now; go no further, and adopt nothing that answers on
+// the port in its place.
+~usynBootDone = false;
+~usynBootFailed = {
+  if(~usynBootDone.not) {
+    ~usynBootDone = true;
+    s.sendQuit = false;
+    nodeAddr.sendMsg('/usyn/bootfailed', token);
+  };
+};
+s.addDependant({ |server, what| if(what == \\serverRunning and: { ~usynStarted == true } and: { s.pid.isNil }) { ~usynBootFailed.value } });
+
+// Server:boot without its prPingApp: that sends /sync to the port first and,
+// if anything answers within 0.25 s, /quits it and boots again — another
+// session's scsynth (#39). This boots our own scsynth and nothing else.
+s.statusWatcher.serverBooting = true;
+s.statusWatcher.doWhenBooted({ s.statusWatcher.serverBooting = false; s.bootInit }, onFailure: false);
+s.bootServerApp({ s.statusWatcher.startAliveThread });
+~usynStarted = true;
+
+s.doWhenBooted({
+  if(s.pid.isNil) { ~usynBootFailed.value } { fork {
     SynthDef("usyn-master", { |volumeDb = 0|
       var sig = In.ar(0, numOut);
       sig = sig * volumeDb.dbamp;
@@ -213,8 +250,12 @@ s.waitForBoot({
     s.sync;
     ~usynSpawnTree.value;
     ServerTree.add(~usynSpawnTree);
-    nodeAddr.sendMsg('/usyn/ready', token, s.addr.port, s.pid ? -1, ~usynMaster.nodeID, Platform.resourceDir);
-  };
+    // Ready names the scsynth this boot started, so it must still be running.
+    if(s.pid.isNil) { ~usynBootFailed.value } {
+      ~usynBootDone = true;
+      nodeAddr.sendMsg('/usyn/ready', token, s.addr.port, s.pid, ~usynMaster.nodeID, Platform.resourceDir);
+    };
+  } };
 });
 )`
 }

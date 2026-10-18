@@ -336,7 +336,11 @@ describe('the wavetable engine through the EngineRack (real SuperCollider)', () 
           if (state !== 'ready' && state !== 'crashed') return
           session.off('state', onSettled)
           if (state === 'ready') resolve()
-          else reject(new Error(`the reboot failed: ${detail}`))
+          else {
+            // What sclang and scsynth said: a reboot that can't take its port says so (#39).
+            const post = session.postLog(40).join('\n')
+            reject(new Error(`the reboot failed: ${detail}\n${post}`))
+          }
         }
         session.on('state', onSettled)
       })

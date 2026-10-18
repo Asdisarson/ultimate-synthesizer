@@ -20,6 +20,9 @@ import { isPidAlive } from '../session.js'
  *   a lock someone took meanwhile, that lock is linked back.
  * - Release removes the lock only while it still holds this caller's nonce,
  *   so it never removes a lock someone took over.
+ *
+ * holdFileLock is the long-lived variant, on the same file: a lock held for as
+ * long as its holder lives (a session's scsynth port, its run dir).
  */
 
 export interface FileLockOptions {
@@ -82,21 +85,8 @@ async function acquire(path: string, opts: FileLockOptions): Promise<() => Promi
   const nonce = randomUUID()
   await mkdir(dirname(path), { recursive: true })
   for (;;) {
-    try {
-      await writeFile(path, JSON.stringify({ pid: process.pid, nonce }), {
-        flag: 'wx',
-        mode: 0o600,
-      })
-      return () => release(path, nonce)
-    } catch (err) {
-      if (!isErrnoCode(err, 'EEXIST')) throw err
-    }
-    const holder = await inspect(path)
-    if (holder === null) continue // released between our try and the look
-    if (isStale(holder, staleMs)) {
-      await takeOver(path, holder)
-      continue
-    }
+    const holder = await tryTake(path, nonce, (h) => isStale(h, staleMs))
+    if (holder === null) return () => release(path, nonce)
     if (Date.now() >= deadline) {
       const who =
         holder.pid === undefined ? 'a process that has not written it yet' : `pid ${holder.pid}`
@@ -104,6 +94,66 @@ async function acquire(path: string, opts: FileLockOptions): Promise<() => Promi
     }
     await new Promise((resolveDelay) => setTimeout(resolveDelay, retryMs * (0.5 + Math.random())))
   }
+}
+
+/**
+ * One try at the lock: null once this caller holds it (under `nonce`), else
+ * its live holder. A lock gone between the try and the look is tried again; a
+ * stale one is moved aside, then tried again.
+ */
+async function tryTake(
+  path: string,
+  nonce: string,
+  stale: (holder: Holder) => boolean,
+): Promise<Holder | null> {
+  for (;;) {
+    try {
+      await writeFile(path, JSON.stringify({ pid: process.pid, nonce }), {
+        flag: 'wx',
+        mode: 0o600,
+      })
+      return null
+    } catch (err) {
+      if (!isErrnoCode(err, 'EEXIST')) throw err
+    }
+    const holder = await inspect(path)
+    if (holder === null) continue // released between our try and the look
+    if (!stale(holder)) return holder
+    await takeOver(path, holder)
+  }
+}
+
+/** A lock this caller holds until it calls release(). */
+export interface HeldLock {
+  readonly path: string
+  /** Removes the lock, unless someone has taken it over since. */
+  release(): Promise<void>
+}
+
+/** Who holds a lock: no pid while its holder has not written the file yet. */
+export interface LockHolder {
+  readonly pid?: number
+}
+
+export type HoldResult = { readonly held: HeldLock } | { readonly heldBy: LockHolder }
+
+/**
+ * Take the lock at `lockPath` and hold it until release() — for as long as
+ * its holder lives, so it never ages out. Never waits: a lock someone else
+ * holds (this process too, through another call) comes back as `heldBy`. It
+ * is stale, and taken over, once its process is gone — or, when no holder was
+ * ever written into it, once it is older than DEFAULT_STALE_MS (a crash
+ * between creating the file and writing it).
+ */
+export async function holdFileLock(lockPath: string): Promise<HoldResult> {
+  const path = resolve(lockPath)
+  const nonce = randomUUID()
+  await mkdir(dirname(path), { recursive: true })
+  const holder = await tryTake(path, nonce, (h) =>
+    h.pid === undefined ? Date.now() - h.mtimeMs > DEFAULT_STALE_MS : !isPidAlive(h.pid),
+  )
+  if (holder !== null) return { heldBy: holder.pid === undefined ? {} : { pid: holder.pid } }
+  return { held: { path, release: () => release(path, nonce) } }
 }
 
 function isStale(holder: Holder, staleMs: number): boolean {

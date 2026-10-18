@@ -1,7 +1,7 @@
-import { type ChildProcess, spawn } from 'node:child_process'
+import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
 import { createSocket, type Socket } from 'node:dgram'
-import { readFileSync } from 'node:fs'
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { existsSync, readFileSync } from 'node:fs'
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -11,7 +11,8 @@ import { decodePacket } from './osc/decode.js'
 import { encodePacket } from './osc/encode.js'
 import { type DecodedMessage, isDecodedBundle, type OscMessage } from './osc/types.js'
 import { OscUdpPort } from './osc/udp.js'
-import { ScSession, type SessionState } from './session.js'
+import { isPidAlive, ScSession, type SessionState } from './session.js'
+import { holdFileLock } from './util/file-lock.js'
 
 /**
  * sclang→Node authentication against the real ScSession, CI-safe (no SC).
@@ -267,9 +268,11 @@ async function stranger(): Promise<OscUdpPort> {
   return port
 }
 
+/** Where these sessions lease their scsynth ports: the test's own dir, not the user's. */
+const portLeaseDir = () => join(dir, 'port-leases')
+
 /** Boot a session against the idle fake; `spawns()` yields each (re)spawn of "sclang". */
-async function bootFake(scsynth: FakeScsynth, bootTimeoutMs = 5000) {
-  const runDir = join(dir, 'run')
+async function bootFake(scsynth: FakeScsynth, bootTimeoutMs = 5000, runDir = join(dir, 'run')) {
   const queue: Spawned[] = []
   const waiters: ((spawned: Spawned) => void)[] = []
   let session: ScSession | null = null
@@ -279,6 +282,7 @@ async function bootFake(scsynth: FakeScsynth, bootTimeoutMs = 5000) {
       scsynthPort: scsynth.port,
       runDir,
       audioDir: join(dir, 'audio'),
+      portLeaseDir: portLeaseDir(),
       bootTimeoutMs,
     },
     (booting) => {
@@ -316,7 +320,11 @@ async function bootFake(scsynth: FakeScsynth, bootTimeoutMs = 5000) {
 
 const RESOURCE_DIR = '/Applications/SuperCollider.app/Contents/Resources'
 
-const ready = (spawned: Spawned, scsynthPort: number, scsynthPid = -1): OscMessage => ({
+/**
+ * sclang's /usyn/ready. scsynth's pid defaults to the fake sclang's own: a live
+ * process that is this session's to kill, as a real scsynth's would be.
+ */
+const ready = (spawned: Spawned, scsynthPort: number, scsynthPid = spawned.pid): OscMessage => ({
   address: '/usyn/ready',
   args: [spawned.token, scsynthPort, scsynthPid, 1000, RESOURCE_DIR],
 })
@@ -385,7 +393,8 @@ describe('ScSession authenticates sclang→Node OSC', () => {
     const session = await boot.created
     expect(session.state).toBe('ready')
     const pids = JSON.parse(await readFile(join(dir, 'run', 'pids.json'), 'utf8'))
-    expect(pids).toEqual({ sclang: spawned.pid, scsynth: null })
+    // The genuine ready's scsynth (the fake's own pid), never the victim.
+    expect(pids).toEqual({ sclang: spawned.pid, scsynth: spawned.pid })
     await session.dispose()
     expect(await stillRunning(victim)).toBe(true)
   })
@@ -546,7 +555,7 @@ describe('ScSession authenticates sclang→Node OSC', () => {
     await rebooted
 
     const pids = JSON.parse(await readFile(join(dir, 'run', 'pids.json'), 'utf8'))
-    expect(pids).toEqual({ sclang: respawned.pid, scsynth: null })
+    expect(pids).toEqual({ sclang: respawned.pid, scsynth: respawned.pid })
     await session.dispose()
     expect(await stillRunning(victim)).toBe(true)
     expect(thief.received).toEqual([])
@@ -1076,4 +1085,173 @@ describe('ScSession after sclang reports scsynth died (#5 review note 8)', () =>
     expect((await session.status()).numUGens).toBe(7)
     expect(session.postLog(50)).not.toContainEqual(expect.stringMatching(SERVER_DIED_POST))
   }, 15_000)
+})
+
+/** A live process whose executable is named `role`: node, run through a symlink so `ps` names it so. */
+async function processNamed(role: 'sclang' | 'scsynth'): Promise<ChildProcess> {
+  const bin = join(dir, 'bin')
+  await mkdir(bin, { recursive: true })
+  const path = join(bin, role)
+  await symlink(process.execPath, path)
+  const child = spawn(path, ['-e', 'setTimeout(() => {}, 30_000)'], { stdio: 'ignore' })
+  cleanups.push(() => killQuietly(child.pid as number))
+  return child
+}
+
+/** A pid no process has any more: a child that has already exited. */
+function deadPid(): number {
+  const child = spawnSync(process.execPath, ['-e', ''])
+  if (typeof child.pid !== 'number') throw new Error('could not spawn a child')
+  return child.pid
+}
+
+/** sclang: the scsynth it started ended before it booted — its port was taken. */
+const bootFailed = (spawned: Spawned): OscMessage => ({
+  address: '/usyn/bootfailed',
+  args: [spawned.token],
+})
+
+const leasePath = (port: number) => join(portLeaseDir(), `udp-${port}.lock`)
+
+describe('ScSession owns its scsynth port and its run dir (#39)', () => {
+  it('holds a lease on its scsynth port while it lives, and gives it up on dispose', async () => {
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const { session } = await bootReady(scsynth)
+    expect(JSON.parse(await readFile(leasePath(scsynth.port), 'utf8'))).toMatchObject({
+      pid: process.pid,
+    })
+    await session.dispose()
+    expect(existsSync(leasePath(scsynth.port))).toBe(false)
+  })
+
+  it('refuses a scsynth port another live session holds — before it starts sclang', async () => {
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const other = await holdFileLock(leasePath(scsynth.port))
+    if (!('held' in other)) throw new Error('could not take the other session’s lease')
+    cleanups.push(() => other.held.release())
+    const posts: string[] = []
+    const created = ScSession.create(
+      {
+        sclangPath: await idleSclang(),
+        scsynthPort: scsynth.port,
+        runDir: join(dir, 'run'),
+        audioDir: join(dir, 'audio'),
+        portLeaseDir: portLeaseDir(),
+        bootTimeoutMs: 5000,
+      },
+      (booting) => booting.on('post', (line) => posts.push(line)),
+    )
+    await expect(created).rejects.toThrow(
+      new RegExp(`UDP port ${scsynth.port} is held by another session \\(pid ${process.pid}\\)`),
+    )
+    expect(posts.filter((line) => SPAWN_LINE.test(line))).toEqual([])
+  })
+
+  it('refuses a run dir another live session uses, and leaves that session’s processes alone', async () => {
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const { session, spawned } = await bootReady(scsynth)
+    const states: SessionState[] = []
+    session.on('state', (state) => states.push(state))
+    const other = await new FakeScsynth().open()
+    cleanups.push(() => other.socket.close())
+
+    const second = await bootFake(other)
+    await expect(second.created).rejects.toThrow(/run dir .* is in use by another session/)
+    await pollWindow()
+    expect(isPidAlive(spawned.pid)).toBe(true)
+    expect(states).toEqual([])
+    expect(session.state).toBe('ready')
+  }, 15_000)
+
+  it('reaps a stale pids.json (its session is gone) only where the pid still runs SC', async () => {
+    // The dead session's sclang pid now belongs to something else; its scsynth outlived it.
+    const reuser: ChildProcess = spawn('sleep', ['60'], { stdio: 'ignore' })
+    cleanups.push(() => killQuietly(reuser.pid as number))
+    const leftover = await processNamed('scsynth')
+    await mkdir(join(dir, 'run'), { recursive: true })
+    await writeFile(
+      join(dir, 'run', 'pids.json'),
+      JSON.stringify({ sclang: reuser.pid, scsynth: leftover.pid }),
+    )
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const boot = await bootFake(scsynth)
+    await boot.next() // the stale pids are dealt with before sclang starts
+
+    expect(await stillRunning(reuser)).toBe(true)
+    expect(await stillRunning(leftover)).toBe(false)
+  })
+
+  it('fails the boot at once when sclang reports its scsynth never took the port — no wait for the timeout', async () => {
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const boot = await bootFake(scsynth, 60_000)
+    const spawned = await boot.next()
+    const lang = await Peer.bind(spawned.requestedPort)
+    if (!lang) throw new Error('requested lang port taken')
+
+    await lang.send(bootFailed(spawned), spawned.nodePort)
+    await expect(boot.created).rejects.toThrow(
+      new RegExp(`scsynth could not take UDP port ${scsynth.port}`),
+    )
+    expect(existsSync(leasePath(scsynth.port))).toBe(false)
+  }, 10_000)
+
+  it('ignores a /usyn/bootfailed without the token, or from a port sclang could not hold', async () => {
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const boot = await bootFake(scsynth)
+    const spawned = await boot.next()
+    const lang = await Peer.bind(spawned.requestedPort)
+    if (!lang) throw new Error('requested lang port taken')
+    actAsSclang(lang, spawned)
+    let outsider = await stranger()
+    while (outsider.port >= spawned.requestedPort && outsider.port < spawned.requestedPort + 10) {
+      outsider = await stranger()
+    }
+
+    outsider.send(bootFailed(spawned), { port: spawned.nodePort })
+    await lang.send({ address: '/usyn/bootfailed', args: [] }, spawned.nodePort)
+    await beat()
+    await lang.send(ready(spawned, scsynth.port), spawned.nodePort)
+    const session = await boot.created
+    expect(session.state).toBe('ready')
+  })
+
+  it.each([
+    ['none (sclang lost track of it)', () => -1],
+    ['one that is gone', deadPid],
+  ])(
+    'refuses a /usyn/ready whose scsynth pid is %s — nothing of its own to adopt',
+    async (_, pid) => {
+      const scsynth = await new FakeScsynth().open()
+      cleanups.push(() => scsynth.socket.close())
+      const boot = await bootFake(scsynth)
+      const spawned = await boot.next()
+      const lang = await Peer.bind(spawned.requestedPort)
+      if (!lang) throw new Error('requested lang port taken')
+      actAsSclang(lang, spawned)
+
+      await lang.send(ready(spawned, scsynth.port, pid()), spawned.nodePort)
+      await expect(boot.created).rejects.toThrow(/no scsynth process of its own/)
+    },
+  )
+
+  it('refuses a /usyn/ready naming another scsynth port than the one it leased', async () => {
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const boot = await bootFake(scsynth)
+    const spawned = await boot.next()
+    const lang = await Peer.bind(spawned.requestedPort)
+    if (!lang) throw new Error('requested lang port taken')
+    actAsSclang(lang, spawned)
+
+    await lang.send(ready(spawned, scsynth.port + 1), spawned.nodePort)
+    await expect(boot.created).rejects.toThrow(
+      new RegExp(`booted scsynth on port ${scsynth.port + 1}, not its leased ${scsynth.port}`),
+    )
+  })
 })

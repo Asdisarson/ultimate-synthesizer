@@ -1,0 +1,121 @@
+import { spawnSync } from 'node:child_process'
+import { createSocket, type Socket } from 'node:dgram'
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { holdFileLock } from '../util/file-lock.js'
+import { leaseFreeUdpPort, leaseUdpPort, type PortLease } from './port-lease.js'
+
+/**
+ * Port leases on a temp lease dir, CI-safe (no SC). "Another session" is a
+ * lease this test takes, or a lock file it plants; "something bound" is a
+ * socket it binds. The range is far from SuperCollider's ports.
+ */
+
+const START = 46_310
+const END = 46_329
+
+let dir: string
+let leases: PortLease[]
+let sockets: Socket[]
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'usyn-port-lease-'))
+  leases = []
+  sockets = []
+})
+
+afterEach(async () => {
+  for (const lease of leases) await lease.release()
+  for (const socket of sockets) await new Promise<void>((done) => socket.close(() => done()))
+  await rm(dir, { recursive: true, force: true })
+})
+
+async function lease(start = START, end = END): Promise<PortLease> {
+  const taken = await leaseFreeUdpPort(start, end, dir)
+  leases.push(taken)
+  return taken
+}
+
+function bind(port: number): Promise<void> {
+  const socket = createSocket('udp4')
+  sockets.push(socket)
+  return new Promise((resolve, reject) => {
+    socket.once('error', reject)
+    socket.bind(port, '127.0.0.1', () => resolve())
+  })
+}
+
+/** A pid no process has any more: a child that has already exited. */
+function deadPid(): number {
+  const child = spawnSync(process.execPath, ['-e', ''])
+  if (typeof child.pid !== 'number') throw new Error('could not spawn a child')
+  return child.pid
+}
+
+describe('leaseFreeUdpPort', () => {
+  it('skips a port another session leased though nothing is bound to it yet (its scsynth is still starting)', async () => {
+    const first = await lease()
+    const second = await lease()
+    expect(second.port).not.toBe(first.port)
+  })
+
+  it('never hands the same port to sessions choosing at the same moment', async () => {
+    const ports = (await Promise.all([lease(), lease(), lease(), lease()])).map((l) => l.port)
+    expect(new Set(ports).size).toBe(4)
+  })
+
+  it('skips a port something else is bound to', async () => {
+    await bind(START)
+    expect((await lease()).port).toBe(START + 1)
+  })
+
+  it('a released port can be leased again', async () => {
+    const first = await lease()
+    await first.release()
+    expect((await lease()).port).toBe(first.port)
+  })
+
+  it('takes over the lease of a session that died without releasing it', async () => {
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, `udp-${START}.lock`), JSON.stringify({ pid: deadPid(), nonce: 'x' }))
+    expect((await lease()).port).toBe(START)
+  })
+
+  it('fails, naming the range, when every port is leased or bound', async () => {
+    await bind(START)
+    await lease(START, START + 1)
+    await expect(lease(START, START + 1)).rejects.toThrow(
+      `no free UDP port in ${START}..${START + 1}`,
+    )
+  })
+
+  it('holds the lease until release: the lock file is gone after it', async () => {
+    const taken = await lease()
+    expect(await readdir(dir)).toEqual([`udp-${taken.port}.lock`])
+    await taken.release()
+    expect(await readdir(dir)).toEqual([])
+  })
+})
+
+describe('leaseUdpPort (a port the caller chose)', () => {
+  it('refuses a port another live session holds, naming its pid', async () => {
+    const other = await holdFileLock(join(dir, `udp-${START}.lock`))
+    if (!('held' in other)) throw new Error('could not plant the other lease')
+    try {
+      await expect(leaseUdpPort(START, dir)).rejects.toThrow(
+        new RegExp(`UDP port ${START} is held by another session \\(pid ${process.pid}\\)`),
+      )
+    } finally {
+      await other.held.release()
+    }
+  })
+
+  it('takes a chosen port whatever is bound to it: the caller vouches for it', async () => {
+    await bind(START)
+    const taken = await leaseUdpPort(START, dir)
+    leases.push(taken)
+    expect(taken.port).toBe(START)
+  })
+})

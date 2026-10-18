@@ -1,9 +1,9 @@
+import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { createSocket } from 'node:dgram'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { getSystemErrorMap } from 'node:util'
+import { getSystemErrorMap, promisify } from 'node:util'
 import { analyzeWavFile, type WavAnalysis } from './audio/analyze.js'
 import {
   buildInstallCode,
@@ -27,23 +27,46 @@ import {
 import { type OscSender, OscUdpPort } from './osc/udp.js'
 import { type BlockAllocator, createNodeIdAllocator } from './server/allocators.js'
 import {
+  defaultPortLeaseDir,
+  isUdpPortFree,
+  leaseFreeUdpPort,
+  leaseUdpPort,
+  type PortLease,
+} from './server/port-lease.js'
+import {
   ADD_TO_HEAD,
   DEFAULT_GROUP,
   type MeterFrame,
   ScServer,
   type ServerStatus,
 } from './server/sc-server.js'
+import { type HeldLock, holdFileLock } from './util/file-lock.js'
 import { TypedEmitter } from './util/typed-emitter.js'
 
 export type SessionState = 'idle' | 'booting' | 'ready' | 'crashed' | 'disposed'
 
 export interface ScSessionOptions {
   readonly sclangPath?: string
-  /** Explicit scsynth UDP port; default scans from 57117 (57110 is left for a user-launched SC IDE). */
+  /**
+   * Explicit scsynth UDP port; default scans from 57117 (57110 is left for a
+   * user-launched SC IDE). Either way the session leases it (port-lease.ts): a
+   * port another live session holds is refused.
+   */
   readonly scsynthPort?: number
   readonly numOutputChannels?: number
-  /** Scratch, config and pids files, and sclang's own HOME. scsynth can't touch it. */
+  /**
+   * Scratch, config and pids files, and sclang's own HOME. scsynth can't touch
+   * it. One live session per run dir: the session holds `session.lock` in it
+   * for as long as it lives, and another session refuses to boot there.
+   */
   readonly runDir?: string
+  /**
+   * Where sessions record the scsynth ports they hold. Every session that must
+   * not collide with another has to share it: the default, one dir per user
+   * (`defaultPortLeaseDir`), is right for all of them — the app, headless MCP,
+   * hermetic app instances, test runs. Tests that fake scsynth use their own.
+   */
+  readonly portLeaseDir?: string
   /**
    * The only dir scsynth's file commands reach (`-P`): `recordings/` here, and
    * the sample copies the sampler loads. Anything else in it is writable — any
@@ -193,7 +216,13 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
    */
   #langPort: number | null = null
   #onReady: ((payload: readonly TaggedOscArg[]) => void) | null = null
+  /** sclang's token-verified /usyn/bootfailed: this boot's scsynth ended before it booted. */
+  #onBootFailed: (() => void) | null = null
   #scsynthPort = 0
+  /** This boot's scsynth port, held against every other session until dispose (port-lease.ts). */
+  #portLease: PortLease | null = null
+  /** `<runDir>/session.lock`: the run dir is this session's, from its first boot until dispose. */
+  #runLease: HeldLock | null = null
   #udpWired = false
   /**
    * The pids.json writes, chained so the last one called lands last (each reads
@@ -218,6 +247,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
   #requestedScsynthPort: number | undefined
   /** See ScSessionOptions.stateDir — carried, never touched by the session. */
   readonly stateDir: string
+  readonly portLeaseDir: string
 
   private constructor(opts: ScSessionOptions) {
     super()
@@ -238,6 +268,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     this.bootTimeoutMs = opts.bootTimeoutMs ?? 90_000
     this.#requestedScsynthPort = opts.scsynthPort
     this.stateDir = opts.stateDir ?? defaultStateDir()
+    this.portLeaseDir = opts.portLeaseDir ?? defaultPortLeaseDir()
   }
 
   /**
@@ -456,8 +487,60 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     await this.#udp.close()
     await this.#pidsWrite
     await rm(this.#pidsPath(), { force: true }).catch(() => {})
+    // Last: until its processes are gone, the port and the run dir stay this session's.
+    await this.#releasePortLease()
+    await this.#runLease?.release().catch(() => {})
+    this.#runLease = null
     this.#setState('disposed')
     this.removeAllListeners()
+  }
+
+  async #releasePortLease(): Promise<void> {
+    const lease = this.#portLease
+    this.#portLease = null
+    await lease?.release().catch(() => {})
+  }
+
+  /**
+   * The run dir, for as long as this session lives: one live session per run
+   * dir. Two would overwrite each other's scratch, bootstrap and pids files,
+   * and each boot's stale-pid reaping would kill the other's sclang and scsynth.
+   */
+  async #holdRunDir(): Promise<void> {
+    if (this.#runLease) return
+    const result = await holdFileLock(join(this.runDir, 'session.lock'))
+    if (!('held' in result)) {
+      const pid = result.heldBy.pid
+      const who =
+        pid === undefined ? 'one starting up' : pid === process.pid ? 'this process' : `pid ${pid}`
+      throw new Error(`run dir ${this.runDir} is in use by another session (${who})`)
+    }
+    this.#runLease = result.held
+    // dispose() may have run meanwhile, with nothing to release yet.
+    if (this.#disposed) {
+      await this.#runLease.release()
+      this.#runLease = null
+      throw new Error('session disposed during boot')
+    }
+  }
+
+  /**
+   * This boot's scsynth port, leased (port-lease.ts) — the explicit one, or the
+   * first in the scan range no session holds and nothing is bound to. A reboot
+   * gives up the last boot's port first: its scsynth may still hold it.
+   */
+  async #leaseScsynthPort(): Promise<void> {
+    await this.#releasePortLease()
+    const lease =
+      this.#requestedScsynthPort === undefined
+        ? await leaseFreeUdpPort(SCSYNTH_PORT_SCAN_START, SCSYNTH_PORT_SCAN_END, this.portLeaseDir)
+        : await leaseUdpPort(this.#requestedScsynthPort, this.portLeaseDir)
+    this.#portLease = lease
+    this.#scsynthPort = lease.port
+    if (this.#disposed) {
+      await this.#releasePortLease()
+      throw new Error('session disposed during boot')
+    }
   }
 
   #assertReady(): void {
@@ -502,14 +585,13 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     this.#scsynthDiedDuringBoot = false
     await mkdir(this.runDir, { recursive: true })
     await mkdir(this.recordingsDir, { recursive: true })
+    await this.#holdRunDir()
     await this.#killStalePids()
 
-    this.#scsynthPort =
-      this.#requestedScsynthPort ??
-      (await findFreeUdpPort(SCSYNTH_PORT_SCAN_START, SCSYNTH_PORT_SCAN_END))
+    await this.#leaseScsynthPort()
     this.#token = randomUUID()
     this.#langPort = null
-    this.#requestedLangPort = await findFreeUdpPort(SCLANG_PORT_SCAN_START, SCLANG_PORT_SCAN_END)
+    this.#requestedLangPort = await findFreeLangPort(SCLANG_PORT_SCAN_START, SCLANG_PORT_SCAN_END)
     if (!this.#udpWired) {
       // Once per session, not per boot — crash-reboots must not stack listeners.
       this.#udpWired = true
@@ -586,16 +668,23 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     ])
 
     const [serverPort, scsynthPid, masterNodeId] = ready.map(numberValue)
-    this.#scsynthPid = scsynthPid !== undefined && scsynthPid > 0 ? scsynthPid : null
+    // Never adopt a scsynth this boot didn't start: sclang must report the one
+    // it started, alive, on the port this session leased.
+    if (serverPort === undefined) {
+      throw new Error(
+        `sclang booted scsynth on port ${serverPort}, not its leased ${this.#scsynthPort}`,
+      )
+    }
+    if (scsynthPid === undefined) {
+      throw new Error(`sclang reported no scsynth process of its own (pid ${scsynthPid})`)
+    }
+    this.#scsynthPid = scsynthPid
     this.#masterNodeId = masterNodeId ?? null
     this.#treeEra = 0
     const resourceDir = ready[3]?.value
     this.#resourceDir = typeof resourceDir === 'string' ? resourceDir : null
 
-    const server = new ScServer(this.#udp, {
-      host: '127.0.0.1',
-      port: serverPort ?? this.#scsynthPort,
-    })
+    const server = new ScServer(this.#udp, { host: '127.0.0.1', port: this.#scsynthPort })
     this.#server = server
     server.on('status', (status) => this.emit('status', status))
     server.on('meter', (meter) => this.emit('meter', meter))
@@ -708,6 +797,12 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
         this.#onReady?.(args)
         break
       }
+      case '/usyn/bootfailed': {
+        // Only before ready (lang-auth): once a boot is ready, a scsynth that
+        // ends is /usyn/serverdied's to report.
+        if (this.#langPort === null) this.#onBootFailed?.()
+        break
+      }
       case '/usyn/eval': {
         const [id, ok, text] = args
         if (typeof id?.value === 'string') {
@@ -765,17 +860,35 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     }
   }
 
-  /** The payload (after the token) of this boot's first token-verified /usyn/ready. */
+  /**
+   * The payload (after the token) of this boot's first token-verified
+   * /usyn/ready — or a rejection on its /usyn/bootfailed: the scsynth sclang
+   * started ended before it booted, and sclang adopted nothing in its place.
+   */
   #waitForReady(timeoutMs: number): Promise<readonly TaggedOscArg[]> {
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const settle = () => {
+        clearTimeout(timer)
         this.#onReady = null
+        this.#onBootFailed = null
+      }
+      const timer = setTimeout(() => {
+        settle()
         reject(new Error(`timed out after ${timeoutMs}ms waiting for /usyn/ready`))
       }, timeoutMs)
       this.#onReady = (payload) => {
-        clearTimeout(timer)
-        this.#onReady = null
+        settle()
         resolve(payload)
+      }
+      this.#onBootFailed = () => {
+        settle()
+        const recent = this.#postBuffer.tail(15).join('\n')
+        reject(
+          new Error(
+            `scsynth could not take UDP port ${this.#scsynthPort}: it ended before it booted ` +
+              `(another process holds the port, or scsynth failed to start).\nRecent output:\n${recent}`,
+          ),
+        )
       }
     })
   }
@@ -867,17 +980,25 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     this.#pendingRecordings.clear()
   }
 
+  /**
+   * SC processes an earlier generation left behind: this session's last
+   * sclang and scsynth (a crash-reboot), or those of a session that died in
+   * this run dir — no live one can be using it (#holdRunDir). A pid listed is
+   * killed only while it still runs that SC binary: pids get reused, and a
+   * process this session didn't start is never its to kill.
+   */
   async #killStalePids(): Promise<void> {
     try {
       const raw = await readFile(this.#pidsPath(), 'utf8')
       const pids = JSON.parse(raw) as { sclang?: number | null; scsynth?: number | null }
-      for (const pid of [pids.sclang, pids.scsynth]) {
-        if (typeof pid === 'number' && pid > 0 && isPidAlive(pid)) {
-          try {
-            process.kill(pid, 'SIGKILL')
-          } catch {
-            /* already gone */
-          }
+      for (const role of ['sclang', 'scsynth'] as const) {
+        const pid = pids[role]
+        if (typeof pid !== 'number' || pid <= 0 || !isPidAlive(pid)) continue
+        if (!(await runsScBinary(pid, role))) continue
+        try {
+          process.kill(pid, 'SIGKILL')
+        } catch {
+          /* already gone */
         }
       }
     } catch {
@@ -921,21 +1042,33 @@ function waitForExit(proc: SclangProcess, timeoutMs: number): Promise<void> {
   })
 }
 
-/** Find a free UDP port in a range, always skipping sclang's IDE-default port. */
-async function findFreeUdpPort(start: number, end: number): Promise<number> {
+/**
+ * sclang's -u port: a free one in the range, never sclang's IDE default. Not
+ * leased — sclang binds it itself and silently takes one of the next nine if
+ * it is gone by then, and the session learns the port it really holds from its
+ * token-verified /usyn/ready (lang-auth.ts).
+ */
+async function findFreeLangPort(start: number, end: number): Promise<number> {
   for (let port = start; port <= end; port++) {
     if (port === SCLANG_DEFAULT_PORT) continue
-    const free = await new Promise<boolean>((resolve) => {
-      const probe = createSocket('udp4')
-      probe.once('error', () => {
-        probe.close()
-        resolve(false)
-      })
-      probe.bind(port, '127.0.0.1', () => {
-        probe.close(() => resolve(true))
-      })
-    })
-    if (free) return port
+    if (await isUdpPortFree(port)) return port
   }
   throw new Error(`no free UDP port in ${start}..${end}`)
+}
+
+const execFileAsync = promisify(execFile)
+
+/**
+ * Does live `pid` run SuperCollider's `role` binary? Its executable as `ps -o
+ * comm=` names it (argv[0] on macOS, the bare name on Linux) must be `role` or
+ * end in `/role`; the arguments never count. False when it can't be told.
+ */
+async function runsScBinary(pid: number, role: 'sclang' | 'scsynth'): Promise<boolean> {
+  try {
+    const { stdout } = await execFileAsync('ps', ['-p', String(pid), '-o', 'comm='])
+    const executable = stdout.trim()
+    return executable === role || executable.endsWith(`/${role}`)
+  } catch {
+    return false // ps exits 1 for a pid that is gone
+  }
 }
