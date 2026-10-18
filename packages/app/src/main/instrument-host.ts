@@ -153,6 +153,9 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   setVolume(db: number): void {
     this.#masterVolumeDb = Math.max(-90, Math.min(6, db))
     this.#session?.setMasterVolume(this.#masterVolumeDb)
+    // A session still booting takes it too (it applies it once its master node
+    // exists) — the header must never show one level while SC plays another.
+    this.#attempt?.pending?.setMasterVolume(this.#masterVolumeDb)
     this.#emitState()
   }
 
@@ -291,6 +294,9 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
       return
     }
     this.#session = session
+    // Belt and braces with setVolume's pending path: whatever the fader did
+    // during the boot, the ready session ends at the level the header shows.
+    session.setMasterVolume(this.#masterVolumeDb)
     this.#rack.attach(session)
   }
 

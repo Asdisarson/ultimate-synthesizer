@@ -7,9 +7,8 @@
  * the user's to overwrite); Save as… always makes a new one.
  */
 import type { EngineDef } from '@usyn/sc-core/engines'
+import { INIT_OPTION, takePick } from '../lib/preset-choice.js'
 import { ChevronIcon } from './icons.js'
-
-const INIT = '__init__'
 
 export function PresetBar({
   engine,
@@ -27,10 +26,11 @@ export function PresetBar({
       <label className="preset-select">
         <span className="visually-hidden">Preset</span>
         <select
-          value={selected ?? INIT}
-          onChange={(event) => onSelect(event.target.value === INIT ? null : event.target.value)}
+          value={selected ?? INIT_OPTION}
+          // Lets go of focus too: the keys typed next play, not pick (see takePick).
+          onChange={(event) => onSelect(takePick(event.currentTarget))}
         >
-          <option value={INIT}>Init</option>
+          <option value={INIT_OPTION}>Init</option>
           <optgroup label="Factory">
             {engine.presets.map((preset) => (
               <option key={preset.name} value={preset.name}>

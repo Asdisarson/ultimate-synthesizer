@@ -6,6 +6,7 @@ import {
   DRAG_FULL_RANGE_PX,
   DragGesture,
   dragMove,
+  holdsParam,
   type KeyInput,
   type KnobMove,
   keyMove,
@@ -139,6 +140,16 @@ describe('DragGesture', () => {
     clientY,
     buttons,
     shiftKey,
+  })
+
+  it('holds the param for a one-off change (wheel, key, double-click) made while a drag runs — never un-holds it mid-drag', () => {
+    const drag = new DragGesture()
+    expect(holdsParam(drag, false)).toBe(false)
+    expect(holdsParam(drag, true)).toBe(true)
+    drag.start(press(1, 100))
+    expect(holdsParam(drag, false)).toBe(true)
+    drag.end(1)
+    expect(holdsParam(drag, false)).toBe(false)
   })
 
   it('turns vertical moves of the pressing pointer into travel', () => {

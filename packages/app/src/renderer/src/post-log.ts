@@ -20,10 +20,6 @@ export function isErrorLine(line: string): boolean {
   return ERROR_LINE.test(line)
 }
 
-export function countErrorLines(lines: readonly string[]): number {
-  return lines.reduce((count, line) => count + (isErrorLine(line) ? 1 : 0), 0)
-}
-
 /** Slack for fractional scroll offsets and sub-line rounding. */
 const PIN_SLACK_PX = 24
 

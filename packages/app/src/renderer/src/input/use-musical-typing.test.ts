@@ -291,13 +291,59 @@ describe('attachMusicalTyping: text entry', () => {
     ['the master fader (range)', element('INPUT', { type: 'range' })],
     ['a button', element('BUTTON')],
     ['a checkbox', element('INPUT', { type: 'checkbox' })],
-    ['a select (the key never reaches its type-ahead)', element('SELECT')],
+    ['a select (the playing key never reaches its type-ahead)', element('SELECT')],
     ['the page itself', element('BODY')],
   ])('keys still play with focus on %s', (_name, target) => {
     const { sent, down } = setup()
     const event = down('KeyA', { target })
     expect(sent).toStrictEqual([on(60)])
     expect(event.defaultPrevented).toBe(true)
+  })
+
+  it.each([
+    ['KeyI', 'i'],
+    ['KeyB', 'b'],
+    ['KeyC', 'c'],
+    ['KeyM', 'm'],
+    ['KeyQ', 'q'],
+    ['KeyR', 'r'],
+    ['KeyV', 'v'],
+    ['KeyN', 'n'],
+    ['KeyI', 'I'],
+    ['Digit1', '1'],
+    ['Minus', '-'],
+  ])(
+    'a focused select never gets a printable non-playing key (%s "%s") for its type-ahead — it would load a preset',
+    (code, key) => {
+      const { sent, state, down } = setup()
+      const event = down(code, { key, target: element('SELECT') })
+      expect(event.defaultPrevented).toBe(true)
+      expect(sent).toStrictEqual([])
+      expect(state.octave).toBe(4)
+    },
+  )
+
+  it('a focused select keeps its keyboard use: arrows, Enter, Space, Tab, Escape, Home/End reach it', () => {
+    const { sent, down } = setup()
+    const keys: [string, string][] = [
+      ['ArrowDown', 'ArrowDown'],
+      ['ArrowUp', 'ArrowUp'],
+      ['Enter', 'Enter'],
+      ['Space', ' '],
+      ['Tab', 'Tab'],
+      ['Escape', 'Escape'],
+      ['Home', 'Home'],
+      ['End', 'End'],
+    ]
+    const events = keys.map(([code, key]) => down(code, { key, target: element('SELECT') }))
+    expect(sent).toStrictEqual([])
+    expect(events.some((event) => event.defaultPrevented)).toBe(false)
+  })
+
+  it('printable non-playing keys still reach controls other than a select', () => {
+    const { down } = setup()
+    const event = down('KeyI', { key: 'i', target: element('BUTTON') })
+    expect(event.defaultPrevented).toBe(false)
   })
 
   it('a keyup inside a text field still releases the note its key went down with', () => {

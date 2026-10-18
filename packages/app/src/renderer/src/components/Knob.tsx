@@ -31,6 +31,7 @@ import {
   applyMove,
   cancelOnBlur,
   DragGesture,
+  holdsParam,
   keyMove,
   NormTracker,
   wheelMove,
@@ -67,13 +68,17 @@ export function Knob({ param, value, valueText, labelledBy, onChange, onRelease,
   // State, not a memo: React may drop a memo, and the gesture must live as long as the knob.
   const [drag] = useState(() => new DragGesture(() => latest.current.onRelease?.()))
 
-  const report = useCallback((next: number, held = false) => {
-    const now = latest.current
-    if (next === now.value) return
-    // Until the parent re-renders, the next event builds on this value, not a stale prop.
-    now.value = next
-    now.onChange(next, held)
-  }, [])
+  // `fromDrag`: a drag's move. A one-off made mid-drag stays held (holdsParam).
+  const report = useCallback(
+    (next: number, fromDrag = false) => {
+      const now = latest.current
+      if (next === now.value) return
+      // Until the parent re-renders, the next event builds on this value, not a stale prop.
+      now.value = next
+      now.onChange(next, holdsParam(drag, fromDrag))
+    },
+    [drag],
+  )
 
   // The ends of a drag the knob's own pointer events can't see: the window
   // losing focus (a pointerup outside it, or under a dialog), and unmounting.

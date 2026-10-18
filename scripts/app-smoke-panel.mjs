@@ -14,6 +14,10 @@
  *                     select mid-drag — lets go: the next WS setParams shows
  *   presets / mod     a WS preset load moves the knob and the preset select; a
  *                     WS mod-wheel move shows in the macro row
+ *   preset keys       a mouse pick in the preset select loads it and lets go of
+ *                     focus, so an "i" next changes nothing; with the select
+ *                     focused (tabbed to), I / B / M / Q never reach its
+ *                     type-ahead (which would load a preset or Init)
  *   choice            a click on a segment (the physical model) reaches main
  *
  * driveLivePanel(app, client) returns one { label, ok, detail } per check and
@@ -64,6 +68,22 @@ async function click(app, element) {
   await app.mouse({ type: 'mouseMoved', ...at })
   await app.mouse({ type: 'mousePressed', ...at, button: 'left', buttons: 1, clickCount: 1 })
   await app.mouse({ type: 'mouseReleased', ...at, button: 'left', buttons: 0, clickCount: 1 })
+}
+
+/**
+ * Pick `name` in a select as the mouse does: a real click on it (which
+ * focuses it, as a pick leaves it), then the choice as its popup delivers it —
+ * the value set and a `change`. The popup itself is a native menu on macOS,
+ * which CDP's input events can't reach (verified: arrows and Enter sent after
+ * the click don't change the value), so that one step is synthesized.
+ */
+async function pickWithMouse(app, select, name) {
+  await click(app, select)
+  await app.eval(`(() => {
+    const select = ${select}
+    select.value = ${JSON.stringify(name)}
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+  })()`)
 }
 
 const shown = (app, param) => app.eval(`${KNOB(param)}?.getAttribute('aria-valuenow') ?? null`)
@@ -215,6 +235,47 @@ export async function driveLivePanel(app, client) {
       `a WS preset load (${bell.name}) moves the Index knob to ${bellIndex} and the preset select to it`,
       loaded,
       `select ${await app.eval(`document.querySelector('.preset-select select')?.value`)}, index ${await shown(app, 'index')}`,
+    )
+
+    // A pick in the preset select, then keys: they never change the preset.
+    // Chromium's select jumps to the option a printable key starts (type-ahead)
+    // and fires `change` — "i" would pick Init and wipe the patch (#27 review).
+    const pick = fm.presets[2]
+    const pickParams = presetParams(fm, pick)
+    const SELECT = `document.querySelector('.preset-select select')`
+    const fmParams = async () =>
+      (await app.eval(`window.usyn.invoke('sc:getSnapshot')`))?.engine.params.fm
+    const isPick = async () => {
+      const params = await fmParams()
+      return (
+        (await app.eval(`${SELECT}?.value`)) === pick.name &&
+        fm.params.every((param) => params?.[param.id] === pickParams[param.id])
+      )
+    }
+    await pickWithMouse(app, SELECT, pick.name)
+    const pickLoaded = await until(isPick)
+    const letGoFocus = await app.eval(`document.activeElement !== ${SELECT}`)
+    await app.key('KeyI', 'press')
+    await sleep(300)
+    const afterI = await isPick()
+    check(
+      `a mouse pick of ${pick.name} in the preset select loads it and lets go of focus; an "i" pressed next changes neither the preset nor the params`,
+      pickLoaded && letGoFocus && afterI,
+      `loaded ${pickLoaded}, focus left ${letGoFocus}, unchanged after i ${afterI}, select ${await app.eval(`${SELECT}?.value`)}`,
+    )
+
+    // A keyboard user who tabs to the select keeps it — but printable keys
+    // that play no note never reach its type-ahead.
+    await app.eval(`${SELECT}.focus()`)
+    for (const code of ['KeyI', 'KeyB', 'KeyM', 'KeyQ']) await app.key(code, 'press')
+    await sleep(300)
+    const stillFocused = await app.eval(`document.activeElement === ${SELECT}`)
+    const afterKeys = await isPick()
+    await app.eval(`${SELECT}.blur()`)
+    check(
+      'with the preset select focused (tabbed to), I / B / M / Q never pick a preset: the preset and the params stay',
+      stillFocused && afterKeys,
+      `focused ${stillFocused}, unchanged ${afterKeys}, select ${await app.eval(`${SELECT}?.value`)}`,
     )
 
     // The mod wheel, moved by the MCP, shows in the macro row.

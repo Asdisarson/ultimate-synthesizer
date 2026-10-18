@@ -56,8 +56,9 @@ interface FocusedElement {
 /**
  * Where letters are text, not notes: text fields (a textarea, a text-like
  * input, contenteditable) and anything inside `[data-typing-zone]`. A select,
- * the fader and buttons are not — keys keep playing there (and a select never
- * gets the key for its type-ahead, so playing can't change a preset).
+ * the fader and buttons are not — keys keep playing there. A playing key is
+ * kept from the focused control (preventDefault); for a select, so is every
+ * other printable key (see `isSelectTypeAhead`).
  */
 export function isTypingZone(target: unknown): boolean {
   if (typeof target !== 'object' || target === null) return false
@@ -68,6 +69,25 @@ export function isTypingZone(target: unknown): boolean {
   if (tag === 'TEXTAREA') return true
   if (tag === 'INPUT') return !NON_TEXT_INPUT_TYPES.has((element.type || 'text').toLowerCase())
   return false
+}
+
+/**
+ * A key a focused select would use for its type-ahead: a printable character
+ * (`key` is one character — Shift and Option variants included) other than
+ * Space, with no ⌘/Ctrl down. Chromium's select jumps to the first option
+ * starting with it and fires `change` — on the preset select that is a real
+ * preset load (or Init) that replaces the patch, from a key that plays no note
+ * (I, B, C, M, Q, R, V, N, digits…). So musical typing swallows those while a
+ * select has focus. What a keyboard user needs to drive a select they tabbed
+ * to stays theirs: arrows, Home/End, Enter, Space, Tab and Escape (Space is
+ * the only one-character `key` among them, and it is excluded) — and focus
+ * leaves the preset select after a pick anyway (PresetBar blurs it).
+ */
+function isSelectTypeAhead(event: KeyFields, target: unknown): boolean {
+  if (event.metaKey || event.ctrlKey) return false
+  if (event.key.length !== 1 || event.key === ' ') return false
+  if (typeof target !== 'object' || target === null) return false
+  return (target as FocusedElement).tagName?.toUpperCase() === 'SELECT'
 }
 
 function isMetaKey(event: KeyFields): boolean {
@@ -108,11 +128,19 @@ export function attachMusicalTyping(target: EventTarget, opts: MusicalTypingOpti
       releaseAll()
       return
     }
-    if (key.ctrlKey || key.altKey) return
+    // Checked before the Option early-out: Option+letter types a character too.
+    const selectTypeAhead = isSelectTypeAhead(key, event.target)
+    if (key.ctrlKey || key.altKey) {
+      if (selectTypeAhead) event.preventDefault()
+      return
+    }
     if (isTypingZone(event.target)) return
     const step = octaveStep(key.code)
     const note = qwertyNote(key.code, opts.getOctave())
-    if (step === 0 && note === null) return
+    if (step === 0 && note === null) {
+      if (selectTypeAhead) event.preventDefault()
+      return
+    }
     // Ours, repeat or not: a focused control must not act on it too.
     event.preventDefault()
     if (key.repeat) return

@@ -15,7 +15,7 @@ import { defaultParams, type EngineDef, type ParamDef } from '@usyn/sc-core/engi
 import { type CSSProperties, memo, useState } from 'react'
 import { FIXTURE_SAMPLE } from '../dev/fixture-state.js'
 import { panelLayout } from '../lib/panel-layout.js'
-import { presetCommand, shownPreset } from '../lib/preset-choice.js'
+import { choosePreset, shownPreset } from '../lib/preset-choice.js'
 import { paramEditor, useInstrument } from '../state/app-stores.js'
 import { engineParamsSelector, selectMod } from '../state/instrument.js'
 import { useRenderCount } from '../use-render-count.js'
@@ -44,10 +44,12 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
   const values = params ?? defaultParams(engine)
   const paramValue = (param: ParamDef) => values[param.id] ?? param.default
   const selectPreset = (name: string | null) => {
-    usyn.engine(presetCommand(engine, name)).catch((err: unknown) => {
-      const reason = err instanceof Error ? err.message : String(err)
-      console.error(`[usyn] could not load ${name ?? 'Init'} on ${engine.id}: ${reason}`)
-    })
+    choosePreset(engine, name, { editor: paramEditor, send: (cmd) => usyn.engine(cmd) }).catch(
+      (err: unknown) => {
+        const reason = err instanceof Error ? err.message : String(err)
+        console.error(`[usyn] could not load ${name ?? 'Init'} on ${engine.id}: ${reason}`)
+      },
+    )
   }
   const editParam = (id: string, value: number, held: boolean) =>
     held ? paramEditor.drag(engine.id, id, value) : paramEditor.set(engine.id, id, value)

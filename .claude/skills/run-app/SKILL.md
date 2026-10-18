@@ -35,7 +35,8 @@ left:
   (`scripts/app-smoke-panel.mjs`): a real click on FM and a real drag on its Index knob reach
   main and a WS client; a held knob ignores MCP changes until the drag ends, and window blur,
   lost capture, a button-up move and an unmount mid-drag each end it; a WS preset load and
-  mod-wheel move show; a segment click reaches main. These checks read the page, not the bridge.
+  mod-wheel move show; a preset picked in the select lets go of focus, and keys that play no note
+  never reach the select's type-ahead (no preset or Init loads); a segment click reaches main. These checks read the page, not the bridge.
 - **auto-boot**: boots **real SC** on launch with no click until the header's session pill
   (`.session-pill[data-state="ready"]`) reads `Ready` (`.run/screens/app-smoke-ready.png`); one
   note sent over `sc:engine` is a voice (held, released, gone after `/n_end`) in the renderer and

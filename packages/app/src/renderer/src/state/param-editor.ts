@@ -29,6 +29,14 @@ export interface ParamEditor {
   set(engine: EngineId, id: string, value: number): void
   /** The gesture let go: what waits goes out now. */
   release(engine: EngineId, id: string): void
+  /**
+   * Many one-off changes as one command (Init: every param to its default),
+   * sent at once — after what waits, so no queued knob value lands after it.
+   * Counted like any send: only its own echo settles it.
+   */
+  setAll(engine: EngineId, params: Readonly<Record<string, number>>): void
+  /** Send what waits now (before a command that must land after it, a preset load). */
+  flush(): void
   /** Drop what waits, unsent. */
   dispose(): void
 }
@@ -74,6 +82,12 @@ export function createParamEditor(
       coalescer.flush()
       store.update((state) => releaseParam(state, engine, id))
     },
+    setAll(engine, params) {
+      coalescer.flush()
+      for (const [id, value] of Object.entries(params)) edit(engine, id, value, false)
+      coalescer.flush()
+    },
+    flush: () => coalescer.flush(),
     dispose: () => coalescer.dispose(),
   }
 }

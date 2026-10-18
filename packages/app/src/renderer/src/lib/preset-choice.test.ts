@@ -1,6 +1,6 @@
 import { defaultParams, ENGINES, getEngine, presetParams } from '@usyn/sc-core/engines'
-import { describe, expect, it } from 'vitest'
-import { presetCommand, shownPreset } from './preset-choice.js'
+import { describe, expect, it, vi } from 'vitest'
+import { choosePreset, INIT_OPTION, presetCommand, shownPreset, takePick } from './preset-choice.js'
 
 const fm = getEngine('fm')
 const defaults = defaultParams(fm)
@@ -41,8 +41,49 @@ describe('presetCommand', () => {
       name: bell,
     })
   })
+})
 
-  it('Init sets every param of the engine back to its default', () => {
-    expect(presetCommand(fm, null)).toEqual({ op: 'setParams', engine: 'fm', params: defaults })
+describe('choosePreset', () => {
+  function deps() {
+    const calls: unknown[] = []
+    return {
+      calls,
+      editor: {
+        flush: vi.fn(() => {
+          calls.push('flush')
+        }),
+        setAll: vi.fn((engine: string, params: Readonly<Record<string, number>>) => {
+          calls.push(['setAll', engine, params])
+        }),
+      },
+      send: vi.fn(async (cmd: unknown) => {
+        calls.push(['send', cmd])
+      }),
+    }
+  }
+
+  it('Init sets every param back to its default through the param editor (its sends and echoes are counted), never straight to main', async () => {
+    const d = deps()
+    await choosePreset(fm, null, d)
+    expect(d.calls).toEqual([['setAll', 'fm', defaults]])
+    expect(d.send).not.toHaveBeenCalled()
+  })
+
+  it('a preset load first sends what the editor holds back, so no queued knob value lands after it', async () => {
+    const d = deps()
+    await choosePreset(fm, bell, d)
+    expect(d.calls).toEqual([
+      'flush',
+      ['send', { op: 'presets', action: 'load', engine: 'fm', name: bell }],
+    ])
+  })
+})
+
+describe('takePick', () => {
+  it('reads the picked preset (Init as null) and lets go of focus, so later keys never reach the select', () => {
+    const blur = vi.fn()
+    expect(takePick({ value: bell, blur })).toBe(bell)
+    expect(takePick({ value: INIT_OPTION, blur })).toBeNull()
+    expect(blur).toHaveBeenCalledTimes(2)
   })
 })

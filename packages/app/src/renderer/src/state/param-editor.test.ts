@@ -142,4 +142,46 @@ describe('createParamEditor', () => {
     frames.frame()
     expect(send).not.toHaveBeenCalled()
   })
+
+  it('setAll (Init) goes out at once, after what waits — a queued knob value never lands after it', () => {
+    const { frames, editor, send, shown } = setup()
+    editor.set('subtractive', 'cutoff', 500)
+    editor.set('fm', 'index', 5)
+
+    editor.setAll('subtractive', { cutoff: 100, res: 0 })
+
+    expect(send.mock.calls).toEqual([
+      [{ op: 'setParams', engine: 'subtractive', params: { cutoff: 500 } }],
+      [{ op: 'setParams', engine: 'fm', params: { index: 5 } }],
+      [{ op: 'setParams', engine: 'subtractive', params: { cutoff: 100, res: 0 } }],
+    ])
+    frames.frame()
+    expect(send).toHaveBeenCalledTimes(3)
+    expect(shown('subtractive', 'cutoff')).toBe(100)
+  })
+
+  it('setAll is counted like any send: an earlier echo does not settle it, its own does', () => {
+    const { frames, editor, echo, shown } = setup()
+    editor.drag('subtractive', 'cutoff', 500)
+    frames.frame()
+    editor.release('subtractive', 'cutoff')
+
+    editor.setAll('subtractive', { cutoff: 100, res: 0 })
+    // The knob's echo arrives first: Init's value stays shown.
+    echo('subtractive', { cutoff: 500 })
+    expect(shown('subtractive', 'cutoff')).toBe(100)
+
+    echo('subtractive', { cutoff: 100, res: 0 })
+    expect(shown('subtractive', 'cutoff')).toBe(100)
+    // Settled: main's value shows again.
+    echo('subtractive', { cutoff: 640 })
+    expect(shown('subtractive', 'cutoff')).toBe(640)
+  })
+
+  it('flush sends what waits now', () => {
+    const { editor, send } = setup()
+    editor.set('fm', 'index', 5)
+    editor.flush()
+    expect(send).toHaveBeenCalledWith({ op: 'setParams', engine: 'fm', params: { index: 5 } })
+  })
 })

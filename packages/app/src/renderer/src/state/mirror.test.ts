@@ -93,11 +93,13 @@ describe('storesTarget', () => {
     expect(stores.meter.getState()).toBeNull()
   })
 
-  it('counts the error lines the window has seen — the snapshot’s, then each new one — however the ring rotates', () => {
+  it('counts the error lines posted since the window loaded — the snapshot’s are already seen (a reload never re-badges them) — however the ring rotates', () => {
     const stores = createMirrorStores()
     const target = storesTarget(stores)
     target.snapshot(snapshot({ postLog: ['booting', 'ERROR: early', 'ready'] }))
-    expect(stores.errors.getState()).toBe(1)
+    expect(stores.errors.getState()).toBe(0)
+    // The log still shows them.
+    expect(stores.log.getState()).toContain('ERROR: early')
 
     const listener = vi.fn()
     stores.errors.subscribe(listener)
@@ -109,7 +111,7 @@ describe('storesTarget', () => {
     for (let i = 0; i < LOG_LINES; i += 1) {
       target.event({ kind: 'post', line: `ERROR: ${i}`, seq: seq++ })
     }
-    expect(stores.errors.getState()).toBe(2 + LOG_LINES)
+    expect(stores.errors.getState()).toBe(1 + LOG_LINES)
   })
 
   it('hands every other event to the instrument reducer', () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { countErrorLines, isErrorLine, isPinnedToBottom } from './post-log.js'
+import { isErrorLine, isPinnedToBottom } from './post-log.js'
 
 describe('isErrorLine (the Code button’s unread-error badge — display only)', () => {
   it.each([
@@ -28,11 +28,6 @@ describe('isErrorLine (the Code button’s unread-error badge — display only)'
     '',
   ])('ignores %j', (line) => {
     expect(isErrorLine(line)).toBe(false)
-  })
-
-  it('countErrorLines counts the error lines in a run of lines', () => {
-    expect(countErrorLines(['ok', 'ERROR: x', 'fine', '[usyn] boot failed: y'])).toBe(2)
-    expect(countErrorLines([])).toBe(0)
   })
 })
 

@@ -490,6 +490,24 @@ describe('InstrumentHost engine commands', () => {
     await host.dispose()
   })
 
+  it('gives a booting session a fader move made between attach and ready — it ends at the latest level', async () => {
+    const boot = controlledBoot()
+    const host = new InstrumentHost({ createSession: boot.createSession })
+    const booted = host.boot()
+    await boot.attached
+    expect(boot.session.setMasterVolume).toHaveBeenLastCalledWith(0)
+
+    // The fader moves while SC is still booting (no ready session yet).
+    host.setVolume(-40)
+    expect(boot.session.setMasterVolume).toHaveBeenLastCalledWith(-40)
+    boot.succeed()
+    await booted
+
+    expect(boot.session.setMasterVolume).toHaveBeenLastCalledWith(-40)
+    expect(host.getState().masterVolumeDb).toBe(-40)
+    await host.dispose()
+  })
+
   it('reports every voice change as a voices event (the UI, MCP and MIDI paths alike)', async () => {
     const { host } = await readyHost()
     const events = recordEvents(host)

@@ -172,6 +172,16 @@ export class DragGesture {
 }
 
 /**
+ * Whether a knob change holds its param over main's echoes: a drag's move
+ * does, and so does a one-off (wheel, key, double-click) made while a drag
+ * runs — reporting it un-held would let main's echoes move the knob under the
+ * pointer until the drag's next move. The drag's end releases it either way.
+ */
+export function holdsParam(drag: Pick<DragGesture, 'active'>, fromDrag: boolean): boolean {
+  return fromDrag || drag.active
+}
+
+/**
  * Run `cancel` when `target` (the window) loses focus: the pointerup of a drag
  * let go outside the app, or under a dialog, may never arrive. Returns the detach.
  */
