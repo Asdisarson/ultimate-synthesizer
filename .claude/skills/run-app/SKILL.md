@@ -22,7 +22,9 @@ left:
 - **drive** (`USYN_NO_AUTOBOOT=1`): waits for the page, checks the instrument shell (7 rail
   engines, knobs, keyboard strip), asserts `errors` is empty and that the control port isn't
   47110, writes `.run/screens/app-smoke.png`, exercises every driver command, checks every engine
-  panel fits 1280×800 without scrolling, then checks a setting changed just before quit is on disk
+  panel fits 1280×800 without scrolling, turns the Cutoff knob with real keys, wheel and mouse in
+  exact real-unit steps (`scripts/app-smoke-knob.mjs`: `key ArrowUp` 2000 → 2132 Hz, a wheel notch,
+  a Ctrl-wheel, double-click, drag, lost capture), then checks a setting changed just before quit is on disk
   (the `will-quit` flush). It also checks that a second launch into the live instance's dir is
   refused, with the first left untouched, and that an `alert()` opened by a command is dismissed.
   The engine command channel, SC off: an `sc:engine` select is mirrored to the renderer and to a

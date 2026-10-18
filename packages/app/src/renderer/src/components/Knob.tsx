@@ -4,7 +4,8 @@
  * next value (clamped, on the param's step grid) through `onChange`, and only
  * when it differs from `value`. lib/knob-input.ts has the gesture math:
  *
- *   drag      pointer-captured vertical drag, the full range in 200 px
+ *   drag      pointer-captured vertical drag, the full range in 200 px; one
+ *             pointer at a time, and a move with the button up ends it
  *   wheel     1% per notch — a native non-passive listener, so the page can't scroll
  *   keys      arrows ±1%, PgUp/PgDn ±10%, Home/End; ⌘/Ctrl/Alt chords pass through
  *   Shift     a tenth as far (also mid-drag)
@@ -19,8 +20,9 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
 } from 'react'
-import { applyMove, dragMove, keyMove, NormTracker, wheelMove } from '../lib/knob-input.js'
+import { applyMove, DragGesture, keyMove, NormTracker, wheelMove } from '../lib/knob-input.js'
 import { zeroNorm } from '../lib/param-display.js'
 import { quantize, toNorm } from '../lib/param-math.js'
 import { KnobFace, type KnobFaceProps } from './KnobFace.js'
@@ -39,7 +41,8 @@ export interface KnobProps {
 export function Knob({ param, value, valueText, labelledBy, onChange, mod }: KnobProps) {
   const box = useRef<HTMLDivElement>(null)
   const tracker = useMemo(() => new NormTracker(param), [param])
-  const drag = useRef<{ pointerId: number; lastY: number } | null>(null)
+  // State, not a memo: React may drop a memo, and the gesture must live as long as the knob.
+  const [drag] = useState(() => new DragGesture())
 
   // Handlers read the props through this: the wheel listener is attached once,
   // and wheel / pointer events can arrive faster than React re-renders.
@@ -71,24 +74,18 @@ export function Knob({ param, value, valueText, labelledBy, onChange, mod }: Kno
   }, [report])
 
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return
+    if (!drag.start(event)) return // not the primary button, or a drag already runs
     event.currentTarget.focus()
     event.currentTarget.setPointerCapture(event.pointerId)
-    drag.current = { pointerId: event.pointerId, lastY: event.clientY }
   }
 
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
-    const active = drag.current
-    if (!active || active.pointerId !== event.pointerId) return
-    const dy = event.clientY - active.lastY
-    if (dy === 0) return
-    active.lastY = event.clientY
-    report(tracker.move(latest.current.value, dragMove(dy, event.shiftKey)))
+    const by = drag.move(event)
+    if (!by) return
+    report(tracker.move(latest.current.value, by))
   }
 
-  const endDrag = () => {
-    drag.current = null
-  }
+  const endDrag = (event: PointerEvent<HTMLDivElement>) => drag.end(event.pointerId)
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const move = keyMove(event)

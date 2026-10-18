@@ -280,6 +280,14 @@ describe('AppDriver commands', () => {
     const sent = fake.calls.filter((call) => call.method === 'Input.dispatchKeyEvent')
     expect(sent.map((call) => call.params)).toEqual(keyEvents('KeyA', 'press'))
   })
+
+  it('mouse sends one raw Input.dispatchMouseEvent (drags, wheel, double-clicks)', async () => {
+    const app = await connect()
+    const wheel = { type: 'mouseWheel', x: 10, y: 20, deltaX: 0, deltaY: -40, modifiers: 2 }
+    await app.mouse(wheel)
+    const sent = fake.calls.filter((call) => call.method === 'Input.dispatchMouseEvent')
+    expect(sent.map((call) => call.params)).toEqual([wheel])
+  })
 })
 
 /** Page.javascriptDialogOpening as Chromium sends it (all documented fields). */

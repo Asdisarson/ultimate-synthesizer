@@ -10,7 +10,9 @@
  *                  the rail, knobs, the keyboard strip), the renderer logged no
  *                  errors, a screenshot lands in .run/screens/, every driver
  *                  command works against real Chromium, and at 1280×800 every
- *                  engine panel fits without scrolling. A second launch into its
+ *                  engine panel fits without scrolling. The Cutoff knob turns
+ *                  under real keys, wheel and mouse, in exact real-unit
+ *                  steps (app-smoke-knob.mjs). A second launch into its
  *                  live dir is refused without touching it, its control server
  *                  leaves the user's port alone, and a JS dialog a command opens
  *                  is dismissed. The engine command channel, with SC off: an
@@ -73,6 +75,7 @@ import { promisify } from 'node:util'
 import { defaultAppSupportDir } from '@usyn/sc-core'
 import { DEFAULT_CONTROL_PORT, PROTOCOL_VERSION } from '@usyn/sc-core/protocol'
 import { APP_TITLE, connectApp } from './app-driver.mjs'
+import { driveKnob } from './app-smoke-knob.mjs'
 import {
   InstanceBusyError,
   instancePaths,
@@ -586,6 +589,10 @@ async function drive(instance) {
     Array.isArray(fit) && fit.length === 0,
     JSON.stringify(fit),
   )
+
+  // The Cutoff knob under real keys, wheel and mouse (app-smoke-knob.mjs).
+  phase = 'drive: knob'
+  for (const { label, ok, detail } of await driveKnob(app)) driveCheck(label, ok, detail)
 
   phase = 'drive: dialog'
   const afterAlert = await app.eval('alert("app-smoke dialog"); "the renderer moved on"')

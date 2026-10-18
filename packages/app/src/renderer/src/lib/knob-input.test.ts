@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   applyMove,
   DRAG_FULL_RANGE_PX,
+  DragGesture,
   dragMove,
   type KeyInput,
   type KnobMove,
@@ -127,6 +128,56 @@ describe('dragMove', () => {
   it('moves a tenth as far with Shift held', () => {
     expect(dragMove(-200, true)).toBeCloseTo(0.1, 12)
     expect(dragMove(10, true)).toBeCloseTo(-0.005, 12)
+  })
+})
+
+describe('DragGesture', () => {
+  const press = (pointerId: number, clientY: number, button = 0) => ({ pointerId, clientY, button })
+  const at = (pointerId: number, clientY: number, buttons = 1, shiftKey = false) => ({
+    pointerId,
+    clientY,
+    buttons,
+    shiftKey,
+  })
+
+  it('turns vertical moves of the pressing pointer into travel', () => {
+    const drag = new DragGesture()
+    expect(drag.start(press(1, 100))).toBe(true)
+    expect(drag.move(at(1, 80))).toBeCloseTo(0.1, 12)
+    expect(drag.move(at(1, 90, 1, true))).toBeCloseTo(-0.005, 12)
+  })
+
+  it('starts only on the primary button', () => {
+    const drag = new DragGesture()
+    expect(drag.start(press(1, 100, 2))).toBe(false)
+    expect(drag.move(at(1, 80))).toBeNull()
+  })
+
+  it('ends when a move arrives with the primary button up (a release it never saw)', () => {
+    const drag = new DragGesture()
+    drag.start(press(1, 100))
+    expect(drag.move(at(1, 50, 0))).toBeNull()
+    expect(drag.move(at(1, 40, 1))).toBeNull()
+    expect(drag.active).toBe(false)
+  })
+
+  it("ignores another pointer's press, moves and release while a drag runs", () => {
+    const drag = new DragGesture()
+    drag.start(press(1, 100))
+    expect(drag.start(press(2, 300))).toBe(false)
+    expect(drag.move(at(2, 200))).toBeNull()
+    drag.end(2)
+    expect(drag.active).toBe(true)
+    expect(drag.move(at(1, 80))).toBeCloseTo(0.1, 12)
+  })
+
+  it('ends on its own pointer, and moves after that do nothing', () => {
+    const drag = new DragGesture()
+    drag.start(press(1, 100))
+    drag.end(1)
+    expect(drag.active).toBe(false)
+    expect(drag.move(at(1, 50))).toBeNull()
+    expect(drag.start(press(2, 10))).toBe(true)
   })
 })
 

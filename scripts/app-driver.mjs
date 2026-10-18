@@ -364,6 +364,16 @@ export class AppDriver {
   }
 
   /**
+   * One raw CDP Input.dispatchMouseEvent (`type` mousePressed / mouseMoved /
+   * mouseReleased / mouseWheel, `x`, `y`, `button`, `buttons`, `clickCount`,
+   * `deltaX`/`deltaY`, `modifiers`) — for drags, wheel notches and
+   * double-clicks, which click-text doesn't cover.
+   */
+  async mouse(event) {
+    await this.#cdp.send('Input.dispatchMouseEvent', event)
+  }
+
+  /**
    * Crash the renderer process (CDP Page.crash), as a renderer bug or an OOM
    * kill would — for stuck-note checks. Page.crash is never answered (the
    * renderer dies first), so this waits for Chromium's Inspector.targetCrashed

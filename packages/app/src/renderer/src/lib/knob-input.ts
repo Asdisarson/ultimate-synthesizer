@@ -100,6 +100,64 @@ export function dragMove(dyPx: number, shift: boolean): number {
   return (-dyPx / DRAG_FULL_RANGE_PX) * fine(shift)
 }
 
+/** The PointerEvent fields a drag reads. */
+export interface PointerPress {
+  readonly pointerId: number
+  readonly clientY: number
+  /** Which button went down: 0 is the primary. */
+  readonly button: number
+}
+
+export interface PointerMoveInput {
+  readonly pointerId: number
+  readonly clientY: number
+  /** Buttons held now, as a bitmask: 1 is the primary. */
+  readonly buttons: number
+  readonly shiftKey: boolean
+}
+
+const PRIMARY_BUTTON = 0
+const PRIMARY_BUTTONS_BIT = 1
+
+/**
+ * One knob drag: the pointer that pressed the primary button owns it until it
+ * lets go. Another pointer (a second finger) can neither start a second drag
+ * nor move or end this one, and a move that arrives with the primary button
+ * already up ends it — a release the knob never saw must not keep turning it.
+ */
+export class DragGesture {
+  #drag: { readonly pointerId: number; lastY: number } | null = null
+
+  get active(): boolean {
+    return this.#drag !== null
+  }
+
+  /** Starts a drag on a primary-button press, unless one is running; whether it started. */
+  start(press: PointerPress): boolean {
+    if (this.#drag || press.button !== PRIMARY_BUTTON) return false
+    this.#drag = { pointerId: press.pointerId, lastY: press.clientY }
+    return true
+  }
+
+  /** The share of the travel this move turns the knob, or null when it isn't the drag's. */
+  move(event: PointerMoveInput): number | null {
+    const drag = this.#drag
+    if (!drag || drag.pointerId !== event.pointerId) return null
+    if ((event.buttons & PRIMARY_BUTTONS_BIT) === 0) {
+      this.#drag = null
+      return null
+    }
+    const dy = event.clientY - drag.lastY
+    drag.lastY = event.clientY
+    return dragMove(dy, event.shiftKey)
+  }
+
+  /** Ends the drag — only when `pointerId` is the pointer that started it. */
+  end(pointerId: number): void {
+    if (this.#drag?.pointerId === pointerId) this.#drag = null
+  }
+}
+
 /**
  * `value` moved by `by` of the travel, on the step grid — at least one step
  * when `by` isn't zero, unless the value is already at that end.
