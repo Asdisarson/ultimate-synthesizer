@@ -45,9 +45,9 @@
  *                  Code button until the drawer opens; a knob turned after Quit
  *                  SC survives Boot SC (both from the header); the wavetable
  *                  engine becomes playable (its tables built over the session's
- *                  buffer commands), and so does the sampler (SC's bundled
- *                  a11wlk01.wav loaded from a copy in the instance's audio
- *                  dir); window.open is
+ *                  buffer commands), and so do the sampler and granular (each
+ *                  loads SC's bundled a11wlk01.wav, from a copy in the
+ *                  instance's audio dir, into a buffer of its own); window.open is
  *                  denied and navigation away is cancelled; quit by
  *                  app-instance.mjs's teardown, every pid it
  *                  recorded (the app, its tree, pids.json's SC) is gone with none
@@ -981,6 +981,25 @@ async function driveVoices(instance) {
         sample.sample.frames > 0 &&
         copies.some((name) => /^[0-9a-f]{64}\.wav$/.test(name)),
       `sampler ${sampled ?? (await app.eval(listSample).catch((err) => String(err)))}; copies ${JSON.stringify(copies)}`,
+    )
+
+    // Granular gets the same default sample once its SynthDef is installed (#24),
+    // in a buffer of its own: the sampler's is never shared.
+    const listGrains = `window.usyn.invoke('sc:engine', { op: 'list' }).then((r) => JSON.stringify({ unavailable: r.state.unavailable.granular ?? null, sample: r.state.samples.granular ?? null, samplerBuf: r.state.samples.sampler?.bufnum ?? null }))`
+    const grained = await waitFor(
+      app,
+      `${listGrains}.then((s) => (JSON.parse(s).sample ? s : null))`,
+      CALL_TIMEOUT_MS,
+    )
+    const grains = grained === null ? null : JSON.parse(grained)
+    driveCheck(
+      'auto-boot: the granular engine is playable — the app loaded the default sample into its own buffer (#24)',
+      grains?.unavailable === null &&
+        grains.sample.isDefault === true &&
+        grains.sample.name === 'a11wlk01.wav' &&
+        grains.sample.frames > 0 &&
+        grains.sample.bufnum !== grains.samplerBuf,
+      `granular ${grained ?? (await app.eval(listGrains).catch((err) => String(err)))}`,
     )
   } finally {
     await app.eval(`window.usyn.invoke('sc:engine', { op: 'allNotesOff' })`).catch(() => {})

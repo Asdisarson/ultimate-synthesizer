@@ -427,7 +427,7 @@ describe('loadSample', () => {
     await expect(live.loadSample('tone.wav')).rejects.toThrow(/must be absolute/)
   })
 
-  it('an engine whose SynthDef is not installed gets no sample (granular, until its ticket)', async () => {
+  it('an engine whose SynthDef is not installed gets no sample (here granular, left out)', async () => {
     const { rack, port } = sampling()
     await playable(rack)
     expect(rack.snapshot().unavailable.granular).toMatch(/usyn-granular is not installed/)
@@ -446,6 +446,60 @@ describe('loadSample', () => {
       target: engineGroupId('sampler'),
       params: { buf: 256, root: 60, freq: 220 },
     })
+  })
+})
+
+describe('the sampler and granular side by side', () => {
+  /** Both sample engines' defs: each gets its own buffer every generation. */
+  function both(opts: EngineRackOptions = {}) {
+    return sampling({ synthDefs: ['usyn-sampler', 'usyn-granular'], ...opts })
+  }
+
+  async function bothPlayable(rack: EngineRack): Promise<void> {
+    await vi.waitFor(() => {
+      expect(rack.snapshot().unavailable.sampler).toBeUndefined()
+      expect(rack.snapshot().unavailable.granular).toBeUndefined()
+    })
+  }
+
+  it('each loads the default sample into a bufnum of its own', async () => {
+    const { rack, port } = both()
+    await bothPlayable(rack)
+    const { samples } = rack.snapshot()
+    expect(samples.sampler).toMatchObject({ name: 'a11wlk01.wav', isDefault: true, bufnum: 256 })
+    expect(samples.granular).toMatchObject({ name: 'a11wlk01.wav', isDefault: true, bufnum: 257 })
+    expect(port.log()).toEqual(['/b_allocReadChannel 256', '/b_allocReadChannel 257'])
+  })
+
+  it('granular voices spawn into the granular group with its buffer and root', async () => {
+    const { rack, port } = both()
+    await bothPlayable(rack)
+    rack.select('granular')
+    rack.setParams({ root: 57, density: 55 })
+    expect(rack.noteOn(69, 100, 'kbd')).not.toBeNull()
+    expect(port.spawns.at(-1)).toMatchObject({
+      def: 'usyn-granular',
+      target: engineGroupId('granular'),
+      params: { buf: 257, root: 57, density: 55, freq: 440 },
+    })
+  })
+
+  it('a granular load swaps only granular’s buffer, and the store remembers it per engine', async () => {
+    const store = EngineStore.inMemory()
+    const { rack, port } = both({ store })
+    await bothPlayable(rack)
+    const path = await fixture('texture.wav')
+
+    const loaded = await rack.loadSample(path, 'granular')
+
+    expect(loaded).toMatchObject({ name: 'texture.wav', bufnum: 258 })
+    await vi.waitFor(() => expect(port.log().at(-1)).toBe('/b_free 257'))
+    expect(port.log()).not.toContain('/b_free 256')
+    expect(rack.snapshot().samples.sampler).toMatchObject({ bufnum: 256, isDefault: true })
+    expect(store.samplePath('granular')).toBe(path)
+    expect(store.samplePath('sampler')).toBeNull()
+    rack.noteOn(60, 100, 'kbd') // the sampler is still the active engine
+    expect(port.spawns.at(-1)).toMatchObject({ def: 'usyn-sampler', params: { buf: 256 } })
   })
 })
 
