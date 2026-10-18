@@ -55,6 +55,12 @@ const presetsCommand = z.discriminatedUnion('action', [
     engine: engineIdSchema.optional(),
     name: presetName,
   }),
+  /** Init: every param back to its default, and no current preset. */
+  z.strictObject({
+    op: z.literal('presets'),
+    action: z.literal('init'),
+    engine: engineIdSchema.optional(),
+  }),
   z.strictObject({
     op: z.literal('presets'),
     action: z.literal('save'),

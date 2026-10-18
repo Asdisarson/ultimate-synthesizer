@@ -499,6 +499,12 @@ describe('keyEvents', () => {
     expect(keyEvents(code, 'down')).toEqual([{ type: 'keyDown', code, ...expected }])
   })
 
+  it('Enter goes down as a keyDown carrying "\\r", as a real keyboard’s does — what submits a form', () => {
+    expect(keyEvents('Enter', 'down')).toEqual([
+      { type: 'keyDown', code: 'Enter', key: 'Enter', windowsVirtualKeyCode: 13, text: '\r' },
+    ])
+  })
+
   it('a non-printing key goes down as rawKeyDown with no text', () => {
     expect(keyEvents('ArrowLeft', 'down')).toEqual([
       { type: 'rawKeyDown', code: 'ArrowLeft', key: 'ArrowLeft', windowsVirtualKeyCode: 37 },

@@ -330,6 +330,12 @@ export class EngineStore {
     }
   }
 
+  /** The engine's user preset names, in the order first saved — `presets(engine).user`'s names, without building the listing. */
+  userPresetNames(engine: EngineId): string[] {
+    getEngine(engine)
+    return this.#user[engine].map((preset) => preset.name)
+  }
+
   /**
    * Re-read presets.json to take in what other stores saved or deleted since
    * this one last read or wrote it, keeping this store's unsaved changes on
@@ -372,6 +378,21 @@ export class EngineStore {
     slot.preset = entry.name
     this.#saveState(engine)
     return entry
+  }
+
+  /**
+   * Init: every param of the engine back to its default, and no current
+   * preset — the engine's zero point, which the store holds no preset for. One
+   * change, so no reader ever sees the defaults still named after the preset
+   * loaded before (which a later Save would then overwrite). A sample engine
+   * keeps its sample: Init resets the knobs, not what is loaded.
+   */
+  loadInit(engine: EngineId): void {
+    this.#assertOpen()
+    const slot = this.#slot(engine)
+    slot.params = normalizeParams(getEngine(engine), {})
+    slot.preset = null
+    this.#saveState(engine)
   }
 
   /**

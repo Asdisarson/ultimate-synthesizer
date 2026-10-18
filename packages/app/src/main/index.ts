@@ -1,4 +1,5 @@
 import { join } from 'node:path'
+import { EngineStore } from '@usyn/sc-core'
 import { app, BrowserWindow } from 'electron'
 import { claimInstance, resolveAppEnv } from './app-paths.js'
 import { ControlServer } from './control-server.js'
@@ -12,7 +13,7 @@ const appEnv = resolveAppEnv()
 // locks — so it runs beside the user's own app instead of quitting.
 const singleInstance = claimInstance(app, appEnv)
 
-const host = new InstrumentHost({ runDir: appEnv.runDir, audioDir: appEnv.audioDir })
+let host: InstrumentHost | null = null
 let settings: SettingsStore | null = null
 let controlServer: ControlServer | null = null
 let rendererNotes: RendererNotes | null = null
@@ -71,6 +72,39 @@ function reportSettingsLoad(path: string, store: SettingsStore): void {
   }
 }
 
+/**
+ * Engine state + user presets (`state.json`, `presets.json`), in this
+ * instance's support dir — always passed explicitly: sc-core's default dir
+ * ignores USYN_APP_SUPPORT_DIR, and a hermetic instance must never write the
+ * user's files. A store that can't open at all leaves the session in memory.
+ */
+async function openEngineStore(dir: string): Promise<EngineStore | undefined> {
+  try {
+    const store = await EngineStore.open(dir)
+    for (const [name, outcome] of Object.entries(store.loadOutcome)) {
+      if (outcome.status === 'quarantined') {
+        const where = outcome.movedTo ? `moved to ${outcome.movedTo}` : 'could not be moved'
+        console.error(`[usyn] engine ${name} file in ${dir} was ${outcome.reason} (${where})`)
+      } else if (outcome.status === 'unreadable') {
+        console.error(
+          `[usyn] cannot read the engine ${name} file in ${dir} (${outcome.error.message})`,
+        )
+      }
+    }
+    if (store.readOnly) {
+      console.error(
+        `[usyn] engine state in ${dir} is left as it is; changes this session won't be saved`,
+      )
+    }
+    return store
+  } catch (err) {
+    console.error(
+      `[usyn] could not open the engine store in ${dir} (${err instanceof Error ? err.message : err}); engine state won't be saved this session`,
+    )
+    return undefined
+  }
+}
+
 // Every web contents — the main window and anything created later — stays on the app page.
 app.on('web-contents-created', (_event, contents) => {
   hardenWebContents(contents)
@@ -83,6 +117,11 @@ if (!singleInstance) {
     const path = settingsPath()
     settings = await SettingsStore.open(path)
     reportSettingsLoad(path, settings)
+    host = new InstrumentHost({
+      runDir: appEnv.runDir,
+      audioDir: appEnv.audioDir,
+      store: await openEngineStore(appEnv.supportDir),
+    })
     rendererNotes = registerIpc(host, settings, () => window)
     controlServer = await ControlServer.start(host, appEnv.runDir, appEnv.controlPort)
     createWindow()
@@ -112,11 +151,16 @@ app.on('will-quit', (event) => {
         console.error(`[usyn] could not save settings: ${err instanceof Error ? err.message : err}`)
       })
       await controlServer?.close()
-      if (host.getState().sessionState === 'booting') {
+      if (host?.getState().sessionState === 'booting') {
         // The host aborts the boot rather than waiting for it (up to its 90 s timeout).
         console.error('[usyn] quit while SC was booting; aborting the boot')
       }
-      await host.dispose()
+      // Disposes SC, then flushes the engine store (the last knobs and presets).
+      await host?.dispose().catch((err: unknown) => {
+        console.error(
+          `[usyn] could not save engine state: ${err instanceof Error ? err.message : err}`,
+        )
+      })
     } finally {
       app.exit(0)
     }

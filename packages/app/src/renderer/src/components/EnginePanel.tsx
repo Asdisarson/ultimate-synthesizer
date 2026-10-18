@@ -12,10 +12,15 @@
  * knob reports the drag ended.
  */
 import { defaultParams, type EngineDef, type ParamDef } from '@usyn/sc-core/engines'
-import { type CSSProperties, memo, useState } from 'react'
+import { type CSSProperties, memo, useMemo, useState } from 'react'
 import { FIXTURE_SAMPLE } from '../dev/fixture-state.js'
 import { panelLayout } from '../lib/panel-layout.js'
-import { choosePreset, shownPreset } from '../lib/preset-choice.js'
+import {
+  choosePreset,
+  deletePreset,
+  type PresetChoiceDeps,
+  savePreset,
+} from '../lib/preset-choice.js'
 import { paramEditor, useInstrument } from '../state/app-stores.js'
 import { engineParamsSelector, selectMod } from '../state/instrument.js'
 import { useRenderCount } from '../use-render-count.js'
@@ -24,11 +29,12 @@ import { EnvelopeView } from './EnvelopeView.js'
 import { ENGINE_DESCRIPTIONS, macroReach } from './engine-copy.js'
 import { MacroRow } from './MacroRow.js'
 import { ParamControl } from './ParamControl.js'
-import { PresetBar } from './PresetBar.js'
+import { type PresetActions, PresetBar } from './PresetBar.js'
 import { SampleArea } from './SampleArea.js'
 
 /** A module's horizontal chrome (padding + border) and the widest gap — for the width cap. */
 const MODULE_CHROME_PX = 34
+const NO_PRESETS: readonly string[] = []
 const MAX_GAP_PX = 24
 
 /** Memoized: the app re-rendering (a volume change, a settings read) leaves the panel be. */
@@ -39,18 +45,20 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
   const [selectParams] = useState(() => engineParamsSelector(engine.id))
   const params = useInstrument(selectParams)
   const presetStatus = useInstrument((state) => state.rack?.presets[engine.id])
+  const userPresets = useInstrument((state) => state.rack?.userPresets[engine.id]) ?? NO_PRESETS
   const mod = useInstrument(selectMod)
   // Before main's snapshot lands, the catalog's defaults.
   const values = params ?? defaultParams(engine)
   const paramValue = (param: ParamDef) => values[param.id] ?? param.default
-  const selectPreset = (name: string | null) => {
-    choosePreset(engine, name, { editor: paramEditor, send: (cmd) => usyn.engine(cmd) }).catch(
-      (err: unknown) => {
-        const reason = err instanceof Error ? err.message : String(err)
-        console.error(`[usyn] could not load ${name ?? 'Init'} on ${engine.id}: ${reason}`)
-      },
-    )
-  }
+  // Stable for the panel's life: the bar re-renders for its own data only.
+  const presetActions = useMemo<PresetActions>(() => {
+    const deps: PresetChoiceDeps = { editor: paramEditor, send: (cmd) => usyn.engine(cmd) }
+    return {
+      pick: (name) => choosePreset(engine, name, deps),
+      save: (name) => savePreset(engine, name, deps),
+      remove: (name) => deletePreset(engine, name, deps),
+    }
+  }, [engine])
   const editParam = (id: string, value: number, held: boolean) =>
     held ? paramEditor.drag(engine.id, id, value) : paramEditor.set(engine.id, id, value)
   const layout = panelLayout(engine)
@@ -83,8 +91,10 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
         </div>
         <PresetBar
           engine={engine}
-          selected={shownPreset(engine, presetStatus, params)}
-          onSelect={selectPreset}
+          status={presetStatus}
+          params={params}
+          userNames={userPresets}
+          actions={presetActions}
         />
       </header>
 

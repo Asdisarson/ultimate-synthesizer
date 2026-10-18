@@ -496,8 +496,9 @@ export function keyEvents(code, action) {
   }
   const [key, windowsVirtualKeyCode, location] = describeKey(code)
   const base = { code, key, windowsVirtualKeyCode, ...(location ? { location } : {}) }
-  const printable = key.length === 1
-  const down = printable ? { type: 'keyDown', ...base, text: key } : { type: 'rawKeyDown', ...base }
+  // Enter types "\r" on a real keyboard: without it a form's implicit submit never fires.
+  const text = key.length === 1 ? key : key === 'Enter' ? '\r' : null
+  const down = text !== null ? { type: 'keyDown', ...base, text } : { type: 'rawKeyDown', ...base }
   const up = { type: 'keyUp', ...base }
   if (action === 'down') return [down]
   if (action === 'up') return [up]

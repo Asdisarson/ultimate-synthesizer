@@ -1,6 +1,7 @@
 import {
   EngineRack,
   type EngineResult,
+  type EngineStore,
   type EvalResult,
   PostBuffer,
   type RackPort,
@@ -13,7 +14,7 @@ import {
   type SessionState,
   TypedEmitter,
 } from '@usyn/sc-core'
-import type { EngineCommandInput } from '@usyn/sc-core/engines'
+import type { EngineCommandInput, EngineId } from '@usyn/sc-core/engines'
 import type { AppUiState, CommandOrigin, IpcEvent, UiSnapshot } from '../shared/ipc-contract.js'
 
 interface InstrumentHostEvents {
@@ -51,6 +52,13 @@ export interface InstrumentHostOptions {
   readonly runDir?: string
   readonly audioDir?: string
   readonly createSession?: CreateSession
+  /**
+   * Where engine state and user presets persist (sc-core EngineStore, opened
+   * on the instance's support dir). The host's rack plays from it and writes
+   * through to it, and `dispose()` flushes and disposes it — it is the host's
+   * from here on. Default: an in-memory store (nothing persists).
+   */
+  readonly store?: EngineStore
 }
 
 /** One boot in flight. Quit and dispose abort it — they never wait for it to finish. */
@@ -88,13 +96,17 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   #masterVolumeDb = 0
   #lastEval: string | null = null
   #disposed = false
-  readonly #rack = new EngineRack()
+  readonly #rack: EngineRack
+  readonly #store: EngineStore | null
   /** The active engine the last `state` event reported. */
-  #reportedEngine = this.#rack.activeEngine
+  #reportedEngine: EngineId
 
   constructor(opts: InstrumentHostOptions = {}) {
     super()
     const { runDir, audioDir } = opts
+    this.#store = opts.store ?? null
+    this.#rack = new EngineRack(opts.store ? { store: opts.store } : {})
+    this.#reportedEngine = this.#rack.activeEngine
     this.#createSession =
       opts.createSession ?? ((attach) => ScSession.create({ runDir, audioDir }, attach))
     this.#rack.on('state', (state) => this.#onRackState(state))
@@ -217,6 +229,9 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     this.#disposed = true
     await this.#stop()
     this.#rack.dispose()
+    // After the rack, which never disposes its store: the flush that makes the
+    // last knob move and preset save durable however soon the app quits.
+    await this.#store?.dispose()
   }
 
   /** Dispose the session and the session still booting, and release the boot's waiters. */
@@ -355,7 +370,8 @@ function paramChange(
     )
     return { kind: 'params', engine, params, origin }
   }
-  if (cmd.op === 'presets' && cmd.action === 'load' && result.presets) {
+  // A preset load and Init replace the engine's whole param set.
+  if (cmd.op === 'presets' && (cmd.action === 'load' || cmd.action === 'init') && result.presets) {
     const { engine } = result.presets
     return { kind: 'params', engine, params: result.state.params[engine], origin: 'preset' }
   }

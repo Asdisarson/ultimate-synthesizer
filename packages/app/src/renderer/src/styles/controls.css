@@ -90,6 +90,55 @@
   gap: var(--space-2);
 }
 
+.preset-naming,
+.preset-confirm {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* The dirty dot: the knobs moved off the current preset (or off Init's defaults). */
+.preset-dirty {
+  width: 6px;
+  height: 6px;
+  margin: 0 var(--space-1) 0 calc(-1 * var(--space-1));
+  border-radius: 50%;
+  background: transparent;
+}
+
+.preset-dirty[data-dirty="true"] {
+  background: var(--accent);
+}
+
+.preset-name {
+  width: 180px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-md);
+}
+
+.preset-name[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.preset-message {
+  max-width: 260px;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preset-message[role="alert"] {
+  color: var(--danger-text);
+}
+
 .module {
   min-width: 0;
   padding: var(--module-pad-top) var(--module-pad-x) var(--module-pad-bottom);

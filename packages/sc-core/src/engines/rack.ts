@@ -141,6 +141,11 @@ export interface RackState {
   readonly unavailable: Readonly<Partial<Record<EngineId, string>>>
   /** Each engine's current preset and whether its knobs have moved off it. */
   readonly presets: Readonly<Record<EngineId, PresetStatus>>
+  /**
+   * Each engine's user preset names, in the order first saved — as the store
+   * last read them, so a save or delete from anywhere (UI, MCP) shows.
+   */
+  readonly userPresets: Readonly<Record<EngineId, readonly string[]>>
   /** The sample each sample engine plays in the live scsynth generation (none while SC is off). */
   readonly samples: Readonly<Partial<Record<EngineId, LoadedSample>>>
 }
@@ -483,16 +488,14 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       case 'load': {
         const previousSample = this.#store.samplePath(engine)
         this.#store.loadPreset(engine, cmd.name)
-        const params = this.#store.params(engine)
-        this.#params[engine] = params
-        const live = getEngine(engine).params.filter((param) => param.scope === 'live')
-        this.#retune(
-          engine,
-          Object.fromEntries(live.map((param) => [param.id, params[param.id] as number])),
-        )
+        this.#takeStoredParams(engine)
         await this.#loadPresetSample(engine, previousSample, cmd.name)
         break
       }
+      case 'init':
+        this.#store.loadInit(engine)
+        this.#takeStoredParams(engine)
+        break
       case 'save':
         this.#store.savePreset(engine, cmd.name)
         break
@@ -502,6 +505,17 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     }
     this.#stateEvents.request()
     return this.#store.presets(engine)
+  }
+
+  /** The engine's whole param set replaced from the store (a preset load, Init): live params retune now. */
+  #takeStoredParams(engine: EngineId): void {
+    const params = this.#store.params(engine)
+    this.#params[engine] = params
+    const live = getEngine(engine).params.filter((param) => param.scope === 'live')
+    this.#retune(
+      engine,
+      Object.fromEntries(live.map((param) => [param.id, params[param.id] as number])),
+    )
   }
 
   /**
@@ -872,6 +886,9 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       presets: Object.fromEntries(
         ENGINE_IDS.map((engine) => [engine, this.#store.status(engine)]),
       ) as Record<EngineId, PresetStatus>,
+      userPresets: Object.fromEntries(
+        ENGINE_IDS.map((engine) => [engine, this.#store.userPresetNames(engine)]),
+      ) as Record<EngineId, string[]>,
       samples: this.#samples.samples(),
     }
   }

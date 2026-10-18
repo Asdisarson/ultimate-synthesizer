@@ -1,33 +1,95 @@
 import { defaultParams, ENGINES, getEngine, presetParams } from '@usyn/sc-core/engines'
 import { describe, expect, it, vi } from 'vitest'
-import { choosePreset, INIT_OPTION, presetCommand, shownPreset, takePick } from './preset-choice.js'
+import {
+  checkPresetName,
+  choosePreset,
+  commandError,
+  deletePreset,
+  INIT_OPTION,
+  isPresetDirty,
+  optionValue,
+  presetCommand,
+  savePreset,
+  saveTarget,
+  shownPreset,
+  takePick,
+} from './preset-choice.js'
 
 const fm = getEngine('fm')
 const defaults = defaultParams(fm)
 const bell = fm.presets[1]?.name as string
+const NONE = { name: null, factory: false, dirty: false }
 
 describe('shownPreset', () => {
-  it('reads Init (null) while every param is at its default, whatever preset was loaded last', () => {
-    expect(shownPreset(fm, undefined, undefined)).toBeNull()
-    expect(shownPreset(fm, { name: null, factory: false, dirty: false }, defaults)).toBeNull()
-    expect(shownPreset(fm, { name: bell, factory: true, dirty: true }, defaults)).toBeNull()
+  it('reads what main says is current: Init (null) before the snapshot and when no preset is current', () => {
+    expect(shownPreset(undefined)).toBeNull()
+    expect(shownPreset(NONE)).toBeNull()
   })
 
-  it('reads the preset main last loaded once the params are off the defaults', () => {
+  it('reads the preset main names, even at the defaults — a user preset saved right after Init is that preset, not Init', () => {
+    expect(shownPreset({ name: bell, factory: true, dirty: true })).toBe(bell)
+    expect(shownPreset({ name: 'Flat', factory: false, dirty: false })).toBe('Flat')
+  })
+})
+
+describe('isPresetDirty', () => {
+  it('a named preset is as dirty as main says', () => {
     const params = presetParams(fm, fm.presets[1] as never)
-    expect(shownPreset(fm, { name: bell, factory: true, dirty: false }, params)).toBe(bell)
-    // Turned off it, it still reads that preset (the dirty dot is the preset bar's, #30).
-    const turned = { ...params, index: params.index === 1 ? 2 : 1 }
-    expect(shownPreset(fm, { name: bell, factory: true, dirty: true }, turned)).toBe(bell)
-    expect(shownPreset(fm, { name: null, factory: false, dirty: false }, turned)).toBeNull()
+    expect(isPresetDirty(fm, { name: bell, factory: true, dirty: false }, params)).toBe(false)
+    expect(isPresetDirty(fm, { name: bell, factory: true, dirty: true }, params)).toBe(true)
   })
 
-  it('never mistakes a factory preset for Init: none of the 21 sits at its engine’s defaults', () => {
+  it('Init is dirty once any param is off its default', () => {
+    expect(isPresetDirty(fm, NONE, defaults)).toBe(false)
+    expect(isPresetDirty(fm, NONE, { ...defaults, index: defaults.index === 1 ? 2 : 1 })).toBe(true)
+    expect(isPresetDirty(fm, undefined, undefined)).toBe(false)
+  })
+
+  it('no factory preset sits at its engine’s defaults, so Init and a factory preset never look alike', () => {
     for (const engine of ENGINES) {
       for (const preset of engine.presets) {
-        const status = { name: preset.name, factory: true, dirty: false }
-        expect(shownPreset(engine, status, presetParams(engine, preset))).toBe(preset.name)
+        expect(isPresetDirty(engine, NONE, presetParams(engine, preset))).toBe(true)
       }
+    }
+  })
+})
+
+describe('saveTarget', () => {
+  it('Save overwrites the current user preset — the name main reports, never the select’s', () => {
+    expect(saveTarget({ name: 'Mine', factory: false, dirty: true })).toBe('Mine')
+  })
+
+  it('on a factory preset or Init there is nothing to overwrite: Save becomes Save as (null)', () => {
+    expect(saveTarget({ name: bell, factory: true, dirty: true })).toBeNull()
+    expect(saveTarget(NONE)).toBeNull()
+    expect(saveTarget(undefined)).toBeNull()
+  })
+})
+
+describe('checkPresetName', () => {
+  it('a new name is saved trimmed', () => {
+    expect(checkPresetName(fm, '  Night Bell ', [])).toEqual({ kind: 'new', name: 'Night Bell' })
+  })
+
+  it('a user preset’s name in any case asks to replace that preset (its own spelling kept for the confirm)', () => {
+    expect(checkPresetName(fm, 'night bell', ['Other', 'Night Bell'])).toEqual({
+      kind: 'replace',
+      name: 'night bell',
+      existing: 'Night Bell',
+    })
+  })
+
+  it('a factory name, in any case, is refused with a reason — never sent to main', () => {
+    const result = checkPresetName(fm, bell.toUpperCase(), [])
+    expect(result.kind).toBe('invalid')
+    expect(result.kind === 'invalid' && result.message).toMatch(/factory/i)
+  })
+
+  it('an empty, too long or multi-line name is refused with the reason', () => {
+    for (const bad of ['', '   ', 'x'.repeat(65), 'a\nb']) {
+      const result = checkPresetName(fm, bad, [])
+      expect(result.kind).toBe('invalid')
+      expect(result.kind === 'invalid' && result.message.length).toBeGreaterThan(0)
     }
   })
 })
@@ -41,32 +103,32 @@ describe('presetCommand', () => {
       name: bell,
     })
   })
+
+  it('Init is main’s own op: defaults and no current preset, in one change', () => {
+    expect(presetCommand(fm, null)).toEqual({ op: 'presets', action: 'init', engine: 'fm' })
+  })
 })
 
-describe('choosePreset', () => {
-  function deps() {
-    const calls: unknown[] = []
-    return {
-      calls,
-      editor: {
-        flush: vi.fn(() => {
-          calls.push('flush')
-        }),
-        setAll: vi.fn((engine: string, params: Readonly<Record<string, number>>) => {
-          calls.push(['setAll', engine, params])
-        }),
-      },
-      send: vi.fn(async (cmd: unknown) => {
-        calls.push(['send', cmd])
+function deps() {
+  const calls: unknown[] = []
+  return {
+    calls,
+    editor: {
+      flush: vi.fn(() => {
+        calls.push('flush')
       }),
-    }
+    },
+    send: vi.fn(async (cmd: unknown) => {
+      calls.push(['send', cmd])
+    }),
   }
+}
 
-  it('Init sets every param back to its default through the param editor (its sends and echoes are counted), never straight to main', async () => {
+describe('choosePreset', () => {
+  it('Init first sends what the editor holds back, then main’s init op — never a stale preset name left behind (#27 note)', async () => {
     const d = deps()
     await choosePreset(fm, null, d)
-    expect(d.calls).toEqual([['setAll', 'fm', defaults]])
-    expect(d.send).not.toHaveBeenCalled()
+    expect(d.calls).toEqual(['flush', ['send', { op: 'presets', action: 'init', engine: 'fm' }]])
   })
 
   it('a preset load first sends what the editor holds back, so no queued knob value lands after it', async () => {
@@ -79,11 +141,48 @@ describe('choosePreset', () => {
   })
 })
 
+describe('savePreset / deletePreset', () => {
+  it('a save first sends the knob values still waiting for their frame, so the preset holds the last move', async () => {
+    const d = deps()
+    await savePreset(fm, 'Mine', d)
+    expect(d.calls).toEqual([
+      'flush',
+      ['send', { op: 'presets', action: 'save', engine: 'fm', name: 'Mine' }],
+    ])
+  })
+
+  it('a delete names the engine and the preset', async () => {
+    const d = deps()
+    await deletePreset(fm, 'Mine', d)
+    expect(d.calls).toEqual([
+      ['send', { op: 'presets', action: 'delete', engine: 'fm', name: 'Mine' }],
+    ])
+  })
+})
+
 describe('takePick', () => {
   it('reads the picked preset (Init as null) and lets go of focus, so later keys never reach the select', () => {
     const blur = vi.fn()
-    expect(takePick({ value: bell, blur })).toBe(bell)
+    expect(takePick({ value: optionValue(bell), blur })).toBe(bell)
     expect(takePick({ value: INIT_OPTION, blur })).toBeNull()
     expect(blur).toHaveBeenCalledTimes(2)
+  })
+
+  it('no preset name can pass for Init: a user preset called like the Init option is still that preset', () => {
+    const blur = vi.fn()
+    expect(optionValue(null)).toBe(INIT_OPTION)
+    expect(optionValue(INIT_OPTION)).not.toBe(INIT_OPTION)
+    expect(takePick({ value: optionValue(INIT_OPTION), blur })).toBe(INIT_OPTION)
+  })
+})
+
+describe('commandError', () => {
+  it('reads main’s reason without Electron’s IPC wrapper', () => {
+    const wrapped = new Error(
+      "Error invoking remote method 'sc:engine': Error: user presets are read-only this session",
+    )
+    expect(commandError(wrapped)).toBe('user presets are read-only this session')
+    expect(commandError(new Error('plain'))).toBe('plain')
+    expect(commandError('text')).toBe('text')
   })
 })

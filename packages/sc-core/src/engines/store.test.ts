@@ -105,7 +105,10 @@ async function corruptCopies(): Promise<string[]> {
 }
 
 /** The engine's user preset names, as the store lists them. */
-function userNames(store: EngineStore, engine: 'subtractive' | 'fm' = 'subtractive'): string[] {
+function userNames(
+  store: EngineStore,
+  engine: 'subtractive' | 'fm' | 'sampler' = 'subtractive',
+): string[] {
   return store.presets(engine).user.map((preset) => preset.name)
 }
 
@@ -562,6 +565,36 @@ describe('presets', () => {
     const reopened = await open()
     expect(reopened.presets('subtractive').user).toEqual([])
     expect(reopened.status('subtractive').name).toBeNull()
+  })
+
+  it('Init sets every param to its default and clears the current preset — no stale name for a later save (#27 note)', async () => {
+    const store = await open()
+    store.loadPreset('subtractive', 'Acid Bass')
+    store.loadInit('subtractive')
+    expect(store.params('subtractive')).toEqual(SUBTRACTIVE_DEFAULTS)
+    expect(store.status('subtractive')).toEqual({ name: null, factory: false, dirty: false })
+    // One edit after Init: still no preset, so nothing reads Acid Bass again.
+    store.setParams('subtractive', { cutoff: 900 })
+    expect(store.status('subtractive')).toEqual({ name: null, factory: false, dirty: false })
+    await store.dispose()
+    const engines = (await readJson(STATE_FILE)).engines as Record<
+      string,
+      { preset: unknown; params: Record<string, number> }
+    >
+    expect(engines.subtractive?.preset).toBeNull()
+    expect(engines.subtractive?.params.cutoff).toBe(900)
+  })
+
+  it('Init leaves the other engines, the user presets and a sample engine’s sample alone', async () => {
+    const store = await open()
+    store.loadPreset('fm', 'Bell')
+    store.savePreset('sampler', 'Mine')
+    store.setSamplePath('sampler', '/tmp/voice.wav')
+    store.loadInit('sampler')
+    expect(store.status('fm').name).toBe('Bell')
+    expect(userNames(store, 'sampler')).toEqual(['Mine'])
+    expect(store.samplePath('sampler')).toBe('/tmp/voice.wav')
+    expect(store.status('sampler').name).toBeNull()
   })
 
   it('deleting another preset leaves the current one alone', async () => {

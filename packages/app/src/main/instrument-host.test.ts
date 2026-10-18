@@ -2,6 +2,7 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  EngineStore,
   engineGroupId,
   type OscMessage,
   RACK_EVENT_WINDOW_MS,
@@ -13,7 +14,7 @@ import {
   sineWav,
   TypedEmitter,
 } from '@usyn/sc-core'
-import { getEngine, presetParams } from '@usyn/sc-core/engines'
+import { defaultParams, getEngine, presetParams } from '@usyn/sc-core/engines'
 import { appStateSchema } from '@usyn/sc-core/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import type { IpcEvent } from '../shared/ipc-contract.js'
@@ -384,6 +385,45 @@ describe('InstrumentHost session dirs', () => {
   })
 })
 
+describe('InstrumentHost engine store', () => {
+  it('plays from the store it was given and, on dispose, flushes it: a save and the last knobs survive a new host', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'usyn-host-store-'))
+    try {
+      // A minute's debounce: only dispose's flush can have written the files.
+      const opts = { debounceMs: 60_000, onError: () => {} }
+      const first = new InstrumentHost({
+        createSession: hangingBoot().createSession,
+        store: await EngineStore.open(dir, opts),
+      })
+      await first.engine({ op: 'select', engine: 'fm' }, 'ui')
+      await first.engine({ op: 'setParams', params: { index: 4 } }, 'ui')
+      await first.engine({ op: 'presets', action: 'save', name: 'Mine' }, 'ui')
+      await first.engine({ op: 'setParams', params: { index: 6 } }, 'ui')
+      await first.dispose()
+
+      const second = new InstrumentHost({
+        createSession: hangingBoot().createSession,
+        store: await EngineStore.open(dir, opts),
+      })
+      const { engine } = second.snapshot(0)
+      expect(engine.activeEngine).toBe('fm')
+      expect(engine.params.fm.index).toBe(6)
+      expect(engine.userPresets.fm).toEqual(['Mine'])
+      expect(engine.presets.fm).toEqual({ name: 'Mine', factory: false, dirty: true })
+      await second.dispose()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('without a store it keeps engine state in memory (nothing on disk)', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    await host.engine({ op: 'presets', action: 'save', name: 'Ephemeral' }, 'ui')
+    expect(host.snapshot(0).engine.userPresets.subtractive).toEqual(['Ephemeral'])
+    await host.dispose()
+  })
+})
+
 /** A host booted onto a ready FakeSession. */
 async function readyHost() {
   const boot = controlledBoot()
@@ -720,6 +760,20 @@ describe('InstrumentHost param events', () => {
     expect(paramEvents(events)).toEqual([
       { kind: 'params', engine: 'fm', params: presetParams(fm, bell), origin: 'preset' },
     ])
+    await host.dispose()
+  })
+
+  it('reports Init as a params event from the preset: every param of its engine at its default', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    await host.engine({ op: 'presets', action: 'load', engine: 'fm', name: 'Bell' }, 'ui')
+    const events = recordEvents(host)
+
+    await host.engine({ op: 'presets', action: 'init', engine: 'fm' }, 'ui')
+
+    expect(paramEvents(events)).toEqual([
+      { kind: 'params', engine: 'fm', params: defaultParams(getEngine('fm')), origin: 'preset' },
+    ])
+    expect(host.snapshot(0).engine.presets.fm).toEqual({ name: null, factory: false, dirty: false })
     await host.dispose()
   })
 
