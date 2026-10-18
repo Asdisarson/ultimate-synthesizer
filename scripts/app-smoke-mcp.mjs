@@ -107,7 +107,7 @@ export async function driveMcpOff(app, supportDir) {
 
     const listed = await mcp.call('synth_presets', { action: 'list', engine: 'fm' })
     results.push({
-      label: `${prefix}: synth_presets lists the app's FM presets, current one dirty after the knob turn`,
+      label: `${prefix}: synth_presets lists the app's FM factory presets and its current-preset status`,
       ok:
         listed.mode === 'app' &&
         listed.factory?.join() === 'E-Piano,Bell,Growl Bass' &&
