@@ -101,6 +101,7 @@ export function Knob({ param, value, valueText, labelledBy, onChange, mod }: Kno
       ref={box}
       className="knob"
       role="slider"
+      aria-orientation="vertical"
       tabIndex={0}
       aria-labelledby={labelledBy}
       aria-valuemin={param.min}

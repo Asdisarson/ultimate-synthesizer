@@ -126,7 +126,11 @@ export async function driveKnob(app) {
     await press(y)
     await moveTo(y - 10, 1)
     const dragged = await read(app)
-    check('a 10 px drag up moves it 5% (2000 → 2754)', is(dragged, 2754, '2.75 kHz'), JSON.stringify(dragged))
+    check(
+      'a 10 px drag up moves it 5% (2000 → 2754)',
+      is(dragged, 2754, '2.75 kHz'),
+      JSON.stringify(dragged),
+    )
     await app.eval(`${KNOB}.releasePointerCapture(window.__knobSmoke.pointerId)`)
     await moveTo(y - 20, 1)
     const afterLost = await read(app)

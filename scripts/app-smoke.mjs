@@ -75,13 +75,13 @@ import { promisify } from 'node:util'
 import { defaultAppSupportDir } from '@usyn/sc-core'
 import { DEFAULT_CONTROL_PORT, PROTOCOL_VERSION } from '@usyn/sc-core/protocol'
 import { APP_TITLE, connectApp } from './app-driver.mjs'
-import { driveKnob } from './app-smoke-knob.mjs'
 import {
   InstanceBusyError,
   instancePaths,
   launchInstance,
   teardownInstance,
 } from './app-instance.mjs'
+import { driveKnob } from './app-smoke-knob.mjs'
 import { besideUserInstance, pidAlive, snapshotInstance } from './user-instance.mjs'
 
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)))
