@@ -254,6 +254,9 @@ async function stillRunning(child: ChildProcess): Promise<boolean> {
 }
 
 function killQuietly(pid: number): void {
+  // A pid file read before its write lands is '' → 0: kill(0) is our process
+  // group and kill(-1) every process the user owns, never one stray child.
+  if (!Number.isInteger(pid) || pid <= 1) return
   try {
     process.kill(pid, 'SIGKILL')
   } catch {
@@ -1223,10 +1226,24 @@ describe('ScSession owns its scsynth port and its run dir (#39)', () => {
 
   it.each([
     ['none (sclang lost track of it)', () => -1],
+    ['zero (our own process group)', () => 0],
+    ['launchd', () => 1],
     ['one that is gone', deadPid],
   ])(
     'refuses a /usyn/ready whose scsynth pid is %s — nothing of its own to adopt',
     async (_, pid) => {
+      // Adopting -1 once SIGKILLed every process the user owned (2026-10-18). Swallow
+      // any signal to a pid ≤ 1 so a regression fails this test, not the desktop.
+      const realKill = process.kill.bind(process)
+      const groupKills: number[] = []
+      const kill = vi.spyOn(process, 'kill').mockImplementation((target, signal) => {
+        if (target <= 1) {
+          groupKills.push(target)
+          return true
+        }
+        return realKill(target, signal)
+      })
+      cleanups.push(() => kill.mockRestore())
       const scsynth = await new FakeScsynth().open()
       cleanups.push(() => scsynth.socket.close())
       const boot = await bootFake(scsynth)
@@ -1237,6 +1254,7 @@ describe('ScSession owns its scsynth port and its run dir (#39)', () => {
 
       await lang.send(ready(spawned, scsynth.port, pid()), spawned.nodePort)
       await expect(boot.created).rejects.toThrow(/no scsynth process of its own/)
+      expect(groupKills).toEqual([])
     },
   )
 

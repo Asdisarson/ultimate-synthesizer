@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { getSystemErrorMap, promisify } from 'node:util'
@@ -197,6 +197,8 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
   #synthDefFailures: readonly SynthDefFailure[] = []
   #resourceDir: string | null = null
   #scsynthPid: number | null = null
+  /** When #scsynthPid was adopted: a process started later reuses the pid. */
+  #scsynthAdoptedMs = 0
   #desiredVolumeDb = 0
   #rebootAttempts = 0
   #disposed = false
@@ -477,7 +479,12 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
       }
       proc.kill()
     }
-    if (this.#scsynthPid !== null && isPidAlive(this.#scsynthPid)) {
+    // A crash-reboot that never reached ready leaves the old pid here; by now it
+    // may be any process's, so kill it only while it is still that scsynth.
+    if (
+      this.#scsynthPid !== null &&
+      (await isOurScProcess(this.#scsynthPid, 'scsynth', this.#scsynthAdoptedMs))
+    ) {
       try {
         process.kill(this.#scsynthPid, 'SIGKILL')
       } catch {
@@ -682,6 +689,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
       throw new Error(`sclang reported no scsynth process of its own (pid ${scsynthPid})`)
     }
     this.#scsynthPid = scsynthPid
+    this.#scsynthAdoptedMs = Date.now()
     this.#masterNodeId = masterNodeId ?? null
     this.#treeEra = 0
     const resourceDir = ready[3]?.value
@@ -993,11 +1001,14 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
   async #killStalePids(): Promise<void> {
     try {
       const raw = await readFile(this.#pidsPath(), 'utf8')
+      const writtenMs = (await stat(this.#pidsPath())).mtimeMs
       const pids = JSON.parse(raw) as { sclang?: number | null; scsynth?: number | null }
       for (const role of ['sclang', 'scsynth'] as const) {
         const pid = pids[role]
-        if (typeof pid !== 'number' || pid <= 0 || !isPidAlive(pid)) continue
-        if (!(await runsScBinary(pid, role))) continue
+        if (typeof pid !== 'number') continue
+        // Started after pids.json was written → a reused pid (maybe another
+        // session's sclang or scsynth), never this run dir's leftover.
+        if (!(await isOurScProcess(pid, role, writtenMs))) continue
         try {
           process.kill(pid, 'SIGKILL')
         } catch {
@@ -1079,5 +1090,28 @@ async function runsScBinary(pid: number, role: 'sclang' | 'scsynth'): Promise<bo
     return executable === role || executable.endsWith(`/${role}`)
   } catch {
     return false // ps exits 1 for a pid that is gone
+  }
+}
+
+/**
+ * Whether `pid` is still the SC process we learned of at `learnedAtMs`: alive,
+ * running `role`'s binary, and started no later than that. A reused pid — even
+ * another session's sclang or scsynth — started after we learned it, so it is
+ * never ours to kill. `ps` reports start time to the second, hence the slack.
+ */
+async function isOurScProcess(
+  pid: number,
+  role: 'sclang' | 'scsynth',
+  learnedAtMs: number,
+): Promise<boolean> {
+  if (!isPidAlive(pid) || !(await runsScBinary(pid, role))) return false
+  try {
+    const { stdout } = await execFileAsync('ps', ['-p', String(pid), '-o', 'lstart='], {
+      env: { ...process.env, LC_ALL: 'C' },
+    })
+    const startedMs = Date.parse(stdout.trim())
+    return Number.isFinite(startedMs) && startedMs <= learnedAtMs + 1000
+  } catch {
+    return false
   }
 }

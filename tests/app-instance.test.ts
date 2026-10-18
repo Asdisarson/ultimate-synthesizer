@@ -43,6 +43,9 @@ afterEach(async () => {
 })
 
 function killQuietly(pid: number): void {
+  // A pid file read before its write lands is '' → 0: kill(0) is our process
+  // group and kill(-1) every process the user owns, never one stray child.
+  if (!Number.isInteger(pid) || pid <= 1) return
   try {
     process.kill(pid, 'SIGKILL')
   } catch {
