@@ -2,7 +2,9 @@
  * Layout for the display-only keyboard strip: which keys are black, where each
  * key sits, and which computer key plays which note in musical typing.
  */
+import type { KeyboardLayout } from '../input/keyboard-layout.js'
 import { TYPING_KEYS } from '../input/qwerty.js'
+import type { KeyboardNotes } from '../state/instrument.js'
 
 const BLACK_PITCH_CLASSES = new Set([1, 3, 6, 8, 10])
 
@@ -35,11 +37,69 @@ export function pianoKeys(lo: number, hi: number): PianoKey[] {
   return keys
 }
 
+/** The US label of each code the strip names (the fallback when the layout is unknown). */
+const US_LABELS: ReadonlyMap<string, string> = new Map([
+  ...TYPING_KEYS.map(({ code, label }): [string, string] => [code, label]),
+  ['KeyZ', 'Z'],
+  ['KeyX', 'X'],
+])
+
+/**
+ * The label for the key at `code`: what `layout` types there, upper-cased —
+ * else its US label. A value that is not one visible character (empty, a
+ * space, a dead key's name) falls back too.
+ */
+export function keyLabel(code: string, layout: KeyboardLayout | null): string {
+  const typed = layout?.[code]
+  if (typed !== undefined && [...typed].length === 1 && typed.trim() !== '') {
+    return typed.toLocaleUpperCase()
+  }
+  return US_LABELS.get(code) ?? code
+}
+
 /**
  * MIDI note → computer-key label for the typing octave (C4 = 60, so octave 4 puts A
  * on 60) — the table musical typing plays from (input/qwerty.ts), so they can't drift.
+ * Labels follow `layout` (the user's keyboard), US without one.
  */
-export function typingLabels(octave: number): Map<number, string> {
+export function typingLabels(
+  octave: number,
+  layout: KeyboardLayout | null = null,
+): Map<number, string> {
   const base = (octave + 1) * 12
-  return new Map(TYPING_KEYS.map(({ label }, i) => [base + i, label]))
+  return new Map(TYPING_KEYS.map(({ code }, i) => [base + i, keyLabel(code, layout)]))
+}
+
+/**
+ * What the strip lights: main's voices plus the notes the window's own typing
+ * holds — lit the moment the key goes down, SC up or not. A note held either
+ * way is held (filled), over sustained. Main's own value comes back while the
+ * window adds nothing, so the strip keeps its reference.
+ */
+export function litNotes(main: KeyboardNotes, local: readonly number[]): KeyboardNotes {
+  const added = local.filter((note) => !main.held.includes(note))
+  if (added.length === 0) return main
+  const held = [...main.held, ...added].sort((a, b) => a - b)
+  return { held, sustained: main.sustained.filter((note) => !held.includes(note)) }
+}
+
+/** Lit notes past one end of the strip: held if any of them is held. */
+export interface EdgeNotes {
+  readonly state: 'held' | 'sustained'
+  readonly notes: readonly number[]
+}
+
+/** The lit notes below `lo` and above `hi` — the strip's edge arrows. */
+export function edgeNotes(
+  lit: KeyboardNotes,
+  lo: number,
+  hi: number,
+): { below: EdgeNotes | null; above: EdgeNotes | null } {
+  const side = (outside: (note: number) => boolean): EdgeNotes | null => {
+    const held = lit.held.filter(outside)
+    const notes = [...held, ...lit.sustained.filter(outside)].sort((a, b) => a - b)
+    if (notes.length === 0) return null
+    return { state: held.length > 0 ? 'held' : 'sustained', notes }
+  }
+  return { below: side((note) => note < lo), above: side((note) => note > hi) }
 }

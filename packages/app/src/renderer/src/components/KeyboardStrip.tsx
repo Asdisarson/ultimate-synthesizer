@@ -1,16 +1,26 @@
 /**
- * The display-only keyboard strip (D3): five octaves, lit notes (held ones
- * filled, sustained ones outlined), the computer key that plays each note in
- * musical typing, a bar over
- * the typing range, the typing octave, and the MIDI input. Keys are not
+ * The display-only keyboard strip (D3, #28): five octaves, lit notes from
+ * every source (held ones filled, sustained ones outlined), the computer key
+ * that plays each note in musical typing — labelled as the user's keyboard
+ * layout types it — a bar over the typing range, the typing octave, edge
+ * arrows for lit notes past either end, and the MIDI input. Keys are not
  * clickable — playing happens on the computer keyboard or a MIDI controller.
  */
 import { useMemo } from 'react'
 import { QWERTY_OCTAVE_MAX, QWERTY_OCTAVE_MIN } from '../../../shared/ipc-contract.js'
-import { isBlackKey, pianoKeys, typingLabels } from '../lib/keyboard.js'
+import {
+  type EdgeNotes,
+  edgeNotes,
+  isBlackKey,
+  keyLabel,
+  litNotes,
+  pianoKeys,
+  typingLabels,
+} from '../lib/keyboard.js'
 import { noteName } from '../lib/param-display.js'
-import { useInstrument } from '../state/app-stores.js'
+import { layoutStore, typingHeldStore, useInstrument } from '../state/app-stores.js'
 import { keyboardNotesSelector } from '../state/instrument.js'
+import { useStore } from '../state/store.js'
 
 /** C2–C7: the 61 keys of a common controller. */
 const LOW = 36
@@ -25,8 +35,12 @@ function whiteIndexOf(midi: number): number {
 
 /** The window has one strip: one memoized selector for it. */
 const selectNotes = keyboardNotesSelector()
+const itself = <T,>(value: T): T => value
 
-/** The lit notes come from the voices main reports — typing, MIDI, Claude — read here alone. */
+/**
+ * The lit notes: the voices main reports — typing, MIDI, Claude — plus the
+ * keys typing holds right now, so a key lights the moment it goes down.
+ */
 export function KeyboardStrip({
   octave,
   onOctave,
@@ -34,8 +48,17 @@ export function KeyboardStrip({
   octave: number
   onOctave: (octave: number) => void
 }) {
-  const { held, sustained } = useInstrument(selectNotes)
-  const labels = useMemo(() => typingLabels(octave), [octave])
+  const voiceNotes = useInstrument(selectNotes)
+  const typingHeld = useStore(typingHeldStore, itself)
+  const layout = useStore(layoutStore, itself)
+  const { held, sustained } = useMemo(
+    () => litNotes(voiceNotes, typingHeld),
+    [voiceNotes, typingHeld],
+  )
+  const edges = useMemo(() => edgeNotes({ held, sustained }, LOW, HIGH), [held, sustained])
+  const labels = useMemo(() => typingLabels(octave, layout), [octave, layout])
+  const downKey = keyLabel('KeyZ', layout)
+  const upKey = keyLabel('KeyX', layout)
   const typingLow = (octave + 1) * 12
   const typingHigh = typingLow + 16
   // The typing range as a bar over the keys, clipped to the drawn range.
@@ -51,19 +74,22 @@ export function KeyboardStrip({
           <button
             type="button"
             className="stepper-button"
-            aria-label="Octave down (Z)"
+            aria-label={`Octave down (${downKey})`}
             disabled={octave <= QWERTY_OCTAVE_MIN}
             onClick={() => onOctave(octave - 1)}
           >
             −
           </button>
-          <span className="stepper-value" title="The A key plays this note">
+          <span
+            className="stepper-value"
+            title={`The ${keyLabel('KeyA', layout)} key plays this note`}
+          >
             {noteName(typingLow)}
           </span>
           <button
             type="button"
             className="stepper-button"
-            aria-label="Octave up (X)"
+            aria-label={`Octave up (${upKey})`}
             disabled={octave >= QWERTY_OCTAVE_MAX}
             onClick={() => onOctave(octave + 1)}
           >
@@ -82,6 +108,7 @@ export function KeyboardStrip({
             }}
           />
         )}
+        <EdgeArrow side="below" edge={edges.below} />
         <div className="kb-bed">
           {KEYS.map((key) => {
             const state = held.includes(key.midi)
@@ -96,6 +123,7 @@ export function KeyboardStrip({
               <span
                 key={key.midi}
                 className={key.black ? 'key key-black' : 'key key-white'}
+                data-midi={key.midi}
                 data-state={state}
                 style={{
                   left: `${(left / WHITE_COUNT) * 100}%`,
@@ -108,6 +136,7 @@ export function KeyboardStrip({
             )
           })}
         </div>
+        <EdgeArrow side="above" edge={edges.above} />
       </div>
 
       <div className="kb-side kb-side-end">
@@ -118,5 +147,21 @@ export function KeyboardStrip({
         </span>
       </div>
     </section>
+  )
+}
+
+/** A lit note past one end of the strip: an arrow beside that end, styled like its key would be. */
+function EdgeArrow({ side, edge }: { side: 'below' | 'above'; edge: EdgeNotes | null }) {
+  if (!edge) return null
+  const names = edge.notes.map(noteName).join(', ')
+  return (
+    <span
+      className={`kb-edge kb-edge-${side}`}
+      data-state={edge.state}
+      data-notes={edge.notes.join(' ')}
+      title={side === 'below' ? `Below C2: ${names}` : `Above C7: ${names}`}
+    >
+      {side === 'below' ? '◀' : '▶'}
+    </span>
   )
 }

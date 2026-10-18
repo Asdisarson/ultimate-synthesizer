@@ -2,6 +2,21 @@ import { describe, expect, it } from 'vitest'
 import { HeldNotes } from './held-notes.js'
 
 describe('HeldNotes', () => {
+  it('lists the notes held, each once, in pitch order', () => {
+    const held = new HeldNotes()
+    expect(held.notes()).toEqual([])
+    held.press('KeyD', 64)
+    held.press('KeyA', 60)
+    held.press('KeyK', 72)
+    held.press('KeyO', 72) // stand-in: two keys on one note
+    expect(held.notes()).toEqual([60, 64, 72])
+    held.release('KeyK')
+    expect(held.notes()).toEqual([60, 64, 72])
+    held.release('KeyO')
+    held.clear()
+    expect(held.notes()).toEqual([])
+  })
+
   it('releases the note a key went down with', () => {
     const held = new HeldNotes()
     expect(held.press('KeyA', 60)).toEqual([])

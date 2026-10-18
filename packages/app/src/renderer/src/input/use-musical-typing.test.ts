@@ -51,9 +51,12 @@ function setup(startOctave = 4) {
   const target = new EventTarget()
   const sent: EngineCommandInput[] = []
   const state = { octave: startOctave, hidden: false }
+  /** Every held-note set the strip was told about, in order. */
+  const lit: (readonly number[])[] = []
   const attach = () =>
     attachMusicalTyping(target, {
       send: (cmd) => sent.push(cmd),
+      onHeld: (notes) => lit.push(notes),
       getOctave: () => state.octave,
       setOctave: (octave) => {
         state.octave = octave
@@ -72,7 +75,9 @@ function setup(startOctave = 4) {
     return event
   }
   const fire = (type: string) => target.dispatchEvent(new Event(type))
-  return { target, sent, state, attach, detach, down, up, fire }
+  /** What the strip shows lit now: the last set reported ([] before any). */
+  const litNow = () => lit.at(-1) ?? []
+  return { target, sent, state, lit, litNow, attach, detach, down, up, fire }
 }
 
 const on = (note: number) => ({ op: 'noteOn', note, velocity: 100, source: 'typing' })
@@ -374,5 +379,94 @@ describe('attachMusicalTyping: attach / detach', () => {
     down('KeyA')
     up('KeyA')
     expect(sent).toStrictEqual([RELEASE_ALL, on(60), off(60)])
+  })
+})
+
+/**
+ * The keyboard strip lights what typing holds as soon as the key goes down —
+ * SC up or not (#28). Every way typing releases its notes must clear what it
+ * lit, or a key stays lit with no note behind it.
+ */
+describe('attachMusicalTyping: held notes for the keyboard strip', () => {
+  it('a keydown lights its note, its keyup clears it', () => {
+    const { lit, down, up } = setup()
+    down('KeyA')
+    expect(lit).toStrictEqual([[60]])
+    up('KeyA')
+    expect(lit).toStrictEqual([[60], []])
+  })
+
+  it('reports the held set in pitch order, each set once', () => {
+    const { lit, down, up } = setup()
+    down('KeyD')
+    down('KeyA')
+    down('KeyA', { repeat: true })
+    up('KeyD')
+    expect(lit).toStrictEqual([[64], [60, 64], [60]])
+  })
+
+  it('two keys on one note keep it lit until the last is up', () => {
+    const { litNow, state, down, up } = setup()
+    down('KeyK') // 72
+    state.octave = 5
+    down('KeyA') // 72 too
+    up('KeyK')
+    expect(litNow()).toStrictEqual([72])
+    up('KeyA')
+    expect(litNow()).toStrictEqual([])
+  })
+
+  it('an octave change while held keeps the note the key went down with lit, and its keyup clears it', () => {
+    const { litNow, down, up } = setup()
+    down('KeyA')
+    down('KeyX')
+    expect(litNow()).toStrictEqual([60])
+    up('KeyA')
+    expect(litNow()).toStrictEqual([])
+  })
+
+  it.each([
+    ['the window losing focus', (t: ReturnType<typeof setup>) => t.fire('blur')],
+    ['⌘ going down', (t: ReturnType<typeof setup>) => t.down('MetaLeft', { metaKey: true })],
+    [
+      'the page going hidden',
+      (t: ReturnType<typeof setup>) => {
+        t.state.hidden = true
+        t.fire('visibilitychange')
+      },
+    ],
+    ['detach', (t: ReturnType<typeof setup>) => t.detach()],
+  ])('%s clears every lit note', (_name, release) => {
+    const t = setup()
+    t.down('KeyA')
+    t.down('KeyS')
+    expect(t.litNow()).toStrictEqual([60, 62])
+    release(t)
+    expect(t.litNow()).toStrictEqual([])
+  })
+
+  it('lights nothing for keys that play nothing: text fields, Z/X, unmapped keys, ⌘/Ctrl/Alt combos', () => {
+    const { lit, down } = setup()
+    down('KeyA', { target: element('INPUT', { type: 'text' }) })
+    down('KeyS', { target: element('DIV', { zone: true }) })
+    down('KeyX')
+    down('KeyQ')
+    down('KeyD', { ctrlKey: true })
+    down('KeyF', { altKey: true })
+    expect(lit).toStrictEqual([])
+  })
+
+  it('a keyup in a text field still clears the note its key lit', () => {
+    const { litNow, down, up } = setup()
+    down('KeyA')
+    expect(litNow()).toStrictEqual([60])
+    up('KeyA', { target: element('TEXTAREA') })
+    expect(litNow()).toStrictEqual([])
+  })
+
+  it('a release with nothing held reports nothing new', () => {
+    const { lit, fire } = setup()
+    fire('blur')
+    expect(lit).toStrictEqual([])
   })
 })

@@ -7,7 +7,13 @@ import { Header } from './components/Header.js'
 import { KeyboardStrip } from './components/KeyboardStrip.js'
 import { handBackFocus, useDismissLayer } from './components/use-dismiss-layer.js'
 import { useMusicalTyping } from './input/use-musical-typing.js'
-import { inputActions, readTypingOctave, useInput, useInstrument } from './state/app-stores.js'
+import {
+  inputActions,
+  readTypingOctave,
+  showTypingHeld,
+  useInput,
+  useInstrument,
+} from './state/app-stores.js'
 import { selectSettings, selectTypingOctave } from './state/input.js'
 import { selectActiveEngine, selectApp } from './state/instrument.js'
 import { useRenderCount } from './use-render-count.js'
@@ -47,7 +53,8 @@ export function App() {
   }, [])
 
   // One typing octave for the keys, the strip's labels and −/+, and settings.json.
-  useMusicalTyping(readTypingOctave, inputActions.setOctave)
+  // The held notes go to their own store: the strip reads it, App never re-renders for it.
+  useMusicalTyping(readTypingOctave, inputActions.setOctave, showTypingHeld)
 
   // Every way out of the drawer (Escape, its X, the Code toggle) hands focus back
   // to the Code button before the drawer goes inert.

@@ -16,6 +16,11 @@ export class HeldNotes {
     return this.#noteByKey.size
   }
 
+  /** The notes held now, each once, in pitch order (what the keyboard strip lights). */
+  notes(): number[] {
+    return [...this.#holders.keys()].sort((a, b) => a - b)
+  }
+
   /**
    * `code` went down playing `note`. Returns the notes to release before
    * playing it: the one this key still held if its keyup was lost (and no

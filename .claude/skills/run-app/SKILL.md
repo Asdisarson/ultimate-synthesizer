@@ -39,7 +39,12 @@ left:
   never reach the select's type-ahead (no preset or Init loads); a segment click reaches main. These checks read the page, not the bridge. The preset bar (`scripts/app-smoke-presets.mjs`): Init after a preset and
   one edit never reads the old preset; Save as… typed with real keys + Enter, a factory name
   refused inline, a replace confirm, Save overwriting, Save on a factory preset opening Save as,
-  a two-step Delete.
+  a two-step Delete. The keyboard strip (`scripts/app-smoke-strip.mjs`, #28): `key KeyA down`
+  lights C4 with SC off and `up` clears it; `key KeyZ` shifts the labels (which follow the
+  keyboard layout); real clicks on octave −/+ move them; a real mouse drag across the keys lights
+  and plays nothing (display-only); a note past C7 shows an edge arrow; a blur clears a lit key.
+  In auto-boot, a WS `playNotes` (the MCP's path) lights its keys and a pedal-held note shows
+  outlined.
 - **presets** (`USYN_NO_AUTOBOOT=1`), #30's acceptance: Save as… on FM, Index turned past it, a
   quit inside the store's debounce, a relaunch into the same support dir — the page is back on FM
   with the preset selected and listed, the last Index and the dirty dot. The user's own

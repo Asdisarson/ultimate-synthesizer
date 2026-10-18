@@ -105,6 +105,12 @@ export interface MusicalTypingOptions {
   readonly setOctave: (octave: number) => void
   /** Whether the page is hidden now (`document.visibilityState === 'hidden'`). */
   readonly isHidden: () => boolean
+  /**
+   * The notes typing holds changed (pitch order): the keyboard strip lights
+   * them at once, SC up or not (#28). Every release path reports here too —
+   * a lit key with no note behind it is a stuck note on screen.
+   */
+  readonly onHeld?: (notes: readonly number[]) => void
 }
 
 /**
@@ -116,10 +122,22 @@ export interface MusicalTypingOptions {
 export function attachMusicalTyping(target: EventTarget, opts: MusicalTypingOptions): () => void {
   const held = new HeldNotes()
 
+  // Tell the strip only when the held set really changed.
+  let reported = ''
+  const reportHeld = () => {
+    if (!opts.onHeld) return
+    const notes = held.notes()
+    const key = notes.join(',')
+    if (key === reported) return
+    reported = key
+    opts.onHeld(notes)
+  }
+
   // One command for every held note, even ones this tracker lost track of.
   const releaseAll = () => {
     held.clear()
     opts.send({ op: 'releaseSource', source: TYPING_SOURCE })
+    reportHeld()
   }
 
   const onKeyDown = (event: Event) => {
@@ -154,12 +172,14 @@ export function attachMusicalTyping(target: EventTarget, opts: MusicalTypingOpti
       opts.send({ op: 'noteOff', note: stale, source: TYPING_SOURCE })
     }
     opts.send({ op: 'noteOn', note, velocity: QWERTY_VELOCITY, source: TYPING_SOURCE })
+    reportHeld()
   }
 
   // Always honoured — in a text field, with a modifier down — or the note sticks.
   const onKeyUp = (event: Event) => {
     const note = held.release((event as Event & KeyFields).code)
     if (note !== null) opts.send({ op: 'noteOff', note, source: TYPING_SOURCE })
+    reportHeld()
   }
 
   const onVisibilityChange = () => {
@@ -191,15 +211,17 @@ function sendToMain(cmd: EngineCommandInput): void {
  * typing octave the app shows (the keyboard strip's) from its store, at the
  * moment of each key — so a second Z in the same frame steps from the first's
  * octave, and a change the store refuses (settings not loaded yet) plays on in
- * the octave it kept. Z / X call `onOctave`.
+ * the octave it kept. Z / X call `onOctave`; each change to the held notes
+ * calls `onHeld` (the notes the keyboard strip lights before main reports a voice).
  */
 export function useMusicalTyping(
   getOctave: () => number,
   onOctave: (octave: number) => void,
+  onHeld: (notes: readonly number[]) => void,
 ): void {
-  const latest = useRef({ getOctave, onOctave })
+  const latest = useRef({ getOctave, onOctave, onHeld })
   useLayoutEffect(() => {
-    latest.current = { getOctave, onOctave }
+    latest.current = { getOctave, onOctave, onHeld }
   })
   useEffect(
     () =>
@@ -208,6 +230,7 @@ export function useMusicalTyping(
         getOctave: () => latest.current.getOctave(),
         setOctave: (next) => latest.current.onOctave(next),
         isHidden: () => document.visibilityState === 'hidden',
+        onHeld: (notes) => latest.current.onHeld(notes),
       }),
     [],
   )

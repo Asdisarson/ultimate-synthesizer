@@ -1,0 +1,252 @@
+/**
+ * The app smoke's keyboard-strip clauses (#28). Every check reads what the
+ * page shows — a key's `data-state`, its label, the edge arrows — plus what
+ * main or a WS (MCP-style) client holds, never the renderer's bridge events.
+ *
+ *   driveStripOff(app, client)   drive phase, SC off:
+ *     acceptance  `key KeyA down` lights C4 and `up` clears it — the strip
+ *                 lights typing's own held notes, so this holds with SC off,
+ *                 where the rack plays no voice
+ *     labels      `key KeyZ` shifts the labels an octave down (the A key's
+ *                 label moves C4 → C3), `key KeyX` back; each label is what
+ *                 the page's keyboard layout types on that key (US without
+ *                 the Keyboard API)
+ *     mouse       real clicks on the octave + / − move the labels; a real
+ *                 press on the C4 key, dragged across D4 and E4, lights
+ *                 nothing and plays nothing — the keys are display-only (D3)
+ *     edges       at octave 8, A plays C8 (108), past the strip's C7: a held
+ *                 arrow at the right end, gone on keyup
+ *     stuck keys  a window blur with A held clears its key
+ *
+ *   driveStripLive(app, client)  auto-boot, SC up:
+ *     acceptance  a WS `engine` playNotes — the call the MCP's
+ *                 synth_play_notes makes in app mode — lights its keys while
+ *                 they sound and clears them after
+ *     sustained   a note released under the pedal shows outlined
+ *                 (`sustained`), and clears when the pedal lifts
+ *
+ * Each returns one { label, ok, detail } per check, and leaves the typing
+ * octave at 4 and no note held.
+ */
+import { click, until, waitFor } from './app-smoke-panel.mjs'
+
+const TIMEOUT_MS = 10_000
+const STRIP = '.keyboard-strip'
+/** The strip's key for a MIDI note, as a page expression. */
+export const STRIP_KEY_AT = (note) => `document.querySelector('${STRIP} .key[data-midi="${note}"]')`
+const STATE_OF = (note) => `(${STRIP_KEY_AT(note)}?.dataset.state ?? null)`
+const LABEL_OF = (note) =>
+  `(${STRIP_KEY_AT(note)}?.querySelector('.key-letter')?.textContent ?? null)`
+const STEPPER = `document.querySelector('${STRIP} .stepper-value')?.textContent`
+const LIT = `[...document.querySelectorAll('${STRIP} .key[data-state]')].map((el) => el.dataset.midi + ':' + el.dataset.state)`
+const EDGES = `[...document.querySelectorAll('${STRIP} .kb-edge')].map((el) => el.className.split(' ').at(-1) + ':' + el.dataset.state + ':' + el.dataset.notes)`
+const OCTAVE_BUTTON = (dir) =>
+  `document.querySelector('${STRIP} .stepper-button[aria-label^="Octave ${dir}"]')`
+
+/** What the page's layout types on `code`, as the strip should label it (US fallback). */
+function expectedLabel(app, code, us) {
+  return app.eval(`(async () => {
+    try {
+      const typed = (await navigator.keyboard?.getLayoutMap())?.get('${code}')
+      if (typed && [...typed].length === 1 && typed.trim()) return typed.toLocaleUpperCase()
+    } catch {}
+    return ${JSON.stringify(us)}
+  })()`)
+}
+
+async function centerOf(app, element) {
+  return app.eval(`(() => {
+    const box = ${element}?.getBoundingClientRect()
+    return box ? { x: box.x + box.width / 2, y: box.y + box.height * 0.8 } : null
+  })()`)
+}
+
+/** Strip clauses with SC off (drive phase). */
+export async function driveStripOff(app, client) {
+  const checks = []
+  const check = (label, ok, detail) => checks.push({ label, ok: Boolean(ok), detail })
+  const savedOctave = () =>
+    app.eval(`window.usyn.invoke('sc:getSettings').then((settings) => settings.qwertyOctave)`)
+  const mainVoices = () =>
+    app.eval(`window.usyn.invoke('sc:getSnapshot').then((snapshot) => snapshot.voices.length)`)
+
+  // Acceptance: KeyA lights C4, up clears it — with SC off, from typing's own held notes.
+  await app.key('KeyA', 'down')
+  const lit = await waitFor(app, `${STATE_OF(60)} === 'held'`, TIMEOUT_MS)
+  const litSet = await app.eval(LIT)
+  const voicesWhileHeld = await mainVoices()
+  await app.key('KeyA', 'up')
+  const cleared = await waitFor(app, `${STATE_OF(60)} === null`, TIMEOUT_MS)
+  check(
+    'drive: key KeyA down lights C4 on the strip and up clears it — SC off, so from the window’s own held notes (#28 acceptance)',
+    lit && cleared && JSON.stringify(litSet) === '["60:held"]' && voicesWhileHeld === 0,
+    JSON.stringify({ lit, litSet, voicesWhileHeld, cleared }),
+  )
+
+  // Acceptance: KeyZ shifts the labels; each label is the layout's character.
+  const aLabel = await expectedLabel(app, 'KeyA', 'A')
+  const kLabel = await expectedLabel(app, 'KeyK', 'K')
+  const semiLabel = await expectedLabel(app, 'Semicolon', ';')
+  const before = await app.eval(
+    `({ c4: ${LABEL_OF(60)}, c3: ${LABEL_OF(48)}, e5: ${LABEL_OF(76)}, stepper: ${STEPPER} })`,
+  )
+  await app.key('KeyZ', 'press')
+  const shifted = await waitFor(app, `${STEPPER} === 'C3'`, TIMEOUT_MS)
+  const after = await app.eval(
+    `({ c4: ${LABEL_OF(60)}, c3: ${LABEL_OF(48)}, e5: ${LABEL_OF(76)}, stepper: ${STEPPER} })`,
+  )
+  await app.key('KeyX', 'press')
+  const back = await waitFor(
+    app,
+    `${STEPPER} === 'C4' && ${LABEL_OF(60)} === ${JSON.stringify(aLabel)}`,
+    TIMEOUT_MS,
+  )
+  check(
+    'drive: key KeyZ shifts the strip’s labels an octave down (A moves C4 → C3) and X back; labels follow the keyboard layout (#28 acceptance)',
+    before.c4 === aLabel &&
+      before.c3 === null &&
+      before.e5 === semiLabel &&
+      shifted &&
+      after.c3 === aLabel &&
+      after.c4 === kLabel &&
+      after.e5 === null &&
+      back,
+    JSON.stringify({ expected: { aLabel, kLabel, semiLabel }, before, after, back }),
+  )
+
+  // Real mouse: the octave stepper moves the labels.
+  await click(app, OCTAVE_BUTTON('up'))
+  const up = await waitFor(
+    app,
+    `${STEPPER} === 'C5' && ${LABEL_OF(72)} === ${JSON.stringify(aLabel)}`,
+    TIMEOUT_MS,
+  )
+  const savedUp = await until(async () => (await savedOctave()) === 5, TIMEOUT_MS)
+  await click(app, OCTAVE_BUTTON('down'))
+  const down = await waitFor(
+    app,
+    `${STEPPER} === 'C4' && ${LABEL_OF(60)} === ${JSON.stringify(aLabel)}`,
+    TIMEOUT_MS,
+  )
+  const savedDown = await until(async () => (await savedOctave()) === 4, TIMEOUT_MS)
+  check(
+    'drive: real clicks on the strip’s octave + and − move its labels (C5, then back to C4) and the saved octave',
+    up && down && savedUp && savedDown,
+    JSON.stringify({ up, savedUp, down, savedDown }),
+  )
+
+  // Real mouse on the keys: display-only (D3) — a press dragged across keys plays and lights nothing.
+  const voiceFrames = client.eventsOf('voices').length
+  const c4 = await centerOf(app, STRIP_KEY_AT(60))
+  const e4 = await centerOf(app, STRIP_KEY_AT(64))
+  let litDuring = null
+  if (c4 && e4) {
+    await app.mouse({ type: 'mouseMoved', ...c4 })
+    await app.mouse({ type: 'mousePressed', ...c4, button: 'left', buttons: 1, clickCount: 1 })
+    for (let step = 1; step <= 4; step++) {
+      const x = c4.x + ((e4.x - c4.x) * step) / 4
+      await app.mouse({ type: 'mouseMoved', x, y: c4.y, button: 'left', buttons: 1 })
+    }
+    litDuring = await app.eval(LIT)
+    await app.mouse({ type: 'mouseReleased', ...e4, button: 'left', buttons: 0, clickCount: 1 })
+  }
+  const litAfter = await app.eval(LIT)
+  const voicesAfter = await mainVoices()
+  const newFrames = client.eventsOf('voices').length - voiceFrames
+  check(
+    'drive: a real mouse press on C4 dragged across to E4 lights no key and plays no note — the strip is display-only (D3)',
+    c4 &&
+      e4 &&
+      JSON.stringify(litDuring) === '[]' &&
+      JSON.stringify(litAfter) === '[]' &&
+      voicesAfter === 0 &&
+      newFrames === 0,
+    JSON.stringify({ c4, e4, litDuring, litAfter, voicesAfter, newFrames }),
+  )
+
+  // Edge arrows: a lit note past C7.
+  for (let i = 0; i < 4; i++) await app.key('KeyX', 'press')
+  const atEight = await waitFor(app, `${STEPPER} === 'C8'`, TIMEOUT_MS)
+  const noArrow = JSON.stringify(await app.eval(EDGES)) === '[]'
+  await app.key('KeyA', 'down')
+  const arrow = await waitFor(
+    app,
+    `JSON.stringify(${EDGES}) === '["kb-edge-above:held:108"]'`,
+    TIMEOUT_MS,
+  )
+  await app.key('KeyA', 'up')
+  const arrowGone = await waitFor(app, `${EDGES}.length === 0`, TIMEOUT_MS)
+  for (let i = 0; i < 4; i++) await app.key('KeyZ', 'press')
+  const restored =
+    (await waitFor(app, `${STEPPER} === 'C4'`, TIMEOUT_MS)) &&
+    (await until(async () => (await savedOctave()) === 4, TIMEOUT_MS))
+  check(
+    'drive: a held note past the strip (A at octave 8 = C8) shows a held arrow at the right end, gone on keyup',
+    atEight && noArrow && arrow && arrowGone && restored,
+    JSON.stringify({ atEight, noArrow, arrow, arrowGone, restored }),
+  )
+
+  // Stuck keys: the window losing focus clears a held key's light.
+  await app.key('KeyA', 'down')
+  const heldBeforeBlur = await waitFor(app, `${STATE_OF(60)} === 'held'`, TIMEOUT_MS)
+  await app.eval(`window.dispatchEvent(new Event('blur'))`)
+  const clearedOnBlur = await waitFor(app, `${STATE_OF(60)} === null`, TIMEOUT_MS)
+  await app.key('KeyA', 'up')
+  check(
+    'drive: a window blur with A held clears its key on the strip (no stuck light)',
+    heldBeforeBlur && clearedOnBlur,
+    JSON.stringify({ heldBeforeBlur, clearedOnBlur }),
+  )
+
+  return checks
+}
+
+/** Strip clauses with SC up (auto-boot). */
+export async function driveStripLive(app, client) {
+  const checks = []
+  const check = (label, ok, detail) => checks.push({ label, ok: Boolean(ok), detail })
+
+  // Acceptance: the MCP's playNotes (synth_play_notes routes here in app mode) lights its keys.
+  await client.request('engine', { op: 'select', engine: 'subtractive' })
+  const played = client.request('engine', {
+    op: 'playNotes',
+    notes: [
+      { note: 60, velocity: 64, start: 0, duration: 1.5 },
+      { note: 64, velocity: 64, start: 0, duration: 1.5 },
+      { note: 67, velocity: 64, start: 0, duration: 1.5 },
+    ],
+  })
+  const lit = await waitFor(
+    app,
+    `${STATE_OF(60)} === 'held' && ${STATE_OF(64)} === 'held' && ${STATE_OF(67)} === 'held'`,
+    TIMEOUT_MS,
+  )
+  const litSet = await app.eval(LIT)
+  const reply = await played
+  const cleared = await waitFor(app, `${LIT}.length === 0`, TIMEOUT_MS)
+  check(
+    'auto-boot: a WS (MCP) playNotes of C4 E4 G4 lights those keys while they sound and clears them after (#28 acceptance; synth_play_notes itself is #25)',
+    lit &&
+      JSON.stringify(litSet) === '["60:held","64:held","67:held"]' &&
+      reply.result?.played?.notes === 3 &&
+      cleared,
+    JSON.stringify({ lit, litSet, played: reply.result?.played ?? reply.error, cleared }),
+  )
+
+  // Sustained: a note let go under the pedal is outlined until the pedal lifts.
+  const send = (cmd) => client.request('engine', cmd)
+  await send({ op: 'noteOn', note: 62, velocity: 64, source: 'smoke-strip' })
+  const held = await waitFor(app, `${STATE_OF(62)} === 'held'`, TIMEOUT_MS)
+  await send({ op: 'sustain', on: true })
+  await send({ op: 'noteOff', note: 62, source: 'smoke-strip' })
+  const sustained = await waitFor(app, `${STATE_OF(62)} === 'sustained'`, TIMEOUT_MS)
+  await send({ op: 'sustain', on: false })
+  const gone = await waitFor(app, `${STATE_OF(62)} === null`, TIMEOUT_MS)
+  check(
+    'auto-boot: a note released under the sustain pedal shows outlined (sustained) on the strip and clears when the pedal lifts',
+    held && sustained && gone,
+    JSON.stringify({ held, sustained, gone }),
+  )
+
+  return checks
+}

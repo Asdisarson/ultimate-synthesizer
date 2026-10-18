@@ -37,7 +37,13 @@
  *                  keys + Enter, a refused factory name, a replace confirm,
  *                  Save overwriting, Save on a factory preset opening Save
  *                  as, and a two-step Delete.
- *   presets        USYN_NO_AUTOBOOT=1, #30's acceptance: Save as… on FM, Index
+ *                  The keyboard strip (app-smoke-strip.mjs, #28): key KeyA
+ *                  lights C4 with SC off and up clears it; KeyZ shifts the
+ *                  layout-following labels; real clicks on octave −/+ move
+ *                  them; a real mouse drag across the keys plays and lights
+ *                  nothing (display-only); a note past C7 shows an edge
+ *                  arrow; a blur clears a held key's light.
+ *   presets       USYN_NO_AUTOBOOT=1, #30's acceptance: Save as… on FM, Index
  *                  turned past it, a quit inside the store's debounce, then a
  *                  relaunch into the same support dir: the page is back on FM
  *                  with the preset selected and listed, the last Index and the
@@ -54,7 +60,9 @@
  *                  the Header; a held note lights its key and an engine switch
  *                  dots the engine still sounding; an sclang error badges the
  *                  Code button until the drawer opens; a knob turned after Quit
- *                  SC survives Boot SC (both from the header); the wavetable
+ *                  SC survives Boot SC (both from the header); a WS (MCP)
+ *                  playNotes lights its keys on the strip and a note held by
+ *                  the sustain pedal shows outlined (#28); the wavetable
  *                  engine becomes playable (its tables built over the session's
  *                  buffer commands), and so do the sampler and granular (each
  *                  loads SC's bundled a11wlk01.wav, from a copy in the
@@ -115,6 +123,7 @@ import {
   typeText,
   USER_OPTIONS,
 } from './app-smoke-presets.mjs'
+import { driveStripLive, driveStripOff } from './app-smoke-strip.mjs'
 import { besideUserInstance, pidAlive, snapshotInstance } from './user-instance.mjs'
 
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -568,6 +577,17 @@ async function drive(instance) {
     }
   } finally {
     presetClient.close()
+  }
+
+  // The keyboard strip (#28), SC off: typing lights keys, labels, mouse, edges (app-smoke-strip.mjs).
+  phase = 'drive: keyboard strip'
+  const stripClient = await controlClient(paths.lockfile)
+  try {
+    for (const { label, ok, detail } of await driveStripOff(app, stripClient)) {
+      driveCheck(label, ok, detail)
+    }
+  } finally {
+    stripClient.close()
   }
 
   phase = 'drive: second launch'
@@ -1620,6 +1640,17 @@ async function autoBoot(instance) {
   await driveMeters(instance)
   await driveTyping(instance)
   await driveLiveSession(instance)
+
+  // The keyboard strip (#28), SC up: an MCP playNotes and the sustain pedal light keys.
+  phase = 'auto-boot: keyboard strip'
+  const stripClient = await controlClient(instance.paths.lockfile)
+  try {
+    for (const { label, ok, detail } of await driveStripLive(instance.app, stripClient)) {
+      driveCheck(label, ok, detail)
+    }
+  } finally {
+    stripClient.close()
+  }
 
   phase = 'auto-boot: window.open'
   const opened = await app.eval(`window.open('https://example.com/') === null`)
