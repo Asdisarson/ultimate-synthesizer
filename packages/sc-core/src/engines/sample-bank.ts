@@ -1,0 +1,250 @@
+import type { SoundFileFormat } from '../audio/sound-file.js'
+import type { BufnumAllocator } from '../server/allocators.js'
+import type { BufferInfo } from '../server/sc-server.js'
+import type { EngineId } from './catalog.js'
+import type { RackPort } from './rack.js'
+import { defaultSamplePath, importSample } from './samples.js'
+
+/** A sample a sample engine plays: what the UI shows, and the buffer its new voices read. */
+export interface LoadedSample {
+  /** The original file's name. */
+  readonly name: string
+  /** The original file (for the default sample, SuperCollider's bundled one). */
+  readonly path: string
+  /** SuperCollider's bundled `a11wlk01.wav` (the engine remembers no sample of its own). */
+  readonly isDefault: boolean
+  readonly format: SoundFileFormat
+  readonly sampleRate: number
+  /** The file's channels; the engine plays channel 0 (mono). */
+  readonly channels: number
+  /** Frames scsynth loaded. */
+  readonly frames: number
+  readonly seconds: number
+  readonly bufnum: number
+  /** Why the engine plays this and not the sample it remembered. */
+  readonly notice?: string
+}
+
+/** The slice of the session a sample load needs. */
+export type SamplePort = Pick<RackPort, 'bufferCommand' | 'bufferInfo' | 'audioDir' | 'resourceDir'>
+
+export interface SampleGeneration {
+  readonly port: SamplePort
+  /** This scsynth generation's bufnums (shared with the rack's installers). */
+  readonly bufnums: BufnumAllocator
+  readonly signal: AbortSignal
+}
+
+export interface SampleBankOptions {
+  /** `/b_allocReadChannel` → `/done`. Default 60 s: a 10-minute sample is a big read. */
+  readonly loadTimeoutMs?: number
+}
+
+export const SAMPLE_LOAD_TIMEOUT_MS = 60_000
+const FREE_TIMEOUT_MS = 10_000
+
+/**
+ * The buffers the sample engines play, per scsynth generation.
+ *
+ * A load imports the file into the audio dir (samples.ts), reads the copy's
+ * channel 0 into a FRESH bufnum with `/b_allocReadChannel` (keyed by bufnum:
+ * `/done` or `/fail`), then `/b_query`s it: 0 frames is a failure too
+ * (sc-reply-facts — `/done` with 0 frames happens). A failed load frees its
+ * bufnum and leaves the engine's current sample as it was.
+ *
+ * A bufnum is never reloaded while occupied (sc-reply-facts: a 0-frame reload
+ * of a loaded bufnum frees its data under the old frame count). A new sample
+ * takes a new bufnum; new voices read it, and the old buffer is `/b_free`d
+ * once the voices that read it have ended (`/n_end`). A bufnum goes back to
+ * the allocator only after scsynth's `/done` for its `/b_free`: one whose free
+ * failed or timed out stays reserved for the generation.
+ *
+ * Loads run one at a time, in order (`bufferCommand` is single-flight per
+ * command + bufnum). A new scsynth generation starts with no buffers: the
+ * owner calls `endGeneration` and loads again.
+ */
+export class SampleBank {
+  readonly engines: readonly EngineId[]
+  readonly #onChange: () => void
+  readonly #loadTimeoutMs: number
+  #gen: SampleGeneration | null = null
+  #chain: Promise<unknown> = Promise.resolve()
+  #current = new Map<EngineId, LoadedSample>()
+  /** Engines with no sample yet this generation: still loading, or why none loaded. */
+  #missing = new Map<EngineId, { readonly error: string } | 'loading'>()
+  /** Which buffer each live voice of a sample engine reads. */
+  #voiceBuf = new Map<number, number>()
+  /** Replaced buffers → the voices still reading them. */
+  #retired = new Map<number, Set<number>>()
+
+  constructor(engines: readonly EngineId[], onChange: () => void, opts: SampleBankOptions = {}) {
+    this.engines = engines
+    this.#onChange = onChange
+    this.#loadTimeoutMs = opts.loadTimeoutMs ?? SAMPLE_LOAD_TIMEOUT_MS
+  }
+
+  startGeneration(gen: SampleGeneration): void {
+    this.endGeneration()
+    this.#gen = gen
+    for (const engine of this.engines) this.#missing.set(engine, 'loading')
+  }
+
+  /** The generation's buffers died with its scsynth: forget them all. */
+  endGeneration(): void {
+    this.#gen = null
+    this.#chain = Promise.resolve()
+    this.#current.clear()
+    this.#missing.clear()
+    this.#voiceBuf.clear()
+    this.#retired.clear()
+  }
+
+  plays(engine: EngineId): boolean {
+    return this.engines.includes(engine)
+  }
+
+  current(engine: EngineId): LoadedSample | null {
+    return this.#current.get(engine) ?? null
+  }
+
+  /** Every loaded sample of this generation. */
+  samples(): Partial<Record<EngineId, LoadedSample>> {
+    return Object.fromEntries(this.#current)
+  }
+
+  /** Why `engine` can't sound for want of a sample (null: it has one, or isn't a sample engine). */
+  unavailableReason(engine: EngineId): string | null {
+    const missing = this.#missing.get(engine)
+    if (missing === undefined) return null
+    return missing === 'loading' ? 'loading its sample…' : `no sample loaded: ${missing.error}`
+  }
+
+  /** The initial loads failed: `engine` stays unplayable this generation unless a load succeeds. */
+  failInitial(engine: EngineId, error: string): void {
+    if (!this.#gen || this.#current.has(engine)) return
+    this.#missing.set(engine, { error })
+    this.#onChange()
+  }
+
+  /** The reserved controls a new voice of `engine` gets: the buffer it reads. */
+  controls(engine: EngineId): { buf: number } | undefined {
+    const sample = this.#current.get(engine)
+    return sample ? { buf: sample.bufnum } : undefined
+  }
+
+  voiceStarted(engine: EngineId, nodeId: number): void {
+    const sample = this.#current.get(engine)
+    if (sample) this.#voiceBuf.set(nodeId, sample.bufnum)
+  }
+
+  nodeEnded(nodeId: number): void {
+    const bufnum = this.#voiceBuf.get(nodeId)
+    if (bufnum === undefined) return
+    this.#voiceBuf.delete(nodeId)
+    const readers = this.#retired.get(bufnum)
+    if (!readers) return
+    readers.delete(nodeId)
+    if (readers.size > 0) return
+    this.#retired.delete(bufnum)
+    if (this.#gen) void this.#free(this.#gen, bufnum)
+  }
+
+  /**
+   * Load `path` (null: the default sample) for `engine`, after every load
+   * queued before it. Resolves once new voices play it; rejects — the current
+   * sample untouched — if the file is refused, scsynth can't read it, or the
+   * generation ends first.
+   */
+  load(engine: EngineId, path: string | null, notice?: string): Promise<LoadedSample> {
+    const gen = this.#gen
+    if (!gen) return Promise.reject(new Error('SuperCollider is not running'))
+    if (!this.plays(engine)) {
+      return Promise.reject(new Error(`engine '${engine}' does not play samples`))
+    }
+    const run = this.#chain.then(() => this.#load(gen, engine, path, notice))
+    this.#chain = run.catch(() => {})
+    return run
+  }
+
+  async #load(
+    gen: SampleGeneration,
+    engine: EngineId,
+    path: string | null,
+    notice: string | undefined,
+  ): Promise<LoadedSample> {
+    this.#assertLive(gen)
+    const resourceDir = gen.port.resourceDir
+    if (path === null && !resourceDir) {
+      throw new Error("there is no default sample: SuperCollider's resource dir is unknown")
+    }
+    const source = path ?? defaultSamplePath(resourceDir as string)
+    const imported = await importSample(source, gen.port.audioDir)
+    this.#assertLive(gen)
+
+    const bufnum = gen.bufnums.alloc()
+    let loaded: BufferInfo
+    try {
+      try {
+        await gen.port.bufferCommand(
+          { address: '/b_allocReadChannel', args: [bufnum, imported.copyPath, 0, -1, 0] },
+          this.#loadTimeoutMs,
+        )
+        loaded = await gen.port.bufferInfo(bufnum)
+      } catch (err) {
+        throw new Error(`scsynth could not load ${imported.name}: ${message(err)}`)
+      }
+      if (loaded.frames <= 0) throw new Error(`scsynth loaded no audio from ${imported.name}`)
+      this.#assertLive(gen)
+    } catch (err) {
+      // Freed in scsynth's command order, so after the read — even one that timed out.
+      if (this.#gen === gen) await this.#free(gen, bufnum)
+      throw err
+    }
+
+    const sample: LoadedSample = {
+      name: imported.name,
+      path: source,
+      isDefault: path === null,
+      format: imported.info.format,
+      sampleRate: imported.info.sampleRate,
+      channels: imported.info.channels,
+      frames: loaded.frames,
+      seconds: loaded.frames / imported.info.sampleRate,
+      bufnum,
+      ...(notice !== undefined ? { notice } : {}),
+    }
+    const old = this.#current.get(engine)
+    this.#current.set(engine, sample)
+    this.#missing.delete(engine)
+    if (old) this.#retire(gen, old.bufnum)
+    this.#onChange()
+    return sample
+  }
+
+  /** Free `bufnum` now, or once the voices reading it end. */
+  #retire(gen: SampleGeneration, bufnum: number): void {
+    const readers = new Set<number>()
+    for (const [nodeId, buf] of this.#voiceBuf) if (buf === bufnum) readers.add(nodeId)
+    if (readers.size === 0) void this.#free(gen, bufnum)
+    else this.#retired.set(bufnum, readers)
+  }
+
+  async #free(gen: SampleGeneration, bufnum: number): Promise<void> {
+    try {
+      await gen.port.bufferCommand({ address: '/b_free', args: [bufnum] }, FREE_TIMEOUT_MS)
+      if (this.#gen === gen) gen.bufnums.free(bufnum)
+    } catch {
+      // scsynth may still hold it (or it died): the bufnum stays reserved for the generation.
+    }
+  }
+
+  #assertLive(gen: SampleGeneration): void {
+    if (this.#gen !== gen || gen.signal.aborted) {
+      throw new Error('the scsynth generation ended during the sample load')
+    }
+  }
+}
+
+function message(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}

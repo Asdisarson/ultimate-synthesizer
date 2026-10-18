@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -10,6 +10,7 @@ import {
   type ScSessionEvents,
   type SessionState,
   type SynthDefFailure,
+  sineWav,
   TypedEmitter,
 } from '@usyn/sc-core'
 import { getEngine, presetParams } from '@usyn/sc-core/engines'
@@ -41,6 +42,15 @@ class FakeSession extends TypedEmitter<ScSessionEvents> implements HostSession {
   bufferCommand = vi.fn(async (msg: OscMessage, _timeoutMs?: number) => {
     this.#assertReady()
     this.buffers.push(msg)
+  })
+  /** Where the sampler copies samples, and the default sample's home (none: no sampler). */
+  audioDir = '/nonexistent/usyn-audio'
+  resourceDir: string | null = null
+  /** Frames every loaded buffer reports. */
+  loadedFrames = 0
+  bufferInfo = vi.fn(async (bufnum: number) => {
+    this.#assertReady()
+    return { bufnum, frames: this.loadedFrames, channels: 1, sampleRate: 44_100 }
   })
 
   #assertReady(): void {
@@ -572,6 +582,45 @@ describe('InstrumentHost engine commands', () => {
     await vi.waitFor(() => expect(sent(second.session)).toEqual(tableCommands))
     expect(sent(first.session)).toEqual(tableCommands)
     await host.dispose()
+  })
+
+  it('loads the default sample into each ready session’s audio dir, so the sampler plays in the app', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'usyn-host-sampler-'))
+    try {
+      const resourceDir = join(dir, 'Resources')
+      await mkdir(join(resourceDir, 'sounds'), { recursive: true })
+      await writeFile(
+        join(resourceDir, 'sounds', 'a11wlk01.wav'),
+        sineWav({ freq: 220, seconds: 0.1 }),
+      )
+      const boot = controlledBoot()
+      boot.session.resourceDir = resourceDir
+      boot.session.audioDir = join(dir, 'audio')
+      boot.session.loadedFrames = 4410
+      const host = new InstrumentHost({ createSession: boot.createSession })
+      const booted = host.boot()
+      await boot.attached
+      boot.succeed()
+      await booted
+
+      const { state } = await host.engine({ op: 'select', engine: 'sampler' }, 'ui')
+      await vi.waitFor(async () => {
+        const { state: now } = await host.engine({ op: 'list' }, 'ui')
+        expect(now.unavailable.sampler).toBeUndefined()
+      })
+      expect(state.activeEngine).toBe('sampler')
+      const load = boot.session.buffers.find((m) => m.address === '/b_allocReadChannel')
+      const copy = load?.args[1] as string
+      expect(copy.startsWith(join(dir, 'audio', 'samples'))).toBe(true)
+      await host.engine({ op: 'noteOn', note: 60, velocity: 80, source: 'typing' }, 'ui')
+      const [def, , , target, params] = boot.session.sNew.mock.calls.at(-1) ?? []
+      expect(def).toBe('usyn-sampler')
+      expect(target).toBe(engineGroupId('sampler'))
+      expect(params).toMatchObject({ buf: load?.args[0] })
+      await host.dispose()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('drops a note while SC is off instead of booting it (knob-only, like Panic)', async () => {

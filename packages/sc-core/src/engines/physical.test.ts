@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { OscMessage } from '../osc/types.js'
+import type { BufferInfo } from '../server/sc-server.js'
 import type { RecordingResult, ScSessionEvents, SessionState } from '../session.js'
 import { TypedEmitter } from '../util/typed-emitter.js'
 import { getEngine, synthDefNames } from './catalog.js'
@@ -183,6 +184,14 @@ class ReadyPort extends TypedEmitter<ScSessionEvents> implements RackPort {
 
   /** The rack's default wavetable install: every buffer command settles as on an instant `/done`. */
   async bufferCommand(_msg: OscMessage): Promise<void> {}
+
+  /** No resource dir and no audio dir: the sample engines stay unplayable (sampler.test.ts plays them). */
+  readonly audioDir = '/nonexistent/usyn-audio'
+  readonly resourceDir: string | null = null
+
+  async bufferInfo(bufnum: number): Promise<BufferInfo> {
+    return { bufnum, frames: 0, channels: 0, sampleRate: 0 }
+  }
 }
 
 describe('a physical model whose SynthDef failed to install', () => {

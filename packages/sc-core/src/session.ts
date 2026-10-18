@@ -35,6 +35,7 @@ import {
 } from './server/port-lease.js'
 import {
   ADD_TO_HEAD,
+  type BufferInfo,
   DEFAULT_GROUP,
   type MeterFrame,
   ScServer,
@@ -399,6 +400,11 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
    */
   async bufferCommand(msg: OscMessage, timeoutMs?: number): Promise<void> {
     await this.#readyServer().bufferCommand(msg, timeoutMs)
+  }
+
+  /** `/b_query` one buffer over the direct OSC fast path (0 frames: unallocated or freed). */
+  async bufferInfo(bufnum: number, timeoutMs?: number): Promise<BufferInfo> {
+    return this.#readyServer().bufferInfo(bufnum, timeoutMs)
   }
 
   /** Spawn the built-in test tone over the direct OSC fast path. */

@@ -339,3 +339,48 @@ describe('ScServer.bufferCommand', () => {
     expect(seen).toEqual([])
   })
 })
+
+describe('ScServer.bufferInfo', () => {
+  let session: OscUdpPort
+  let scsynth: OscUdpPort
+  let server: ScServer
+
+  beforeEach(async () => {
+    session = new OscUdpPort()
+    scsynth = new OscUdpPort()
+    await Promise.all([session.open(), scsynth.open()])
+    server = new ScServer(session, { host: '127.0.0.1', port: scsynth.port })
+  })
+
+  afterEach(async () => {
+    server.dispose()
+    await Promise.all([session.close(), scsynth.close()])
+  })
+
+  it('answers /b_query with the /b_info for its bufnum (frames, channels, sample rate)', async () => {
+    scsynth.on('message', (packet, rinfo) => {
+      if (!('address' in packet) || packet.address !== '/b_query') return
+      const bufnum = packet.args[0]?.value as number
+      // Another bufnum's info first: it must not settle the query.
+      scsynth.send(
+        { address: '/b_info', args: [bufnum + 1, 1, 1, { type: 'f', value: 8000 }] },
+        { port: rinfo.port },
+      )
+      scsynth.send(
+        { address: '/b_info', args: [bufnum, 188_893, 1, { type: 'f', value: 44_100 }] },
+        { port: rinfo.port },
+      )
+    })
+    expect(await server.bufferInfo(300, 2000)).toEqual({
+      bufnum: 300,
+      frames: 188_893,
+      channels: 1,
+      sampleRate: 44_100,
+    })
+  })
+
+  it('rejects a non-integer bufnum, and when scsynth never answers', async () => {
+    await expect(server.bufferInfo(1.5)).rejects.toThrow(/bufnum/)
+    await expect(server.bufferInfo(300, 50)).rejects.toThrow(/b_info/)
+  })
+})

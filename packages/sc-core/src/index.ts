@@ -4,8 +4,17 @@ export {
   analyzeWavFile,
   type WavAnalysis,
 } from './audio/analyze.js'
+export {
+  type ByteSource,
+  bytesSource,
+  MAX_SAMPLE_SECONDS,
+  probeSoundFile,
+  type SoundFileFormat,
+  type SoundFileInfo,
+  SoundFileProbeError,
+} from './audio/sound-file.js'
 export { analyzeSpectrum, type SpectralSummary, type SpectrumOptions } from './audio/spectrum.js'
-export { decodeWav, type WavData } from './audio/wav.js'
+export { decodeWav, encodeWav16, sineWav, type WavData } from './audio/wav.js'
 export {
   type ControlLockfile,
   lockfilePath,
@@ -38,6 +47,22 @@ export {
   type RackVoice,
   velocityToAmp,
 } from './engines/rack.js'
+export {
+  type LoadedSample,
+  SAMPLE_LOAD_TIMEOUT_MS,
+  SampleBank,
+  type SampleBankOptions,
+  type SamplePort,
+} from './engines/sample-bank.js'
+export {
+  DEFAULT_SAMPLE_PATH,
+  defaultSamplePath,
+  type ImportedSample,
+  importSample,
+  MAX_SAMPLE_BYTES,
+  probeFile,
+  SAMPLES_DIR,
+} from './engines/samples.js'
 export {
   EngineStore,
   type EngineStoreLoadOutcome,
@@ -109,6 +134,7 @@ export { ENGINES_GROUP, engineGroupId, engineGroupIds } from './server/layout.js
 export {
   ADD_TO_HEAD,
   ADD_TO_TAIL,
+  type BufferInfo,
   DEFAULT_GROUP,
   type MeterFrame,
   parseMeter,

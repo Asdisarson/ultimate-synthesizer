@@ -91,3 +91,47 @@ export function decodeWav(buf: Uint8Array): WavData {
 function ascii(buf: Uint8Array, offset: number, length: number): string {
   return String.fromCharCode(...buf.subarray(offset, offset + length))
 }
+
+/** Mono 16-bit PCM WAV bytes from samples in −1..1 (clamped): test fixtures and generated samples. */
+export function encodeWav16(samples: Float32Array, sampleRate: number): Uint8Array {
+  const dataBytes = samples.length * 2
+  const out = new Uint8Array(44 + dataBytes)
+  const view = new DataView(out.buffer)
+  const text = (offset: number, value: string) => {
+    for (let i = 0; i < value.length; i++) out[offset + i] = value.charCodeAt(i)
+  }
+  text(0, 'RIFF')
+  view.setUint32(4, 36 + dataBytes, true)
+  text(8, 'WAVE')
+  text(12, 'fmt ')
+  view.setUint32(16, 16, true)
+  view.setUint16(20, WAVE_FORMAT_PCM, true)
+  view.setUint16(22, 1, true) // mono
+  view.setUint32(24, sampleRate, true)
+  view.setUint32(28, sampleRate * 2, true) // byte rate
+  view.setUint16(32, 2, true) // block align
+  view.setUint16(34, 16, true)
+  text(36, 'data')
+  view.setUint32(40, dataBytes, true)
+  for (let i = 0; i < samples.length; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i] as number))
+    view.setInt16(44 + i * 2, Math.round(s * 32767), true)
+  }
+  return out
+}
+
+/** A mono sine as 16-bit WAV bytes. */
+export function sineWav(opts: {
+  readonly freq: number
+  readonly seconds: number
+  readonly sampleRate?: number
+  readonly amp?: number
+}): Uint8Array {
+  const rate = opts.sampleRate ?? 44_100
+  const amp = opts.amp ?? 0.5
+  const samples = new Float32Array(Math.round(opts.seconds * rate))
+  for (let i = 0; i < samples.length; i++) {
+    samples[i] = amp * Math.sin((2 * Math.PI * opts.freq * i) / rate)
+  }
+  return encodeWav16(samples, rate)
+}

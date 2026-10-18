@@ -19,6 +19,14 @@ export interface ServerStatus {
   readonly actualSampleRate: number
 }
 
+/** scsynth's `/b_info` for one buffer; an unallocated or freed buffer reports 0 frames. */
+export interface BufferInfo {
+  readonly bufnum: number
+  readonly frames: number
+  readonly channels: number
+  readonly sampleRate: number
+}
+
 export interface MeterFrame {
   /** Per-channel linear peak values. */
   readonly peaks: number[]
@@ -163,6 +171,19 @@ export class ScServer extends TypedEmitter<ScServerEvents> {
       }
       return null
     })
+  }
+
+  /** `/b_query` one buffer: scsynth's `/b_info [bufnum, frames, channels, sampleRate]` for it. */
+  async bufferInfo(bufnum: number, timeoutMs = 3000): Promise<BufferInfo> {
+    if (!Number.isInteger(bufnum)) throw new Error(`/b_query: ${bufnum} is not a bufnum`)
+    const reply = await this.request(
+      { address: '/b_query', args: [bufnum] },
+      '/b_info',
+      timeoutMs,
+      (r) => r.args[0]?.value === bufnum,
+    )
+    const [, frames = 0, channels = 0, sampleRate = 0] = numericArgs(reply)
+    return { bufnum, frames, channels, sampleRate }
   }
 
   /**

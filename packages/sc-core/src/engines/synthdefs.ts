@@ -8,6 +8,7 @@ import {
 import { ADDITIVE_BODY } from './defs/additive.js'
 import { FM_BODY } from './defs/fm.js'
 import { BAR_BODY, STRING_BODY, TUBE_BODY } from './defs/physical.js'
+import { SAMPLER_BODY } from './defs/sampler.js'
 import { SUBTRACTIVE_BODY } from './defs/subtractive.js'
 import { WAVETABLE_BODY } from './defs/wavetable.js'
 
@@ -55,6 +56,7 @@ const BODIES: Readonly<Record<string, string>> = {
   'usyn-fm': FM_BODY,
   'usyn-wavetable': WAVETABLE_BODY,
   'usyn-additive': ADDITIVE_BODY,
+  'usyn-sampler': SAMPLER_BODY,
   'usyn-phys-string': STRING_BODY,
   'usyn-phys-bar': BAR_BODY,
   'usyn-phys-tube': TUBE_BODY,

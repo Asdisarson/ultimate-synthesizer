@@ -1,7 +1,7 @@
 import type { OscMessage } from '../osc/types.js'
 import { BufnumAllocator } from '../server/allocators.js'
 import { engineGroupId } from '../server/layout.js'
-import { ADD_TO_TAIL } from '../server/sc-server.js'
+import { ADD_TO_TAIL, type BufferInfo } from '../server/sc-server.js'
 import type { RecordingResult, RecordOptions, ScSessionEvents, SessionState } from '../session.js'
 import { TypedEmitter } from '../util/typed-emitter.js'
 import {
@@ -20,10 +20,12 @@ import {
   type EngineId,
   getEngine,
   synthDefFor,
+  synthDefNames,
 } from './catalog.js'
 import { type EngineCommand, type EngineCommandInput, engineCommandSchema } from './commands.js'
 import { ParamCoalescer } from './param-coalescer.js'
 import type { PresetListing, PresetStatus } from './presets.js'
+import { type LoadedSample, SampleBank, type SampleBankOptions } from './sample-bank.js'
 import { EngineStore } from './store.js'
 import { engineSynthDefs, type SynthDefFailure } from './synthdefs.js'
 import {
@@ -73,6 +75,12 @@ export interface RackPort {
   record(opts: RecordOptions): Promise<RecordingResult>
   /** An async buffer command (bufnum first): resolves on scsynth's `/done`, rejects on its `/fail`. */
   bufferCommand(msg: OscMessage, timeoutMs?: number): Promise<void>
+  /** `/b_query` one buffer (0 frames: unallocated or freed). */
+  bufferInfo(bufnum: number, timeoutMs?: number): Promise<BufferInfo>
+  /** scsynth's only file dir (`-P`): samples are copied in here before scsynth reads them. */
+  readonly audioDir: string
+  /** SuperCollider's resource dir (the default sample's home), known once the session is ready. */
+  readonly resourceDir: string | null
 }
 
 export interface InstallContext {
@@ -116,6 +124,8 @@ export interface EngineRackOptions {
    * Default: an in-memory store (nothing persists).
    */
   readonly store?: EngineStore
+  /** Sample loading (sample-bank.ts). */
+  readonly samples?: SampleBankOptions
 }
 
 /** Everything the rack holds except its voices — what a UI mirrors. */
@@ -131,6 +141,8 @@ export interface RackState {
   readonly unavailable: Readonly<Partial<Record<EngineId, string>>>
   /** Each engine's current preset and whether its knobs have moved off it. */
   readonly presets: Readonly<Record<EngineId, PresetStatus>>
+  /** The sample each sample engine plays in the live scsynth generation (none while SC is off). */
+  readonly samples: Readonly<Partial<Record<EngineId, LoadedSample>>>
 }
 
 export interface RackVoice extends VoiceInfo {
@@ -158,6 +170,8 @@ export interface EngineResult {
   readonly played?: PlayedPhrase
   /** `presets`: the engine's presets after the action. */
   readonly presets?: PresetListing
+  /** `loadSample`: the sample the engine now plays. */
+  readonly sample?: LoadedSample
 }
 
 export interface EngineRackEvents {
@@ -260,6 +274,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   readonly #router: VoiceRouter
   readonly #installers: readonly EngineInstaller[]
   readonly #installedDefs: ReadonlySet<string>
+  readonly #samples: SampleBank
   #defFailures = new Map<string, string>()
   #installerStatus = new Map<EngineInstaller, InstallerStatus>()
   #voiceControls = new Map<EngineId, Readonly<Record<string, number>>>()
@@ -285,6 +300,17 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     })
     this.#installers = opts.installers ?? [wavetableInstaller]
     this.#installedDefs = new Set(opts.synthDefs ?? engineSynthDefs().map((def) => def.name))
+    // Every sample engine whose SynthDefs are installed gets a sample each generation.
+    const installed = this.#installedDefs
+    this.#samples = new SampleBank(
+      ENGINES.filter(
+        (engine) =>
+          engine.needs.includes('sample') &&
+          synthDefNames(engine).every((name) => installed.has(name)),
+      ).map((engine) => engine.id),
+      () => this.#stateEvents.request(),
+      opts.samples,
+    )
     this.#stateEvents = new Throttle(() => this.emit('state', this.#state()), RACK_EVENT_WINDOW_MS)
     this.#voiceEvents = new Throttle(
       () => this.emit('voices', this.#voices()),
@@ -342,8 +368,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   /**
    * Validate an engine command (the shared zod union, `EngineCommandInput`)
    * and run it. Note commands while SC is off are dropped, like the fast paths
-   * (`state.unavailable` says why); `playNotes` rejects instead, and so does
-   * `loadSample` until its ticket lands. `presets` works with SC off.
+   * (`state.unavailable` says why); `playNotes` and `loadSample` reject
+   * instead. `presets` works with SC off.
    */
   async execute(input: unknown): Promise<EngineResult> {
     const cmd = engineCommandSchema.parse(input)
@@ -385,8 +411,10 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         const presets = await this.#presets(cmd)
         return { state: this.snapshot(), presets }
       }
-      case 'loadSample':
-        throw new Error(`engine op '${cmd.op}' is not supported yet`)
+      case 'loadSample': {
+        const sample = await this.loadSample(cmd.path, cmd.engine)
+        return { state: this.snapshot(), sample }
+      }
     }
     return { state: this.snapshot() }
   }
@@ -439,6 +467,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       case 'list':
         return this.#store.presets(engine)
       case 'load': {
+        const previousSample = this.#store.samplePath(engine)
         this.#store.loadPreset(engine, cmd.name)
         const params = this.#store.params(engine)
         this.#params[engine] = params
@@ -447,6 +476,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
           engine,
           Object.fromEntries(live.map((param) => [param.id, params[param.id] as number])),
         )
+        await this.#loadPresetSample(engine, previousSample, cmd.name)
         break
       }
       case 'save':
@@ -458,6 +488,55 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     }
     this.#stateEvents.request()
     return this.#store.presets(engine)
+  }
+
+  /**
+   * Load the sample at `path` (absolute) for `engine` (default: the active
+   * one), which must play samples: new notes play it; voices already sounding
+   * keep the old buffer until they end, and then it is freed. Remembered in
+   * the store once it plays. Rejects — the current sample still playing — if
+   * the file is refused (not WAV/RF64/AIFF/AIFC/FLAC, over 10 min or the size
+   * cap) or scsynth can't load it, and while SC is off.
+   */
+  async loadSample(path: string, engine: EngineId = this.#active): Promise<LoadedSample> {
+    if (!getEngine(engine).needs.includes('sample')) {
+      throw new Error(`engine '${engine}' does not play samples`)
+    }
+    if (!this.#readyPort()) throw new Error('SuperCollider is not running')
+    if (!this.#samples.plays(engine)) {
+      throw new Error(`engine '${engine}' can't play: ${this.#unavailableReason(engine)}`)
+    }
+    const generation = this.#generation
+    const sample = await this.#samples.load(engine, path)
+    if (generation === this.#generation) this.#store.setSamplePath(engine, path)
+    this.#stateEvents.request()
+    return sample
+  }
+
+  /**
+   * A user preset can carry a sample: once its params are in, load that sample
+   * if the engine plays something else. If the load fails, the preset's
+   * params stay, the engine keeps playing (and remembering) its sample, and
+   * the op rejects — the preset then shows as changed.
+   */
+  async #loadPresetSample(
+    engine: EngineId,
+    previous: string | null,
+    preset: string,
+  ): Promise<void> {
+    const wanted = this.#store.samplePath(engine)
+    if (wanted === previous || !this.#samples.plays(engine) || !this.#readyPort()) return
+    const current = this.#samples.current(engine)
+    if (current && (current.isDefault ? null : current.path) === wanted) return
+    const generation = this.#generation
+    try {
+      await this.#samples.load(engine, wanted)
+    } catch (err) {
+      if (generation === this.#generation) this.#store.setSamplePath(engine, previous)
+      this.#stateEvents.request()
+      const reason = err instanceof Error ? err.message : String(err)
+      throw new Error(`preset '${preset}' loaded, but not its sample: ${reason}`)
+    }
   }
 
   /** Pitch wheel, normalized −1..1 (clamped); retunes the active engine's voices. */
@@ -591,12 +670,14 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
           {
             ...params,
             ...this.#voiceControls.get(engine),
+            ...this.#samples.controls(engine),
             freq: midiToFreq(intent.note),
             amp: velocityToAmp(intent.velocity),
             bend: this.#bend,
             mod: this.#mod,
           },
         )
+        this.#samples.voiceStarted(engine, intent.nodeId)
       }
     }
     this.#voiceEvents.request()
@@ -628,6 +709,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   }
 
   #onNodeEnd = (nodeId: number): void => {
+    this.#samples.nodeEnded(nodeId)
     if (this.#router.nodeEnded(nodeId) !== null) this.#voiceEvents.request()
   }
 
@@ -648,7 +730,39 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     )
     this.#stateEvents.request()
     this.#voiceEvents.request()
+    // Installers first: they take their bufnum blocks before any sample load awaits.
     void this.#runInstallers(port, generation, this.#installs.signal)
+    this.#samples.startGeneration({ port, bufnums: this.#bufnums, signal: this.#installs.signal })
+    void this.#loadInitialSamples(generation)
+  }
+
+  /**
+   * Each sample engine's sample for a new generation: the one the store
+   * remembers, or the default. A remembered sample that no longer loads (moved,
+   * deleted, now refused) gives way to the default, which the store then
+   * remembers instead — the notice on the loaded sample says what happened.
+   */
+  async #loadInitialSamples(generation: number): Promise<void> {
+    for (const engine of this.#samples.engines) {
+      const remembered = this.#store.samplePath(engine)
+      try {
+        await this.#samples.load(engine, remembered)
+      } catch (err) {
+        if (generation !== this.#generation) return
+        if (remembered === null) {
+          this.#samples.failInitial(engine, errorText(err))
+          continue
+        }
+        const notice = `couldn't load the remembered sample (${errorText(err)}); playing the default`
+        try {
+          await this.#samples.load(engine, null, notice)
+          if (generation === this.#generation) this.#store.setSamplePath(engine, null)
+        } catch (fallback) {
+          if (generation !== this.#generation) return
+          this.#samples.failInitial(engine, errorText(fallback))
+        }
+      }
+    }
   }
 
   #endGeneration(): void {
@@ -665,6 +779,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#phrases.clear()
     this.#voiceControls.clear()
     this.#installerStatus.clear()
+    this.#samples.endGeneration()
     if (wasLive) {
       this.#stateEvents.request()
       this.#voiceEvents.request()
@@ -707,7 +822,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         ? `installing ${installer.name}…`
         : `${installer.name} failed: ${status.error}`
     }
-    return null
+    return this.#samples.unavailableReason(engine)
   }
 
   #state(): RackState {
@@ -728,6 +843,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       presets: Object.fromEntries(
         ENGINE_IDS.map((engine) => [engine, this.#store.status(engine)]),
       ) as Record<EngineId, PresetStatus>,
+      samples: this.#samples.samples(),
     }
   }
 
@@ -736,6 +852,10 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       this.#router.voices(engine).map((voice) => ({ engine, ...voice })),
     )
   }
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
 }
 
 function clampFinite(name: string, value: number, min: number, max: number): number {

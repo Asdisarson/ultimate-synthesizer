@@ -1,0 +1,448 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { sineWav } from '../audio/wav.js'
+import type { OscMessage } from '../osc/types.js'
+import { MonotonicAllocator } from '../server/allocators.js'
+import { engineGroupId } from '../server/layout.js'
+import type { BufferInfo } from '../server/sc-server.js'
+import type { RecordingResult, ScSessionEvents, SessionState } from '../session.js'
+import { TypedEmitter } from '../util/typed-emitter.js'
+import { getEngine } from './catalog.js'
+import { SAMPLER_BODY } from './defs/sampler.js'
+import { EngineRack, type EngineRackOptions, type RackPort } from './rack.js'
+import { SAMPLES_DIR } from './samples.js'
+import { EngineStore } from './store.js'
+import { engineSynthDefs } from './synthdefs.js'
+
+/**
+ * The sampler engine through the EngineRack against a FakePort whose files are
+ * real (a temp audio dir and resource dir) and whose scsynth is scripted: what
+ * goes to scsynth for a load, which buffer each voice reads, when the old one
+ * is freed, and what a refused or failed load leaves behind. How it sounds is
+ * proven on real SC in sampler.integration.test.ts.
+ */
+
+const squash = (code: string) => code.replace(/\s+/g, '')
+const word = (id: string) => new RegExp(`(?<![\\w\\\\])${id}(?!\\w)`)
+
+describe('the usyn-sampler SynthDef', () => {
+  it('is installed, built from the sampler body', () => {
+    const def = engineSynthDefs().find((d) => d.name === 'usyn-sampler')
+    expect(def?.engine).toBe('sampler')
+    expect(def?.code).toContain(SAMPLER_BODY)
+    expect(def?.code).toContain('var buf = \\buf.kr(0);')
+  })
+
+  it('never a backslash symbol or a backtick inside the TS string', () => {
+    expect(SAMPLER_BODY).not.toContain('\\')
+    expect(SAMPLER_BODY).not.toContain('`')
+  })
+
+  it('plays channel 0 at the note’s pitch over the root’s, tuned, bent and rate-scaled', () => {
+    expect(squash(SAMPLER_BODY)).toContain(
+      squash(
+        'var rate = (freq / root.midicps) * ((tune + (bend * bendRange)).midiratio) * BufRateScale.kr(buf);',
+      ),
+    )
+    expect(squash(SAMPLER_BODY)).toContain(
+      squash('PlayBuf.ar(1, buf, rate, 1, start * BufFrames.kr(buf), loop, doneAction: 2)'),
+    )
+  })
+
+  it('frees the voice through the gated ADSR; the mod wheel opens the cutoff 4 octaves', () => {
+    expect(SAMPLER_BODY).toContain(
+      'EnvGen.kr(Env.adsr(attack, decay, sustain, release), gate, doneAction: 2)',
+    )
+    expect(squash(SAMPLER_BODY)).toContain(squash('(cutoff * (2 ** (mod * 4)))'))
+    expect(SAMPLER_BODY).toMatch(/Out\.ar\(out, Pan2\.ar\(sig, pan\)\);$/)
+  })
+
+  it('reads every sampler param — no dead knob', () => {
+    for (const param of getEngine('sampler').params) {
+      expect(SAMPLER_BODY, param.id).toMatch(word(param.id))
+    }
+  })
+})
+
+/** A ready session over real temp dirs, with a scripted scsynth for the buffer commands. */
+class SamplePort extends TypedEmitter<ScSessionEvents> implements RackPort {
+  state: SessionState = 'ready'
+  readonly synthDefFailures = []
+  readonly spawns: { def: string; target: number; params: Record<string, number> }[] = []
+  readonly buffers: OscMessage[] = []
+  /** bufnum → frames of each buffer scsynth holds. */
+  readonly held = new Map<number, number>()
+  /** Frames the next load reads (0: a `/done` with no frames). */
+  framesPerLoad = 4410
+  /** Answers each buffer command; the default plays scsynth. */
+  answer: (msg: OscMessage) => Promise<void> = async (msg) => this.scsynth(msg)
+
+  constructor(
+    readonly audioDir: string,
+    readonly resourceDir: string | null,
+  ) {
+    super()
+  }
+
+  sNew(def: string, _id: number, _add: number, target: number, params = {}): void {
+    this.spawns.push({ def, target, params: { ...params } })
+  }
+
+  nSet(): void {}
+
+  record(): Promise<RecordingResult> {
+    return Promise.reject(new Error('no recorder in this fake'))
+  }
+
+  async bufferCommand(msg: OscMessage): Promise<void> {
+    this.buffers.push(msg)
+    await this.answer(msg)
+  }
+
+  async bufferInfo(bufnum: number): Promise<BufferInfo> {
+    return { bufnum, frames: this.held.get(bufnum) ?? 0, channels: 1, sampleRate: 44_100 }
+  }
+
+  scsynth(msg: OscMessage): void {
+    const bufnum = msg.args[0] as number
+    if (msg.address === '/b_allocReadChannel') this.held.set(bufnum, this.framesPerLoad)
+    if (msg.address === '/b_free') this.held.delete(bufnum)
+  }
+
+  /** `address bufnum` of every buffer command, in order. */
+  log(): string[] {
+    return this.buffers.map((m) => `${m.address} ${m.args[0]}`)
+  }
+
+  setState(state: SessionState): void {
+    this.state = state
+    this.emit('state', state)
+  }
+
+  endNode(nodeId: number): void {
+    this.emit('nodeEnd', nodeId)
+  }
+}
+
+let dir: string
+let audioDir: string
+let resourceDir: string
+let racks: EngineRack[]
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'usyn-sampler-'))
+  audioDir = join(dir, 'audio')
+  resourceDir = join(dir, 'Resources')
+  await mkdir(join(resourceDir, 'sounds'), { recursive: true })
+  await writeFile(join(resourceDir, 'sounds', 'a11wlk01.wav'), sineWav({ freq: 300, seconds: 0.1 }))
+  racks = []
+})
+
+afterEach(async () => {
+  for (const rack of racks) rack.dispose()
+  await rm(dir, { recursive: true, force: true })
+})
+
+/** Only the sampler's def: the wavetable installer stays out of the bufnum count. */
+function sampling(
+  opts: EngineRackOptions = {},
+  port = new SamplePort(audioDir, resourceDir),
+): { rack: EngineRack; port: SamplePort } {
+  const rack = new EngineRack({
+    installers: [],
+    synthDefs: ['usyn-sampler'],
+    nodeIds: new MonotonicAllocator(1000, 9999),
+    ...opts,
+  })
+  racks.push(rack)
+  rack.select('sampler')
+  rack.attach(port)
+  return { rack, port }
+}
+
+async function playable(rack: EngineRack): Promise<void> {
+  await vi.waitFor(() => expect(rack.snapshot().unavailable.sampler).toBeUndefined())
+}
+
+async function fixture(name: string, freq = 220): Promise<string> {
+  const path = join(dir, name)
+  await writeFile(path, sineWav({ freq, seconds: 0.2 }))
+  return path
+}
+
+describe('the sampler’s default sample', () => {
+  it('is copied into the audio dir and loaded into a fresh bufnum, channel 0, then queried', async () => {
+    const { rack, port } = sampling()
+    expect(rack.snapshot().unavailable.sampler).toBe('loading its sample…')
+    await playable(rack)
+
+    const [load] = port.buffers
+    expect(load?.address).toBe('/b_allocReadChannel')
+    const [bufnum, copy, start, frames, channel] = load?.args ?? []
+    expect(bufnum).toBe(256)
+    expect(copy).toMatch(new RegExp(`^${join(audioDir, SAMPLES_DIR)}/[0-9a-f]{64}\\.wav$`))
+    expect([start, frames, channel]).toEqual([0, -1, 0])
+    expect(rack.snapshot().samples.sampler).toEqual({
+      name: 'a11wlk01.wav',
+      path: join(resourceDir, 'sounds', 'a11wlk01.wav'),
+      isDefault: true,
+      format: 'wav',
+      sampleRate: 44_100,
+      channels: 1,
+      frames: 4410,
+      seconds: 0.1,
+      bufnum: 256,
+    })
+  })
+
+  it('every new sampler voice reads it: buf is the loaded bufnum', async () => {
+    const { rack, port } = sampling()
+    await playable(rack)
+    expect(rack.noteOn(60, 100, 'kbd')).not.toBeNull()
+    expect(port.spawns.at(-1)).toMatchObject({ def: 'usyn-sampler', params: { buf: 256 } })
+  })
+
+  it('leaves the sampler unplayable, saying why, when there is none to load', async () => {
+    const { rack } = sampling({}, new SamplePort(audioDir, null))
+    await vi.waitFor(() =>
+      expect(rack.snapshot().unavailable.sampler).toMatch(/no sample loaded: .*resource dir/),
+    )
+    expect(rack.noteOn(60, 100, 'kbd')).toBeNull()
+  })
+
+  it('a new scsynth generation loads it again, from bufnum 256', async () => {
+    const { rack, port } = sampling()
+    await playable(rack)
+    port.setState('crashed')
+    expect(rack.snapshot().samples).toEqual({})
+    port.held.clear()
+    port.setState('ready')
+    await playable(rack)
+    expect(port.log()).toEqual(['/b_allocReadChannel 256', '/b_allocReadChannel 256'])
+  })
+})
+
+describe('loadSample', () => {
+  it('loads into a new bufnum; new notes read it; the old buffer is freed at once with no voices', async () => {
+    const { rack, port } = sampling()
+    await playable(rack)
+    const path = await fixture('tone.wav')
+
+    const { sample, state } = await rack.execute({ op: 'loadSample', path })
+
+    expect(sample).toMatchObject({ name: 'tone.wav', path, isDefault: false, bufnum: 257 })
+    expect(state.samples.sampler?.bufnum).toBe(257)
+    await vi.waitFor(() => expect(port.log().at(-1)).toBe('/b_free 256'))
+    rack.noteOn(60, 100, 'kbd')
+    expect(port.spawns.at(-1)?.params.buf).toBe(257)
+  })
+
+  it('keeps the old buffer while a voice still reads it, and frees it on that voice’s /n_end', async () => {
+    const { rack, port } = sampling()
+    await playable(rack)
+    const held = rack.noteOn(60, 100, 'kbd') as number
+    await rack.loadSample(await fixture('tone.wav'))
+    const fresh = rack.noteOn(62, 100, 'kbd') as number
+
+    expect(port.log()).not.toContain('/b_free 256')
+    rack.noteOff(60, 'kbd')
+    port.endNode(fresh) // a voice on the NEW buffer ending frees nothing
+    expect(port.log()).not.toContain('/b_free 256')
+    port.endNode(held)
+    await vi.waitFor(() => expect(port.log()).toContain('/b_free 256'))
+    expect(port.log()).not.toContain('/b_free 257')
+  })
+
+  it('remembers the path in the store; the next generation loads it, not the default', async () => {
+    const store = EngineStore.inMemory()
+    const { rack, port } = sampling({ store })
+    await playable(rack)
+    const path = await fixture('tone.wav')
+    await rack.loadSample(path, 'sampler')
+    expect(store.samplePath('sampler')).toBe(path)
+
+    port.setState('crashed')
+    port.setState('ready')
+    await playable(rack)
+    expect(rack.snapshot().samples.sampler).toMatchObject({ path, isDefault: false })
+  })
+
+  it('a remembered sample gone missing falls back to the default, says so, and forgets it', async () => {
+    const store = EngineStore.inMemory()
+    const path = await fixture('moved.wav')
+    store.setSamplePath('sampler', path)
+    await rm(path)
+    const { rack } = sampling({ store })
+    await playable(rack)
+    const loaded = rack.snapshot().samples.sampler
+    expect(loaded).toMatchObject({ isDefault: true, name: 'a11wlk01.wav' })
+    expect(loaded?.notice).toMatch(/couldn't load the remembered sample.*moved\.wav.*ENOENT/)
+    expect(store.samplePath('sampler')).toBeNull()
+  })
+
+  it('refuses a file the probe refuses without touching scsynth; the old sample keeps playing', async () => {
+    const store = EngineStore.inMemory()
+    const { rack, port } = sampling({ store })
+    await playable(rack)
+    const before = port.buffers.length
+    const bad = join(dir, 'notes.wav')
+    await writeFile(bad, 'definitely not audio')
+
+    await expect(rack.execute({ op: 'loadSample', path: bad })).rejects.toThrow(
+      /notes\.wav: not a WAV, RF64, AIFF, AIFC or FLAC file/,
+    )
+    expect(port.buffers.length).toBe(before)
+    expect(rack.snapshot().samples.sampler?.bufnum).toBe(256)
+    expect(store.samplePath('sampler')).toBeNull()
+    rack.noteOn(60, 100, 'kbd')
+    expect(port.spawns.at(-1)?.params.buf).toBe(256)
+  })
+
+  it('scsynth’s /fail rejects the load, frees the fresh bufnum, and keeps the old sample', async () => {
+    const { rack, port } = sampling()
+    await playable(rack)
+    port.answer = async (msg) => {
+      if (msg.address === '/b_allocReadChannel') {
+        throw new Error(`/b_allocReadChannel ${msg.args[0]} failed: Format not recognised.`)
+      }
+      port.scsynth(msg)
+    }
+    await expect(rack.loadSample(await fixture('tone.wav'))).rejects.toThrow(
+      /scsynth could not load tone\.wav: .*Format not recognised/,
+    )
+    expect(port.log().slice(-2)).toEqual(['/b_allocReadChannel 257', '/b_free 257'])
+    expect(rack.snapshot().samples.sampler?.bufnum).toBe(256)
+
+    // The freed bufnum is free again: the next load takes it.
+    port.answer = async (msg) => port.scsynth(msg)
+    expect((await rack.loadSample(await fixture('other.wav', 330))).bufnum).toBe(257)
+  })
+
+  it('a /done with 0 frames is a failure too: freed, and the old sample kept', async () => {
+    const { rack, port } = sampling()
+    await playable(rack)
+    port.framesPerLoad = 0
+    await expect(rack.loadSample(await fixture('tone.wav'))).rejects.toThrow(
+      /scsynth loaded no audio from tone\.wav/,
+    )
+    expect(port.log().at(-1)).toBe('/b_free 257')
+    expect(rack.snapshot().samples.sampler?.bufnum).toBe(256)
+  })
+
+  it('a load whose bufnum could not be freed leaves that bufnum reserved for the generation', async () => {
+    const { rack, port } = sampling()
+    await playable(rack)
+    port.answer = async (msg) => {
+      throw new Error(`${msg.address} ${msg.args[0]}: no /done within 60000ms`)
+    }
+    await expect(rack.loadSample(await fixture('tone.wav'))).rejects.toThrow(/no \/done/)
+    port.answer = async (msg) => port.scsynth(msg)
+    expect((await rack.loadSample(await fixture('other.wav', 330))).bufnum).toBe(258)
+  })
+
+  it('runs loads one at a time, in the order they were asked for', async () => {
+    const { rack, port } = sampling()
+    await playable(rack)
+    const [a, b] = await Promise.all([fixture('a.wav', 220), fixture('b.wav', 330)])
+    let release: (() => void) | null = null
+    port.answer = (msg) =>
+      msg.address === '/b_allocReadChannel' && release === null
+        ? new Promise<void>((resolve) => {
+            release = () => {
+              port.scsynth(msg)
+              resolve()
+            }
+          })
+        : Promise.resolve(port.scsynth(msg))
+    const loads = () => port.log().filter((line) => line.startsWith('/b_allocReadChannel'))
+    const first = rack.loadSample(a)
+    const second = rack.loadSample(b)
+    await vi.waitFor(() => expect(release).not.toBeNull())
+    // While the first is in scsynth, the second has sent nothing.
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(loads()).toHaveLength(2)
+    ;(release as unknown as () => void)()
+    const results = await Promise.all([first, second])
+    expect(results.map((r) => r.name)).toEqual(['a.wav', 'b.wav'])
+    expect(rack.snapshot().samples.sampler?.name).toBe('b.wav')
+    expect(loads()).toHaveLength(3)
+  })
+
+  it('rejects a load cut short by the generation ending, and keeps nothing of it', async () => {
+    const store = EngineStore.inMemory()
+    const { rack, port } = sampling({ store })
+    await playable(rack)
+    let release!: () => void
+    port.answer = (msg) =>
+      new Promise<void>((resolve) => {
+        release = () => {
+          port.scsynth(msg)
+          resolve()
+        }
+      })
+    const loading = rack.loadSample(await fixture('tone.wav'))
+    await vi.waitFor(() => expect(release).toBeDefined())
+    port.setState('crashed')
+    release()
+    await expect(loading).rejects.toThrow(/generation ended/)
+    expect(store.samplePath('sampler')).toBeNull()
+  })
+
+  it('rejects while SC is off, on an engine that plays no samples, and on a relative path', async () => {
+    const rack = new EngineRack({ installers: [] })
+    racks.push(rack)
+    await expect(rack.loadSample('/tmp/a.wav', 'sampler')).rejects.toThrow(/not running/)
+    await expect(rack.loadSample('/tmp/a.wav', 'fm')).rejects.toThrow(/does not play samples/)
+    const { rack: live } = sampling()
+    await playable(live)
+    await expect(live.loadSample('tone.wav')).rejects.toThrow(/must be absolute/)
+  })
+
+  it('an engine whose SynthDef is not installed gets no sample (granular, until its ticket)', async () => {
+    const { rack, port } = sampling()
+    await playable(rack)
+    expect(rack.snapshot().unavailable.granular).toMatch(/usyn-granular is not installed/)
+    await expect(rack.loadSample(await fixture('tone.wav'), 'granular')).rejects.toThrow(
+      /usyn-granular is not installed/,
+    )
+    expect(port.log()).toEqual(['/b_allocReadChannel 256'])
+  })
+
+  it('voices spawn into the sampler group with the loaded buffer', async () => {
+    const { rack, port } = sampling()
+    await playable(rack)
+    rack.noteOn(57, 100, 'kbd')
+    expect(port.spawns.at(-1)).toMatchObject({
+      def: 'usyn-sampler',
+      target: engineGroupId('sampler'),
+      params: { buf: 256, root: 60, freq: 220 },
+    })
+  })
+})
+
+describe('sampler presets that carry a sample', () => {
+  it('loading one loads its sample; a failing one keeps the playing sample and rejects', async () => {
+    const store = EngineStore.inMemory()
+    const { rack } = sampling({ store })
+    await playable(rack)
+    const path = await fixture('voice.wav')
+    await rack.loadSample(path)
+    await rack.execute({ op: 'presets', action: 'save', name: 'My Voice', engine: 'sampler' })
+    await rack.loadSample(await fixture('other.wav', 330))
+
+    await rack.execute({ op: 'presets', action: 'load', name: 'My Voice', engine: 'sampler' })
+    expect(rack.snapshot().samples.sampler).toMatchObject({ name: 'voice.wav', path })
+    expect(rack.snapshot().presets.sampler).toMatchObject({ name: 'My Voice', dirty: false })
+
+    await rack.loadSample(await fixture('third.wav', 440))
+    await rm(path)
+    await expect(
+      rack.execute({ op: 'presets', action: 'load', name: 'My Voice', engine: 'sampler' }),
+    ).rejects.toThrow(/preset 'My Voice' loaded, but not its sample: .*ENOENT/)
+    expect(rack.snapshot().samples.sampler?.name).toBe('third.wav')
+    expect(store.samplePath('sampler')).toBe(join(dir, 'third.wav'))
+    expect(rack.snapshot().presets.sampler).toMatchObject({ name: 'My Voice', dirty: true })
+  })
+})

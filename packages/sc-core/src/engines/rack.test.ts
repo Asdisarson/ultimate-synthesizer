@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OscMessage } from '../osc/types.js'
 import { MonotonicAllocator } from '../server/allocators.js'
 import { ENGINES_GROUP } from '../server/layout.js'
+import type { BufferInfo } from '../server/sc-server.js'
 import type { RecordingResult, RecordOptions, ScSessionEvents, SessionState } from '../session.js'
 import { TypedEmitter } from '../util/typed-emitter.js'
 import { defaultParams, ENGINE_IDS, type EngineId, getEngine } from './catalog.js'
@@ -63,6 +64,14 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   async bufferCommand(msg: OscMessage): Promise<void> {
     this.#assertReady()
     this.buffers.push(msg)
+  }
+
+  /** No resource dir and no audio dir: the sample engines stay unplayable (sampler.test.ts plays them). */
+  readonly audioDir = '/nonexistent/usyn-audio'
+  readonly resourceDir: string | null = null
+
+  async bufferInfo(bufnum: number): Promise<BufferInfo> {
+    return { bufnum, frames: 0, channels: 0, sampleRate: 0 }
   }
 
   /** Starts "recording" at once, and finishes `seconds` later (fake timers). */
@@ -975,11 +984,14 @@ describe('EngineRack.execute', () => {
     expect(result.state.activeEngine).toBe('subtractive')
   })
 
-  it('loadSample is not supported yet (presets: rack-store.test.ts)', async () => {
+  it('loadSample rejects while SC is off, and on an engine that plays no samples (more: sampler.test.ts)', async () => {
     const rack = makeRack()
     await expect(rack.execute({ op: 'loadSample', path: '/tmp/a.wav' })).rejects.toThrow(
-      /loadSample.*not supported yet/,
+      /engine 'subtractive' does not play samples/,
     )
+    await expect(
+      rack.execute({ op: 'loadSample', engine: 'sampler', path: '/tmp/a.wav' }),
+    ).rejects.toThrow(/SuperCollider is not running/)
   })
 })
 
