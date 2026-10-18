@@ -3,12 +3,23 @@
  * engines that play one, the parameter groups in two fixed rows — the sound
  * over its shape (see lib/panel-layout.ts) — and the mod-wheel macro row. Its
  * sizes come from the height the panel has (controls.css, .engine-panel).
+ *
+ * Live: every value is the instrument store's — main's, with the window's own
+ * edits over it (state/instrument.ts) — so a change from anywhere (Claude over
+ * the MCP, a preset, MIDI) moves the knobs. Edits go to main through the param
+ * editor, which works while SC is off: main's rack keeps them and plays them
+ * from the next boot. A knob drag holds its param over main's echoes until the
+ * knob reports the drag ended.
  */
-import { defaultParams, type EngineDef, type ParamDef, presetParams } from '@usyn/sc-core/engines'
+import { defaultParams, type EngineDef, type ParamDef } from '@usyn/sc-core/engines'
 import { type CSSProperties, memo, useState } from 'react'
-import { FIXTURE_MOD_WHEEL, FIXTURE_SAMPLE } from '../dev/fixture-state.js'
+import { FIXTURE_SAMPLE } from '../dev/fixture-state.js'
 import { panelLayout } from '../lib/panel-layout.js'
+import { presetCommand, shownPreset } from '../lib/preset-choice.js'
+import { paramEditor, useInstrument } from '../state/app-stores.js'
+import { engineParamsSelector, selectMod } from '../state/instrument.js'
 import { useRenderCount } from '../use-render-count.js'
+import { usyn } from '../usyn-client.js'
 import { EnvelopeView } from './EnvelopeView.js'
 import { ENGINE_DESCRIPTIONS, macroReach } from './engine-copy.js'
 import { MacroRow } from './MacroRow.js'
@@ -23,24 +34,29 @@ const MAX_GAP_PX = 24
 /** Memoized: the app re-rendering (a volume change, a settings read) leaves the panel be. */
 export const EnginePanel = memo(function EnginePanel({ engine }: { engine: EngineDef }) {
   useRenderCount('panel')
-  const [presetName, setPresetName] = useState<string | null>(null)
-  // Knob turns, on top of the preset. Local to the panel and never sent to the
-  // engine: the UI store (#26) and the live panel (#27) take this over.
-  const [edits, setEdits] = useState<Readonly<Record<string, number>>>({})
-  const preset = engine.presets.find((p) => p.name === presetName)
-  const values = { ...(preset ? presetParams(engine, preset) : defaultParams(engine)), ...edits }
+  // One selector for the panel's life (it is keyed on the engine): a fresh one
+  // per render would hand back a new merge each time, and the store would loop.
+  const [selectParams] = useState(() => engineParamsSelector(engine.id))
+  const params = useInstrument(selectParams)
+  const presetStatus = useInstrument((state) => state.rack?.presets[engine.id])
+  const mod = useInstrument(selectMod)
+  // Before main's snapshot lands, the catalog's defaults.
+  const values = params ?? defaultParams(engine)
   const paramValue = (param: ParamDef) => values[param.id] ?? param.default
   const selectPreset = (name: string | null) => {
-    setPresetName(name)
-    setEdits({})
+    usyn.engine(presetCommand(engine, name)).catch((err: unknown) => {
+      const reason = err instanceof Error ? err.message : String(err)
+      console.error(`[usyn] could not load ${name ?? 'Init'} on ${engine.id}: ${reason}`)
+    })
   }
-  const editParam = (id: string, value: number) => setEdits((prev) => ({ ...prev, [id]: value }))
+  const editParam = (id: string, value: number, held: boolean) =>
+    held ? paramEditor.drag(engine.id, id, value) : paramEditor.set(engine.id, id, value)
   const layout = panelLayout(engine)
 
   const macroTarget = engine.macro.target
   const modFor = (param: ParamDef) =>
     param.id === macroTarget
-      ? { reach: macroReach(engine, paramValue(param)), amount: FIXTURE_MOD_WHEEL }
+      ? { reach: macroReach(engine, paramValue(param)), amount: mod }
       : undefined
 
   const rowFixed = layout.rowModules * MODULE_CHROME_PX + (layout.rowModules - 1) * MAX_GAP_PX
@@ -63,7 +79,11 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
           <h2 id="engine-title">{engine.label}</h2>
           <p>{ENGINE_DESCRIPTIONS[engine.id]}</p>
         </div>
-        <PresetBar engine={engine} selected={presetName} onSelect={selectPreset} />
+        <PresetBar
+          engine={engine}
+          selected={shownPreset(engine, presetStatus, params)}
+          onSelect={selectPreset}
+        />
       </header>
 
       {layout.hasSample && (
@@ -106,7 +126,8 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
                     key={param.id}
                     param={param}
                     value={paramValue(param)}
-                    onChange={(value) => editParam(param.id, value)}
+                    onChange={(value, held) => editParam(param.id, value, held)}
+                    onRelease={() => paramEditor.release(engine.id, param.id)}
                     mod={modFor(param)}
                   />
                 ))}
@@ -116,7 +137,7 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
         </div>
       ))}
 
-      <MacroRow engine={engine} amount={FIXTURE_MOD_WHEEL} />
+      <MacroRow engine={engine} amount={mod} />
     </section>
   )
 })

@@ -1,7 +1,8 @@
 /**
- * Preset bar placeholder: the factory presets from the catalog, an empty user
- * group, and Save / Save as. Picking a preset only redraws the panel here — the
- * preset store and saving arrive with the preset-bar ticket (#30). Save writes
+ * Preset bar: Init, the factory presets from the catalog, an empty user group,
+ * and Save / Save as. Picking a preset loads it in main's preset store (the
+ * panel sends it, lib/preset-choice.ts), and the select shows what main
+ * reports; user presets and saving arrive with the preset-bar ticket (#30). Save writes
  * back to a user preset, so it is off on Init and the factory ones (nothing of
  * the user's to overwrite); Save as… always makes a new one.
  */

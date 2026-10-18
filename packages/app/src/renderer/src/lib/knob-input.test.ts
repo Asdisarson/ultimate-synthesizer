@@ -1,7 +1,8 @@
 import { getEngine, type ParamDef } from '@usyn/sc-core/engines'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   applyMove,
+  cancelOnBlur,
   DRAG_FULL_RANGE_PX,
   DragGesture,
   dragMove,
@@ -178,6 +179,70 @@ describe('DragGesture', () => {
     expect(drag.active).toBe(false)
     expect(drag.move(at(1, 50))).toBeNull()
     expect(drag.start(press(2, 10))).toBe(true)
+  })
+
+  // The panel holds a dragged param over main's echoes until the drag ends (#26):
+  // every way a drag can end must report it, or the param stays masked for good.
+  describe('reports every end of a drag, once', () => {
+    const setupEnds = () => {
+      const ends = vi.fn()
+      const drag = new DragGesture(ends)
+      drag.start(press(1, 100))
+      return { drag, ends }
+    }
+
+    it('on its own pointer’s release (pointerup / pointercancel / lost capture)', () => {
+      const { drag, ends } = setupEnds()
+      drag.end(1)
+      drag.end(1)
+      expect(ends).toHaveBeenCalledOnce()
+    })
+
+    it('on a move that arrives with the button already up (a release it never saw)', () => {
+      const { drag, ends } = setupEnds()
+      drag.move(at(1, 90))
+      expect(ends).not.toHaveBeenCalled()
+      drag.move(at(1, 80, 0))
+      drag.move(at(1, 70, 0))
+      expect(ends).toHaveBeenCalledOnce()
+    })
+
+    it('on cancel (window blur, unmount), whatever pointer holds it', () => {
+      const { drag, ends } = setupEnds()
+      drag.cancel()
+      drag.cancel()
+      expect(drag.active).toBe(false)
+      expect(ends).toHaveBeenCalledOnce()
+      // A move with the button still down after the cancel does not hold it again.
+      expect(drag.move(at(1, 50))).toBeNull()
+    })
+
+    it('not for another pointer’s release, nor when no drag runs', () => {
+      const { drag, ends } = setupEnds()
+      drag.end(2)
+      expect(ends).not.toHaveBeenCalled()
+      const idle = vi.fn()
+      const none = new DragGesture(idle)
+      none.end(1)
+      none.cancel()
+      none.move(at(1, 10, 0))
+      expect(idle).not.toHaveBeenCalled()
+    })
+  })
+})
+
+describe('cancelOnBlur', () => {
+  it('cancels when the window loses focus, until detached', () => {
+    const target = new EventTarget()
+    const cancel = vi.fn()
+    const detach = cancelOnBlur(target, cancel)
+    target.dispatchEvent(new Event('focus'))
+    expect(cancel).not.toHaveBeenCalled()
+    target.dispatchEvent(new Event('blur'))
+    expect(cancel).toHaveBeenCalledOnce()
+    detach()
+    target.dispatchEvent(new Event('blur'))
+    expect(cancel).toHaveBeenCalledOnce()
   })
 })
 

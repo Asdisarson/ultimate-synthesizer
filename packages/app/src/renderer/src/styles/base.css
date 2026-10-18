@@ -177,7 +177,24 @@ kbd {
   background: transparent;
 }
 
-/* Switch — a <button role="switch">, or a static span in the panel. */
+/* A count on a button (the Code toggle's unread errors). */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--radius-pill);
+  background: var(--danger);
+  color: var(--surface-0); /* dark ink: ≥ 4.5:1 on the danger fill, unlike white */
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+/* Switch — a <button role="switch">. */
 .switch {
   position: relative;
   display: inline-block;
@@ -236,6 +253,16 @@ kbd {
   font-size: var(--text-sm);
   font-weight: var(--weight-medium);
   line-height: 1.2;
+}
+
+button.segment {
+  border: 0;
+  background: transparent;
+  cursor: default;
+}
+
+button.segment:hover:not([data-selected="true"]) {
+  color: var(--text-primary);
 }
 
 .segment[data-selected="true"] {

@@ -5,8 +5,9 @@
  * control opts out of dragging in CSS.
  */
 import { type RefObject, useCallback, useRef, useState } from 'react'
-import { useInstrument } from '../state/app-stores.js'
+import { useErrorCount, useInstrument } from '../state/app-stores.js'
 import { selectStatus } from '../state/instrument.js'
+import { useRenderCount } from '../use-render-count.js'
 import type { AppSettings, AppUiState } from '../usyn-client.js'
 import { CodeIcon, LogoMark, PowerIcon, SlidersIcon, StopIcon } from './icons.js'
 import { MasterSection } from './MasterSection.js'
@@ -58,6 +59,47 @@ function Readouts() {
   )
 }
 
+/**
+ * The Code drawer toggle, with a badge counting the error lines posted while
+ * the drawer was shut — read here, so a post line re-renders this button alone.
+ * Opening the drawer marks them read.
+ */
+function CodeToggle({
+  open,
+  buttonRef,
+  onToggle,
+}: {
+  open: boolean
+  buttonRef: RefObject<HTMLButtonElement | null>
+  onToggle: () => void
+}) {
+  const errors = useErrorCount()
+  // How many the user has seen: all of them while the drawer is open.
+  const [seen, setSeen] = useState(0)
+  if (open && seen !== errors) setSeen(errors)
+  const unread = open ? 0 : Math.max(0, errors - seen)
+  const unreadText = `${unread} unread ${unread === 1 ? 'error' : 'errors'}`
+  return (
+    <button
+      ref={buttonRef}
+      type="button"
+      className="button"
+      aria-pressed={open}
+      title={unread > 0 ? `${unreadText} in the post window` : undefined}
+      onClick={onToggle}
+    >
+      <CodeIcon />
+      Code
+      {unread > 0 && (
+        <span className="badge">
+          <span aria-hidden="true">{unread > 99 ? '99+' : unread}</span>
+          <span className="visually-hidden">, {unreadText}</span>
+        </span>
+      )}
+    </button>
+  )
+}
+
 export interface HeaderProps {
   uiState: AppUiState
   busy: boolean
@@ -73,6 +115,7 @@ export interface HeaderProps {
 }
 
 export function Header(props: HeaderProps) {
+  useRenderCount('header')
   const { uiState, busy } = props
   const [settingsOpen, setSettingsOpen] = useState(false)
   const settingsButton = useRef<HTMLButtonElement>(null)
@@ -129,16 +172,11 @@ export function Header(props: HeaderProps) {
         <span className="header-divider" aria-hidden="true" />
 
         <div className="header-group">
-          <button
-            ref={props.codeButton}
-            type="button"
-            className="button"
-            aria-pressed={props.codeOpen}
-            onClick={props.onToggleCode}
-          >
-            <CodeIcon />
-            Code
-          </button>
+          <CodeToggle
+            open={props.codeOpen}
+            buttonRef={props.codeButton}
+            onToggle={props.onToggleCode}
+          />
           <div className="popover-anchor">
             <button
               ref={settingsButton}

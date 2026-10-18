@@ -19,7 +19,7 @@
  * `ui` naming it, or a refusal); then main's value shows again.
  */
 import type { RackState, RackVoice, ServerStatus } from '@usyn/sc-core'
-import type { EngineId } from '@usyn/sc-core/engines'
+import { ENGINE_IDS, type EngineId } from '@usyn/sc-core/engines'
 import type { AppUiState, SequencedEvent, UiSnapshot } from '../../../shared/ipc-contract.js'
 import { shareEqual } from './share.js'
 
@@ -194,6 +194,56 @@ export const selectApp = (state: InstrumentState): AppUiState => state.app
 export const selectActiveEngine = (state: InstrumentState): EngineId => state.activeEngine
 export const selectStatus = (state: InstrumentState): ServerStatus | null => state.status
 export const selectVoices = (state: InstrumentState): readonly RackVoice[] => state.voices
+
+/** The mod wheel, 0..1, as main holds it (0 before the snapshot). */
+export const selectMod = (state: InstrumentState): number => state.rack?.mod ?? 0
+
+/**
+ * Memoize a selector over the voice set: it recomputes only when a voices
+ * event replaced the set, and hands back its last value while that equals it.
+ */
+function voicesSelector<T>(
+  compute: (voices: readonly RackVoice[]) => T,
+): (state: InstrumentState) => T {
+  let lastVoices: readonly RackVoice[] | undefined
+  let last: T | undefined
+  return (state) => {
+    if (state.voices !== lastVoices || last === undefined) {
+      lastVoices = state.voices
+      last = shareEqual(last, compute(state.voices))
+    }
+    return last
+  }
+}
+
+/**
+ * Every engine with a voice still sounding — held, sustained, or ringing out
+ * after its release — in rail order. The rail dots the ones not active: an
+ * engine switched away from while its notes ring out.
+ */
+export function ringingEnginesSelector(): (state: InstrumentState) => readonly EngineId[] {
+  return voicesSelector((voices) => {
+    const ringing = new Set(voices.map((voice) => voice.engine))
+    return ENGINE_IDS.filter((id) => ringing.has(id))
+  })
+}
+
+/** The notes the keyboard strip lights: held ones (filled) and pedal-sustained ones (outlined). */
+export interface KeyboardNotes {
+  readonly held: readonly number[]
+  readonly sustained: readonly number[]
+}
+
+export function keyboardNotesSelector(): (state: InstrumentState) => KeyboardNotes {
+  return voicesSelector((voices) => {
+    const notesIn = (state: RackVoice['state']) =>
+      new Set(voices.filter((voice) => voice.state === state).map((voice) => voice.note))
+    const held = notesIn('held')
+    const sustained = [...notesIn('sustained')].filter((note) => !held.has(note))
+    const sorted = (notes: Iterable<number>) => [...notes].sort((a, b) => a - b)
+    return { held: sorted(held), sustained: sorted(sustained) }
+  })
+}
 
 /** A param as the window shows it: its local value, else main's; undefined before the snapshot. */
 export function selectParam(

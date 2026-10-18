@@ -9,6 +9,8 @@ import { useMemo } from 'react'
 import { QWERTY_OCTAVE_MAX, QWERTY_OCTAVE_MIN } from '../../../shared/ipc-contract.js'
 import { isBlackKey, pianoKeys, typingLabels } from '../lib/keyboard.js'
 import { noteName } from '../lib/param-display.js'
+import { useInstrument } from '../state/app-stores.js'
+import { keyboardNotesSelector } from '../state/instrument.js'
 
 /** C2–C7: the 61 keys of a common controller. */
 const LOW = 36
@@ -21,17 +23,18 @@ function whiteIndexOf(midi: number): number {
   return KEYS.find((key) => key.midi === midi)?.x ?? 0
 }
 
+/** The window has one strip: one memoized selector for it. */
+const selectNotes = keyboardNotesSelector()
+
+/** The lit notes come from the voices main reports — typing, MIDI, Claude — read here alone. */
 export function KeyboardStrip({
   octave,
-  held,
-  sustained,
   onOctave,
 }: {
   octave: number
-  held: readonly number[]
-  sustained: readonly number[]
   onOctave: (octave: number) => void
 }) {
+  const { held, sustained } = useInstrument(selectNotes)
   const labels = useMemo(() => typingLabels(octave), [octave])
   const typingLow = (octave + 1) * 12
   const typingHigh = typingLow + 16

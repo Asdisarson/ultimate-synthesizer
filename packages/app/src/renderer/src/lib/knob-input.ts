@@ -127,6 +127,12 @@ const PRIMARY_BUTTONS_BIT = 1
  */
 export class DragGesture {
   #drag: { readonly pointerId: number; lastY: number } | null = null
+  readonly #onEnd: () => void
+
+  /** `onEnd` runs once whenever a running drag ends, however it ends. */
+  constructor(onEnd: () => void = () => {}) {
+    this.#onEnd = onEnd
+  }
 
   get active(): boolean {
     return this.#drag !== null
@@ -144,7 +150,7 @@ export class DragGesture {
     const drag = this.#drag
     if (!drag || drag.pointerId !== event.pointerId) return null
     if ((event.buttons & PRIMARY_BUTTONS_BIT) === 0) {
-      this.#drag = null
+      this.cancel()
       return null
     }
     const dy = event.clientY - drag.lastY
@@ -154,8 +160,24 @@ export class DragGesture {
 
   /** Ends the drag — only when `pointerId` is the pointer that started it. */
   end(pointerId: number): void {
-    if (this.#drag?.pointerId === pointerId) this.#drag = null
+    if (this.#drag?.pointerId === pointerId) this.cancel()
   }
+
+  /** Ends whatever drag runs (the window lost focus, the knob went away). */
+  cancel(): void {
+    if (!this.#drag) return
+    this.#drag = null
+    this.#onEnd()
+  }
+}
+
+/**
+ * Run `cancel` when `target` (the window) loses focus: the pointerup of a drag
+ * let go outside the app, or under a dialog, may never arrive. Returns the detach.
+ */
+export function cancelOnBlur(target: EventTarget, cancel: () => void): () => void {
+  target.addEventListener('blur', cancel)
+  return () => target.removeEventListener('blur', cancel)
 }
 
 /**

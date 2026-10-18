@@ -1,18 +1,26 @@
 import type { EngineDef, EngineId } from '@usyn/sc-core/engines'
+import { useInstrument } from '../state/app-stores.js'
+import { ringingEnginesSelector } from '../state/instrument.js'
 import { EngineGlyph } from './icons.js'
 
-/** The seven engines in catalog order; one is active, and a dot marks any still ringing out. */
+/** The window has one rail: one memoized selector for it. */
+const selectRinging = ringingEnginesSelector()
+
+/**
+ * The seven engines in catalog order; one is active, and a dot marks any
+ * other with notes still sounding — held, or ringing out after a switch. The
+ * rail reads the voices itself, so a voice change re-renders it alone.
+ */
 export function EngineRail({
   engines,
   active,
-  ringing,
   onSelect,
 }: {
   engines: readonly EngineDef[]
   active: EngineId
-  ringing: readonly EngineId[]
   onSelect: (id: EngineId) => void
 }) {
+  const ringing = useInstrument(selectRinging)
   return (
     <nav className="rail" aria-label="Engines">
       <h2 className="rail-heading">Engines</h2>

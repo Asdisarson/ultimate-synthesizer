@@ -26,7 +26,7 @@ export const mirror = createMirrorStores()
 export const inputStore = createStore<InputState>(INITIAL_INPUT_STATE)
 export const inputActions = createInputActions(inputStore, usyn)
 
-/** Knob edits: shown at once, sent to main at most once per frame (for the knob ticket to wire). */
+/** Knob edits: shown at once, sent to main at most once per frame (the engine panel's controls). */
 export const paramEditor = createParamEditor(mirror.instrument, (cmd) => usyn.engine(cmd))
 
 /** The typing octave now, read outside React (musical typing's key handlers). */
@@ -48,6 +48,11 @@ export function useMeterFrame(): MeterFrame | null {
 
 export function useLogLines(): readonly string[] {
   return useStore(mirror.log, itself)
+}
+
+/** How many error lines the window has seen in the post log (the Code button's badge). */
+export function useErrorCount(): number {
+  return useStore(mirror.errors, itself)
 }
 
 /** Mirror main into the stores and read the settings — once, before the first render. */

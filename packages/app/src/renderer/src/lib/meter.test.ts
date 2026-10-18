@@ -1,5 +1,19 @@
 import { describe, expect, it } from 'vitest'
-import { formatDb, meterPosition } from './meter.js'
+import { faderFill, formatDb, MASTER_MAX_DB, MASTER_MIN_DB, meterPosition } from './meter.js'
+
+describe('the master fader', () => {
+  it('spans main’s master range, −90…+6 dB', () => {
+    expect([MASTER_MIN_DB, MASTER_MAX_DB]).toEqual([-90, 6])
+  })
+
+  it('faderFill: how much of the track the fader fills, 0..1, clamped', () => {
+    expect(faderFill(-90)).toBe(0)
+    expect(faderFill(6)).toBe(1)
+    expect(faderFill(-42)).toBe(0.5)
+    expect(faderFill(-200)).toBe(0)
+    expect(faderFill(20)).toBe(1)
+  })
+})
 
 describe('meterPosition', () => {
   it('maps −60…+6 dBFS onto 0..1', () => {

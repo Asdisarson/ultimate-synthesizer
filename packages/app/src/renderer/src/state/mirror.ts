@@ -4,9 +4,13 @@
  *   meter       the 20 Hz meter frames — their own store, so a frame re-renders
  *               the meter bars and nothing else (the knob tree never hears of it)
  *   log         the post window's last LOG_LINES lines, oldest dropped first
+ *   errors      how many error lines the window has seen (the Code button's
+ *               unread badge counts from it) — kept apart from the ring, which
+ *               drops lines and is replaced whole by a snapshot
  */
 import type { MeterFrame } from '@usyn/sc-core'
 import { SNAPSHOT_POST_LINES } from '../../../shared/ipc-contract.js'
+import { countErrorLines, isErrorLine } from '../post-log.js'
 import {
   applyEvent,
   applySnapshot,
@@ -23,6 +27,7 @@ export interface MirrorStores {
   readonly instrument: Store<InstrumentState>
   readonly meter: Store<MeterFrame | null>
   readonly log: Store<readonly string[]>
+  readonly errors: Store<number>
 }
 
 export function createMirrorStores(): MirrorStores {
@@ -30,6 +35,7 @@ export function createMirrorStores(): MirrorStores {
     instrument: createStore(INITIAL_INSTRUMENT_STATE),
     meter: createStore<MeterFrame | null>(null),
     log: createStore<readonly string[]>([]),
+    errors: createStore(0),
   }
 }
 
@@ -39,6 +45,7 @@ export function storesTarget(stores: MirrorStores): SyncTarget {
     snapshot(snapshot) {
       stores.instrument.update((state) => applySnapshot(state, snapshot))
       stores.log.set(snapshot.postLog.slice(-LOG_LINES))
+      stores.errors.set(countErrorLines(snapshot.postLog))
       if (!snapshot.state.booted) stores.meter.set(null)
     },
     event(event) {
@@ -48,6 +55,7 @@ export function storesTarget(stores: MirrorStores): SyncTarget {
           return
         case 'post':
           stores.log.update((lines) => [...lines.slice(1 - LOG_LINES), event.line])
+          if (isErrorLine(event.line)) stores.errors.update((count) => count + 1)
           return
         default:
           stores.instrument.update((state) => applyEvent(state, event))

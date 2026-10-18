@@ -1,21 +1,9 @@
 /**
- * Static stand-ins for the live state later tickets wire up — held notes, a
- * ringing engine, the mod wheel, the loaded sample — so the look prototype
- * (#13) shows every element in a realistic state. The engines and their params
- * are NOT faked: they come from the real catalog (`@usyn/sc-core/engines`).
- * Remove with "Live engine panel + header" (#27) and its siblings.
+ * The last static stand-in from the look prototype (#13): the loaded sample
+ * the sampler and granular panels draw. Everything else the prototype faked —
+ * held notes, the ringing dot, the mod wheel — is live since "Live engine
+ * panel + header" (#27). Remove with the sampler ticket, which loads samples.
  */
-import type { EngineId } from '@usyn/sc-core/engines'
-
-/** An engine switched away from while its notes still ring out (rail dot). */
-export const FIXTURE_RINGING: readonly EngineId[] = ['fm']
-
-/** Notes held now (typing / MIDI) and notes kept by the sustain pedal (drawn outlined). */
-export const FIXTURE_HELD_NOTES: readonly number[] = [60, 64, 67]
-export const FIXTURE_SUSTAINED_NOTES: readonly number[] = [48]
-
-/** Mod-wheel position, 0..1. */
-export const FIXTURE_MOD_WHEEL = 0.35
 
 export interface SampleInfo {
   readonly name: string

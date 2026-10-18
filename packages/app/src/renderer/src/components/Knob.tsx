@@ -2,7 +2,12 @@
  * The interactive knob: the approved KnobFace inside a `role="slider"` box the
  * size of the face. It holds no value of its own — every gesture reports the
  * next value (clamped, on the param's step grid) through `onChange`, and only
- * when it differs from `value`. lib/knob-input.ts has the gesture math:
+ * when it differs from `value`. A drag's moves report `held`, then
+ * `onRelease` once, however the drag ends: pointerup, pointercancel, lost
+ * capture, a move with the button already up, the window losing focus, or the
+ * knob unmounting mid-drag (an MCP select swaps the panel) — a release it
+ * missed would hold the param over main's values for good (#26).
+ * lib/knob-input.ts has the gesture math:
  *
  *   drag      pointer-captured vertical drag, the full range in 200 px; one
  *             pointer at a time, and a move with the button up ends it
@@ -22,7 +27,14 @@ import {
   useRef,
   useState,
 } from 'react'
-import { applyMove, DragGesture, keyMove, NormTracker, wheelMove } from '../lib/knob-input.js'
+import {
+  applyMove,
+  cancelOnBlur,
+  DragGesture,
+  keyMove,
+  NormTracker,
+  wheelMove,
+} from '../lib/knob-input.js'
 import { zeroNorm } from '../lib/param-display.js'
 import { quantize, toNorm } from '../lib/param-math.js'
 import { KnobFace, type KnobFaceProps } from './KnobFace.js'
@@ -34,30 +46,44 @@ export interface KnobProps {
   readonly valueText: string
   /** The id of the element naming the knob (its label). */
   readonly labelledBy: string
-  readonly onChange: (value: number) => void
+  /** `held`: a drag moved it and holds it until `onRelease`; else a one-off (wheel, key, reset). */
+  readonly onChange: (value: number, held: boolean) => void
+  /** The drag that moved it ended. */
+  readonly onRelease?: () => void
   readonly mod?: KnobFaceProps['mod']
 }
 
-export function Knob({ param, value, valueText, labelledBy, onChange, mod }: KnobProps) {
+export function Knob({ param, value, valueText, labelledBy, onChange, onRelease, mod }: KnobProps) {
   const box = useRef<HTMLDivElement>(null)
   const tracker = useMemo(() => new NormTracker(param), [param])
-  // State, not a memo: React may drop a memo, and the gesture must live as long as the knob.
-  const [drag] = useState(() => new DragGesture())
 
   // Handlers read the props through this: the wheel listener is attached once,
   // and wheel / pointer events can arrive faster than React re-renders.
-  const latest = useRef({ value, onChange, tracker })
+  const latest = useRef({ value, onChange, onRelease, tracker })
   useLayoutEffect(() => {
-    latest.current = { value, onChange, tracker }
+    latest.current = { value, onChange, onRelease, tracker }
   })
 
-  const report = useCallback((next: number) => {
+  // State, not a memo: React may drop a memo, and the gesture must live as long as the knob.
+  const [drag] = useState(() => new DragGesture(() => latest.current.onRelease?.()))
+
+  const report = useCallback((next: number, held = false) => {
     const now = latest.current
     if (next === now.value) return
     // Until the parent re-renders, the next event builds on this value, not a stale prop.
     now.value = next
-    now.onChange(next)
+    now.onChange(next, held)
   }, [])
+
+  // The ends of a drag the knob's own pointer events can't see: the window
+  // losing focus (a pointerup outside it, or under a dialog), and unmounting.
+  useEffect(() => {
+    const detach = cancelOnBlur(window, () => drag.cancel())
+    return () => {
+      detach()
+      drag.cancel()
+    }
+  }, [drag])
 
   useEffect(() => {
     const element = box.current
@@ -82,7 +108,7 @@ export function Knob({ param, value, valueText, labelledBy, onChange, mod }: Kno
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
     const by = drag.move(event)
     if (!by) return
-    report(tracker.move(latest.current.value, by))
+    report(tracker.move(latest.current.value, by), true)
   }
 
   const endDrag = (event: PointerEvent<HTMLDivElement>) => drag.end(event.pointerId)

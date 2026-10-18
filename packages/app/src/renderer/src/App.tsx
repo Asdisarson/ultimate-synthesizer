@@ -6,30 +6,28 @@ import { EngineRail } from './components/EngineRail.js'
 import { Header } from './components/Header.js'
 import { KeyboardStrip } from './components/KeyboardStrip.js'
 import { handBackFocus, useDismissLayer } from './components/use-dismiss-layer.js'
-import {
-  FIXTURE_HELD_NOTES,
-  FIXTURE_RINGING,
-  FIXTURE_SUSTAINED_NOTES,
-} from './dev/fixture-state.js'
 import { useMusicalTyping } from './input/use-musical-typing.js'
 import { inputActions, readTypingOctave, useInput, useInstrument } from './state/app-stores.js'
 import { selectSettings, selectTypingOctave } from './state/input.js'
 import { selectActiveEngine, selectApp } from './state/instrument.js'
+import { useRenderCount } from './use-render-count.js'
 import { usyn } from './usyn-client.js'
 
 /**
  * The instrument-first shell (D1): header, engine rail, engine panel, keyboard
- * strip, and the Code drawer. Engines, params and presets come from the real
- * catalog; held notes, the ringing dot, the mod wheel and the sample are static
- * fixtures until their tickets wire them (see dev/fixture-state.ts). The
+ * strip, and the Code drawer — the live instrument. Engines, params and
+ * presets come from the real catalog; the knobs, the ringing dots, the mod
+ * wheel and the lit keys from main's mirror. Only the sampler's loaded sample
+ * is still a fixture (dev/fixture-state.ts) until the sampler ticket. The
  * computer keyboard plays the rail's engine (musical typing).
  *
  * What main holds comes from the stores (state/app-stores.ts), which mirror
  * every change whoever made it; App reads only the slow slices (app state,
- * active engine, settings). Meters, readouts and the post log read their own
- * stores, so their updates re-render them alone.
+ * active engine, settings). The panel, rail, strip, meters, readouts, error
+ * badge and post log read their own slices, so their updates re-render them alone.
  */
 export function App() {
+  useRenderCount('app')
   const uiState = useInstrument(selectApp)
   // The rack's own report: what typing, MIDI and the MCP play right now.
   const engineId = useInstrument(selectActiveEngine)
@@ -84,12 +82,7 @@ export function App() {
         onAutoBoot={(on) => void inputActions.setAutoBoot(on)}
       />
       <div className="workspace">
-        <EngineRail
-          engines={ENGINES}
-          active={engineId}
-          ringing={FIXTURE_RINGING}
-          onSelect={selectEngine}
-        />
+        <EngineRail engines={ENGINES} active={engineId} onSelect={selectEngine} />
         {/* The drawer is a sheet over the panel: the covered panel is dimmed and inert,
             so Tab can't land on controls behind it. Musical typing stays global. */}
         <main className="panel-area" inert={codeOpen}>
@@ -105,12 +98,7 @@ export function App() {
           onLeaveEditor={() => codeButton.current?.focus()}
         />
       </div>
-      <KeyboardStrip
-        octave={typingOctave}
-        held={FIXTURE_HELD_NOTES}
-        sustained={FIXTURE_SUSTAINED_NOTES}
-        onOctave={inputActions.setOctave}
-      />
+      <KeyboardStrip octave={typingOctave} onOctave={inputActions.setOctave} />
     </div>
   )
 }

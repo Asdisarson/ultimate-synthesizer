@@ -93,6 +93,25 @@ describe('storesTarget', () => {
     expect(stores.meter.getState()).toBeNull()
   })
 
+  it('counts the error lines the window has seen — the snapshot’s, then each new one — however the ring rotates', () => {
+    const stores = createMirrorStores()
+    const target = storesTarget(stores)
+    target.snapshot(snapshot({ postLog: ['booting', 'ERROR: early', 'ready'] }))
+    expect(stores.errors.getState()).toBe(1)
+
+    const listener = vi.fn()
+    stores.errors.subscribe(listener)
+    let seq = 4
+    target.event({ kind: 'post', line: 'fine', seq: seq++ })
+    expect(listener).not.toHaveBeenCalled()
+    target.event({ kind: 'post', line: '[usyn] boot failed: x', seq: seq++ })
+    // Past the ring's size: the count keeps climbing while the oldest lines go.
+    for (let i = 0; i < LOG_LINES; i += 1) {
+      target.event({ kind: 'post', line: `ERROR: ${i}`, seq: seq++ })
+    }
+    expect(stores.errors.getState()).toBe(2 + LOG_LINES)
+  })
+
   it('hands every other event to the instrument reducer', () => {
     const { stores, target } = setup()
     const events: SequencedEvent[] = [

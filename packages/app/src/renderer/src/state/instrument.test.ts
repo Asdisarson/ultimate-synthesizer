@@ -13,12 +13,15 @@ import {
   engineParamsSelector,
   INITIAL_INSTRUMENT_STATE,
   type InstrumentState,
+  keyboardNotesSelector,
   paramKey,
   paramsFailed,
   paramsSent,
   releaseParam,
+  ringingEnginesSelector,
   selectActiveEngine,
   selectApp,
+  selectMod,
   selectParam,
 } from './instrument.js'
 
@@ -381,5 +384,77 @@ describe('selectors', () => {
     )
     state = applyEvent(state, at(12, uiEcho(900)))
     expect(subtractive(state)).toBe(state.rack?.params.subtractive)
+  })
+})
+
+describe('live panel selectors (#27)', () => {
+  const voice = (
+    engine: RackVoice['engine'],
+    note: number,
+    state: RackVoice['state'],
+  ): RackVoice => ({ engine, nodeId: 1_500_000_000 + note, source: 'typing', note, state })
+  const withVoices = (seq: number, voices: readonly RackVoice[], from = synced(10)) =>
+    applyEvent(from, at(seq, { kind: 'voices', voices }))
+
+  it('ringingEnginesSelector: every engine with a voice still sounding, in rail order', () => {
+    const ringing = ringingEnginesSelector()
+    expect(ringing(synced(10))).toEqual([])
+    const state = withVoices(11, [
+      voice('physical', 60, 'released'),
+      voice('fm', 62, 'held'),
+      voice('fm', 64, 'sustained'),
+      voice('subtractive', 65, 'stolen'),
+    ])
+    expect(ringing(state)).toEqual(['subtractive', 'fm', 'physical'])
+  })
+
+  it('ringingEnginesSelector hands back the same array until the set of ringing engines changes', () => {
+    const ringing = ringingEnginesSelector()
+    let state = withVoices(11, [voice('fm', 62, 'held')])
+    const first = ringing(state)
+    expect(ringing(state)).toBe(first)
+    // Another voice on the same engine, or a knob event: the same engines ring.
+    state = withVoices(12, [voice('fm', 62, 'released'), voice('fm', 67, 'held')], state)
+    expect(ringing(state)).toBe(first)
+    state = applyEvent(state, at(13, cutoffIs(500)))
+    expect(ringing(state)).toBe(first)
+    expect(ringing(withVoices(14, [], state))).toEqual([])
+  })
+
+  it('keyboardNotesSelector: held notes filled, pedal-sustained ones outlined, sorted, once each', () => {
+    const notes = keyboardNotesSelector()
+    expect(notes(synced(10))).toEqual({ held: [], sustained: [] })
+    const state = withVoices(11, [
+      voice('fm', 67, 'held'),
+      voice('subtractive', 60, 'held'),
+      { ...voice('subtractive', 60, 'held'), nodeId: 1 },
+      voice('fm', 48, 'sustained'),
+      // A note held again while its last voice still sustains shows as held.
+      voice('fm', 67, 'sustained'),
+      voice('fm', 72, 'released'),
+      voice('fm', 74, 'stolen'),
+    ])
+    expect(notes(state)).toEqual({ held: [60, 67], sustained: [48] })
+  })
+
+  it('keyboardNotesSelector hands back the same value until the lit notes change', () => {
+    const notes = keyboardNotesSelector()
+    let state = withVoices(11, [voice('fm', 60, 'held')])
+    const first = notes(state)
+    expect(notes(state)).toBe(first)
+    state = withVoices(12, [voice('fm', 60, 'held'), voice('fm', 61, 'released')], state)
+    expect(notes(state)).toBe(first)
+    expect(notes(withVoices(13, [voice('fm', 60, 'sustained')], state))).toEqual({
+      held: [],
+      sustained: [60],
+    })
+  })
+
+  it('selectMod: the mod wheel as main holds it, 0 before the snapshot', () => {
+    expect(selectMod(INITIAL_INSTRUMENT_STATE)).toBe(0)
+    const moved = rackState((s) => {
+      ;(s as { mod: number }).mod = 0.4
+    })
+    expect(selectMod(synced(10, { engine: moved }))).toBe(0.4)
   })
 })

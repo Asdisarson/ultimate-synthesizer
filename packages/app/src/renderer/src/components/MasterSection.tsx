@@ -4,7 +4,7 @@
  * read the meter store themselves: a 20 Hz frame re-renders the bars, nothing else.
  */
 import type { CSSProperties } from 'react'
-import { formatDb, meterPosition } from '../lib/meter.js'
+import { faderFill, formatDb, MASTER_MAX_DB, MASTER_MIN_DB, meterPosition } from '../lib/meter.js'
 import { useMeterFrame } from '../state/app-stores.js'
 import { useRenderCount } from '../use-render-count.js'
 
@@ -26,13 +26,13 @@ export function MasterSection({
         id="master-volume"
         className="fader"
         type="range"
-        min={-60}
-        max={6}
+        min={MASTER_MIN_DB}
+        max={MASTER_MAX_DB}
         step={0.5}
         value={db}
         aria-valuetext={formatDb(db)}
         disabled={disabled}
-        style={{ '--fill': `${((db + 60) / 66) * 100}%` } as CSSProperties}
+        style={{ '--fill': `${faderFill(db) * 100}%` } as CSSProperties}
         onChange={(event) => onChange(Number(event.target.value))}
       />
       <span className="master-value">{formatDb(db)}</span>
