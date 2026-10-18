@@ -3,7 +3,7 @@ import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { ScSession, type SessionState } from './session.js'
+import { isPidAlive, ScSession, type SessionState } from './session.js'
 
 let dir: string
 
@@ -63,6 +63,19 @@ setTimeout(() => process.exit(0), 30_000)
 function shQuote(value: string): string {
   return `'${value.replaceAll("'", `'\\''`)}'`
 }
+
+describe('isPidAlive', () => {
+  // kill(2) reads 0 as "my process group" and -1 as "every process I may
+  // signal": `kill -0` succeeds on both, and the SIGKILL dispose() sends next
+  // once ended every process the user owned (a fake sclang's pid -1).
+  it.each([-1, 0, 1, -process.pid, 1.5, Number.NaN])('never calls %s one live process', (pid) => {
+    expect(isPidAlive(pid)).toBe(false)
+  })
+
+  it('still sees a live process', () => {
+    expect(isPidAlive(process.pid)).toBe(true)
+  })
+})
 
 describe('ScSession OSC drop log', () => {
   it('posts a dropped-OSC line for a garbage datagram on its socket', async () => {

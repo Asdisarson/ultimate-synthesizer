@@ -670,12 +670,15 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     const [serverPort, scsynthPid, masterNodeId] = ready.map(numberValue)
     // Never adopt a scsynth this boot didn't start: sclang must report the one
     // it started, alive, on the port this session leased.
-    if (serverPort === undefined) {
+    if (serverPort === undefined || serverPort !== this.#scsynthPort) {
       throw new Error(
         `sclang booted scsynth on port ${serverPort}, not its leased ${this.#scsynthPort}`,
       )
     }
-    if (scsynthPid === undefined) {
+    // A pid ≤ 0 is not a process: dispose() would SIGKILL a process group (0) or
+    // every process the user owns (-1, sclang's "lost track of it"). A gone pid
+    // is nothing of its own either.
+    if (scsynthPid === undefined || !isPidAlive(scsynthPid)) {
       throw new Error(`sclang reported no scsynth process of its own (pid ${scsynthPid})`)
     }
     this.#scsynthPid = scsynthPid
@@ -1022,7 +1025,13 @@ function numberValue(arg: TaggedOscArg): number | undefined {
   return typeof arg.value === 'number' ? arg.value : undefined
 }
 
+/**
+ * Whether `pid` names one live process. Pids ≤ 1 never do here: kill(2) reads 0
+ * as "my process group" and -1 as "every process I may signal" (so `kill -0`
+ * succeeds and a follow-up SIGKILL ends the user's whole session), and 1 is launchd.
+ */
 export function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 1) return false
   try {
     process.kill(pid, 0)
     return true

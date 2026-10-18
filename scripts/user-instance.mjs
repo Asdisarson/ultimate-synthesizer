@@ -15,6 +15,9 @@ import { readFile, stat } from 'node:fs/promises'
 
 /** pid alive? EPERM means it exists but belongs to someone else — still alive. */
 export function pidAlive(pid) {
+  // ≤ 1 is never one process: kill(2) reads 0 as our group and -1 as every
+  // process we own, so a SIGKILL that follows would end the whole session.
+  if (!Number.isInteger(pid) || pid <= 1) return false
   try {
     process.kill(pid, 0)
     return true

@@ -440,6 +440,8 @@ async function singletonLockPid(path) {
 }
 
 function signal(pid, name) {
+  // ≤ 1 would signal a process group (0) or every process we own (-1).
+  if (!Number.isInteger(pid) || pid <= 1) return false
   try {
     process.kill(pid, name)
     return true
