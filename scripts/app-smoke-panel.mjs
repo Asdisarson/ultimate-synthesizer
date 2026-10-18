@@ -25,17 +25,18 @@
  */
 import { getEngine, presetParams } from '@usyn/sc-core/engines'
 
-const KNOB = (param) => `document.querySelector('.engine-panel [data-param="${param}"] .knob')`
-const RAIL = (label) =>
+export const KNOB = (param) =>
+  `document.querySelector('.engine-panel [data-param="${param}"] .knob')`
+export const RAIL = (label) =>
   `[...document.querySelectorAll('.rail-item')].find((el) => el.querySelector('.rail-label')?.textContent === '${label}')`
 const ACTIVE = `document.querySelector('.rail-item[aria-current="true"] .rail-label')?.textContent`
-const TITLE = `document.querySelector('#engine-title')?.textContent`
+export const TITLE = `document.querySelector('#engine-title')?.textContent`
 const TIMEOUT_MS = 10_000
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /** Poll a page expression until it is truthy: its value, or null at the deadline. */
-async function waitFor(app, expression, timeoutMs = TIMEOUT_MS) {
+export async function waitFor(app, expression, timeoutMs = TIMEOUT_MS) {
   const deadline = Date.now() + timeoutMs
   for (;;) {
     const value = await app.eval(expression)
@@ -45,7 +46,7 @@ async function waitFor(app, expression, timeoutMs = TIMEOUT_MS) {
   }
 }
 
-async function until(predicate, timeoutMs = TIMEOUT_MS) {
+export async function until(predicate, timeoutMs = TIMEOUT_MS) {
   const deadline = Date.now() + timeoutMs
   for (;;) {
     if (await predicate()) return true
@@ -62,7 +63,7 @@ async function centerOf(app, element) {
   })()`)
 }
 
-async function click(app, element) {
+export async function click(app, element) {
   const at = await centerOf(app, element)
   if (!at) throw new Error(`nothing to click: ${element}`)
   await app.mouse({ type: 'mouseMoved', ...at })
@@ -71,17 +72,17 @@ async function click(app, element) {
 }
 
 /**
- * Pick `name` in a select as the mouse does: a real click on it (which
+ * Pick the option of value `value` in a select as the mouse does: a real click on it (which
  * focuses it, as a pick leaves it), then the choice as its popup delivers it —
  * the value set and a `change`. The popup itself is a native menu on macOS,
  * which CDP's input events can't reach (verified: arrows and Enter sent after
  * the click don't change the value), so that one step is synthesized.
  */
-async function pickWithMouse(app, select, name) {
+export async function pickWithMouse(app, select, value) {
   await click(app, select)
   await app.eval(`(() => {
     const select = ${select}
-    select.value = ${JSON.stringify(name)}
+    select.value = ${JSON.stringify(value)}
     select.dispatchEvent(new Event('change', { bubbles: true }))
   })()`)
 }
@@ -228,7 +229,7 @@ export async function driveLivePanel(app, client) {
     await client.request('engine', { op: 'presets', action: 'load', engine: 'fm', name: bell.name })
     const loaded = await waitFor(
       app,
-      `document.querySelector('.preset-select select')?.value === ${JSON.stringify(bell.name)} &&
+      `document.querySelector('.preset-select select')?.value === ${JSON.stringify(`preset:${bell.name}`)} &&
         ${KNOB('index')}?.getAttribute('aria-valuenow') === '${bellIndex}'`,
     )
     check(
@@ -248,11 +249,11 @@ export async function driveLivePanel(app, client) {
     const isPick = async () => {
       const params = await fmParams()
       return (
-        (await app.eval(`${SELECT}?.value`)) === pick.name &&
+        (await app.eval(`${SELECT}?.value`)) === `preset:${pick.name}` &&
         fm.params.every((param) => params?.[param.id] === pickParams[param.id])
       )
     }
-    await pickWithMouse(app, SELECT, pick.name)
+    await pickWithMouse(app, SELECT, `preset:${pick.name}`)
     const pickLoaded = await until(isPick)
     const letGoFocus = await app.eval(`document.activeElement !== ${SELECT}`)
     await app.key('KeyI', 'press')
@@ -306,11 +307,7 @@ export async function driveLivePanel(app, client) {
   } finally {
     await client.request('engine', { op: 'mod', value: 0 })
     await client.request('engine', { op: 'setParams', engine: 'physical', params: { model: 0 } })
-    await client.request('engine', {
-      op: 'setParams',
-      engine: 'fm',
-      params: Object.fromEntries(fm.params.map((param) => [param.id, param.default])),
-    })
+    await client.request('engine', { op: 'presets', action: 'init', engine: 'fm' })
     await client.request('engine', { op: 'select', engine: 'subtractive' })
     await waitFor(app, `${TITLE} === 'Subtractive'`)
   }

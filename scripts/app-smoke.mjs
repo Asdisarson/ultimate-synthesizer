@@ -32,6 +32,17 @@
  *                  quit must be on disk afterwards: with no SC to dispose, the
  *                  app exits well inside the settings writer's 250 ms debounce,
  *                  so only will-quit's flush saves it.
+ *                  The preset bar (app-smoke-presets.mjs): Init after a preset
+ *                  and one edit never reads the old preset; Save as… with real
+ *                  keys + Enter, a refused factory name, a replace confirm,
+ *                  Save overwriting, Save on a factory preset opening Save
+ *                  as, and a two-step Delete.
+ *   presets        USYN_NO_AUTOBOOT=1, #30's acceptance: Save as… on FM, Index
+ *                  turned past it, a quit inside the store's debounce, then a
+ *                  relaunch into the same support dir: the page is back on FM
+ *                  with the preset selected and listed, the last Index and the
+ *                  dirty dot. The user's own state.json / presets.json must be
+ *                  untouched by the whole run.
  *   auto-boot      USYN_NO_AUTOBOOT=0. SC boots on launch with no click and the
  *                  header's session pill reaches data-state "ready", reading
  *                  "Ready"; a note sent over sc:engine becomes a voice (held,
@@ -79,7 +90,7 @@
  */
 import { execFile } from 'node:child_process'
 import { existsSync, watch } from 'node:fs'
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -94,7 +105,16 @@ import {
   teardownInstance,
 } from './app-instance.mjs'
 import { driveKnob } from './app-smoke-knob.mjs'
-import { driveLivePanel } from './app-smoke-panel.mjs'
+import { click, driveLivePanel, KNOB, RAIL, TITLE } from './app-smoke-panel.mjs'
+import {
+  BUTTON,
+  DIRTY,
+  drivePresetBar,
+  NAME_FIELD,
+  SELECT,
+  typeText,
+  USER_OPTIONS,
+} from './app-smoke-presets.mjs'
 import { besideUserInstance, pidAlive, snapshotInstance } from './user-instance.mjs'
 
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -304,6 +324,20 @@ if (!existsSync(join(appDir, 'out/main/index.js'))) {
 // The user's own instance (if any) must come through untouched.
 const userLockfile = join(defaultAppSupportDir(), 'run', 'control.json')
 const userBefore = await snapshotInstance(userLockfile)
+/** The user's own engine store files: a hermetic run must never write them. */
+const USER_STORE_FILES = ['state.json', 'presets.json'].map((name) =>
+  join(defaultAppSupportDir(), name),
+)
+const userStoreStat = () =>
+  Promise.all(
+    USER_STORE_FILES.map((path) =>
+      stat(path).then(
+        (info) => `${path} ${info.size} B, mtime ${info.mtimeMs}`,
+        () => `${path} absent`,
+      ),
+    ),
+  ).then((lines) => lines.join('; '))
+const userStoreBefore = await userStoreStat()
 console.log(
   userBefore.alive
     ? `[app-smoke] beside live user instance pid ${userBefore.pid} (${userLockfile})`
@@ -338,7 +372,8 @@ function driveCheck(label, condition, detail) {
  * that dies half-way is still torn down) and connect the driver to its page.
  */
 async function launch(instance, { autoBoot }) {
-  instance.supportDir = await mkdtemp(join(tmpdir(), `usyn-app-smoke-${instance.label}-`))
+  // A relaunch (the presets scenario) comes back into the same dir.
+  instance.supportDir ??= await mkdtemp(join(tmpdir(), `usyn-app-smoke-${instance.label}-`))
   instance.paths = instancePaths(instance.supportDir)
   const launched = await launchInstance({
     supportDir: instance.supportDir,
@@ -522,6 +557,17 @@ async function drive(instance) {
     }
   } finally {
     panelClient.close()
+  }
+
+  // The preset bar (#30): save as, replace, save, delete, Init (app-smoke-presets.mjs).
+  phase = 'drive: preset bar'
+  const presetClient = await controlClient(paths.lockfile)
+  try {
+    for (const { label, ok, detail } of await drivePresetBar(app, presetClient)) {
+      driveCheck(label, ok, detail)
+    }
+  } finally {
+    presetClient.close()
   }
 
   phase = 'drive: second launch'
@@ -1246,6 +1292,56 @@ async function driveTyping(instance) {
       closed === true && focusAfterClose === 'button "Code"',
       JSON.stringify({ closed, focus: focusAfterClose }),
     )
+
+    // The preset bar's Save-as name field (#30): letters type the name and
+    // never play — not the note keys, not Z / X — and Esc gives the keys back.
+    phase = 'auto-boot: musical typing — preset name field'
+    await click(instance.app, BUTTON('Save as…'))
+    const fieldFocused = await waitFor(
+      app,
+      `document.activeElement === ${NAME_FIELD}`,
+      CALL_TIMEOUT_MS,
+    )
+    from = mark()
+    for (const code of ['KeyA', 'KeyS', 'KeyD', 'KeyZ', 'KeyX']) await app.key(code, 'press')
+    await app.eval(
+      `window.usyn.invoke('sc:engine', { op: 'noteOn', note: 40, velocity: 1, source: '${TYPING_SOURCE}' })`,
+    )
+    const fieldMarker = await sawVoice('subtractive:40:held', from)
+    await app.eval(
+      `window.usyn.invoke('sc:engine', { op: 'releaseSource', source: '${TYPING_SOURCE}' })`,
+    )
+    const fieldPlayed = frames()
+      .slice(from)
+      .flatMap(typingVoices)
+      .filter((voice) => !voice.startsWith('subtractive:40:'))
+    const nameTyped = await app.eval(`${NAME_FIELD}?.value ?? null`)
+    const octaveKept = await savedOctave()
+    driveCheck(
+      'auto-boot: in the preset name field A S D Z X type "asdzx" and play nothing (no typing voice, octave stays 4)',
+      fieldFocused &&
+        fieldMarker &&
+        fieldPlayed.length === 0 &&
+        nameTyped === 'asdzx' &&
+        octaveKept === 4,
+      JSON.stringify({ fieldFocused, fieldMarker, played: fieldPlayed, nameTyped, octaveKept }),
+    )
+    await app.key('Escape', 'press')
+    const fieldClosed = await waitFor(app, `${NAME_FIELD} === null`, CALL_TIMEOUT_MS)
+    const focusAfterField = await focused()
+    const playsAfterField = await playKey('KeyA', 'subtractive:60:held')
+    const nothingSaved = await app.eval(
+      `window.usyn.invoke('sc:getSnapshot').then((s) => s.engine.userPresets.subtractive.length === 0)`,
+    )
+    driveCheck(
+      'auto-boot: Esc closes the name field without saving; focus back on the page and A plays again',
+      fieldClosed &&
+        focusAfterField === 'body' &&
+        playsAfterField.held &&
+        playsAfterField.ended &&
+        nothingSaved,
+      JSON.stringify({ fieldClosed, focus: focusAfterField, ...playsAfterField, nothingSaved }),
+    )
   } finally {
     await app.eval(`window.usyn.invoke('sc:engine', { op: 'allNotesOff' })`).catch(() => {})
     client.close()
@@ -1519,6 +1615,121 @@ async function autoBoot(instance) {
 }
 
 /** Quit once sclang and scsynth exist but SC is not ready: the boot is aborted, nothing leaks. */
+/**
+ * #30's acceptance — "save-as → relaunch → the preset and last values are
+ * restored": on FM, Save as… a typed name (real keys, Enter), then turn Index
+ * past it, quit at once (SIGTERM, inside the store's 250 ms debounce, so only
+ * the quit's flush can have written it), and launch again into the same
+ * support dir. The page must come back on FM with the preset in the select
+ * and the User group, the Index knob where it was left and the dirty dot on.
+ */
+async function presetsRelaunch(instance) {
+  const NAME = 'smoke keep'
+  const LAST_INDEX = 9
+  const { app, paths, supportDir } = instance
+  phase = 'presets: save as'
+  await click(app, RAIL('FM'))
+  await waitFor(app, `${TITLE} === 'FM'`, CALL_TIMEOUT_MS)
+  await click(app, BUTTON('Save as…'))
+  await waitFor(app, `document.activeElement === ${NAME_FIELD}`, CALL_TIMEOUT_MS)
+  await typeText(app, NAME)
+  await app.key('Enter', 'press')
+  const saved = await waitFor(
+    app,
+    `${SELECT}?.value === ${JSON.stringify(`preset:${NAME}`)}`,
+    CALL_TIMEOUT_MS,
+  )
+  const client = await controlClient(paths.lockfile)
+  let turned
+  try {
+    await client.request('setParams', { params: { 'fm.index': LAST_INDEX } })
+    turned = await waitFor(
+      app,
+      `${KNOB('index')}?.getAttribute('aria-valuenow') === '${LAST_INDEX}' && ${DIRTY}`,
+      CALL_TIMEOUT_MS,
+    )
+  } finally {
+    client.close()
+  }
+  driveCheck(
+    `presets: on FM, Save as… "${NAME}" + Enter is the current preset; Index then turned to ${LAST_INDEX} (dirty)`,
+    saved && turned,
+    JSON.stringify({ saved, turned }),
+  )
+
+  phase = 'presets: quit'
+  const statePath = join(supportDir, 'state.json')
+  const stateBeforeQuit = await readFile(statePath, 'utf8').then(JSON.parse, () => null)
+  const exit = await quit(instance)
+  driveCheck(
+    'presets: the first instance quit cleanly on SIGTERM',
+    exit?.code === 0,
+    JSON.stringify(exit),
+  )
+  const presetsOnDisk = await readFile(join(supportDir, 'presets.json'), 'utf8').then(
+    JSON.parse,
+    () => null,
+  )
+  const stateOnDisk = await readFile(statePath, 'utf8').then(JSON.parse, () => null)
+  const indexOnDisk = stateOnDisk?.engines?.fm?.params?.index
+  driveCheck(
+    "presets: presets.json and state.json are in the instance's own support dir, holding the preset and the last Index",
+    presetsOnDisk?.user?.fm?.some((preset) => preset.name === NAME) &&
+      stateOnDisk?.activeEngine === 'fm' &&
+      stateOnDisk.engines.fm.preset === NAME &&
+      indexOnDisk === LAST_INDEX,
+    JSON.stringify({
+      presets: presetsOnDisk?.user,
+      active: stateOnDisk?.activeEngine,
+      fm: stateOnDisk?.engines?.fm,
+    }),
+  )
+  if (stateBeforeQuit?.engines?.fm?.params?.index === LAST_INDEX) {
+    skipped(
+      'presets: the last knob move reached disk through the quit (will-quit flush)',
+      'the debounced write landed before the quit began — re-run',
+    )
+  } else {
+    driveCheck(
+      'presets: the last knob move reached disk through the quit (will-quit flush), not the debounced write',
+      indexOnDisk === LAST_INDEX,
+      `before the quit: ${JSON.stringify(stateBeforeQuit?.engines?.fm?.params?.index ?? null)}, after: ${indexOnDisk}`,
+    )
+  }
+
+  phase = 'presets: relaunch'
+  instance.app = null
+  await launch(instance, { autoBoot: false })
+  const again = instance.app
+  const restored = await waitFor(
+    again,
+    `${TITLE} === 'FM' &&
+      ${SELECT}?.value === ${JSON.stringify(`preset:${NAME}`)} &&
+      ${KNOB('index')}?.getAttribute('aria-valuenow') === '${LAST_INDEX}' &&
+      ${DIRTY}`,
+    CALL_TIMEOUT_MS,
+  )
+  const page = await again.eval(`({
+    title: ${TITLE},
+    rail: document.querySelector('.rail-item[aria-current="true"] .rail-label')?.textContent,
+    select: ${SELECT}?.value,
+    user: ${USER_OPTIONS},
+    index: ${KNOB('index')}?.getAttribute('aria-valuenow'),
+    dirty: ${DIRTY},
+  })`)
+  driveCheck(
+    `presets: relaunched into the same dir, the page is back on FM with "${NAME}" in the select and the User group, Index at ${LAST_INDEX} and the dirty dot on (#30 acceptance)`,
+    restored && page?.rail === 'FM' && JSON.stringify(page.user) === JSON.stringify([NAME]),
+    JSON.stringify(page),
+  )
+  const errors = await again.errors()
+  driveCheck(
+    'presets: no renderer errors after the relaunch',
+    errors?.length === 0,
+    JSON.stringify(errors),
+  )
+}
+
 async function quitMidBoot(instance) {
   const { app, child, paths } = instance
   const { runDir } = paths
@@ -1571,6 +1782,7 @@ async function quitMidBoot(instance) {
 }
 
 await scenario('drive', { autoBoot: false }, drive)
+await scenario('presets', { autoBoot: false }, presetsRelaunch)
 await scenario('auto-boot', { autoBoot: true }, autoBoot)
 await scenario('quit-mid-boot', { autoBoot: true }, quitMidBoot)
 await finish()
@@ -1610,6 +1822,22 @@ async function teardownAndReport() {
     }
   } else {
     check('ran beside a live user instance', beside.status === 'ok', beside.detail)
+  }
+
+  const userStoreAfter = await userStoreStat()
+  if (userStoreAfter === userStoreBefore || !userAfter.alive) {
+    check(
+      "the user's own state.json / presets.json are untouched (every instance used its hermetic dir)",
+      userStoreAfter === userStoreBefore,
+      userStoreAfter === userStoreBefore
+        ? userStoreAfter
+        : `before: ${userStoreBefore}; after: ${userStoreAfter}`,
+    )
+  } else {
+    skipped(
+      "the user's own state.json / presets.json are untouched",
+      `they changed, but the user's app (pid ${userAfter.pid}) is running and may have written them`,
+    )
   }
 
   // By process name: -f would also match other agents' shell lines that mention SC.

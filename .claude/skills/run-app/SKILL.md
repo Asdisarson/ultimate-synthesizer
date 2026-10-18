@@ -36,7 +36,14 @@ left:
   main and a WS client; a held knob ignores MCP changes until the drag ends, and window blur,
   lost capture, a button-up move and an unmount mid-drag each end it; a WS preset load and
   mod-wheel move show; a preset picked in the select lets go of focus, and keys that play no note
-  never reach the select's type-ahead (no preset or Init loads); a segment click reaches main. These checks read the page, not the bridge.
+  never reach the select's type-ahead (no preset or Init loads); a segment click reaches main. These checks read the page, not the bridge. The preset bar (`scripts/app-smoke-presets.mjs`): Init after a preset and
+  one edit never reads the old preset; Save as… typed with real keys + Enter, a factory name
+  refused inline, a replace confirm, Save overwriting, Save on a factory preset opening Save as,
+  a two-step Delete.
+- **presets** (`USYN_NO_AUTOBOOT=1`), #30's acceptance: Save as… on FM, Index turned past it, a
+  quit inside the store's debounce, a relaunch into the same support dir — the page is back on FM
+  with the preset selected and listed, the last Index and the dirty dot. The user's own
+  `state.json` / `presets.json` must be untouched by the whole run.
 - **auto-boot**: boots **real SC** on launch with no click until the header's session pill
   (`.session-pill[data-state="ready"]`) reads `Ready` (`.run/screens/app-smoke-ready.png`); one
   note sent over `sc:engine` is a voice (held, released, gone after `/n_end`) in the renderer and
