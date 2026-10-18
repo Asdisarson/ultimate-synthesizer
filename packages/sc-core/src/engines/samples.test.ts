@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -92,6 +93,24 @@ describe('importSample', () => {
     expect((await rejection(importSample(join(dir, 'empty.wav'), audioDir))).message).toMatch(
       /empty/,
     )
+  })
+
+  it('refuses a FIFO, and a symlink to one, without blocking on the open', async () => {
+    // Opening a FIFO for reading blocks until a writer appears: the load chain
+    // would stall for good. A regression must fail here fast, not hang the run.
+    const fifo = join(dir, 'pipe.wav')
+    execFileSync('mkfifo', [fifo])
+    await symlink(fifo, join(dir, 'link.wav'))
+    for (const path of [fifo, join(dir, 'link.wav')]) {
+      const outcome = await Promise.race([
+        importSample(path, audioDir).then(
+          () => 'imported',
+          (err: Error) => err.message,
+        ),
+        new Promise<string>((resolve) => setTimeout(() => resolve('blocked'), 2000).unref()),
+      ])
+      expect(outcome).toMatch(/not a regular file/)
+    }
   })
 
   it('refuses a file over the size cap before reading it', async () => {

@@ -282,6 +282,33 @@ describe('loadSample', () => {
     expect(store.samplePath('sampler')).toBeNull()
   })
 
+  it('a sample picked while the remembered one is failing wins: the default never replaces it', async () => {
+    const store = EngineStore.inMemory()
+    const remembered = await fixture('remembered.wav')
+    const picked = await fixture('picked.wav', 330)
+    store.setSamplePath('sampler', remembered)
+    const port = new SamplePort(audioDir, resourceDir)
+    let fail: (() => void) | null = null
+    port.answer = (msg) =>
+      msg.address === '/b_allocReadChannel' && fail === null
+        ? new Promise<void>((_, reject) => {
+            fail = () => reject(new Error(`/b_allocReadChannel ${msg.args[0]} failed: gone`))
+          })
+        : Promise.resolve(port.scsynth(msg))
+    const { rack } = sampling({ store }, port)
+    await vi.waitFor(() => expect(fail).not.toBeNull())
+
+    // The user picks a sample while scsynth still has the remembered one.
+    const load = rack.loadSample(picked, 'sampler')
+    ;(fail as unknown as () => void)()
+    await expect(load).resolves.toMatchObject({ name: 'picked.wav' })
+    // Give a (wrong) default fallback every chance to run after it.
+    await new Promise((resolve) => setTimeout(resolve, 100))
+
+    expect(rack.snapshot().samples.sampler).toMatchObject({ name: 'picked.wav', isDefault: false })
+    expect(store.samplePath('sampler')).toBe(picked)
+  })
+
   it('refuses a file the probe refuses without touching scsynth; the old sample keeps playing', async () => {
     const store = EngineStore.inMemory()
     const { rack, port } = sampling({ store })

@@ -197,8 +197,28 @@ describe('probeSoundFile: WAV', () => {
     const claimed = 600 * 8000 * 2
     const info = await probe(wav({ sampleRate: 8000, dataBytes: 10, claimedDataBytes: claimed }))
     expect(info.frames).toBe(5)
-    const full = await probe(wav({ sampleRate: 100, dataBytes: 600 * 100 * 2 }))
+    const full = await probe(wav({ sampleRate: 8000, bits: 8, dataBytes: 600 * 8000 }))
     expect(full.seconds).toBe(600)
+  })
+
+  it('refuses a rate or channel count no real audio has — a few-KB header must not ask for GBs', async () => {
+    // 600 s is under the cap only because the rate is absurd: scsynth would allocate it all.
+    const hugeRate = wav({ sampleRate: 4_000_000_000, dataBytes: 16, claimedDataBytes: 2 ** 31 })
+    await expect(probe(hugeRate)).rejects.toThrow(/unsupported sample rate/)
+    await expect(probe(wav({ sampleRate: 4000, dataBytes: 16 }))).rejects.toThrow(
+      /unsupported sample rate/,
+    )
+    await expect(probe(wav({ channels: 33, dataBytes: 66 }))).rejects.toThrow(/33 channels/)
+    await expect(
+      probe(flac({ sampleRate: 1_048_575, channels: 8, totalSamples: 600 * 1_048_575 })),
+    ).rejects.toThrow(/unsupported sample rate/)
+    // The edges themselves are real audio.
+    await expect(probe(wav({ sampleRate: 384_000, dataBytes: 16 }))).resolves.toMatchObject({
+      sampleRate: 384_000,
+    })
+    await expect(probe(wav({ channels: 32, dataBytes: 64 }))).resolves.toMatchObject({
+      channels: 32,
+    })
   })
 
   it('a truncated WAV reports the frames the file holds (libsndfile loads its real count)', async () => {

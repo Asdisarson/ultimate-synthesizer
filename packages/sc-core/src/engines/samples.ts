@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { type FileHandle, mkdir, open, rename, rm } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { type FileHandle, mkdir, open, rename, rm, stat } from 'node:fs/promises'
 import { basename, extname, isAbsolute, join } from 'node:path'
 import {
   type ByteSource,
@@ -175,13 +176,29 @@ async function probeNamed(
   }
 }
 
+/**
+ * Open a regular file for reading — never anything else. Opening a FIFO (or a
+ * serial device) for reading blocks until a writer appears: the load chain would
+ * stall for good and the blocked threadpool thread keeps the process from
+ * exiting. So refuse non-files before opening, open non-blocking in case the
+ * path is swapped for one in between, and check the handle again.
+ */
 async function openFile(path: string): Promise<FileHandle> {
+  const name = basename(path)
+  let handle: FileHandle
   try {
-    return await open(path, 'r')
+    if (!(await stat(path)).isFile()) throw new Error(`${name} is not a regular file`)
+    handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK)
   } catch (err) {
+    if (err instanceof Error && !('code' in err)) throw err
     const code = (err as NodeJS.ErrnoException).code ?? 'error'
     throw new Error(`could not open ${path}: ${code}`)
   }
+  if (!(await handle.stat()).isFile()) {
+    await handle.close()
+    throw new Error(`${name} is not a regular file`)
+  }
+  return handle
 }
 
 function handleSource(handle: FileHandle, size: number): ByteSource {

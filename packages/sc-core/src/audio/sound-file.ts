@@ -20,6 +20,10 @@
 
 /** Samples longer than this (seconds) are refused (design grill #2: 10 min). */
 export const MAX_SAMPLE_SECONDS = 600
+/** Real audio lives in 8–384 kHz; anything else is a corrupt or hostile header. */
+export const MIN_SAMPLE_RATE = 8000
+export const MAX_SAMPLE_RATE = 384_000
+export const MAX_CHANNELS = 32
 
 export type SoundFileFormat = 'wav' | 'rf64' | 'aiff' | 'aifc' | 'flac'
 
@@ -102,9 +106,15 @@ interface Header {
 
 function checked(header: Header): SoundFileInfo {
   const { format, sampleRate, channels } = header
-  if (!(channels >= 1)) throw new SoundFileProbeError(`the file has ${channels} channels`)
-  if (!(sampleRate > 0) || !Number.isFinite(sampleRate)) {
-    throw new SoundFileProbeError(`the file has an invalid sample rate (${sampleRate})`)
+  // The duration cap is frames ÷ rate, so an absurd rate or channel count in a
+  // few-KB header would otherwise pass it and have scsynth allocate gigabytes.
+  if (!(channels >= 1) || channels > MAX_CHANNELS) {
+    throw new SoundFileProbeError(`the file has ${channels} channels (at most ${MAX_CHANNELS})`)
+  }
+  if (!(sampleRate >= MIN_SAMPLE_RATE && sampleRate <= MAX_SAMPLE_RATE)) {
+    throw new SoundFileProbeError(
+      `the file has an unsupported sample rate (${sampleRate} Hz; ${MIN_SAMPLE_RATE}–${MAX_SAMPLE_RATE} Hz)`,
+    )
   }
   const claimedSeconds = header.claimedFrames / sampleRate
   if (claimedSeconds > MAX_SAMPLE_SECONDS) {

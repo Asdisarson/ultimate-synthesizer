@@ -283,6 +283,12 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   readonly #installers: readonly EngineInstaller[]
   readonly #installedDefs: ReadonlySet<string>
   readonly #samples: SampleBank
+  /**
+   * Per engine, bumped by every user or preset sample load before it queues. A
+   * fallback or revert decided earlier must not overwrite (or forget) a sample
+   * picked since — loads run one by one, so the newer one is already in line.
+   */
+  readonly #sampleIntent = new Map<EngineId, number>()
   #defFailures = new Map<string, string>()
   #installerStatus = new Map<EngineInstaller, InstallerStatus>()
   #voiceControls = new Map<EngineId, Readonly<Record<string, number>>>()
@@ -515,6 +521,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       throw new Error(`engine '${engine}' can't play: ${this.#unavailableReason(engine)}`)
     }
     const generation = this.#generation
+    this.#bumpSampleIntent(engine)
     const sample = await this.#samples.load(engine, path)
     if (generation === this.#generation) this.#store.setSamplePath(engine, path)
     this.#stateEvents.request()
@@ -537,10 +544,14 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     const current = this.#samples.current(engine)
     if (current && (current.isDefault ? null : current.path) === wanted) return
     const generation = this.#generation
+    const intent = this.#bumpSampleIntent(engine)
     try {
       await this.#samples.load(engine, wanted)
     } catch (err) {
-      if (generation === this.#generation) this.#store.setSamplePath(engine, previous)
+      // Revert only if nothing picked a sample for this engine since.
+      if (generation === this.#generation && this.#sampleIntent.get(engine) === intent) {
+        this.#store.setSamplePath(engine, previous)
+      }
       this.#stateEvents.request()
       const reason = err instanceof Error ? err.message : String(err)
       throw new Error(`preset '${preset}' loaded, but not its sample: ${reason}`)
@@ -753,10 +764,14 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   async #loadInitialSamples(generation: number): Promise<void> {
     for (const engine of this.#samples.engines) {
       const remembered = this.#store.samplePath(engine)
+      const intent = this.#sampleIntent.get(engine) ?? 0
       try {
         await this.#samples.load(engine, remembered)
       } catch (err) {
         if (generation !== this.#generation) return
+        // A sample picked while the remembered one was failing has already
+        // loaded (or failed on its own): the default must not replace it.
+        if ((this.#sampleIntent.get(engine) ?? 0) !== intent) continue
         if (remembered === null) {
           this.#samples.failInitial(engine, errorText(err))
           continue
@@ -818,6 +833,12 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   }
 
   /** Why `engine` can't sound right now, or null when it can. */
+  #bumpSampleIntent(engine: EngineId): number {
+    const next = (this.#sampleIntent.get(engine) ?? 0) + 1
+    this.#sampleIntent.set(engine, next)
+    return next
+  }
+
   #unavailableReason(engine: EngineId): string | null {
     if (!this.#live) return 'SuperCollider is not running'
     const def = synthDefFor(getEngine(engine), this.#params[engine])
