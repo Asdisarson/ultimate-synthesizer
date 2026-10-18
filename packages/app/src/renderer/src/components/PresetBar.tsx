@@ -178,7 +178,7 @@ export function PresetBar({
             Delete
           </button>
           {failure && (
-            <span className="preset-message" role="alert">
+            <span className="preset-message" role="alert" title={failure}>
               {failure}
             </span>
           )}
@@ -210,7 +210,7 @@ export function PresetBar({
             Cancel
           </button>
           {mode.problem && (
-            <span className="preset-message" role="alert">
+            <span className="preset-message" role="alert" title={mode.problem}>
               {mode.problem}
             </span>
           )}

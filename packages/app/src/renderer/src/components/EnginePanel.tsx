@@ -87,7 +87,7 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
       <header className="engine-head">
         <div className="engine-heading">
           <h2 id="engine-title">{engine.label}</h2>
-          <p>{ENGINE_DESCRIPTIONS[engine.id]}</p>
+          <p title={ENGINE_DESCRIPTIONS[engine.id]}>{ENGINE_DESCRIPTIONS[engine.id]}</p>
         </div>
         <PresetBar
           engine={engine}

@@ -417,6 +417,14 @@ describe('EngineRack.execute presets init', () => {
     expect(rack.snapshot().presets.fm).toEqual({ name: null, factory: false, dirty: false })
   })
 
+  it('init reads no presets, so it never waits on presets.json (a held or stale lock cannot fail it)', async () => {
+    const store = await openStore()
+    const reload = vi.spyOn(store, 'reloadPresets')
+    const rack = makeRack({ store })
+    await rack.execute({ op: 'presets', action: 'init' })
+    expect(reload).not.toHaveBeenCalled()
+  })
+
   it('init takes no name', async () => {
     const rack = makeRack({ store: await openStore() })
     await expect(

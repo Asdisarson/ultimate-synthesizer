@@ -78,9 +78,18 @@
   line-height: var(--leading-tight);
 }
 
+/* Gives way to the preset bar (its name field and messages widen it): one line, never a wrap that adds height. */
+.engine-heading {
+  flex: 1;
+  min-width: 0;
+}
+
 .engine-heading p {
   margin-top: 3px;
+  overflow: hidden;
   color: var(--text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .preset-bar {

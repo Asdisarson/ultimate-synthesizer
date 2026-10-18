@@ -660,6 +660,40 @@ async function drive(instance) {
     JSON.stringify(fit),
   )
 
+  // The preset bar at its widest — the Save-as field open with a refusal
+  // showing — must not push the heading into a second line on any engine.
+  const fitNaming = await app.eval(`(async () => {
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+    const scrolls = []
+    for (const item of document.querySelectorAll('.rail-item')) {
+      item.click()
+      await sleep(50)
+      ;[...document.querySelectorAll('.preset-bar button')].find((el) => el.textContent === 'Save as…').click()
+      await sleep(30)
+      const input = document.querySelector('.preset-bar .preset-name')
+      const factory = document.querySelector('.preset-select optgroup[label="Factory"] option').textContent
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, factory)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      await sleep(30)
+      input.form.requestSubmit()
+      await sleep(50)
+      const area = document.querySelector('.panel-area')
+      const refused = document.querySelector('.preset-bar .preset-message[role="alert"]') !== null
+      if (!refused || area.scrollHeight > area.clientHeight) {
+        scrolls.push(item.innerText.trim().split('\\n')[0] + (refused ? ' +' + (area.scrollHeight - area.clientHeight) + 'px' : ' (no refusal shown)'))
+      }
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await sleep(30)
+    }
+    document.querySelector('.rail-item')?.click()
+    return scrolls
+  })()`)
+  driveCheck(
+    'drive: with the Save-as field open and a refusal showing, every engine panel still fits 1280×800 without scrolling',
+    Array.isArray(fitNaming) && fitNaming.length === 0,
+    JSON.stringify(fitNaming),
+  )
+
   // The Cutoff knob under real keys, wheel and mouse (app-smoke-knob.mjs).
   phase = 'drive: knob'
   for (const { label, ok, detail } of await driveKnob(app)) driveCheck(label, ok, detail)
