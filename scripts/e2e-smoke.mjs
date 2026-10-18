@@ -7,9 +7,15 @@ import { fileURLToPath } from 'node:url'
 /**
  * End-to-end smoke test: spawns the MCP server over stdio exactly the way
  * Claude Code does, then drives the headless loop: status → boot → eval →
- * play-and-capture → analyze → the synth_* engine tools (every engine played
- * and heard, a sample loaded and played at pitch, presets) → quit. Exits
+ * play-and-capture → analyze → the synth_* engine tools → quit. Exits
  * non-zero on any failed expectation.
+ *
+ * Every engine (#32): synth_select_engine, then synth_play_notes with no
+ * engine argument and a capture — heard above measured floors, at its own
+ * pitch where it has one — then each of its factory presets loaded through
+ * synth_presets (params checked against the catalog) and heard. Then a sample
+ * loaded and played at pitch, and bad loads (relative path, non-sample
+ * engine, not audio, missing file) refused with the current sample playing on.
  *
  * Hermetic: the server runs with USYN_APP_SUPPORT_DIR set to a fresh temp
  * dir, so it never relays to the user's running app, and its run dir,
@@ -23,6 +29,7 @@ import { fileURLToPath } from 'node:url'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { defaultAppSupportDir, sineWav } from '@usyn/sc-core'
+import { defaultParams, getEngine, presetParams } from '@usyn/sc-core/engines'
 
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)))
 let failures = 0
@@ -48,14 +55,57 @@ const EXPECTED_TOOLS = [
   'synth_set_params',
 ]
 const ENGINES = ['subtractive', 'fm', 'wavetable', 'additive', 'sampler', 'granular', 'physical']
-/**
- * A played note must be audible in its capture. Measured at velocity 60 (A3,
- * 1 s): peaks −20…−35 dB, RMS −33…−55 dB; the sampler and granular play SC's
- * speech sample, quiet at its start, hence the low RMS floor.
- */
-const AUDIBLE_PEAK_DB = -42
-const AUDIBLE_RMS_DB = -65
 const VELOCITY = 60
+const NOTE_SECONDS = 1
+/** f0 (the analysis' autocorrelation estimate) within ±3% of the expected period. */
+const F0_TOLERANCE = 0.03
+/**
+ * Harmonicity against the expected f0 (sc_analyze_wav on the capture). Every
+ * pitched default measured ≥ 0.982; white noise reads ≈ 0.2 at 220 Hz and
+ * ≈ 0.43 at 110 Hz (spectrum.ts), so 0.9 separates a tone at the right pitch
+ * from noise, a wrong note or the previous engine's tail with room to spare.
+ */
+const MIN_HARMONICITY = 0.9
+/**
+ * Each engine's default patch: one 1 s note at velocity 60, played on the
+ * active engine, and what its capture must show. Each pitched engine has its
+ * own note, so a capture can't pass on the last engine's release tail.
+ *
+ * Measured over three headless runs on SC 3.14.1 (worst value per column):
+ *
+ * | engine      | note | peak dB | RMS dB | silent frames | f0 Hz | harmonicity |
+ * |-------------|------|---------|--------|---------------|-------|-------------|
+ * | subtractive | A3   | −22.1   | −36.6  | 0.230         | 110.1 | 0.996       |
+ * | fm          | C4   | −23.2   | −34.1  | 0.233         | 262.3 | 0.997       |
+ * | wavetable   | E4   | −20.3   | −31.8  | 0.239         | 328.8 | 0.999       |
+ * | additive    | G3   | −25.7   | −35.4  | 0.230         | 195.9 | 0.999       |
+ * | sampler     | A3   | −22.7   | −36.4  | 0.219         | (speech sample)     |
+ * | granular    | A3   | −28.0   | −45.1  | 0.376         | (speech sample)     |
+ * | physical    | D4   | −22.4   | −47.8  | 0.670         | 294.5 | 0.982       |
+ *
+ * Thresholds: peak and RMS 12 dB under the worst (silence is −∞, and a missing
+ * voice reads below −80); silent frames 0.15 over the worst (the plucked
+ * string is mostly release tail: 0.6 s active in a 1.75 s clip). Subtractive's
+ * default carries a sub-octave pulse (sub 0.3), so its period — the f0 it
+ * must show — is an octave under the A3 it plays.
+ */
+const SIGNATURES = {
+  subtractive: { note: 'A3', hz: 110, minPeakDb: -34, minRmsDb: -49, maxSilent: 0.4 },
+  fm: { note: 'C4', hz: 261.63, minPeakDb: -35, minRmsDb: -46, maxSilent: 0.4 },
+  wavetable: { note: 'E4', hz: 329.63, minPeakDb: -32, minRmsDb: -44, maxSilent: 0.4 },
+  additive: { note: 'G3', hz: 196, minPeakDb: -38, minRmsDb: -47, maxSilent: 0.4 },
+  sampler: { note: 'A3', hz: null, minPeakDb: -35, minRmsDb: -49, maxSilent: 0.4 },
+  granular: { note: 'A3', hz: null, minPeakDb: -40, minRmsDb: -57, maxSilent: 0.53 },
+  physical: { note: 'D4', hz: 293.66, minPeakDb: -34, minRmsDb: -60, maxSilent: 0.85 },
+}
+/**
+ * Every factory preset (21), on its engine's note. Worst measured: peak
+ * −30.4 dB (granular Stutter), RMS −49.3 dB (physical Nylon Pluck), silent
+ * frames 0.826 (wavetable Digital Pluck: 0.27 s of sound in a 1.75 s clip).
+ * One floor for all: 12 dB under on level, and not all silent frames (a
+ * silent clip reads 1.0).
+ */
+const PRESET_FLOOR = { minPeakDb: -42, minRmsDb: -62, maxSilent: 0.95 }
 
 function check(label, condition, detail) {
   const mark = condition ? 'ok ' : 'FAIL'
@@ -74,6 +124,40 @@ function payload(result) {
 
 const near = (value, target, tolerance) =>
   typeof value === 'number' && Math.abs(value - target) <= target * tolerance
+
+const fixed = (value, digits = 1) =>
+  typeof value === 'number' ? value.toFixed(digits) : String(value)
+
+/** Same keys, same numbers. */
+function sameValues(actual, expected) {
+  if (!actual || typeof actual !== 'object') return false
+  const keys = Object.keys(expected)
+  return (
+    Object.keys(actual).length === keys.length && keys.every((key) => actual[key] === expected[key])
+  )
+}
+
+/** A capture that clears a floor: peak, RMS, not silent, not mostly silent frames. */
+function audible(analysis, floor) {
+  return (
+    analysis?.silent === false &&
+    analysis.peakDb > floor.minPeakDb &&
+    analysis.rmsDb > floor.minRmsDb &&
+    analysis.spectrum?.silentFrameFraction <= floor.maxSilent
+  )
+}
+
+function describe(analysis) {
+  const spectrum = analysis?.spectrum
+  return `peak ${fixed(analysis?.peakDb)} dB, rms ${fixed(analysis?.rmsDb)} dB, f0 ${fixed(analysis?.f0Hz)} Hz, silent frames ${fixed(spectrum?.silentFrameFraction, 3)}, active ${fixed(spectrum?.activeDurationSec, 2)} s, centroid ${fixed(spectrum?.centroidHz, 0)} Hz`
+}
+
+/** One captured note on the ACTIVE engine: no `engine` argument, so the select routes it. */
+const playActive = (note) =>
+  call('synth_play_notes', {
+    notes: [{ note, duration: NOTE_SECONDS, velocity: VELOCITY }],
+    capture: true,
+  })
 
 /** The user's real engine files: mtime + size, or null when absent. */
 function userStoreStat() {
@@ -105,8 +189,8 @@ try {
   const tools = await client.listTools()
   const names = tools.tools.map((tool) => tool.name).sort()
   check(
-    'tool list is the sc_*, app_* and synth_* surface',
-    JSON.stringify(names) === JSON.stringify(EXPECTED_TOOLS),
+    'tool list is the sc_*, app_* and synth_* surface (≥ 18: exactly these 18)',
+    names.length >= 18 && JSON.stringify(names) === JSON.stringify(EXPECTED_TOOLS),
     `${names.length} tools: ${names.join(', ')}`,
   )
 
@@ -244,28 +328,77 @@ async function synthWithScOff() {
   })
   check('synth_presets delete removes it', deleted.user?.length === 0, JSON.stringify(deleted.user))
 
+  // Loads that can't happen are refused before SC boots.
+  const relative = await call('synth_load_sample', { path: 'sine.wav', engine: 'sampler' })
+  check(
+    'synth_load_sample with a relative path is an error',
+    typeof relative.error === 'string' && relative.error.includes('absolute'),
+    relative.error,
+  )
+  const notSampleEngine = await call('synth_load_sample', {
+    path: join(fixtureDir, 'sine.wav'),
+    engine: 'fm',
+  })
+  check(
+    'synth_load_sample into a non-sample engine (fm) is an error',
+    typeof notSampleEngine.error === 'string' && notSampleEngine.error.includes('samples'),
+    notSampleEngine.error,
+  )
+
   const still = await call('sc_status')
   check('none of that booted SC', still.sessionState === 'off', JSON.stringify(still))
 }
 
-/** Every engine played through the tools, and heard. */
+/**
+ * Every engine, the way #32 asks: select it, play its default patch with no
+ * `engine` argument (so the select is what routes the note) and hear it at
+ * its own pitch, then load each factory preset, check the params it stored
+ * against the catalog and hear that too.
+ */
 async function synthWithSc() {
-  await call('synth_presets', { action: 'init', engine: 'fm' })
+  const listed = await call('synth_list_engines')
+  const unplayable = (listed.engines ?? []).filter(
+    (engine) => engine.playable !== true || engine.unavailable !== null,
+  )
+  check(
+    'after the boot every engine is playable (wavetables built, samples loaded)',
+    listed.engines?.length === ENGINES.length && unplayable.length === 0,
+    unplayable.map((engine) => `${engine.id}: ${engine.unavailable}`).join('; ') || 'all 7',
+  )
+
   for (const engine of ENGINES) {
-    const played = await call('synth_play_notes', {
-      engine,
-      notes: [{ note: 'A3', duration: 1, velocity: VELOCITY }],
-      capture: true,
-    })
-    const analysis = played.recording?.analysis
+    const def = getEngine(engine)
+    const signature = SIGNATURES[engine]
+
+    const selected = await call('synth_select_engine', { engine })
     check(
-      `synth_play_notes ${engine}: A3 heard`,
-      played.engine === engine &&
-        analysis?.peakDb > AUDIBLE_PEAK_DB &&
-        analysis?.rmsDb > AUDIBLE_RMS_DB &&
-        analysis?.silent === false,
+      `synth_select_engine ${engine} makes it active (headless)`,
+      selected.activeEngine === engine && selected.mode === 'headless',
+      selected.error ?? `active ${selected.activeEngine}`,
+    )
+
+    const init = await call('synth_presets', { action: 'init' })
+    check(
+      `synth_presets init ${engine}: every param at its catalog default`,
+      init.engine === engine && sameValues(init.params, defaultParams(def)),
+      init.error ?? JSON.stringify(init.params),
+    )
+
+    const played = await playActive(signature.note)
+    const analysis = played.recording?.analysis
+    const pitch = signature.hz
+      ? await call('sc_analyze_wav', { path: played.recording?.path, f0Hz: signature.hz })
+      : null
+    const heard = audible(analysis, signature)
+    const atPitch = signature.hz
+      ? near(analysis?.f0Hz, signature.hz, F0_TOLERANCE) &&
+        pitch?.spectrum?.harmonicity >= MIN_HARMONICITY
+      : true
+    check(
+      `synth_play_notes ${engine} (active, no engine arg): ${signature.note} heard${signature.hz ? ` at ${signature.hz} Hz` : ''}`,
+      played.engine === engine && played.mode === 'headless' && heard && atPitch,
       played.error ??
-        `rms ${analysis?.rmsDb?.toFixed(1)} dB, peak ${analysis?.peakDb?.toFixed(1)} dB, f0 ${analysis?.f0Hz?.toFixed?.(1)} Hz, centroid ${analysis?.spectrum?.centroidHz?.toFixed?.(0)} Hz`,
+        `${describe(analysis)}${pitch ? `, harmonicity ${fixed(pitch.spectrum?.harmonicity, 3)}` : ''}`,
     )
     if (engine === 'subtractive') {
       check(
@@ -273,6 +406,22 @@ async function synthWithSc() {
         typeof analysis?.spectrum?.centroidHz === 'number',
       )
     }
+
+    for (const preset of def.presets) {
+      const loaded = await call('synth_presets', { action: 'load', name: preset.name })
+      const presetPlayed = await playActive(signature.note)
+      const presetAnalysis = presetPlayed.recording?.analysis
+      check(
+        `synth_presets load ${engine} '${preset.name}': catalog params stored, and heard`,
+        loaded.engine === engine &&
+          loaded.current?.name === preset.name &&
+          sameValues(loaded.params, presetParams(def, preset)) &&
+          presetPlayed.engine === engine &&
+          audible(presetAnalysis, PRESET_FLOOR),
+        loaded.error ?? presetPlayed.error ?? describe(presetAnalysis),
+      )
+    }
+    await call('synth_presets', { action: 'init' })
   }
 
   // A sample loaded through the tool plays at pitch: a 220 Hz sine, root A3.
@@ -310,5 +459,32 @@ async function synthWithSc() {
     'a bad file is refused and the loaded sample still plays',
     typeof refused.error === 'string' && near(after.recording?.analysis?.f0Hz, 220, 0.03),
     `${refused.error}; f0 after ${after.recording?.analysis?.f0Hz}`,
+  )
+
+  // A path that doesn't exist: an error, and each sample engine keeps its sample.
+  const missing = join(fixtureDir, 'no-such-dir', 'missing.wav')
+  const missingSampler = await call('synth_load_sample', { path: missing, engine: 'sampler' })
+  const samplerAfter = await call('synth_play_notes', {
+    engine: 'sampler',
+    notes: [{ note: 'A3', duration: 0.6, velocity: VELOCITY }],
+    capture: true,
+  })
+  check(
+    'synth_load_sample with a missing path is an error; the sampler still plays its 220 Hz sample',
+    typeof missingSampler.error === 'string' &&
+      near(samplerAfter.recording?.analysis?.f0Hz, 220, F0_TOLERANCE),
+    `${missingSampler.error}; f0 after ${samplerAfter.recording?.analysis?.f0Hz}`,
+  )
+  const missingGranular = await call('synth_load_sample', { path: missing, engine: 'granular' })
+  const granularAfter = await call('synth_play_notes', {
+    engine: 'granular',
+    notes: [{ note: SIGNATURES.granular.note, duration: NOTE_SECONDS, velocity: VELOCITY }],
+    capture: true,
+  })
+  check(
+    'synth_load_sample granular with a missing path is an error; granular still plays its sample',
+    typeof missingGranular.error === 'string' &&
+      audible(granularAfter.recording?.analysis, SIGNATURES.granular),
+    `${missingGranular.error}; ${describe(granularAfter.recording?.analysis)}`,
   )
 }
