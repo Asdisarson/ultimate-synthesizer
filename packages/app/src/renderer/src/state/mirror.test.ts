@@ -52,6 +52,35 @@ describe('storesTarget', () => {
     expect(instrumentListener).not.toHaveBeenCalled()
   })
 
+  it('keeps scope frames in their own store: the instrument and meter stores never hear of them (#38)', () => {
+    const { stores, target } = setup()
+    const instrumentListener = vi.fn()
+    const meterListener = vi.fn()
+    stores.instrument.subscribe(instrumentListener)
+    stores.meter.subscribe(meterListener)
+    const before = stores.instrument.getState()
+    const frame = { samples: new Float32Array([0.1, -0.1]), sampleRate: 48_000 }
+
+    target.event({ kind: 'scope', frame, seq: 4 })
+
+    expect(stores.scope.getState()).toBe(frame)
+    expect(stores.instrument.getState()).toBe(before)
+    expect(instrumentListener).not.toHaveBeenCalled()
+    expect(meterListener).not.toHaveBeenCalled()
+  })
+
+  it('drops the last scope frame when SC stops, from an event or a snapshot', () => {
+    const { stores, target } = setup()
+    const frame = { samples: new Float32Array(4), sampleRate: 48_000 }
+    target.event({ kind: 'scope', frame, seq: 4 })
+    target.event({ kind: 'state', state: { ...UP, sessionState: 'off', booted: false }, seq: 5 })
+    expect(stores.scope.getState()).toBeNull()
+
+    target.event({ kind: 'scope', frame, seq: 6 })
+    target.snapshot(snapshot({ state: { ...UP, sessionState: 'off', booted: false } }))
+    expect(stores.scope.getState()).toBeNull()
+  })
+
   it('appends post lines to the log, and nothing else', () => {
     const { stores, target } = setup()
     const meterListener = vi.fn()

@@ -119,7 +119,7 @@ export function applyEvent(state: InstrumentState, event: SequencedEvent): Instr
       }
     }
     default:
-      // post and meter: the log and meter stores take them.
+      // post, meter and scope: the log, meter and scope stores take them.
       return state
   }
 }

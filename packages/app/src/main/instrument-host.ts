@@ -8,11 +8,13 @@ import {
   type RackState,
   type RecordingResult,
   type RecordOptions,
+  ScopeTap,
   ScSession,
   type ScSessionEvents,
   type ServerStatus,
   type SessionState,
   TypedEmitter,
+  wavetableInstaller,
 } from '@usyn/sc-core'
 import type { EngineCommandInput, EngineId } from '@usyn/sc-core/engines'
 import type { AppUiState, CommandOrigin, IpcEvent, UiSnapshot } from '../shared/ipc-contract.js'
@@ -97,6 +99,8 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   #lastEval: string | null = null
   #disposed = false
   readonly #rack: EngineRack
+  /** The live display's tap (#38): runs on the rack's generations, polls only while watched. */
+  readonly #scope = new ScopeTap()
   readonly #store: EngineStore | null
   /** The active engine the last `state` event reported. */
   #reportedEngine: EngineId
@@ -105,12 +109,16 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     super()
     const { runDir, audioDir } = opts
     this.#store = opts.store ?? null
-    this.#rack = new EngineRack(opts.store ? { store: opts.store } : {})
+    this.#rack = new EngineRack({
+      ...(opts.store ? { store: opts.store } : {}),
+      installers: [wavetableInstaller, this.#scope.installer],
+    })
     this.#reportedEngine = this.#rack.activeEngine
     this.#createSession =
       opts.createSession ?? ((attach) => ScSession.create({ runDir, audioDir }, attach))
     this.#rack.on('state', (state) => this.#onRackState(state))
     this.#rack.on('voices', (voices) => this.emit('event', { kind: 'voices', voices }))
+    this.#scope.on('frame', (frame) => this.emit('event', { kind: 'scope', frame }))
   }
 
   getState(): AppUiState {
@@ -169,6 +177,16 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     // exists) — the header must never show one level while SC plays another.
     this.#attempt?.pending?.setMasterVolume(this.#masterVolumeDb)
     this.#emitState()
+  }
+
+  /**
+   * Whether the window's display slot is watching (shown, in a visible window):
+   * the scope tap runs and its frames go out as `scope` events only then — and
+   * only while SC is ready. A watch set while SC is off starts with the next boot.
+   */
+  watchScope(on: boolean): void {
+    if (this.#disposed) return
+    this.#scope.watch(on)
   }
 
   async record(seconds: number, name?: string): Promise<RecordingResult> {
@@ -231,6 +249,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     // SC, so it must not wait behind (or be skipped by) SC's teardown.
     const flushed = this.#store?.flush()
     try {
+      this.#scope.dispose()
       await this.#stop()
       this.#rack.dispose()
     } finally {

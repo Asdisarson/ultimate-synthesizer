@@ -32,6 +32,7 @@ export interface IpcHost
     | 'postLog'
     | 'engine'
     | 'snapshot'
+    | 'watchScope'
   > {
   on(event: 'event', listener: (event: IpcEvent) => void): unknown
 }
@@ -42,7 +43,8 @@ export interface RendererNotes {
    * Release every one of them, pedal or not — for when the renderer is gone and
    * no keyup or note-off will ever arrive — then lift the sustain pedal and
    * centre the pitch bend if the renderer (its MIDI input) left them so. Never
-   * rejects: a failed release is logged.
+   * rejects: a failed release is logged. The scope its display slot watched
+   * stops too: a gone page never sends the unwatch (a new page watches anew).
    */
   releaseAll(): Promise<void>
 }
@@ -125,6 +127,9 @@ export function registerIpc(
     return host.engine({ op: 'loadSample', engine: parsed.data, path }, 'ui')
   })
 
+  // The display slot: only a literal `true` watches.
+  ipcMain.handle('sc:scope', (_event, on: unknown) => host.watchScope(on === true))
+
   let seq = 0
   ipcMain.handle(
     'sc:getSnapshot',
@@ -138,6 +143,7 @@ export function registerIpc(
 
   return {
     async releaseAll() {
+      host.watchScope(false)
       const sources = [...rendererSources]
       rendererSources.clear()
       const run = (cmd: EngineCommandInput, what: string) =>

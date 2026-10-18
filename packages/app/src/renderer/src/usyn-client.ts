@@ -45,6 +45,8 @@ export const usyn = {
     window.usyn.invoke('sc:engine', cmd, origin),
   /** What the window mirrors, read in main at one instant, with the seq of the last event before it. */
   getSnapshot: (): Promise<UiSnapshot> => window.usyn.invoke('sc:getSnapshot'),
+  /** The display slot watches (shown, in a visible window) or not: main sends `scope` frames only while it does. */
+  scope: (on: boolean): Promise<void> => window.usyn.invoke('sc:scope', on),
   /** Load sample…: main's own file dialog, then a load into `engine`; null if cancelled. */
   pickSample: (engine: EngineId): Promise<EngineResult | null> =>
     window.usyn.invoke('sc:pickSample', engine),

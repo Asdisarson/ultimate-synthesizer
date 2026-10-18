@@ -407,6 +407,26 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     return this.#readyServer().bufferInfo(bufnum, timeoutMs)
   }
 
+  /** `/b_getn` one range of a buffer over the direct OSC fast path, read at one instant. */
+  async bufferGetn(
+    bufnum: number,
+    start: number,
+    count: number,
+    timeoutMs?: number,
+  ): Promise<Float32Array> {
+    return this.#readyServer().bufferGetn(bufnum, start, count, timeoutMs)
+  }
+
+  /** `/n_free` over the direct OSC fast path. */
+  nFree(nodeId: number): void {
+    this.#readyServer().nFree(nodeId)
+  }
+
+  /** The node tree's `usyn-master` (the last one sclang reported); null while there is none. */
+  get masterNodeId(): number | null {
+    return this.#masterNodeId
+  }
+
   /** Spawn the built-in test tone over the direct OSC fast path. */
   playTestTone(freq = 440, amp = 0.2): SynthHandle {
     this.#assertReady()

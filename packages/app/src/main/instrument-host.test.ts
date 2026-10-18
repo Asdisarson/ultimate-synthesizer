@@ -7,6 +7,9 @@ import {
   type OscMessage,
   RACK_EVENT_WINDOW_MS,
   RELEASE_GATE,
+  SCOPE_FRAMES,
+  SCOPE_TAP_DEF,
+  SCOPE_TAP_NODE,
   ScSession,
   type ScSessionEvents,
   type SessionState,
@@ -37,6 +40,15 @@ class FakeSession extends TypedEmitter<ScSessionEvents> implements HostSession {
       this.#assertReady(),
   )
   nSet = vi.fn((_nodeId: number, _params: Record<string, number>) => this.#assertReady())
+  nFree = vi.fn((_nodeId: number) => this.#assertReady())
+  masterNodeId: number | null = 4242
+  /** The scope tap's ring reads: answered at once with this ring (newest index last). */
+  ring: Float32Array | null = null
+  bufferGetn = vi.fn(async (_bufnum: number, _start: number, count: number) => {
+    this.#assertReady()
+    if (!this.ring || this.ring.length !== count) throw new Error('no /b_setn')
+    return this.ring
+  })
   /** Every buffer command the rack sent (the wavetable install), in order. */
   readonly buffers: OscMessage[] = []
   /** Like ScSession: settles as on an instant `/done`, and rejects unless ready. */
@@ -904,6 +916,87 @@ describe('InstrumentHost snapshot', () => {
     session.lastStatus = () => ({ numSynths: 3 }) as never
     session.setState('crashed')
     expect(host.snapshot(10).status).toBeNull()
+    await host.dispose()
+  })
+})
+
+describe('InstrumentHost scope (the live display, #38)', () => {
+  const ring = () => {
+    const raw = new Float32Array(SCOPE_FRAMES + 1)
+    for (let k = 0; k < SCOPE_FRAMES; k++) raw[k] = k / SCOPE_FRAMES
+    raw[SCOPE_FRAMES] = SCOPE_FRAMES - 1
+    return raw
+  }
+  const scopeFrames = (events: IpcEvent[]) =>
+    events.flatMap((e) => (e.kind === 'scope' ? [e.frame] : []))
+  const tapNodes = (session: FakeSession) =>
+    session.sNew.mock.calls.filter(([def]) => def === SCOPE_TAP_DEF)
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+  it('taps and polls nothing while nobody watches', async () => {
+    const { host, session } = await readyHost()
+    session.ring = ring()
+    const events = recordEvents(host)
+    await wait(100)
+    expect(scopeFrames(events)).toEqual([])
+    expect(session.bufferGetn).not.toHaveBeenCalled()
+    expect(tapNodes(session)).toEqual([])
+    await host.dispose()
+  })
+
+  it('watched: places the tap after the master and sends its frames as scope events, at most ~30 a second', async () => {
+    const { host, session } = await readyHost()
+    session.ring = ring()
+    const events = recordEvents(host)
+    host.watchScope(true)
+    await vi.waitFor(() => expect(scopeFrames(events).length).toBeGreaterThan(0))
+    expect(tapNodes(session)).toEqual([
+      [SCOPE_TAP_DEF, SCOPE_TAP_NODE, 3, 4242, { buf: expect.any(Number) }],
+    ])
+    const [frame] = scopeFrames(events)
+    expect(frame?.sampleRate).toBe(44_100)
+    expect(frame?.samples).toBeInstanceOf(Float32Array)
+    expect(frame?.samples.length).toBe(SCOPE_FRAMES)
+    const before = scopeFrames(events).length
+    await wait(300)
+    expect(scopeFrames(events).length - before).toBeLessThanOrEqual(Math.ceil(300 / 33) + 1)
+    await host.dispose()
+  })
+
+  it('unwatched or quit: the tap goes and the frames stop', async () => {
+    const { host, session } = await readyHost()
+    session.ring = ring()
+    const events = recordEvents(host)
+    host.watchScope(true)
+    await vi.waitFor(() => expect(scopeFrames(events).length).toBeGreaterThan(0))
+    host.watchScope(false)
+    expect(session.nFree).toHaveBeenCalledWith(SCOPE_TAP_NODE)
+    await wait(60)
+    const stopped = scopeFrames(events).length
+    await wait(150)
+    expect(scopeFrames(events).length).toBe(stopped)
+
+    host.watchScope(true)
+    await vi.waitFor(() => expect(scopeFrames(events).length).toBeGreaterThan(stopped))
+    await host.quit()
+    await wait(60)
+    const quit = scopeFrames(events).length
+    await wait(150)
+    expect(scopeFrames(events).length).toBe(quit)
+    await host.dispose()
+  })
+
+  it('a watch set while SC is off starts with the next boot', async () => {
+    const boot = controlledBoot()
+    const host = new InstrumentHost({ createSession: boot.createSession })
+    const events = recordEvents(host)
+    host.watchScope(true)
+    const booted = host.boot()
+    await boot.attached
+    boot.session.ring = ring()
+    boot.succeed()
+    await booted
+    await vi.waitFor(() => expect(scopeFrames(events).length).toBeGreaterThan(0))
     await host.dispose()
   })
 })

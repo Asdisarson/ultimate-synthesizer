@@ -63,6 +63,8 @@ export function parseMeter(msg: DecodedMessage): MeterFrame {
 
 export const ADD_TO_HEAD = 0
 export const ADD_TO_TAIL = 1
+/** `/s_new` add action: right after the target node, in its group. */
+export const ADD_AFTER = 3
 /** The default group sclang creates inside the root node; sources belong here. */
 export const DEFAULT_GROUP = 1
 
@@ -184,6 +186,39 @@ export class ScServer extends TypedEmitter<ScServerEvents> {
     )
     const [, frames = 0, channels = 0, sampleRate = 0] = numericArgs(reply)
     return { bufnum, frames, channels, sampleRate }
+  }
+
+  /**
+   * `/b_getn` one range of a buffer: scsynth answers `/b_setn [bufnum, start,
+   * count, samples…]` between two blocks, so the range is read at one instant.
+   * scsynth sends it in one datagram (4096 floats measured fine on macOS).
+   */
+  async bufferGetn(
+    bufnum: number,
+    start: number,
+    count: number,
+    timeoutMs = 3000,
+  ): Promise<Float32Array> {
+    if (![bufnum, start, count].every(Number.isInteger) || count < 1) {
+      throw new Error(`/b_getn: bad range ${bufnum} ${start} ${count}`)
+    }
+    const reply = await this.request(
+      { address: '/b_getn', args: [bufnum, start, count] },
+      '/b_setn',
+      timeoutMs,
+      (r) => r.args[0]?.value === bufnum && r.args[1]?.value === start,
+    )
+    const args = reply.args
+    const got = args[2]?.value
+    if (got !== count || args.length !== count + 3) {
+      throw new Error(`/b_getn ${bufnum}: asked for ${count} samples, got ${String(got)}`)
+    }
+    const samples = new Float32Array(count)
+    for (let i = 0; i < count; i++) {
+      const value = args[i + 3]?.value
+      samples[i] = typeof value === 'number' ? value : Number.NaN
+    }
+    return samples
   }
 
   /**

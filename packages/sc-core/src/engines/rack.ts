@@ -84,11 +84,21 @@ export interface RackPort {
     params?: Record<string, number>,
   ): void
   nSet(nodeId: number, params: Record<string, number>): void
+  nFree(nodeId: number): void
+  /** The node tree's `usyn-master`; null until the session knows it. */
+  readonly masterNodeId: number | null
   record(opts: RecordOptions): Promise<RecordingResult>
   /** An async buffer command (bufnum first): resolves on scsynth's `/done`, rejects on its `/fail`. */
   bufferCommand(msg: OscMessage, timeoutMs?: number): Promise<void>
   /** `/b_query` one buffer (0 frames: unallocated or freed). */
   bufferInfo(bufnum: number, timeoutMs?: number): Promise<BufferInfo>
+  /** `/b_getn` one range of a buffer: its samples, from scsynth's `/b_setn`. */
+  bufferGetn(
+    bufnum: number,
+    start: number,
+    count: number,
+    timeoutMs?: number,
+  ): Promise<Float32Array>
   /** scsynth's only file dir (`-P`): samples are copied in here before scsynth reads them. */
   readonly audioDir: string
   /** SuperCollider's resource dir (the default sample's home), known once the session is ready. */
@@ -96,7 +106,8 @@ export interface RackPort {
 }
 
 export interface InstallContext {
-  readonly port: Pick<RackPort, 'bufferCommand'>
+  /** The generation's session (an installer that only builds buffers needs `bufferCommand` alone). */
+  readonly port: RackPort
   /** This generation's bufnums (256–1023), fresh for every new scsynth. */
   readonly bufnums: BufnumAllocator
   /**

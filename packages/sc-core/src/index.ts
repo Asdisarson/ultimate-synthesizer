@@ -5,6 +5,16 @@ export {
   type WavAnalysis,
 } from './audio/analyze.js'
 export {
+  type FrameSpectrum,
+  frameRms,
+  frameSpectrum,
+  peakFrequency,
+  SCOPE_FRAMES,
+  type ScopeFrame,
+  SPECTRUM_FLOOR_DB,
+  unrollRing,
+} from './audio/scope-dsp.js'
+export {
   type ByteSource,
   bytesSource,
   MAX_SAMPLE_SECONDS,
@@ -134,8 +144,9 @@ export {
   NODE_ID_BASE,
   VOICE_NODE_ID_BASE,
 } from './server/allocators.js'
-export { ENGINES_GROUP, engineGroupId, engineGroupIds } from './server/layout.js'
+export { ENGINES_GROUP, engineGroupId, engineGroupIds, SCOPE_TAP_NODE } from './server/layout.js'
 export {
+  ADD_AFTER,
   ADD_TO_HEAD,
   ADD_TO_TAIL,
   type BufferInfo,
@@ -146,6 +157,15 @@ export {
   ScServer,
   type ServerStatus,
 } from './server/sc-server.js'
+export {
+  SCOPE_POLL_MS,
+  SCOPE_REPLY_TIMEOUT_MS,
+  SCOPE_TAP_DEF,
+  type ScopeClock,
+  ScopeTap,
+  type ScopeTapEvents,
+  type ScopeTapOptions,
+} from './server/scope-tap.js'
 export {
   defaultAppSupportDir,
   defaultStateDir,

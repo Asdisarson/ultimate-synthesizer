@@ -51,6 +51,7 @@
   --wave-height: 104px;
 
   display: flex;
+  flex: none;
   flex-direction: column;
   gap: var(--panel-gap);
   padding: var(--panel-pad-top) var(--panel-pad-x) var(--panel-pad-bottom);
@@ -496,6 +497,81 @@
   border-color: var(--danger);
   background: var(--surface-3);
   color: var(--danger-text);
+}
+
+/* ---------- Live display slot (#38) ---------- */
+
+/*
+ * Whatever height the panel leaves under itself (it never grows past its caps;
+ * see .engine-panel). The slot takes exactly that — basis 0, no padding or
+ * margin of its own, so where there is no room it is 0 px tall and adds no
+ * scroll — and its module sits inside it absolutely. Under SLOT_MIN_HEIGHT_PX
+ * (scope-canvas.ts measures it) the module is hidden and nothing is watched.
+ */
+.scope-slot {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+/* The panel's own bottom padding is the gap above; the panel's side padding on the sides. */
+.scope-module {
+  position: absolute;
+  inset: -4px 24px 24px;
+  display: flex;
+  flex-direction: column;
+  padding: 12px 16px 16px;
+}
+
+.scope-slot[data-shown="false"] .scope-module {
+  display: none;
+}
+
+.scope-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  margin-bottom: var(--space-2);
+}
+
+.scope-head .module-title {
+  margin-bottom: 0;
+}
+
+.scope-head .segment {
+  padding: 3px 10px;
+}
+
+.scope-screen {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-inset);
+}
+
+.scope-screen canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.scope-idle {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.scope-slot[data-live="true"] .scope-idle {
+  display: none;
 }
 
 /* ---------- Mod-wheel macro ---------- */

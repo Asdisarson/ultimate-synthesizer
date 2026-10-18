@@ -13,6 +13,7 @@ import { ENGINE_IDS, type EngineId } from '../engines/catalog.js'
  *   │   ├─ …
  *   │   └─ physical    999_990_007
  *   ├─ usyn-master                  root tail: volume, limiter, meters
+ *   ├─ usyn-scope-tap 999_990_100   right after the master, while the window watches (#38)
  *   └─ recorder                     Server.record adds at the root tail, after the master
  *
  * Every voice therefore runs before the master chain, and recordings carry the
@@ -20,6 +21,13 @@ import { ENGINE_IDS, type EngineId } from '../engines/catalog.js'
  * below Node's own blocks (allocators.ts).
  */
 export const ENGINES_GROUP = 999_990_000
+
+/**
+ * The live display's tap (server/scope-tap.ts): one node per scsynth, placed
+ * after the master so it reads what the speakers get. Freed by CmdPeriod with
+ * everything else, and placed again on the rebuilt tree.
+ */
+export const SCOPE_TAP_NODE = 999_990_100
 
 /** The group an engine's voices are spawned into (`/n_set` on it retunes every voice). */
 export function engineGroupId(engine: EngineId): number {

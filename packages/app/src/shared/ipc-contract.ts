@@ -7,6 +7,7 @@ import type {
   RackState,
   RackVoice,
   RecordingResult,
+  ScopeFrame,
   ServerStatus,
 } from '@usyn/sc-core'
 import type { EngineCommandInput, EngineId } from '@usyn/sc-core/engines'
@@ -107,6 +108,11 @@ export interface IpcCommands {
    * cancelled; rejects like `loadSample` (the current sample keeps playing).
    */
   'sc:pickSample': (engine: EngineId) => Promise<EngineResult | null>
+  /**
+   * The display slot is watching (true: shown, in a visible window) or not:
+   * `scope` frames flow only while it is and SC is ready. Anything but `true` is off.
+   */
+  'sc:scope': (on: boolean) => Promise<void>
 }
 
 export type IpcChannel = keyof IpcCommands
@@ -130,6 +136,7 @@ const IPC_CHANNEL_ALLOWLIST = {
   'sc:engine': true,
   'sc:getSnapshot': true,
   'sc:pickSample': true,
+  'sc:scope': true,
 } as const satisfies Record<IpcChannel, true>
 
 export const IPC_CHANNELS = Object.keys(IPC_CHANNEL_ALLOWLIST) as readonly IpcChannel[]
@@ -144,6 +151,11 @@ export type IpcEvent =
   | { kind: 'post'; line: string }
   | { kind: 'status'; status: ServerStatus }
   | { kind: 'meter'; meter: MeterFrame }
+  /**
+   * One frame of the post-master signal for the display slot (≤ 30 Hz, only
+   * while it watches). The window's alone: never broadcast to WS (MCP) clients.
+   */
+  | { kind: 'scope'; frame: ScopeFrame }
   | { kind: 'state'; state: AppUiState }
   /** The engine rack's state: active engine, every engine's params, wheels, pedal. */
   | { kind: 'engine'; state: RackState }

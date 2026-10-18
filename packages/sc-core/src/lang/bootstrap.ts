@@ -247,6 +247,19 @@ s.doWhenBooted({
       var sig = SinOsc.ar(freq) * amp * env;
       Out.ar(0, Pan2.ar(sig, pan));
     }).add;
+    // The live display's tap (#38, server/scope-tap.ts), placed right after the
+    // master: the mono mix of what the speakers get, into a ring of
+    // BufFrames - 1 samples, and the index of the newest one into the last
+    // frame — so one /b_getn of the buffer (served between two blocks) unrolls
+    // without a seam. Audio-rate phase on both writes: the slot holds the index
+    // of the block's last sample, not its first.
+    SynthDef("usyn-scope-tap", { |buf = 0|
+      var frames = BufFrames.kr(buf) - 1;
+      var sig = Mix(In.ar(0, numOut)) / numOut;
+      var phase = Phasor.ar(0, 1, 0, frames);
+      BufWr.ar(sig, buf, phase, 1);
+      BufWr.ar(phase, buf, K2A.ar(frames), 1);
+    }).add;
     s.sync;
     ~usynSpawnTree.value;
     ServerTree.add(~usynSpawnTree);

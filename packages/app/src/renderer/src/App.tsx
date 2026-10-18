@@ -5,6 +5,7 @@ import { EnginePanel } from './components/EnginePanel.js'
 import { EngineRail } from './components/EngineRail.js'
 import { Header } from './components/Header.js'
 import { KeyboardStrip } from './components/KeyboardStrip.js'
+import { ScopeSlot } from './components/ScopeSlot.js'
 import { handBackFocus, useDismissLayer } from './components/use-dismiss-layer.js'
 import { useMusicalTyping } from './input/use-musical-typing.js'
 import { useWebMidi } from './input/use-web-midi.js'
@@ -23,7 +24,8 @@ import { usyn } from './usyn-client.js'
 
 /**
  * The instrument-first shell (D1): header, engine rail, engine panel, keyboard
- * strip, and the Code drawer — the live instrument. Engines, params and
+ * strip, and the Code drawer — the live instrument — plus, on a big window,
+ * the live display slot under the panel. Engines, params and
  * presets come from the real catalog; the knobs, the ringing dots, the mod
  * wheel, the lit keys and the loaded samples from main's mirror. The
  * computer keyboard plays the rail's engine (musical typing), and so does a
@@ -98,6 +100,9 @@ export function App() {
             so Tab can't land on controls behind it. Musical typing stays global. */}
         <main className="panel-area" inert={codeOpen}>
           <EnginePanel key={engineId} engine={getEngine(engineId)} />
+          {/* The room the panel leaves on a big window: a live spectrum / scope (#38).
+              Outside the keyed panel, so an engine switch keeps it (and its watch). */}
+          <ScopeSlot />
         </main>
         <div className="drawer-scrim" data-open={codeOpen} aria-hidden="true" />
         <CodeDrawer

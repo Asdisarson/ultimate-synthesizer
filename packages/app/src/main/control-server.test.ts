@@ -385,6 +385,17 @@ describe('ControlServer broadcast', () => {
     ws.close()
   })
 
+  it('never sends scope frames (the display slot’s, ≤ 30 Hz) to the MCP (#38)', async () => {
+    const ws = await connect({ token: server.token })
+    const received = nextEvents(ws, 1)
+    const frame = { samples: new Float32Array(2048), sampleRate: 48_000 }
+    host.trigger({ kind: 'scope', frame })
+    host.trigger({ kind: 'scope', frame })
+    host.trigger({ kind: 'post', line: 'after the scope frames' })
+    expect((await received).map((f) => f.event)).toEqual(['post'])
+    ws.close()
+  })
+
   it('keeps params events (the window’s echo bookkeeping) in the app — the MCP gets the engine state', async () => {
     const ws = await connect({ token: server.token })
     const received = nextEvents(ws, 1)

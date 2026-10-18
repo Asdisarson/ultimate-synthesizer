@@ -35,6 +35,7 @@ class FakeHost extends TypedEmitter<{ event: (event: IpcEvent) => void }> {
   getState = vi.fn(() => ({}) as never)
   postLog = vi.fn(() => [])
   engine = vi.fn(async (cmd: unknown, _origin: string) => ({ ran: cmd }) as never)
+  watchScope = vi.fn((_on: boolean) => {})
   /** Read at one instant, like the host's: the post log is what has been posted so far. */
   posted: string[] = []
   snapshot = vi.fn((postLines: number) => ({
@@ -334,5 +335,35 @@ describe('renderer notes (stuck-note safety when the renderer dies)', () => {
     expect(notes.releaseAll).not.toHaveBeenCalled()
     contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
     expect(notes.releaseAll).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("the display slot's scope (#38)", () => {
+  it('sc:scope watches only on a literal true; anything else unwatches', async () => {
+    const scope = handlers.get('sc:scope')
+    expect(scope).toBeDefined()
+    for (const [arg, on] of [
+      [true, true],
+      [false, false],
+      ['true', false],
+      [1, false],
+      [undefined, false],
+      [{ on: true }, false],
+    ] as const) {
+      host.watchScope.mockClear()
+      await scope?.(RENDERER, arg)
+      expect(host.watchScope).toHaveBeenCalledWith(on)
+    }
+  })
+
+  it('pushes scope frames to the window, sequenced like every event', () => {
+    const frame = { samples: new Float32Array([0.5, -0.5]), sampleRate: 48_000 }
+    host.trigger({ kind: 'scope', frame })
+    expect(send).toHaveBeenCalledWith(IPC_EVENT_CHANNEL, { kind: 'scope', frame, seq: 1 })
+  })
+
+  it('a gone renderer stops the scope it watched', async () => {
+    await rendererNotes.releaseAll()
+    expect(host.watchScope).toHaveBeenCalledWith(false)
   })
 })
