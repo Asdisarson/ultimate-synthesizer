@@ -290,4 +290,18 @@ describe('renderer notes (stuck-note safety when the renderer dies)', () => {
     expect(errors).toHaveBeenCalledWith(expect.stringContaining('crashed'))
     errors.mockRestore()
   })
+
+  it('releaseNotesWhenRendererGone also releases on a reload or navigation of the main frame', () => {
+    // A reload (Cmd+R) with a note or the pedal down: the page's own hidden/
+    // unload releases may not reach main before teardown, and the new page
+    // starts believing the pedal is up — so main resets on the navigation.
+    const contents = new EventEmitter()
+    const notes = { releaseAll: vi.fn(async () => {}) }
+    releaseNotesWhenRendererGone(contents, notes)
+    contents.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false })
+    contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true })
+    expect(notes.releaseAll).not.toHaveBeenCalled()
+    contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+    expect(notes.releaseAll).toHaveBeenCalledTimes(1)
+  })
 })

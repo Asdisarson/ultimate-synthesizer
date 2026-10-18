@@ -153,12 +153,21 @@ interface RendererContents {
     event: 'render-process-gone',
     listener: (event: unknown, details: RenderProcessGoneDetails) => void,
   ): unknown
+  on(
+    event: 'did-start-navigation',
+    listener: (details: {
+      readonly isMainFrame: boolean
+      readonly isSameDocument: boolean
+    }) => void,
+  ): unknown
 }
 
 /**
  * A renderer that crashes (or is killed) while keys are down never sends their
  * keyups: release every note it was playing (D13 stuck-note safety). The MCP's
- * notes are not the renderer's, and play on.
+ * notes are not the renderer's, and play on. A reload or navigation of the
+ * page does the same: its own hidden/unload releases may not reach main before
+ * the document is torn down, and the new page starts with the pedal up.
  */
 export function releaseNotesWhenRendererGone(
   contents: RendererContents,
@@ -167,5 +176,8 @@ export function releaseNotesWhenRendererGone(
   contents.on('render-process-gone', (_event, details) => {
     console.error(`[usyn] the window's renderer is gone (${details.reason}); releasing its notes`)
     void notes.releaseAll()
+  })
+  contents.on('did-start-navigation', (details) => {
+    if (details.isMainFrame && !details.isSameDocument) void notes.releaseAll()
   })
 }
