@@ -110,6 +110,7 @@ export function createScopeView(
   let raf: number | null = null
   let timer: number | null = null
   let disposed = false
+  let resizeFrame: number | null = null
 
   const setWatching = (on: boolean) => {
     if (on === debug.watching) return
@@ -206,10 +207,17 @@ export function createScopeView(
     redraw()
   }
 
-  // The slot alone: the canvas follows its size (the module sits in it absolutely),
-  // and showing or hiding the module — done here — never changes the slot's size.
-  // Observing the canvas too would resize it inside its own callback (an RO loop error).
-  const observer = new ResizeObserver(resize)
+  // The slot alone: the canvas follows its size (the module sits in it absolutely).
+  // Measured on the next frame, not in the callback: showing the module and
+  // sizing the canvas change layout, and doing that inside the callback makes
+  // Chromium report "ResizeObserver loop completed with undelivered notifications".
+  const observer = new ResizeObserver(() => {
+    if (resizeFrame !== null || disposed) return
+    resizeFrame = requestAnimationFrame(() => {
+      resizeFrame = null
+      if (!disposed) resize()
+    })
+  })
   observer.observe(slot)
   const unsubscribe = deps.frames.subscribe(() => {
     debug.frames += 1
@@ -230,6 +238,7 @@ export function createScopeView(
     dispose() {
       disposed = true
       observer.disconnect()
+      if (resizeFrame !== null) cancelAnimationFrame(resizeFrame)
       unsubscribe()
       document.removeEventListener('visibilitychange', onVisibility)
       reducedQuery.removeEventListener('change', redraw)

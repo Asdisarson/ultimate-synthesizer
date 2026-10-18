@@ -45,6 +45,9 @@ left:
   lights C4 with SC off and `up` clears it; `key KeyZ` shifts the labels (which follow the
   keyboard layout); real clicks on octave −/+ move them; a real mouse drag across the keys lights
   and plays nothing (display-only); a note past C7 shows an edge arrow; a blur clears a lit key.
+  The live display slot (`scripts/app-smoke-scope.mjs`, #38): at 1280×800 it is hidden and
+  watches nothing on every engine; at 1600×1000 it shows (idle, "SuperCollider is off") on the
+  engines without a sample and stays hidden on Sampler and Granular, with no panel scrolling.
   In auto-boot, a WS `playNotes` (the MCP's path) lights its keys and a pedal-held note shows
   outlined. Web MIDI (`scripts/app-smoke-midi.mjs`, #29): in drive, the real permission —
   `requestMIDIAccess({ sysex: false })` resolves, `{ sysex: true }` is refused and reads denied.
@@ -66,7 +69,11 @@ left:
   reaches scsynth before the synth's first block) and a WS `playNotes` of a 1 ms note; the WS
   client gets no meter frames while the renderer does, and there they re-render the meter bars
   but never the engine panel, App or the Header (`window.__usynRenders`, render counts per
-  component). A held note lights its key and an engine switch dots the engine still sounding;
+  component). The display slot (#38), at 1600×1000: a held A4 is drawn live (`window.__usynScope`:
+  frames drawn, the drawn peak at 440 Hz within a semitone, the average draw cost under 4 ms) and
+  the slot goes quiet (RMS 0) after the release; App, Header, panel and slot never re-render
+  meanwhile; the WS client gets no `scope` frames; back at 1280×800 it unwatches and main stops
+  sending them. A held note lights its key and an engine switch dots the engine still sounding;
   an sclang error posted while the Code drawer is shut badges the Code button until it opens;
   a knob turned after **Quit SC** is still on the knob and in main after **Boot SC**. The sample
   drop zone (#31): a 1.5 s 32 kHz WAV dropped on the sampler shows its name, 1.50 s, Mono,

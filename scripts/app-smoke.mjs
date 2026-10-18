@@ -42,7 +42,11 @@
  *                  layout-following labels; real clicks on octave −/+ move
  *                  them; a real mouse drag across the keys plays and lights
  *                  nothing (display-only); a note past C7 shows an edge
- *                  arrow; a blur clears a held key's light.
+ *                  arrow; a blur clears a held key's light. The live display
+ *                  slot (app-smoke-scope.mjs, #38): hidden and unwatched on
+ *                  every engine at 1280×800; at 1600×1000 shown (idle) on
+ *                  engines without a sample, hidden on Sampler and Granular,
+ *                  no panel scrolling.
  *   presets       USYN_NO_AUTOBOOT=1, #30's acceptance: Save as… on FM, Index
  *                  turned past it, a quit inside the store's debounce, then a
  *                  relaunch into the same support dir: the page is back on FM
@@ -57,7 +61,11 @@
  *                  one tick) and a WS playNotes of a 1 ms note — the WS client
  *                  gets no meter frames while the renderer does, and there they
  *                  re-render the meter bars but never the engine panel, App or
- *                  the Header; a held note lights its key and an engine switch
+ *                  the Header; at 1600×1000 a held A4 shows live in the display
+ *                  slot (drawn peak at 440 Hz) and goes quiet after, App,
+ *                  Header, panel and slot never re-render meanwhile, the WS
+ *                  client gets no scope frames, and at 1280×800 the slot
+ *                  unwatches and main stops sending (#38); a held note lights its key and an engine switch
  *                  dots the engine still sounding; an sclang error badges the
  *                  Code button until the drawer opens; a knob turned after Quit
  *                  SC survives Boot SC (both from the header); a WS (MCP)
@@ -131,6 +139,7 @@ import {
   USER_OPTIONS,
 } from './app-smoke-presets.mjs'
 import { driveSampleDropLive, driveSampleDropOff } from './app-smoke-samples.mjs'
+import { driveScopeLive, driveScopeOff } from './app-smoke-scope.mjs'
 import { driveStripLive, driveStripOff } from './app-smoke-strip.mjs'
 import { besideUserInstance, pidAlive, snapshotInstance } from './user-instance.mjs'
 
@@ -597,6 +606,12 @@ async function drive(instance) {
   // The keyboard strip (#28), SC off: typing lights keys, labels, mouse, edges (app-smoke-strip.mjs).
   phase = 'drive: keyboard strip'
   for (const { label, ok, detail } of await driveStripOff(app)) {
+    driveCheck(label, ok, detail)
+  }
+
+  // The live display slot (#38), SC off: hidden at 1280×800, shown idle at 1600×1000 (app-smoke-scope.mjs).
+  phase = 'drive: display slot'
+  for (const { label, ok, detail } of await driveScopeOff(app)) {
     driveCheck(label, ok, detail)
   }
 
@@ -1672,6 +1687,17 @@ async function autoBoot(instance) {
 
   await driveVoices(instance)
   await driveMeters(instance)
+
+  // The live display slot (#38), SC up: a held note shows, then goes quiet (app-smoke-scope.mjs).
+  phase = 'auto-boot: display slot'
+  const scopeClient = await controlClient(instance.paths.lockfile)
+  try {
+    for (const { label, ok, detail } of await driveScopeLive(app, scopeClient)) {
+      driveCheck(label, ok, detail)
+    }
+  } finally {
+    scopeClient.close()
+  }
   await driveTyping(instance)
   await driveLiveSession(instance)
 
