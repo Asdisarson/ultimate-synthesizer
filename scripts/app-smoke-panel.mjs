@@ -119,11 +119,21 @@ export async function driveLivePanel(app, client) {
       client.eventsOf('engine').some((frame) => frame.data.state.params.fm.index === dragged),
     )
     const settled = Number(await shown(app, 'index'))
+    // The knob shows main's value again only once main's `ui` params event (the
+    // echo of the drag's send) has reached the window: a fresh MCP value shows.
+    await setIndex(2.5)
+    const echoed = await showsIndex(2.5)
     const errors = await app.errors()
     check(
-      'select FM in the rail, drag its Index knob 10 px: the knob moves, main stores the value and a WS (MCP) client is sent it; no renderer errors (#27 acceptance)',
-      onFm && dragged > before && inMain && overWs && settled === dragged && errors?.length === 0,
-      `rail FM ${onFm}, index ${before} → ${dragged} (shown after release ${settled}), main ${inMain}, WS ${overWs}, errors ${JSON.stringify(errors)}`,
+      'select FM in the rail, drag its Index knob 10 px: the knob moves, main stores the value and a WS (MCP) client is sent it, the param event echoes back (the next MCP value shows); no renderer errors (#27 acceptance)',
+      onFm &&
+        dragged > before &&
+        inMain &&
+        overWs &&
+        settled === dragged &&
+        echoed &&
+        errors?.length === 0,
+      `rail FM ${onFm}, index ${before} → ${dragged} (shown after release ${settled}), main ${inMain}, WS ${overWs}, echo settled ${echoed}, errors ${JSON.stringify(errors)}`,
     )
 
     // While the hand holds it, Claude's change waits; window blur lets go.

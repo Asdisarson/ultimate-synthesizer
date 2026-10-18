@@ -1367,7 +1367,6 @@ async function driveLiveSession(instance) {
     await app.eval(`document.activeElement?.blur()`)
     await app.clickText('Boot SC')
     const ready = await waitFor(app, `${SESSION_STATE} === 'ready'`, BOOT_DEADLINE_MS)
-    await app.eval(`window.usyn.invoke('sc:setVolume', -90)`) // nothing heard, as before
     await recordScTree(instance)
     const pids = await readFile(paths.pidsFile, 'utf8').then(JSON.parse, () => null)
     for (const pid of [pids?.sclang, pids?.scsynth]) {
@@ -1386,6 +1385,44 @@ async function driveLiveSession(instance) {
         after?.knob === turned &&
         String(after?.main) === turned,
       `off ${off}, cutoff ${start} → ${turned}, stored while off ${storedOff}, ready ${ready}, after boot ${JSON.stringify(after)}`,
+    )
+
+    // The master level (−90 dB since driveVoices) carries over to the new scsynth:
+    // a quiet held note (velocity 20, amp ≈ 0.05: about −26 dBFS were the master
+    // at 0 dB) must never light the post-master peak meter (its floor is −60).
+    phase = 'auto-boot: master level across the reboot'
+    const level = (await app.eval(`window.usyn.invoke('sc:getState')`))?.masterVolumeDb
+    await app.eval(`(() => {
+      window.__smokePeakLit = false
+      window.__smokePeakWatch = new MutationObserver(() => {
+        if (document.querySelector('.meter-peak[data-on="true"]')) window.__smokePeakLit = true
+      })
+      window.__smokePeakWatch.observe(document.querySelector('.meters'), {
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['data-on'],
+      })
+    })()`)
+    const metersBefore = (await app.eval('window.__usynRenders?.meters')) ?? 0
+    await app.eval(
+      `window.usyn.invoke('sc:engine', { op: 'noteOn', note: 60, velocity: 20, source: 'smoke-level' })`,
+    )
+    const metered = await waitFor(
+      app,
+      `(window.__usynRenders?.meters ?? 0) - ${metersBefore} >= 20`,
+      CALL_TIMEOUT_MS,
+    )
+    await app.eval(
+      `window.usyn.invoke('sc:engine', { op: 'releaseSource', source: 'smoke-level' })`,
+    )
+    const peakLit = await app.eval(`(() => {
+      window.__smokePeakWatch.disconnect()
+      return window.__smokePeakLit || !!document.querySelector('.meter-peak[data-on="true"]')
+    })()`)
+    driveCheck(
+      'auto-boot: the master level set before the reboot holds on the new scsynth — the header reads −90 dB and a held note never lights the post-master peak meter (#27)',
+      level === -90 && metered === true && peakLit === false,
+      `masterVolumeDb ${level}, 20 meter frames ${metered}, peak lit ${peakLit}`,
     )
   } finally {
     client.close()
