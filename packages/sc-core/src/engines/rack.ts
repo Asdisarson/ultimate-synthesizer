@@ -44,6 +44,16 @@ export const MAX_VOICE_AMP = 0.3
 /** `state` / `voices` events go out at most 30 times a second (leading edge, then trailing). */
 export const RACK_EVENT_WINDOW_MS = Math.ceil(1000 / 30)
 
+/**
+ * Whether an engine's `unavailable` reason is one that clears by itself: the
+ * live generation is still building what the engine needs (`installing
+ * wavetables…`, `loading its sample…` — every such reason ends in `…`). A
+ * failure, or SC being off, is not preparing.
+ */
+export function isPreparing(reason: string | null | undefined): boolean {
+  return typeof reason === 'string' && reason.endsWith('…')
+}
+
 /** MIDI velocity 1–127 → the voice's `amp`, linear up to MAX_VOICE_AMP. */
 export function velocityToAmp(velocity: number): number {
   return (MAX_VOICE_AMP * velocity) / 127
@@ -854,6 +864,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     return next
   }
 
+  /** Why `engine` can't sound now (null: it can). A reason that will clear ends in `…` (isPreparing). */
   #unavailableReason(engine: EngineId): string | null {
     if (!this.#live) return 'SuperCollider is not running'
     const def = synthDefFor(getEngine(engine), this.#params[engine])

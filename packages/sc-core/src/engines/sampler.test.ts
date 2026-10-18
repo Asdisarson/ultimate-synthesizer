@@ -11,7 +11,7 @@ import type { RecordingResult, ScSessionEvents, SessionState } from '../session.
 import { TypedEmitter } from '../util/typed-emitter.js'
 import { getEngine } from './catalog.js'
 import { SAMPLER_BODY } from './defs/sampler.js'
-import { EngineRack, type EngineRackOptions, type RackPort } from './rack.js'
+import { EngineRack, type EngineRackOptions, isPreparing, type RackPort } from './rack.js'
 import { SAMPLES_DIR } from './samples.js'
 import { EngineStore } from './store.js'
 import { engineSynthDefs } from './synthdefs.js'
@@ -176,6 +176,7 @@ describe('the sampler’s default sample', () => {
   it('is copied into the audio dir and loaded into a fresh bufnum, channel 0, then queried', async () => {
     const { rack, port } = sampling()
     expect(rack.snapshot().unavailable.sampler).toBe('loading its sample…')
+    expect(isPreparing(rack.snapshot().unavailable.sampler)).toBe(true)
     await playable(rack)
 
     const [load] = port.buffers

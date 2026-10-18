@@ -113,6 +113,7 @@ import {
   teardownInstance,
 } from './app-instance.mjs'
 import { driveKnob } from './app-smoke-knob.mjs'
+import { driveMcpLive, driveMcpOff } from './app-smoke-mcp.mjs'
 import {
   driveMidiLive,
   driveMidiPermissions,
@@ -594,6 +595,12 @@ async function drive(instance) {
   // Web MIDI's real permission (#29), before any fake MIDI: granted, never SysEx.
   phase = 'drive: Web MIDI permission'
   for (const { label, ok, detail } of await driveMidiPermissions(app)) {
+    driveCheck(label, ok, detail)
+  }
+
+  // The real MCP server in app mode (#25): its synth_* tools, mirrored by the page.
+  phase = 'drive: MCP synth tools'
+  for (const { label, ok, detail } of await driveMcpOff(app, supportDir)) {
     driveCheck(label, ok, detail)
   }
 
@@ -1669,6 +1676,11 @@ async function autoBoot(instance) {
     }
   } finally {
     stripClient.close()
+  }
+
+  phase = 'auto-boot: MCP synth tools'
+  for (const { label, ok, detail } of await driveMcpLive(instance.app, instance.supportDir)) {
+    driveCheck(label, ok, detail)
   }
 
   // Web MIDI (#29) reloads the page onto a fake MIDI: what this page collected is checked first.

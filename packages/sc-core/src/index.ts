@@ -37,6 +37,7 @@ export {
   type EngineRackOptions,
   type EngineResult,
   type InstallContext,
+  isPreparing,
   MAX_VOICE_AMP,
   midiToFreq,
   type PlayedPhrase,

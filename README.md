@@ -15,7 +15,7 @@ the MCP boots its own headless SC session.
 | Package | What it is |
 |---|---|
 | `packages/sc-core` | The SC connection layer: sclang process supervision, OSC codec (hand-rolled), eval protocol, recording + WAV analysis, WS control protocol schemas |
-| `packages/mcp` | MCP server (stdio) — `sc_eval`, `sc_play_and_capture`, `sc_record`, `app_set_params`, … |
+| `packages/mcp` | MCP server (stdio) — `sc_eval`, `sc_play_and_capture`, `sc_record`, `synth_play_notes`, `app_set_params`, … |
 | `packages/app` | Electron app: proof panel (eval box, post log, master volume, VU meters) + the WS control server the MCP connects to |
 
 ## Requirements
@@ -48,6 +48,15 @@ claude mcp add ultimate-synthesizer -- node /Users/cy/developer/ultimate-synthes
 
 The killer loop: `sc_play_and_capture { code, seconds }` — eval sclang, record the result,
 return peak/RMS/pitch analysis. Claude hears what it makes.
+
+The seven engines have their own tools, in app mode (the UI mirrors them) and headless:
+`synth_list_engines`, `synth_select_engine`, `synth_set_params` (`fm.index`-style keys,
+clamped), `synth_play_notes` (note names, C4 = MIDI 60; `capture: true` returns the
+analysis and spectrum), `synth_load_sample` (the sampler's own import: header-checked,
+copied into the audio dir) and `synth_presets` (list / load / save / delete / init). Only
+plays and sample loads boot SC. Headless mode keeps engine state and user presets in the
+same `state.json` / `presets.json` as the app (writes merge under the store's lock).
+`USYN_APP_SUPPORT_DIR` moves every dir the MCP server touches, as it does the app's.
 
 ## Manual E2E
 

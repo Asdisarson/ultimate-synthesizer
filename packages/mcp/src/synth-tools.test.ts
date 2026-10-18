@@ -1,0 +1,317 @@
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { EngineRack, type EngineResult } from '@usyn/sc-core'
+import type { EngineCommandInput } from '@usyn/sc-core/engines'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Backend, EngineBackend } from './backend.js'
+import type { BackendManager } from './backend-manager.js'
+import { paramBatches, phraseFrom } from './synth-tools.js'
+import { registerTools } from './tools.js'
+
+/**
+ * The tools over a real MCP client, against a fake manager whose engine side
+ * is a real EngineRack (in-memory store, SC off) — plays and sample loads,
+ * which need SC, answer from a stub instead.
+ */
+let rack: EngineRack
+let backend: EngineBackend & { engine: ReturnType<typeof vi.fn>; boot: ReturnType<typeof vi.fn> }
+let manager: {
+  engineBackend: ReturnType<typeof vi.fn>
+  resolve: ReturnType<typeof vi.fn>
+}
+let client: Client
+/** What the app answers app_set_params with. */
+let appBackend: Partial<Backend> | null
+
+beforeEach(async () => {
+  rack = new EngineRack()
+  backend = {
+    mode: 'headless',
+    boot: vi.fn(async () => {}),
+    engine: vi.fn(async (cmd: EngineCommandInput): Promise<EngineResult> => {
+      if (cmd.op === 'playNotes') {
+        return {
+          state: rack.snapshot(),
+          played: { engine: rack.activeEngine, notes: cmd.notes.length, seconds: 1 },
+        }
+      }
+      if (cmd.op === 'loadSample') {
+        return {
+          state: rack.snapshot(),
+          sample: { name: 'x.wav', path: cmd.path } as EngineResult['sample'],
+        }
+      }
+      return rack.execute(cmd)
+    }),
+  }
+  appBackend = null
+  manager = {
+    engineBackend: vi.fn(async () => backend),
+    resolve: vi.fn(async () => appBackend),
+  }
+  const server = new McpServer({ name: 'usyn-test', version: '0.0.0' })
+  registerTools(server, manager as unknown as BackendManager)
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  await server.connect(serverTransport)
+  client = new Client({ name: 'usyn-synth-test', version: '0.0.0' })
+  await client.connect(clientTransport)
+})
+
+afterEach(async () => {
+  await client.close()
+  rack.dispose()
+})
+
+async function call(name: string, args: Record<string, unknown> = {}) {
+  const result = await client.callTool({ name, arguments: args })
+  const text = (result.content as { type: string; text: string }[])[0]?.text ?? ''
+  // SDK schema rejections are plain "MCP error …" text, not JSON.
+  const payload = text.startsWith('{') ? JSON.parse(text) : undefined
+  return { isError: result.isError === true, payload, text }
+}
+
+const commands = () => backend.engine.mock.calls.map(([cmd]) => cmd as EngineCommandInput)
+
+describe('the tool list', () => {
+  it('has every sc_*, app_* and synth_* tool', async () => {
+    const { tools } = await client.listTools()
+    expect(tools.map((tool) => tool.name).sort()).toEqual(
+      [
+        'app_get_state',
+        'app_set_params',
+        'sc_analyze_wav',
+        'sc_boot',
+        'sc_eval',
+        'sc_play_and_capture',
+        'sc_post_log',
+        'sc_quit',
+        'sc_record',
+        'sc_set_volume',
+        'sc_status',
+        'sc_stop_all',
+        'synth_list_engines',
+        'synth_load_sample',
+        'synth_play_notes',
+        'synth_presets',
+        'synth_select_engine',
+        'synth_set_params',
+      ].sort(),
+    )
+  })
+
+  it('app_set_params documents namespaced engine params', async () => {
+    const { tools } = await client.listTools()
+    const tool = tools.find((t) => t.name === 'app_set_params')
+    expect(tool?.description).toMatch(/<engine>\.<param>/)
+    expect(tool?.description).not.toMatch(/Phase 1/)
+  })
+})
+
+describe('synth_list_engines', () => {
+  it('describes all seven engines with current values, and never boots', async () => {
+    rack.setParams({ index: 7 }, 'fm')
+    const { payload } = await call('synth_list_engines')
+    expect(payload.activeEngine).toBe('subtractive')
+    expect(payload.engines.map((e: { id: string }) => e.id)).toEqual([
+      'subtractive',
+      'fm',
+      'wavetable',
+      'additive',
+      'sampler',
+      'granular',
+      'physical',
+    ])
+    const fm = payload.engines[1]
+    expect(fm.active).toBe(false)
+    expect(fm.factoryPresets).toEqual(['E-Piano', 'Bell', 'Growl Bass'])
+    expect(fm.params.find((p: { id: string }) => p.id === 'index')).toMatchObject({
+      min: 0,
+      max: 20,
+      default: 2,
+      value: 7,
+    })
+    expect(manager.engineBackend).toHaveBeenCalledWith({ ensure: false })
+    expect(backend.boot).not.toHaveBeenCalled()
+  })
+})
+
+describe('synth_select_engine', () => {
+  it('switches the active engine and returns that engine only', async () => {
+    const { payload } = await call('synth_select_engine', { engine: 'fm' })
+    expect(rack.activeEngine).toBe('fm')
+    expect(payload).toMatchObject({ mode: 'headless', activeEngine: 'fm', engine: 'fm' })
+    expect(payload.params.index).toBe(2)
+    expect(backend.boot).not.toHaveBeenCalled()
+  })
+
+  it('refuses an unknown engine', async () => {
+    const { isError } = await call('synth_select_engine', { engine: 'theremin' })
+    expect(isError).toBe(true)
+    expect(rack.activeEngine).toBe('subtractive')
+  })
+})
+
+describe('synth_set_params', () => {
+  it('sets namespaced params on their engines and returns the stored, clamped values', async () => {
+    const { payload } = await call('synth_set_params', {
+      params: { 'fm.index': 25, 'subtractive.cutoff': 800 },
+    })
+    expect(payload.applied).toEqual({ 'fm.index': 20, 'subtractive.cutoff': 800 })
+    expect(rack.snapshot().params.fm.index).toBe(20)
+    expect(rack.activeEngine).toBe('subtractive') // setting a param never switches
+  })
+
+  it('puts bare ids on `engine`, else on the active engine', async () => {
+    await call('synth_set_params', { engine: 'fm', params: { ratio: 3 } })
+    expect(rack.snapshot().params.fm.ratio).toBe(3)
+    const { payload } = await call('synth_set_params', { params: { cutoff: 500 } })
+    expect(payload.applied).toEqual({ 'subtractive.cutoff': 500 })
+  })
+
+  it('one bad key changes nothing', async () => {
+    const before = rack.snapshot().params
+    for (const params of [
+      { 'fm.index': 3, 'fm.nope': 1 },
+      { 'fm.index': 3, 'theremin.pitch': 1 },
+      { 'fm.index': 3, nope: 1 },
+    ]) {
+      const { isError, text } = await call('synth_set_params', { params })
+      expect(isError, JSON.stringify(params)).toBe(true)
+      expect(text).toMatch(/unknown param/)
+    }
+    expect(rack.snapshot().params).toEqual(before)
+    expect(commands().filter((cmd) => cmd.op === 'setParams')).toEqual([])
+  })
+
+  it('refuses an empty set', async () => {
+    expect((await call('synth_set_params', { params: {} })).isError).toBe(true)
+  })
+})
+
+describe('synth_play_notes', () => {
+  it('parses note names, chains starts into a melody, boots SC first', async () => {
+    const { payload } = await call('synth_play_notes', {
+      notes: [{ note: 'C4' }, { note: 'E4', duration: 0.25 }, { note: 67, start: 2, velocity: 50 }],
+      capture: true,
+    })
+    expect(backend.boot).toHaveBeenCalledOnce()
+    expect(manager.engineBackend).toHaveBeenCalledWith({ ensure: true })
+    expect(commands()).toEqual([
+      {
+        op: 'playNotes',
+        capture: true,
+        notes: [
+          { note: 60, velocity: 100, start: 0, duration: 0.5 },
+          { note: 64, velocity: 100, start: 0.5, duration: 0.25 },
+          { note: 67, velocity: 50, start: 2, duration: 0.5 },
+        ],
+      },
+    ])
+    expect(payload).toMatchObject({ mode: 'headless', engine: 'subtractive', notes: 3 })
+  })
+
+  it('selects `engine` first, then plays on it', async () => {
+    await call('synth_play_notes', { engine: 'physical', notes: [{ note: 'A3' }] })
+    expect(commands().map((cmd) => cmd.op)).toEqual(['select', 'playNotes'])
+    expect(rack.activeEngine).toBe('physical')
+  })
+
+  it('a bad phrase boots nothing and switches nothing', async () => {
+    for (const notes of [
+      [{ note: 'H2' }],
+      [{ note: 'G#9' }],
+      [{ note: 'C4', start: 29.9, duration: 0.5 }], // ends past 30 s
+    ]) {
+      const { isError } = await call('synth_play_notes', { engine: 'fm', notes })
+      expect(isError, JSON.stringify(notes)).toBe(true)
+    }
+    expect(backend.boot).not.toHaveBeenCalled()
+    expect(commands()).toEqual([])
+    expect(rack.activeEngine).toBe('subtractive')
+  })
+})
+
+describe('synth_load_sample', () => {
+  it('boots SC and hands the path to the rack’s loader', async () => {
+    const { payload } = await call('synth_load_sample', {
+      path: '/Users/someone/kick.wav',
+      engine: 'sampler',
+    })
+    expect(backend.boot).toHaveBeenCalledOnce()
+    expect(commands()).toEqual([
+      { op: 'loadSample', path: '/Users/someone/kick.wav', engine: 'sampler' },
+    ])
+    expect(payload).toMatchObject({ engine: 'sampler', sample: { name: 'x.wav' } })
+  })
+})
+
+describe('synth_presets', () => {
+  it('saves, lists, loads, inits and deletes user presets, with SC off', async () => {
+    rack.setParams({ index: 9 }, 'fm')
+    const saved = await call('synth_presets', { action: 'save', engine: 'fm', name: 'Claude 1' })
+    expect(saved.payload.user).toEqual(['Claude 1'])
+    expect(saved.payload.current).toEqual({ name: 'Claude 1', factory: false, dirty: false })
+
+    const init = await call('synth_presets', { action: 'init', engine: 'fm' })
+    expect(init.payload.params.index).toBe(2)
+    expect(init.payload.current.name).toBeNull()
+
+    const loaded = await call('synth_presets', { action: 'load', engine: 'fm', name: 'Claude 1' })
+    expect(loaded.payload.params.index).toBe(9)
+
+    const listed = await call('synth_presets', { action: 'list', engine: 'fm' })
+    expect(listed.payload.factory).toEqual(['E-Piano', 'Bell', 'Growl Bass'])
+
+    const deleted = await call('synth_presets', {
+      action: 'delete',
+      engine: 'fm',
+      name: 'Claude 1',
+    })
+    expect(deleted.payload.user).toEqual([])
+    expect(backend.boot).not.toHaveBeenCalled()
+  })
+
+  it('defaults to the active engine', async () => {
+    rack.select('additive')
+    const { payload } = await call('synth_presets', { action: 'list' })
+    expect(payload.engine).toBe('additive')
+  })
+
+  it('needs a name to load, save or delete; factory presets are read-only', async () => {
+    expect((await call('synth_presets', { action: 'save' })).text).toMatch(/needs a name/)
+    const factory = await call('synth_presets', { action: 'save', engine: 'fm', name: 'Bell' })
+    expect(factory.isError).toBe(true)
+  })
+})
+
+describe('app_set_params', () => {
+  it('returns what the app stored, not what was asked', async () => {
+    appBackend = {
+      mode: 'app',
+      setParams: vi.fn(async () => ({ 'fm.index': 20 })),
+    }
+    const { payload } = await call('app_set_params', { params: { 'fm.index': 25 } })
+    expect(payload).toEqual({ mode: 'app', applied: { 'fm.index': 20 } })
+  })
+})
+
+describe('phraseFrom', () => {
+  it('follows the previous note, and a chord shares a start', () => {
+    expect(
+      phraseFrom([{ note: 'C4', start: 1 }, { note: 'E4', start: 1 }, { note: 'G4' }]).map(
+        ({ start }) => start,
+      ),
+    ).toEqual([1, 1, 1.5])
+  })
+})
+
+describe('paramBatches', () => {
+  it('needs an engine for bare ids', () => {
+    expect(() => paramBatches({ index: 1 }, null)).toThrow(/need an engine/)
+    expect(paramBatches({ index: 1, 'subtractive.res': 0.5 }, 'fm')).toEqual({
+      fm: { index: 1 },
+      subtractive: { res: 0.5 },
+    })
+  })
+})

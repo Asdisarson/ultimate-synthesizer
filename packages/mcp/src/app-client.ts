@@ -1,4 +1,11 @@
-import type { ControlLockfile, EvalResult, RecordingResult } from '@usyn/sc-core'
+import type {
+  ControlLockfile,
+  EngineResult,
+  EvalResult,
+  RackState,
+  RecordingResult,
+} from '@usyn/sc-core'
+import type { EngineCommandInput } from '@usyn/sc-core/engines'
 import {
   appStateSchema,
   PROTOCOL_VERSION,
@@ -7,6 +14,7 @@ import {
 } from '@usyn/sc-core/protocol'
 import WebSocket from 'ws'
 import type { Backend } from './backend.js'
+import { engineRequestTimeoutMs, untilPlayable } from './playable.js'
 
 const CONNECT_TIMEOUT_MS = 3000
 const REQUEST_TIMEOUT_MS = 90_000
@@ -19,8 +27,9 @@ interface PendingRequest {
 
 /**
  * WS client to the running app's control server: token-authenticated hello,
- * then JSON-RPC-ish request/response. Events are consumed only to keep the
- * connection warm — the MCP reads state on demand.
+ * then JSON-RPC-ish request/response. State is read on demand; the one event
+ * consumed is the rack's `engine` state, which a play waits on while its
+ * engine is still preparing.
  */
 export class AppClient implements Backend {
   readonly mode = 'app' as const
@@ -28,11 +37,18 @@ export class AppClient implements Backend {
   #nextId = 1
   #pending = new Map<number, PendingRequest>()
   #closed = false
+  /** Why the app closed the connection, e.g. its 1002 protocol-mismatch reason. */
+  #closeReason: string | null = null
+  #engineListeners = new Set<(state: RackState) => void>()
 
   private constructor(ws: WebSocket) {
     this.#ws = ws
     ws.on('message', (data) => this.#onMessage(String(data)))
-    ws.on('close', () => this.#failAll(new Error('app connection closed')))
+    ws.on('close', (code, reason) => {
+      const why = String(reason)
+      this.#closeReason = why ? `${code} ${why}` : null
+      this.#failAll(new Error(this.#closedMessage()))
+    })
     ws.on('error', () => this.#failAll(new Error('app connection error')))
   }
 
@@ -68,7 +84,10 @@ export class AppClient implements Backend {
   }
 
   request(method: string, params?: unknown, timeoutMs = REQUEST_TIMEOUT_MS): Promise<unknown> {
-    if (!this.open) return Promise.reject(new Error('app connection is not open'))
+    if (!this.open) {
+      const why = this.#closeReason ? ` (${this.#closeReason})` : ''
+      return Promise.reject(new Error(`app connection is not open${why}`))
+    }
     const id = this.#nextId++
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -115,8 +134,33 @@ export class AppClient implements Backend {
     return appStateSchema.parse(await this.request('getState'))
   }
 
-  async setParams(params: Record<string, number>): Promise<void> {
-    await this.request('setParams', { params })
+  /** What the app stored — clamped — for each key sent (`masterVolumeDb`, `<engine>.<param>`). */
+  async setParams(params: Record<string, number>): Promise<Record<string, number>> {
+    const result = (await this.request('setParams', { params })) as {
+      applied?: Record<string, number>
+    }
+    return result?.applied ?? {}
+  }
+
+  async engine(cmd: EngineCommandInput): Promise<EngineResult> {
+    await untilPlayable(cmd, {
+      read: async () => ((await this.request('engine', { op: 'list' })) as EngineResult).state,
+      subscribe: (listener) => {
+        this.#engineListeners.add(listener)
+        return () => this.#engineListeners.delete(listener)
+      },
+    })
+    return (await this.request(
+      'engine',
+      cmd,
+      engineRequestTimeoutMs(cmd, REQUEST_TIMEOUT_MS),
+    )) as EngineResult
+  }
+
+  #closedMessage(): string {
+    return this.#closeReason
+      ? `app connection closed (${this.#closeReason})`
+      : 'app connection closed'
   }
 
   #onMessage(raw: string): void {
@@ -128,7 +172,10 @@ export class AppClient implements Backend {
     }
     const parsed = serverFrameSchema.safeParse(frame)
     if (!parsed.success) return
-    if ('event' in parsed.data) return // events keep the socket warm; state is read on demand
+    if ('event' in parsed.data) {
+      if (parsed.data.event === 'engine') this.#onEngineEvent(parsed.data.data)
+      return // the other events only keep the socket warm; state is read on demand
+    }
     const response = responseSchema.parse(parsed.data)
     const pending = this.#pending.get(response.id)
     if (!pending) return
@@ -139,6 +186,12 @@ export class AppClient implements Backend {
     } else {
       pending.resolve(response.result)
     }
+  }
+
+  #onEngineEvent(data: unknown): void {
+    const state = (data as { state?: RackState } | null)?.state
+    if (!state || typeof state !== 'object' || typeof state.unavailable !== 'object') return
+    for (const listener of this.#engineListeners) listener(state)
   }
 
   #failAll(err: Error): void {

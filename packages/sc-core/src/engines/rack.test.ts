@@ -10,6 +10,7 @@ import {
   EngineRack,
   type EngineRackOptions,
   type InstallContext,
+  isPreparing,
   MAX_VOICE_AMP,
   RACK_EVENT_WINDOW_MS,
   type RackPort,
@@ -825,6 +826,7 @@ describe('EngineRack: the wavetables (default installer)', () => {
     const { rack, port } = playing()
     rack.select('wavetable')
     expect(rack.snapshot().unavailable.wavetable).toMatch(/installing wavetables/)
+    expect(isPreparing(rack.snapshot().unavailable.wavetable)).toBe(true)
     expect(rack.noteOn(60, 100, 'kbd')).toBeNull()
     await vi.waitFor(() => expect(rack.snapshot().unavailable.wavetable).toBeUndefined())
     expect(tableCommands(port)).toEqual(
@@ -866,9 +868,17 @@ describe('EngineRack: the wavetables (default installer)', () => {
         /wavetables failed: \/b_gen 256 failed: Buffer generator not found/,
       ),
     )
+    expect(isPreparing(rack.snapshot().unavailable.wavetable)).toBe(false)
     expect(rack.snapshot().unavailable.subtractive).toBeUndefined()
     rack.select('wavetable')
     expect(rack.noteOn(60, 100, 'kbd')).toBeNull()
+  })
+
+  it('an engine with SC off, or one that is playable, is not preparing', () => {
+    const rack = makeRack()
+    expect(isPreparing(rack.snapshot().unavailable.subtractive)).toBe(false)
+    expect(isPreparing(undefined)).toBe(false)
+    expect(isPreparing(null)).toBe(false)
   })
 })
 

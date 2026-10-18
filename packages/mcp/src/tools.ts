@@ -3,22 +3,10 @@ import { analyzeWavFile } from '@usyn/sc-core'
 import { z } from 'zod'
 import { AppOnlyError } from './backend.js'
 import type { BackendManager } from './backend-manager.js'
+import { registerSynthTools } from './synth-tools.js'
+import { fail, ok } from './tool-result.js'
 
-type ToolResult = {
-  content: { type: 'text'; text: string }[]
-  isError?: boolean
-}
-
-function ok(payload: unknown): ToolResult {
-  return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] }
-}
-
-function fail(err: unknown): ToolResult {
-  const message = err instanceof Error ? err.message : String(err)
-  return { content: [{ type: 'text', text: JSON.stringify({ error: message }) }], isError: true }
-}
-
-/** Register every Phase 1 tool against the backend manager. */
+/** Register every tool — `sc_*`, `app_*` and `synth_*` — against the backend manager. */
 export function registerTools(server: McpServer, manager: BackendManager): void {
   server.registerTool(
     'sc_status',
@@ -276,7 +264,7 @@ export function registerTools(server: McpServer, manager: BackendManager): void 
     {
       title: 'Set app params',
       description:
-        'Set named instrument params on the running app — the same knobs the user sees move live (Phase 1: masterVolumeDb). App mode only.',
+        "Set named instrument params on the running app — the same knobs the user sees move live: 'masterVolumeDb' and '<engine>.<param>' keys (e.g. 'fm.index', 'subtractive.cutoff'). Every key is checked before any applies; the reply gives the stored, clamped values. App mode only — synth_set_params also works headless.",
       inputSchema: { params: z.record(z.string(), z.number()) },
     },
     async ({ params }) => {
@@ -285,11 +273,12 @@ export function registerTools(server: McpServer, manager: BackendManager): void 
         if (backend?.mode !== 'app' || !backend.setParams) {
           throw new AppOnlyError('app_set_params')
         }
-        await backend.setParams(params)
-        return ok({ mode: 'app', applied: params })
+        return ok({ mode: 'app', applied: await backend.setParams(params) })
       } catch (err) {
         return fail(err)
       }
     },
   )
+
+  registerSynthTools(server, manager)
 }
