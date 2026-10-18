@@ -18,9 +18,10 @@ import {
   typingLabels,
 } from '../lib/keyboard.js'
 import { noteName } from '../lib/param-display.js'
-import { layoutStore, typingHeldStore, useInstrument } from '../state/app-stores.js'
+import { layoutStore, midiHeldStore, typingHeldStore, useInstrument } from '../state/app-stores.js'
 import { keyboardNotesSelector } from '../state/instrument.js'
 import { useStore } from '../state/store.js'
+import { MidiIndicator } from './MidiIndicator.js'
 
 /** C2–C7: the 61 keys of a common controller. */
 const LOW = 36
@@ -39,7 +40,7 @@ const itself = <T,>(value: T): T => value
 
 /**
  * The lit notes: the voices main reports — typing, MIDI, Claude — plus the
- * keys typing holds right now, so a key lights the moment it goes down.
+ * keys typing and MIDI hold right now, so a key lights the moment it goes down.
  */
 export function KeyboardStrip({
   octave,
@@ -50,10 +51,11 @@ export function KeyboardStrip({
 }) {
   const voiceNotes = useInstrument(selectNotes)
   const typingHeld = useStore(typingHeldStore, itself)
+  const midiHeld = useStore(midiHeldStore, itself)
   const layout = useStore(layoutStore, itself)
   const { held, sustained } = useMemo(
-    () => litNotes(voiceNotes, typingHeld),
-    [voiceNotes, typingHeld],
+    () => litNotes(voiceNotes, [...new Set([...typingHeld, ...midiHeld])]),
+    [voiceNotes, typingHeld, midiHeld],
   )
   const edges = useMemo(() => edgeNotes({ held, sustained }, LOW, HIGH), [held, sustained])
   const labels = useMemo(() => typingLabels(octave, layout), [octave, layout])
@@ -141,10 +143,7 @@ export function KeyboardStrip({
 
       <div className="kb-side kb-side-end">
         <span className="kb-caption">MIDI</span>
-        <span className="midi-status" title="Web MIDI arrives with the MIDI ticket">
-          <span className="midi-dot" aria-hidden="true" />
-          All inputs
-        </span>
+        <MidiIndicator />
       </div>
     </section>
   )

@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AppSettings, AppSettingsPatch } from '../../../shared/ipc-contract.js'
-import { createInputActions, INITIAL_INPUT_STATE, selectTypingOctave } from './input.js'
+import {
+  createInputActions,
+  INITIAL_INPUT_STATE,
+  selectMidiInput,
+  selectTypingOctave,
+} from './input.js'
 import { createStore } from './store.js'
 
 const SAVED: AppSettings = { version: 1, autoBoot: true, midiInput: null, qwertyOctave: 2 }
@@ -55,6 +60,38 @@ describe('input store', () => {
       expect(errors).toHaveBeenCalledWith(expect.stringContaining('settings are read-only')),
     )
     expect(selectTypingOctave(store.getState())).toBe(6)
+    errors.mockRestore()
+  })
+
+  it('the MIDI input: unknown until the settings load, then the saved one (null = all inputs)', async () => {
+    const { store, actions } = setup()
+    expect(selectMidiInput(store.getState())).toBeUndefined()
+    await actions.load()
+    expect(selectMidiInput(store.getState())).toBeNull()
+  })
+
+  it('shows a MIDI input choice at once and saves it; ignored before the settings load', async () => {
+    const { main, store, actions } = setup()
+    actions.setMidiInput('in-early')
+    expect(main.setSettings).not.toHaveBeenCalled()
+    await actions.load()
+    actions.setMidiInput('in-1')
+    expect(selectMidiInput(store.getState())).toBe('in-1')
+    actions.setMidiInput(null)
+    expect(selectMidiInput(store.getState())).toBeNull()
+    expect(main.setSettings.mock.calls).toEqual([[{ midiInput: 'in-1' }], [{ midiInput: null }]])
+  })
+
+  it('reports a MIDI input main could not save, and keeps playing it', async () => {
+    const { main, store, actions } = setup()
+    await actions.load()
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    main.setSettings.mockRejectedValueOnce(new Error('settings are read-only'))
+    actions.setMidiInput('in-2')
+    await vi.waitFor(() =>
+      expect(errors).toHaveBeenCalledWith(expect.stringContaining('settings are read-only')),
+    )
+    expect(selectMidiInput(store.getState())).toBe('in-2')
     errors.mockRestore()
   })
 

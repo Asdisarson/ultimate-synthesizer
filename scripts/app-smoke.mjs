@@ -113,6 +113,12 @@ import {
   teardownInstance,
 } from './app-instance.mjs'
 import { driveKnob } from './app-smoke-knob.mjs'
+import {
+  driveMidiLive,
+  driveMidiPermissions,
+  holdPedalForCrash,
+  pedalResetAfterCrash,
+} from './app-smoke-midi.mjs'
 import { click, driveLivePanel, KNOB, RAIL, TITLE } from './app-smoke-panel.mjs'
 import {
   BUTTON,
@@ -582,6 +588,12 @@ async function drive(instance) {
   // The keyboard strip (#28), SC off: typing lights keys, labels, mouse, edges (app-smoke-strip.mjs).
   phase = 'drive: keyboard strip'
   for (const { label, ok, detail } of await driveStripOff(app)) {
+    driveCheck(label, ok, detail)
+  }
+
+  // Web MIDI's real permission (#29), before any fake MIDI: granted, never SysEx.
+  phase = 'drive: Web MIDI permission'
+  for (const { label, ok, detail } of await driveMidiPermissions(app)) {
     driveCheck(label, ok, detail)
   }
 
@@ -1412,6 +1424,8 @@ async function driveRendererCrash(instance) {
   const client = await controlClient(paths.lockfile)
   try {
     const frames = () => client.eventsOf('voices')
+    // A MIDI input holds the pedal down and the bend off-centre: main must reset both (#29).
+    const pedalHeld = await holdPedalForCrash(app, client)
     await app.key('KeyJ', 'down')
     const held = await until(
       () => frames().some((frame) => typingVoices(frame).includes('subtractive:71:held')),
@@ -1427,6 +1441,12 @@ async function driveRendererCrash(instance) {
       'auto-boot: the renderer crashes holding a key — main releases its typing note (render-process-gone), seen by a WS (MCP) client',
       held && crashed && released,
       JSON.stringify({ held, crashed, released }),
+    )
+    const pedal = await pedalResetAfterCrash(client)
+    driveCheck(
+      'auto-boot: the renderer crashes with a MIDI pedal down and the bend off-centre — main lifts the pedal and centres the bend (render-process-gone, #29)',
+      pedalHeld && crashed && pedal.reset,
+      JSON.stringify({ pedalHeld, crashed, ...pedal }),
     )
   } finally {
     client.close()
@@ -1649,6 +1669,24 @@ async function autoBoot(instance) {
     }
   } finally {
     stripClient.close()
+  }
+
+  // Web MIDI (#29) reloads the page onto a fake MIDI: what this page collected is checked first.
+  phase = 'auto-boot: errors before the MIDI reload'
+  const errorsBeforeMidi = await app.errors()
+  driveCheck(
+    'auto-boot: no renderer errors before the Web MIDI reload',
+    errorsBeforeMidi?.length === 0,
+    JSON.stringify(errorsBeforeMidi),
+  )
+  phase = 'auto-boot: Web MIDI'
+  const midiClient = await controlClient(instance.paths.lockfile)
+  try {
+    for (const { label, ok, detail } of await driveMidiLive(instance.app, midiClient)) {
+      driveCheck(label, ok, detail)
+    }
+  } finally {
+    midiClient.close()
   }
 
   phase = 'auto-boot: window.open'

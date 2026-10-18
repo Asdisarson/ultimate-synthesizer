@@ -67,8 +67,8 @@ beforeEach(() => {
 })
 
 /** An engine command from the renderer, through the real sc:engine handler. */
-function fromRenderer(cmd: Record<string, unknown>): Promise<unknown> {
-  return Promise.resolve(handlers.get('sc:engine')?.(RENDERER, cmd))
+function fromRenderer(cmd: Record<string, unknown>, origin?: string): Promise<unknown> {
+  return Promise.resolve(handlers.get('sc:engine')?.(RENDERER, cmd, origin))
 }
 
 /** The releaseSource commands the host was sent (from call `from` on), in order. */
@@ -222,6 +222,59 @@ describe('renderer notes (stuck-note safety when the renderer dies)', () => {
     await rendererNotes.releaseAll()
     await rendererNotes.releaseAll()
     expect(releasedSources()).toEqual(['typing'])
+  })
+
+  /** The pedal and wheel commands the host was sent (from call `from` on), in order. */
+  const controls = (from = 0) =>
+    host.engine.mock.calls
+      .slice(from)
+      .map(([cmd]) => cmd as { op?: string })
+      .filter((cmd) => cmd.op === 'sustain' || cmd.op === 'bend')
+
+  it('lifts the pedal the renderer left down — after its notes are released (#29)', async () => {
+    await fromRenderer({ op: 'noteOn', note: 60, velocity: 100, source: 'midi:1' })
+    await fromRenderer({ op: 'sustain', on: true }, 'midi')
+    const sent = host.engine.mock.calls.length
+    await rendererNotes.releaseAll()
+    const after = host.engine.mock.calls.slice(sent).map(([cmd]) => cmd)
+    expect(after).toEqual([
+      { op: 'releaseSource', source: 'midi:1' },
+      { op: 'sustain', on: false },
+    ])
+  })
+
+  it('centres a bend the renderer left off-centre', async () => {
+    await fromRenderer({ op: 'bend', value: -0.5 }, 'midi')
+    const sent = host.engine.mock.calls.length
+    await rendererNotes.releaseAll()
+    expect(controls(sent)).toEqual([{ op: 'bend', value: 0 }])
+  })
+
+  it('leaves the pedal and the wheel alone when the renderer let them go itself', async () => {
+    await fromRenderer({ op: 'sustain', on: true }, 'midi')
+    await fromRenderer({ op: 'sustain', on: false }, 'midi')
+    await fromRenderer({ op: 'bend', value: 1 }, 'midi')
+    await fromRenderer({ op: 'bend', value: 0 }, 'midi')
+    const sent = host.engine.mock.calls.length
+    await rendererNotes.releaseAll()
+    expect(controls(sent)).toEqual([])
+  })
+
+  it('an invalid pedal or wheel command leaves nothing to reset', async () => {
+    await fromRenderer({ op: 'sustain', on: 'yes' })
+    await fromRenderer({ op: 'bend', value: 7 })
+    const sent = host.engine.mock.calls.length
+    await rendererNotes.releaseAll()
+    expect(controls(sent)).toEqual([])
+  })
+
+  it('resets the pedal and the bend once: a second call has nothing left to reset', async () => {
+    await fromRenderer({ op: 'sustain', on: true }, 'midi')
+    await fromRenderer({ op: 'bend', value: 0.25 }, 'midi')
+    await rendererNotes.releaseAll()
+    const sent = host.engine.mock.calls.length
+    await rendererNotes.releaseAll()
+    expect(controls(sent)).toEqual([])
   })
 
   it('releaseNotesWhenRendererGone releases them on render-process-gone, and on nothing else', () => {

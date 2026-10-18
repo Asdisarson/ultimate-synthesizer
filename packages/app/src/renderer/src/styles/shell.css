@@ -450,10 +450,58 @@
 }
 
 .midi-dot {
+  flex: none;
   width: 7px;
   height: 7px;
   border-radius: 50%;
   background: var(--text-disabled);
+  transition: background-color 160ms var(--ease-out);
+}
+
+/* An input is connected and playing. */
+.midi-dot[data-live] {
+  background: var(--ok);
+}
+
+/* A message just arrived: lit at once, faded out (MidiIndicator's LED). */
+.midi-dot[data-active] {
+  background: var(--accent);
+  transition: none;
+}
+
+.midi-picker {
+  position: relative;
+}
+
+.midi-picker select {
+  height: 28px;
+  width: 168px;
+  padding: 0 28px 0 9px;
+  overflow: hidden;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-3);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  appearance: none;
+  cursor: default;
+}
+
+.midi-picker select:hover:not(:disabled) {
+  background: var(--surface-4);
+}
+
+.midi-picker select:disabled {
+  color: var(--text-disabled);
+}
+
+.midi-picker .icon {
+  position: absolute;
+  right: 8px;
+  color: var(--text-secondary);
+  pointer-events: none;
 }
 
 /* ---------- Code drawer ---------- */

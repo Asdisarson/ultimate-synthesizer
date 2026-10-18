@@ -396,6 +396,35 @@ export class AppDriver {
     }
   }
 
+  /**
+   * Run `source` in every document this page loads from now on, before its own
+   * scripts (CDP Page.addScriptToEvaluateOnNewDocument) — e.g. a smoke's fake
+   * Web MIDI. Only this driver's CDP session sees it: the app itself has no
+   * such hook. Takes effect at the next load (see `reload`).
+   */
+  async addScriptOnNewDocument(source) {
+    const { identifier } = await this.#cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+      source,
+    })
+    return identifier
+  }
+
+  /** Reload the page (CDP Page.reload); returns once the new document has loaded. */
+  async reload(timeoutMs = 10_000) {
+    // A marker only the old document carries: an eval that still sees it ran too early.
+    await this.eval('window.__driverOldPage = true')
+    await this.#cdp.send('Page.reload', { ignoreCache: false })
+    const deadline = Date.now() + timeoutMs
+    for (;;) {
+      const loaded = await this.eval(
+        `window.__driverOldPage !== true && document.readyState === 'complete'`,
+      ).catch(() => false) // an eval in the page going away throws
+      if (loaded) return
+      if (Date.now() >= deadline) throw new Error(`the page did not reload within ${timeoutMs} ms`)
+      await sleep(POLL_MS)
+    }
+  }
+
   /** Outer window size, like BrowserWindow width/height. Electron honours resizeTo. */
   async size(width, height) {
     return this.eval(`new Promise((done) => {

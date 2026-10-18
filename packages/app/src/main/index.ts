@@ -1,13 +1,18 @@
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { EngineStore } from '@usyn/sc-core'
-import { app, BrowserWindow } from 'electron'
+import { app, BrowserWindow, session } from 'electron'
 import { claimInstance, resolveAppEnv } from './app-paths.js'
 import { ControlServer } from './control-server.js'
 import { InstrumentHost } from './instrument-host.js'
 import { type RendererNotes, registerIpc, releaseNotesWhenRendererGone } from './ipc.js'
+import { installPermissionHandlers, MIDI_WITHOUT_SYSEX_SWITCH } from './permissions.js'
 import { autoBootEnabled, SettingsStore, settingsPath } from './settings-store.js'
 import { hardenWebContents } from './window-hardening.js'
 
+// Before the app is ready (Chromium reads its features at startup): plain Web MIDI asks
+// for `midi` again, not `midiSysex` — so the handlers can grant MIDI and refuse SysEx (#29).
+app.commandLine.appendSwitch(...MIDI_WITHOUT_SYSEX_SWITCH)
 const appEnv = resolveAppEnv()
 // First thing: a hermetic instance (USYN_APP_SUPPORT_DIR) moves userData, then
 // locks — so it runs beside the user's own app instead of quitting.
@@ -22,6 +27,10 @@ let cleanedUp = false
 
 /** The renderer's --surface-0, so the window never flashes another colour while loading. */
 const WINDOW_BACKGROUND = '#18191c'
+
+/** The page the window loads: the dev server's, or the built renderer's file. */
+const devUrl = process.env.ELECTRON_RENDERER_URL
+const appPageUrl = devUrl || pathToFileURL(join(import.meta.dirname, '../renderer/index.html')).href
 
 function createWindow(): void {
   const mac = process.platform === 'darwin'
@@ -48,7 +57,6 @@ function createWindow(): void {
   })
   // A crashed renderer sends no more keyups: its held notes are released here.
   if (rendererNotes) releaseNotesWhenRendererGone(window.webContents, rendererNotes)
-  const devUrl = process.env.ELECTRON_RENDERER_URL
   if (devUrl) {
     void window.loadURL(devUrl)
   } else {
@@ -114,6 +122,11 @@ if (!singleInstance) {
   app.quit()
 } else {
   app.whenReady().then(async () => {
+    // Before any page loads: Web MIDI (no SysEx) for the window's own page, nothing else (#29).
+    installPermissionHandlers(session.defaultSession, {
+      isAppContents: (contents) => window !== null && contents === window.webContents,
+      appPageUrl,
+    })
     const path = settingsPath()
     settings = await SettingsStore.open(path)
     reportSettingsLoad(path, settings)

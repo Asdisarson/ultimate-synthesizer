@@ -8,15 +8,20 @@
  *   log         the post window's 1000-line ring
  *   input       how the window plays: the typing octave (app settings)
  *   typingHeld  the notes musical typing holds now (the strip lights them at once)
+ *   midi        Web MIDI: its status and the connected inputs (the MIDI indicator)
+ *   midiHeld    the notes MIDI holds down now (the strip lights them at once)
  *   layout      what the user's keyboard layout types on each typing key (strip labels)
  */
 import type { MeterFrame } from '@usyn/sc-core'
 import { type KeyboardLayout, readLayout } from '../input/keyboard-layout.js'
+import type { MidiStatus, WebMidiSinks } from '../input/use-web-midi.js'
+import type { MidiDevice } from '../input/web-midi.js'
 import { usyn } from '../usyn-client.js'
 import {
   createInputActions,
   INITIAL_INPUT_STATE,
   type InputState,
+  selectMidiInput,
   selectTypingOctave,
 } from './input.js'
 import type { InstrumentState } from './instrument.js'
@@ -37,6 +42,57 @@ export const inputActions = createInputActions(inputStore, usyn)
  */
 export const typingHeldStore = createStore<readonly number[]>([])
 export const showTypingHeld = (notes: readonly number[]): void => typingHeldStore.set(notes)
+
+/** Web MIDI as the window has it: whether it plays, and the inputs connected now. */
+export interface MidiState {
+  readonly status: MidiStatus
+  /** Why it is unavailable (no Web MIDI, or access refused); null otherwise. */
+  readonly reason: string | null
+  readonly devices: readonly MidiDevice[]
+}
+
+export const midiStore = createStore<MidiState>({ status: 'pending', reason: null, devices: [] })
+
+/** The notes MIDI holds down, in pitch order: lit at once, SC up or not (like typing's). */
+export const midiHeldStore = createStore<readonly number[]>([])
+
+const midiActivityListeners = new Set<() => void>()
+
+/**
+ * A MIDI message arrived. Not a store: the indicator's LED blinks from it
+ * straight in the DOM, so a stream of messages re-renders nothing.
+ */
+export const midiActivity = {
+  subscribe(listener: () => void): () => void {
+    midiActivityListeners.add(listener)
+    return () => {
+      midiActivityListeners.delete(listener)
+    }
+  },
+}
+
+/** Where Web MIDI (input/use-web-midi.ts) reads its input choice and reports to — one, stable object. */
+export const midiSinks: WebMidiSinks = {
+  selection: {
+    get: () => selectMidiInput(inputStore.getState()),
+    subscribe: (listener) => inputStore.subscribe(listener),
+  },
+  onStatus: (status, reason) => {
+    const state = midiStore.getState()
+    if (state.status !== status || state.reason !== reason) {
+      midiStore.set({ ...state, status, reason })
+    }
+  },
+  onDevices: (devices) => {
+    const state = midiStore.getState()
+    const shared = shareEqual(state.devices, devices)
+    if (shared !== state.devices) midiStore.set({ ...state, devices: shared })
+  },
+  onActivity: () => {
+    for (const listener of [...midiActivityListeners]) listener()
+  },
+  onHeld: (notes) => midiHeldStore.set(notes),
+}
 
 /** Null until the Keyboard API answers, and if it never does: the strip shows US labels. */
 export const layoutStore = createStore<KeyboardLayout | null>(null)

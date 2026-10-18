@@ -7,8 +7,10 @@ import { Header } from './components/Header.js'
 import { KeyboardStrip } from './components/KeyboardStrip.js'
 import { handBackFocus, useDismissLayer } from './components/use-dismiss-layer.js'
 import { useMusicalTyping } from './input/use-musical-typing.js'
+import { useWebMidi } from './input/use-web-midi.js'
 import {
   inputActions,
+  midiSinks,
   readTypingOctave,
   showTypingHeld,
   useInput,
@@ -25,7 +27,8 @@ import { usyn } from './usyn-client.js'
  * presets come from the real catalog; the knobs, the ringing dots, the mod
  * wheel and the lit keys from main's mirror. Only the sampler's loaded sample
  * is still a fixture (dev/fixture-state.ts) until the sampler ticket. The
- * computer keyboard plays the rail's engine (musical typing).
+ * computer keyboard plays the rail's engine (musical typing), and so does a
+ * MIDI controller (Web MIDI).
  *
  * What main holds comes from the stores (state/app-stores.ts), which mirror
  * every change whoever made it; App reads only the slow slices (app state,
@@ -55,6 +58,8 @@ export function App() {
   // One typing octave for the keys, the strip's labels and −/+, and settings.json.
   // The held notes go to their own store: the strip reads it, App never re-renders for it.
   useMusicalTyping(readTypingOctave, inputActions.setOctave, showTypingHeld)
+  // A MIDI controller plays the same engine (#29); its state lives in the MIDI stores.
+  useWebMidi(midiSinks)
 
   // Every way out of the drawer (Escape, its X, the Code toggle) hands focus back
   // to the Code button before the drawer goes inert.

@@ -1,6 +1,6 @@
 /**
- * The input store: how the window plays — the typing octave, and later the
- * MIDI input — held as the app settings main persists (`settings.json`), so
+ * The input store: how the window plays — the typing octave and the MIDI
+ * input — held as the app settings main persists (`settings.json`), so
  * the octave the keys play and the one saved are one value. Settings have no
  * event channel: the window reads them once at start and writes its changes.
  */
@@ -24,6 +24,13 @@ export const selectSettings = (state: InputState): AppSettings | null => state.s
 export const selectTypingOctave = (state: InputState): number =>
   state.settings?.qwertyOctave ?? QWERTY_OCTAVE_DEFAULT
 
+/**
+ * The Web MIDI input to play from: an input's id, null for every input, or
+ * undefined until main's settings load (nothing plays before the saved choice is known).
+ */
+export const selectMidiInput = (state: InputState): string | null | undefined =>
+  state.settings === null ? undefined : state.settings.midiInput
+
 /** The slice of the usyn client the actions use. */
 export interface SettingsSource {
   getSettings(): Promise<AppSettings>
@@ -38,6 +45,8 @@ export interface InputActions {
    * settings load — stepping from the default would overwrite the saved one.
    */
   setOctave(octave: number): void
+  /** Play from one MIDI input (its id) or all (null): shown at once, then saved. Ignored until the settings load. */
+  setMidiInput(input: string | null): void
   /** Boot SC on launch or not — shown as main holds it once it answers. */
   setAutoBoot(on: boolean): Promise<void>
 }
@@ -55,6 +64,15 @@ export function createInputActions(store: Store<InputState>, main: SettingsSourc
       main.setSettings({ qwertyOctave: octave }).catch((err: unknown) => {
         const reason = err instanceof Error ? err.message : String(err)
         console.error(`[usyn] could not save the typing octave: ${reason}`)
+      })
+    },
+    setMidiInput(midiInput) {
+      const { settings } = store.getState()
+      if (!settings) return
+      show({ ...settings, midiInput })
+      main.setSettings({ midiInput }).catch((err: unknown) => {
+        const reason = err instanceof Error ? err.message : String(err)
+        console.error(`[usyn] could not save the MIDI input: ${reason}`)
       })
     },
     async setAutoBoot(autoBoot) {

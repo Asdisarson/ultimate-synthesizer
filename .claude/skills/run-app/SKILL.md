@@ -44,7 +44,15 @@ left:
   keyboard layout); real clicks on octave −/+ move them; a real mouse drag across the keys lights
   and plays nothing (display-only); a note past C7 shows an edge arrow; a blur clears a lit key.
   In auto-boot, a WS `playNotes` (the MCP's path) lights its keys and a pedal-held note shows
-  outlined.
+  outlined. Web MIDI (`scripts/app-smoke-midi.mjs`, #29): in drive, the real permission —
+  `requestMIDIAccess({ sysex: false })` resolves, `{ sysex: true }` is refused and reads denied.
+  In auto-boot the page is reloaded onto a **fake Web MIDI** put in through the driver's CDP session
+  (`addScriptOnNewDocument` + `reload`; the app has no test hook), driven as
+  `window.__fakeMidi.plug/unplug/send`: note-on/off and velocity 0 are midi voices and lit keys,
+  CC64 sustains, bend and mod reach main, CC123 ends that input's notes but not an MCP phrase,
+  an unplug mid-note ends it, an unplug with the pedal down lifts it (a typed note then releases at
+  once), a blur releases, one input picked in the indicator plays alone (saved as `midiInput`),
+  and a burst of 200 messages blinks the LED with no re-render.
 - **presets** (`USYN_NO_AUTOBOOT=1`), #30's acceptance: Save as… on FM, Index turned past it, a
   quit inside the store's debounce, a relaunch into the same support dir — the page is back on FM
   with the preset selected and listed, the last Index and the dirty dot. The user's own
@@ -67,7 +75,8 @@ left:
   held; the Code drawer opens without taking focus (keys still play), its editor types instead of
   playing, Esc leaves the editor (keys play again) and a second Esc closes the drawer.
   `window.open` and navigation away are blocked. Last, the renderer is crashed (CDP `Page.crash`)
-  with a key held, and main must release that note. It quits through `app-instance.mjs
+  with a key held and a MIDI pedal down and bend off-centre, and main must release that note,
+  lift the pedal and centre the bend. It quits through `app-instance.mjs
   teardown`, which must see every pid it recorded gone with none SIGKILLed; its sclang and
   scsynth are gone.
 - **quit-mid-boot**: quits while SC is still booting; the boot is aborted and no sclang/scsynth

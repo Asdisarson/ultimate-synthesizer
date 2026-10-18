@@ -1,4 +1,8 @@
-import { engineCommandSchema } from '@usyn/sc-core/engines'
+import {
+  type EngineCommand,
+  type EngineCommandInput,
+  engineCommandSchema,
+} from '@usyn/sc-core/engines'
 import type { BrowserWindow, RenderProcessGoneDetails } from 'electron'
 import { ipcMain } from 'electron'
 import {
@@ -34,15 +38,26 @@ export interface IpcHost
 export interface RendererNotes {
   /**
    * Release every one of them, pedal or not — for when the renderer is gone and
-   * no keyup or note-off will ever arrive. Never rejects: a failed release is logged.
+   * no keyup or note-off will ever arrive — then lift the sustain pedal and
+   * centre the pitch bend if the renderer (its MIDI input) left them so. Never
+   * rejects: a failed release is logged.
    */
   releaseAll(): Promise<void>
 }
 
-/** The `source` of a valid noteOn command, else null (an invalid one plays nothing). */
-function noteOnSource(cmd: unknown): string | null {
+/** The ops a dying renderer can leave behind: a note, the pedal, the pitch wheel. */
+const TRACKED_OPS = new Set(['noteOn', 'sustain', 'bend'])
+
+/**
+ * A valid command main must undo if the renderer dies — else null (an invalid
+ * one does nothing). The cheap op check comes first, so a 60 Hz knob
+ * `setParams` is not parsed twice.
+ */
+function trackedCommand(cmd: unknown): EngineCommand | null {
+  const op = (cmd as { op?: unknown } | null)?.op
+  if (typeof op !== 'string' || !TRACKED_OPS.has(op)) return null
   const parsed = engineCommandSchema.safeParse(cmd)
-  return parsed.success && parsed.data.op === 'noteOn' ? parsed.data.source : null
+  return parsed.success ? parsed.data : null
 }
 
 /** The window may name its MIDI input as a command's origin; anything else is its own controls. */
@@ -68,6 +83,10 @@ export function registerIpc(
 ): RendererNotes {
   // Only the renderer's: MCP notes reach the host over the WS, never through here.
   const rendererSources = new Set<string>()
+  // The rack has one pedal and one pitch wheel: whether the renderer (its MIDI
+  // input) left them down / off-centre, so a dead renderer's are reset too (#29).
+  let rendererPedal = false
+  let rendererBent = false
 
   ipcMain.handle('sc:boot', () => host.boot())
   ipcMain.handle('sc:quit', () => host.quit())
@@ -83,8 +102,10 @@ export function registerIpc(
   // So is the command — the rack validates it against the shared zod union.
   ipcMain.handle('sc:engine', (_event, cmd: unknown, origin: unknown) => {
     // Recorded before the host runs it: a crash mid-command still releases the note.
-    const source = noteOnSource(cmd)
-    if (source !== null) rendererSources.add(source)
+    const tracked = trackedCommand(cmd)
+    if (tracked?.op === 'noteOn') rendererSources.add(tracked.source)
+    else if (tracked?.op === 'sustain') rendererPedal = tracked.on
+    else if (tracked?.op === 'bend') rendererBent = tracked.value !== 0
     return host.engine(cmd, windowOrigin(origin))
   })
 
@@ -103,17 +124,25 @@ export function registerIpc(
     async releaseAll() {
       const sources = [...rendererSources]
       rendererSources.clear()
+      const run = (cmd: EngineCommandInput, what: string) =>
+        host.engine(cmd, 'ui').then(
+          () => {},
+          (err: unknown) => {
+            const reason = err instanceof Error ? err.message : String(err)
+            console.error(`[usyn] could not release the renderer's ${what}: ${reason}`)
+          },
+        )
       await Promise.all(
-        sources.map((source) =>
-          host.engine({ op: 'releaseSource', source }, 'ui').then(
-            () => {},
-            (err: unknown) => {
-              const reason = err instanceof Error ? err.message : String(err)
-              console.error(`[usyn] could not release the renderer's '${source}' notes: ${reason}`)
-            },
-          ),
-        ),
+        sources.map((source) => run({ op: 'releaseSource', source }, `'${source}' notes`)),
       )
+      // After its notes: lifting the pedal then ends only what other sources left
+      // sustained on it — a pedal left down would defer every later note-off.
+      const resets: Promise<void>[] = []
+      if (rendererPedal) resets.push(run({ op: 'sustain', on: false }, 'sustain pedal'))
+      if (rendererBent) resets.push(run({ op: 'bend', value: 0 }, 'pitch bend'))
+      rendererPedal = false
+      rendererBent = false
+      await Promise.all(resets)
     },
   }
 }
