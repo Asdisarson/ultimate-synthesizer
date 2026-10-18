@@ -35,7 +35,9 @@
  *                  gets no meter frames while the renderer does, and there they
  *                  re-render the meter bars but never the engine panel; the wavetable
  *                  engine becomes playable (its tables built over the session's
- *                  buffer commands); window.open is
+ *                  buffer commands), and so does the sampler (SC's bundled
+ *                  a11wlk01.wav loaded from a copy in the instance's audio
+ *                  dir); window.open is
  *                  denied and navigation away is cancelled; quit by
  *                  app-instance.mjs's teardown, every pid it
  *                  recorded (the app, its tree, pids.json's SC) is gone with none
@@ -67,7 +69,7 @@
  */
 import { execFile } from 'node:child_process'
 import { existsSync, watch } from 'node:fs'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -940,6 +942,27 @@ async function driveVoices(instance) {
       'auto-boot: the wavetable engine is playable — the app built its tables over the session’s buffer commands',
       tablesBuilt !== null,
       `unavailable ${tablesBuilt ?? (await app.eval(listUnavailable).catch((err) => String(err)))}`,
+    )
+
+    // The sampler plays once the rack has copied SuperCollider's bundled
+    // a11wlk01.wav into the session's audio dir (scsynth reads nothing outside
+    // it, #37) and loaded the copy into a buffer.
+    const listSample = `window.usyn.invoke('sc:engine', { op: 'list' }).then((r) => JSON.stringify({ unavailable: r.state.unavailable.sampler ?? null, sample: r.state.samples.sampler ?? null }))`
+    const sampled = await waitFor(
+      app,
+      `${listSample}.then((s) => (JSON.parse(s).sample ? s : null))`,
+      CALL_TIMEOUT_MS,
+    )
+    const sample = sampled === null ? null : JSON.parse(sampled)
+    const copies = await readdir(join(instance.supportDir, 'audio', 'samples')).catch(() => [])
+    driveCheck(
+      'auto-boot: the sampler is playable — the app loaded the default sample from a copy in its audio dir',
+      sample?.unavailable === null &&
+        sample.sample.isDefault === true &&
+        sample.sample.name === 'a11wlk01.wav' &&
+        sample.sample.frames > 0 &&
+        copies.some((name) => /^[0-9a-f]{64}\.wav$/.test(name)),
+      `sampler ${sampled ?? (await app.eval(listSample).catch((err) => String(err)))}; copies ${JSON.stringify(copies)}`,
     )
   } finally {
     await app.eval(`window.usyn.invoke('sc:engine', { op: 'allNotesOff' })`).catch(() => {})

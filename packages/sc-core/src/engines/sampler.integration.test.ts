@@ -1,0 +1,231 @@
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import type { WavAnalysis } from '../audio/analyze.js'
+import { encodeWav16, sineWav } from '../audio/wav.js'
+import { OscUdpPort } from '../osc/udp.js'
+import { ScServer } from '../server/sc-server.js'
+import { ScSession } from '../session.js'
+import { EngineRack, midiToFreq, type RackVoice } from './rack.js'
+import { SAMPLES_DIR } from './samples.js'
+
+/**
+ * The sampler engine through the EngineRack on real SuperCollider
+ * (SC_INTEGRATION=1). One session for the file. Sound: one voice at a time,
+ * velocity 64 (amp ≈ 0.15) on samples at half scale.
+ *
+ * The fixtures are written OUTSIDE the audio dir and at 32 kHz — a rate no
+ * server here runs at — so a loader that skipped the copy (#37: scsynth reads
+ * only under `-P`) or a SynthDef without `BufRateScale` would fail the pitch
+ * checks (220 Hz would read ≈ 147 Hz at 48 kHz).
+ */
+
+let dir: string
+let audioDir: string
+let session: ScSession
+const rack = new EngineRack({ installers: [] })
+/** A second scsynth client: answers /b_query and buffer commands without touching the session. */
+let probeSocket: OscUdpPort
+let probe: ScServer
+
+const A3 = 57
+const FIXTURE_RATE = 32_000
+const fixtures: Record<string, string> = {}
+
+/** Plain playback: the root at A3 so A3 plays the file as recorded, the filter wide open. */
+const STEADY = {
+  root: A3,
+  tune: 0,
+  start: 0,
+  loop: 0,
+  cutoff: 18_000,
+  res: 0,
+  attack: 0.005,
+  decay: 0.05,
+  sustain: 1,
+  release: 0.05,
+  level: 0,
+}
+
+beforeAll(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'usyn-sampler-it-'))
+  audioDir = join(dir, 'audio')
+  const files = join(dir, 'my samples')
+  await mkdir(files)
+  const write = async (name: string, bytes: Uint8Array | string) => {
+    fixtures[name] = join(files, name)
+    await writeFile(fixtures[name], bytes)
+  }
+  await write('tone-220.wav', sineWav({ freq: 220, seconds: 3, sampleRate: FIXTURE_RATE }))
+  await write('tone-330.wav', sineWav({ freq: 330, seconds: 3, sampleRate: FIXTURE_RATE }))
+  await write('not-audio.wav', 'this is a text file, not a sound file\n')
+  const long = encodeWav16(new Float32Array(100), FIXTURE_RATE)
+  new DataView(long.buffer).setUint32(40, 11 * 60 * FIXTURE_RATE * 2, true) // claims 11 min
+  await write('claims-11-min.wav', long)
+
+  rack.select('sampler')
+  rack.setParams(STEADY)
+  session = await ScSession.create({ runDir: join(dir, 'run'), audioDir })
+  rack.attach(session)
+  probeSocket = new OscUdpPort()
+  await probeSocket.open()
+  probe = new ScServer(probeSocket, { host: '127.0.0.1', port: session.scsynthPort })
+  await vi.waitFor(() => expect(rack.snapshot().unavailable.sampler).toBeUndefined(), {
+    timeout: 20_000,
+    interval: 50,
+  })
+})
+
+afterAll(async () => {
+  rack.dispose()
+  probe?.dispose()
+  await probeSocket?.close()
+  await session?.dispose()
+  await rm(dir, { recursive: true, force: true })
+})
+
+function voicesUntil(done: (voices: readonly RackVoice[]) => boolean, timeoutMs = 5000) {
+  return vi.waitFor(
+    () => {
+      const { voices } = rack.snapshot()
+      if (!done(voices)) throw new Error(`voices never settled: ${JSON.stringify(voices)}`)
+      return voices
+    },
+    { timeout: timeoutMs, interval: 20 },
+  )
+}
+
+/** Hold `note` at velocity 64 with `params`, record it, release it and wait for its /n_end. */
+async function hear(
+  name: string,
+  note: number,
+  params: Record<string, number> = {},
+): Promise<WavAnalysis> {
+  rack.setParams({ ...STEADY, ...params })
+  const source = `hear:${name}`
+  expect(rack.noteOn(note, 64, source)).not.toBeNull()
+  try {
+    await probe.sync() // the /s_new reached scsynth before the recorder starts (via sclang)
+    return (await session.record({ seconds: 1, name })).analysis
+  } finally {
+    rack.noteOff(note, source)
+    await voicesUntil((voices) => voices.every((voice) => voice.source !== source))
+  }
+}
+
+function within(actual: number | null, expected: number, tolerance: number): void {
+  expect(actual).not.toBeNull()
+  expect(Math.abs((actual as number) / expected - 1)).toBeLessThanOrEqual(tolerance)
+}
+
+describe('sampler engine (real SC)', () => {
+  it('plays SuperCollider’s bundled a11wlk01.wav by default, from a copy in the audio dir', async () => {
+    const loaded = rack.snapshot().samples.sampler
+    expect(loaded).toMatchObject({
+      name: 'a11wlk01.wav',
+      isDefault: true,
+      frames: 188_893,
+      sampleRate: 44_100,
+      channels: 1,
+    })
+    expect(loaded?.path).toBe(join(session.resourceDir as string, 'sounds', 'a11wlk01.wav'))
+    expect(await probe.bufferInfo(loaded?.bufnum as number)).toMatchObject({
+      frames: 188_893,
+      channels: 1,
+    })
+    const copies = await readdir(join(audioDir, SAMPLES_DIR))
+    expect(copies).toHaveLength(1)
+    expect(copies[0]).toMatch(/^[0-9a-f]{64}\.wav$/)
+
+    const analysis = await hear('default-sample', 60, { root: 60 })
+    expect(analysis.silent).toBe(false)
+    expect(analysis.clipped).toBe(false)
+  })
+
+  it('a 220 Hz sample plays 220 Hz at its root and 440 Hz an octave up (±3 %)', async () => {
+    const { sample } = await rack.execute({ op: 'loadSample', path: fixtures['tone-220.wav'] })
+    expect(sample).toMatchObject({ name: 'tone-220.wav', sampleRate: FIXTURE_RATE, frames: 96_000 })
+
+    const atRoot = await hear('root', A3)
+    expect(atRoot.silent).toBe(false)
+    within(atRoot.f0Hz, 220, 0.03)
+    const octaveUp = await hear('root-plus-12', A3 + 12)
+    within(octaveUp.f0Hz, 440, 0.03)
+    // And the tune knob: +7 st at the root is a fifth up.
+    within((await hear('tune-fifth', A3, { tune: 7 })).f0Hz, 220 * 2 ** (7 / 12), 0.03)
+  })
+
+  it('a bad file is refused with an error, and the old buffer still plays', async () => {
+    const before = rack.snapshot().samples.sampler
+    expect(before?.name).toBe('tone-220.wav')
+
+    await expect(
+      rack.execute({ op: 'loadSample', path: fixtures['not-audio.wav'] }),
+    ).rejects.toThrow(/not-audio\.wav: not a WAV, RF64, AIFF, AIFC or FLAC file/)
+    await expect(
+      rack.execute({ op: 'loadSample', path: fixtures['claims-11-min.wav'] }),
+    ).rejects.toThrow(/claims-11-min\.wav: .*longer than 10 min/)
+    await expect(
+      rack.execute({ op: 'loadSample', path: join(dir, 'missing.wav') }),
+    ).rejects.toThrow(/ENOENT/)
+
+    expect(rack.snapshot().samples.sampler).toEqual(before)
+    expect((await probe.bufferInfo(before?.bufnum as number)).frames).toBe(96_000)
+    within((await hear('after-bad-file', A3)).f0Hz, 220, 0.03)
+  })
+
+  it('scsynth itself: a file it cannot read is a /fail, an empty WAV a /done with 0 frames', async () => {
+    // What the sample bank relies on (sc-reply-facts), checked on this scsynth through
+    // the probe client with bufnums the rack never takes this generation.
+    const samples = join(audioDir, SAMPLES_DIR)
+    await writeFile(join(samples, 'garbage.wav'), 'not audio')
+    await writeFile(join(samples, 'empty.wav'), encodeWav16(new Float32Array(0), FIXTURE_RATE))
+    await expect(
+      probe.bufferCommand({
+        address: '/b_allocReadChannel',
+        args: [1000, join(samples, 'garbage.wav'), 0, -1, 0],
+      }),
+    ).rejects.toThrow(/\/b_allocReadChannel 1000 failed: .*could not be opened/)
+    await probe.bufferCommand({
+      address: '/b_allocReadChannel',
+      args: [1001, join(samples, 'empty.wav'), 0, -1, 0],
+    })
+    expect((await probe.bufferInfo(1001)).frames).toBe(0)
+    await probe.bufferCommand({ address: '/b_free', args: [1000] })
+    await probe.bufferCommand({ address: '/b_free', args: [1001] })
+  })
+
+  it('a new sample takes a new buffer; the old one is freed once the voice reading it ends', async () => {
+    const old = rack.snapshot().samples.sampler
+    expect(old?.name).toBe('tone-220.wav')
+    rack.setParams({ ...STEADY, loop: 1 })
+    expect(rack.noteOn(A3, 64, 'held')).not.toBeNull()
+    try {
+      const { sample } = await rack.execute({ op: 'loadSample', path: fixtures['tone-330.wav'] })
+      expect(sample?.bufnum).not.toBe(old?.bufnum)
+      // The held voice still reads the old buffer, so it is still loaded.
+      await probe.sync()
+      expect((await probe.bufferInfo(old?.bufnum as number)).frames).toBe(96_000)
+    } finally {
+      rack.noteOff(A3, 'held')
+    }
+    await voicesUntil((voices) => voices.length === 0)
+    await vi.waitFor(
+      async () => expect((await probe.bufferInfo(old?.bufnum as number)).frames).toBe(0),
+      { timeout: 5000, interval: 50 },
+    )
+    within((await hear('new-sample', A3)).f0Hz, 330, 0.03)
+    expect(midiToFreq(A3)).toBeCloseTo(220, 6)
+  })
+
+  it('every load copies the original into the audio dir; nothing is read from outside it', async () => {
+    const copies = (await readdir(join(audioDir, SAMPLES_DIR))).filter((f) =>
+      /^[0-9a-f]{64}\./.test(f),
+    )
+    // The default sample and the two tones; the refused files were never copied.
+    expect(copies).toHaveLength(3)
+    expect(existsSync(fixtures['tone-220.wav'] as string)).toBe(true)
+  })
+})

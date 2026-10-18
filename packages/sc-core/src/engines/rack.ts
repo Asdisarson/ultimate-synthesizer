@@ -251,6 +251,14 @@ type InstallerStatus =
  * that is still ready (`detach`, `dispose`, or `attach` to another) releases
  * its held and sustained voices first, then forgets them.
  *
+ * Sample engines (needs `sample`) play a buffer the rack's SampleBank loads
+ * each generation: the sample the store remembers, else SuperCollider's
+ * bundled a11wlk01.wav, always from a copy in the session's audio dir
+ * (samples.ts). `loadSample` swaps it: new voices read the new buffer, the old
+ * one is freed when the last voice reading it ends; a refused or failed load
+ * leaves the current sample playing. The engine is unavailable until its
+ * first sample of the generation has loaded.
+ *
  * Known limit: a note started in the instant between CmdPeriod freeing the
  * tree and ServerTree rebuilding it targets a missing group; scsynth `/fail`s
  * the `/s_new` (with no node id), so that voice is tracked until the next
