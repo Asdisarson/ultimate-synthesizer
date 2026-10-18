@@ -40,6 +40,8 @@ export class AppClient implements Backend {
   /** Why the app closed the connection, e.g. its 1002 protocol-mismatch reason. */
   #closeReason: string | null = null
   #engineListeners = new Set<(state: RackState) => void>()
+  /** Aborted (with why) once the connection is gone: a play's preparing wait ends then. */
+  readonly #gone = new AbortController()
 
   private constructor(ws: WebSocket) {
     this.#ws = ws
@@ -74,12 +76,42 @@ export class AppClient implements Backend {
     })
   }
 
+  /**
+   * Is the app that wrote `lockfile` really answering on its port? True when
+   * a WS upgrade carrying its token is accepted — only the app holds that
+   * token, so some other listener on a reused port says false, as does
+   * nothing listening or no answer in time. Sends no frame: the connection
+   * is closed before any hello, so an app of another protocol version is
+   * asked nothing it would refuse.
+   */
+  static probe(lockfile: ControlLockfile): Promise<boolean> {
+    return new Promise((resolve) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${lockfile.port}`, {
+        headers: { 'x-usyn-token': lockfile.token },
+        handshakeTimeout: CONNECT_TIMEOUT_MS,
+      })
+      const done = (answered: boolean) => {
+        clearTimeout(timer)
+        ws.removeAllListeners()
+        ws.on('error', () => {}) // a late error after the verdict is no one's concern
+        if (answered) ws.close()
+        else ws.terminate()
+        resolve(answered)
+      }
+      const timer = setTimeout(() => done(false), CONNECT_TIMEOUT_MS + 500)
+      ws.once('open', () => done(true))
+      // A refused upgrade (the app's 401 for a wrong token) arrives as an error too.
+      ws.once('error', () => done(false))
+    })
+  }
+
   get open(): boolean {
     return !this.#closed && this.#ws.readyState === WebSocket.OPEN
   }
 
   close(): void {
     this.#closed = true
+    if (!this.#gone.signal.aborted) this.#gone.abort(new Error('app connection closed by this MCP'))
     this.#ws.close()
   }
 
@@ -144,6 +176,7 @@ export class AppClient implements Backend {
 
   async engine(cmd: EngineCommandInput): Promise<EngineResult> {
     await untilPlayable(cmd, {
+      signal: this.#gone.signal,
       read: async () => ((await this.request('engine', { op: 'list' })) as EngineResult).state,
       subscribe: (listener) => {
         this.#engineListeners.add(listener)
@@ -196,6 +229,7 @@ export class AppClient implements Backend {
 
   #failAll(err: Error): void {
     this.#closed = true
+    if (!this.#gone.signal.aborted) this.#gone.abort(err)
     for (const [, pending] of this.#pending) {
       clearTimeout(pending.timer)
       pending.reject(err)

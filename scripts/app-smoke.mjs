@@ -1667,11 +1667,15 @@ async function autoBoot(instance) {
   await driveTyping(instance)
   await driveLiveSession(instance)
 
-  // The keyboard strip (#28), SC up: an MCP playNotes and the sustain pedal light keys.
+  // The keyboard strip (#28), SC up: the MCP's synth_play_notes and the sustain pedal light keys.
   phase = 'auto-boot: keyboard strip'
   const stripClient = await controlClient(instance.paths.lockfile)
   try {
-    for (const { label, ok, detail } of await driveStripLive(instance.app, stripClient)) {
+    for (const { label, ok, detail } of await driveStripLive(
+      instance.app,
+      stripClient,
+      instance.supportDir,
+    )) {
       driveCheck(label, ok, detail)
     }
   } finally {

@@ -56,6 +56,21 @@ interface FakeStore {
   dir: string
   flush: ReturnType<typeof vi.fn>
   dispose: ReturnType<typeof vi.fn>
+  changedOnDisk: ReturnType<typeof vi.fn>
+}
+
+/** Test hooks for the fake store: hold an open back, say the files changed under it. */
+const storeHooks: {
+  openGate: Promise<void> | null
+  changedOnDisk: boolean
+} = { openGate: null, changedOnDisk: false }
+
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve: () => void = () => {}
+  const promise = new Promise<void>((r) => {
+    resolve = r
+  })
+  return { promise, resolve }
 }
 
 class FakeRack {
@@ -67,6 +82,8 @@ class FakeRack {
     racks.push(this)
   }
   attach(session: FakeSession) {
+    // Like the real rack: a disposed one refuses.
+    if (this.disposed) throw new Error('the engine rack is disposed')
     if (this.attached.at(-1) !== session) this.attached.push(session)
   }
   dispose() {
@@ -95,6 +112,8 @@ vi.mock('@usyn/sc-core', async (importOriginal) => {
     EngineStore: {
       ...actual.EngineStore,
       open: vi.fn(async (dir: string) => {
+        teardown.push('store.open')
+        if (storeHooks.openGate) await storeHooks.openGate
         const store: FakeStore = {
           dir,
           flush: vi.fn(async () => {
@@ -103,6 +122,7 @@ vi.mock('@usyn/sc-core', async (importOriginal) => {
           dispose: vi.fn(async () => {
             teardown.push('store.dispose')
           }),
+          changedOnDisk: vi.fn(async () => storeHooks.changedOnDisk),
         }
         Object.assign(store, { loadOutcome: {}, readOnly: false })
         stores.push(store)
@@ -209,6 +229,8 @@ beforeEach(async () => {
   racks.length = 0
   stores.length = 0
   teardown.length = 0
+  storeHooks.openGate = null
+  storeHooks.changedOnDisk = false
 })
 
 afterEach(async () => {
@@ -315,7 +337,80 @@ describe('BackendManager arbitration', () => {
     }
   })
 
-  it('refuses an app of another protocol version, without connecting or booting headless', async () => {
+  it('a headless teardown that fails at handover is surfaced, never a fall back to a second SC owner', async () => {
+    const manager = new BackendManager(paths)
+    await (await manager.engineBackend({ ensure: true })).engine({ op: 'list' })
+    stores[0]?.dispose.mockRejectedValueOnce(
+      new Error('EACCES: permission denied, open state.json'),
+    )
+    const app = await startFakeApp()
+    try {
+      await writeLockfile(runDir, lockfileFor(app.port))
+      await expect(manager.resolve({ ensure: true })).rejects.toThrow(
+        /handed over to the app.*EACCES: permission denied/,
+      )
+      expect(fake.dispose).toHaveBeenCalledOnce()
+      // The app owns SC now: the next call relays, and no headless SC was booted again.
+      const backend = await manager.resolve({ ensure: true })
+      expect(backend?.mode).toBe('app')
+      expect((await manager.engineBackend({ ensure: true })).mode).toBe('app')
+      expect(ScSession.create).toHaveBeenCalledOnce()
+    } finally {
+      app.close()
+    }
+  })
+
+  it('a headless engine reopened while the app is connected is dropped on the next call', async () => {
+    const app = await startFakeApp()
+    try {
+      await writeLockfile(runDir, lockfileFor(app.port))
+      const manager = new BackendManager(paths)
+      expect((await manager.resolve({ ensure: false }))?.mode).toBe('app')
+      // A HeadlessBackend handed out before the app appeared still reaches the rack.
+      await manager.headless.engine({ op: 'list' })
+      expect(manager.headless.holdsAnything).toBe(true)
+      expect((await manager.resolve({ ensure: false }))?.mode).toBe('app')
+      expect(manager.headless.holdsAnything).toBe(false)
+      expect(stores[0]?.dispose).toHaveBeenCalledOnce()
+    } finally {
+      app.close()
+    }
+  })
+
+  it('a stale lockfile of another version (nothing answers) is no app: headless, and stderr names it', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      await writeLockfile(runDir, lockfileFor(1, process.pid, TOKEN, 1)) // port 1: nothing listens
+      const manager = new BackendManager(paths)
+      expect((await manager.resolve({ ensure: true }))?.mode).toBe('headless')
+      expect((await manager.engineBackend({ ensure: false })).mode).toBe('headless')
+      const notes = errors.mock.calls.map((args) => String(args[0]))
+      const stale = notes.filter((line) => line.includes(join(runDir, 'control.json')))
+      expect(stale).toHaveLength(1) // said once, not on every call
+      expect(stale[0]).toMatch(/protocol v1/)
+      expect(ScSession.create).toHaveBeenCalledOnce()
+    } finally {
+      errors.mockRestore()
+    }
+  })
+
+  it('a lockfile of another version whose port answers but refuses its token is stale too', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const app = await startFakeApp() // someone else's listener: our token is not its token
+    try {
+      await writeLockfile(
+        runDir,
+        lockfileFor(app.port, process.pid, 'stale-token-from-an-old-app', PROTOCOL_VERSION - 1),
+      )
+      const manager = new BackendManager(paths)
+      expect((await manager.resolve({ ensure: true }))?.mode).toBe('headless')
+    } finally {
+      app.close()
+      errors.mockRestore()
+    }
+  })
+
+  it('refuses a live app of another protocol version, without a hello or booting headless', async () => {
     const app = await startFakeApp()
     try {
       await writeLockfile(runDir, lockfileFor(app.port, process.pid, TOKEN, PROTOCOL_VERSION - 1))
@@ -447,7 +542,13 @@ describe('BackendManager engine commands', () => {
       throw new Error('scsynth would not die')
     })
     await expect(manager.dispose()).rejects.toThrow(/would not die/)
-    expect(teardown).toEqual(['store.flush', 'rack.dispose', 'session.dispose', 'store.dispose'])
+    expect(teardown).toEqual([
+      'store.open',
+      'store.flush',
+      'rack.dispose',
+      'session.dispose',
+      'store.dispose',
+    ])
   })
 
   it('hands over to the app: drops the headless rack and store (no session needed), then relays', async () => {
@@ -531,5 +632,147 @@ describe('BackendManager engine commands', () => {
     } finally {
       app.close()
     }
+  })
+})
+
+describe('a play waiting for a preparing engine is released when its side goes away (L2)', () => {
+  const play: EngineCommandInput = {
+    op: 'playNotes',
+    notes: [{ note: 60, start: 0, duration: 0.1 }],
+  }
+  const preparing = {
+    activeEngine: 'wavetable',
+    unavailable: { wavetable: 'installing wavetables…' },
+  }
+
+  it('app mode: the connection closing ends the wait with why, at once', async () => {
+    const app = await startFakeApp({
+      engine: (frame, ws) => {
+        if ((frame.params as { op: string }).op === 'list') {
+          setTimeout(() => ws.close(1001, 'app quitting'), 30)
+          return { state: preparing }
+        }
+        return { state: preparing }
+      },
+    })
+    try {
+      await writeLockfile(runDir, lockfileFor(app.port))
+      const backend = await new BackendManager(paths).engineBackend({ ensure: false })
+      const started = Date.now()
+      await expect(backend.engine(play)).rejects.toThrow(
+        /app connection closed \(1001 app quitting\)/,
+      )
+      expect(Date.now() - started).toBeLessThan(5_000)
+      expect(app.seen).toEqual(['engine:list'])
+    } finally {
+      app.close()
+    }
+  })
+
+  it('headless: a dispose (sc_quit, handover) ends the wait with a clear error, at once', async () => {
+    const manager = new BackendManager(paths)
+    await manager.headless.engine({ op: 'list' })
+    const rack = racks[0] as FakeRack
+    rack.snapshot = () => preparing
+    const started = Date.now()
+    const waiting = manager.headless.engine(play)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    await manager.dispose()
+    await expect(waiting).rejects.toThrow(/headless engine rack was closed/)
+    expect(Date.now() - started).toBeLessThan(5_000)
+    expect(fake.engines.execute).not.toHaveBeenCalledWith(play)
+  })
+})
+
+describe('HeadlessManager: files changed under the headless store (M1)', () => {
+  const list: EngineCommandInput = { op: 'list' }
+
+  it('flushes and drops the stale rack and store, and a fresh rack plays on the live session', async () => {
+    const manager = new BackendManager(paths)
+    await (await manager.engineBackend({ ensure: true })).engine(list)
+    expect(stores[0]?.changedOnDisk).toHaveBeenCalledOnce()
+    stores[0]?.changedOnDisk.mockResolvedValueOnce(true)
+    teardown.length = 0
+    await (await manager.engineBackend({ ensure: false })).engine({ op: 'select', engine: 'fm' })
+    expect(teardown).toEqual(['rack.dispose', 'store.dispose', 'store.open'])
+    expect(racks).toHaveLength(2)
+    expect(racks[0]?.disposed).toBe(true)
+    expect(racks[1]?.attached).toEqual([fake])
+    expect(fake.engines.execute).toHaveBeenLastCalledWith({ op: 'select', engine: 'fm' })
+    expect(fake.dispose).not.toHaveBeenCalled()
+    // Unchanged since: the same rack keeps playing.
+    await (await manager.engineBackend({ ensure: false })).engine(list)
+    expect(racks).toHaveLength(2)
+  })
+})
+
+describe('HeadlessManager: dispose racing the engines (M3)', () => {
+  const list: EngineCommandInput = { op: 'list' }
+  const play: EngineCommandInput = {
+    op: 'playNotes',
+    notes: [{ note: 60, start: 0, duration: 0.1 }],
+  }
+
+  it('a dispose while the store is opening leaves no disposed rack behind', async () => {
+    const gate = deferred()
+    storeHooks.openGate = gate.promise
+    const { headless } = new BackendManager(paths)
+    const first = headless.engine(list).catch((err: Error) => err)
+    await vi.waitFor(() => expect(EngineStore.open).toHaveBeenCalledOnce())
+    const disposing = headless.dispose()
+    storeHooks.openGate = null
+    gate.resolve()
+    await disposing
+    await first
+
+    // The next boot attaches to no stale rack, and the next command opens a fresh one.
+    await expect(headless.ensure()).resolves.toBe(fake)
+    await headless.engine(play)
+    expect(racks).toHaveLength(2)
+    expect(racks[0]?.disposed).toBe(true)
+    expect(racks[1]?.disposed).toBe(false)
+    expect(racks[1]?.attached).toEqual([fake])
+    expect(fake.engines.execute).toHaveBeenLastCalledWith(play)
+  })
+
+  it('an engine command during a dispose opens the store only after the old flush lands', async () => {
+    const { headless } = new BackendManager(paths)
+    await headless.engine(list)
+    const flushed = deferred()
+    stores[0]?.flush.mockImplementationOnce(async () => {
+      await flushed.promise
+      teardown.push('store.flush')
+    })
+    teardown.length = 0
+    const disposing = headless.dispose()
+    const next = headless.engine(list)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(EngineStore.open).toHaveBeenCalledOnce()
+    flushed.resolve()
+    await disposing
+    await next
+    // The held flush logs when it lands, after the rack's dispose; the open comes last.
+    expect(teardown).toEqual(['rack.dispose', 'store.flush', 'store.dispose', 'store.open'])
+    expect(stores).toHaveLength(2)
+  })
+
+  it('a boot asked for during a dispose waits for it, then boots afresh', async () => {
+    const { headless } = new BackendManager(paths)
+    await headless.ensure()
+    const first = fake
+    const released = deferred()
+    first.dispose.mockImplementationOnce(async () => {
+      await released.promise
+      first.state = 'disposed'
+    })
+    const disposing = headless.dispose()
+    fake = makeFakeSession()
+    const booting = headless.ensure()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(ScSession.create).toHaveBeenCalledOnce()
+    released.resolve()
+    await disposing
+    await expect(booting).resolves.toBe(fake)
+    expect(ScSession.create).toHaveBeenCalledTimes(2)
   })
 })

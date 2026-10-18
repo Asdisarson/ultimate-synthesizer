@@ -65,7 +65,11 @@ export class HeadlessBackend implements Backend {
 interface HeadlessEngines {
   readonly rack: EngineRack
   readonly store: EngineStore
+  /** Aborted when these are dropped: a play waiting on them for a preparing engine ends then. */
+  readonly dropped: AbortController
 }
+
+const RACK_CLOSED = 'the headless engine rack was closed (sc_quit, or handover to the app)'
 
 /**
  * Everything headless mode holds: the lazily booted session, and the engine
@@ -80,7 +84,10 @@ interface HeadlessEngines {
  * two never clobber each other's presets. `dispose()` — on `sc_quit`, on
  * handover to a running app, on exit — drops rack and store as well, so the
  * next headless period re-opens them from disk instead of writing a copy gone
- * stale while the app owned the instrument.
+ * stale while the app owned the instrument. An app period this MCP never saw
+ * (launched, tuned and quit between two tool calls) is caught too: before
+ * each engine command the store is asked whether the files changed since it
+ * last read or wrote them, and if so rack and store are re-opened from disk.
  *
  * As an EngineBackend it is the headless engine side with SC off: `boot()`
  * boots a session, `engine()` runs a command on the rack.
@@ -89,9 +96,16 @@ export class HeadlessManager implements EngineBackend {
   readonly mode = 'headless' as const
   #session: ScSession | null = null
   #creating: Promise<ScSession> | null = null
+  /** The engines' open (or the opened engines); null until the first engine command. */
   #engines: Promise<HeadlessEngines> | null = null
-  /** The opened rack, for attaching a session the moment it exists. */
-  #rack: EngineRack | null = null
+  /** The engines that are current: what a new session attaches to, and what commands run on. */
+  #current: HeadlessEngines | null = null
+  /** Bumped whenever the engines are dropped: an open that began before it is no longer current. */
+  #epoch = 0
+  /** A dispose in progress; nothing new opens or boots until it is done. */
+  #disposing: Promise<void> | null = null
+  /** The check (and maybe re-open) in progress that engine commands share. */
+  #checking: Promise<HeadlessEngines> | null = null
 
   constructor(readonly paths: McpPaths) {}
 
@@ -101,12 +115,18 @@ export class HeadlessManager implements EngineBackend {
     return this.#session && state !== 'disposed' && state !== 'crashed' ? this.#session : null
   }
 
-  /** A session (or its boot), or the engine rack and store, is held. */
+  /** A session (or its boot), or the engine rack and store, is held — or still being let go. */
   get holdsAnything(): boolean {
-    return this.current() !== null || this.#creating !== null || this.#engines !== null
+    return (
+      this.current() !== null ||
+      this.#creating !== null ||
+      this.#engines !== null ||
+      this.#disposing !== null
+    )
   }
 
   async ensure(): Promise<ScSession> {
+    await this.#idle()
     const current = this.current()
     if (current) return current
     const crashed = this.#session
@@ -117,7 +137,7 @@ export class HeadlessManager implements EngineBackend {
       this.#creating = ScSession.create({ runDir: headlessRunDir, audioDir, stateDir })
         .then((session) => {
           this.#session = session
-          this.#rack?.attach(session)
+          this.#current?.rack.attach(session)
           return session
         })
         .finally(() => {
@@ -132,26 +152,44 @@ export class HeadlessManager implements EngineBackend {
   }
 
   /** The engine rack, opened (with its store) on first use. */
-  rack(): Promise<EngineRack> {
-    this.#engines ??= this.#openEngines()
-    return this.#engines.then(({ rack }) => rack)
+  async rack(): Promise<EngineRack> {
+    return (await this.#currentEngines()).rack
   }
 
   async engine(cmd: EngineCommandInput): Promise<EngineResult> {
-    const rack = await this.rack()
-    await untilPlayable(cmd, rackStateSource(rack))
+    const { rack, dropped } = await this.#currentEngines()
+    await untilPlayable(cmd, rackStateSource(rack, dropped.signal))
     return rack.execute(cmd)
   }
 
-  async dispose(): Promise<void> {
+  /**
+   * Drop the session and the engines, flushing the store. An engine command
+   * or a boot asked for meanwhile waits until it is done, so a new store never
+   * reads the files before this one's last write lands. A call made while one
+   * runs shares it.
+   */
+  dispose(): Promise<void> {
+    if (this.#disposing) return this.#disposing
+    const run = this.#disposeNow()
+    this.#disposing = run
+    const settle = () => {
+      if (this.#disposing === run) this.#disposing = null
+    }
+    run.then(settle, settle)
+    return run
+  }
+
+  /** Resolves once no dispose is in progress. */
+  async #idle(): Promise<void> {
+    while (this.#disposing) await this.#disposing.catch(() => {})
+  }
+
+  async #disposeNow(): Promise<void> {
     // A boot in flight must finish before it can be torn down, or SC leaks ownerless.
     if (this.#creating) await this.#creating.catch(() => null)
     const session = this.#session
-    const opening = this.#engines
     this.#session = null
-    this.#engines = null
-    this.#rack = null
-    const engines = opening ? await opening.catch(() => null) : null
+    const engines = await this.#dropEngines()
     // Flush first: the last knob turn and preset save need no SC, so they must
     // not wait behind (or be skipped by) SC's teardown.
     const flushed = engines?.store.flush()
@@ -165,13 +203,74 @@ export class HeadlessManager implements EngineBackend {
     }
   }
 
-  async #openEngines(): Promise<HeadlessEngines> {
+  /**
+   * Stop using the engines: from now on no session attaches to them, no
+   * command runs on them, and a play waiting on them for a preparing engine
+   * is released. Resolves with them, once open, for the caller to dispose;
+   * null when none were held or their open failed.
+   */
+  async #dropEngines(): Promise<HeadlessEngines | null> {
+    const opening = this.#engines
+    this.#engines = null
+    this.#current = null
+    this.#epoch += 1
+    const engines = opening ? await opening.catch(() => null) : null
+    engines?.dropped.abort(new Error(`${RACK_CLOSED} while a play waited for its engine`))
+    return engines
+  }
+
+  /**
+   * The current engines, opened on first use — and re-opened from disk when
+   * the files changed since the store last read or wrote them: an app period
+   * between two tool calls (launch, tune, quit) never shows this MCP a
+   * lockfile, and the old store would write its stale engine slot back over
+   * the app's. Concurrent callers share one check.
+   */
+  async #currentEngines(): Promise<HeadlessEngines> {
+    await this.#idle()
+    this.#checking ??= this.#freshEngines().finally(() => {
+      this.#checking = null
+    })
+    return this.#checking
+  }
+
+  async #freshEngines(): Promise<HeadlessEngines> {
+    this.#engines ??= this.#openEngines(this.#epoch)
+    const engines = await this.#engines
+    this.#assertCurrent(engines)
+    if (!(await engines.store.changedOnDisk())) return engines
+    this.#assertCurrent(engines)
+    await this.#dropEngines()
+    const epoch = this.#epoch
+    // Its unsaved changes merge into the files before the new store reads them.
+    engines.rack.dispose()
+    await engines.store.dispose().catch((err: unknown) => {
+      console.error(
+        `[usyn-mcp] could not save the headless engine changes before re-reading ${this.paths.stateDir} (${err instanceof Error ? err.message : err})`,
+      )
+    })
+    // A dispose that began meanwhile found nothing to drop: open nothing for it to miss.
+    if (epoch !== this.#epoch || this.#disposing) throw new Error(RACK_CLOSED)
+    this.#engines = this.#openEngines(epoch)
+    const reopened = await this.#engines
+    this.#assertCurrent(reopened)
+    return reopened
+  }
+
+  #assertCurrent(engines: HeadlessEngines): void {
+    if (this.#current !== engines) throw new Error(RACK_CLOSED)
+  }
+
+  async #openEngines(epoch: number): Promise<HeadlessEngines> {
     const store = await openStore(this.paths.stateDir)
     const rack = new EngineRack({ store })
-    this.#rack = rack
+    const engines = { rack, store, dropped: new AbortController() }
+    // Dropped while the store opened: whoever dropped them disposes these.
+    if (epoch !== this.#epoch) return engines
+    this.#current = engines
     const session = this.current()
     if (session) rack.attach(session)
-    return { rack, store }
+    return engines
   }
 }
 

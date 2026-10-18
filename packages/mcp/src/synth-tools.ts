@@ -1,3 +1,4 @@
+import { isAbsolute } from 'node:path'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { EngineResult, RackSnapshot } from '@usyn/sc-core'
 import {
@@ -177,7 +178,7 @@ export function registerSynthTools(server: McpServer, manager: BackendManager): 
       title: 'List synth engines',
       description:
         "The instrument's seven synthesis engines (subtractive, fm, wavetable, additive, sampler, granular, physical): each one's params with ranges, units and current values, its factory and user presets, whether it is active and playable now. One engine is active at a time. Never boots SC.",
-      inputSchema: {},
+      inputSchema: z.strictObject({}),
     },
     async () => {
       try {
@@ -197,7 +198,7 @@ export function registerSynthTools(server: McpServer, manager: BackendManager): 
       title: 'Select the active engine',
       description:
         'Make an engine the active one: new notes (the keyboard, MIDI, synth_play_notes) play on it; held notes ring out on the old one. In app mode the rail follows. Works with SC off; never boots it.',
-      inputSchema: { engine: engineId },
+      inputSchema: z.strictObject({ engine: engineId }),
     },
     async ({ engine }) => {
       try {
@@ -216,12 +217,12 @@ export function registerSynthTools(server: McpServer, manager: BackendManager): 
       title: 'Set engine params',
       description:
         "Turn engine knobs. Keys are '<engine>.<param>' (e.g. 'fm.index', 'subtractive.cutoff'), or bare param ids for `engine` (default: the active engine). Values are clamped to each param's range; the reply gives what was stored. Every key is checked first, so one bad key changes nothing. In app mode the knobs move. Works with SC off. See synth_list_engines for the params.",
-      inputSchema: {
+      inputSchema: z.strictObject({
         params: z
           .record(z.string(), z.number())
           .describe("e.g. { 'fm.index': 4 } or, with engine 'fm', { index: 4, ratio: 2 }"),
         engine: engineId.optional().describe('the engine bare param ids belong to'),
-      },
+      }),
     },
     async ({ params, engine }) => {
       try {
@@ -256,11 +257,11 @@ export function registerSynthTools(server: McpServer, manager: BackendManager): 
     {
       title: 'Play notes (and hear them)',
       description: `Play a timed phrase on the active engine (or on \`engine\`, which is selected first and stays active), booting SC if needed. Notes without \`start\` follow one another; give several notes one start for a chord. Up to ${MAX_PLAY_NOTES} notes, ending within ${MAX_PLAY_SECONDS} s. With capture: true the phrase and its release tail are recorded and analyzed (peak/RMS dB, f0, spectral centroid, rolloff, flatness, onset, decay…) — how you hear an engine; pass the WAV to sc_analyze_wav with f0Hz for harmonicity. In app mode the keyboard strip lights up.`,
-      inputSchema: {
+      inputSchema: z.strictObject({
         notes: z.array(phraseNote).min(1).max(MAX_PLAY_NOTES),
         engine: engineId.optional(),
         capture: z.boolean().optional().describe('record and analyze the phrase (default false)'),
-      },
+      }),
     },
     async ({ notes, engine, capture }) => {
       try {
@@ -286,16 +287,25 @@ export function registerSynthTools(server: McpServer, manager: BackendManager): 
       title: 'Load a sample',
       description:
         'Load a sound file into a sample engine (sampler or granular; default the active engine), booting SC if needed. WAV, RF64, AIFF, AIFC or FLAC, at most 10 minutes, given by its absolute path. The file is checked by its header and copied into the instrument’s audio dir, and that copy is what SC plays; anything else (a directory, a FIFO, another format) is refused and the current sample keeps playing. New notes play the new sample. Remembered per engine.',
-      inputSchema: {
+      inputSchema: z.strictObject({
         path: z.string().min(1).max(4096).describe('absolute path of the sound file'),
         engine: engineId.optional().describe('sampler or granular (default: the active engine)'),
-      },
+      }),
     },
     async ({ path, engine }) => {
       try {
+        // Checked before SC boots, so a load that can't happen never boots it.
+        if (!isAbsolute(path)) throw new Error(`the sample path must be absolute: '${path}'`)
+        // No engine named: the active one, read now and named in the command,
+        // so a select landing during the boot can't change where it loads.
+        const target = engine ?? (await activeEngine(await engineSide(manager, false)))
+        if (!getEngine(target).needs.includes('sample')) {
+          throw new Error(`engine '${target}' does not play samples (sampler or granular do)`)
+        }
+        const cmd = engineCommandSchema.parse({ op: 'loadSample', path, engine: target })
         const backend = await engineSide(manager, true)
-        const { state, sample } = await backend.engine({ op: 'loadSample', path, engine })
-        return ok({ mode: backend.mode, engine: engine ?? state.activeEngine, sample })
+        const { sample } = await backend.engine(cmd)
+        return ok({ mode: backend.mode, engine: target, sample })
       } catch (err) {
         return fail(err)
       }
@@ -308,7 +318,7 @@ export function registerSynthTools(server: McpServer, manager: BackendManager): 
       title: 'Engine presets',
       description:
         "An engine's presets (default: the active engine). list: the factory and user presets and which one is current (dirty = knobs moved off it). load: a factory or user preset. save: the engine's current settings as a user preset (overwrites one of that name; factory names are read-only). delete: a user preset. init: every param back to its default, no current preset. Shared with the app's preset bar. Works with SC off.",
-      inputSchema: {
+      inputSchema: z.strictObject({
         action: z.enum(['list', 'load', 'save', 'delete', 'init']),
         engine: engineId.optional(),
         name: z
@@ -317,7 +327,7 @@ export function registerSynthTools(server: McpServer, manager: BackendManager): 
           .max(MAX_PRESET_NAME)
           .optional()
           .describe('the preset (load, save, delete)'),
-      },
+      }),
     },
     async ({ action, engine, name }) => {
       try {

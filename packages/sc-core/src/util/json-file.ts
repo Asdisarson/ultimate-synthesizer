@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, open, readFile, rename, rm } from 'node:fs/promises'
+import { mkdir, open, readFile, rename, rm, stat } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import type { z } from 'zod'
 import { withFileLock } from './file-lock.js'
@@ -112,24 +112,42 @@ export function jsonFileLockPath(path: string): string {
  * instead. The value is written atomically and handed to `written` before the
  * lock is released, so a commit there is ordered with every other merge on
  * the file. A file that is there but could not be read or set aside is never
- * replaced: the merge rejects without calling `merge`.
+ * replaced: the merge rejects without calling `merge`. Both callbacks may be
+ * async (still under the lock), e.g. to fingerprint the file (`fileFingerprint`).
  */
 export async function mergeJsonFile<T, V>(
   path: string,
   schema: z.ZodType<T>,
   defaults: () => T,
-  merge: (current: T, outcome: JsonLoadOutcome) => V,
-  written?: (value: V) => void,
+  merge: (current: T, outcome: JsonLoadOutcome) => V | Promise<V>,
+  written?: (value: V) => void | Promise<void>,
 ): Promise<V> {
   return withFileLock(jsonFileLockPath(path), async () => {
     const { value, outcome } = await readJsonFile(path, schema, defaults)
     const kept = keptReason(outcome)
     if (kept !== undefined) throw new Error(`${path} not saved: ${kept}`)
-    const next = merge(value, outcome)
+    const next = await merge(value, outcome)
     await writeJsonFileAtomic(path, next)
-    written?.(next)
+    await written?.(next)
     return next
   })
+}
+
+/**
+ * What identifies the file at `path` as it is now — inode, size and change
+ * times, or `missing` — so a holder can tell another process replaced it
+ * since (every write is a rename onto the path, so a new inode). Compare two
+ * taken under the file's lock (`jsonFileLockPath`) to rule out a write in between.
+ */
+export async function fileFingerprint(path: string): Promise<string> {
+  try {
+    const info = await stat(path, { bigint: true })
+    return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`
+  } catch (err) {
+    if (isErrnoCode(err, 'ENOENT')) return 'missing'
+    const code = (err as { code?: unknown } | null)?.code
+    return `unreadable:${typeof code === 'string' ? code : toError(err).message}`
+  }
 }
 
 export interface DebouncedJsonWriterOptions {

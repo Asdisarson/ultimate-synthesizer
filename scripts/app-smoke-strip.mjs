@@ -18,10 +18,11 @@
  *                 arrow at the right end, gone on keyup
  *     stuck keys  a window blur with A held clears its key
  *
- *   driveStripLive(app, client)  auto-boot, SC up:
- *     acceptance  a WS `engine` playNotes — the call the MCP's
- *                 synth_play_notes makes in app mode — lights its keys while
- *                 they sound and clears them after
+ *   driveStripLive(app, client, supportDir)  auto-boot, SC up:
+ *     acceptance  the MCP tool synth_play_notes — the built MCP server,
+ *                 spawned for the hermetic instance (app-smoke-mcp.mjs), in
+ *                 app mode — lights its keys while they sound and clears
+ *                 them after
  *     mouse       a real press dragged across the keys starts no voice
  *     sustained   a note released under the pedal shows outlined
  *                 (`sustained`), and clears when the pedal lifts
@@ -29,6 +30,7 @@
  * Each returns one { label, ok, detail } per check, and leaves the typing
  * octave at 4 and no note held.
  */
+import { mcpFor, relaysToApp } from './app-smoke-mcp.mjs'
 import { click, until, waitFor } from './app-smoke-panel.mjs'
 
 const TIMEOUT_MS = 10_000
@@ -204,37 +206,50 @@ export async function driveStripOff(app) {
   return checks
 }
 
-/** Strip clauses with SC up (auto-boot). */
-export async function driveStripLive(app, client) {
+/** Strip clauses with SC up (auto-boot); `supportDir` is the hermetic instance's, for its MCP. */
+export async function driveStripLive(app, client, supportDir) {
   const checks = []
   const check = (label, ok, detail) => checks.push({ label, ok: Boolean(ok), detail })
 
-  // Acceptance: the MCP's playNotes (synth_play_notes routes here in app mode) lights its keys.
-  await client.request('engine', { op: 'select', engine: 'subtractive' })
-  const played = client.request('engine', {
-    op: 'playNotes',
-    notes: [
-      { note: 60, velocity: 64, start: 0, duration: 1.5 },
-      { note: 64, velocity: 64, start: 0, duration: 1.5 },
-      { note: 67, velocity: 64, start: 0, duration: 1.5 },
-    ],
-  })
-  const lit = await waitFor(
-    app,
-    `${STATE_OF(60)} === 'held' && ${STATE_OF(64)} === 'held' && ${STATE_OF(67)} === 'held'`,
-    TIMEOUT_MS,
-  )
-  const litSet = await app.eval(LIT)
-  const reply = await played
-  const cleared = await waitFor(app, `${LIT}.length === 0`, TIMEOUT_MS)
-  check(
-    'auto-boot: a WS (MCP) playNotes of C4 E4 G4 lights those keys while they sound and clears them after (#28 acceptance; synth_play_notes itself is #25)',
-    lit &&
-      JSON.stringify(litSet) === '["60:held","64:held","67:held"]' &&
-      reply.result?.played?.notes === 3 &&
-      cleared,
-    JSON.stringify({ lit, litSet, played: reply.result?.played ?? reply.error, cleared }),
-  )
+  // Acceptance: the real synth_play_notes tool — the built MCP server, relaying to this app —
+  // lights its keys. relaysToApp asks sc_status (never boots) first: no app mode, no play.
+  const mcp = await mcpFor(supportDir)
+  try {
+    if (await relaysToApp(mcp.call, checks, 'auto-boot: strip')) {
+      const chord = ['C4', 'E4', 'G4'].map((note) => ({
+        note,
+        velocity: 64,
+        start: 0,
+        duration: 1.5,
+      }))
+      const played = mcp.call('synth_play_notes', { engine: 'subtractive', notes: chord })
+      const lit = await waitFor(
+        app,
+        `${STATE_OF(60)} === 'held' && ${STATE_OF(64)} === 'held' && ${STATE_OF(67)} === 'held'`,
+        TIMEOUT_MS,
+      )
+      const litSet = await app.eval(LIT)
+      const reply = await played
+      const cleared = await waitFor(app, `${LIT}.length === 0`, TIMEOUT_MS)
+      check(
+        'auto-boot: the MCP tool synth_play_notes (app mode) of C4 E4 G4 lights those keys while they sound and clears them after (#28 acceptance)',
+        lit &&
+          JSON.stringify(litSet) === '["60:held","64:held","67:held"]' &&
+          reply.mode === 'app' &&
+          reply.notes === 3 &&
+          cleared,
+        JSON.stringify({ lit, litSet, played: reply, cleared }).slice(0, 300),
+      )
+    }
+  } catch (err) {
+    check(
+      'auto-boot: synth_play_notes over the MCP lights keys',
+      false,
+      String(err?.message ?? err),
+    )
+  } finally {
+    await mcp.close()
+  }
 
   // Display-only with SC up, where a note would sound: a real press dragged across the keys
   // starts no voice. Proving an absence needs a window: a voice would be reported within one

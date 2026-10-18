@@ -244,6 +244,68 @@ describe('synth_load_sample', () => {
     ])
     expect(payload).toMatchObject({ engine: 'sampler', sample: { name: 'x.wav' } })
   })
+
+  const booted = () =>
+    manager.engineBackend.mock.calls.some(([opts]) => (opts as { ensure: boolean }).ensure)
+
+  it('refuses a relative path before booting SC', async () => {
+    const { isError, text } = await call('synth_load_sample', {
+      path: 'kick.wav',
+      engine: 'sampler',
+    })
+    expect(isError).toBe(true)
+    expect(text).toMatch(/absolute/)
+    expect(backend.boot).not.toHaveBeenCalled()
+    expect(booted()).toBe(false)
+    expect(commands()).toEqual([])
+  })
+
+  it('refuses an engine that plays no samples before booting SC', async () => {
+    const { isError, text } = await call('synth_load_sample', {
+      path: '/Users/someone/kick.wav',
+      engine: 'fm',
+    })
+    expect(isError).toBe(true)
+    expect(text).toMatch(/does not play samples/)
+    expect(backend.boot).not.toHaveBeenCalled()
+    expect(booted()).toBe(false)
+    expect(commands()).toEqual([])
+  })
+
+  it('with no engine, checks the active one before booting, then loads into that one by name', async () => {
+    const refused = await call('synth_load_sample', { path: '/Users/someone/kick.wav' })
+    expect(refused.isError).toBe(true)
+    expect(refused.text).toMatch(/'subtractive' does not play samples/)
+    expect(backend.boot).not.toHaveBeenCalled()
+    expect(booted()).toBe(false)
+
+    rack.select('granular')
+    backend.engine.mockClear()
+    const { payload } = await call('synth_load_sample', { path: '/Users/someone/kick.wav' })
+    expect(backend.boot).toHaveBeenCalledOnce()
+    expect(commands()).toEqual([
+      { op: 'list' },
+      { op: 'loadSample', path: '/Users/someone/kick.wav', engine: 'granular' },
+    ])
+    expect(payload).toMatchObject({ engine: 'granular' })
+  })
+})
+
+describe('top-level tool inputs are strict', () => {
+  it.each([
+    ['synth_select_engine', { engine: 'fm', engin: 'fm' }, 'engin'],
+    ['synth_set_params', { params: { 'fm.index': 4 }, enigne: 'fm' }, 'enigne'],
+    ['synth_play_notes', { notes: [{ note: 'C4' }], captrue: true }, 'captrue'],
+    ['synth_load_sample', { path: '/Users/someone/kick.wav', engnie: 'sampler' }, 'engnie'],
+    ['synth_presets', { action: 'list', engien: 'fm' }, 'engien'],
+    ['synth_list_engines', { verbose: true }, 'verbose'],
+  ])('%s refuses an unknown key instead of ignoring it', async (tool, args, key) => {
+    const { isError, text } = await call(tool, args)
+    expect(isError).toBe(true)
+    expect(text).toContain(key)
+    expect(backend.engine).not.toHaveBeenCalled()
+    expect(backend.boot).not.toHaveBeenCalled()
+  })
 })
 
 describe('synth_presets', () => {

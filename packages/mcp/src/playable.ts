@@ -27,6 +27,11 @@ const needsPlayable = (cmd: EngineCommandInput): boolean =>
 export interface RackStateSource {
   read(): RackState | Promise<RackState>
   subscribe(listener: (state: RackState) => void): () => void
+  /**
+   * Aborted when the source goes away — the app connection closed, the
+   * headless rack dropped — with the reason a wait then rejects with.
+   */
+  readonly signal?: AbortSignal
 }
 
 /**
@@ -35,7 +40,9 @@ export interface RackStateSource {
  * rack rejects a command for an engine in that state. Wait — driven by the
  * rack's own state events, never a guessed delay — until the engine is no
  * longer preparing (it is playable, or failed for good), at most `timeoutMs`;
- * the command then gets the rack's own answer either way.
+ * the command then gets the rack's own answer either way. A source that goes
+ * away meanwhile (its `signal` aborts) ends the wait at once: it rejects with
+ * the signal's reason.
  */
 export async function untilPlayable(
   cmd: EngineCommandInput,
@@ -43,14 +50,21 @@ export async function untilPlayable(
   timeoutMs = PREPARE_TIMEOUT_MS,
 ): Promise<void> {
   if (!needsPlayable(cmd)) return
+  const { signal } = source
+  signal?.throwIfAborted()
   let settle: () => void = () => {}
-  const settled = new Promise<void>((resolve) => {
+  let fail: (reason: unknown) => void = () => {}
+  const settled = new Promise<void>((resolve, reject) => {
     settle = resolve
+    fail = reject
   })
+  settled.catch(() => {}) // awaited below; a close during the read must not go unhandled
   const check = (state: RackState): void => {
     const engine = soundingEngine(cmd, state)
     if (!engine || !isPreparing(state.unavailable[engine])) settle()
   }
+  const onAbort = () => fail(signal?.reason)
+  signal?.addEventListener('abort', onAbort, { once: true })
   // Subscribe before reading, so a state change in between is never missed.
   const unsubscribe = source.subscribe(check)
   const timer = setTimeout(settle, timeoutMs)
@@ -60,12 +74,14 @@ export async function untilPlayable(
   } finally {
     clearTimeout(timer)
     unsubscribe()
+    signal?.removeEventListener('abort', onAbort)
   }
 }
 
-/** The headless rack as a RackStateSource. */
-export function rackStateSource(rack: EngineRack): RackStateSource {
+/** The headless rack as a RackStateSource; `signal` aborts when the rack is dropped. */
+export function rackStateSource(rack: EngineRack, signal?: AbortSignal): RackStateSource {
   return {
+    signal,
     read: () => rack.snapshot(),
     subscribe: (listener) => {
       rack.on('state', listener)

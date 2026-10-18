@@ -1026,6 +1026,80 @@ describe('presets.json gone bad or missing while a store has it open', () => {
   })
 })
 
+describe('changedOnDisk: the files moved on since this store last read or wrote them', () => {
+  it('is false after the open and after the store’s own writes', async () => {
+    await writeJson(STATE_FILE, { version: 1, activeEngine: 'fm' })
+    const store = await open()
+    expect(await store.changedOnDisk()).toBe(false)
+    store.setParams('fm', { index: 4 })
+    store.savePreset('fm', 'Mine')
+    await store.flush()
+    expect(await store.changedOnDisk()).toBe(false)
+    store.setParams('fm', { index: 5 })
+    await store.flush()
+    expect(await store.changedOnDisk()).toBe(false)
+  })
+
+  it('is true once another store wrote state.json', async () => {
+    const store = await open()
+    const other = await open()
+    other.setParams('fm', { index: 9 })
+    await other.flush()
+    expect(await store.changedOnDisk()).toBe(true)
+  })
+
+  it('is true once another store wrote presets.json', async () => {
+    const store = await open()
+    const other = await open()
+    other.savePreset('fm', 'Theirs')
+    await other.flush()
+    expect(await store.changedOnDisk()).toBe(true)
+  })
+
+  it('stays true after its own write merged over another’s, until reopened', async () => {
+    const store = await open()
+    const other = await open()
+    other.setParams('fm', { index: 9 })
+    await other.flush()
+    store.setParams('subtractive', { cutoff: 900 })
+    await store.flush()
+    expect(await store.changedOnDisk()).toBe(true)
+    const reopened = await open()
+    expect(await reopened.changedOnDisk()).toBe(false)
+    expect(reopened.params('fm').index).toBe(9)
+  })
+
+  it('is true when a file was replaced or deleted by hand', async () => {
+    const store = await open()
+    store.setParams('fm', { index: 4 })
+    await store.flush()
+    await writeJson(STATE_FILE, { version: 1, activeEngine: 'additive' })
+    expect(await store.changedOnDisk()).toBe(true)
+    const again = await open()
+    expect(await again.changedOnDisk()).toBe(false)
+    await rm(join(dir, STATE_FILE))
+    expect(await again.changedOnDisk()).toBe(true)
+  })
+
+  it('a reload that took in a new presets.json counts as reading it', async () => {
+    const store = await open()
+    await writeJson(PRESETS_FILE, {
+      version: 1,
+      user: { fm: [{ name: 'Theirs', params: {}, updatedAt: NOW.toISOString() }] },
+    })
+    expect(await store.changedOnDisk()).toBe(true)
+    await store.reloadPresets()
+    expect(userNames(store, 'fm')).toEqual(['Theirs'])
+    expect(await store.changedOnDisk()).toBe(false)
+  })
+
+  it('is always false for an in-memory store', async () => {
+    const store = EngineStore.inMemory()
+    store.setParams('fm', { index: 4 })
+    expect(await store.changedOnDisk()).toBe(false)
+  })
+})
+
 describe('dispose', () => {
   it('refuses changes once disposed', async () => {
     const store = await open()

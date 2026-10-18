@@ -32,6 +32,39 @@ const tick = () => new Promise((resolve) => setImmediate(resolve))
 type PlayNotes = Extract<EngineCommandInput, { op: 'playNotes' }>
 const play: PlayNotes = { op: 'playNotes', notes: [{ note: 60, start: 0, duration: 0.5 }] }
 
+describe('untilPlayable: a source that closes while it waits', () => {
+  it('releases the wait at once with the close reason, not after the full timeout', async () => {
+    vi.useFakeTimers()
+    try {
+      const closed = new AbortController()
+      const src = {
+        ...source(state({ wavetable: 'installing wavetables…' })),
+        signal: closed.signal,
+      }
+      const waiting = untilPlayable(play, src)
+      const outcome = waiting.then(
+        () => 'resolved',
+        (err: Error) => err.message,
+      )
+      await vi.advanceTimersByTimeAsync(10)
+      closed.abort(new Error('app connection closed (1001 going away)'))
+      await vi.advanceTimersByTimeAsync(1)
+      expect(await outcome).toBe('app connection closed (1001 going away)')
+      expect(src.listeners.size).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('rejects without reading when the source is already closed', async () => {
+    const closed = new AbortController()
+    closed.abort(new Error('the headless engine rack was closed'))
+    const src = { ...source(state({ wavetable: 'installing wavetables…' })), signal: closed.signal }
+    await expect(untilPlayable(play, src)).rejects.toThrow(/rack was closed/)
+    expect(src.read).not.toHaveBeenCalled()
+  })
+})
+
 describe('untilPlayable', () => {
   it('returns at once for a command that plays nothing, without reading', async () => {
     const src = source(state({ wavetable: 'installing wavetables…' }))

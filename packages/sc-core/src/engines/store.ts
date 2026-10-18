@@ -4,6 +4,7 @@ import { defaultStateDir } from '../session.js'
 import { withFileLock } from '../util/file-lock.js'
 import {
   type DebouncedJsonWriter,
+  fileFingerprint,
   type JsonLoadOutcome,
   jsonFileLockPath,
   mergeJsonFile,
@@ -80,6 +81,12 @@ import {
  *   that engine's whole slot, so its params never mix with the other's.
  *   A store never takes in another's state: its rack plays its own sound,
  *   from what it loaded at open and has changed since.
+ *
+ * A holder that may sit idle while another process owns the instrument (the
+ * headless MCP between two tool calls, while the user runs the app) asks
+ * `changedOnDisk()` before it acts: true once either file is no longer what
+ * this store last read or wrote — the cue to dispose it and open a fresh one,
+ * so a stale engine slot is never written back over the other owner's.
  */
 
 export const STATE_FILE = 'state.json'
@@ -189,6 +196,13 @@ export class EngineStore {
   /** The latest change of the active engine since the last state write; 0 = none. */
   #activeChange = 0
   #disposing: Promise<void> | null = null
+  /** Each file's fingerprint (fileFingerprint) as this store last read or wrote it. */
+  readonly #seen = { state: 'missing', presets: 'missing' }
+  /**
+   * A state write found state.json changed by another store and merged over
+   * it: this store still plays its old view of the engines that other changed.
+   */
+  #stateForeign = false
 
   private constructor(init: {
     dir: string | null
@@ -224,19 +238,25 @@ export class EngineStore {
         return write(store, path)
       }
     const writerOpts = { debounceMs: opts.debounceMs, onError: opts.onError }
-    const presets = await openJsonFile(
-      join(dir, PRESETS_FILE),
-      presetsFileSchema,
-      emptyPresetsFile,
-      {
-        ...writerOpts,
-        write: writeWith((self, path) => self.#writePresets(path)),
-      },
-    )
-    const state = await openJsonFile(join(dir, STATE_FILE), stateFileSchema, emptyStateFile, {
+    const presetsPath = join(dir, PRESETS_FILE)
+    const statePath = join(dir, STATE_FILE)
+    // Taken before the reads: a write landing in between reads as a change
+    // later (a needless reopen), never as none.
+    const seen = {
+      presets: await fileFingerprint(presetsPath),
+      state: await fileFingerprint(statePath),
+    }
+    const presets = await openJsonFile(presetsPath, presetsFileSchema, emptyPresetsFile, {
+      ...writerOpts,
+      write: writeWith((self, path) => self.#writePresets(path)),
+    })
+    const state = await openJsonFile(statePath, stateFileSchema, emptyStateFile, {
       ...writerOpts,
       write: writeWith((self, path) => self.#writeState(path)),
     })
+    // A file the load set aside is gone from the path now.
+    if (presets.outcome.status === 'quarantined') seen.presets = await fileFingerprint(presetsPath)
+    if (state.outcome.status === 'quarantined') seen.state = await fileFingerprint(statePath)
     store = new EngineStore({
       dir,
       loadOutcome: { state: state.outcome, presets: presets.outcome },
@@ -246,6 +266,8 @@ export class EngineStore {
       state: state.value,
       presets: presets.value,
     })
+    store.#seen.presets = seen.presets
+    store.#seen.state = seen.state
     return store
   }
 
@@ -358,8 +380,36 @@ export class EngineStore {
         this.#base = normalizeUserPresets(value.user)
         this.#user = applyPresetOps(this.#base, this.#presetOps)
       }
+      // Still under the lock: what is there now is what this read found (or
+      // nothing, once a bad file is set aside — the store keeps its presets).
+      this.#seen.presets = await fileFingerprint(writer.path)
       return outcome
     })
+  }
+
+  /**
+   * True once state.json or presets.json is no longer what this store last
+   * read or wrote: another process (the app, another MCP) wrote it, or it was
+   * replaced or deleted by hand. Also true after a state write merged over
+   * another's changes, which this store never takes in. A holder that sees
+   * true disposes this store (its unsaved changes merge in) and opens a fresh
+   * one. Each file is checked under its lock, so this store's own write in
+   * flight never reads as a change. Always false in memory.
+   */
+  async changedOnDisk(): Promise<boolean> {
+    const files = [
+      [this.#stateWriter, 'state'],
+      [this.#presetsWriter, 'presets'],
+    ] as const
+    for (const [writer, file] of files) {
+      if (!writer) continue
+      const path = writer.path
+      const differs = async () => (await fileFingerprint(path)) !== this.#seen[file]
+      // A lock that can't be had (a stuck holder) still gets an answer, unlocked.
+      const changed = await withFileLock(jsonFileLockPath(path), differs).catch(differs)
+      if (changed || this.#stateForeign) return true
+    }
+    return this.#stateForeign
   }
 
   /**
@@ -525,12 +575,14 @@ export class EngineStore {
         merged = applyPresetOps(base, this.#presetOps)
         return presetsFileValue(merged)
       },
-      () => {
+      async () => {
         if (!merged) return
         this.#base = merged
         // Changes made while the write ran stay queued for the next one.
         this.#presetOps = this.#presetOps.slice(replayed)
         this.#user = applyPresetOps(merged, this.#presetOps)
+        // The write took in what others saved: this store has read it all.
+        this.#seen.presets = await fileFingerprint(path)
       },
     )
   }
@@ -543,7 +595,10 @@ export class EngineStore {
       path,
       stateFileSchema,
       emptyStateFile,
-      (current) => {
+      async (current) => {
+        // Under the lock, after the read: is it still what this store last saw?
+        // If not, this write merges over another's change it never takes in.
+        if ((await fileFingerprint(path)) !== this.#seen.state) this.#stateForeign = true
         changed = new Map(this.#changedEngines)
         activeChange = this.#activeChange
         const onDisk = storedSlots(current.engines)
@@ -555,12 +610,13 @@ export class EngineStore {
           changed.has(engine) ? this.#slot(engine) : (onDisk[engine] ?? this.#slot(engine)),
         )
       },
-      () => {
+      async () => {
         // Cleared only if nothing changed it while the write ran.
         for (const [engine, change] of changed) {
           if (this.#changedEngines.get(engine) === change) this.#changedEngines.delete(engine)
         }
         if (this.#activeChange === activeChange) this.#activeChange = 0
+        this.#seen.state = await fileFingerprint(path)
       },
     )
   }

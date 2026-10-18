@@ -36,8 +36,11 @@ const CAPTURE_MASTER_DB = -20
 /** At CAPTURE_MASTER_DB, velocity 60: measured RMS about −59 dB (−39 dB at 0 dB master). */
 const AUDIBLE_RMS_DB = -75
 
-/** The built MCP server for `supportDir`'s app, connected; `close()` ends it. */
-async function mcpFor(supportDir) {
+/**
+ * The built MCP server for `supportDir`'s app, connected; `close()` ends it
+ * (the transport stops the child it spawned, through its own handle).
+ */
+export async function mcpFor(supportDir) {
   const transport = new StdioClientTransport({
     command: 'node',
     args: [join(repoRoot, 'packages/mcp/dist/index.js')],
@@ -59,7 +62,7 @@ async function mcpFor(supportDir) {
 }
 
 /** sc_status (never boots): the MCP relays to this app, or the clause must stop. */
-async function relaysToApp(call, results, prefix) {
+export async function relaysToApp(call, results, prefix) {
   const status = await call('sc_status')
   const ok = status.mode === 'app'
   results.push({
