@@ -310,6 +310,31 @@ describe('loadSample', () => {
     expect(store.samplePath('sampler')).toBe(picked)
   })
 
+  it('a picked sample that fails too, while the remembered one fails at boot, leaves the engine failed — never stuck loading', async () => {
+    const store = EngineStore.inMemory()
+    const remembered = await fixture('remembered.wav')
+    store.setSamplePath('sampler', remembered)
+    const port = new SamplePort(audioDir, resourceDir)
+    let fail: (() => void) | null = null
+    port.answer = (msg) =>
+      msg.address === '/b_allocReadChannel' && fail === null
+        ? new Promise<void>((_, reject) => {
+            fail = () => reject(new Error(`/b_allocReadChannel ${msg.args[0]} failed: gone`))
+          })
+        : Promise.resolve(port.scsynth(msg))
+    const { rack } = sampling({ store }, port)
+    await vi.waitFor(() => expect(fail).not.toBeNull())
+
+    // The user picks a file that is gone while scsynth still has the remembered one.
+    const load = rack.loadSample(join(dir, 'missing.wav'), 'sampler')
+    ;(fail as unknown as () => void)()
+    await expect(load).rejects.toThrow(/missing\.wav/)
+    await vi.waitFor(() =>
+      expect(rack.snapshot().unavailable.sampler).toMatch(/^no sample loaded: /),
+    )
+    expect(rack.snapshot().unavailable.sampler).not.toMatch(/loading/)
+  })
+
   it('refuses a file the probe refuses without touching scsynth; the old sample keeps playing', async () => {
     const store = EngineStore.inMemory()
     const { rack, port } = sampling({ store })

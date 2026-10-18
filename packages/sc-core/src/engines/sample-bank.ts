@@ -122,6 +122,11 @@ export class SampleBank {
     return missing === 'loading' ? 'loading its sample…' : `no sample loaded: ${missing.error}`
   }
 
+  /** Settles once every load queued so far has run (whatever its outcome). */
+  idle(): Promise<void> {
+    return this.#chain.then(() => {})
+  }
+
   /** The initial loads failed: `engine` stays unplayable this generation unless a load succeeds. */
   failInitial(engine: EngineId, error: string): void {
     if (!this.#gen || this.#current.has(engine)) return

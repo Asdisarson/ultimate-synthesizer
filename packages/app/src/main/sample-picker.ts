@@ -1,7 +1,19 @@
 import type { BrowserWindow, OpenDialogOptions } from 'electron'
 
-/** What the Load sample… dialog offers (#31). The rack still checks every file's header. */
-export const SAMPLE_FILE_EXTENSIONS = ['wav', 'aif', 'aiff', 'flac'] as const
+/**
+ * What the Load sample… dialog offers (#31): every extension the importer
+ * accepts (sc-core samples.ts), so none is dimmed that a drop would take. The
+ * rack still checks every file's header.
+ */
+export const SAMPLE_FILE_EXTENSIONS = [
+  'wav',
+  'wave',
+  'rf64',
+  'aif',
+  'aiff',
+  'aifc',
+  'flac',
+] as const
 
 /**
  * Electron's `dialog.showOpenDialog`, modal over `window` when there is one

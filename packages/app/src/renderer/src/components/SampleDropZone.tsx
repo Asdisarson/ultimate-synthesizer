@@ -97,6 +97,9 @@ export function SampleDropZone({
     event.preventDefault()
     dragDepth.current = 0
     setDragOver(false)
+    // One load at a time, like the Load sample… button: an overlapping run
+    // would clear this one's busy state (and its error) while it still runs.
+    if (busy) return
     const file = droppedFile(event.dataTransfer.files)
     if (typeof file === 'string') {
       setError(file)

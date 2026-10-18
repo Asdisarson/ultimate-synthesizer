@@ -23,11 +23,13 @@ describe('samplePicker', () => {
     const pick = samplePicker(dialog, () => window as never)
     dialog.release()
     await expect(pick()).resolves.toBe('/Users/someone/kick.wav')
-    expect(SAMPLE_FILE_EXTENSIONS).toEqual(['wav', 'aif', 'aiff', 'flac'])
+    // Every extension the importer takes — none dimmed that a drop would load.
+    const all = ['wav', 'wave', 'rf64', 'aif', 'aiff', 'aifc', 'flac']
+    expect(SAMPLE_FILE_EXTENSIONS).toEqual(all)
     expect(dialog.showOpenDialog).toHaveBeenCalledExactlyOnceWith(window, {
       title: 'Load a sample',
       properties: ['openFile'],
-      filters: [{ name: 'Sound files', extensions: ['wav', 'aif', 'aiff', 'flac'] }],
+      filters: [{ name: 'Sound files', extensions: all }],
     })
   })
 

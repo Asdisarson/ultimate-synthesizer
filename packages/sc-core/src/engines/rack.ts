@@ -828,8 +828,17 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       } catch (err) {
         if (generation !== this.#generation) return
         // A sample picked while the remembered one was failing has already
-        // loaded (or failed on its own): the default must not replace it.
-        if ((this.#sampleIntent.get(engine) ?? 0) !== intent) continue
+        // loaded (or failed on its own): the default must not replace it. If
+        // that pick fails too, the engine must end failed, not 'loading' for
+        // the whole generation (which would also hold off every reap):
+        // failInitial is a no-op once a load has taken.
+        if ((this.#sampleIntent.get(engine) ?? 0) !== intent) {
+          const reason = errorText(err)
+          void this.#samples.idle().then(() => {
+            if (generation === this.#generation) this.#samples.failInitial(engine, reason)
+          })
+          continue
+        }
         if (remembered === null) {
           this.#samples.failInitial(engine, errorText(err))
           continue
