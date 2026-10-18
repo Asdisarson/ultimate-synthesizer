@@ -182,7 +182,9 @@ what is not:
   code or config: the run files (bootstrap, eval scratch file, generated conf, pids,
   control lockfile) and `settings.json` all live outside it. scsynth can't read a sample
   where it lies, SuperCollider's bundled `a11wlk01.wav` included, so the sampler copies a
-  sample into the audio dir before it loads it.
+  sample into the audio dir before it loads it. A copy already there is reused only if
+  it is a regular file whose bytes hash to its name; anything else under that name is
+  replaced. Copies nothing plays are removed once untouched for 10 minutes.
 - **scsynth loads the core UGen plugins only.** `-P` confines scsynth's own file commands.
   It does not confine a plugin: a plugin is native code inside scsynth and can open any
   file you can. sc3-plugins' `FeatureSave` is one example. Its `createfile` unit command

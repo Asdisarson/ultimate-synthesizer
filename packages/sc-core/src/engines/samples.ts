@@ -1,6 +1,17 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
-import { type FileHandle, mkdir, open, rename, rm, stat } from 'node:fs/promises'
+import {
+  type FileHandle,
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  rename,
+  rm,
+  stat,
+  unlink,
+  utimes,
+} from 'node:fs/promises'
 import { basename, extname, isAbsolute, join } from 'node:path'
 import {
   type ByteSource,
@@ -20,16 +31,22 @@ import {
  *
  * - The original is probed first (sound-file.ts: format, ≤ 10 min) and must
  *   be a regular file within the size cap whose extension matches its header.
- * - The copy is streamed to a fresh owner-only tmp file while hashing, then
- *   renamed onto `<audioDir>/samples/<sha256><ext>`: a file someone planted
- *   under that name is replaced, never reused.
+ * - The original is hashed (sha256). A copy already under `<sha256><ext>`
+ *   is reused only if it is a regular file (lstat: never a symlink or FIFO)
+ *   whose own bytes hash the same — its name, size or age never count. Then
+ *   its mtime is refreshed (the reaper's clock) and nothing is rewritten, so
+ *   a boot does not re-copy the remembered sample (#31).
+ * - Otherwise the original is streamed to a fresh owner-only tmp file while
+ *   hashing, then renamed onto `<audioDir>/samples/<sha256><ext>`: a file
+ *   someone planted under that name is replaced, never reused.
  * - The copy is probed again right before it is handed to scsynth, and must
  *   match the original's header.
  *
  * Every load imports again from the ORIGINAL path, so the copy a load reads
- * is never older than that load. The copies stay in the samples dir (one per
- * distinct content): another session sharing the audio dir may be loading
- * the same one.
+ * is never older than that load. Copies nothing plays are reaped
+ * (`reapSamples`): one per distinct sample, up to 1 GiB each, would otherwise
+ * pile up. Another session sharing the audio dir may be importing or loading
+ * one, so only copies untouched for REAP_GRACE_MS go.
  */
 
 export const SAMPLES_DIR = 'samples'
@@ -37,6 +54,11 @@ export const SAMPLES_DIR = 'samples'
 export const DEFAULT_SAMPLE_PATH = ['sounds', 'a11wlk01.wav'] as const
 /** Larger files are refused before anything is read: 1 GiB. */
 export const MAX_SAMPLE_BYTES = 1024 ** 3
+/**
+ * A copy or tmp file younger than this is never reaped: another session may
+ * be between its import and scsynth's read (a load waits up to 60 s).
+ */
+export const REAP_GRACE_MS = 10 * 60_000
 
 export function defaultSamplePath(resourceDir: string): string {
   return join(resourceDir, ...DEFAULT_SAMPLE_PATH)
@@ -50,6 +72,8 @@ export interface ImportedSample {
   /** The copy in `<audioDir>/samples/` that scsynth reads. */
   readonly copyPath: string
   readonly info: SoundFileInfo
+  /** A verified copy was already there: nothing was written. */
+  readonly reused: boolean
 }
 
 export interface ImportOptions {
@@ -104,24 +128,112 @@ export async function importSample(
       throw new Error(`${name} is bigger than the ${maxBytes}-byte limit (${stats.size} bytes)`)
     }
     const info = await probeNamed(name, handleSource(source, stats.size))
-    const ext = extname(name).toLowerCase()
-    if (!EXTENSIONS[info.format].includes(ext)) {
+    const named = extname(name).toLowerCase()
+    if (!EXTENSIONS[info.format].includes(named)) {
       throw new SoundFileProbeError(
-        `${name} is a ${LABELS[info.format]} file, but its name ends in '${ext || '(nothing)'}'`,
+        `${name} is a ${LABELS[info.format]} file, but its name ends in '${named || '(nothing)'}'`,
       )
     }
 
     const dir = join(audioDir, SAMPLES_DIR)
     await mkdir(dir, { recursive: true, mode: 0o700 })
-    const copyPath = await copyHashed(source, stats.size, dir, `.${info.format}`)
+    const ext = `.${info.format}`
+    const digest = await hashRange(source, stats.size)
+    const existing = join(dir, `${digest}${ext}`)
+    const reused = await holdsBytes(existing, stats.size, digest)
+    const copyPath = reused ? existing : await copyHashed(source, stats.size, dir, ext)
     const copied = await probeNamed(name, undefined, copyPath)
     if (!sameInfo(info, copied)) {
       throw new SoundFileProbeError(`the copy of ${name} in the audio dir changed under the import`)
     }
-    return { sourcePath, name, copyPath, info }
+    return { sourcePath, name, copyPath, info, reused }
   } finally {
     await source.close()
   }
+}
+
+/** The sha256 of a file's first `size` bytes, read in chunks. */
+async function hashRange(handle: FileHandle, size: number): Promise<string> {
+  const hash = createHash('sha256')
+  const chunk = Buffer.alloc(Math.max(1, Math.min(COPY_CHUNK, size)))
+  let position = 0
+  while (position < size) {
+    const { bytesRead } = await handle.read(
+      chunk,
+      0,
+      Math.min(chunk.length, size - position),
+      position,
+    )
+    if (bytesRead === 0) break
+    hash.update(chunk.subarray(0, bytesRead))
+    position += bytesRead
+  }
+  return hash.digest('hex')
+}
+
+/**
+ * Whether `path` is a regular file (not a symlink, FIFO or dir) of `size`
+ * bytes that hash to `digest` — then its mtime is refreshed. Anything else,
+ * or any error, is "no": the caller copies afresh.
+ */
+async function holdsBytes(path: string, size: number, digest: string): Promise<boolean> {
+  try {
+    const link = await lstat(path)
+    if (!link.isFile() || link.size !== size) return false
+    const handle = await openFile(path)
+    try {
+      const stats = await handle.stat()
+      if (stats.ino !== link.ino || stats.size !== size) return false
+      if ((await hashRange(handle, size)) !== digest) return false
+    } finally {
+      await handle.close()
+    }
+    const now = new Date()
+    await utimes(path, now, now)
+    return true
+  } catch {
+    return false
+  }
+}
+
+const COPY_NAME = /^[0-9a-f]{64}\.(wav|rf64|aiff|aifc|flac)$/
+const TMP_NAME = /^\.import-[0-9a-f]{16}\.tmp$/
+
+/**
+ * Remove the copies (and import tmp files) in `<audioDir>/samples/` that
+ * `keep` doesn't name and nobody touched for `graceMs`. Only names this
+ * module writes, only regular files (lstat: a symlink or dir is left alone),
+ * never recursing. Best-effort: never throws. Returns the names removed.
+ */
+export async function reapSamples(
+  audioDir: string,
+  keep: Iterable<string>,
+  opts: { readonly graceMs?: number; readonly now?: number } = {},
+): Promise<string[]> {
+  const dir = join(audioDir, SAMPLES_DIR)
+  const graceMs = opts.graceMs ?? REAP_GRACE_MS
+  const cutoff = (opts.now ?? Date.now()) - graceMs
+  const kept = new Set([...keep].map((path) => basename(path)))
+  let names: string[]
+  try {
+    names = await readdir(dir)
+  } catch {
+    return []
+  }
+  const removed: string[] = []
+  for (const name of names) {
+    if (kept.has(name) || !(COPY_NAME.test(name) || TMP_NAME.test(name))) continue
+    const path = join(dir, name)
+    try {
+      const stats = await lstat(path)
+      if (!stats.isFile() || stats.mtimeMs > cutoff) continue
+      await unlink(path)
+      removed.push(name)
+    } catch {
+      // Gone already, or not ours to remove: leave it.
+    }
+  }
+  return removed
 }
 
 /** Stream `size` bytes into an owner-only tmp file while hashing, then rename it onto its hash. */

@@ -99,10 +99,11 @@ export const engineCommandSchema = z.discriminatedUnion('op', [
     notes: z.array(playedNote).min(1).max(MAX_PLAY_NOTES),
     capture: z.boolean().optional(),
   }),
+  /** An absolute path, or null: back to SuperCollider's bundled default sample (works with SC off). */
   z.strictObject({
     op: z.literal('loadSample'),
     engine: sampleEngine.optional(),
-    path: z.string().min(1).max(4096),
+    path: z.string().min(1).max(4096).nullable(),
   }),
   presetsCommand,
 ])

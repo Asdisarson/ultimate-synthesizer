@@ -1,6 +1,16 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  utimes,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -11,6 +21,8 @@ import {
   defaultSamplePath,
   importSample,
   probeFile,
+  REAP_GRACE_MS,
+  reapSamples,
   SAMPLES_DIR,
 } from './samples.js'
 
@@ -58,6 +70,7 @@ describe('importSample', () => {
       name: 'My Voice.WAV',
       copyPath: copy,
       info: { format: 'wav', sampleRate: 44_100, channels: 1, frames: 22_050, seconds: 0.5 },
+      reused: false,
     })
     expect(await readFile(copy)).toEqual(Buffer.from(bytes))
     expect((await stat(copy)).mode & 0o777).toBe(0o600)
@@ -77,7 +90,67 @@ describe('importSample', () => {
     await writeFile(first.copyPath, 'planted, not audio')
     const second = await importSample(b, audioDir)
     expect(second.copyPath).toBe(first.copyPath)
+    expect(second.reused).toBe(false)
     expect(await readFile(second.copyPath)).toEqual(Buffer.from(bytes))
+  })
+
+  it('reuses a copy whose bytes hash to its name: not rewritten, its mtime refreshed', async () => {
+    const bytes = sineWav({ freq: 440, seconds: 0.2 })
+    const src = join(dir, 'tone.wav')
+    await writeFile(src, bytes)
+    const first = await importSample(src, audioDir)
+    const old = new Date(Date.now() - 60 * 60_000)
+    await utimes(first.copyPath, old, old)
+    const before = await stat(first.copyPath)
+
+    const again = await importSample(src, audioDir)
+
+    expect(again).toMatchObject({ copyPath: first.copyPath, reused: true })
+    const after = await stat(again.copyPath)
+    expect(after.ino).toBe(before.ino) // the same file, not a new copy renamed over it
+    expect(after.mtimeMs).toBeGreaterThan(before.mtimeMs + 30 * 60_000)
+    expect(await readdir(join(audioDir, SAMPLES_DIR))).toEqual([basenameOf(first.copyPath)])
+  })
+
+  it('never reuses a same-size file with other bytes under the name: it is replaced', async () => {
+    const bytes = sineWav({ freq: 440, seconds: 0.2 })
+    const src = join(dir, 'tone.wav')
+    await writeFile(src, bytes)
+    const first = await importSample(src, audioDir)
+    // Same length, one byte off in the audio: only a full hash tells them apart.
+    const forged = Buffer.from(bytes)
+    forged[forged.length - 1] = (forged.at(-1) ?? 0) ^ 0xff
+    await writeFile(first.copyPath, forged)
+
+    const again = await importSample(src, audioDir)
+
+    expect(again.reused).toBe(false)
+    expect(await readFile(again.copyPath)).toEqual(Buffer.from(bytes))
+  })
+
+  it('a FIFO or a symlink planted under the copy name is replaced, never opened', async () => {
+    const bytes = sineWav({ freq: 550, seconds: 0.1 })
+    const src = join(dir, 'tone.wav')
+    await writeFile(src, bytes)
+    const target = join(audioDir, SAMPLES_DIR, `${sha256(bytes)}.wav`)
+    await mkdir(join(audioDir, SAMPLES_DIR), { recursive: true })
+    execFileSync('mkfifo', [target])
+    const outcome = await Promise.race([
+      importSample(src, audioDir).then(
+        (s) => `reused=${s.reused}`,
+        (err: Error) => err.message,
+      ),
+      new Promise<string>((resolve) => setTimeout(() => resolve('blocked'), 2000).unref()),
+    ])
+    expect(outcome).toBe('reused=false')
+    expect(await readFile(target)).toEqual(Buffer.from(bytes))
+
+    const real = join(dir, 'real.wav')
+    await writeFile(real, bytes)
+    await rm(target)
+    await symlink(real, target)
+    expect((await importSample(src, audioDir)).reused).toBe(false)
+    expect((await stat(target)).isFile()).toBe(true)
   })
 
   it('refuses a relative path, a missing file, a directory and an empty file', async () => {
@@ -149,6 +222,64 @@ describe('importSample', () => {
     await symlink(real, join(dir, 'link.wav'))
     const sample = await importSample(join(dir, 'link.wav'), audioDir)
     expect(sample.info.frames).toBe(4410)
+  })
+})
+
+function basenameOf(path: string): string {
+  return path.slice(path.lastIndexOf('/') + 1)
+}
+
+describe('reapSamples', () => {
+  const HASH_A = 'a'.repeat(64)
+  const HASH_B = 'b'.repeat(64)
+  const HASH_C = 'c'.repeat(64)
+
+  async function planted(name: string, ageMs: number): Promise<string> {
+    const path = join(audioDir, SAMPLES_DIR, name)
+    await writeFile(path, 'x')
+    const at = new Date(Date.now() - ageMs)
+    await utimes(path, at, at)
+    return path
+  }
+
+  beforeEach(async () => {
+    await mkdir(join(audioDir, SAMPLES_DIR), { recursive: true })
+  })
+
+  it('removes old copies and stale tmp files nothing keeps; keeps the kept and the young', async () => {
+    const old = REAP_GRACE_MS + 60_000
+    const kept = await planted(`${HASH_A}.wav`, old)
+    await planted(`${HASH_B}.flac`, old)
+    await planted(`${HASH_C}.aiff`, 1000) // another session may be mid-load on it
+    await planted('.import-0123456789abcdef.tmp', old)
+    await planted('.import-fedcba9876543210.tmp', 1000)
+
+    const removed = await reapSamples(audioDir, [kept])
+
+    expect(removed.sort()).toEqual([`${HASH_B}.flac`, '.import-0123456789abcdef.tmp'].sort())
+    expect((await readdir(join(audioDir, SAMPLES_DIR))).sort()).toEqual(
+      [`${HASH_A}.wav`, `${HASH_C}.aiff`, '.import-fedcba9876543210.tmp'].sort(),
+    )
+  })
+
+  it('touches only names it writes: no other file, no directory, no symlink target', async () => {
+    const old = REAP_GRACE_MS + 60_000
+    await planted('notes.txt', old)
+    await planted(`${HASH_A}.WAV`, old)
+    await planted(`${'g'.repeat(64)}.wav`, old)
+    await mkdir(join(audioDir, SAMPLES_DIR, `${HASH_B}.wav`))
+    const outside = join(dir, 'outside.wav')
+    await writeFile(outside, 'keep me')
+    await symlink(outside, join(audioDir, SAMPLES_DIR, `${HASH_C}.wav`))
+
+    expect(await reapSamples(audioDir, [])).toEqual([])
+    expect(await readFile(outside, 'utf8')).toBe('keep me')
+    expect((await readdir(join(audioDir, SAMPLES_DIR))).length).toBe(5)
+  })
+
+  it('a missing samples dir reaps nothing and does not throw', async () => {
+    await rm(join(audioDir, SAMPLES_DIR), { recursive: true })
+    expect(await reapSamples(audioDir, [])).toEqual([])
   })
 })
 

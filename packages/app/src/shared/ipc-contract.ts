@@ -100,6 +100,13 @@ export interface IpcCommands {
   'sc:engine': (cmd: EngineCommandInput, origin?: 'ui' | 'midi') => Promise<EngineResult>
   /** The state to mirror, read at one instant, and the seq of the last event sent before it. */
   'sc:getSnapshot': () => Promise<UiSnapshot>
+  /**
+   * Load sample… (#31): main opens its own file dialog (wav / aif / aiff /
+   * flac) and loads the picked file into `engine` (sampler or granular) — the
+   * path never comes from the renderer. Resolves null if the dialog is
+   * cancelled; rejects like `loadSample` (the current sample keeps playing).
+   */
+  'sc:pickSample': (engine: EngineId) => Promise<EngineResult | null>
 }
 
 export type IpcChannel = keyof IpcCommands
@@ -122,6 +129,7 @@ const IPC_CHANNEL_ALLOWLIST = {
   'sc:setSettings': true,
   'sc:engine': true,
   'sc:getSnapshot': true,
+  'sc:pickSample': true,
 } as const satisfies Record<IpcChannel, true>
 
 export const IPC_CHANNELS = Object.keys(IPC_CHANNEL_ALLOWLIST) as readonly IpcChannel[]

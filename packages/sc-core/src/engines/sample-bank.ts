@@ -3,7 +3,7 @@ import type { BufnumAllocator } from '../server/allocators.js'
 import type { BufferInfo } from '../server/sc-server.js'
 import type { EngineId } from './catalog.js'
 import type { RackPort } from './rack.js'
-import { defaultSamplePath, importSample } from './samples.js'
+import { defaultSamplePath, importSample, reapSamples } from './samples.js'
 
 /** A sample a sample engine plays: what the UI shows, and the buffer its new voices read. */
 export interface LoadedSample {
@@ -70,6 +70,8 @@ export class SampleBank {
   #gen: SampleGeneration | null = null
   #chain: Promise<unknown> = Promise.resolve()
   #current = new Map<EngineId, LoadedSample>()
+  /** The audio-dir copy each engine's current sample was loaded from: the reaper keeps these. */
+  #copies = new Map<EngineId, string>()
   /** Engines with no sample yet this generation: still loading, or why none loaded. */
   #missing = new Map<EngineId, { readonly error: string } | 'loading'>()
   /** Which buffer each live voice of a sample engine reads. */
@@ -94,6 +96,7 @@ export class SampleBank {
     this.#gen = null
     this.#chain = Promise.resolve()
     this.#current.clear()
+    this.#copies.clear()
     this.#missing.clear()
     this.#voiceBuf.clear()
     this.#retired.clear()
@@ -162,7 +165,11 @@ export class SampleBank {
       return Promise.reject(new Error(`engine '${engine}' does not play samples`))
     }
     const run = this.#chain.then(() => this.#load(gen, engine, path, notice))
-    this.#chain = run.catch(() => {})
+    // A load that took is followed by a reap of the copies nothing plays any more.
+    this.#chain = run.then(
+      () => this.#reap(gen),
+      () => {},
+    )
     return run
   }
 
@@ -215,10 +222,23 @@ export class SampleBank {
     }
     const old = this.#current.get(engine)
     this.#current.set(engine, sample)
+    this.#copies.set(engine, imported.copyPath)
     this.#missing.delete(engine)
     if (old) this.#retire(gen, old.bufnum)
     this.#onChange()
     return sample
+  }
+
+  /**
+   * Remove the audio dir's sample copies nothing plays (samples.ts
+   * `reapSamples`: one copy per distinct sample, up to 1 GiB each, would pile
+   * up). The current samples' copies stay, so the next boot reuses them; a
+   * copy younger than the grace window stays too — another session sharing
+   * the dir may be loading it. Best-effort: never fails a load.
+   */
+  async #reap(gen: SampleGeneration): Promise<void> {
+    if (this.#gen !== gen) return
+    await reapSamples(gen.port.audioDir, [...this.#copies.values()]).catch(() => {})
   }
 
   /** Free `bufnum` now, or once the voices reading it end. */

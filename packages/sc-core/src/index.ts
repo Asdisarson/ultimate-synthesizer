@@ -46,6 +46,7 @@ export {
   type RackSnapshot,
   type RackState,
   type RackVoice,
+  type StoredSample,
   velocityToAmp,
 } from './engines/rack.js'
 export {
@@ -62,6 +63,8 @@ export {
   importSample,
   MAX_SAMPLE_BYTES,
   probeFile,
+  REAP_GRACE_MS,
+  reapSamples,
   SAMPLES_DIR,
 } from './engines/samples.js'
 export {

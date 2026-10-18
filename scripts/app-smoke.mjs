@@ -130,6 +130,7 @@ import {
   typeText,
   USER_OPTIONS,
 } from './app-smoke-presets.mjs'
+import { driveSampleDropLive, driveSampleDropOff } from './app-smoke-samples.mjs'
 import { driveStripLive, driveStripOff } from './app-smoke-strip.mjs'
 import { besideUserInstance, pidAlive, snapshotInstance } from './user-instance.mjs'
 
@@ -584,6 +585,13 @@ async function drive(instance) {
     }
   } finally {
     presetClient.close()
+  }
+
+  // The sample drop zone (#31), SC off: the remembered sample named, a drop refused inline,
+  // a drop elsewhere ignored (app-smoke-samples.mjs).
+  phase = 'drive: sample drop zone'
+  for (const { label, ok, detail } of await driveSampleDropOff(app, instance.supportDir)) {
+    driveCheck(label, ok, detail)
   }
 
   // The keyboard strip (#28), SC off: typing lights keys, labels, mouse, edges (app-smoke-strip.mjs).
@@ -1666,6 +1674,13 @@ async function autoBoot(instance) {
   await driveMeters(instance)
   await driveTyping(instance)
   await driveLiveSession(instance)
+
+  // The sample drop zone (#31), SC up: a real drop loads and plays, a bad file
+  // is refused inline, Use built-in goes back (app-smoke-samples.mjs).
+  phase = 'auto-boot: sample drop zone'
+  for (const { label, ok, detail } of await driveSampleDropLive(app, instance.supportDir)) {
+    driveCheck(label, ok, detail)
+  }
 
   // The keyboard strip (#28), SC up: the MCP's synth_play_notes and the sustain pedal light keys.
   phase = 'auto-boot: keyboard strip'

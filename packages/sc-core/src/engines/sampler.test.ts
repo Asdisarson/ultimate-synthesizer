@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -12,7 +12,7 @@ import { TypedEmitter } from '../util/typed-emitter.js'
 import { getEngine } from './catalog.js'
 import { SAMPLER_BODY } from './defs/sampler.js'
 import { EngineRack, type EngineRackOptions, isPreparing, type RackPort } from './rack.js'
-import { SAMPLES_DIR } from './samples.js'
+import { REAP_GRACE_MS, SAMPLES_DIR } from './samples.js'
 import { EngineStore } from './store.js'
 import { engineSynthDefs } from './synthdefs.js'
 
@@ -526,5 +526,109 @@ describe('sampler presets that carry a sample', () => {
     expect(rack.snapshot().samples.sampler?.name).toBe('third.wav')
     expect(store.samplePath('sampler')).toBe(join(dir, 'third.wav'))
     expect(rack.snapshot().presets.sampler).toMatchObject({ name: 'My Voice', dirty: true })
+  })
+})
+
+describe('back to the default sample, the remembered sample, and the copies (#31)', () => {
+  it('loadSample with path null plays the default again in a new buffer, and the store forgets the path', async () => {
+    const store = EngineStore.inMemory()
+    const { rack, port } = sampling({ store })
+    await playable(rack)
+    await rack.loadSample(await fixture('tone.wav'))
+    expect(store.samplePath('sampler')).not.toBeNull()
+
+    const { sample, state } = await rack.execute({ op: 'loadSample', path: null })
+
+    expect(sample).toMatchObject({ name: 'a11wlk01.wav', isDefault: true })
+    expect(sample?.bufnum).not.toBe(257) // a fresh buffer, never the playing one reloaded
+    expect(state.samples.sampler?.isDefault).toBe(true)
+    expect(state.storedSamples.sampler).toEqual({ path: null, name: 'a11wlk01.wav' })
+    expect(store.samplePath('sampler')).toBeNull()
+    await vi.waitFor(() => expect(port.log()).toContain('/b_free 257'))
+  })
+
+  it('with SC off, back to the default only changes what the store remembers; the next boot plays it', async () => {
+    const store = EngineStore.inMemory()
+    store.setSamplePath('sampler', await fixture('tone.wav'))
+    const rack = new EngineRack({
+      installers: [],
+      synthDefs: ['usyn-sampler'],
+      nodeIds: new MonotonicAllocator(1000, 9999),
+      store,
+    })
+    racks.push(rack)
+
+    const { sample, state } = await rack.execute({
+      op: 'loadSample',
+      path: null,
+      engine: 'sampler',
+    })
+
+    expect(sample).toBeUndefined()
+    expect(store.samplePath('sampler')).toBeNull()
+    expect(state.storedSamples.sampler).toEqual({ path: null, name: 'a11wlk01.wav' })
+    rack.attach(new SamplePort(audioDir, resourceDir))
+    await playable(rack)
+    expect(rack.snapshot().samples.sampler).toMatchObject({ isDefault: true })
+    // A real path still needs SC: it can't be loaded while SC is off.
+    const off = new EngineRack({ installers: [] })
+    racks.push(off)
+    await expect(off.loadSample(join(dir, 'tone.wav'), 'sampler')).rejects.toThrow(/not running/)
+  })
+
+  it('names each sample engine’s remembered sample in the state, with SC off too', async () => {
+    const store = EngineStore.inMemory()
+    const path = await fixture('My Tone.wav')
+    store.setSamplePath('granular', path)
+    const rack = new EngineRack({ installers: [], store })
+    racks.push(rack)
+
+    expect(rack.snapshot().samples).toEqual({})
+    expect(rack.snapshot().storedSamples).toEqual({
+      sampler: { path: null, name: 'a11wlk01.wav' },
+      granular: { path, name: 'My Tone.wav' },
+    })
+  })
+
+  it('after a load, copies nothing plays and nobody touched for the grace window are reaped', async () => {
+    const samples = join(audioDir, SAMPLES_DIR)
+    await mkdir(samples, { recursive: true })
+    const stale = `${'d'.repeat(64)}.wav`
+    const young = `${'e'.repeat(64)}.wav`
+    await writeFile(join(samples, stale), 'old copy')
+    await writeFile(join(samples, young), 'another session is loading this')
+    const old = new Date(Date.now() - REAP_GRACE_MS - 60_000)
+    await utimes(join(samples, stale), old, old)
+    const { rack } = sampling()
+    await playable(rack)
+    await rack.loadSample(await fixture('tone.wav'))
+
+    await vi.waitFor(async () => expect(await readdir(samples)).not.toContain(stale))
+    const left = await readdir(samples)
+    expect(left).toContain(young)
+    // Both copies this session just used stay: the playing one, and the default's (fresh).
+    expect(left).toHaveLength(3)
+  })
+
+  it('a new generation reuses the remembered sample’s copy instead of copying it again', async () => {
+    const store = EngineStore.inMemory()
+    const { rack, port } = sampling({ store })
+    await playable(rack)
+    await rack.loadSample(await fixture('tone.wav'))
+    const samples = join(audioDir, SAMPLES_DIR)
+    const inodes = new Map<string, number>()
+    for (const name of await readdir(samples)) {
+      inodes.set(name, (await stat(join(samples, name))).ino)
+    }
+    expect(inodes.size).toBe(2)
+
+    port.setState('crashed')
+    port.setState('ready')
+    await playable(rack)
+
+    expect(rack.snapshot().samples.sampler).toMatchObject({ name: 'tone.wav' })
+    for (const [name, ino] of inodes) {
+      expect((await stat(join(samples, name))).ino).toBe(ino)
+    }
   })
 })

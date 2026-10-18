@@ -228,4 +228,15 @@ describe('sampler engine (real SC)', () => {
     expect(copies).toHaveLength(3)
     expect(existsSync(fixtures['tone-220.wav'] as string)).toBe(true)
   })
+
+  it('back to the default (path null) plays a11wlk01.wav again from its verified copy, not a new one (#31)', async () => {
+    const before = await readdir(join(audioDir, SAMPLES_DIR))
+    const { sample } = await rack.execute({ op: 'loadSample', path: null })
+    expect(sample).toMatchObject({ name: 'a11wlk01.wav', isDefault: true, frames: 188_893 })
+    expect((await probe.bufferInfo(sample?.bufnum as number)).frames).toBe(188_893)
+    // The default's copy hashed the same, so it was reused: the dir holds the same files.
+    expect((await readdir(join(audioDir, SAMPLES_DIR))).sort()).toEqual(before.sort())
+    const analysis = await hear('back-to-default', 60, { root: 60 })
+    expect(analysis.silent).toBe(false)
+  })
 })

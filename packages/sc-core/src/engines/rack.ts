@@ -1,3 +1,4 @@
+import { basename } from 'node:path'
 import type { OscMessage } from '../osc/types.js'
 import { BufnumAllocator } from '../server/allocators.js'
 import { engineGroupId } from '../server/layout.js'
@@ -26,6 +27,7 @@ import { type EngineCommand, type EngineCommandInput, engineCommandSchema } from
 import { ParamCoalescer } from './param-coalescer.js'
 import type { PresetListing, PresetStatus } from './presets.js'
 import { type LoadedSample, SampleBank, type SampleBankOptions } from './sample-bank.js'
+import { DEFAULT_SAMPLE_PATH } from './samples.js'
 import { EngineStore } from './store.js'
 import { engineSynthDefs, type SynthDefFailure } from './synthdefs.js'
 import {
@@ -158,7 +160,25 @@ export interface RackState {
   readonly userPresets: Readonly<Record<EngineId, readonly string[]>>
   /** The sample each sample engine plays in the live scsynth generation (none while SC is off). */
   readonly samples: Readonly<Partial<Record<EngineId, LoadedSample>>>
+  /**
+   * The sample each sample engine remembers — what the next boot loads — with
+   * SC off too, so a UI can name it before anything plays.
+   */
+  readonly storedSamples: Readonly<Partial<Record<EngineId, StoredSample>>>
 }
+
+/** A sample engine's remembered sample. */
+export interface StoredSample {
+  /** The file the user picked; null = SuperCollider's bundled default. */
+  readonly path: string | null
+  /** Its file name, for display. */
+  readonly name: string
+}
+
+const DEFAULT_SAMPLE_NAME = DEFAULT_SAMPLE_PATH[DEFAULT_SAMPLE_PATH.length - 1] as string
+const SAMPLE_ENGINES = ENGINES.filter((engine) => engine.needs.includes('sample')).map(
+  (engine) => engine.id,
+)
 
 export interface RackVoice extends VoiceInfo {
   readonly engine: EngineId
@@ -185,7 +205,7 @@ export interface EngineResult {
   readonly played?: PlayedPhrase
   /** `presets`: the engine's presets after the action. */
   readonly presets?: PresetListing
-  /** `loadSample`: the sample the engine now plays. */
+  /** `loadSample`: the sample the engine now plays (none for a back-to-default with SC off). */
   readonly sample?: LoadedSample
 }
 
@@ -442,7 +462,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       }
       case 'loadSample': {
         const sample = await this.loadSample(cmd.path, cmd.engine)
-        return { state: this.snapshot(), sample }
+        return { state: this.snapshot(), ...(sample ? { sample } : {}) }
       }
     }
     return { state: this.snapshot() }
@@ -530,18 +550,31 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   }
 
   /**
-   * Load the sample at `path` (absolute) for `engine` (default: the active
-   * one), which must play samples: new notes play it; voices already sounding
-   * keep the old buffer until they end, and then it is freed. Remembered in
-   * the store once it plays. Rejects — the current sample still playing — if
-   * the file is refused (not WAV/RF64/AIFF/AIFC/FLAC, over 10 min or the size
-   * cap) or scsynth can't load it, and while SC is off.
+   * Load the sample at `path` (absolute; null = SuperCollider's bundled
+   * default) for `engine` (default: the active one), which must play
+   * samples: new notes play it; voices already sounding keep the old buffer
+   * until they end, and then it is freed. Remembered in the store once it
+   * plays. Rejects — the current sample still playing — if the file is
+   * refused (not WAV/RF64/AIFF/AIFC/FLAC, over 10 min or the size cap) or
+   * scsynth can't load it, and while SC is off.
+   *
+   * Back to the default (null) works with SC off too: the store forgets the
+   * picked sample and the next boot plays the default; resolves null then.
    */
-  async loadSample(path: string, engine: EngineId = this.#active): Promise<LoadedSample> {
+  async loadSample(
+    path: string | null,
+    engine: EngineId = this.#active,
+  ): Promise<LoadedSample | null> {
     if (!getEngine(engine).needs.includes('sample')) {
       throw new Error(`engine '${engine}' does not play samples`)
     }
-    if (!this.#readyPort()) throw new Error('SuperCollider is not running')
+    if (!this.#readyPort()) {
+      if (path !== null) throw new Error('SuperCollider is not running')
+      this.#bumpSampleIntent(engine)
+      this.#store.setSamplePath(engine, null)
+      this.#stateEvents.request()
+      return null
+    }
     if (!this.#samples.plays(engine)) {
       throw new Error(`engine '${engine}' can't play: ${this.#unavailableReason(engine)}`)
     }
@@ -902,6 +935,12 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         ENGINE_IDS.map((engine) => [engine, this.#store.userPresetNames(engine)]),
       ) as Record<EngineId, string[]>,
       samples: this.#samples.samples(),
+      storedSamples: Object.fromEntries(
+        SAMPLE_ENGINES.map((engine) => {
+          const path = this.#store.samplePath(engine)
+          return [engine, { path, name: path === null ? DEFAULT_SAMPLE_NAME : basename(path) }]
+        }),
+      ),
     }
   }
 

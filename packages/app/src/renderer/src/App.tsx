@@ -25,8 +25,7 @@ import { usyn } from './usyn-client.js'
  * The instrument-first shell (D1): header, engine rail, engine panel, keyboard
  * strip, and the Code drawer — the live instrument. Engines, params and
  * presets come from the real catalog; the knobs, the ringing dots, the mod
- * wheel and the lit keys from main's mirror. Only the sampler's loaded sample
- * is still a fixture (dev/fixture-state.ts) until the sampler ticket. The
+ * wheel, the lit keys and the loaded samples from main's mirror. The
  * computer keyboard plays the rail's engine (musical typing), and so does a
  * MIDI controller (Web MIDI).
  *

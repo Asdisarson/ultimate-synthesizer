@@ -286,16 +286,23 @@ export function registerSynthTools(server: McpServer, manager: BackendManager): 
     {
       title: 'Load a sample',
       description:
-        'Load a sound file into a sample engine (sampler or granular; default the active engine), booting SC if needed. WAV, RF64, AIFF, AIFC or FLAC, at most 10 minutes, given by its absolute path. The file is checked by its header and copied into the instrument’s audio dir, and that copy is what SC plays; anything else (a directory, a FIFO, another format) is refused and the current sample keeps playing. New notes play the new sample. Remembered per engine.',
+        'Load a sound file into a sample engine (sampler or granular; default the active engine), booting SC if needed. WAV, RF64, AIFF, AIFC or FLAC, at most 10 minutes, given by its absolute path. The file is checked by its header and copied into the instrument’s audio dir, and that copy is what SC plays; anything else (a directory, a FIFO, another format) is refused and the current sample keeps playing. New notes play the new sample. Remembered per engine. path null: back to SuperCollider’s bundled default sample (a11wlk01.wav), which the engine then remembers instead.',
       inputSchema: z.strictObject({
-        path: z.string().min(1).max(4096).describe('absolute path of the sound file'),
+        path: z
+          .string()
+          .min(1)
+          .max(4096)
+          .nullable()
+          .describe('absolute path of the sound file; null for the bundled default sample'),
         engine: engineId.optional().describe('sampler or granular (default: the active engine)'),
       }),
     },
     async ({ path, engine }) => {
       try {
         // Checked before SC boots, so a load that can't happen never boots it.
-        if (!isAbsolute(path)) throw new Error(`the sample path must be absolute: '${path}'`)
+        if (path !== null && !isAbsolute(path)) {
+          throw new Error(`the sample path must be absolute: '${path}'`)
+        }
         // No engine named: the active one, read now and named in the command,
         // so a select landing during the boot can't change where it loads.
         const target = engine ?? (await activeEngine(await engineSide(manager, false)))

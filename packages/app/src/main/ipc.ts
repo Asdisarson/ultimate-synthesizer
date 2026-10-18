@@ -2,6 +2,8 @@ import {
   type EngineCommand,
   type EngineCommandInput,
   engineCommandSchema,
+  engineIdSchema,
+  getEngine,
 } from '@usyn/sc-core/engines'
 import type { BrowserWindow, RenderProcessGoneDetails } from 'electron'
 import { ipcMain } from 'electron'
@@ -80,6 +82,8 @@ export function registerIpc(
   host: IpcHost,
   settings: Pick<SettingsStore, 'get' | 'update'>,
   getWindow: () => BrowserWindow | null,
+  /** Main's own open-file dialog for a sample (sample-picker.ts): the path, or null. */
+  pickSampleFile: () => Promise<string | null>,
 ): RendererNotes {
   // Only the renderer's: MCP notes reach the host over the WS, never through here.
   const rendererSources = new Set<string>()
@@ -107,6 +111,18 @@ export function registerIpc(
     else if (tracked?.op === 'sustain') rendererPedal = tracked.on
     else if (tracked?.op === 'bend') rendererBent = tracked.value !== 0
     return host.engine(cmd, windowOrigin(origin))
+  })
+
+  // The engine is untrusted too, and checked before a dialog opens; the path
+  // comes from main's dialog, and the rack checks the file like any other.
+  ipcMain.handle('sc:pickSample', async (_event, engine: unknown) => {
+    const parsed = engineIdSchema.safeParse(engine)
+    if (!parsed.success || !getEngine(parsed.data).needs.includes('sample')) {
+      throw new Error(`engine '${String(engine)}' does not play samples`)
+    }
+    const path = await pickSampleFile()
+    if (path === null) return null
+    return host.engine({ op: 'loadSample', engine: parsed.data, path }, 'ui')
   })
 
   let seq = 0

@@ -245,6 +245,17 @@ describe('synth_load_sample', () => {
     expect(payload).toMatchObject({ engine: 'sampler', sample: { name: 'x.wav' } })
   })
 
+  it('path null goes back to SuperCollider’s bundled default sample (#31)', async () => {
+    const { payload, isError } = await call('synth_load_sample', { path: null, engine: 'sampler' })
+    expect(isError).toBeFalsy()
+    expect(commands()).toEqual([{ op: 'loadSample', path: null, engine: 'sampler' }])
+    expect(payload).toMatchObject({ engine: 'sampler' })
+    const { tools } = await client.listTools()
+    expect(tools.find((t) => t.name === 'synth_load_sample')?.description).toMatch(
+      /null.*default sample/,
+    )
+  })
+
   const booted = () =>
     manager.engineBackend.mock.calls.some(([opts]) => (opts as { ensure: boolean }).ensure)
 

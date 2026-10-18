@@ -1,12 +1,13 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { EngineStore } from '@usyn/sc-core'
-import { app, BrowserWindow, session } from 'electron'
+import { app, BrowserWindow, dialog, session } from 'electron'
 import { claimInstance, resolveAppEnv } from './app-paths.js'
 import { ControlServer } from './control-server.js'
 import { InstrumentHost } from './instrument-host.js'
 import { type RendererNotes, registerIpc, releaseNotesWhenRendererGone } from './ipc.js'
 import { installPermissionHandlers, MIDI_WITHOUT_SYSEX_SWITCH } from './permissions.js'
+import { samplePicker } from './sample-picker.js'
 import { autoBootEnabled, SettingsStore, settingsPath } from './settings-store.js'
 import { hardenWebContents } from './window-hardening.js'
 
@@ -135,7 +136,14 @@ if (!singleInstance) {
       audioDir: appEnv.audioDir,
       store: await openEngineStore(appEnv.supportDir),
     })
-    rendererNotes = registerIpc(host, settings, () => window)
+    const pickSampleFile = samplePicker(
+      {
+        showOpenDialog: (parent, options) =>
+          parent ? dialog.showOpenDialog(parent, options) : dialog.showOpenDialog(options),
+      },
+      () => window,
+    )
+    rendererNotes = registerIpc(host, settings, () => window, pickSampleFile)
     controlServer = await ControlServer.start(host, appEnv.runDir, appEnv.controlPort)
     createWindow()
     if (autoBootEnabled(settings.get())) {

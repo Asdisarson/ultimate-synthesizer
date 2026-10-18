@@ -57,13 +57,20 @@ let host: FakeHost
 let send: ReturnType<typeof vi.fn>
 let window: { webContents: { send: typeof send } } | null
 let rendererNotes: ReturnType<typeof registerIpc>
+let pickSampleFile: ReturnType<typeof vi.fn<() => Promise<string | null>>>
 
 beforeEach(() => {
   handlers.clear()
   host = new FakeHost()
   send = vi.fn()
   window = { webContents: { send } }
-  rendererNotes = registerIpc(host satisfies IpcHost, settings, () => window as never)
+  pickSampleFile = vi.fn(async (): Promise<string | null> => '/Users/someone/kick.wav')
+  rendererNotes = registerIpc(
+    host satisfies IpcHost,
+    settings,
+    () => window as never,
+    pickSampleFile,
+  )
 })
 
 /** An engine command from the renderer, through the real sc:engine handler. */
@@ -104,6 +111,30 @@ describe('registerIpc', () => {
       'ui',
       'ui',
     ])
+  })
+
+  it('sc:pickSample opens main’s own file dialog and loads what it picked into that engine', async () => {
+    const result = await handlers.get('sc:pickSample')?.(RENDERER, 'granular')
+    expect(pickSampleFile).toHaveBeenCalledOnce()
+    const cmd = { op: 'loadSample', engine: 'granular', path: '/Users/someone/kick.wav' }
+    expect(host.engine).toHaveBeenCalledExactlyOnceWith(cmd, 'ui')
+    expect(result).toEqual({ ran: cmd })
+  })
+
+  it('sc:pickSample resolves null and loads nothing when the dialog is cancelled', async () => {
+    pickSampleFile.mockResolvedValueOnce(null)
+    await expect(handlers.get('sc:pickSample')?.(RENDERER, 'sampler')).resolves.toBeNull()
+    expect(host.engine).not.toHaveBeenCalled()
+  })
+
+  it('sc:pickSample refuses an engine that plays no samples (or none at all) before any dialog', async () => {
+    for (const engine of ['fm', 'nope', undefined, { toString: () => 'sampler' }]) {
+      await expect(
+        Promise.resolve(handlers.get('sc:pickSample')?.(RENDERER, engine)),
+      ).rejects.toThrow(/does not play samples/)
+    }
+    expect(pickSampleFile).not.toHaveBeenCalled()
+    expect(host.engine).not.toHaveBeenCalled()
   })
 
   it('pushes host events — engine and voices included — to the window', () => {

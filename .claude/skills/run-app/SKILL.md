@@ -39,7 +39,9 @@ left:
   never reach the select's type-ahead (no preset or Init loads); a segment click reaches main. These checks read the page, not the bridge. The preset bar (`scripts/app-smoke-presets.mjs`): Init after a preset and
   one edit never reads the old preset; Save as… typed with real keys + Enter, a factory name
   refused inline, a replace confirm, Save overwriting, Save on a factory preset opening Save as,
-  a two-step Delete. The keyboard strip (`scripts/app-smoke-strip.mjs`, #28): `key KeyA down`
+  a two-step Delete. The sample drop zone (`scripts/app-smoke-samples.mjs`, #31), SC off: the
+  sampler names the sample it will load, a WAV dropped with real CDP drag events is refused inline,
+  and a file dropped on the header neither navigates nor loads. The keyboard strip (`scripts/app-smoke-strip.mjs`, #28): `key KeyA down`
   lights C4 with SC off and `up` clears it; `key KeyZ` shifts the labels (which follow the
   keyboard layout); real clicks on octave −/+ move them; a real mouse drag across the keys lights
   and plays nothing (display-only); a note past C7 shows an edge arrow; a blur clears a lit key.
@@ -66,7 +68,11 @@ left:
   but never the engine panel, App or the Header (`window.__usynRenders`, render counts per
   component). A held note lights its key and an engine switch dots the engine still sounding;
   an sclang error posted while the Code drawer is shut badges the Code button until it opens;
-  a knob turned after **Quit SC** is still on the knob and in main after **Boot SC**. Musical
+  a knob turned after **Quit SC** is still on the knob and in main after **Boot SC**. The sample
+  drop zone (#31): a 1.5 s 32 kHz WAV dropped on the sampler shows its name, 1.50 s, Mono,
+  32.0 kHz and plays from a new buffer (a note is a sampler voice); a text file named `.wav` shows
+  an inline error with the previous sample still shown and playing; **Use built-in** goes back
+  to a11wlk01.wav. Musical
   typing through real key events:
   `key KeyA down` is a held `typing` voice and `up` ends it; ⌘ going down releases a key still
   held; X / Z move the octave (strip label and saved setting follow); a rail click selects the
@@ -120,6 +126,7 @@ Shell state doesn't persist between calls, so every command names the dir inline
 | `key <code> [down\|up\|press]` | `KeyboardEvent.code`: `KeyA`, `Digit1`, `Semicolon`, `Space`, `MetaLeft`… |
 | `size <w> <h>` | outer window size, like BrowserWindow (viewport height = h − 32) |
 | `js <js>` (= `eval`) | run in the renderer, promises awaited, JSON out, e.g. `window.usyn.invoke('sc:getState')`. Use `js`: worktree guards refuse command lines containing `eval` |
+| `drop <selector> <file>...` | drag files from the OS onto the element's centre (CDP `Input.dispatchDragEvent` dragEnter/dragOver/drop), as a Finder drag: `webUtils.getPathForFile` resolves them. E.g. `drop .sample-area /abs/kick.wav` |
 | `errors` | `window.__usynErrors` (uncaught errors, unhandled rejections, console.error); exit 1 unless `[]` |
 
    **JS dialogs.** An `alert`/`confirm`/`prompt` that a command opens is dismissed at once

@@ -13,7 +13,6 @@
  */
 import { defaultParams, type EngineDef, type ParamDef } from '@usyn/sc-core/engines'
 import { type CSSProperties, memo, useMemo, useState } from 'react'
-import { FIXTURE_SAMPLE } from '../dev/fixture-state.js'
 import { panelLayout } from '../lib/panel-layout.js'
 import {
   choosePreset,
@@ -30,7 +29,7 @@ import { ENGINE_DESCRIPTIONS, macroReach } from './engine-copy.js'
 import { MacroRow } from './MacroRow.js'
 import { ParamControl } from './ParamControl.js'
 import { type PresetActions, PresetBar } from './PresetBar.js'
-import { SampleArea } from './SampleArea.js'
+import { SampleDropZone } from './SampleDropZone.js'
 
 /** A module's horizontal chrome (padding + border) and the widest gap — for the width cap. */
 const MODULE_CHROME_PX = 34
@@ -99,8 +98,8 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
       </header>
 
       {layout.hasSample && (
-        <SampleArea
-          sample={FIXTURE_SAMPLE}
+        <SampleDropZone
+          engine={engine}
           marker={engine.id === 'granular' ? 'Position' : 'Start'}
           markerAt={values[engine.id === 'granular' ? 'position' : 'start'] ?? 0}
         />

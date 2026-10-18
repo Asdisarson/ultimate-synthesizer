@@ -488,6 +488,29 @@ describe('AppDriver — crashRenderer', () => {
   })
 })
 
+describe('AppDriver — dropFiles', () => {
+  it('drags the files from the OS onto the element’s centre: dragEnter, dragOver, drop', async () => {
+    fake.evaluates(() => ({ x: 40, y: 60 }))
+    const app = await connect()
+    await expect(app.dropFiles('.sample-area', ['/tmp/a b.wav'])).resolves.toEqual({ x: 40, y: 60 })
+    expect(String(fake.call('Runtime.evaluate')?.params.expression)).toContain('".sample-area"')
+    const drags = fake.calls.filter((c) => c.method === 'Input.dispatchDragEvent')
+    const data = { items: [], files: ['/tmp/a b.wav'], dragOperationsMask: 1 }
+    expect(drags.map((c) => c.params)).toEqual([
+      { type: 'dragEnter', x: 40, y: 60, data },
+      { type: 'dragOver', x: 40, y: 60, data },
+      { type: 'drop', x: 40, y: 60, data },
+    ])
+  })
+
+  it('throws, dispatching nothing, when no element matches', async () => {
+    fake.evaluates(() => null)
+    const app = await connect()
+    await expect(app.dropFiles('.nope', ['/tmp/a.wav'])).rejects.toThrow(/no element matches/)
+    expect(fake.methods()).not.toContain('Input.dispatchDragEvent')
+  })
+})
+
 describe('keyEvents', () => {
   it.each([
     ['KeyA', { key: 'a', text: 'a', windowsVirtualKeyCode: 65 }],
@@ -681,6 +704,13 @@ describe('app-driver CLI', () => {
     await expect(cli(['wait-text', 'ready', '3000'])).rejects.toMatchObject({
       code: 1,
       stderr: expect.stringMatching(/\[app-driver\] .*closed/),
+    })
+  })
+
+  it('drop without a selector and a file exits 2 with usage', async () => {
+    await expect(cli(['drop', '.sample-area'])).rejects.toMatchObject({
+      code: 2,
+      stderr: expect.stringContaining('drop needs <selector> <file>...'),
     })
   })
 

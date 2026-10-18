@@ -14,6 +14,7 @@
  *   errors                        print window.__usynErrors; exit 1 unless empty
  *   key <code> [down|up|press]    keyboard event by KeyboardEvent.code (default press)
  *   size <w> <h>                  resize the window (outer size, like BrowserWindow)
+ *   drop <selector> <file>...     drag files from the OS onto the element (real drag events)
  *
  * Port: USYN_CDP_PORT, else the DevToolsActivePort that Electron writes into
  * the hermetic instance's userData (USYN_APP_SUPPORT_DIR/electron — so
@@ -364,6 +365,30 @@ export class AppDriver {
   }
 
   /**
+   * Drag files from the OS and drop them on the centre of the first element
+   * matching `selector` — CDP Input.dispatchDragEvent dragEnter, dragOver,
+   * drop, as Chromium sees a real Finder drag: the page gets File objects
+   * backed by those paths (so `webUtils.getPathForFile` resolves them).
+   * `paths` must be absolute. Returns the point dropped on.
+   */
+  async dropFiles(selector, paths) {
+    const at = await this.eval(`(() => {
+      const el = document.querySelector(${JSON.stringify(selector)})
+      if (!el) return null
+      el.scrollIntoView({ block: 'center', inline: 'center' })
+      const r = el.getBoundingClientRect()
+      return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }
+    })()`)
+    if (!at) throw new Error(`no element matches ${JSON.stringify(selector)}`)
+    // Copy (1): what a file drag from the Finder offers.
+    const data = { items: [], files: paths, dragOperationsMask: 1 }
+    for (const type of ['dragEnter', 'dragOver', 'drop']) {
+      await this.#cdp.send('Input.dispatchDragEvent', { type, ...at, data })
+    }
+    return at
+  }
+
+  /**
    * One raw CDP Input.dispatchMouseEvent (`type` mousePressed / mouseMoved /
    * mouseReleased / mouseWheel, `x`, `y`, `button`, `buttons`, `clickCount`,
    * `deltaX`/`deltaY`, `modifiers`) — for drags, wheel notches and
@@ -545,7 +570,7 @@ function sleep(ms) {
 
 const USAGE = `usage: node scripts/app-driver.mjs <command> [args]
   ss [path] | eval <js> (alias js) | click-text <text> | wait-text "<text>" [ms] | errors
-  key <code> [down|up|press] | size <w> <h>`
+  key <code> [down|up|press] | size <w> <h> | drop <selector> <file>...`
 
 class UsageError extends Error {}
 
@@ -584,6 +609,15 @@ async function runCommand(app, command, args) {
       }
       return JSON.stringify(await app.size(width, height))
     }
+    case 'drop': {
+      const [selector, ...files] = args
+      if (!selector || files.length === 0) throw new UsageError('drop needs <selector> <file>...')
+      const at = await app.dropFiles(
+        selector,
+        files.map((file) => resolve(file)),
+      )
+      return `dropped ${files.length} file(s) on ${selector} at (${at.x}, ${at.y})`
+    }
     default:
       throw new UsageError(`unknown command '${command ?? ''}'`)
   }
@@ -598,7 +632,9 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   let app
   try {
     if (
-      !['ss', 'eval', 'js', 'click-text', 'wait-text', 'errors', 'key', 'size'].includes(command)
+      !['ss', 'eval', 'js', 'click-text', 'wait-text', 'errors', 'key', 'size', 'drop'].includes(
+        command,
+      )
     ) {
       throw new UsageError(`unknown command '${command}'`)
     }

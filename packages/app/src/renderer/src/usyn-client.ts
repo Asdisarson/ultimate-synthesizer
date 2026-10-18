@@ -7,7 +7,7 @@ import type {
   RecordingResult,
   ServerStatus,
 } from '@usyn/sc-core'
-import type { EngineCommandInput } from '@usyn/sc-core/engines'
+import type { EngineCommandInput, EngineId } from '@usyn/sc-core/engines'
 import type {
   AppSettings,
   AppSettingsPatch,
@@ -45,7 +45,10 @@ export const usyn = {
     window.usyn.invoke('sc:engine', cmd, origin),
   /** What the window mirrors, read in main at one instant, with the seq of the last event before it. */
   getSnapshot: (): Promise<UiSnapshot> => window.usyn.invoke('sc:getSnapshot'),
-  /** The path of a dropped or picked file, for `loadSample`. */
+  /** Load sample…: main's own file dialog, then a load into `engine`; null if cancelled. */
+  pickSample: (engine: EngineId): Promise<EngineResult | null> =>
+    window.usyn.invoke('sc:pickSample', engine),
+  /** The path of a dropped file, for `loadSample` ('' for one that is not on disk). */
   pathForFile: (file: File): string => window.usyn.pathForFile(file),
   onEvent: (callback: (event: SequencedEvent) => void): (() => void) =>
     window.usyn.onEvent(callback),
