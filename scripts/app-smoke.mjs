@@ -581,13 +581,8 @@ async function drive(instance) {
 
   // The keyboard strip (#28), SC off: typing lights keys, labels, mouse, edges (app-smoke-strip.mjs).
   phase = 'drive: keyboard strip'
-  const stripClient = await controlClient(paths.lockfile)
-  try {
-    for (const { label, ok, detail } of await driveStripOff(app, stripClient)) {
-      driveCheck(label, ok, detail)
-    }
-  } finally {
-    stripClient.close()
+  for (const { label, ok, detail } of await driveStripOff(app)) {
+    driveCheck(label, ok, detail)
   }
 
   phase = 'drive: second launch'
@@ -749,7 +744,11 @@ async function drive(instance) {
   const applied = await app.eval(
     `window.usyn.invoke('sc:setSettings', { qwertyOctave: ${FLUSH_OCTAVE} })`,
   )
-  const writtenBeforeQuit = existsSync(settingsFile)
+  // Earlier clauses (the strip's octave steps) may have saved the file already:
+  // only this change on disk means the debounce beat the quit.
+  const writtenBeforeQuit =
+    (await readFile(settingsFile, 'utf8').then(JSON.parse, () => null))?.qwertyOctave ===
+    FLUSH_OCTAVE
   instance.exit = await quit(instance)
   const onDisk = await readFile(settingsFile, 'utf8').then(JSON.parse, () => null)
   driveCheck('drive: sc:setSettings applied the change', applied?.qwertyOctave === FLUSH_OCTAVE)

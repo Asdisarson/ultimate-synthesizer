@@ -3,7 +3,7 @@
  * page shows — a key's `data-state`, its label, the edge arrows — plus what
  * main or a WS (MCP-style) client holds, never the renderer's bridge events.
  *
- *   driveStripOff(app, client)   drive phase, SC off:
+ *   driveStripOff(app)           drive phase, SC off:
  *     acceptance  `key KeyA down` lights C4 and `up` clears it — the strip
  *                 lights typing's own held notes, so this holds with SC off,
  *                 where the rack plays no voice
@@ -13,7 +13,7 @@
  *                 the Keyboard API)
  *     mouse       real clicks on the octave + / − move the labels; a real
  *                 press on the C4 key, dragged across D4 and E4, lights
- *                 nothing and plays nothing — the keys are display-only (D3)
+ *                 nothing (with SC off a note could not sound anyway)
  *     edges       at octave 8, A plays C8 (108), past the strip's C7: a held
  *                 arrow at the right end, gone on keyup
  *     stuck keys  a window blur with A held clears its key
@@ -22,6 +22,7 @@
  *     acceptance  a WS `engine` playNotes — the call the MCP's
  *                 synth_play_notes makes in app mode — lights its keys while
  *                 they sound and clears them after
+ *     mouse       a real press dragged across the keys starts no voice
  *     sustained   a note released under the pedal shows outlined
  *                 (`sustained`), and clears when the pedal lifts
  *
@@ -31,6 +32,8 @@
 import { click, until, waitFor } from './app-smoke-panel.mjs'
 
 const TIMEOUT_MS = 10_000
+/** How long a mouse drag on the keys gets to (not) start a voice — many 30 Hz voices frames. */
+const NO_VOICE_SETTLE_MS = 500
 const STRIP = '.keyboard-strip'
 /** The strip's key for a MIDI note, as a page expression. */
 export const STRIP_KEY_AT = (note) => `document.querySelector('${STRIP} .key[data-midi="${note}"]')`
@@ -61,8 +64,28 @@ async function centerOf(app, element) {
   })()`)
 }
 
+/**
+ * A real left-button press on C4, dragged across to E4 and released: what the
+ * strip lit during the drag and after.
+ */
+async function dragAcrossKeys(app) {
+  const c4 = await centerOf(app, STRIP_KEY_AT(60))
+  const e4 = await centerOf(app, STRIP_KEY_AT(64))
+  if (!c4 || !e4) return { ok: false, c4, e4 }
+  await app.mouse({ type: 'mouseMoved', ...c4 })
+  await app.mouse({ type: 'mousePressed', ...c4, button: 'left', buttons: 1, clickCount: 1 })
+  for (let step = 1; step <= 4; step++) {
+    const x = c4.x + ((e4.x - c4.x) * step) / 4
+    await app.mouse({ type: 'mouseMoved', x, y: c4.y, button: 'left', buttons: 1 })
+  }
+  const litDuring = await app.eval(LIT)
+  await app.mouse({ type: 'mouseReleased', ...e4, button: 'left', buttons: 0, clickCount: 1 })
+  const litAfter = await app.eval(LIT)
+  return { ok: true, c4, e4, litDuring, litAfter }
+}
+
 /** Strip clauses with SC off (drive phase). */
-export async function driveStripOff(app, client) {
+export async function driveStripOff(app) {
   const checks = []
   const check = (label, ok, detail) => checks.push({ label, ok: Boolean(ok), detail })
   const savedOctave = () =>
@@ -135,33 +158,13 @@ export async function driveStripOff(app, client) {
     JSON.stringify({ up, savedUp, down, savedDown }),
   )
 
-  // Real mouse on the keys: display-only (D3) — a press dragged across keys plays and lights nothing.
-  const voiceFrames = client.eventsOf('voices').length
-  const c4 = await centerOf(app, STRIP_KEY_AT(60))
-  const e4 = await centerOf(app, STRIP_KEY_AT(64))
-  let litDuring = null
-  if (c4 && e4) {
-    await app.mouse({ type: 'mouseMoved', ...c4 })
-    await app.mouse({ type: 'mousePressed', ...c4, button: 'left', buttons: 1, clickCount: 1 })
-    for (let step = 1; step <= 4; step++) {
-      const x = c4.x + ((e4.x - c4.x) * step) / 4
-      await app.mouse({ type: 'mouseMoved', x, y: c4.y, button: 'left', buttons: 1 })
-    }
-    litDuring = await app.eval(LIT)
-    await app.mouse({ type: 'mouseReleased', ...e4, button: 'left', buttons: 0, clickCount: 1 })
-  }
-  const litAfter = await app.eval(LIT)
-  const voicesAfter = await mainVoices()
-  const newFrames = client.eventsOf('voices').length - voiceFrames
+  // Real mouse on the keys: display-only (D3) — a press dragged across keys lights nothing.
+  // (With SC off the rack would drop a note anyway: the no-sound half is driveStripLive's.)
+  const drag = await dragAcrossKeys(app)
   check(
-    'drive: a real mouse press on C4 dragged across to E4 lights no key and plays no note — the strip is display-only (D3)',
-    c4 &&
-      e4 &&
-      JSON.stringify(litDuring) === '[]' &&
-      JSON.stringify(litAfter) === '[]' &&
-      voicesAfter === 0 &&
-      newFrames === 0,
-    JSON.stringify({ c4, e4, litDuring, litAfter, voicesAfter, newFrames }),
+    'drive: a real mouse press on C4 dragged across to E4 lights no key — the strip is display-only (D3)',
+    drag.ok && JSON.stringify(drag.litDuring) === '[]' && JSON.stringify(drag.litAfter) === '[]',
+    JSON.stringify(drag),
   )
 
   // Edge arrows: a lit note past C7.
@@ -231,6 +234,31 @@ export async function driveStripLive(app, client) {
       reply.result?.played?.notes === 3 &&
       cleared,
     JSON.stringify({ lit, litSet, played: reply.result?.played ?? reply.error, cleared }),
+  )
+
+  // Display-only with SC up, where a note would sound: a real press dragged across the keys
+  // starts no voice. Proving an absence needs a window: a voice would be reported within one
+  // 30 Hz voices frame of its noteOn; this waits many of them.
+  const framesBefore = client.eventsOf('voices').length
+  const drag = await dragAcrossKeys(app)
+  await new Promise((resolve) => setTimeout(resolve, NO_VOICE_SETTLE_MS))
+  // Earlier notes may still be ending (released → gone): only a held voice would be the drag's.
+  const heldSince = client
+    .eventsOf('voices')
+    .slice(framesBefore)
+    .flatMap((frame) => frame.data.voices.filter((voice) => voice.state === 'held'))
+  const newFrames = heldSince.length
+  const voicesAfter = await app.eval(
+    `window.usyn.invoke('sc:getSnapshot').then((snapshot) => snapshot.voices.filter((voice) => voice.state === 'held').length)`,
+  )
+  check(
+    'auto-boot: a real mouse press on C4 dragged across to E4 plays no note (no voices event, no voice in main) and lights no key — display-only with SC up (D3)',
+    drag.ok &&
+      JSON.stringify(drag.litDuring) === '[]' &&
+      JSON.stringify(drag.litAfter) === '[]' &&
+      newFrames === 0 &&
+      voicesAfter === 0,
+    JSON.stringify({ ...drag, newFrames, voicesAfter }),
   )
 
   // Sustained: a note let go under the pedal is outlined until the pedal lifts.
