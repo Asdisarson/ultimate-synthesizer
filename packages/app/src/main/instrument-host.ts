@@ -227,11 +227,18 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   async dispose(): Promise<void> {
     if (this.#disposed) return
     this.#disposed = true
-    await this.#stop()
-    this.#rack.dispose()
-    // After the rack, which never disposes its store: the flush that makes the
-    // last knob move and preset save durable however soon the app quits.
-    await this.#store?.dispose()
+    // Flush first: making the last knob move and preset save durable needs no
+    // SC, so it must not wait behind (or be skipped by) SC's teardown.
+    const flushed = this.#store?.flush()
+    try {
+      await this.#stop()
+      this.#rack.dispose()
+    } finally {
+      // After the rack, which never disposes its store; this also writes
+      // anything the teardown itself changed.
+      await flushed?.catch(() => {})
+      await this.#store?.dispose()
+    }
   }
 
   /** Dispose the session and the session still booting, and release the boot's waiters. */

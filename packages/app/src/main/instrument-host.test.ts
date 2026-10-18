@@ -416,6 +416,36 @@ describe('InstrumentHost engine store', () => {
     }
   })
 
+  it('flushes the store even when stopping SC fails, so a quit never loses the last edits', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'usyn-host-store-'))
+    try {
+      const opts = { debounceMs: 60_000, onError: () => {} }
+      const boot = hangingBoot()
+      const first = new InstrumentHost({
+        createSession: boot.createSession,
+        store: await EngineStore.open(dir, opts),
+      })
+      void first.boot().catch(() => {})
+      await boot.attached
+      // The session's teardown fails (a socket close, a pids write, a lease release).
+      boot.session.dispose.mockRejectedValue(new Error('udp close failed'))
+      await first.engine({ op: 'select', engine: 'fm' }, 'ui')
+      await first.engine({ op: 'setParams', params: { index: 6 } }, 'ui')
+      await first.dispose().catch(() => {})
+
+      const second = new InstrumentHost({
+        createSession: hangingBoot().createSession,
+        store: await EngineStore.open(dir, opts),
+      })
+      const { engine } = second.snapshot(0)
+      expect(engine.activeEngine).toBe('fm')
+      expect(engine.params.fm.index).toBe(6)
+      await second.dispose()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('without a store it keeps engine state in memory (nothing on disk)', async () => {
     const host = new InstrumentHost({ createSession: hangingBoot().createSession })
     await host.engine({ op: 'presets', action: 'save', name: 'Ephemeral' }, 'ui')

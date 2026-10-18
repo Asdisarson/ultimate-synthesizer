@@ -27,7 +27,9 @@ import {
   commandError,
   INIT_OPTION,
   isPresetDirty,
+  modeAfterRefusal,
   optionValue,
+  type PresetBarMode,
   saveTarget,
   shownPreset,
   takePick,
@@ -41,11 +43,7 @@ export interface PresetActions {
   readonly remove: (name: string) => Promise<unknown>
 }
 
-type Mode =
-  | { readonly kind: 'idle' }
-  | { readonly kind: 'naming'; readonly draft: string; readonly problem: string | null }
-  | { readonly kind: 'replace'; readonly existing: string }
-  | { readonly kind: 'delete'; readonly name: string }
+type Mode = PresetBarMode
 
 const IDLE: Mode = { kind: 'idle' }
 
@@ -78,11 +76,20 @@ export function PresetBar({
   const target = saveTarget(status)
 
   const run = (action: () => Promise<unknown>) => {
+    const before = mode
     setBusy(true)
     setFailure(null)
-    setMode(IDLE)
     action()
-      .catch((err: unknown) => setFailure(commandError(err)))
+      .then(
+        () => setMode(IDLE),
+        (err: unknown) => {
+          const reason = commandError(err)
+          const next = modeAfterRefusal(before, reason)
+          // A refused save-as keeps its field and the typed name; others say why inline.
+          if (next.kind !== 'naming') setFailure(reason)
+          setMode(next)
+        },
+      )
       .finally(() => setBusy(false))
   }
 

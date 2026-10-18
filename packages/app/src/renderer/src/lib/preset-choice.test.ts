@@ -7,6 +7,7 @@ import {
   deletePreset,
   INIT_OPTION,
   isPresetDirty,
+  modeAfterRefusal,
   optionValue,
   presetCommand,
   savePreset,
@@ -184,5 +185,24 @@ describe('commandError', () => {
     expect(commandError(wrapped)).toBe('user presets are read-only this session')
     expect(commandError(new Error('plain'))).toBe('plain')
     expect(commandError('text')).toBe('text')
+  })
+})
+
+describe('modeAfterRefusal', () => {
+  it('a refused save-as keeps its field and the typed name, with main’s reason', () => {
+    const naming = { kind: 'naming', draft: 'My Pad', problem: null } as const
+    expect(modeAfterRefusal(naming, 'presets file is read-only')).toEqual({
+      kind: 'naming',
+      draft: 'My Pad',
+      problem: 'presets file is read-only',
+    })
+  })
+
+  it('any other refused action returns to idle', () => {
+    expect(modeAfterRefusal({ kind: 'replace', existing: 'Mine' }, 'locked')).toEqual({
+      kind: 'idle',
+    })
+    expect(modeAfterRefusal({ kind: 'delete', name: 'Mine' }, 'locked')).toEqual({ kind: 'idle' })
+    expect(modeAfterRefusal({ kind: 'idle' }, 'locked')).toEqual({ kind: 'idle' })
   })
 })

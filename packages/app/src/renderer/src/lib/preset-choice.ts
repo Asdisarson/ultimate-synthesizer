@@ -22,6 +22,23 @@ import {
 } from '@usyn/sc-core/engines'
 import type { ParamEditor } from '../state/param-editor.js'
 
+/** What the preset bar is doing: idle, naming a save-as, or confirming a replace or delete. */
+export type PresetBarMode =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'naming'; readonly draft: string; readonly problem: string | null }
+  | { readonly kind: 'replace'; readonly existing: string }
+  | { readonly kind: 'delete'; readonly name: string }
+
+/**
+ * The bar's mode once main refuses the action started from `mode`. A refused
+ * save-as keeps its field open with the typed name and main's reason, so a
+ * read-only file or a lock timeout never costs the user their typing; any
+ * other refusal returns to idle (the bar shows the reason inline).
+ */
+export function modeAfterRefusal(mode: PresetBarMode, reason: string): PresetBarMode {
+  return mode.kind === 'naming' ? { ...mode, problem: reason } : { kind: 'idle' }
+}
+
 /** The preset the select shows — null for Init (and before main's snapshot). */
 export function shownPreset(status: PresetStatus | undefined): string | null {
   return status?.name ?? null
