@@ -121,4 +121,25 @@ describe('syncWithMain', () => {
     expect(onError).toHaveBeenCalledWith(new Error('no handler for sc:getSnapshot'))
     expect(applied).toEqual(['event@1', 'event@2'])
   })
+
+  it('reports a snapshot that fails to apply and still goes live, so events never queue forever', async () => {
+    const main = fakeMain()
+    const applied: string[] = []
+    const onError = vi.fn()
+    const target = {
+      snapshot: () => {
+        throw new Error('bad snapshot')
+      },
+      event: (event: SequencedEvent) => applied.push(`event@${event.seq}`),
+    }
+    syncWithMain(main.source, target, onError)
+    main.post(1)
+    main.post(3)
+    main.answer(2)
+    await settle()
+    main.post(4)
+
+    expect(onError).toHaveBeenCalledWith(new Error('bad snapshot'))
+    expect(applied).toEqual(['event@3', 'event@4'])
+  })
 })

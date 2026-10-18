@@ -55,8 +55,15 @@ export function syncWithMain(
   source.getSnapshot().then(
     (snapshot) => {
       if (stopped) return
-      target.snapshot(snapshot)
-      goLive(snapshot.seq)
+      // Go live even if applying it throws: otherwise every later event — 20 Hz
+      // meter frames included — queues in `early` forever and the UI freezes.
+      try {
+        target.snapshot(snapshot)
+      } catch (err) {
+        onError(err)
+      } finally {
+        goLive(snapshot.seq)
+      }
     },
     (err: unknown) => {
       if (stopped) return
