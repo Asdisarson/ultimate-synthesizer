@@ -19,8 +19,9 @@
  *                 slot itself never re-render; the WS client gets no `scope`
  *                 frames
  *     cost        the canvas's average draw (FFT + paint) stays under 4 ms
- *     hidden      back at 1280×800 the slot stops watching and main sends no
- *                 more frames
+ *     hidden      the window hidden (visibilitychange) or back at 1280×800,
+ *                 the slot stops watching and main sends no more frames;
+ *                 visible again, they flow
  *
  * Each returns one { label, ok, detail } per check, and leaves the window at
  * 1280×800 on Subtractive with no note held.
@@ -198,6 +199,41 @@ export async function driveScopeLive(app, client) {
     label: 'auto-boot: scope frames reach the renderer but never the WS (MCP) client (#38)',
     ok: rendererScope > 0 && wsScope === 0,
     detail: `renderer ${rendererScope}, WS ${wsScope}`,
+  })
+
+  // The window hidden (a visibilitychange, as Chromium fires it): no work at all —
+  // the slot unwatches and main stops sending; visible again, the frames come back.
+  const setVisibility = (state) =>
+    app.eval(`(() => {
+      if (${JSON.stringify(state)} === 'hidden') {
+        Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
+      } else {
+        delete document.visibilityState
+      }
+      document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))
+      return document.visibilityState
+    })()`)
+  const hiddenState = await setVisibility('hidden')
+  const hiddenUnwatched = await waitFor(app, `${SCOPE}?.watching === false`)
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  const hiddenMark = await app.eval('window.__smokeScopeEvents')
+  await new Promise((resolve) => setTimeout(resolve, SETTLE_MS))
+  const hiddenLater = await app.eval('window.__smokeScopeEvents')
+  const visibleState = await setVisibility('visible')
+  const rewatched = await waitFor(
+    app,
+    `${SCOPE}?.watching === true && window.__smokeScopeEvents > ${hiddenLater}`,
+  )
+  checks.push({
+    label:
+      'auto-boot: the window hidden, the slot unwatches and main sends no scope frames; visible again, they flow (#38)',
+    ok:
+      hiddenState === 'hidden' &&
+      hiddenUnwatched === true &&
+      hiddenLater === hiddenMark &&
+      visibleState === 'visible' &&
+      rewatched === true,
+    detail: `hidden ${hiddenState}, unwatched ${hiddenUnwatched}, frames ${hiddenMark} → ${hiddenLater} over ${SETTLE_MS} ms; visible ${visibleState}, flowing again ${rewatched}`,
   })
 
   // Hidden again: the slot unwatches, and main stops tapping and sending.

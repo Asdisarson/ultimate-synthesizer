@@ -72,8 +72,8 @@ left:
   component). The display slot (#38), at 1600×1000: a held A4 is drawn live (`window.__usynScope`:
   frames drawn, the drawn peak at 440 Hz within a semitone, the average draw cost under 4 ms) and
   the slot goes quiet (RMS 0) after the release; App, Header, panel and slot never re-render
-  meanwhile; the WS client gets no `scope` frames; back at 1280×800 it unwatches and main stops
-  sending them. A held note lights its key and an engine switch dots the engine still sounding;
+  meanwhile; the WS client gets no `scope` frames; with the window hidden (a `visibilitychange`)
+  and again back at 1280×800 it unwatches and main stops sending them (visible again, they flow). A held note lights its key and an engine switch dots the engine still sounding;
   an sclang error posted while the Code drawer is shut badges the Code button until it opens;
   a knob turned after **Quit SC** is still on the knob and in main after **Boot SC**. The sample
   drop zone (#31): a 1.5 s 32 kHz WAV dropped on the sampler shows its name, 1.50 s, Mono,
