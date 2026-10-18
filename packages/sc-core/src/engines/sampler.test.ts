@@ -463,6 +463,33 @@ describe('the sampler and granular side by side', () => {
     })
   }
 
+  it('a boot long after the last one reuses every engine’s copy: no reap runs mid-boot (#31)', async () => {
+    const store = EngineStore.inMemory()
+    const { rack, port } = both({ store })
+    await bothPlayable(rack)
+    await rack.loadSample(await fixture('grains.wav', 330), 'granular')
+    const samples = join(audioDir, SAMPLES_DIR)
+    // Let the post-load reap finish before aging the copies.
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    const inodes = new Map<string, number>()
+    const old = new Date(Date.now() - REAP_GRACE_MS - 60_000)
+    for (const name of await readdir(samples)) {
+      await utimes(join(samples, name), old, old)
+      inodes.set(name, (await stat(join(samples, name))).ino)
+    }
+    expect(inodes.size).toBe(2) // the default's copy and grains.wav's
+
+    port.setState('crashed')
+    port.setState('ready')
+    await bothPlayable(rack)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+
+    expect(rack.snapshot().samples.granular).toMatchObject({ name: 'grains.wav' })
+    for (const [name, ino] of inodes) {
+      expect((await stat(join(samples, name))).ino).toBe(ino)
+    }
+  })
+
   it('each loads the default sample into a bufnum of its own', async () => {
     const { rack, port } = both()
     await bothPlayable(rack)

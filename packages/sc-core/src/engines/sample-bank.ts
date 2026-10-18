@@ -234,10 +234,14 @@ export class SampleBank {
    * `reapSamples`: one copy per distinct sample, up to 1 GiB each, would pile
    * up). The current samples' copies stay, so the next boot reuses them; a
    * copy younger than the grace window stays too — another session sharing
-   * the dir may be loading it. Best-effort: never fails a load.
+   * the dir may be loading it. Not while a boot's initial loads are still
+   * running: an engine still loading has no copy in the keep set yet, and
+   * its remembered copy — old by now — would be reaped just before it is
+   * reused. Best-effort: never fails a load.
    */
   async #reap(gen: SampleGeneration): Promise<void> {
     if (this.#gen !== gen) return
+    for (const missing of this.#missing.values()) if (missing === 'loading') return
     await reapSamples(gen.port.audioDir, [...this.#copies.values()]).catch(() => {})
   }
 
