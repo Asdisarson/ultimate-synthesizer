@@ -3,6 +3,7 @@ import { getEngine } from './catalog.js'
 import {
   factoryLookalike,
   factoryPreset,
+  looksAlike,
   normalizeParams,
   normalizePresetName,
   sameName,
@@ -122,8 +123,6 @@ describe('normalizePresetName: invisible characters and normal form (#41)', () =
   /** Invisible format characters, one of each kind the store must never keep. */
   const INVISIBLE = [
     '\u200b', // zero-width space
-    '\u200c', // zero-width non-joiner
-    '\u200d', // zero-width joiner
     '\u200e', // left-to-right mark
     '\u200f', // right-to-left mark
     '\u202a', // left-to-right embedding
@@ -136,6 +135,11 @@ describe('normalizePresetName: invisible characters and normal form (#41)', () =
     '\u061c', // Arabic letter mark
     '\ufeff', // BOM / zero-width no-break space
     '\u00ad', // soft hyphen
+    '\u{034f}', // combining grapheme joiner (#41 review)
+    '\u{fe00}', // variation selector 1
+    '\u{fe0f}', // variation selector 16 (emoji presentation)
+    '\u{e0001}', // language tag
+    '\u{e0067}', // a tag character outside a flag sequence
   ]
 
   it.each(INVISIBLE.map((char) => [char.codePointAt(0)?.toString(16), char]))(
@@ -209,5 +213,66 @@ describe('factoryPreset', () => {
   it('does not find another engine’s factory preset', () => {
     expect(factoryPreset(subtractive, 'Bell')).toBeUndefined()
     expect(factoryPreset(getEngine('fm'), 'Bell')?.name).toBe('Bell')
+  })
+})
+
+describe('invisible fillers and the text they must not break (#41 review)', () => {
+  it.each([
+    ['a braille blank (U+2800) between the words', 'Acid\u{2800}Bass'],
+    ['a Hangul filler (U+3164) between the words', 'Acid\u{3164}Bass'],
+    ['a halfwidth Hangul filler (U+FFA0) between the words', 'Acid\u{ffa0}Bass'],
+    ['a braille blank after the name', 'Acid Bass\u{2800}'],
+    ['a combining grapheme joiner (U+034F) inside a word', 'Acid Ba\u{034f}ss'],
+    ['a variation selector (U+FE0F) after the name', 'Acid Bass\u{fe0f}'],
+  ])('%s still reads as the factory "Acid Bass"', (_why, name) => {
+    expect(factoryLookalike(subtractive, normalizePresetName(name))?.name).toBe('Acid Bass')
+    expect(factoryLookalike(subtractive, name)?.name).toBe('Acid Bass')
+  })
+
+  it('a blank filler is stored as a space, and a trailing one is trimmed', () => {
+    expect(normalizePresetName('My\u{2800}Pad')).toBe('My Pad')
+    expect(normalizePresetName('My\u{3164}Pad\u{2800}')).toBe('My Pad')
+    expect(normalizePresetName('\u{115f}\u{1160}My Pad')).toBe('My Pad')
+  })
+
+  it('keeps the zero-width joiner of an emoji sequence: a family stays a family', () => {
+    const family = '\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} Pad'
+    expect(normalizePresetName(family)).toBe(family)
+  })
+
+  it("keeps a flag's tag sequence: Scotland's flag stays Scotland's", () => {
+    const scotland = '\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f} Strings'
+    expect(normalizePresetName(scotland)).toBe(scotland)
+    const england = '\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f} Strings'
+    expect(sameName(scotland, england)).toBe(false)
+  })
+
+  it('keeps the zero-width non-joiner a Persian word is spelled with', () => {
+    const persian = '\u{0645}\u{06cc}\u{200c}\u{062e}\u{0648}\u{0627}\u{0647}\u{0645}'
+    expect(normalizePresetName(persian)).toBe(persian)
+  })
+})
+
+describe('factoryLookalike: Cherokee letters and vertical strokes (#41 review)', () => {
+  it.each([
+    ['a Cherokee \u{13aa} for A', '\u{13aa}cid Bass', subtractive, 'Acid Bass'],
+    [
+      'Cherokee \u{13aa}\u{13df}\u{13a0} for A, C, D',
+      '\u{13aa}\u{13df}I\u{13a0} BASS',
+      subtractive,
+      'Acid Bass',
+    ],
+    ['capital Is for ls', 'DigitaI PIuck', getEngine('wavetable'), 'Digital Pluck'],
+    ['capital Is for both ls', 'BeII', getEngine('fm'), 'Bell'],
+    ['the digit 1 for l', 'Be11', getEngine('fm'), 'Bell'],
+    ['a bar for l', 'Bel|', getEngine('fm'), 'Bell'],
+  ])('refuses %s', (_why, name, engine, factory) => {
+    expect(factoryLookalike(engine, name)?.name).toBe(factory)
+  })
+
+  it('every listed Cherokee capital folds onto its Latin letter', () => {
+    const cherokee =
+      '\u{13aa}\u{13f4}\u{13df}\u{13a0}\u{13ac}\u{13c0}\u{13bb}\u{13ab}\u{13e6}\u{13de}\u{13b7}\u{13e2}\u{13da}\u{13a2}\u{13d9}\u{13b3}\u{13c3}'
+    expect(looksAlike(cherokee, 'ABCDEGHJKLMPSTVWZ')).toBe(true)
   })
 })

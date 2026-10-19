@@ -101,6 +101,15 @@ describe('checkPresetName', () => {
     })
   })
 
+  it('a lookalike of another user preset is refused inline, as main refuses it (#41 review)', () => {
+    expect(checkPresetName(fm, 'Night BeII', ['Night Bell'])).toEqual({
+      kind: 'invalid',
+      message: '“Night BeII” looks like your preset “Night Bell” — pick another name',
+    })
+    // The preset itself, in another case, is a replace, as before.
+    expect(checkPresetName(fm, 'NIGHT BELL', ['Night Bell'])).toMatchObject({ kind: 'replace' })
+  })
+
   it('an empty, too long or multi-line name is refused with the reason', () => {
     for (const bad of ['', '   ', 'x'.repeat(65), 'a\nb']) {
       const result = checkPresetName(fm, bad, [])

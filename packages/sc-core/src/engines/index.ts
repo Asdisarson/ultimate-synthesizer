@@ -40,6 +40,7 @@ export {
 export {
   factoryLookalike,
   factoryPreset,
+  looksAlike,
   normalizeParams,
   normalizePresetName,
   type PresetEntry,

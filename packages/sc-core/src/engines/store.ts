@@ -24,6 +24,7 @@ import { MAX_PRESET_NAME } from './commands.js'
 import {
   factoryLookalike,
   factoryPreset,
+  looksAlike,
   normalizeParams,
   normalizePresetName,
   type PresetEntry,
@@ -219,13 +220,17 @@ export class EngineStore {
     this.#stateWriter = init.stateWriter
     this.#presetsWriter = init.presetsWriter
     this.#now = init.now
-    this.#base = normalizeUserPresets(init.presets.user)
+    const { presets, renames } = normalizeUserPresets(init.presets.user)
+    this.#base = presets
     this.#user = this.#base
     this.#active = isEngineId(init.state.activeEngine) ? init.state.activeEngine : DEFAULT_ENGINE
     // Presets that could not be read are no proof a reference is stale (#41):
     // a slot keeps naming its user preset, and the next state write keeps it.
-    this.#slots = normalizeSlots(init.state.engines, this.#user, {
-      presetsUnread: init.presetsWriter?.readOnly ?? false,
+    // Nor are presets in a bad file the load set aside: they are in its copy.
+    this.#slots = normalizeSlots(init.state.engines, this.#user, renames, {
+      presetsUnread:
+        (init.presetsWriter?.readOnly ?? false) ||
+        init.loadOutcome.presets.status === 'quarantined',
     })
   }
 
@@ -386,7 +391,7 @@ export class EngineStore {
           emptyPresetsFile,
         )
         if (outcome.status === 'loaded') {
-          this.#base = normalizeUserPresets(value.user)
+          this.#base = normalizeUserPresets(value.user).presets
           this.#user = applyPresetOps(this.#base, this.#presetOps)
         }
         // Still under the lock: what is there now is what this read found (or
@@ -471,6 +476,15 @@ export class EngineStore {
         sameName(factory.name, clean)
           ? `'${clean}' is a factory preset of ${engine}, and factory presets are read-only — save under another name`
           : `'${clean}' looks like ${engine}'s factory preset '${factory.name}' — save under another name`,
+      )
+    }
+    // A lookalike of another user preset would pass for it in the list (#41 review).
+    const lookalike = this.#user[engine].find(
+      (other) => looksAlike(other.name, clean) && !sameName(other.name, clean),
+    )
+    if (lookalike) {
+      throw new Error(
+        `'${clean}' looks like your preset '${lookalike.name}' — save over it under that name, or pick another`,
       )
     }
     this.#assertPresetsWritable()
@@ -585,7 +599,8 @@ export class EngineStore {
         // A file gone missing or bad since this store last read it (set aside
         // just now, or by another store) is no reset: build on the presets
         // this store last read or wrote, not the empty defaults, so it loses none.
-        const base = outcome.status === 'loaded' ? normalizeUserPresets(current.user) : this.#base
+        const base =
+          outcome.status === 'loaded' ? normalizeUserPresets(current.user).presets : this.#base
         merged = applyPresetOps(base, this.#presetOps)
         return presetsFileValue(merged)
       },
@@ -736,12 +751,14 @@ function storedSlots(raw: unknown): Partial<Record<EngineId, EngineSlot>> {
 /**
  * Each catalog engine's slot from state.json's `engines`, with stale preset
  * references forgotten — except, while `presetsUnread` (presets.json is there
- * but could not be read, so its presets are unknown, not gone), a reference
- * to a user preset is kept as stored.
+ * but could not be read, or was bad and set aside, so its presets are
+ * unknown, not gone), a reference to a user preset is kept as stored. A
+ * reference to a user preset the load renamed follows it (`renames`).
  */
 function normalizeSlots(
   raw: unknown,
   user: Readonly<Record<EngineId, readonly UserPreset[]>>,
+  renames: Readonly<Record<EngineId, PresetRenames>>,
   opts: { readonly presetsUnread: boolean },
 ): Record<EngineId, EngineSlot> {
   const stored = storedSlots(raw)
@@ -751,42 +768,84 @@ function normalizeSlots(
     const name = slot?.preset ?? null
     slots[engine.id] = {
       params: slot?.params ?? normalizeParams(engine, {}),
-      preset: knownPreset(engine, name, user[engine.id]) ?? (opts.presetsUnread ? name : null),
+      preset:
+        knownPreset(engine, name, user[engine.id], renames[engine.id]) ??
+        (opts.presetsUnread ? name : null),
       samplePath: slot?.samplePath ?? null,
     }
   }
   return slots
 }
 
-/** A stored current-preset name, as the preset's own name — or null when it no longer exists. */
+/**
+ * A stored current-preset name, as the preset's own name — or null when it no
+ * longer exists. A factory preset first, as ever; then a user preset the load
+ * renamed (a lookalike of a factory name, a twin of another name), found by
+ * the name it was stored under; then a user preset of that name.
+ */
 function knownPreset(
   engine: EngineDef,
   name: string | null,
   user: readonly UserPreset[],
+  renames: PresetRenames,
 ): string | null {
   if (name === null) return null
+  const stored = name.trim()
   return (
     factoryPreset(engine, name)?.name ??
+    renames.get(stored) ??
     user.find((preset) => sameName(preset.name, name))?.name ??
     null
   )
 }
 
+/** One engine's user presets that a load renamed or merged: the name each was stored under (trimmed) → its name now. */
+type PresetRenames = ReadonlyMap<string, string>
+
+interface NormalizedUserPresets {
+  readonly presets: UserPresets
+  readonly renames: Record<EngineId, PresetRenames>
+}
+
+/** A preset as presets.json stored it, on its way to a UserPreset. */
+interface StoredPreset {
+  /** Its stored name, trimmed. */
+  readonly stored: string
+  /** How names were compared before #41: trimmed, then lower case. */
+  readonly oldKey: string
+  preset: UserPreset
+}
+
 /**
  * presets.json's `user` map, per catalog engine: entries without a usable name
- * dropped, params normalized, case-only duplicates collapsed to the newest, and
- * a user preset a factory preset now shadows renamed rather than lost.
+ * dropped, params normalized, and every other preset kept:
+ *
+ * - presets whose names matched before #41 (the same but for case) are one
+ *   preset, the newest — they never were two;
+ * - presets whose names only match now that a name is canonical (#41: one
+ *   with an invisible character, or decomposed, beside one without) were two
+ *   presets, so both stay: the later one in the list is renamed "Name (2)"…;
+ * - a user preset a factory preset now shadows (or that looks like one) is
+ *   renamed "Name (user)"….
+ *
+ * `renames` says where each renamed or merged preset went, by the name it was
+ * stored under, so a slot that names it follows (normalizeSlots).
  */
-function normalizeUserPresets(raw: unknown): UserPresets {
-  const byEngine = Object.fromEntries(
+function normalizeUserPresets(raw: unknown): NormalizedUserPresets {
+  const presets = Object.fromEntries(
     ENGINE_IDS.map((engine) => [engine, []]),
   ) as unknown as UserPresets
+  const renames = Object.fromEntries(
+    ENGINE_IDS.map((engine) => [engine, new Map<string, string>()]),
+  ) as unknown as Record<EngineId, PresetRenames>
   const user = looseRecord.safeParse(raw)
-  if (!user.success) return byEngine
+  if (!user.success) return { presets, renames }
   for (const engine of ENGINES) {
     const list = Object.hasOwn(user.data, engine.id) ? user.data[engine.id] : undefined
     if (!Array.isArray(list)) continue
-    const kept: UserPreset[] = []
+    const kept: StoredPreset[] = []
+    /** Each stored name → the kept entry it now is (itself, or the newer of its case-only twins). */
+    const keptAs = new Map<string, StoredPreset>()
     for (const item of list) {
       const parsed = storedPresetSchema.safeParse(item)
       if (!parsed.success) continue
@@ -797,21 +856,66 @@ function normalizeUserPresets(raw: unknown): UserPresets {
         continue
       }
       const { samplePath, updatedAt } = parsed.data
-      const preset: UserPreset = {
-        name,
-        params: normalizeParams(engine, parsed.data.params),
-        ...(playsSamples(engine) && samplePath !== undefined ? { samplePath } : {}),
-        updatedAt,
+      const stored = parsed.data.name.trim()
+      const entry: StoredPreset = {
+        stored,
+        oldKey: stored.toLowerCase(),
+        preset: {
+          name,
+          params: normalizeParams(engine, parsed.data.params),
+          ...(playsSamples(engine) && samplePath !== undefined ? { samplePath } : {}),
+          updatedAt,
+        },
       }
-      const twin = kept.findIndex((candidate) => sameName(candidate.name, name))
-      if (twin === -1) kept.push(preset)
-      else if (savedAt(preset.updatedAt) > savedAt((kept[twin] as UserPreset).updatedAt)) {
-        kept[twin] = preset
+      // Only a twin as names were compared when it was saved is the same preset.
+      const twin = kept.find((candidate) => candidate.oldKey === entry.oldKey)
+      if (!twin) {
+        kept.push(entry)
+        keptAs.set(stored, entry)
+        continue
       }
+      if (savedAt(entry.preset.updatedAt) > savedAt(twin.preset.updatedAt)) {
+        twin.preset = entry.preset
+      }
+      keptAs.set(stored, twin)
     }
-    byEngine[engine.id] = unshadow(engine, kept)
+    const names = keptPresetNames(
+      engine,
+      kept.map((entry) => entry.preset.name),
+    )
+    kept.forEach((entry, index) => {
+      entry.preset = { ...entry.preset, name: names[index] as string }
+    })
+    presets[engine.id] = kept.map((entry) => entry.preset)
+    const moved = renames[engine.id] as Map<string, string>
+    for (const [stored, entry] of keptAs) {
+      if (stored !== entry.preset.name) moved.set(stored, entry.preset.name)
+    }
   }
-  return byEngine
+  return { presets, renames }
+}
+
+/**
+ * Names for one engine's kept presets, in order, so no two are one name and
+ * none takes a factory name: a name an earlier preset holds (sameName) is
+ * renamed "Name (2)", "Name (3)"…, then a name a factory preset holds or looks
+ * like (factoryLookalike — saved before #41, or by hand) "Name (user)", "Name
+ * (user 2)"…. Never a name another preset holds or looks like.
+ */
+function keptPresetNames(engine: EngineDef, stored: readonly string[]): string[] {
+  const names = [...stored]
+  const others = (index: number) => names.filter((_, other) => other !== index)
+  names.forEach((name, index) => {
+    if (!names.slice(0, index).some((earlier) => sameName(earlier, name))) return
+    names[index] = freeName(engine, name, others(index), (n) => ` (${n + 1})`)
+  })
+  names.forEach((name, index) => {
+    if (!factoryLookalike(engine, name)) return
+    names[index] = freeName(engine, name, others(index), (n) =>
+      n === 1 ? ' (user)' : ` (user ${n})`,
+    )
+  })
+  return names
 }
 
 function savedAt(iso: string): number {
@@ -825,25 +929,33 @@ function latest(a: string, b: string | undefined): string {
 }
 
 /**
- * Rename each user preset whose name a factory preset holds, or looks like
- * (factoryLookalike — saved before #41, or by hand): "Name (user)", "Name (user 2)"…
+ * `name` with the first suffix (`suffix(1)`, `suffix(2)`…) that makes it free:
+ * no factory lookalike, and no lookalike of a name in `taken` (looksAlike —
+ * so a renamed preset never passes for another). Cut to fit MAX_PRESET_NAME,
+ * in UTF-16 units as the name rule counts them, on a character boundary: an
+ * emoji is never split in two.
  */
-function unshadow(engine: EngineDef, presets: readonly UserPreset[]): UserPreset[] {
-  const result = [...presets]
-  result.forEach((preset, index) => {
-    if (!factoryLookalike(engine, preset.name)) return
-    const taken = result.filter((_, other) => other !== index).map((other) => other.name)
-    result[index] = { ...preset, name: freeName(engine, preset.name, taken) }
-  })
-  return result
-}
-
-function freeName(engine: EngineDef, name: string, taken: readonly string[]): string {
+function freeName(
+  engine: EngineDef,
+  name: string,
+  taken: readonly string[],
+  suffix: (n: number) => string,
+): string {
   for (let n = 1; ; n++) {
-    const suffix = n === 1 ? ' (user)' : ` (user ${n})`
-    const candidate = `${name.slice(0, MAX_PRESET_NAME - suffix.length).trimEnd()}${suffix}`
+    const tail = suffix(n)
+    const candidate = `${cutTo(name, MAX_PRESET_NAME - tail.length).trimEnd()}${tail}`
     const free =
-      !factoryLookalike(engine, candidate) && !taken.some((other) => sameName(other, candidate))
+      !factoryLookalike(engine, candidate) && !taken.some((other) => looksAlike(other, candidate))
     if (free) return candidate
   }
+}
+
+/** The longest start of `text` that is at most `units` UTF-16 units and ends on a code point boundary. */
+function cutTo(text: string, units: number): string {
+  let cut = ''
+  for (const char of text) {
+    if (cut.length + char.length > units) break
+    cut += char
+  }
+  return cut
 }

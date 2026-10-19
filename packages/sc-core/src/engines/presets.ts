@@ -77,23 +77,44 @@ export function sameParams(
 const BAD_NAME_CHARACTER = /[\p{Cc}\p{Zl}\p{Zp}]/u
 
 /**
- * Format characters (\p{Cf}): zero-width spaces and joiners (U+200B–U+200D),
- * the direction marks and bidi controls (U+200E–U+200F, U+202A–U+202E,
- * U+2066–U+2069, U+061C), the word joiner and invisible operators
- * (U+2060–U+2064), the BOM (U+FEFF), the soft hyphen… All invisible, so a
- * name never keeps one: "Warm\u200BPad" shows as "WarmPad" yet is another name.
+ * What a stored name never keeps, all invisible (#41): "Warm" + U+200B + "Pad"
+ * shows as "WarmPad" yet would be another name.
+ * - Format characters (\p{Cf}): the zero-width space (U+200B), the direction
+ *   marks and bidi controls (U+200E–U+200F, U+202A–U+202E, U+2066–U+2069,
+ *   U+061C), the word joiner and invisible operators (U+2060–U+2064), the BOM
+ *   (U+FEFF), the soft hyphen, stray tag characters… — except those that
+ *   change what real text shows: the zero-width joiner and non-joiner (U+200D,
+ *   U+200C: emoji sequences such as a family, Persian and Indic words), and
+ *   the tag characters of a flag sequence after U+1F3F4 (Scotland's flag).
+ * - Other zero-width marks: the combining grapheme joiner (U+034F) and the
+ *   variation selectors (U+FE00–U+FE0F).
  */
-const FORMAT_CHARACTERS = /\p{Cf}/gu
+const STRIPPED_CHARACTERS =
+  /\u{1F3F4}[\u{E0020}-\u{E007F}]+|(?![\u{200C}\u{200D}])(?:\p{Cf}|\u{034F}|[\u{FE00}-\u{FE0F}])/gu
 
-/** A name as compared and stored: NFC, with its format characters gone. */
+/**
+ * Fillers that show as a blank as wide as a space or wider: the braille blank
+ * (U+2800) and the Hangul fillers (U+115F, U+1160, U+3164, U+FFA0). A name
+ * holds a plain space in their place — "Acid" + U+2800 + "Bass" is "Acid
+ * Bass" — and a trailing one is trimmed.
+ */
+const BLANK_FILLERS = /[\u{115F}\u{1160}\u{2800}\u{3164}\u{FFA0}]/gu
+
+/** The replacer for a match of a strip pattern: a flag sequence stays whole, anything else goes. */
+function keepFlag(match: string): string {
+  return match.startsWith('\u{1F3F4}') ? match : ''
+}
+
+/** A name as compared and stored: NFC, its invisible characters gone, blank fillers as spaces. */
 function canonicalName(name: string): string {
-  return name.normalize('NFC').replace(FORMAT_CHARACTERS, '')
+  return name.normalize('NFC').replace(STRIPPED_CHARACTERS, keepFlag).replace(BLANK_FILLERS, ' ')
 }
 
 /**
- * A preset name as stored: NFC, invisible format characters stripped,
- * trimmed, 1–MAX_PRESET_NAME characters, one line. Throws with the reason
- * otherwise. Whether it looks like a factory name is `factoryLookalike`'s
+ * A preset name as stored: NFC, invisible characters stripped and blank
+ * fillers made spaces (canonicalName), trimmed, 1–MAX_PRESET_NAME characters
+ * (UTF-16 units, as the command schema counts them), one line. Throws with the
+ * reason otherwise. Whether it looks like a factory name is `factoryLookalike`'s
  * call, not this one's — a stored name that does is renamed on load, never dropped.
  */
 export function normalizePresetName(name: string): string {
@@ -110,7 +131,7 @@ export function normalizePresetName(name: string): string {
 
 /**
  * Preset names are unique per engine regardless of case ("warm pad" is "Warm
- * Pad"), of Unicode normal form, and of invisible format characters.
+ * Pad"), of Unicode normal form, and of invisible characters (canonicalName).
  */
 export function sameName(a: string, b: string): boolean {
   return canonicalName(a).toLowerCase() === canonicalName(b).toLowerCase()
@@ -122,7 +143,7 @@ export function factoryPreset(engine: EngineDef, name: string): PresetDef | unde
 }
 
 /**
- * Cyrillic and Greek letters (lower case) that look like a Latin one, each
+ * Cyrillic, Greek and Cherokee letters (lower case) that look like a Latin one, each
  * with the Latin letter it passes for: "Acid Bass" typed with a Cyrillic А and
  * с reads as the factory "Acid Bass". Upper-case lookalikes fold to these
  * first (Cyrillic Н and Greek Η both land on h). Not every confusable in
@@ -174,20 +195,63 @@ const LATIN_LOOKALIKES: ReadonlyMap<string, string> = new Map([
   // Latin letters that pass for another: dotless ı, script ɑ
   ['\u0131', 'i'],
   ['\u0251', 'a'],
+  // Cherokee capitals that pass for Latin ones: Ꭺ Ᏼ Ꮯ Ꭰ Ꭼ Ꮐ Ꮋ Ꭻ Ꮶ Ꮮ Ꮇ Ꮲ Ꮪ Ꭲ Ꮩ Ꮃ Ꮓ —
+  // keyed on the lower case each folds to first (U+AB70–U+ABBF; Ᏼ's is U+13FC).
+  ['\u{ab7a}', 'a'],
+  ['\u{13fc}', 'b'],
+  ['\u{abaf}', 'c'],
+  ['\u{ab70}', 'd'],
+  ['\u{ab7c}', 'e'],
+  ['\u{ab90}', 'g'],
+  ['\u{ab8b}', 'h'],
+  ['\u{ab7b}', 'j'],
+  ['\u{abb6}', 'k'],
+  ['\u{abae}', 'l'],
+  ['\u{ab87}', 'm'],
+  ['\u{abb2}', 'p'],
+  ['\u{abaa}', 's'],
+  ['\u{ab72}', 't'],
+  ['\u{aba9}', 'v'],
+  ['\u{ab83}', 'w'],
+  ['\u{ab93}', 'z'],
 ])
 
 /**
+ * One vertical stroke, after the folds above: a capital I (lower-cased), l,
+ * the digit 1 and the bar read as one another in most UI fonts — "DigitaI
+ * PIuck", with capital Is, passes for "Digital Pluck".
+ */
+const VERTICAL_STROKES: ReadonlySet<string> = new Set(['i', 'l', '1', '|'])
+
+/** What the key drops: what a stored name drops, and the joiners it keeps (U+200C, U+200D). */
+const KEY_STRIPPED = /\u{1F3F4}[\u{E0020}-\u{E007F}]+|\p{Cf}|\u{034F}|[\u{FE00}-\u{FE0F}]/gu
+
+/**
  * What a name looks like, for spotting a lookalike: compatibility-normalised
- * (NFKC folds fullwidth letters, ligatures, ℓ…), invisible characters gone,
- * lower case, each Cyrillic or Greek lookalike as the Latin letter it passes
- * for, and white space collapsed to single spaces.
+ * (NFKC folds fullwidth letters, ligatures, ℓ…); then — NFKC turns some
+ * fillers into others, so after it — invisible characters gone (the joiners
+ * too) and blank fillers as spaces; lower case; each Cyrillic, Greek or
+ * Cherokee lookalike as the Latin letter it passes for; every vertical stroke
+ * (i, l, 1, |) as one; white space collapsed to single spaces. Not every
+ * confusable in Unicode (UTS #39): the ones a Latin name is likely spoofed with.
  */
 function lookalikeKey(name: string): string {
+  const visible = name
+    .normalize('NFKC')
+    .replace(KEY_STRIPPED, keepFlag)
+    .replace(BLANK_FILLERS, ' ')
+    .toLowerCase()
   let folded = ''
-  for (const char of name.normalize('NFKC').replace(FORMAT_CHARACTERS, '').toLowerCase()) {
-    folded += LATIN_LOOKALIKES.get(char) ?? char
+  for (const char of visible) {
+    const latin = LATIN_LOOKALIKES.get(char) ?? char
+    folded += VERTICAL_STROKES.has(latin) ? 'l' : latin
   }
   return folded.replace(/\s+/gu, ' ').trim()
+}
+
+/** Whether two names read the same (lookalikeKey): "Bell" and "BeII", or one name in two cases. */
+export function looksAlike(a: string, b: string): boolean {
+  return lookalikeKey(a) === lookalikeKey(b)
 }
 
 /**

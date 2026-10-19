@@ -1287,3 +1287,194 @@ describe('the quit flush and a lock another process holds (#41)', () => {
     expect(existsSync(join(dir, STATE_FILE))).toBe(false)
   })
 })
+
+describe('names that only match once canonical, and renamed presets (#41 review)', () => {
+  /** "WarmPad Two" with a zero-width space, and "Café" decomposed: two presets each before #41. */
+  const TWINS = [
+    { name: 'Warm\u{200b}Pad Two', params: { cutoff: 600 }, updatedAt: '2026-09-01T00:00:00.000Z' },
+    { name: 'WarmPad Two', params: { cutoff: 700 }, updatedAt: '2026-09-02T00:00:00.000Z' },
+    { name: 'Cafe\u{0301}', params: { cutoff: 800 }, updatedAt: '2026-09-03T00:00:00.000Z' },
+    { name: 'Caf\u{00e9}', params: { cutoff: 900 }, updatedAt: '2026-08-01T00:00:00.000Z' },
+  ]
+
+  function cutoffs(store: EngineStore): [string, number | undefined][] {
+    return store.presets('subtractive').user.map((p) => [p.name, p.params.cutoff])
+  }
+
+  it('keeps both of each pair, renaming the later one, through a load and a Save', async () => {
+    await writeJson(PRESETS_FILE, { version: 1, user: { subtractive: TWINS } })
+    const expected = [
+      ['WarmPad Two', 600],
+      ['WarmPad Two (2)', 700],
+      ['Caf\u{00e9}', 800],
+      ['Caf\u{00e9} (2)', 900],
+    ]
+    const store = await open()
+    expect(cutoffs(store)).toEqual(expected)
+    // One unrelated Save writes presets.json: nothing of the pairs is lost.
+    store.savePreset('fm', 'Something Else')
+    await store.dispose()
+    const user = (await readJson(PRESETS_FILE)).user as Record<string, { name: string }[]>
+    expect(user.subtractive?.map((preset) => preset.name)).toEqual(expected.map(([name]) => name))
+    expect(cutoffs(await open())).toEqual(expected)
+  })
+
+  it('still merges names that matched before #41 (case only) into the newest', async () => {
+    await writeJson(PRESETS_FILE, {
+      version: 1,
+      user: {
+        subtractive: [
+          { name: 'Pad', params: { cutoff: 600 }, updatedAt: '2026-09-01T00:00:00.000Z' },
+          { name: 'PAD', params: { cutoff: 700 }, updatedAt: '2026-09-02T00:00:00.000Z' },
+          { name: 'P\u{200b}AD', params: { cutoff: 800 }, updatedAt: '2026-08-01T00:00:00.000Z' },
+        ],
+      },
+    })
+    expect(cutoffs(await open())).toEqual([
+      ['PAD', 700],
+      ['PAD (2)', 800],
+    ])
+  })
+
+  it('a rename never takes a name a later preset holds', async () => {
+    await writeJson(PRESETS_FILE, {
+      version: 1,
+      user: {
+        subtractive: [
+          { name: 'Warm\u{200b}Pad', params: { cutoff: 600 }, updatedAt: NOW.toISOString() },
+          { name: 'WarmPad', params: { cutoff: 700 }, updatedAt: NOW.toISOString() },
+          { name: 'WarmPad (2)', params: { cutoff: 800 }, updatedAt: NOW.toISOString() },
+        ],
+      },
+    })
+    expect(cutoffs(await open())).toEqual([
+      ['WarmPad', 600],
+      ['WarmPad (3)', 700],
+      ['WarmPad (2)', 800],
+    ])
+  })
+
+  it('a slot naming a renamed preset follows it, after the load and after a knob move', async () => {
+    await writeJson(PRESETS_FILE, {
+      version: 1,
+      user: {
+        subtractive: [
+          {
+            name: '\u{0410}\u{0441}id Bass',
+            params: { cutoff: 600 },
+            updatedAt: NOW.toISOString(),
+          },
+        ],
+        fm: TWINS.slice(0, 2),
+      },
+    })
+    await writeJson(STATE_FILE, {
+      version: 1,
+      engines: {
+        subtractive: { params: { cutoff: 600 }, preset: '\u{0410}\u{0441}id Bass' },
+        fm: { params: {}, preset: 'WarmPad Two' },
+      },
+    })
+    const store = await open()
+    expect(store.status('subtractive').name).toBe('\u{0410}\u{0441}id Bass (user)')
+    expect(store.status('fm').name).toBe('WarmPad Two (2)')
+    store.setParams('subtractive', { cutoff: 900 })
+    store.setParams('fm', { index: 3 })
+    await store.dispose()
+    const state = (await readJson(STATE_FILE)) as {
+      engines: Record<string, { preset: string | null }>
+    }
+    expect(state.engines.subtractive?.preset).toBe('\u{0410}\u{0441}id Bass (user)')
+    expect(state.engines.fm?.preset).toBe('WarmPad Two (2)')
+    const next = await open()
+    expect(next.status('subtractive')).toMatchObject({
+      name: '\u{0410}\u{0441}id Bass (user)',
+      dirty: true,
+    })
+  })
+
+  it('a slot naming the older of two case-only twins follows the one kept', async () => {
+    await writeJson(PRESETS_FILE, {
+      version: 1,
+      user: {
+        subtractive: [
+          { name: 'Pad', params: { cutoff: 600 }, updatedAt: '2026-09-01T00:00:00.000Z' },
+          { name: 'PAD', params: { cutoff: 700 }, updatedAt: '2026-09-02T00:00:00.000Z' },
+        ],
+      },
+    })
+    await writeJson(STATE_FILE, {
+      version: 1,
+      engines: { subtractive: { params: { cutoff: 600 }, preset: 'Pad' } },
+    })
+    expect((await open()).status('subtractive').name).toBe('PAD')
+  })
+
+  it('a renamed lookalike never looks like another name: Cyrillic "\u{0410}cid Bass" beside "Acid Bass (user)"', async () => {
+    await writeJson(PRESETS_FILE, {
+      version: 1,
+      user: {
+        subtractive: [
+          { name: 'Acid Bass (user)', params: { cutoff: 600 }, updatedAt: NOW.toISOString() },
+          { name: '\u{0410}cid Bass', params: { cutoff: 700 }, updatedAt: NOW.toISOString() },
+        ],
+      },
+    })
+    expect(userNames(await open())).toEqual(['Acid Bass (user)', '\u{0410}cid Bass (user 2)'])
+  })
+
+  it('a rename cuts a long name on a character boundary: an emoji at the cut is never split', async () => {
+    const long = `${'x'.repeat(59)}\u{1f3b9}\u{1f3b9}` // 63 UTF-16 units
+    await writeJson(PRESETS_FILE, {
+      version: 1,
+      user: {
+        subtractive: [
+          { name: long, params: { cutoff: 600 }, updatedAt: NOW.toISOString() },
+          { name: `\u{200b}${long}`, params: { cutoff: 700 }, updatedAt: NOW.toISOString() },
+        ],
+      },
+    })
+    const store = await open()
+    const renamed = userNames(store)[1] as string
+    expect(renamed).toBe(`${'x'.repeat(59)} (2)`)
+    expect(renamed).not.toMatch(/\p{Cs}/u) // no lone surrogate
+    store.savePreset('fm', 'Something Else')
+    await store.dispose()
+    // Still a valid name: the next load lists it, not drops it.
+    expect(userNames(await open())).toEqual([long, `${'x'.repeat(59)} (2)`])
+  })
+})
+
+describe('saving a name that looks like another user preset (#41 review)', () => {
+  it('is refused, unless it is that preset itself (any case) being saved over', async () => {
+    const store = await open()
+    store.savePreset('fm', 'Warm Thing')
+    // Cyrillic \u{0456} for i, a doubled space, a zero-width joiner the name would keep.
+    for (const name of ['Warm Th\u{0456}ng', 'Warm  Thing', 'Warm\u{200d} Thing']) {
+      expect(() => store.savePreset('fm', name)).toThrow(/looks like your preset 'Warm Thing'/)
+    }
+    store.savePreset('fm', 'BeIl Pad')
+    expect(() => store.savePreset('fm', 'Bell Pad')).toThrow(/looks like your preset 'BeIl Pad'/)
+    store.savePreset('fm', 'warm thing') // the same preset, saved over
+    expect(userNames(store, 'fm')).toEqual(['warm thing', 'BeIl Pad'])
+  })
+})
+
+describe('a presets.json set aside at the load keeps the references to it (#41 review)', () => {
+  it('a slot keeps naming its user preset, and a knob move never writes preset: null', async () => {
+    await writeFile(join(dir, PRESETS_FILE), 'not json', 'utf8')
+    await writeJson(STATE_FILE, {
+      version: 1,
+      engines: { fm: { params: { index: 4 }, preset: 'My Pad' } },
+    })
+    const store = await open()
+    expect(store.loadOutcome.presets).toMatchObject({ status: 'quarantined', reason: 'corrupt' })
+    expect(store.readOnly).toBe(false)
+    store.setParams('fm', { index: 6 })
+    await store.flush()
+    const state = (await readJson(STATE_FILE)) as {
+      engines: Record<string, { preset: string | null }>
+    }
+    expect(state.engines.fm?.preset).toBe('My Pad')
+  })
+})
