@@ -36,6 +36,14 @@ describe('sessions in tests lease ports outside the user’s home', () => {
       },
     )
     await expect(created).rejects.toThrow(/sclang exited \(code 3\) during boot/)
-    expect(leaseDir).toBe(join(await realpath(tmpdir()), 'usyn-test-port-leases'))
+    expect(leaseDir).toBe(
+      join(
+        await realpath(tmpdir()),
+        'usyn-test-home',
+        ...(process.platform === 'darwin' ? ['Library', 'Caches'] : ['.cache']),
+        'ultimate-synthesizer',
+        'port-leases',
+      ),
+    )
   })
 })

@@ -1,15 +1,15 @@
 import { type ChildProcess, execFile, fork, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { afterAll, afterEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import { findSclang, ugenPluginsDirFor } from './find-sc.js'
 import { type DecodedMessage, isDecodedBundle } from './osc/types.js'
 import { OscUdpPort } from './osc/udp.js'
-import { isUdpPortFree } from './server/port-lease.js'
+import { defaultPortLeaseDir, isUdpPortFree } from './server/port-lease.js'
 import { isPidAlive, ScSession, type SessionState } from './session.js'
 
 /**
@@ -241,17 +241,27 @@ async function buildScCore(): Promise<string> {
 
 /** What session.cross-process.child.mjs says over IPC. */
 type ChildMessage =
+  | { type: 'leaseDir'; defaultDir: string }
   | { type: 'ready'; scsynthPort: number }
   | { type: 'nodeEnd'; nodeId: number }
   | { type: 'eval'; id: string; ok: boolean; result?: string }
   | { type: 'tone'; nodeId: number }
-  | { type: 'disposed' }
+  | { type: 'disposed'; postLog: string[] }
   | { type: 'error'; message: string }
 
-/** A session in a process of its own (this test's child), booting in `root`. */
-function forkSession(distIndex: string, root: string): ChildProcess {
-  const child = fork(CHILD_SCRIPT, [distIndex, root], {
+/**
+ * A session in a process of its own (this test's child), booting in `root`
+ * and leasing in `leaseDir`, started with `env` (its own TMPDIR and HOME).
+ */
+function forkSession(
+  distIndex: string,
+  root: string,
+  leaseDir: string,
+  env: NodeJS.ProcessEnv,
+): ChildProcess {
+  const child = fork(CHILD_SCRIPT, [distIndex, root, leaseDir], {
     stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
+    env,
   })
   children.push(child)
   return child
@@ -409,9 +419,28 @@ describe('concurrent SuperCollider sessions on one machine (#39)', () => {
     const distIndex = await buildScCore()
     const childRoot = await realpath(await mkdtemp(join(tmpdir(), 'usyn-concurrent-child-')))
     roots.push(childRoot)
-    const child = forkSession(distIndex, childRoot)
+    // Another TMPDIR and HOME than this process's, as a sandboxed agent's MCP
+    // has beside the app (#40 review): the lease dir must not follow either.
+    const childEnv = {
+      ...process.env,
+      TMPDIR: join(childRoot, 'tmp'),
+      HOME: join(childRoot, 'home'),
+    }
+    await mkdir(childEnv.TMPDIR, { recursive: true })
+    await mkdir(childEnv.HOME, { recursive: true })
+    // The lease dir this process's sessions use (the shared test one, never the user's).
+    const leaseDir = defaultPortLeaseDir()
+    const child = forkSession(distIndex, childRoot, leaseDir, childEnv)
+    const childDefault = nextFromChild(child, 'leaseDir')
     const childReady = nextFromChild(child, 'ready')
     childReady.catch(() => {})
+    // Its default lease dir, derived under the other TMPDIR and HOME, is the
+    // one this process derives from the real passwd home (here stubbed for
+    // tests, tests/setup): computed, never written.
+    const realOs = await vi.importActual<typeof import('node:os')>('node:os')
+    expect((await childDefault).defaultDir).toBe(
+      defaultPortLeaseDir({ homedir: realOs.userInfo().homedir }),
+    )
     // This one boots while the other process's session is mid-boot.
     await midBoot(() => join(childRoot, 'run'))
     const here = await boot('here')
@@ -419,6 +448,10 @@ describe('concurrent SuperCollider sessions on one machine (#39)', () => {
     expect(scsynthPort).not.toBe(here.session.scsynthPort)
     const childPids = await pidsOf(join(childRoot, 'run'))
     for (const pid of Object.values(childPids)) if (pid) scPids.add(pid)
+    // One lease dir, both leases in it: the other process's names that process.
+    expect(
+      JSON.parse(await readFile(join(leaseDir, `udp-${scsynthPort}.lock`), 'utf8')),
+    ).toMatchObject({ pid: child.pid })
 
     // sclang's replies: evals interleaved across both processes, each answer its own.
     for (let round = 0; round < 5; round++) {
@@ -462,8 +495,15 @@ describe('concurrent SuperCollider sessions on one machine (#39)', () => {
     const statesHere = stateChanges(here.session)
     const disposed = nextFromChild(child, 'disposed')
     child.send({ type: 'dispose' })
-    await disposed
+    const { postLog: childLog } = await disposed
     await endChild(child)
+    // Neither got its port by A5's retry: the leases kept them apart, not a
+    // collision caught late. And each confirmed its own scsynth by lsof.
+    for (const log of [childLog, here.session.postLog(500)]) {
+      expect(
+        log.filter((line) => /could not take UDP port|lsof missing or unable/.test(line)),
+      ).toEqual([])
+    }
     expect(isPidAlive(childPids.scsynth as number)).toBe(false)
     expect(await hearsItself(here.session, 'here-after-there')).toBe(true)
     expect(statesHere).toEqual([])

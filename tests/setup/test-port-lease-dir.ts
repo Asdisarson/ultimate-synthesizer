@@ -1,24 +1,28 @@
 import { vi } from 'vitest'
 
 /**
- * Every vitest project's setup: sessions a test creates without a
- * `portLeaseDir` lease their scsynth ports in one dir shared by every test
- * run of this user — `usyn-test-port-leases` in the temp dir — never in the
- * user's own lease dir under their home (`defaultPortLeaseDir`, #40 review).
- * Shared, not per file: the integration files' sessions (and another
- * worktree's run) still see each other's leases. The derivation itself is
- * tested in port-lease.test.ts, which unmocks this.
+ * Every vitest project's setup: tests never lease ports in the user's own
+ * lease dir under their home (`defaultPortLeaseDir`, #40 review). The home
+ * dir the user database names (`os.userInfo().homedir`, all the default reads)
+ * is a shared temp dir here, `usyn-test-home` — so sessions a test creates
+ * without a `portLeaseDir` lease under `usyn-test-home`, one dir for every
+ * test file and every test run of this user (the integration files' sessions,
+ * and another worktree's run, still see each other's leases). Everything else
+ * userInfo says (the uid) is the real one.
  *
- * Code outside vitest's module graph — a forked child importing `dist`, the
- * smoke scripts — is not reached: it is given its lease dir explicitly, or
- * uses the real one by design.
+ * `node:os`, not port-lease.js: port-lease → file-lock → session → port-lease
+ * is a cycle, and a module in it that is mocked hands the cycle the real one
+ * while its factory runs. port-lease.test.ts unmocks this to test the real
+ * derivation. Code outside vitest's module graph — a forked child importing
+ * `dist` — is given its lease dir explicitly.
  */
-vi.mock('../../packages/sc-core/src/server/port-lease.js', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('../../packages/sc-core/src/server/port-lease.js')>()
+vi.mock('node:os', async (importOriginal) => {
+  const os = await importOriginal<typeof import('node:os')>()
   const { realpathSync } = await import('node:fs')
-  const { tmpdir } = await import('node:os')
-  const { join } = await import('node:path')
-  const testLeaseDir = join(realpathSync(tmpdir()), 'usyn-test-port-leases')
-  return { ...actual, defaultPortLeaseDir: () => testLeaseDir }
+  const homedir = `${realpathSync(os.tmpdir())}/usyn-test-home`
+  const userInfo = ((options?: { encoding: BufferEncoding }) => ({
+    ...os.userInfo(options as { encoding: BufferEncoding }),
+    homedir,
+  })) as typeof os.userInfo
+  return { ...os, default: { ...os, userInfo }, userInfo }
 })

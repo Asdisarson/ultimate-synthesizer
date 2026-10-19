@@ -15,9 +15,10 @@ import {
   preparePortLeaseDir,
 } from './port-lease.js'
 
-// The real defaultPortLeaseDir, which every other test file has mocked to a
-// temp dir (tests/setup/test-port-lease-dir.ts). Nothing here leases in it.
-vi.unmock('./port-lease.js')
+// The real home dir, which every other test file has stubbed to a temp dir
+// (tests/setup/test-port-lease-dir.ts): the default derivation is tested on
+// it. Nothing here leases in the default dir — only in dirs of the test's own.
+vi.unmock('node:os')
 
 /**
  * Port leases on a temp lease dir, CI-safe (no SC). "Another session" is a
@@ -180,6 +181,7 @@ describe('the lease dir: one per user, private, refused unless it still is (#40)
     vi.stubEnv('HOME', join(dir, 'another-home'))
     expect(defaultPortLeaseDir()).toBe(first)
     expect(first.startsWith(`${userInfo().homedir}/`)).toBe(true)
+    expect(userInfo().homedir).not.toMatch(/usyn-test-home/) // the real one: unmocked here
   })
 
   it('sits where no other local user can create it first: no dir on its way is writable by others (#40 review)', async () => {
