@@ -1,5 +1,6 @@
 import { createSocket } from 'node:dgram'
-import { tmpdir, userInfo } from 'node:os'
+import { lstat, mkdir } from 'node:fs/promises'
+import { userInfo } from 'node:os'
 import { join } from 'node:path'
 import { holdFileLock } from '../util/file-lock.js'
 
@@ -13,12 +14,13 @@ import { holdFileLock } from '../util/file-lock.js'
  * it (sc-reply-facts, and #39's probes).
  *
  * A lease closes the window between sessions: a lock file per port in a
- * per-user dir every session shares (util/file-lock.ts holdFileLock), taken
- * before the port is probed and kept until the session is disposed. Another
- * session skips a leased port even while nothing is bound to it yet. A lease
- * whose process is gone is taken over. Processes that are not sessions don't
- * take leases: the bind probe still skips a port they hold, and the bootstrap
- * never quits or adopts a scsynth it didn't start (bootstrap.ts).
+ * per-user dir every session shares (defaultPortLeaseDir; util/file-lock.ts
+ * holdFileLock), taken before the port is probed and kept until the session
+ * is disposed. Another session skips a leased port even while nothing is
+ * bound to it yet. A lease whose process is gone is taken over. Processes that
+ * are not sessions don't take leases: the bind probe still skips a port they
+ * hold, and the bootstrap never quits or adopts a scsynth it didn't start
+ * (bootstrap.ts).
  */
 
 export interface PortLease {
@@ -33,12 +35,43 @@ const SCLANG_DEFAULT_PORT = 57120
 /**
  * Where the sessions of this user record their ports: one dir for every
  * session — the app, each headless MCP, a hermetic app instance, a test run —
- * whatever support or run dir it uses. Under the per-user temp dir (macOS
- * gives every user their own), with the uid in the name for systems whose
- * temp dir is shared.
+ * whatever support or run dir it uses, and whatever TMPDIR it was started
+ * with (#40: a sandboxed agent's TMPDIR is not the app's, and sessions in two
+ * temp dirs never saw each other's leases). Named for the uid alone, in /tmp,
+ * which every local user can write — so preparePortLeaseDir creates it
+ * private and refuses it unless it still is.
  */
 export function defaultPortLeaseDir(): string {
-  return join(tmpdir(), `ultimate-synthesizer-${userInfo().uid}`, 'port-leases')
+  return `/tmp/usyn-leases-${userInfo().uid}`
+}
+
+/**
+ * Make `dir` ready for leases, on every use: created if missing (mode 0700),
+ * then refused — fail closed — unless it is a real dir (not a symlink), owned
+ * by `uid` (ours), with no group or other permission bits. Its parent may be
+ * shared (/tmp): another local user can create the name first, as a symlink or
+ * a dir of their own, to read or plant leases and so steer which port a
+ * session's scsynth gets. The lease files inside it are created O_EXCL, 0600.
+ */
+export async function preparePortLeaseDir(dir: string, uid = userInfo().uid): Promise<void> {
+  // Whatever is there already (or fails to be made), lstat below judges it.
+  await mkdir(dir, { recursive: true, mode: 0o700 }).catch(() => {})
+  const refuse = (why: string) =>
+    new Error(
+      `port lease dir ${dir} ${why}: refusing to use it, as another local user could read or plant leases there. Remove it and boot again.`,
+    )
+  let info: Awaited<ReturnType<typeof lstat>>
+  try {
+    info = await lstat(dir)
+  } catch (err) {
+    throw refuse(`could not be created (${err instanceof Error ? err.message : String(err)})`)
+  }
+  if (info.isSymbolicLink()) throw refuse('is a symlink')
+  if (!info.isDirectory()) throw refuse('is not a directory')
+  if (info.uid !== uid) throw refuse(`is owned by uid ${info.uid}, not ${uid}`)
+  if ((info.mode & 0o077) !== 0) {
+    throw refuse(`is open to group or others (mode ${(info.mode & 0o777).toString(8)})`)
+  }
 }
 
 function lockPath(dir: string, port: number): string {
@@ -50,6 +83,7 @@ function lockPath(dir: string, port: number): string {
  * not probed — the caller vouches for whatever is bound to it.
  */
 export async function leaseUdpPort(port: number, dir: string): Promise<PortLease> {
+  await preparePortLeaseDir(dir)
   const result = await holdFileLock(lockPath(dir, port))
   if ('held' in result) return { port, release: result.held.release }
   const who = result.heldBy.pid === undefined ? 'a process starting up' : `pid ${result.heldBy.pid}`
@@ -66,6 +100,7 @@ export async function leaseFreeUdpPort(
   end: number,
   dir: string,
 ): Promise<PortLease> {
+  await preparePortLeaseDir(dir)
   for (let port = start; port <= end; port++) {
     if (port === SCLANG_DEFAULT_PORT) continue
     const result = await holdFileLock(lockPath(dir, port))

@@ -1,11 +1,18 @@
 import { spawnSync } from 'node:child_process'
 import { createSocket, type Socket } from 'node:dgram'
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { chmod, mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { holdFileLock } from '../util/file-lock.js'
-import { isUdpPortFree, leaseFreeUdpPort, leaseUdpPort, type PortLease } from './port-lease.js'
+import {
+  defaultPortLeaseDir,
+  isUdpPortFree,
+  leaseFreeUdpPort,
+  leaseUdpPort,
+  type PortLease,
+  preparePortLeaseDir,
+} from './port-lease.js'
 
 /**
  * Port leases on a temp lease dir, CI-safe (no SC). "Another session" is a
@@ -136,5 +143,67 @@ describe('leaseUdpPort (a port the caller chose)', () => {
     const taken = await leaseUdpPort(START, dir)
     leases.push(taken)
     expect(taken.port).toBe(START)
+  })
+})
+
+describe('the lease dir: one per uid, private, refused unless it still is (#40)', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  it('is the same dir whatever TMPDIR a session was started with', () => {
+    vi.stubEnv('TMPDIR', join(dir, 'one-tmp'))
+    const first = defaultPortLeaseDir()
+    vi.stubEnv('TMPDIR', join(dir, 'another-tmp'))
+    expect(defaultPortLeaseDir()).toBe(first)
+    expect(first).toBe(`/tmp/usyn-leases-${userInfo().uid}`)
+  })
+
+  it('creates a missing lease dir with mode 0700', async () => {
+    const fresh = join(dir, 'fresh', 'leases')
+    leases.push(await leaseFreeUdpPort(START, END, fresh))
+    expect((await stat(fresh)).mode & 0o777).toBe(0o700)
+  })
+
+  /** Leasing either way into `leaseDir` is refused, matching `why`, and leaves no lease behind. */
+  async function expectRefused(leaseDir: string, why: RegExp): Promise<void> {
+    await expect(leaseFreeUdpPort(START, END, leaseDir)).rejects.toThrow(why)
+    await expect(leaseUdpPort(START, leaseDir)).rejects.toThrow(why)
+  }
+
+  it('refuses a symlink, even to a private dir of ours, and leases nothing through it', async () => {
+    const target = await mkdtemp(join(tmpdir(), 'usyn-lease-target-'))
+    try {
+      const link = join(dir, 'planted-link')
+      await symlink(target, link)
+      await expectRefused(link, /port lease dir .*planted-link is a symlink: refusing to use it/)
+      expect(await readdir(target)).toEqual([])
+    } finally {
+      await rm(target, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses something that is not a directory', async () => {
+    const file = join(dir, 'a-file')
+    await writeFile(file, 'not a dir')
+    await expectRefused(file, /port lease dir .*a-file is not a directory: refusing/)
+  })
+
+  it('refuses a dir open to group or others, and leases nothing in it', async () => {
+    const open = join(dir, 'open')
+    await mkdir(open)
+    await chmod(open, 0o755)
+    await expectRefused(open, /port lease dir .*open is open to group or others \(mode 755\)/)
+    expect(await readdir(open)).toEqual([])
+  })
+
+  it('refuses a dir another uid owns', async () => {
+    const theirs = join(dir, 'theirs')
+    await mkdir(theirs, { mode: 0o700 })
+    const uid = userInfo().uid
+    await expect(preparePortLeaseDir(theirs, uid + 1)).rejects.toThrow(
+      new RegExp(`port lease dir .*theirs is owned by uid ${uid}, not ${uid + 1}: refusing`),
+    )
+    await expect(preparePortLeaseDir(theirs, uid)).resolves.toBeUndefined()
   })
 })

@@ -11,8 +11,8 @@ import { decodePacket } from './osc/decode.js'
 import { encodePacket } from './osc/encode.js'
 import { type DecodedMessage, isDecodedBundle, type OscMessage } from './osc/types.js'
 import { OscUdpPort } from './osc/udp.js'
+import { leaseUdpPort } from './server/port-lease.js'
 import { isPidAlive, ScSession, type SessionState } from './session.js'
-import { holdFileLock } from './util/file-lock.js'
 
 /**
  * sclang→Node authentication against the real ScSession, CI-safe (no SC).
@@ -1188,9 +1188,9 @@ describe('ScSession owns its scsynth port and its run dir (#39)', () => {
   it('refuses a scsynth port another live session holds — before it starts sclang', async () => {
     const scsynth = await new FakeScsynth().open()
     cleanups.push(() => scsynth.socket.close())
-    const other = await holdFileLock(leasePath(scsynth.port))
-    if (!('held' in other)) throw new Error('could not take the other session’s lease')
-    cleanups.push(() => other.held.release())
+    // Taken the way a session takes it: in a lease dir that is private (#40).
+    const other = await leaseUdpPort(scsynth.port, portLeaseDir())
+    cleanups.push(() => other.release())
     const posts: string[] = []
     const created = ScSession.create(
       {
