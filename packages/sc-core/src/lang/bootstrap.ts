@@ -46,10 +46,11 @@ import { escapeScString } from './eval-protocol.js'
  *
  * Other sessions on the machine (#39): sclang boots the scsynth on the port
  * the session leased, and touches no other. It skips Server:boot's ping — which
- * /quits any scsynth already answering on the port — and never adopts one: if
- * the scsynth it started ends before the boot is done (it can't bind a port
- * someone holds), it sends /usyn/bootfailed instead of /usyn/ready, and once
- * that process is gone nothing sends /quit to the port again.
+ * /quits any scsynth already answering on the port — and never adopts one: it
+ * asks the port nothing until the scsynth it started holds it (#40), and if
+ * that scsynth ends before the boot is done (it can't bind a port someone
+ * holds), it sends /usyn/bootfailed instead of /usyn/ready, and once that
+ * process is gone nothing sends /quit to the port again.
  */
 export interface BootstrapParams {
   readonly nodePort: number
@@ -229,7 +230,31 @@ s.addDependant({ |server, what| if(what == \\serverRunning and: { ~usynStarted =
 // session's scsynth (#39). This boots our own scsynth and nothing else.
 s.statusWatcher.serverBooting = true;
 s.statusWatcher.doWhenBooted({ s.statusWatcher.serverBooting = false; s.bootInit }, onFailure: false);
-s.bootServerApp({ s.statusWatcher.startAliveThread });
+
+// Only our own scsynth's answers boot this server (#40). It binds the port
+// only once its plugins are loaded, and anything that took the port meanwhile
+// answers /status just as well — sclang would hand it its boot (the default
+// defs, the node tree, ours), then report it ready. So nothing is sent to the
+// port — the status watcher, the one thing that asks it, doesn't start — until
+// lsof finds the port open in our scsynth's own process; if that process ends
+// first, the boot failed. With no lsof installed this can't be told: that is
+// posted, and the watcher starts at once, as before.
+~usynLsof = ["/usr/sbin/lsof", "/usr/bin/lsof"].detect { |path| File.exists(path) };
+~usynHoldsPort = {
+  ("% -nP -w -a -p % -iUDP:% >/dev/null 2>&1".format(~usynLsof, s.pid, s.addr.port)).systemCmd == 0
+};
+~usynWatchOwnPort = {
+  if(~usynLsof.isNil) {
+    "[usyn] no lsof: can't confirm the scsynth on port % is the one this boot started".format(s.addr.port).warn;
+    s.statusWatcher.startAliveThread;
+  } {
+    fork {
+      while { s.pid.notNil and: { ~usynHoldsPort.value.not } } { 0.1.wait };
+      if(s.pid.isNil) { ~usynBootFailed.value } { s.statusWatcher.startAliveThread };
+    };
+  };
+};
+s.bootServerApp(~usynWatchOwnPort);
 ~usynStarted = true;
 // On record in Node before the boot is done: a sclang that dies before ready
 // must not leave this scsynth running unrecorded (#40).

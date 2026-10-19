@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
 import { createSocket, type Socket } from 'node:dgram'
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { mkdir, mkdtemp, open, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -74,6 +75,43 @@ async function parkingPluginsDir(): Promise<string> {
   await mkdir(plugins)
   await execFileAsync('mkfifo', [join(plugins, `park${PLUGIN_EXTENSION}`)])
   return plugins
+}
+
+/**
+ * Let the scsynth `pid` parked on `plugins`' FIFO go on: open the FIFO's other
+ * end and close it again, so the read there finds nothing and that plugin's
+ * load fails — as often as scsynth opens it (it does more than once), until
+ * that scsynth has ended or holds `port`. Non-blocking: with no reader
+ * waiting, the open fails (ENXIO) and is tried again.
+ */
+async function releaseParked(
+  plugins: string,
+  pid: number,
+  port: number,
+  timeoutMs = 30_000,
+): Promise<void> {
+  const fifo = join(plugins, `park${PLUGIN_EXTENSION}`)
+  const deadline = Date.now() + timeoutMs
+  while (isPidAlive(pid) && !(await holdsUdpPort(pid, port))) {
+    if (Date.now() > deadline) throw new Error(`scsynth ${pid} still parked after ${timeoutMs}ms`)
+    try {
+      const writer = await open(fifo, constants.O_WRONLY | constants.O_NONBLOCK)
+      await writer.close()
+    } catch {
+      /* ENXIO: no reader waiting at this instant */
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+}
+
+/** Whether `pid` has UDP `port` open. Only that port: scsynth also inherits sclang's own socket. */
+async function holdsUdpPort(pid: number, port: number): Promise<boolean> {
+  try {
+    await execFileAsync('lsof', ['-nP', '-w', '-a', '-p', String(pid), `-iUDP:${port}`])
+    return true
+  } catch {
+    return false
+  }
 }
 
 /** pids.json in `runDir` once it names a scsynth — reply-driven: sclang's /usyn/scsynthpid wrote it. */
@@ -162,6 +200,39 @@ describe.skipIf(process.env.SC_INTEGRATION !== '1')('ScSession before /usyn/read
     killQuietly(pids.sclang)
 
     await expect(created).rejects.toThrow(/sclang exited/)
+    expect(await goneSoon(pids.scsynth)).toBe(true)
+  })
+
+  it('B2: sends nothing to whatever takes its port while its own scsynth is still starting — so never adopts it', async () => {
+    const runDir = join(root, 'run')
+    const port = await freeUdpPort()
+    const plugins = await parkingPluginsDir()
+    const created = ScSession.create(
+      {
+        runDir,
+        audioDir: join(root, 'audio'),
+        portLeaseDir: join(root, 'leases'),
+        scsynthPort: port, // explicit: no retry on another port muddies the outcome
+        ugenPluginsDir: plugins,
+        bootTimeoutMs: 90_000,
+      },
+      (booting) => sessions.push(booting),
+    )
+    created.catch(() => {})
+    const pids = await recordedScsynth(runDir)
+    // Our scsynth is parked before its bind; something else takes the port, ready to answer.
+    const received = await standIn(port)
+    // The window held open: sclang's status watcher asks every 0.7 s, so 3 s
+    // with nothing asked means nothing will be while ours is still starting.
+    for (const until = Date.now() + 3000; received.length === 0 && Date.now() < until; ) {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    // Ours goes on, finds the port taken and ends: the race, played out in order.
+    await releaseParked(plugins, pids.scsynth, port)
+
+    await expect(created).rejects.toThrow(new RegExp(`scsynth could not take UDP port ${port}`))
+    // Never asked, so never taken for ours: no /status, no defs, no node tree, no /quit.
+    expect(received).toEqual([])
     expect(await goneSoon(pids.scsynth)).toBe(true)
   })
 })

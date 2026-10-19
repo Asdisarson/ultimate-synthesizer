@@ -217,6 +217,27 @@ describe('buildBootstrap: never quits or adopts a scsynth it did not start (#39)
     )
   })
 
+  it('asks the port nothing until its own scsynth holds it, and fails the boot if that scsynth ends first (#40)', () => {
+    // The status watcher is the one thing that asks the port; it starts from the gate alone.
+    expect(statements).toContain('s.bootServerApp(~usynWatchOwnPort);')
+    expect(statements.split('startAliveThread').length - 1).toBe(2)
+    const gate = sclangFunction(statements, '~usynWatchOwnPort')
+    expect(gate).toMatch(
+      /while \{ s\.pid\.notNil and: \{ ~usynHoldsPort\.value\.not \} \} \{ 0\.1\.wait \};\s*if\(s\.pid\.isNil\) \{ ~usynBootFailed\.value \} \{ s\.statusWatcher\.startAliveThread \};/,
+    )
+    // Without lsof it can't be told: the watcher starts at once, and says so.
+    expect(gate).toMatch(
+      /if\(~usynLsof\.isNil\) \{[^}]*\.warn;\s*s\.statusWatcher\.startAliveThread;/,
+    )
+    // "Holds it": the port open in our scsynth's own process, not in any process.
+    expect(sclangFunction(statements, '~usynHoldsPort')).toContain(
+      '("% -nP -w -a -p % -iUDP:% >/dev/null 2>&1".format(~usynLsof, s.pid, s.addr.port)).systemCmd == 0',
+    )
+    expect(statements).toContain(
+      '~usynLsof = ["/usr/sbin/lsof", "/usr/bin/lsof"].detect { |path| File.exists(path) };',
+    )
+  })
+
   it('reports the pid of the scsynth it started right after starting it — before anything answers (#40)', () => {
     const started = statements.indexOf('s.bootServerApp(')
     const report = statements.indexOf(
