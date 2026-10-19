@@ -80,8 +80,8 @@
  *                  recorded (the app, its tree, pids.json's SC) is gone with none
  *                  SIGKILLed, and the sclang and scsynth pids.json named are gone.
  *   quit-mid-boot  The quit lands once sclang and scsynth exist but before ready.
- *                  The boot is aborted, not waited for: pids.json (written at
- *                  ready) never appears, and no sclang/scsynth survives.
+ *                  The boot is aborted, not waited for: main never logs that
+ *                  the session reached ready, and no sclang/scsynth survives.
  *
  * Every launch goes through scripts/app-instance.mjs — the same code the run-app
  * skill uses. drive and quit-mid-boot send their SIGTERM themselves, the moment
@@ -105,7 +105,7 @@
  * Run: npm run build && npm run smoke:app [-- --require-user-instance]
  */
 import { execFile } from 'node:child_process'
-import { existsSync, watch } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -164,6 +164,11 @@ const NAVIGATION_SETTLE_MS = 1_000
 /** Not the default octave (4), so the file can only hold it if the change was saved. */
 const FLUSH_OCTAVE = 6
 const QUIT_MID_BOOT_LINE = '[usyn] quit while SC was booting; aborting the boot'
+/**
+ * Main logs it when a session reaches ready (instrument-host.ts SESSION_READY_LINE) —
+ * the session's own reply-driven ready, even one the host then refuses.
+ */
+const SESSION_READY_LINE = '[usyn] SC session ready'
 /** Musical typing's voice source (renderer input/use-musical-typing.ts). */
 const TYPING_SOURCE = 'typing'
 /** The header's session pill label at data-state "ready" (Header.tsx SESSION_LABELS). */
@@ -356,18 +361,6 @@ async function controlClient(lockfile) {
         ws.send(JSON.stringify({ id, method, params }))
       }),
     close: () => ws.close(),
-  }
-}
-
-/** Has `name` appeared in `dir` since now? Watched (fs events), and checked on every ask. */
-function watchForFile(dir, name) {
-  let seen = existsSync(join(dir, name))
-  const watcher = watch(dir, (_event, filename) => {
-    if (filename === name) seen = true
-  })
-  return {
-    seen: () => seen || existsSync(join(dir, name)),
-    close: () => watcher.close(),
   }
 }
 
@@ -1699,6 +1692,12 @@ async function autoBoot(instance) {
     pill === READY_LABEL && waited !== null && state?.sessionState === 'ready' && state.booted,
     `session pill ${JSON.stringify(pill)}, wait-text ${waited} ms, state ${JSON.stringify(state)}`,
   )
+  // The positive control for quit-mid-boot, which proves "never ready" by this line's absence.
+  driveCheck(
+    `auto-boot: main logged "${SESSION_READY_LINE}" at ready`,
+    (await appLog(instance)).includes(SESSION_READY_LINE),
+    SESSION_READY_LINE,
+  )
 
   const pids = await recordPidsFile(instance)
   driveCheck(
@@ -1913,8 +1912,7 @@ async function presetsRelaunch(instance) {
 }
 
 async function quitMidBoot(instance) {
-  const { app, child, paths } = instance
-  const { runDir } = paths
+  const { app, child } = instance
 
   phase = 'quit-mid-boot: wait for sclang and scsynth'
   const deadline = Date.now() + BOOT_DEADLINE_MS
@@ -1932,36 +1930,36 @@ async function quitMidBoot(instance) {
     throw new Error(`sclang (${sclang}) and scsynth (${scsynth}) never both appeared`)
   }
 
-  // pids.json is written at ready: if it appears after this point, the quit waited for the boot.
-  const reachedReady = watchForFile(runDir, 'pids.json')
+  // Ready is judged by main's SESSION_READY_LINE, not pids.json: #40 writes that at sclang's
+  // spawn and again for the pre-ready scsynth pid, so it exists long before ready.
   const state = await app.eval(`window.usyn.invoke('sc:getState')`)
-  const midBoot = state?.sessionState === 'booting' && !reachedReady.seen()
+  const readyBeforeQuit = (await appLog(instance)).includes(SESSION_READY_LINE)
   driveCheck(
     'quit-mid-boot: quitting with sclang and scsynth up, SC not yet ready',
-    midBoot,
-    `sclang ${sclang}, scsynth ${scsynth}, state ${state?.sessionState}`,
+    state?.sessionState === 'booting' && !readyBeforeQuit,
+    `sclang ${sclang}, scsynth ${scsynth}, state ${state?.sessionState}, ready line ${readyBeforeQuit ? 'logged' : 'absent'}`,
   )
 
   // SIGTERM now, not via app-instance's teardown: its recording first would give
   // the boot time to reach ready. The scenario then polls sclang and scsynth
   // until gone (checkTornDown).
   phase = 'quit-mid-boot: quit'
-  try {
-    instance.exit = await quit(instance)
-    driveCheck(
-      'quit-mid-boot: main saw the quit land mid-boot',
-      (await appLog(instance)).includes(QUIT_MID_BOOT_LINE),
-      QUIT_MID_BOOT_LINE,
-    )
-    // A quit that waits for the boot lets it write pids.json at ready (and remove it at dispose).
-    driveCheck(
-      'quit-mid-boot: the boot was aborted, not waited for — SC never reached ready',
-      !reachedReady.seen(),
-      reachedReady.seen() ? 'pids.json appeared after the quit' : 'no pids.json',
-    )
-  } finally {
-    reachedReady.close()
-  }
+  instance.exit = await quit(instance)
+  // Complete now the app has exited.
+  const log = await appLog(instance)
+  driveCheck(
+    'quit-mid-boot: main saw the quit land mid-boot',
+    log.includes(QUIT_MID_BOOT_LINE),
+    QUIT_MID_BOOT_LINE,
+  )
+  // A quit that waits for the boot lets the session reach ready, and main logs it.
+  driveCheck(
+    'quit-mid-boot: the boot was aborted, not waited for — SC never reached ready',
+    !log.includes(SESSION_READY_LINE),
+    log.includes(SESSION_READY_LINE)
+      ? `"${SESSION_READY_LINE}" logged by the quit`
+      : `no "${SESSION_READY_LINE}"`,
+  )
 }
 
 await scenario('drive', { autoBoot: false }, drive)

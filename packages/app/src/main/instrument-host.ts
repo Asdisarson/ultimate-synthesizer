@@ -19,6 +19,9 @@ import {
 import type { EngineCommandInput, EngineId } from '@usyn/sc-core/engines'
 import type { AppUiState, CommandOrigin, IpcEvent, UiSnapshot } from '../shared/ipc-contract.js'
 
+/** Logged (stderr) whenever a session the host wired reaches ready. app-smoke mirrors it. */
+export const SESSION_READY_LINE = '[usyn] SC session ready'
+
 interface InstrumentHostEvents {
   event: (event: IpcEvent) => void
 }
@@ -362,7 +365,13 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     session.on('post', (line) => this.#post(line))
     session.on('status', (status) => this.emit('event', { kind: 'status', status }))
     session.on('meter', (meter) => this.emit('event', { kind: 'meter', meter }))
-    session.on('state', () => this.#emitState())
+    session.on('state', (state) => {
+      // To main's log, from the session's own reply-driven ready — even one
+      // the host then refuses (a quit landed): app-smoke's quit-mid-boot
+      // proves the quit aborted the boot by this line's absence.
+      if (state === 'ready') console.error(SESSION_READY_LINE)
+      this.#emitState()
+    })
   }
 
   #emitState(): void {
