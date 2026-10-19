@@ -98,17 +98,17 @@ export function checkPresetName(
         : `“${name}” looks like the factory preset “${factory.name}” — pick another name`,
     }
   }
-  const lookalike = userNames.find(
-    (candidate) => looksAlike(candidate, name) && !sameName(candidate, name),
-  )
+  const existing = userNames.find((candidate) => sameName(candidate, name))
+  if (existing) return { kind: 'replace', name, existing }
+  // A new name only: saving over a preset adds no lookalike (#41 review).
+  const lookalike = userNames.find((candidate) => looksAlike(candidate, name))
   if (lookalike) {
     return {
       kind: 'invalid',
       message: `“${name}” looks like your preset “${lookalike}” — pick another name`,
     }
   }
-  const existing = userNames.find((candidate) => sameName(candidate, name))
-  return existing ? { kind: 'replace', name, existing } : { kind: 'new', name }
+  return { kind: 'new', name }
 }
 
 /** The command picking a preset sends to main (null: Init). */

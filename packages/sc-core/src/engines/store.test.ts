@@ -1563,3 +1563,77 @@ describe('a store stalled past the stale age while it held the lock (#41 review)
     expect(state.engines.fm?.params.index).toBe(9)
   })
 })
+
+describe('a slot naming a user preset whose canonical name is a factory one (#41 review)', () => {
+  it.each([
+    ['a braille blank for the space (saved before #41 review)', 'Acid\u{2800}Bass'],
+    ['a trailing zero-width space (saved before #41)', 'Acid Bass\u{200b}'],
+    ['a combining grapheme joiner', 'Acid Ba\u{034f}ss'],
+  ])(
+    '%s: the slot follows the renamed user preset, never the factory one',
+    async (_why, stored) => {
+      await writeJson(PRESETS_FILE, {
+        version: 1,
+        user: {
+          subtractive: [{ name: stored, params: { cutoff: 600 }, updatedAt: NOW.toISOString() }],
+        },
+      })
+      await writeJson(STATE_FILE, {
+        version: 1,
+        engines: { subtractive: { params: { cutoff: 600 }, preset: stored } },
+      })
+      const store = await open()
+      expect(userNames(store)).toEqual(['Acid Bass (user)'])
+      expect(store.status('subtractive')).toEqual({
+        name: 'Acid Bass (user)',
+        factory: false,
+        dirty: false,
+      })
+      store.setParams('subtractive', { cutoff: 900 })
+      await store.dispose()
+      const next = await open()
+      expect(next.status('subtractive')).toEqual({
+        name: 'Acid Bass (user)',
+        factory: false,
+        dirty: true,
+      })
+    },
+  )
+
+  it('a slot naming the factory preset by its own name still loads the factory one beside a renamed lookalike', async () => {
+    await writeJson(PRESETS_FILE, {
+      version: 1,
+      user: {
+        subtractive: [
+          { name: 'Acid\u{2800}Bass', params: { cutoff: 600 }, updatedAt: NOW.toISOString() },
+        ],
+      },
+    })
+    await writeJson(STATE_FILE, {
+      version: 1,
+      engines: { subtractive: { params: {}, preset: 'Acid Bass' } },
+    })
+    expect((await open()).status('subtractive')).toMatchObject({ name: 'Acid Bass', factory: true })
+  })
+})
+
+describe('saving over a preset that a stored lookalike sits beside (#41 review)', () => {
+  it('is allowed: overwriting makes no new lookalike — only a new name that looks like another is refused', async () => {
+    await writeJson(PRESETS_FILE, {
+      version: 1,
+      user: {
+        fm: [
+          { name: 'Bell Pad', params: { index: 2 }, updatedAt: NOW.toISOString() },
+          { name: 'BeIl Pad', params: { index: 3 }, updatedAt: NOW.toISOString() },
+        ],
+      },
+    })
+    const store = await open()
+    store.loadPreset('fm', 'Bell Pad')
+    store.setParams('fm', { index: 5 })
+    expect(() => store.savePreset('fm', 'Bell Pad')).not.toThrow()
+    expect(() => store.savePreset('fm', 'beil pad')).not.toThrow()
+    expect(() => store.savePreset('fm', 'Be1l Pad')).toThrow(/looks like your preset/)
+    expect(userNames(store, 'fm')).toEqual(['Bell Pad', 'beil pad'])
+  })
+})

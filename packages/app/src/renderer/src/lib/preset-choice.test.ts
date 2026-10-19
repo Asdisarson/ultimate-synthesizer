@@ -108,6 +108,12 @@ describe('checkPresetName', () => {
     })
     // The preset itself, in another case, is a replace, as before.
     expect(checkPresetName(fm, 'NIGHT BELL', ['Night Bell'])).toMatchObject({ kind: 'replace' })
+    // Even beside a lookalike stored before the rule: overwriting adds no name.
+    expect(checkPresetName(fm, 'Night Bell', ['Night BeIl', 'Night Bell'])).toEqual({
+      kind: 'replace',
+      name: 'Night Bell',
+      existing: 'Night Bell',
+    })
   })
 
   it('an empty, too long or multi-line name is refused with the reason', () => {

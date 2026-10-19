@@ -501,10 +501,13 @@ export class EngineStore {
           : `'${clean}' looks like ${engine}'s factory preset '${factory.name}' — save under another name`,
       )
     }
-    // A lookalike of another user preset would pass for it in the list (#41 review).
-    const lookalike = this.#user[engine].find(
-      (other) => looksAlike(other.name, clean) && !sameName(other.name, clean),
-    )
+    const replaced = this.#user[engine].find((candidate) => sameName(candidate.name, clean))
+    // A new name that looks like another user preset would pass for it in the
+    // list (#41 review). Saving over a preset adds no name, so it is never
+    // refused — not even beside a lookalike stored before this rule.
+    const lookalike = replaced
+      ? undefined
+      : this.#user[engine].find((other) => looksAlike(other.name, clean))
     if (lookalike) {
       throw new Error(
         `'${clean}' looks like your preset '${lookalike.name}' — save over it under that name, or pick another`,
@@ -512,7 +515,6 @@ export class EngineStore {
     }
     this.#assertPresetsWritable()
     const slot = this.#slot(engine)
-    const replaced = this.#user[engine].find((candidate) => sameName(candidate.name, clean))
     const preset: UserPreset = {
       name: clean,
       params: { ...slot.params },
@@ -802,9 +804,12 @@ function normalizeSlots(
 
 /**
  * A stored current-preset name, as the preset's own name — or null when it no
- * longer exists. A factory preset first, as ever; then a user preset the load
- * renamed (a lookalike of a factory name, a twin of another name), found by
- * the name it was stored under; then a user preset of that name.
+ * longer exists. A factory preset named exactly (a factory load stores its
+ * own name); then a user preset the load renamed (a lookalike of a factory
+ * name, a twin of another name), found by the name it was stored under — so
+ * "Acid" + U+2800 + "Bass", whose canonical name is the factory's, follows
+ * its user preset to "Acid Bass (user)"; then a factory preset, and last a
+ * user preset, of that name in any case.
  */
 function knownPreset(
   engine: EngineDef,
@@ -814,9 +819,11 @@ function knownPreset(
 ): string | null {
   if (name === null) return null
   const stored = name.trim()
+  const factory = factoryPreset(engine, name)
+  if (factory?.name === stored) return factory.name
   return (
-    factoryPreset(engine, name)?.name ??
     renames.get(stored) ??
+    factory?.name ??
     user.find((preset) => sameName(preset.name, name))?.name ??
     null
   )
