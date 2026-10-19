@@ -1795,7 +1795,6 @@ async function autoBoot(instance) {
   await driveRendererCrash(instance)
 }
 
-/** Quit once sclang and scsynth exist but SC is not ready: the boot is aborted, nothing leaks. */
 /**
  * #30's acceptance — "save-as → relaunch → the preset and last values are
  * restored": on FM, Save as… a typed name (real keys, Enter), then turn Index
@@ -1911,6 +1910,7 @@ async function presetsRelaunch(instance) {
   )
 }
 
+/** Quit once sclang and scsynth exist but SC is not ready: the boot is aborted, nothing leaks. */
 async function quitMidBoot(instance) {
   const { app, child } = instance
 
