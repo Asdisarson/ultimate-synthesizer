@@ -12,6 +12,8 @@
  *   Enter saves, Esc cancels. A user preset's name asks to replace it first;
  *   a factory name or a bad one is refused inline.
  * - Delete asks once more, inline, before it deletes.
+ * - Esc cancels the replace and delete confirms too, as the topmost Escape
+ *   layer (use-dismiss-layer.ts), so it never closes the Code drawer behind.
  *
  * Keys: the select lets go of focus after a pick (takePick), and musical
  * typing swallows its type-ahead keys while it has focus. The name field is a
@@ -35,6 +37,7 @@ import {
   takePick,
 } from '../lib/preset-choice.js'
 import { ChevronIcon } from './icons.js'
+import { useDismissLayer } from './use-dismiss-layer.js'
 
 export interface PresetActions {
   /** Load `name`, or Init (null). */
@@ -67,6 +70,11 @@ export function PresetBar({
   useLayoutEffect(() => {
     if (naming) nameField.current?.focus({ preventScroll: true })
   }, [naming])
+  // A replace or delete confirm is an Escape layer (#41): no control in it has
+  // focus once the button that opened it is gone, so Esc reaches the window —
+  // where the topmost layer, this one, takes it before the Code drawer.
+  const confirming = mode.kind === 'replace' || mode.kind === 'delete'
+  useDismissLayer(confirming, () => setMode(IDLE))
   const [busy, setBusy] = useState(false)
   /** Main refused the last action: why, until the next one. */
   const [failure, setFailure] = useState<string | null>(null)
