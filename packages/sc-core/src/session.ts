@@ -81,6 +81,13 @@ export interface ScSessionOptions {
    * (`ugenPluginsDirFor`). No Extensions dir or SC_PLUGIN_PATH dir is loaded.
    */
   readonly ugenPluginsDir?: string
+  /**
+   * Picks sclang's `-u` port, afresh on every (re)boot. Default: the first free
+   * port in 57200..57230, never 57120 (findFreeLangPort). A test that plays
+   * sclang binds its own socket to port 0 and returns the port it got: held all
+   * along, so no other process can take it between the pick and the bind.
+   */
+  readonly langPort?: () => Promise<number>
   readonly bootTimeoutMs?: number
   /**
    * Where engine state and user presets live (`state.json`, `presets.json` —
@@ -251,6 +258,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
   /** See ScSessionOptions.stateDir — carried, never touched by the session. */
   readonly stateDir: string
   readonly portLeaseDir: string
+  readonly #pickLangPort: () => Promise<number>
 
   private constructor(opts: ScSessionOptions) {
     super()
@@ -272,6 +280,8 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     this.#requestedScsynthPort = opts.scsynthPort
     this.stateDir = opts.stateDir ?? defaultStateDir()
     this.portLeaseDir = opts.portLeaseDir ?? defaultPortLeaseDir()
+    this.#pickLangPort =
+      opts.langPort ?? (() => findFreeLangPort(SCLANG_PORT_SCAN_START, SCLANG_PORT_SCAN_END))
   }
 
   /**
@@ -624,7 +634,10 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     await this.#leaseScsynthPort()
     this.#token = randomUUID()
     this.#langPort = null
-    this.#requestedLangPort = await findFreeLangPort(SCLANG_PORT_SCAN_START, SCLANG_PORT_SCAN_END)
+    this.#requestedLangPort = await this.#pickLangPort()
+    if (this.#requestedLangPort === SCLANG_DEFAULT_PORT) {
+      throw new Error(`sclang must never be told to bind UDP ${SCLANG_DEFAULT_PORT}`)
+    }
     if (!this.#udpWired) {
       // Once per session, not per boot — crash-reboots must not stack listeners.
       this.#udpWired = true

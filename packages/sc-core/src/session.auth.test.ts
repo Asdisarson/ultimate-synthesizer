@@ -74,6 +74,12 @@ interface Spawned {
   readonly pid: number
   /** The -u port the session told "sclang" to bind. */
   readonly requestedPort: number
+  /**
+   * The socket on `requestedPort`, bound (to port 0) before "sclang" started and
+   * handed to the session as its pick: no other process can take the port. It
+   * plays sclang — or, where sclang fell back to another port, the squatter.
+   */
+  readonly lang: Peer
   readonly token: string
   /** Node's session socket, as written into the bootstrap. */
   readonly nodePort: number
@@ -151,8 +157,9 @@ class Peer {
     })
   }
 
-  /** Bind `port` on 127.0.0.1, or null if it is taken. */
+  /** Bind `port` on 127.0.0.1 (0: an ephemeral one), or null if it is taken. */
   static bind(port: number): Promise<Peer | null> {
+    if (port > 65_535) return Promise.resolve(null)
     const socket = createSocket('udp4')
     return new Promise((resolve) => {
       socket.once('error', () => {
@@ -274,10 +281,26 @@ async function stranger(): Promise<OscUdpPort> {
 /** Where these sessions lease their scsynth ports: the test's own dir, not the user's. */
 const portLeaseDir = () => join(dir, 'port-leases')
 
-/** Boot a session against the idle fake; `spawns()` yields each (re)spawn of "sclang". */
+/**
+ * sclang's `-u` port for one boot: a Peer bound to port 0 (never a fixed port,
+ * which another test run — another worktree's — may hold), kept in `peers` by
+ * port. Low enough that the nine fallback ports after it exist.
+ */
+async function ephemeralLangPort(peers: Map<number, Peer>): Promise<number> {
+  for (;;) {
+    const peer = await Peer.bind(0)
+    if (!peer) throw new Error('could not bind an ephemeral lang port')
+    if (peer.port + 9 > 65_535) continue // its socket is closed by the cleanups
+    peers.set(peer.port, peer)
+    return peer.port
+  }
+}
+
+/** Boot a session against the idle fake; `next()` yields each (re)spawn of "sclang". */
 async function bootFake(scsynth: FakeScsynth, bootTimeoutMs = 5000, runDir = join(dir, 'run')) {
   const queue: Spawned[] = []
   const waiters: ((spawned: Spawned) => void)[] = []
+  const langPeers = new Map<number, Peer>()
   let session: ScSession | null = null
   const created = ScSession.create(
     {
@@ -286,6 +309,7 @@ async function bootFake(scsynth: FakeScsynth, bootTimeoutMs = 5000, runDir = joi
       runDir,
       audioDir: join(dir, 'audio'),
       portLeaseDir: portLeaseDir(),
+      langPort: () => ephemeralLangPort(langPeers),
       bootTimeoutMs,
     },
     (booting) => {
@@ -298,9 +322,14 @@ async function bootFake(scsynth: FakeScsynth, bootTimeoutMs = 5000, runDir = joi
         cleanups.push(() => killQuietly(pid))
         // The bootstrap is written before sclang is spawned.
         void readFile(join(runDir, 'bootstrap.scd'), 'utf8').then((code) => {
+          const requestedPort = Number(match[2])
+          const lang = langPeers.get(requestedPort)
+          if (!lang)
+            throw new Error(`"sclang" was told -u ${requestedPort}, not a port handed over`)
           const spawned: Spawned = {
             pid,
-            requestedPort: Number(match[2]),
+            requestedPort,
+            lang,
             token: /var token = "([^"]+)";/.exec(code)?.[1] ?? '',
             nodePort: Number(/var nodeAddr = NetAddr\("127\.0\.0\.1", (\d+)\);/.exec(code)?.[1]),
           }
@@ -345,8 +374,7 @@ async function bootReady(
   const spawned = await boot.next()
   const booting = boot.session()
   if (booting && attach) attach(booting)
-  const lang = await Peer.bind(spawned.requestedPort)
-  if (!lang) throw new Error(`requested lang port ${spawned.requestedPort} is taken`)
+  const { lang } = spawned
   actAsSclang(lang, spawned, script)
   await lang.send(ready(spawned, scsynth.port), spawned.nodePort)
   const session = await boot.created
@@ -366,6 +394,44 @@ function nextState(session: ScSession, want: SessionState): Promise<void> {
 
 const beat = () => new Promise((resolve) => setTimeout(resolve, 20))
 
+describe('ScSession takes sclang’s -u port from its langPort pick (#40)', () => {
+  it('tells sclang the port the pick returns — held by the caller, in no scan range — on every boot', async () => {
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const { session, spawned, boot } = await bootReady(scsynth)
+    // Bound to port 0 before sclang started, and handed over as is (not probed).
+    expect(spawned.lang.port).toBe(spawned.requestedPort)
+    const rebooted = nextState(session, 'ready')
+    killQuietly(spawned.pid) // "sclang" crashes; the session reboots it
+    const respawned = await boot.next()
+    expect(respawned.lang.port).toBe(respawned.requestedPort)
+    expect(respawned.requestedPort).not.toBe(spawned.requestedPort)
+    actAsSclang(respawned.lang, respawned)
+    await respawned.lang.send(ready(respawned, scsynth.port), respawned.nodePort)
+    await rebooted
+  }, 15_000)
+
+  it('refuses a pick of sclang’s IDE port 57120 before it starts sclang', async () => {
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const posts: string[] = []
+    const created = ScSession.create(
+      {
+        sclangPath: await idleSclang(),
+        scsynthPort: scsynth.port,
+        runDir: join(dir, 'run'),
+        audioDir: join(dir, 'audio'),
+        portLeaseDir: portLeaseDir(),
+        langPort: async () => 57_120,
+        bootTimeoutMs: 5000,
+      },
+      (booting) => booting.on('post', (line) => posts.push(line)),
+    )
+    await expect(created).rejects.toThrow(/never be told to bind UDP 57120/)
+    expect(posts.filter((line) => SPAWN_LINE.test(line))).toEqual([])
+  })
+})
+
 describe('ScSession authenticates sclang→Node OSC', () => {
   it('ignores forged /usyn/ready, so a stranger cannot pick the pid dispose() SIGKILLs', async () => {
     const victim: ChildProcess = spawn('sleep', ['60'], { stdio: 'ignore' })
@@ -375,8 +441,7 @@ describe('ScSession authenticates sclang→Node OSC', () => {
     cleanups.push(() => scsynth.socket.close())
     const boot = await bootFake(scsynth)
     const spawned = await boot.next()
-    const lang = await Peer.bind(spawned.requestedPort)
-    if (!lang) throw new Error('requested lang port taken')
+    const { lang } = spawned
     actAsSclang(lang, spawned)
     let outsider = await stranger()
     while (outsider.port >= spawned.requestedPort && outsider.port < spawned.requestedPort + 10) {
@@ -435,9 +500,9 @@ describe('ScSession authenticates sclang→Node OSC', () => {
     cleanups.push(() => scsynth.socket.close())
     const boot = await bootFake(scsynth)
     const spawned = await boot.next()
-    // Someone else holds the requested port, so sclang bound one of the next nine.
-    const squatter = await Peer.bind(spawned.requestedPort)
-    if (!squatter) throw new Error('requested lang port taken')
+    // Someone else holds the requested port (the socket the session was handed
+    // for -u stands in for them), so sclang bound one of the next nine.
+    const squatter = spawned.lang
     let lang: Peer | null = null
     for (let port = spawned.requestedPort + 1; !lang && port < spawned.requestedPort + 10; port++) {
       lang = await Peer.bind(port)
@@ -461,8 +526,8 @@ describe('ScSession authenticates sclang→Node OSC', () => {
     cleanups.push(() => scsynth.socket.close())
     const boot = await bootFake(scsynth, 800)
     const spawned = await boot.next()
-    const squatter = await Peer.bind(spawned.requestedPort)
-    if (!squatter) throw new Error('requested lang port taken')
+    // The socket the session was handed for -u: it squats the requested port.
+    const squatter = spawned.lang
 
     await expect(boot.created).rejects.toThrow(/waiting for \/usyn\/ready/)
     expect(squatter.received).toEqual([])
@@ -476,10 +541,9 @@ describe('ScSession authenticates sclang→Node OSC', () => {
     const rebooted = nextState(session, 'ready')
     killQuietly(spawned.pid) // "sclang" crashes; the session reboots it
     const respawned = await boot.next()
-    // Our first socket still holds the old port, so the reboot asked for another.
+    // The reboot picked its port afresh (a new socket: the first still holds the old one).
     expect(respawned.requestedPort).not.toBe(spawned.requestedPort)
-    const lang2 = await Peer.bind(respawned.requestedPort)
-    if (!lang2) throw new Error('requested lang port taken')
+    const lang2 = respawned.lang
     actAsSclang(lang2, respawned)
     await lang2.send(ready(respawned, scsynth.port), respawned.nodePort)
     await rebooted
@@ -507,8 +571,7 @@ describe('ScSession authenticates sclang→Node OSC', () => {
     killQuietly(spawned.pid) // "sclang" crashes; the session reboots it
     const respawned = await boot.next()
     expect(respawned.token).not.toBe(spawned.token)
-    const lang2 = await Peer.bind(respawned.requestedPort)
-    if (!lang2) throw new Error('requested lang port taken')
+    const lang2 = respawned.lang
     actAsSclang(lang2, respawned) // answers only evals carrying this boot's token
     await lang2.send(ready(respawned, scsynth.port), respawned.nodePort)
     await rebooted
@@ -543,8 +606,7 @@ describe('ScSession authenticates sclang→Node OSC', () => {
     const rebooted = nextState(session, 'ready')
     killQuietly(spawned.pid) // stands in for the thief's /usyn/shutdown
     const respawned = await boot.next()
-    const lang2 = await Peer.bind(respawned.requestedPort)
-    if (!lang2) throw new Error('requested lang port taken')
+    const lang2 = respawned.lang
     actAsSclang(lang2, respawned)
     const base = respawned.requestedPort
     let thief: Peer | null = null
@@ -644,8 +706,7 @@ describe('ScSession boot: SynthDef install, node tree, recording', () => {
     cleanups.push(() => scsynth.socket.close())
     const boot = await bootFake(scsynth)
     const spawned = await boot.next()
-    const lang = await Peer.bind(spawned.requestedPort)
-    if (!lang) throw new Error('requested lang port taken')
+    const { lang } = spawned
     lang.onMessage = (msg) => {
       if (msg.address === '/usyn/evalfile') killQuietly(spawned.pid) // dies mid-install
     }
@@ -933,8 +994,7 @@ describe('ScSession after sclang reports scsynth died (#5 review note 8)', () =>
     const spawned = await boot.next()
     const states: SessionState[] = []
     boot.session()?.on('state', (state) => states.push(state))
-    const lang = await Peer.bind(spawned.requestedPort)
-    if (!lang) throw new Error('requested lang port taken')
+    const { lang } = spawned
     actAsSclang(lang, spawned)
     dieDuringBootStatus(scsynth, lang, spawned)
 
@@ -953,8 +1013,7 @@ describe('ScSession after sclang reports scsynth died (#5 review note 8)', () =>
     const spawned = await boot.next()
     const posts: string[] = []
     boot.session()?.on('post', (line) => posts.push(line))
-    const lang = await Peer.bind(spawned.requestedPort)
-    if (!lang) throw new Error('requested lang port taken')
+    const { lang } = spawned
     actAsSclang(lang, spawned, {
       // scsynth dies while sclang builds the defs; sclang reports it, then answers the eval.
       get install(): EvalReply {
@@ -983,8 +1042,7 @@ describe('ScSession after sclang reports scsynth died (#5 review note 8)', () =>
 
     killQuietly(spawned.pid) // "sclang" crashes; the session reboots it
     const respawned = await boot.next()
-    const lang2 = await Peer.bind(respawned.requestedPort)
-    if (!lang2) throw new Error('requested lang port taken')
+    const lang2 = respawned.lang
     actAsSclang(lang2, respawned)
     dieDuringBootStatus(scsynth, lang2, respawned)
     await lang2.send(ready(respawned, scsynth.port), respawned.nodePort)
@@ -1020,8 +1078,7 @@ describe('ScSession after sclang reports scsynth died (#5 review note 8)', () =>
     cleanups.push(() => scsynth.socket.close())
     const boot = await bootFake(scsynth)
     const spawned = await boot.next()
-    const lang = await Peer.bind(spawned.requestedPort)
-    if (!lang) throw new Error('requested lang port taken')
+    const { lang } = spawned
     actAsSclang(lang, spawned)
     // scsynth's pid as sclang reported it; after the death it belongs to another process.
     await lang.send(ready(spawned, scsynth.port, reuserPid), spawned.nodePort)
@@ -1193,8 +1250,7 @@ describe('ScSession owns its scsynth port and its run dir (#39)', () => {
     cleanups.push(() => scsynth.socket.close())
     const boot = await bootFake(scsynth, 60_000)
     const spawned = await boot.next()
-    const lang = await Peer.bind(spawned.requestedPort)
-    if (!lang) throw new Error('requested lang port taken')
+    const { lang } = spawned
 
     await lang.send(bootFailed(spawned), spawned.nodePort)
     await expect(boot.created).rejects.toThrow(
@@ -1208,8 +1264,7 @@ describe('ScSession owns its scsynth port and its run dir (#39)', () => {
     cleanups.push(() => scsynth.socket.close())
     const boot = await bootFake(scsynth)
     const spawned = await boot.next()
-    const lang = await Peer.bind(spawned.requestedPort)
-    if (!lang) throw new Error('requested lang port taken')
+    const { lang } = spawned
     actAsSclang(lang, spawned)
     let outsider = await stranger()
     while (outsider.port >= spawned.requestedPort && outsider.port < spawned.requestedPort + 10) {
@@ -1248,8 +1303,7 @@ describe('ScSession owns its scsynth port and its run dir (#39)', () => {
       cleanups.push(() => scsynth.socket.close())
       const boot = await bootFake(scsynth)
       const spawned = await boot.next()
-      const lang = await Peer.bind(spawned.requestedPort)
-      if (!lang) throw new Error('requested lang port taken')
+      const { lang } = spawned
       actAsSclang(lang, spawned)
 
       await lang.send(ready(spawned, scsynth.port, pid()), spawned.nodePort)
@@ -1263,8 +1317,7 @@ describe('ScSession owns its scsynth port and its run dir (#39)', () => {
     cleanups.push(() => scsynth.socket.close())
     const boot = await bootFake(scsynth)
     const spawned = await boot.next()
-    const lang = await Peer.bind(spawned.requestedPort)
-    if (!lang) throw new Error('requested lang port taken')
+    const { lang } = spawned
     actAsSclang(lang, spawned)
 
     await lang.send(ready(spawned, scsynth.port + 1), spawned.nodePort)

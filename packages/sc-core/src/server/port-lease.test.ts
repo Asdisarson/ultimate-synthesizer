@@ -5,25 +5,44 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { holdFileLock } from '../util/file-lock.js'
-import { leaseFreeUdpPort, leaseUdpPort, type PortLease } from './port-lease.js'
+import { isUdpPortFree, leaseFreeUdpPort, leaseUdpPort, type PortLease } from './port-lease.js'
 
 /**
  * Port leases on a temp lease dir, CI-safe (no SC). "Another session" is a
  * lease this test takes, or a lock file it plants; "something bound" is a
- * socket it binds. The range is far from SuperCollider's ports.
+ * socket it binds. The range is far from SuperCollider's ports, and drawn
+ * afresh for every test (freePortRun): a fixed one collides with this file
+ * running in another worktree at the same time.
  */
 
-const START = 46_310
-const END = 46_329
+const RUN_LENGTH = 20
 
+let START: number
+let END: number
 let dir: string
 let leases: PortLease[]
 let sockets: Socket[]
+
+/**
+ * The first of `count` consecutive ports that are all free right now, at a
+ * random base below the OS's ephemeral range (49152 up, where every bind to
+ * port 0 lands) and SuperCollider's (57110 up). leaseFreeUdpPort scans a range,
+ * so port 0 alone can't give it one.
+ */
+async function freePortRun(count: number): Promise<number> {
+  for (;;) {
+    const base = 20_000 + Math.floor(Math.random() * 25_000)
+    const ports = Array.from({ length: count }, (_, i) => base + i)
+    if ((await Promise.all(ports.map(isUdpPortFree))).every(Boolean)) return base
+  }
+}
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'usyn-port-lease-'))
   leases = []
   sockets = []
+  START = await freePortRun(RUN_LENGTH)
+  END = START + RUN_LENGTH - 1
 })
 
 afterEach(async () => {
