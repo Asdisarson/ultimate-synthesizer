@@ -30,6 +30,9 @@ function scCoreSourceAliases(): Alias[] {
 // Inline projects don't inherit a root `resolve`, so each one carries it.
 const resolve = { alias: scCoreSourceAliases() }
 
+// Tests never lease ports in the user's own lease dir (tests/setup/test-port-lease-dir.ts).
+const setupFiles = [fileURLToPath(new URL('./tests/setup/test-port-lease-dir.ts', import.meta.url))]
+
 export default defineConfig({
   test: {
     projects: [
@@ -38,6 +41,7 @@ export default defineConfig({
         test: {
           name: 'sc-core',
           environment: 'node',
+          setupFiles,
           include: ['packages/sc-core/src/**/*.test.ts'],
           exclude: ['**/*.integration.test.ts'],
         },
@@ -47,6 +51,7 @@ export default defineConfig({
         test: {
           name: 'mcp',
           environment: 'node',
+          setupFiles,
           include: ['packages/mcp/src/**/*.test.ts'],
         },
       },
@@ -55,6 +60,7 @@ export default defineConfig({
         test: {
           name: 'app',
           environment: 'node',
+          setupFiles,
           include: ['packages/app/src/**/*.test.ts'],
         },
       },
@@ -63,6 +69,7 @@ export default defineConfig({
         test: {
           name: 'root',
           environment: 'node',
+          setupFiles,
           include: ['tests/**/*.test.ts'],
         },
       },
@@ -73,6 +80,7 @@ export default defineConfig({
               test: {
                 name: 'sc-core-integration',
                 environment: 'node',
+                setupFiles,
                 include: ['packages/sc-core/src/**/*.integration.test.ts'],
                 testTimeout: 120_000,
                 hookTimeout: 120_000,

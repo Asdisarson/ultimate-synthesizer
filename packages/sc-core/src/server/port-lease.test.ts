@@ -2,7 +2,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { createSocket, type Socket } from 'node:dgram'
 import { chmod, mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir, userInfo } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { processStartMs } from '../session.js'
 import { holdFileLock } from '../util/file-lock.js'
@@ -14,6 +14,10 @@ import {
   type PortLease,
   preparePortLeaseDir,
 } from './port-lease.js'
+
+// The real defaultPortLeaseDir, which every other test file has mocked to a
+// temp dir (tests/setup/test-port-lease-dir.ts). Nothing here leases in it.
+vi.unmock('./port-lease.js')
 
 /**
  * Port leases on a temp lease dir, CI-safe (no SC). "Another session" is a
@@ -163,17 +167,50 @@ describe('leaseUdpPort (a port the caller chose)', () => {
   })
 })
 
-describe('the lease dir: one per uid, private, refused unless it still is (#40)', () => {
+describe('the lease dir: one per user, private, refused unless it still is (#40)', () => {
   afterEach(() => {
     vi.unstubAllEnvs()
   })
 
-  it('is the same dir whatever TMPDIR a session was started with', () => {
+  it('is the same dir whatever TMPDIR or HOME a session was started with — the passwd home, not $HOME', () => {
     vi.stubEnv('TMPDIR', join(dir, 'one-tmp'))
+    vi.stubEnv('HOME', join(dir, 'one-home'))
     const first = defaultPortLeaseDir()
     vi.stubEnv('TMPDIR', join(dir, 'another-tmp'))
+    vi.stubEnv('HOME', join(dir, 'another-home'))
     expect(defaultPortLeaseDir()).toBe(first)
-    expect(first).toBe(`/tmp/usyn-leases-${userInfo().uid}`)
+    expect(first.startsWith(`${userInfo().homedir}/`)).toBe(true)
+  })
+
+  it('sits where no other local user can create it first: no dir on its way is writable by others (#40 review)', async () => {
+    // A name in a dir others can write (/tmp, sticky or not) can be taken
+    // first by another user, as a dir of theirs we can't remove: every lease
+    // then refused, every boot locked out. Read only: nothing is created.
+    const writable: string[] = []
+    for (let path = defaultPortLeaseDir(); ; path = dirname(path)) {
+      const info = await stat(path).catch(() => null)
+      if (info && (info.mode & 0o002) !== 0) writable.push(path)
+      if (dirname(path) === path) break
+    }
+    expect(writable).toEqual([])
+  })
+
+  it.each([
+    ['darwin', 'Library/Caches/ultimate-synthesizer/port-leases'],
+    ['linux', '.cache/ultimate-synthesizer/port-leases'],
+  ] as const)('on %s: under the home dir, at %s', (platform, rest) => {
+    expect(defaultPortLeaseDir({ homedir: '/home/someone', platform })).toBe(
+      join('/home/someone', rest),
+    )
+  })
+
+  it('leases through the default dir under a home of the test’s own, creating it 0700', async () => {
+    const home = join(dir, 'home')
+    await mkdir(home, { mode: 0o700 })
+    const leaseDir = defaultPortLeaseDir({ homedir: home })
+    leases.push(await leaseFreeUdpPort(START, END, leaseDir))
+    expect((await stat(leaseDir)).mode & 0o777).toBe(0o700)
+    expect(await readdir(leaseDir)).toEqual([`udp-${START}.lock`])
   })
 
   it('creates a missing lease dir with mode 0700', async () => {

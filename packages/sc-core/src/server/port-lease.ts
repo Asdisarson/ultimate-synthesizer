@@ -34,22 +34,36 @@ const SCLANG_DEFAULT_PORT = 57120
 
 /**
  * Where the sessions of this user record their ports: one dir for every
- * session — the app, each headless MCP, a hermetic app instance, a test run —
- * whatever support or run dir it uses, and whatever TMPDIR it was started
- * with (#40: a sandboxed agent's TMPDIR is not the app's, and sessions in two
- * temp dirs never saw each other's leases). Named for the uid alone, in /tmp,
- * which every local user can write — so preparePortLeaseDir creates it
- * private and refuses it unless it still is.
+ * session — the app, each headless MCP, a hermetic app instance — whatever
+ * support or run dir it uses, and whatever TMPDIR or HOME it was started with
+ * (#40: a sandboxed agent's TMPDIR is not the app's, and sessions in two temp
+ * dirs never saw each other's leases). So it is read from no environment
+ * variable: under the home dir the user database names (`os.userInfo()`, not
+ * `$HOME`), in the platform's per-user cache dir.
+ *
+ * Not in /tmp (#40 review): any local user can create a name there first, as
+ * a dir of their own that the sticky bit keeps us from removing, and then
+ * preparePortLeaseDir refuses every lease — every boot locked out for good.
+ * No other user can create anything under our home. preparePortLeaseDir still
+ * checks it on every use. `homedir` and `platform` are for tests.
  */
-export function defaultPortLeaseDir(): string {
-  return `/tmp/usyn-leases-${userInfo().uid}`
+export function defaultPortLeaseDir({
+  homedir = userInfo().homedir,
+  platform = process.platform,
+}: {
+  readonly homedir?: string
+  readonly platform?: NodeJS.Platform
+} = {}): string {
+  const cacheDir = platform === 'darwin' ? join('Library', 'Caches') : '.cache'
+  return join(homedir, cacheDir, 'ultimate-synthesizer', 'port-leases')
 }
 
 /**
  * Make `dir` ready for leases, on every use: created if missing (mode 0700),
  * then refused — fail closed — unless it is a real dir (not a symlink), owned
- * by `uid` (ours), with no group or other permission bits. Its parent may be
- * shared (/tmp): another local user can create the name first, as a symlink or
+ * by `uid` (ours), with no group or other permission bits. A dir the caller
+ * names may sit in a shared parent (/tmp, a test's): another local user can
+ * create the name first, as a symlink or
  * a dir of their own, to read or plant leases and so steer which port a
  * session's scsynth gets. The lease files inside it are created O_EXCL, 0600.
  */
