@@ -16,6 +16,18 @@ export interface OpenedEngineStore {
  * Either way, and when a file is left unwritten (EngineStore.readOnly), the
  * window is told (#41): stderr alone let Save look as if it worked.
  */
+/**
+ * The notice for a save that failed after launch (#41) — the store opened
+ * fine, then a write did not land: a support dir that can't be written, a full
+ * disk. Without it Save looks as if it worked and the preset is gone next launch.
+ */
+export function saveFailedNotice(err: Error): StorageNotice {
+  return {
+    kind: 'unsaved',
+    detail: `A save failed (${err.message}). The app keeps retrying, but changes may not survive a relaunch.`,
+  }
+}
+
 export async function openEngineStore(
   dir: string,
   opts: {
@@ -23,11 +35,17 @@ export async function openEngineStore(
     readonly debounceMs?: number | null
     readonly open?: (dir: string) => Promise<EngineStore>
     readonly log?: (line: string) => void
+    /** A save that failed after the open (a background write): logged, then handed here. */
+    readonly onSaveError?: (err: Error) => void
   } = {},
 ): Promise<OpenedEngineStore> {
   const debounceMs = opts.debounceMs ?? undefined
-  const open = opts.open ?? ((at: string) => EngineStore.open(at, { debounceMs }))
   const log = opts.log ?? ((line: string) => console.error(line))
+  const onError = (err: Error) => {
+    log(`[usyn] could not save engine state in ${dir}: ${err.message}`)
+    opts.onSaveError?.(err)
+  }
+  const open = opts.open ?? ((at: string) => EngineStore.open(at, { debounceMs, onError }))
   let store: EngineStore
   try {
     store = await open(dir)

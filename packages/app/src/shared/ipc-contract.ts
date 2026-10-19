@@ -90,9 +90,12 @@ export interface UiSnapshot {
  *   as… last until the app quits.
  * - `readOnly`: a file the load could not read (or set aside) is left as it
  *   is, and changes to it are kept in memory only.
+ * - `unsaved`: a save failed after launch (a dir that can't be written, a
+ *   full disk) — sent as a `storage` event, and it stays up: the store
+ *   retries, but nothing says when one lands.
  */
 export interface StorageNotice {
-  readonly kind: 'memory' | 'readOnly'
+  readonly kind: 'memory' | 'readOnly' | 'unsaved'
   /** What failed, and where — the notice's tooltip. */
   readonly detail: string
 }
@@ -173,6 +176,8 @@ export type IpcEvent =
    */
   | { kind: 'scope'; frame: ScopeFrame }
   | { kind: 'state'; state: AppUiState }
+  /** A save failed after launch (#41): the window shows the storage notice from now on. */
+  | { kind: 'storage'; storage: StorageNotice }
   /** The engine rack's state: active engine, every engine's params, wheels, pedal. */
   | { kind: 'engine'; state: RackState }
   /** The full current voice set (self-healing: a missed event loses nothing). */

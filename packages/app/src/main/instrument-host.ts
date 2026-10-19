@@ -116,7 +116,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   /** The live display's tap (#38): runs on the rack's generations, polls only while watched. */
   readonly #scope = new ScopeTap()
   readonly #store: EngineStore | null
-  readonly #storage: StorageNotice | null
+  #storage: StorageNotice | null
   /** The active engine the last `state` event reported. */
   #reportedEngine: EngineId
 
@@ -146,6 +146,16 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
       lastEval: this.#lastEval,
       activeEngine: this.#rack.activeEngine,
     }
+  }
+
+  /**
+   * The engine store failed a save after launch (#41): the window shows
+   * `notice` from now on — unless it already shows why nothing is saved.
+   */
+  storageFailed(notice: StorageNotice): void {
+    if (this.#disposed || this.#storage) return
+    this.#storage = notice
+    this.emit('event', { kind: 'storage', storage: notice })
   }
 
   serverStatus() {

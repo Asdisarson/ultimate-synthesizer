@@ -1,10 +1,10 @@
 import { existsSync } from 'node:fs'
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EngineStore } from '@usyn/sc-core'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { openEngineStore } from './engine-store-open.js'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { openEngineStore, saveFailedNotice } from './engine-store-open.js'
 
 /**
  * How main opens the engine store at launch, and what it tells the window
@@ -14,6 +14,8 @@ import { openEngineStore } from './engine-store-open.js'
 let dir: string
 let opened: EngineStore[]
 const logged: string[] = []
+/** Dirs a test made unwritable: writable again before the teardown removes them. */
+const unwritable: string[] = []
 const log = (line: string) => logged.push(line)
 
 beforeEach(async () => {
@@ -23,6 +25,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  for (const path of unwritable.splice(0)) await chmod(path, 0o755).catch(() => {})
   for (const store of opened) await store.dispose().catch(() => {})
   await chmod(join(dir, 'presets.json'), 0o644).catch(() => {})
   await chmod(join(dir, 'state.json'), 0o644).catch(() => {})
@@ -81,6 +84,38 @@ describe('openEngineStore', () => {
     expect(existsSync(join(dir, 'state.json'))).toBe(false)
     await store?.flush()
     expect(existsSync(join(dir, 'state.json'))).toBe(true)
+  })
+
+  it('a support dir it cannot write: the open finds nothing wrong, but the first failed save is handed on (#41)', async () => {
+    await writeFile(join(dir, 'state.json'), '{"version":1}', 'utf8')
+    await chmod(dir, 0o555)
+    unwritable.push(dir)
+    const failures: Error[] = []
+    const { store, storage } = await openEngineStore(dir, {
+      debounceMs: 5,
+      log,
+      onSaveError: (err) => failures.push(err),
+    })
+    if (store) opened.push(store)
+    // Nothing at the open says so: the files read fine.
+    expect(storage).toBeNull()
+    expect(store?.readOnly).toBe(false)
+    store?.setParams('fm', { index: 3 })
+    await vi.waitFor(() => expect(failures.length).toBeGreaterThan(0), { timeout: 2000 })
+    expect(failures[0]?.message).toMatch(/EACCES|permission/i)
+    expect(logged.join('\n')).toMatch(/could not save engine state/)
+    await expect(store?.flush()).rejects.toThrow()
+    expect(saveFailedNotice(failures[0] as Error)).toMatchObject({ kind: 'unsaved' })
+  })
+
+  it('a read-only (0444) state.json in a writable dir still saves: the write replaces it by rename', async () => {
+    await writeFile(join(dir, 'state.json'), '{"version":1}', 'utf8')
+    await chmod(join(dir, 'state.json'), 0o444)
+    const { store, storage } = await openIn(dir)
+    expect(storage).toBeNull()
+    store?.setParams('fm', { index: 3 })
+    await expect(store?.flush()).resolves.toBeUndefined()
+    expect(await readFile(join(dir, 'state.json'), 'utf8')).toMatch(/"index": 3/)
   })
 
   it('a bad file it could set aside is no notice: saving works, onto a fresh file', async () => {

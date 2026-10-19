@@ -408,6 +408,29 @@ describe('InstrumentHost engine store', () => {
     await saving.dispose()
   })
 
+  it('a save that fails after launch goes out as a storage event, once, and stays in the snapshot (#41)', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events: unknown[] = []
+    host.on('event', (event) => events.push(event))
+    const notice = { kind: 'unsaved', detail: 'A save failed (EACCES)' } as const
+    host.storageFailed(notice)
+    host.storageFailed({ kind: 'unsaved', detail: 'a later one' })
+    expect(events).toEqual([{ kind: 'storage', storage: notice }])
+    expect(host.snapshot(0).storage).toEqual(notice)
+    await host.dispose()
+  })
+
+  it('a failed save never replaces the reason the window already shows (in memory, read-only)', async () => {
+    const storage = { kind: 'memory', detail: 'could not open' } as const
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession, storage })
+    const events: unknown[] = []
+    host.on('event', (event) => events.push(event))
+    host.storageFailed({ kind: 'unsaved', detail: 'A save failed' })
+    expect(events).toEqual([])
+    expect(host.snapshot(0).storage).toEqual(storage)
+    await host.dispose()
+  })
+
   it('plays from the store it was given and, on dispose, flushes it: a save and the last knobs survive a new host', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'usyn-host-store-'))
     try {

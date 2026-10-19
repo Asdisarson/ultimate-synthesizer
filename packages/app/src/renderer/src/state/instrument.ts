@@ -111,6 +111,8 @@ export function applyEvent(state: InstrumentState, event: SequencedEvent): Instr
     }
     case 'voices':
       return { ...state, seq, voices: shareEqual(state.voices, event.voices) }
+    case 'storage':
+      return { ...state, seq, storage: shareEqual(state.storage, event.storage) }
     case 'status':
       return { ...state, seq, status: shareEqual(state.status, event.status) }
     case 'params': {

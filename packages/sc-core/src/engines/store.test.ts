@@ -1276,7 +1276,9 @@ describe('the quit flush and a lock another process holds (#41)', () => {
   it('a flush that cannot write rejects, never resolves with the change unsaved', async () => {
     const store = await open()
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
-    // A lock the store can't even look at (a directory there): every try fails at once.
+    // A directory where the lock goes: it reads as a holder that never wrote
+    // itself in, ages out after 10 s, and then can't be removed (EISDIR) — a
+    // write that can never land. A regression guard: the old code rejected too.
     await mkdir(join(dir, `${STATE_FILE}.lock`), { recursive: true })
     await writeFile(join(dir, `${STATE_FILE}.lock`, 'x'), '')
     store.setParams('fm', { index: 5 })
