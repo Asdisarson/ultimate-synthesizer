@@ -1,9 +1,9 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { EngineStore } from '@usyn/sc-core'
 import { app, BrowserWindow, dialog, session } from 'electron'
 import { claimInstance, resolveAppEnv } from './app-paths.js'
 import { ControlServer } from './control-server.js'
+import { openEngineStore } from './engine-store-open.js'
 import { InstrumentHost } from './instrument-host.js'
 import { type RendererNotes, registerIpc, releaseNotesWhenRendererGone } from './ipc.js'
 import { installPermissionHandlers, MIDI_WITHOUT_SYSEX_SWITCH } from './permissions.js'
@@ -81,39 +81,6 @@ function reportSettingsLoad(path: string, store: SettingsStore): void {
   }
 }
 
-/**
- * Engine state + user presets (`state.json`, `presets.json`), in this
- * instance's support dir — always passed explicitly: sc-core's default dir
- * ignores USYN_APP_SUPPORT_DIR, and a hermetic instance must never write the
- * user's files. A store that can't open at all leaves the session in memory.
- */
-async function openEngineStore(dir: string): Promise<EngineStore | undefined> {
-  try {
-    const store = await EngineStore.open(dir)
-    for (const [name, outcome] of Object.entries(store.loadOutcome)) {
-      if (outcome.status === 'quarantined') {
-        const where = outcome.movedTo ? `moved to ${outcome.movedTo}` : 'could not be moved'
-        console.error(`[usyn] engine ${name} file in ${dir} was ${outcome.reason} (${where})`)
-      } else if (outcome.status === 'unreadable') {
-        console.error(
-          `[usyn] cannot read the engine ${name} file in ${dir} (${outcome.error.message})`,
-        )
-      }
-    }
-    if (store.readOnly) {
-      console.error(
-        `[usyn] engine state in ${dir} is left as it is; changes this session won't be saved`,
-      )
-    }
-    return store
-  } catch (err) {
-    console.error(
-      `[usyn] could not open the engine store in ${dir} (${err instanceof Error ? err.message : err}); engine state won't be saved this session`,
-    )
-    return undefined
-  }
-}
-
 // Every web contents — the main window and anything created later — stays on the app page.
 app.on('web-contents-created', (_event, contents) => {
   hardenWebContents(contents)
@@ -131,10 +98,12 @@ if (!singleInstance) {
     const path = settingsPath()
     settings = await SettingsStore.open(path)
     reportSettingsLoad(path, settings)
+    const { store, storage } = await openEngineStore(appEnv.supportDir)
     host = new InstrumentHost({
       runDir: appEnv.runDir,
       audioDir: appEnv.audioDir,
-      store: await openEngineStore(appEnv.supportDir),
+      store,
+      storage,
     })
     const pickSampleFile = samplePicker(
       {

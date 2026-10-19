@@ -20,7 +20,12 @@
  */
 import type { RackState, RackVoice, ServerStatus } from '@usyn/sc-core'
 import { ENGINE_IDS, type EngineId } from '@usyn/sc-core/engines'
-import type { AppUiState, SequencedEvent, UiSnapshot } from '../../../shared/ipc-contract.js'
+import type {
+  AppUiState,
+  SequencedEvent,
+  StorageNotice,
+  UiSnapshot,
+} from '../../../shared/ipc-contract.js'
 import { shareEqual } from './share.js'
 
 /** The window's own value for one param, over main's. */
@@ -48,6 +53,8 @@ export interface InstrumentState {
   readonly status: ServerStatus | null
   /** The window's own param values over main's, by `paramKey`. */
   readonly local: Readonly<Record<string, LocalParam>>
+  /** Why engine state and presets aren't saved this session (the snapshot's); null: they are. */
+  readonly storage: StorageNotice | null
 }
 
 export const INITIAL_INSTRUMENT_STATE: InstrumentState = {
@@ -64,6 +71,7 @@ export const INITIAL_INSTRUMENT_STATE: InstrumentState = {
   voices: [],
   status: null,
   local: {},
+  storage: null,
 }
 
 /** `engine.param` — how a param is named outside its engine (as the MCP names it). */
@@ -83,6 +91,7 @@ export function applySnapshot(state: InstrumentState, snapshot: UiSnapshot): Ins
     rack,
     voices: shareEqual(state.voices, snapshot.voices),
     status: app.booted ? shareEqual(state.status, snapshot.status) : null,
+    storage: shareEqual(state.storage, snapshot.storage),
   }
 }
 
@@ -194,6 +203,7 @@ export const selectApp = (state: InstrumentState): AppUiState => state.app
 export const selectActiveEngine = (state: InstrumentState): EngineId => state.activeEngine
 export const selectStatus = (state: InstrumentState): ServerStatus | null => state.status
 export const selectVoices = (state: InstrumentState): readonly RackVoice[] => state.voices
+export const selectStorage = (state: InstrumentState): StorageNotice | null => state.storage
 
 /** The mod wheel, 0..1, as main holds it (0 before the snapshot). */
 export const selectMod = (state: InstrumentState): number => state.rack?.mod ?? 0

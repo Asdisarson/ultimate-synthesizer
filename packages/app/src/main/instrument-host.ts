@@ -17,7 +17,13 @@ import {
   wavetableInstaller,
 } from '@usyn/sc-core'
 import type { EngineCommandInput, EngineId } from '@usyn/sc-core/engines'
-import type { AppUiState, CommandOrigin, IpcEvent, UiSnapshot } from '../shared/ipc-contract.js'
+import type {
+  AppUiState,
+  CommandOrigin,
+  IpcEvent,
+  StorageNotice,
+  UiSnapshot,
+} from '../shared/ipc-contract.js'
 
 /** Logged (stderr) whenever a session the host wired reaches ready. app-smoke mirrors it. */
 export const SESSION_READY_LINE = '[usyn] SC session ready'
@@ -64,6 +70,11 @@ export interface InstrumentHostOptions {
    * from here on. Default: an in-memory store (nothing persists).
    */
   readonly store?: EngineStore
+  /**
+   * Why `store` can't save this session, as opening it found (engine-store-open.ts);
+   * the window shows it (#41). Default null: every change is saved.
+   */
+  readonly storage?: StorageNotice | null
 }
 
 /** One boot in flight. Quit and dispose abort it — they never wait for it to finish. */
@@ -105,6 +116,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   /** The live display's tap (#38): runs on the rack's generations, polls only while watched. */
   readonly #scope = new ScopeTap()
   readonly #store: EngineStore | null
+  readonly #storage: StorageNotice | null
   /** The active engine the last `state` event reported. */
   #reportedEngine: EngineId
 
@@ -112,6 +124,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     super()
     const { runDir, audioDir } = opts
     this.#store = opts.store ?? null
+    this.#storage = opts.storage ?? null
     this.#rack = new EngineRack({
       ...(opts.store ? { store: opts.store } : {}),
       installers: [wavetableInstaller, this.#scope.installer],
@@ -215,6 +228,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
       voices,
       status: state.booted ? this.serverStatus() : null,
       postLog: this.postLog(postLines),
+      storage: this.#storage,
     }
   }
 

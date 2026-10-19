@@ -398,6 +398,16 @@ describe('InstrumentHost session dirs', () => {
 })
 
 describe('InstrumentHost engine store', () => {
+  it('the snapshot carries the storage notice it was given — the window shows it (#41)', async () => {
+    const storage = { kind: 'readOnly', detail: 'presets.json could not be read' } as const
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession, storage })
+    expect(host.snapshot(0).storage).toEqual(storage)
+    await host.dispose()
+    const saving = new InstrumentHost({ createSession: hangingBoot().createSession })
+    expect(saving.snapshot(0).storage).toBeNull()
+    await saving.dispose()
+  })
+
   it('plays from the store it was given and, on dispose, flushes it: a save and the last knobs survive a new host', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'usyn-host-store-'))
     try {

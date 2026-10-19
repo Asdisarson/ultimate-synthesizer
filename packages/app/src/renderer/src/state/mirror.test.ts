@@ -19,6 +19,7 @@ function snapshot(overrides: Partial<UiSnapshot> = {}): UiSnapshot {
     voices: [],
     status: null,
     postLog: ['booting', 'ready'],
+    storage: null,
     ...overrides,
   }
 }

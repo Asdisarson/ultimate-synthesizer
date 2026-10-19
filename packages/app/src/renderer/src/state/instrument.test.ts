@@ -23,6 +23,7 @@ import {
   selectApp,
   selectMod,
   selectParam,
+  selectStorage,
 } from './instrument.js'
 
 /** The rack state main sends, from a real rack (every engine, every param), as a structured clone. */
@@ -70,6 +71,7 @@ function snapshot(seq: number, overrides: Partial<UiSnapshot> = {}): UiSnapshot 
     voices: [],
     status: STATUS,
     postLog: [],
+    storage: null,
     ...overrides,
   }
 }
@@ -121,6 +123,13 @@ describe('applySnapshot', () => {
   it('shows no server status while SC is off', () => {
     const state = synced(3, { state: { ...APP, sessionState: 'off', booted: false } })
     expect(state.status).toBeNull()
+  })
+
+  it('takes the storage notice: none while saving works, main’s reason when it does not (#41)', () => {
+    expect(selectStorage(INITIAL_INSTRUMENT_STATE)).toBeNull()
+    expect(selectStorage(synced(2))).toBeNull()
+    const storage = { kind: 'memory', detail: 'could not open' } as const
+    expect(selectStorage(synced(2, { storage }))).toEqual(storage)
   })
 
   it('ignores a snapshot older than what the store already applied', () => {

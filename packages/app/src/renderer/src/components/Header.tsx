@@ -6,12 +6,13 @@
  */
 import { type RefObject, useCallback, useRef, useState } from 'react'
 import { useErrorCount, useInstrument } from '../state/app-stores.js'
-import { selectStatus } from '../state/instrument.js'
+import { selectStatus, selectStorage } from '../state/instrument.js'
 import { useRenderCount } from '../use-render-count.js'
 import type { AppSettings, AppUiState } from '../usyn-client.js'
 import { CodeIcon, LogoMark, PowerIcon, SlidersIcon, StopIcon } from './icons.js'
 import { MasterSection } from './MasterSection.js'
 import { SettingsPopover } from './SettingsPopover.js'
+import { StoragePill } from './StoragePill.js'
 import { handBackFocus, useDismissLayer } from './use-dismiss-layer.js'
 
 const SETTINGS_ID = 'settings-popover'
@@ -35,6 +36,11 @@ function SessionPill({ state }: { state: string }) {
       {sessionLabel(state)}
     </span>
   )
+}
+
+/** Whether engine state and presets are saved this session (#41) — read here, so it re-renders nothing else. */
+function StorageStatus() {
+  return <StoragePill storage={useInstrument(selectStorage)} />
 }
 
 /** SR and CPU from the server's status (2 Hz) — read here, so they re-render nothing else. */
@@ -147,6 +153,7 @@ export function Header(props: HeaderProps) {
             <PowerIcon />
             {uiState.booted ? 'Quit SC' : 'Boot SC'}
           </button>
+          <StorageStatus />
         </div>
         <Readouts />
       </div>

@@ -135,6 +135,17 @@
   background: var(--danger);
 }
 
+/* Engine state and presets aren't saved this session (#41): a warning, not an action. */
+.storage-pill {
+  background: var(--warn-soft);
+  color: var(--warn);
+  cursor: default;
+}
+
+.storage-pill .session-dot {
+  background: var(--warn);
+}
+
 @keyframes pulse {
   50% {
     opacity: 0.3;

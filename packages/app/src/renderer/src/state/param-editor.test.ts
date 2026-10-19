@@ -25,6 +25,7 @@ function setup(send = vi.fn(async (_cmd: unknown) => ({}))) {
       voices: [],
       status: null,
       postLog: [],
+      storage: null,
     } satisfies UiSnapshot),
   )
   const frames = new FakeFrames()

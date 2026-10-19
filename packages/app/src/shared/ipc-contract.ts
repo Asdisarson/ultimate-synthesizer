@@ -79,6 +79,22 @@ export interface UiSnapshot {
   readonly status: ServerStatus | null
   /** The post log's last SNAPSHOT_POST_LINES lines, oldest first. */
   readonly postLog: readonly string[]
+  /** Engine state and presets aren't reaching the disk this session; null when they are. */
+  readonly storage: StorageNotice | null
+}
+
+/**
+ * Why the engine store (state.json, presets.json) can't save this session
+ * (#41) — fixed when main opens it at launch, so it comes in the snapshot.
+ * - `memory`: the store could not open; nothing is saved, and Save and Save
+ *   as… last until the app quits.
+ * - `readOnly`: a file the load could not read (or set aside) is left as it
+ *   is, and changes to it are kept in memory only.
+ */
+export interface StorageNotice {
+  readonly kind: 'memory' | 'readOnly'
+  /** What failed, and where — the notice's tooltip. */
+  readonly detail: string
 }
 
 export interface IpcCommands {

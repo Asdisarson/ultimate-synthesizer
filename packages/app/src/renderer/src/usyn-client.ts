@@ -14,6 +14,7 @@ import type {
   AppUiState,
   IpcEvent,
   SequencedEvent,
+  StorageNotice,
   UiSnapshot,
   UsynBridge,
 } from '../../shared/ipc-contract.js'
@@ -69,5 +70,6 @@ export type {
   RackVoice,
   SequencedEvent,
   ServerStatus,
+  StorageNotice,
   UiSnapshot,
 }

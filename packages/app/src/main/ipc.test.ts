@@ -44,6 +44,7 @@ class FakeHost extends TypedEmitter<{ event: (event: IpcEvent) => void }> {
     voices: [],
     status: null,
     postLog: this.posted.slice(-postLines),
+    storage: null,
   }))
 
   trigger(event: IpcEvent): void {
