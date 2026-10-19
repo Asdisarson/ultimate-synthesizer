@@ -106,6 +106,16 @@ export class SclangProcess extends TypedEmitter<SclangProcessEvents> {
     return this.#exited
   }
 
+  /**
+   * SIGKILL sclang itself and nothing else — no group signal: for a sclang
+   * whose boot failed before it started anything that lives on. Never signals
+   * once it has exited (Node signals only a child it has not reaped yet).
+   */
+  killAlone(): void {
+    if (this.#exited) return
+    this.#child.kill('SIGKILL')
+  }
+
   /** SIGTERM the whole process group, SIGKILL after grace. */
   kill(graceMs = 2000): void {
     const pid = this.#child.pid

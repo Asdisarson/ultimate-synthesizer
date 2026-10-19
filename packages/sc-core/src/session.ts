@@ -54,6 +54,12 @@ export interface ScSessionOptions {
    * port another live session holds is refused.
    */
   readonly scsynthPort?: number
+  /**
+   * The range a scanned scsynth port (no `scsynthPort`) is leased from.
+   * Default 57117..57140. Tests that fake scsynth scan a range of their own,
+   * away from SuperCollider's.
+   */
+  readonly scsynthPortScan?: { readonly start: number; readonly end: number }
   readonly numOutputChannels?: number
   /**
    * Scratch, config and pids files, and sclang's own HOME. scsynth can't touch
@@ -160,6 +166,12 @@ const SCLANG_PORT_SCAN_END = 57230
 const SCLANG_DEFAULT_PORT = 57120
 
 const MAX_REBOOT_ATTEMPTS = 3
+/**
+ * Scanned scsynth ports one boot tries: a port another process took between
+ * the lease's probe and scsynth's bind (/usyn/bootfailed) is given up for the
+ * next — a few times, never forever.
+ */
+const SCSYNTH_PORT_ATTEMPTS = 3
 /** Building + sending every engine SynthDef; far below the boot timeout, so a hang is reported. */
 const INSTALL_EVAL_TIMEOUT_MS = 30_000
 const INSTALL_SYNC_TIMEOUT_MS = 10_000
@@ -255,6 +267,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
   readonly ugenPluginsDir: string
   readonly bootTimeoutMs: number
   #requestedScsynthPort: number | undefined
+  readonly #scsynthScan: { readonly start: number; readonly end: number }
   /** See ScSessionOptions.stateDir — carried, never touched by the session. */
   readonly stateDir: string
   readonly portLeaseDir: string
@@ -278,6 +291,10 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     this.ugenPluginsDir = opts.ugenPluginsDir ?? ugenPluginsDirFor(this.sclangPath)
     this.bootTimeoutMs = opts.bootTimeoutMs ?? 90_000
     this.#requestedScsynthPort = opts.scsynthPort
+    this.#scsynthScan = opts.scsynthPortScan ?? {
+      start: SCSYNTH_PORT_SCAN_START,
+      end: SCSYNTH_PORT_SCAN_END,
+    }
     this.stateDir = opts.stateDir ?? defaultStateDir()
     this.portLeaseDir = opts.portLeaseDir ?? defaultPortLeaseDir()
     this.#pickLangPort =
@@ -569,14 +586,15 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
 
   /**
    * This boot's scsynth port, leased (port-lease.ts) — the explicit one, or the
-   * first in the scan range no session holds and nothing is bound to. A reboot
-   * gives up the last boot's port first: its scsynth may still hold it.
+   * first in the scan range from `scanFrom` that no session holds and nothing
+   * is bound to. A reboot gives up the last boot's port first: its scsynth may
+   * still hold it.
    */
-  async #leaseScsynthPort(): Promise<void> {
+  async #leaseScsynthPort(scanFrom = this.#scsynthScan.start): Promise<void> {
     await this.#releasePortLease()
     const lease =
       this.#requestedScsynthPort === undefined
-        ? await leaseFreeUdpPort(SCSYNTH_PORT_SCAN_START, SCSYNTH_PORT_SCAN_END, this.portLeaseDir)
+        ? await leaseFreeUdpPort(scanFrom, this.#scsynthScan.end, this.portLeaseDir)
         : await leaseUdpPort(this.#requestedScsynthPort, this.portLeaseDir)
     this.#portLease = lease
     this.#scsynthPort = lease.port
@@ -623,15 +641,72 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     this.#udp.send(msg, { port: this.#langPort })
   }
 
-  async #boot(): Promise<void> {
-    this.#setState('booting')
-    this.#scsynthDiedDuringBoot = false
-    await mkdir(this.runDir, { recursive: true })
-    await mkdir(this.recordingsDir, { recursive: true })
-    await this.#holdRunDir()
-    await this.#killStalePids()
-
+  /**
+   * This boot's sclang, started on a leased scsynth port, and its /usyn/ready.
+   * When another process took a scanned port between the lease's probe and
+   * scsynth's bind, the next port in the scan is leased and tried, on a fresh
+   * sclang — SCSYNTH_PORT_ATTEMPTS ports at most. Any other failure, and the
+   * last attempt's, is the boot's (#40).
+   */
+  async #startSclang(): Promise<{ ready: readonly TaggedOscArg[]; proc: SclangProcess }> {
     await this.#leaseScsynthPort()
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this.#startSclangOnce()
+      } catch (err) {
+        if (!(await this.#retryOnNextPort(err, attempt))) throw err
+      }
+    }
+  }
+
+  /**
+   * After attempt `attempt` failed with `err`: whether the boot goes on, on
+   * the next scanned port — only after a /usyn/bootfailed on a scanned port
+   * that something holds now, and while attempts are left. A port that is free
+   * says scsynth failed for another reason, so `err` stands. The attempt's
+   * sclang is stopped and its port given up first; when no next port can be
+   * leased, `err` stands too.
+   */
+  async #retryOnNextPort(err: unknown, attempt: number): Promise<boolean> {
+    const port = this.#scsynthPort
+    if (!(err instanceof ScsynthEndedBeforeBoot) || this.#requestedScsynthPort !== undefined) {
+      return false
+    }
+    if (attempt >= SCSYNTH_PORT_ATTEMPTS || this.#disposed || (await isUdpPortFree(port))) {
+      return false
+    }
+    await this.#stopBootSclang()
+    if (this.#disposed) return false
+    this.#post(
+      `[usyn] scsynth could not take UDP port ${port}: another process holds it. Trying the next port (attempt ${attempt + 1} of ${SCSYNTH_PORT_ATTEMPTS}).`,
+    )
+    try {
+      await this.#leaseScsynthPort(port + 1)
+    } catch {
+      return false
+    }
+    return true
+  }
+
+  /**
+   * Stop the sclang of an attempt that failed before /usyn/ready. It went no
+   * further (its scsynth had already ended), so it is SIGKILLed: it alone,
+   * never its process group. The next attempt rewrites the run dir's files
+   * only once it is gone.
+   */
+  async #stopBootSclang(): Promise<void> {
+    const proc = this.#proc
+    this.#proc = null
+    if (!proc) return
+    proc.killAlone()
+    await waitForExit(proc, 3000)
+  }
+
+  /**
+   * One attempt: a fresh token and lang port, the bootstrap for the leased
+   * scsynth port, sclang, and its token-verified /usyn/ready.
+   */
+  async #startSclangOnce(): Promise<{ ready: readonly TaggedOscArg[]; proc: SclangProcess }> {
     this.#token = randomUUID()
     this.#langPort = null
     this.#requestedLangPort = await this.#pickLangPort()
@@ -693,7 +768,10 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
       this.#postBuffer.push(line)
       this.emit('post', line)
     })
-    proc.on('exit', (code) => this.#onSclangExit(code))
+    // An attempt given up for the next port (#retryOnNextPort) is no longer this session's.
+    proc.on('exit', (code) => {
+      if (this.#proc === proc) this.#onSclangExit(code)
+    })
 
     // Ready = the bootstrap booted scsynth and sent a token-verified
     // /usyn/ready. An early sclang exit (compile failure, bad config) rejects
@@ -712,7 +790,18 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
         })
       }),
     ])
+    return { ready, proc }
+  }
 
+  async #boot(): Promise<void> {
+    this.#setState('booting')
+    this.#scsynthDiedDuringBoot = false
+    await mkdir(this.runDir, { recursive: true })
+    await mkdir(this.recordingsDir, { recursive: true })
+    await this.#holdRunDir()
+    await this.#killStalePids()
+
+    const { ready, proc } = await this.#startSclang()
     const [serverPort, scsynthPid, masterNodeId] = ready.map(numberValue)
     // Never adopt a scsynth this boot didn't start: sclang must report the one
     // it started, alive, on the port this session leased.
@@ -934,7 +1023,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
         settle()
         const recent = this.#postBuffer.tail(15).join('\n')
         reject(
-          new Error(
+          new ScsynthEndedBeforeBoot(
             `scsynth could not take UDP port ${this.#scsynthPort}: it ended before it booted ` +
               `(another process holds the port, or scsynth failed to start).\nRecent output:\n${recent}`,
           ),
@@ -1100,6 +1189,9 @@ export async function reapRunDir(runDir: string, ownerPid?: number): Promise<boo
   await rm(runDir, { recursive: true, force: true })
   return true
 }
+
+/** sclang's token-verified /usyn/bootfailed: the scsynth a boot started ended before it booted. */
+class ScsynthEndedBeforeBoot extends Error {}
 
 /** `permission denied (EACCES)` from a system error's errno; its own message otherwise. */
 function describeSystemError(err: NodeJS.ErrnoException): string {

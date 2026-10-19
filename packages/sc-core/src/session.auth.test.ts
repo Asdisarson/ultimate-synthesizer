@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
+import { ChildProcess, spawn, spawnSync } from 'node:child_process'
 import { createSocket, type Socket } from 'node:dgram'
 import { existsSync, readFileSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
@@ -11,7 +11,7 @@ import { decodePacket } from './osc/decode.js'
 import { encodePacket } from './osc/encode.js'
 import { type DecodedMessage, isDecodedBundle, type OscMessage } from './osc/types.js'
 import { OscUdpPort } from './osc/udp.js'
-import { leaseUdpPort } from './server/port-lease.js'
+import { isUdpPortFree, leaseUdpPort } from './server/port-lease.js'
 import { isPidAlive, processStartMs, reapRunDir, ScSession, type SessionState } from './session.js'
 
 /**
@@ -83,6 +83,8 @@ interface Spawned {
   readonly token: string
   /** Node's session socket, as written into the bootstrap. */
   readonly nodePort: number
+  /** The scsynth port the bootstrap boots scsynth on (the one the session leased). */
+  readonly scsynthPort: number
 }
 
 const STATUS = (numUGens: number): OscMessage => ({
@@ -296,8 +298,18 @@ async function ephemeralLangPort(peers: Map<number, Peer>): Promise<number> {
   }
 }
 
-/** Boot a session against the idle fake; `next()` yields each (re)spawn of "sclang". */
-async function bootFake(scsynth: FakeScsynth, bootTimeoutMs = 5000, runDir = join(dir, 'run')) {
+/**
+ * Boot a session against the idle fake; `next()` yields each (re)spawn of
+ * "sclang", `spawns()` counts them. scsynth's port is `scsynth`'s — or, given
+ * none, one the session scans `scan` for.
+ */
+async function bootFake(
+  scsynth: FakeScsynth | null,
+  bootTimeoutMs = 5000,
+  runDir = join(dir, 'run'),
+  scan?: { readonly start: number; readonly end: number },
+) {
+  let spawns = 0
   const queue: Spawned[] = []
   const waiters: ((spawned: Spawned) => void)[] = []
   const langPeers = new Map<number, Peer>()
@@ -305,7 +317,8 @@ async function bootFake(scsynth: FakeScsynth, bootTimeoutMs = 5000, runDir = joi
   const created = ScSession.create(
     {
       sclangPath: await idleSclang(),
-      scsynthPort: scsynth.port,
+      scsynthPort: scsynth?.port,
+      scsynthPortScan: scan,
       runDir,
       audioDir: join(dir, 'audio'),
       portLeaseDir: portLeaseDir(),
@@ -319,6 +332,7 @@ async function bootFake(scsynth: FakeScsynth, bootTimeoutMs = 5000, runDir = joi
         const match = SPAWN_LINE.exec(line)
         if (!match) return
         const pid = Number(match[1])
+        spawns += 1
         cleanups.push(() => killQuietly(pid))
         // The bootstrap is written before sclang is spawned.
         void readFile(join(runDir, 'bootstrap.scd'), 'utf8').then((code) => {
@@ -332,6 +346,7 @@ async function bootFake(scsynth: FakeScsynth, bootTimeoutMs = 5000, runDir = joi
             lang,
             token: /var token = "([^"]+)";/.exec(code)?.[1] ?? '',
             nodePort: Number(/var nodeAddr = NetAddr\("127\.0\.0\.1", (\d+)\);/.exec(code)?.[1]),
+            scsynthPort: Number(/Server\(\\usyn, NetAddr\("127\.0\.0\.1", (\d+)\)/.exec(code)?.[1]),
           }
           const waiter = waiters.shift()
           if (waiter) waiter(spawned)
@@ -347,7 +362,7 @@ async function bootFake(scsynth: FakeScsynth, bootTimeoutMs = 5000, runDir = joi
       if (queued) resolve(queued)
       else waiters.push(resolve)
     })
-  return { created, next, session: () => session }
+  return { created, next, session: () => session, spawns: () => spawns }
 }
 
 const RESOURCE_DIR = '/Applications/SuperCollider.app/Contents/Resources'
@@ -1483,4 +1498,144 @@ describe('reapRunDir: the run dir of a session that is gone (#40)', () => {
     expect(signalled).toEqual([])
     expect(existsSync(runDir)).toBe(false)
   })
+})
+
+/**
+ * The first of `count` consecutive ports that are all free right now, at a
+ * random base below the OS's ephemeral range (49152 up) and SuperCollider's
+ * (57110 up): a scan range of the test's own, never a fixed one.
+ */
+async function freePortRun(count: number): Promise<number> {
+  for (;;) {
+    const base = 20_000 + Math.floor(Math.random() * 25_000)
+    const ports = Array.from({ length: count }, (_, i) => base + i)
+    if ((await Promise.all(ports.map(isUdpPortFree))).every(Boolean)) return base
+  }
+}
+
+/**
+ * Answers /notify, /status and /sync on `peer` like FakeScsynth — on a port
+ * the test chose (OscUdpPort binds port 0 only): the scsynth a retried boot
+ * reaches on the next scanned port.
+ */
+function actAsScsynth(peer: Peer): void {
+  peer.onMessage = (msg, fromPort) => {
+    if (msg.address === '/notify') {
+      void peer.send({ address: '/done', args: ['/notify'] }, fromPort)
+    } else if (msg.address === '/status') {
+      void peer.send(STATUS(7), fromPort)
+    } else if (msg.address === '/sync') {
+      void peer.send({ address: '/synced', args: [msg.args[0]?.value as number] }, fromPort)
+    }
+  }
+}
+
+/** Another process takes `port` (bound for the rest of the test). */
+async function squat(port: number): Promise<Peer> {
+  const squatter = await Peer.bind(port)
+  if (!squatter) throw new Error(`port ${port} was taken before the test could take it`)
+  return squatter
+}
+
+/** Every ChildProcess.kill (a signal to that child alone), as [pid, signal]; calls go through. */
+function watchChildKills(): [number | undefined, NodeJS.Signals | number | undefined][] {
+  const kills: [number | undefined, NodeJS.Signals | number | undefined][] = []
+  const realKill = ChildProcess.prototype.kill
+  const spy = vi.spyOn(ChildProcess.prototype, 'kill').mockImplementation(function (
+    this: ChildProcess,
+    signal?: NodeJS.Signals | number,
+  ) {
+    kills.push([this.pid, signal])
+    return realKill.call(this, signal)
+  })
+  cleanups.push(() => spy.mockRestore())
+  return kills
+}
+
+describe('ScSession gives up a scanned scsynth port another process took, for the next (#40)', () => {
+  it('on /usyn/bootfailed with its port now bound, leases the next scanned port and boots there on a fresh sclang', async () => {
+    const base = await freePortRun(3)
+    const childKills = watchChildKills()
+    const signalled = guardKills(new Set())
+    const boot = await bootFake(null, 10_000, join(dir, 'run'), { start: base, end: base + 2 })
+    const first = await boot.next()
+    expect(first.scsynthPort).toBe(base)
+    // Another process binds it between the lease's probe and scsynth's bind; scsynth ends.
+    await squat(base)
+    await first.lang.send(bootFailed(first), first.nodePort)
+
+    const second = await boot.next()
+    expect(second.scsynthPort).toBe(base + 1)
+    expect(second.token).not.toBe(first.token)
+    expect(isPidAlive(first.pid)).toBe(false) // stopped before the next attempt started
+    expect(childKills).toEqual([[first.pid, 'SIGKILL']]) // it alone: no group signal
+    expect(existsSync(leasePath(base))).toBe(false)
+    const scsynthHere = await squat(base + 1) // the next attempt's scsynth binds its port
+    actAsScsynth(scsynthHere)
+    actAsSclang(second.lang, second)
+    await second.lang.send(ready(second, base + 1), second.nodePort)
+
+    const session = await boot.created
+    expect(session.state).toBe('ready')
+    expect(session.scsynthPort).toBe(base + 1)
+    expect(JSON.parse(await readFile(leasePath(base + 1), 'utf8'))).toMatchObject({
+      pid: process.pid,
+    })
+    expect(existsSync(leasePath(base))).toBe(false)
+    expect(session.postLog(50)).toContainEqual(
+      expect.stringMatching(
+        new RegExp(`scsynth could not take UDP port ${base}: another process holds it`),
+      ),
+    )
+    expect(boot.spawns()).toBe(2)
+    expect(signalled).toEqual([]) // process.kill: no real signal on the way
+  }, 20_000)
+
+  it('fails at once with the real error when its scsynth ended on a port nothing holds — no retry', async () => {
+    const base = await freePortRun(2)
+    const boot = await bootFake(null, 60_000, join(dir, 'run'), { start: base, end: base + 1 })
+    const first = await boot.next()
+    const allowed = new Set([-first.pid]) // dispose() stops the failed boot's sclang group
+    const signalled = guardKills(allowed)
+
+    await first.lang.send(bootFailed(first), first.nodePort)
+    await expect(boot.created).rejects.toThrow(
+      new RegExp(`scsynth could not take UDP port ${base}: it ended before it booted`),
+    )
+    await pollWindow()
+    expect(boot.spawns()).toBe(1)
+    expect(existsSync(leasePath(base))).toBe(false)
+    expect(existsSync(leasePath(base + 1))).toBe(false)
+    expect(signalled.every(([pid]) => allowed.has(pid))).toBe(true)
+  }, 15_000)
+
+  it('gives up after 3 ports, with the last one’s error — never a fourth, never forever', async () => {
+    const base = await freePortRun(4)
+    const childKills = watchChildKills()
+    const allowed = new Set<number>()
+    const signalled = guardKills(allowed)
+    const boot = await bootFake(null, 60_000, join(dir, 'run'), { start: base, end: base + 3 })
+    const pids: number[] = []
+    for (let i = 0; i < 3; i++) {
+      const attempt = await boot.next()
+      expect(attempt.scsynthPort).toBe(base + i)
+      pids.push(attempt.pid)
+      if (i === 2) allowed.add(-attempt.pid) // dispose() stops the last one's sclang group
+      await squat(base + i)
+      await attempt.lang.send(bootFailed(attempt), attempt.nodePort)
+    }
+
+    await expect(boot.created).rejects.toThrow(
+      new RegExp(`scsynth could not take UDP port ${base + 2}: it ended before it booted`),
+    )
+    await pollWindow()
+    expect(boot.spawns()).toBe(3)
+    expect(existsSync(leasePath(base + 3))).toBe(false)
+    expect(childKills).toEqual([
+      [pids[0], 'SIGKILL'],
+      [pids[1], 'SIGKILL'],
+    ])
+    expect(signalled.every(([pid]) => allowed.has(pid))).toBe(true)
+    for (const pid of pids) expect(isPidAlive(pid)).toBe(false)
+  }, 20_000)
 })
