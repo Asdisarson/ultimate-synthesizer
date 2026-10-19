@@ -17,8 +17,8 @@ import { isPidAlive, processStartMs } from '../session.js'
  *   or `timeoutMs` passes, then rejects, naming the holder.
  * - A lock is stale when its process is gone or it is older than `staleMs`
  *   (a crash or hang mid-write). Gone: its pid is dead, or now names a
- *   process that started at another time than the one the lock recorded —
- *   the pid was reused, after a crash or a reboot (#40). A stale lock is
+ *   process that started more than START_SLACK_MS after the one the lock
+ *   recorded — the pid was reused, after a crash or a reboot (#40). A stale lock is
  *   renamed aside, and the rename is kept only if it moved that same file
  *   (same inode). If it moved a lock someone took meanwhile, that lock is
  *   linked back.
@@ -140,18 +140,28 @@ function ownStartMs(): Promise<number | null> {
 }
 
 /**
+ * How much later than the lock says its live pid may have started and still be
+ * its holder. `ps` reads start times to the second, and the reading can land
+ * either side of a second boundary; a clock stepped since moves it too.
+ */
+const START_SLACK_MS = 2_000
+
+/**
  * The holder of a lock is gone: its pid is dead, or that pid now runs a
- * process that started at another time than the one the lock recorded — a
- * reused pid, after a crash, or after a reboot restarted the pids. A lock that
- * recorded no start time (written before #40), or whose live pid's start time
- * can't be read, counts as held while its pid lives, as it always did: never
- * judged gone on a guess.
+ * process that started more than START_SLACK_MS after the one the lock
+ * recorded — a reused pid, after a crash, or after a reboot restarted the
+ * pids. A reused pid always starts later than the process it replaces, so a
+ * start that reads earlier, equal, or a little later is still the holder
+ * (#40 review: an exact match judged a live holder gone on a rounding). A
+ * lock that recorded no start time (written before #40), or whose live pid's
+ * start time can't be read, counts as held while its pid lives, as it always
+ * did: never judged gone on a guess.
  */
 async function holderGone(pid: number, recordedStartMs: number | undefined): Promise<boolean> {
   if (!isPidAlive(pid)) return true
   if (recordedStartMs === undefined) return false
   const startedMs = await processStartMs(pid)
-  return startedMs !== null && startedMs !== recordedStartMs
+  return startedMs !== null && startedMs > recordedStartMs + START_SLACK_MS
 }
 
 /** A lock this caller holds until it calls release(). */

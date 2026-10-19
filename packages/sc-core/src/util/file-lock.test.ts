@@ -309,6 +309,27 @@ describe('holdFileLock — a lock held for as long as its holder lives', () => {
     expect(await holdFileLock(lockPath)).toEqual({ heldBy: { pid } })
   })
 
+  it.each([
+    ['a second after the lock says (ps rounds to the second)', -1_000],
+    ['a second before the lock says (a clock stepped back since)', 1_000],
+    ['two seconds after the lock says (the slack, exactly)', -2_000],
+  ])('still refuses a lock whose live holder started %s (#40 review)', async (_, drift) => {
+    const pid = liveOtherPid()
+    const started = await startOf(pid)
+    await plant({ pid, nonce: 'drifted', startedMs: started + drift })
+    expect(await holdFileLock(lockPath)).toEqual({ heldBy: { pid } })
+  })
+
+  it('takes over a lock whose pid now names a process that started 3 s after the one it recorded — a reuse (#40 review)', async () => {
+    const kill = watchKills()
+    const pid = liveOtherPid()
+    const started = await startOf(pid)
+    await plant({ pid, nonce: 'reused', startedMs: started - 3_000 })
+    expect('held' in (await holdFileLock(lockPath))).toBe(true)
+    expect(kill.signalled()).toEqual([])
+    expect(alive(pid)).toBe(true)
+  })
+
   it('never ages out: a lock its live holder took an hour ago is still refused', async () => {
     const pid = liveOtherPid()
     await plant({ pid, nonce: 'long-session' }, 3_600_000)
