@@ -18,6 +18,11 @@ knob fast path. Full architecture rationale in README.md.
   protocol replies travel over OSC (see `sc-core/src/lang/bootstrap.ts` header).
 - Reply-driven handshakes only (`/status.reply`, `/done`, `/usyn/ready`) — never
   `setTimeout`-guessed readiness.
+  - The one sanctioned exception: the bootstrap polls `lsof`, the kernel's socket table,
+    until our own scsynth holds its port (`bootstrap.ts`, `~usynWatchOwnPort`, #40).
+    No OSC reply can say which process answers on a port, so nothing is sent there
+    before that. Readiness itself still waits on `/status.reply`. Don't copy the
+    pattern anywhere else.
 - **scsynth's files live in the audio dir only** (`<support dir>/audio/`, scsynth `-P`):
   any local user can write any bytes there through scsynth's open port, so never put code
   or config in it, and copy a file in before scsynth reads it (samples, incl. SC's bundled
