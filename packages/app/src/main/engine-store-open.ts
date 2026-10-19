@@ -18,9 +18,16 @@ export interface OpenedEngineStore {
  */
 export async function openEngineStore(
   dir: string,
-  open: (dir: string) => Promise<EngineStore> = (at) => EngineStore.open(at),
-  log: (line: string) => void = (line) => console.error(line),
+  opts: {
+    /** The store's save debounce; default the store's own. */
+    readonly debounceMs?: number | null
+    readonly open?: (dir: string) => Promise<EngineStore>
+    readonly log?: (line: string) => void
+  } = {},
 ): Promise<OpenedEngineStore> {
+  const debounceMs = opts.debounceMs ?? undefined
+  const open = opts.open ?? ((at: string) => EngineStore.open(at, { debounceMs }))
+  const log = opts.log ?? ((line: string) => console.error(line))
   let store: EngineStore
   try {
     store = await open(dir)

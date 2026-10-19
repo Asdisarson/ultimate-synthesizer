@@ -23,6 +23,13 @@ export interface AppEnv {
    * with the saved setting.
    */
   readonly autoBoot: boolean
+  /**
+   * The engine store's save debounce, from `USYN_STORE_DEBOUNCE_MS` — honoured
+   * in a hermetic instance only (a scripted run: the app smoke sets it long, so
+   * only the quit's flush can write a change made just before the quit, #41).
+   * Null: the store's default.
+   */
+  readonly storeDebounceMs: number | null
 }
 
 /**
@@ -41,7 +48,15 @@ export function resolveAppEnv(env: NodeJS.ProcessEnv = process.env): AppEnv {
     userDataDir: override ? join(supportDir, 'electron') : null,
     controlPort: override ? 0 : DEFAULT_CONTROL_PORT,
     autoBoot: !isTruthy(env.USYN_NO_AUTOBOOT),
+    storeDebounceMs: override ? debounceMs(env.USYN_STORE_DEBOUNCE_MS) : null,
   }
+}
+
+/** A whole number of ms, 1 ms to 10 min; anything else is no override. */
+function debounceMs(value: string | undefined): number | null {
+  if (!value || !/^\d+$/.test(value)) return null
+  const ms = Number(value)
+  return ms >= 1 && ms <= 600_000 ? ms : null
 }
 
 /** The slice of Electron's `app` that claimInstance touches. */

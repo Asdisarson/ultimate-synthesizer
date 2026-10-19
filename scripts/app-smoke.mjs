@@ -48,11 +48,14 @@
  *                  engines without a sample, hidden on Sampler and Granular,
  *                  no panel scrolling.
  *   presets       USYN_NO_AUTOBOOT=1, #30's acceptance: Save as… on FM, Index
- *                  turned past it, a quit inside the store's debounce, then a
- *                  relaunch into the same support dir: the page is back on FM
- *                  with the preset selected and listed, the last Index and the
- *                  dirty dot. The user's own state.json / presets.json must be
- *                  untouched by the whole run.
+ *                  turned past it, a quit inside the store's debounce (made
+ *                  10 min long, USYN_STORE_DEBOUNCE_MS, so only the quit's
+ *                  flush can write: #41), then a relaunch into the same
+ *                  support dir: the page is back on FM with the preset
+ *                  selected and listed, the last Index and the dirty dot. The
+ *                  preset's name carries this run's tag; the user's own
+ *                  state.json / presets.json must never hold it (and are
+ *                  untouched, when the user's app didn't write them).
  *   auto-boot      USYN_NO_AUTOBOOT=0. SC boots on launch with no click and the
  *                  header's session pill reaches data-state "ready", reading
  *                  "Ready"; a note sent over sc:engine becomes a voice (held,
@@ -105,6 +108,7 @@
  * Run: npm run build && npm run smoke:app [-- --require-user-instance]
  */
 import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -151,6 +155,8 @@ const readyScreenshotPath = join(repoRoot, '.run/screens/app-smoke-ready.png')
 const LAUNCH_DEADLINE_MS = 30_000
 const QUIT_DEADLINE_MS = 10_000
 const CALL_TIMEOUT_MS = 10_000
+/** The presets scenario's store debounce: longer than the scenario, so only the quit writes (#41). */
+const PRESETS_DEBOUNCE_MS = 600_000
 /** Failure bound for a real SC boot (cold class-library compile included). */
 const BOOT_DEADLINE_MS = 60_000
 /** Failure bound for a quit's SC processes to disappear; they are polled, not waited out. */
@@ -386,6 +392,22 @@ const userStoreStat = () =>
     ),
   ).then((lines) => lines.join('; '))
 const userStoreBefore = await userStoreStat()
+/**
+ * This run's tag, in the name of the preset the presets scenario saves: a
+ * hermetic instance that wrote the user's files would leave it there, whoever
+ * else wrote them since (#41).
+ */
+const RUN_TAG = randomUUID().slice(0, 8)
+/** The user's engine store files that hold this run's tag — must be none. */
+const userStoreFilesWithTag = () =>
+  Promise.all(
+    USER_STORE_FILES.map((path) =>
+      readFile(path, 'utf8').then(
+        (text) => (text.includes(RUN_TAG) ? path : null),
+        () => null,
+      ),
+    ),
+  ).then((paths) => paths.filter((path) => path !== null))
 console.log(
   userBefore.alive
     ? `[app-smoke] beside live user instance pid ${userBefore.pid} (${userLockfile})`
@@ -419,13 +441,17 @@ function driveCheck(label, condition, detail) {
  * Launch a hermetic instance into `instance` (filled as it goes, so a launch
  * that dies half-way is still torn down) and connect the driver to its page.
  */
-async function launch(instance, { autoBoot }) {
+async function launch(instance, { autoBoot, storeDebounceMs }) {
   // A relaunch (the presets scenario) comes back into the same dir.
   instance.supportDir ??= await mkdtemp(join(tmpdir(), `usyn-app-smoke-${instance.label}-`))
   instance.paths = instancePaths(instance.supportDir)
   const launched = await launchInstance({
     supportDir: instance.supportDir,
-    env: { ...process.env, USYN_NO_AUTOBOOT: autoBoot ? '0' : '1' },
+    env: {
+      ...process.env,
+      USYN_NO_AUTOBOOT: autoBoot ? '0' : '1',
+      ...(storeDebounceMs ? { USYN_STORE_DEBOUNCE_MS: String(storeDebounceMs) } : {}),
+    },
     timeoutMs: LAUNCH_DEADLINE_MS,
   })
   const { child } = launched
@@ -1798,13 +1824,14 @@ async function autoBoot(instance) {
 /**
  * #30's acceptance — "save-as → relaunch → the preset and last values are
  * restored": on FM, Save as… a typed name (real keys, Enter), then turn Index
- * past it, quit at once (SIGTERM, inside the store's 250 ms debounce, so only
- * the quit's flush can have written it), and launch again into the same
+ * past it, quit at once (SIGTERM, inside the store's debounce — 10 min here,
+ * PRESETS_DEBOUNCE_MS, so only the quit's flush can have written either
+ * file, whatever the timing: #41), and launch again into the same
  * support dir. The page must come back on FM with the preset in the select
  * and the User group, the Index knob where it was left and the dirty dot on.
  */
 async function presetsRelaunch(instance) {
-  const NAME = 'smoke keep'
+  const NAME = `smoke keep ${RUN_TAG}`
   const LAST_INDEX = 9
   const { app, paths, supportDir } = instance
   phase = 'presets: save as'
@@ -1840,6 +1867,10 @@ async function presetsRelaunch(instance) {
   phase = 'presets: quit'
   const statePath = join(supportDir, 'state.json')
   const stateBeforeQuit = await readFile(statePath, 'utf8').then(JSON.parse, () => null)
+  const presetsBeforeQuit = await readFile(join(supportDir, 'presets.json'), 'utf8').then(
+    JSON.parse,
+    () => null,
+  )
   const exit = await quit(instance)
   driveCheck(
     'presets: the first instance quit cleanly on SIGTERM',
@@ -1864,18 +1895,15 @@ async function presetsRelaunch(instance) {
       fm: stateOnDisk?.engines?.fm,
     }),
   )
-  if (stateBeforeQuit?.engines?.fm?.params?.index === LAST_INDEX) {
-    skipped(
-      'presets: the last knob move reached disk through the quit (will-quit flush)',
-      'the debounced write landed before the quit began — re-run',
-    )
-  } else {
-    driveCheck(
-      'presets: the last knob move reached disk through the quit (will-quit flush), not the debounced write',
+  // The debounce outlasts the scenario, so no debounced write ran: the disk
+  // held neither change before the quit, and the quit's flush wrote both.
+  driveCheck(
+    'presets: the last knob move reached disk through the quit (will-quit flush), not the debounced write',
+    stateBeforeQuit?.engines?.fm?.params?.index !== LAST_INDEX &&
+      !presetsBeforeQuit?.user?.fm?.some((preset) => preset.name === NAME) &&
       indexOnDisk === LAST_INDEX,
-      `before the quit: ${JSON.stringify(stateBeforeQuit?.engines?.fm?.params?.index ?? null)}, after: ${indexOnDisk}`,
-    )
-  }
+    `before the quit: index ${JSON.stringify(stateBeforeQuit?.engines?.fm?.params?.index ?? null)}, preset ${presetsBeforeQuit ? 'in presets.json' : 'no presets.json'}; after: index ${indexOnDisk}`,
+  )
 
   phase = 'presets: relaunch'
   instance.app = null
@@ -1963,7 +1991,11 @@ async function quitMidBoot(instance) {
 }
 
 await scenario('drive', { autoBoot: false }, drive)
-await scenario('presets', { autoBoot: false }, presetsRelaunch)
+await scenario(
+  'presets',
+  { autoBoot: false, storeDebounceMs: PRESETS_DEBOUNCE_MS },
+  presetsRelaunch,
+)
 await scenario('auto-boot', { autoBoot: true }, autoBoot)
 await scenario('quit-mid-boot', { autoBoot: true }, quitMidBoot)
 await finish()
@@ -2005,6 +2037,14 @@ async function teardownAndReport() {
     check('ran beside a live user instance', beside.status === 'ok', beside.detail)
   }
 
+  // Holds whoever else wrote the user's files: no hermetic instance put this run's tag there.
+  const tagged = await userStoreFilesWithTag()
+  check(
+    `the user's own state.json / presets.json never hold this run's preset (tag ${RUN_TAG})`,
+    tagged.length === 0,
+    tagged.length === 0 ? 'neither holds it' : `found in ${tagged.join(', ')}`,
+  )
+  // Stronger, when nothing else can have written them: not even touched.
   const userStoreAfter = await userStoreStat()
   if (userStoreAfter === userStoreBefore || !userAfter.alive) {
     check(
@@ -2015,9 +2055,8 @@ async function teardownAndReport() {
         : `before: ${userStoreBefore}; after: ${userStoreAfter}`,
     )
   } else {
-    skipped(
-      "the user's own state.json / presets.json are untouched",
-      `they changed, but the user's app (pid ${userAfter.pid}) is running and may have written them`,
+    console.log(
+      `[app-smoke] note: the user's state.json / presets.json changed during the run, and the user's app (pid ${userAfter.pid}) is running — the tag check above is what proves this run didn't write them`,
     )
   }
 

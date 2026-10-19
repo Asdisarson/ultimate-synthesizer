@@ -14,6 +14,7 @@ describe('resolveAppEnv', () => {
       userDataDir: null,
       controlPort: 47110,
       autoBoot: true,
+      storeDebounceMs: null,
     })
   })
 
@@ -25,7 +26,22 @@ describe('resolveAppEnv', () => {
       userDataDir: '/tmp/usyn-smoke/electron',
       controlPort: 0,
       autoBoot: true,
+      storeDebounceMs: null,
     })
+  })
+
+  it('takes USYN_STORE_DEBOUNCE_MS in a hermetic instance only, and only a sane whole number of ms (#41)', () => {
+    const hermetic = { USYN_APP_SUPPORT_DIR: '/tmp/usyn-smoke' }
+    expect(resolveAppEnv({ ...hermetic, USYN_STORE_DEBOUNCE_MS: '60000' }).storeDebounceMs).toBe(
+      60_000,
+    )
+    expect(resolveAppEnv({ USYN_STORE_DEBOUNCE_MS: '60000' }).storeDebounceMs).toBeNull()
+    for (const bad of ['', '0', '-5', '1.5', '60s', '600001']) {
+      expect(
+        resolveAppEnv({ ...hermetic, USYN_STORE_DEBOUNCE_MS: bad }).storeDebounceMs,
+        bad,
+      ).toBeNull()
+    }
   })
 
   it('makes a relative USYN_APP_SUPPORT_DIR absolute (app.setPath throws on relative paths)', () => {

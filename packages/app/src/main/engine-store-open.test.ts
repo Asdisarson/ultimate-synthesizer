@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -29,7 +30,7 @@ afterEach(async () => {
 })
 
 async function openIn(at: string, open?: (dir: string) => Promise<EngineStore>) {
-  const result = await openEngineStore(at, open, log)
+  const result = await openEngineStore(at, { open, log })
   if (result.store) opened.push(result.store)
   return result
 }
@@ -70,6 +71,16 @@ describe('openEngineStore', () => {
     const { storage } = await openIn(dir)
     expect(storage?.kind).toBe('readOnly')
     expect(storage?.detail).toMatch(/the state file could not be read/)
+  })
+
+  it('opens the store with the debounce it is given (the app smoke sets it long, #41)', async () => {
+    const { store } = await openEngineStore(dir, { debounceMs: 60_000, log })
+    if (store) opened.push(store)
+    store?.setParams('fm', { index: 3 })
+    await new Promise((resolve) => setTimeout(resolve, 400)) // past the default 250 ms
+    expect(existsSync(join(dir, 'state.json'))).toBe(false)
+    await store?.flush()
+    expect(existsSync(join(dir, 'state.json'))).toBe(true)
   })
 
   it('a bad file it could set aside is no notice: saving works, onto a fresh file', async () => {

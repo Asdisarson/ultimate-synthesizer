@@ -98,7 +98,9 @@ if (!singleInstance) {
     const path = settingsPath()
     settings = await SettingsStore.open(path)
     reportSettingsLoad(path, settings)
-    const { store, storage } = await openEngineStore(appEnv.supportDir)
+    const { store, storage } = await openEngineStore(appEnv.supportDir, {
+      debounceMs: appEnv.storeDebounceMs,
+    })
     host = new InstrumentHost({
       runDir: appEnv.runDir,
       audioDir: appEnv.audioDir,
