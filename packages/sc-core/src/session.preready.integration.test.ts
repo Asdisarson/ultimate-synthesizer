@@ -1,14 +1,16 @@
 import { execFile } from 'node:child_process'
 import { createSocket, type Socket } from 'node:dgram'
 import { constants } from 'node:fs'
-import { mkdir, mkdtemp, open, readFile, rm } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, open, readFile, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { findSclang, ugenPluginsDirFor } from './find-sc.js'
 import { decodePacket } from './osc/decode.js'
 import { encodePacket } from './osc/encode.js'
 import { isDecodedBundle, type OscMessage } from './osc/types.js'
+import { isUdpPortFree } from './server/port-lease.js'
 import { isPidAlive, ScSession } from './session.js'
 
 /**
@@ -78,6 +80,30 @@ async function parkingPluginsDir(): Promise<string> {
 }
 
 /**
+ * The install's core plugins — a copy in the bundle's shape: DiskIO_UGens links
+ * @loader_path/../../Frameworks/libsndfile.dylib — and the FIFO beside them:
+ * every scsynth started on it parks, and once released boots for real.
+ */
+async function parkingCorePluginsDir(): Promise<string> {
+  const corePlugins = ugenPluginsDirFor(findSclang())
+  const contents = join(root, 'core', 'Contents')
+  const plugins = join(contents, 'Resources', 'plugins')
+  await cp(corePlugins, plugins, { recursive: true })
+  await symlink(join(corePlugins, '..', '..', 'Frameworks'), join(contents, 'Frameworks'))
+  await execFileAsync('mkfifo', [join(plugins, `park${PLUGIN_EXTENSION}`)])
+  return plugins
+}
+
+/** The first of `count` consecutive UDP ports that are all free, away from SC's own range. */
+async function freePortRun(count: number): Promise<number> {
+  for (;;) {
+    const base = 20_000 + Math.floor(Math.random() * 25_000)
+    const ports = Array.from({ length: count }, (_, i) => base + i)
+    if ((await Promise.all(ports.map(isUdpPortFree))).every(Boolean)) return base
+  }
+}
+
+/**
  * Let the scsynth `pid` parked on `plugins`' FIFO go on: open the FIFO's other
  * end and close it again, so the read there finds nothing and that plugin's
  * load fails — as often as scsynth opens it (it does more than once), until
@@ -115,12 +141,16 @@ async function holdsUdpPort(pid: number, port: number): Promise<boolean> {
 }
 
 /** pids.json in `runDir` once it names a scsynth — reply-driven: sclang's /usyn/scsynthpid wrote it. */
-async function recordedScsynth(runDir: string, timeoutMs = 60_000) {
+async function recordedScsynth(runDir: string, other?: number, timeoutMs = 60_000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     try {
       const pids = JSON.parse(await readFile(join(runDir, 'pids.json'), 'utf8'))
-      if (typeof pids.scsynth === 'number' && typeof pids.sclang === 'number') {
+      if (
+        typeof pids.scsynth === 'number' &&
+        typeof pids.sclang === 'number' &&
+        pids.scsynth !== other
+      ) {
         recorded.push(pids)
         return pids as { sclang: number; scsynth: number }
       }
@@ -234,5 +264,45 @@ describe.skipIf(process.env.SC_INTEGRATION !== '1')('ScSession before /usyn/read
     // Never asked, so never taken for ours: no /status, no defs, no node tree, no /quit.
     expect(received).toEqual([])
     expect(await goneSoon(pids.scsynth)).toBe(true)
+  })
+
+  it('batch A on real SC: a scanned port taken before its scsynth could bind it — the boot leases the next one and comes up there', async () => {
+    const runDir = join(root, 'run')
+    const base = await freePortRun(3)
+    const plugins = await parkingCorePluginsDir()
+    const created = ScSession.create(
+      {
+        runDir,
+        audioDir: join(root, 'audio'),
+        portLeaseDir: join(root, 'leases'),
+        scsynthPortScan: { start: base, end: base + 2 },
+        ugenPluginsDir: plugins,
+        bootTimeoutMs: 90_000,
+      },
+      (booting) => sessions.push(booting),
+    )
+    created.catch(() => {})
+    const first = await recordedScsynth(runDir)
+    expect(sessions[0]?.scsynthPort).toBe(base)
+    // Another process takes the port — silently — while our scsynth is still loading.
+    const squatter = createSocket('udp4')
+    sockets.push(squatter)
+    await new Promise<void>((resolve) => squatter.bind(base, '127.0.0.1', () => resolve()))
+    await releaseParked(plugins, first.scsynth, base) // it can't bind, and ends
+
+    const second = await recordedScsynth(runDir, first.scsynth)
+    await releaseParked(plugins, second.scsynth, base + 1) // this one binds its port
+    const session = await created
+    expect(session.state).toBe('ready')
+    expect(session.scsynthPort).toBe(base + 1)
+    expect(session.postLog(200)).toContainEqual(
+      expect.stringContaining(`scsynth could not take UDP port ${base}: another process holds it`),
+    )
+    expect(await goneSoon(first.scsynth)).toBe(true)
+    expect(await goneSoon(first.sclang)).toBe(true)
+    const tone = session.playTestTone(440, 0.05)
+    const { analysis } = await session.record({ seconds: 0.5, name: 'after-retry' })
+    tone.release()
+    expect(analysis.silent).toBe(false)
   })
 })

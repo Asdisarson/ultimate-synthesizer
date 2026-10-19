@@ -1,8 +1,10 @@
-import { type ChildProcess, spawn } from 'node:child_process'
+import { type ChildProcess, execFile, fork, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { findSclang, ugenPluginsDirFor } from './find-sc.js'
 import { type DecodedMessage, isDecodedBundle } from './osc/types.js'
@@ -31,6 +33,8 @@ interface Booted {
 const roots: string[] = []
 const sessions: ScSession[] = []
 const foreign: ChildProcess[] = []
+/** Sessions in processes of their own (forkSession): this test's children. */
+const children: ChildProcess[] = []
 /** Every SC pid any session here reported: none may be left running at the end. */
 const scPids = new Set<number>()
 let stranger: OscUdpPort | null = null
@@ -39,6 +43,7 @@ const replies: { readonly from: number; readonly msg: DecodedMessage }[] = []
 afterEach(async () => {
   await Promise.all(sessions.splice(0).map((session) => session.dispose().catch(() => {})))
   for (const child of foreign.splice(0)) await stop(child)
+  for (const child of children.splice(0)) await endChild(child)
 })
 
 afterAll(async () => {
@@ -49,10 +54,12 @@ afterAll(async () => {
 async function boot(
   name: string,
   opts: { scsynthPort?: number; bootTimeoutMs?: number } = {},
+  onRunDir?: (runDir: string) => void,
 ): Promise<Booted> {
   const root = await realpath(await mkdtemp(join(tmpdir(), `usyn-concurrent-${name}-`)))
   roots.push(root)
   const runDir = join(root, 'run')
+  onRunDir?.(runDir)
   const audioDir = join(root, 'audio')
   let created: ScSession | null = null
   try {
@@ -73,6 +80,21 @@ async function boot(
 
 async function pidsOf(runDir: string): Promise<{ sclang: number | null; scsynth: number | null }> {
   return JSON.parse(await readFile(join(runDir, 'pids.json'), 'utf8'))
+}
+
+/**
+ * Resolves once the session booting in `runDir()` is mid-boot: its sclang has
+ * reported the scsynth it started (/usyn/scsynthpid), and pids.json names it.
+ * Driven by that report, not by a guessed delay (#40).
+ */
+async function midBoot(runDir: () => string | null, timeoutMs = BOOT_TIMEOUT_MS): Promise<void> {
+  for (const until = Date.now() + timeoutMs; Date.now() < until; ) {
+    const dir = runDir()
+    const pids = dir ? await pidsOf(dir).catch(() => null) : null
+    if (typeof pids?.scsynth === 'number') return
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+  throw new Error(`no scsynth recorded in ${runDir()} within ${timeoutMs}ms`)
 }
 
 /** A socket that is no session's: it sends scsynth commands with no credentials. */
@@ -198,6 +220,88 @@ async function stop(child: ChildProcess): Promise<void> {
   await exited
 }
 
+const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url))
+const CHILD_SCRIPT = fileURLToPath(new URL('./session.cross-process.child.mjs', import.meta.url))
+
+/**
+ * The built package the child imports — built here, from this tree, so the
+ * other process runs the same code as this one (vitest runs src; Node alone
+ * can't).
+ */
+async function buildScCore(): Promise<string> {
+  await promisify(execFile)(
+    join(REPO_ROOT, 'node_modules', '.bin', 'tsc'),
+    ['-b', 'packages/sc-core'],
+    {
+      cwd: REPO_ROOT,
+    },
+  )
+  return join(REPO_ROOT, 'packages', 'sc-core', 'dist', 'index.js')
+}
+
+/** What session.cross-process.child.mjs says over IPC. */
+type ChildMessage =
+  | { type: 'ready'; scsynthPort: number }
+  | { type: 'nodeEnd'; nodeId: number }
+  | { type: 'eval'; id: string; ok: boolean; result?: string }
+  | { type: 'tone'; nodeId: number }
+  | { type: 'disposed' }
+  | { type: 'error'; message: string }
+
+/** A session in a process of its own (this test's child), booting in `root`. */
+function forkSession(distIndex: string, root: string): ChildProcess {
+  const child = fork(CHILD_SCRIPT, [distIndex, root], {
+    stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
+  })
+  children.push(child)
+  return child
+}
+
+/** The child's next message of `type`; rejects on its boot error or its exit. */
+function nextFromChild<T extends ChildMessage['type']>(
+  child: ChildProcess,
+  type: T,
+  match: (msg: Extract<ChildMessage, { type: T }>) => boolean = () => true,
+): Promise<Extract<ChildMessage, { type: T }>> {
+  return new Promise((resolve, reject) => {
+    const onMessage = (msg: ChildMessage) => {
+      if (msg.type === 'error') done(() => reject(new Error(`child: ${msg.message}`)))
+      else if (msg.type === type && match(msg as Extract<ChildMessage, { type: T }>)) {
+        done(() => resolve(msg as Extract<ChildMessage, { type: T }>))
+      }
+    }
+    const onExit = (code: number | null) =>
+      done(() => reject(new Error(`child exited (${code}) before its ${type}`)))
+    const done = (settle: () => void) => {
+      child.off('message', onMessage)
+      child.off('exit', onExit)
+      settle()
+    }
+    child.on('message', onMessage)
+    child.once('exit', onExit)
+  })
+}
+
+let evalIds = 0
+async function evalInChild(child: ChildProcess, code: string): Promise<string | undefined> {
+  const id = `e${evalIds++}`
+  const reply = nextFromChild(child, 'eval', (msg) => msg.id === id)
+  child.send({ type: 'eval', id, code })
+  const { ok, result } = await reply
+  if (!ok) throw new Error(`child eval failed: ${result}`)
+  return result
+}
+
+/** The child disposes its session and exits; it alone is signalled, and only if it won't. */
+async function endChild(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return
+  const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()))
+  if (child.connected) child.disconnect() // it disposes its session, then exits
+  const timer = setTimeout(() => child.kill('SIGKILL'), 15_000)
+  await exited
+  clearTimeout(timer)
+}
+
 function stateChanges(session: ScSession): SessionState[] {
   const states: SessionState[] = []
   session.on('state', (state) => states.push(state))
@@ -237,8 +341,13 @@ describe('concurrent SuperCollider sessions on one machine (#39)', () => {
   })
 
   it('a session started while another is mid-boot gets a port of its own, and the first one’s scsynth survives', async () => {
-    const first = boot('first')
-    await new Promise((resolve) => setTimeout(resolve, 600))
+    let firstRunDir: string | null = null
+    const first = boot('first', {}, (runDir) => {
+      firstRunDir = runDir
+    })
+    first.catch(() => {})
+    await midBoot(() => firstRunDir)
+    expect(sessions[0]?.state).toBe('booting')
     const [a, b] = await Promise.all([first, boot('second')])
     expect(a.session.scsynthPort).not.toBe(b.session.scsynthPort)
     const statesOfA = stateChanges(a.session)
@@ -294,6 +403,70 @@ describe('concurrent SuperCollider sessions on one machine (#39)', () => {
     expect(next.exitCode).toBeNull()
     expect(next.signalCode).toBeNull()
     await statusOf(port)
+  })
+
+  it('a session in another process, started while this one is mid-boot: each takes only its own replies, every time (#40)', async () => {
+    const distIndex = await buildScCore()
+    const childRoot = await realpath(await mkdtemp(join(tmpdir(), 'usyn-concurrent-child-')))
+    roots.push(childRoot)
+    const child = forkSession(distIndex, childRoot)
+    const childReady = nextFromChild(child, 'ready')
+    childReady.catch(() => {})
+    // This one boots while the other process's session is mid-boot.
+    await midBoot(() => join(childRoot, 'run'))
+    const here = await boot('here')
+    const { scsynthPort } = await childReady
+    expect(scsynthPort).not.toBe(here.session.scsynthPort)
+    const childPids = await pidsOf(join(childRoot, 'run'))
+    for (const pid of Object.values(childPids)) if (pid) scPids.add(pid)
+
+    // sclang's replies: evals interleaved across both processes, each answer its own.
+    for (let round = 0; round < 5; round++) {
+      const [mine, theirs] = await Promise.all([
+        here.session.eval(`"here-${round}"`),
+        evalInChild(child, `"there-${round}"`),
+      ])
+      expect(mine.result).toBe(`here-${round}`)
+      expect(theirs).toBe(`there-${round}`)
+    }
+
+    // scsynth's replies: node ends — the two number their nodes alike, so a
+    // stray /n_end would land as an extra one.
+    const endedHere: number[] = []
+    const endedThere: number[] = []
+    here.session.on('nodeEnd', (id) => endedHere.push(id))
+    child.on('message', (msg: ChildMessage) => {
+      if (msg.type === 'nodeEnd') endedThere.push(msg.nodeId)
+    })
+    const tonesHere: number[] = []
+    const tonesThere: number[] = []
+    for (let round = 0; round < 3; round++) {
+      const tone = here.session.playTestTone(440, 0.05)
+      const ended = new Promise<void>((resolve) =>
+        here.session.on('nodeEnd', (id) => id === tone.nodeId && resolve()),
+      )
+      tone.free()
+      await ended
+      tonesHere.push(tone.nodeId)
+      const toneThere = nextFromChild(child, 'tone')
+      child.send({ type: 'tone' })
+      tonesThere.push((await toneThere).nodeId)
+    }
+    // A round trip each way after the last tone: any stray /n_end has landed by now.
+    expect((await here.session.eval('"settled"')).result).toBe('settled')
+    expect(await evalInChild(child, '"settled"')).toBe('settled')
+    expect(endedHere).toEqual(tonesHere)
+    expect(endedThere).toEqual(tonesThere)
+
+    // The other process goes; this one plays on.
+    const statesHere = stateChanges(here.session)
+    const disposed = nextFromChild(child, 'disposed')
+    child.send({ type: 'dispose' })
+    await disposed
+    await endChild(child)
+    expect(isPidAlive(childPids.scsynth as number)).toBe(false)
+    expect(await hearsItself(here.session, 'here-after-there')).toBe(true)
+    expect(statesHere).toEqual([])
   })
 
   it('leaves no SC process behind', async () => {
