@@ -1,23 +1,27 @@
 import { randomUUID } from 'node:crypto'
 import { link, mkdir, open, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
-import { isPidAlive } from '../session.js'
+import { isPidAlive, processStartMs } from '../session.js'
 
 /**
  * A short-lived exclusive lock for a read-merge-write of a file that more
  * than one process saves (the app and each headless MCP share the engine
  * store). The lock is a file created with O_EXCL and holding
- * `{pid, nonce}`. It is held for one read-merge-write, which takes
- * milliseconds, never for a session.
+ * `{pid, nonce, startedMs}` — startedMs is when the holder's process started
+ * (processStartMs; left out when it can't be read). It is held for one
+ * read-merge-write, which takes milliseconds, never for a session.
  *
  * - Inside one process, callers on the same path take turns on a promise
  *   queue, so they never poll (and never need a timer).
  * - When another process holds the lock, the caller polls until it is free
  *   or `timeoutMs` passes, then rejects, naming the holder.
  * - A lock is stale when its process is gone or it is older than `staleMs`
- *   (a crash or hang mid-write). A stale lock is renamed aside, and the
- *   rename is kept only if it moved that same file (same inode). If it moved
- *   a lock someone took meanwhile, that lock is linked back.
+ *   (a crash or hang mid-write). Gone: its pid is dead, or now names a
+ *   process that started at another time than the one the lock recorded —
+ *   the pid was reused, after a crash or a reboot (#40). A stale lock is
+ *   renamed aside, and the rename is kept only if it moved that same file
+ *   (same inode). If it moved a lock someone took meanwhile, that lock is
+ *   linked back.
  * - Release removes the lock only while it still holds this caller's nonce,
  *   so it never removes a lock someone took over.
  *
@@ -76,6 +80,8 @@ interface Holder {
   /** Absent when the file is not (yet) a lock body — e.g. created but not written. */
   readonly pid?: number
   readonly nonce?: string
+  /** When the holder's process started (processStartMs). Absent in a lock written before #40. */
+  readonly startedMs?: number
 }
 
 async function acquire(path: string, opts: FileLockOptions): Promise<() => Promise<void>> {
@@ -104,23 +110,48 @@ async function acquire(path: string, opts: FileLockOptions): Promise<() => Promi
 async function tryTake(
   path: string,
   nonce: string,
-  stale: (holder: Holder) => boolean,
+  stale: (holder: Holder) => Promise<boolean>,
 ): Promise<Holder | null> {
+  const startedMs = await ownStartMs()
+  const body = JSON.stringify({
+    pid: process.pid,
+    nonce,
+    ...(startedMs === null ? {} : { startedMs }),
+  })
   for (;;) {
     try {
-      await writeFile(path, JSON.stringify({ pid: process.pid, nonce }), {
-        flag: 'wx',
-        mode: 0o600,
-      })
+      await writeFile(path, body, { flag: 'wx', mode: 0o600 })
       return null
     } catch (err) {
       if (!isErrnoCode(err, 'EEXIST')) throw err
     }
     const holder = await inspect(path)
     if (holder === null) continue // released between our try and the look
-    if (!stale(holder)) return holder
+    if (!(await stale(holder))) return holder
     await takeOver(path, holder)
   }
+}
+
+/** This process's start time (processStartMs), read once: it never changes. */
+let ownStart: Promise<number | null> | null = null
+function ownStartMs(): Promise<number | null> {
+  ownStart ??= processStartMs(process.pid)
+  return ownStart
+}
+
+/**
+ * The holder of a lock is gone: its pid is dead, or that pid now runs a
+ * process that started at another time than the one the lock recorded — a
+ * reused pid, after a crash, or after a reboot restarted the pids. A lock that
+ * recorded no start time (written before #40), or whose live pid's start time
+ * can't be read, counts as held while its pid lives, as it always did: never
+ * judged gone on a guess.
+ */
+async function holderGone(pid: number, recordedStartMs: number | undefined): Promise<boolean> {
+  if (!isPidAlive(pid)) return true
+  if (recordedStartMs === undefined) return false
+  const startedMs = await processStartMs(pid)
+  return startedMs !== null && startedMs !== recordedStartMs
 }
 
 /** A lock this caller holds until it calls release(). */
@@ -141,23 +172,26 @@ export type HoldResult = { readonly held: HeldLock } | { readonly heldBy: LockHo
  * Take the lock at `lockPath` and hold it until release() — for as long as
  * its holder lives, so it never ages out. Never waits: a lock someone else
  * holds (this process too, through another call) comes back as `heldBy`. It
- * is stale, and taken over, once its process is gone — or, when no holder was
- * ever written into it, once it is older than DEFAULT_STALE_MS (a crash
- * between creating the file and writing it).
+ * is stale, and taken over, once its process is gone (holderGone: its pid is
+ * dead, or reused since — so a crash or a reboot never leaves it held forever)
+ * — or, when no holder was ever written into it, once it is older than
+ * DEFAULT_STALE_MS (a crash between creating the file and writing it).
  */
 export async function holdFileLock(lockPath: string): Promise<HoldResult> {
   const path = resolve(lockPath)
   const nonce = randomUUID()
   await mkdir(dirname(path), { recursive: true })
-  const holder = await tryTake(path, nonce, (h) =>
-    h.pid === undefined ? Date.now() - h.mtimeMs > DEFAULT_STALE_MS : !isPidAlive(h.pid),
+  const holder = await tryTake(path, nonce, async (h) =>
+    h.pid === undefined
+      ? Date.now() - h.mtimeMs > DEFAULT_STALE_MS
+      : holderGone(h.pid, h.startedMs),
   )
   if (holder !== null) return { heldBy: holder.pid === undefined ? {} : { pid: holder.pid } }
   return { held: { path, release: () => release(path, nonce) } }
 }
 
-function isStale(holder: Holder, staleMs: number): boolean {
-  if (holder.pid !== undefined && !isPidAlive(holder.pid)) return true
+async function isStale(holder: Holder, staleMs: number): Promise<boolean> {
+  if (holder.pid !== undefined && (await holderGone(holder.pid, holder.startedMs))) return true
   return Date.now() - holder.mtimeMs > staleMs
 }
 
@@ -196,13 +230,20 @@ async function inspect(path: string): Promise<Holder | null> {
     const stat = await file.stat()
     const identity = { dev: stat.dev, ino: stat.ino, mtimeMs: stat.mtimeMs }
     try {
-      const body = JSON.parse(await file.readFile('utf8')) as { pid?: unknown; nonce?: unknown }
+      const body = JSON.parse(await file.readFile('utf8')) as {
+        pid?: unknown
+        nonce?: unknown
+        startedMs?: unknown
+      }
       return {
         ...identity,
         ...(Number.isInteger(body.pid) && (body.pid as number) > 0
           ? { pid: body.pid as number }
           : {}),
         ...(typeof body.nonce === 'string' ? { nonce: body.nonce } : {}),
+        ...(typeof body.startedMs === 'number' && Number.isFinite(body.startedMs)
+          ? { startedMs: body.startedMs }
+          : {}),
       }
     } catch {
       return identity

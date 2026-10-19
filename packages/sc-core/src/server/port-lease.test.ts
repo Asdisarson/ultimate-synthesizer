@@ -1,9 +1,10 @@
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createSocket, type Socket } from 'node:dgram'
 import { chmod, mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { processStartMs } from '../session.js'
 import { holdFileLock } from '../util/file-lock.js'
 import {
   defaultPortLeaseDir,
@@ -107,6 +108,22 @@ describe('leaseFreeUdpPort', () => {
     await mkdir(dir, { recursive: true })
     await writeFile(join(dir, `udp-${START}.lock`), JSON.stringify({ pid: deadPid(), nonce: 'x' }))
     expect((await lease()).port).toBe(START)
+  })
+
+  it('takes over the lease of a session whose pid now names another process (reused after a crash or reboot, #40)', async () => {
+    const reuser = spawn('sleep', ['30'], { stdio: 'ignore' })
+    try {
+      const started = await processStartMs(reuser.pid as number)
+      if (started === null) throw new Error('could not read the start time of the reuser')
+      await writeFile(
+        join(dir, `udp-${START}.lock`),
+        JSON.stringify({ pid: reuser.pid, nonce: 'x', startedMs: started - 3_600_000 }),
+      )
+      expect((await lease()).port).toBe(START)
+      expect(reuser.exitCode === null && reuser.signalCode === null).toBe(true)
+    } finally {
+      reuser.kill('SIGKILL')
+    }
   })
 
   it('fails, naming the range, when every port is leased or bound', async () => {

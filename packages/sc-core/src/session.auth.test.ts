@@ -12,7 +12,7 @@ import { encodePacket } from './osc/encode.js'
 import { type DecodedMessage, isDecodedBundle, type OscMessage } from './osc/types.js'
 import { OscUdpPort } from './osc/udp.js'
 import { leaseUdpPort } from './server/port-lease.js'
-import { isPidAlive, ScSession, type SessionState } from './session.js'
+import { isPidAlive, processStartMs, ScSession, type SessionState } from './session.js'
 
 /**
  * sclang→Node authentication against the real ScSession, CI-safe (no SC).
@@ -1225,6 +1225,33 @@ describe('ScSession owns its scsynth port and its run dir (#39)', () => {
     expect(states).toEqual([])
     expect(session.state).toBe('ready')
   }, 15_000)
+
+  it('boots in a run dir whose session.lock names a reused pid (a crash, then a reboot) — and never signals it (#40)', async () => {
+    // Before #40 a live pid was enough to hold the lock: the run dir stayed "in use" for good.
+    const reuser: ChildProcess = spawn('sleep', ['60'], { stdio: 'ignore' })
+    const reuserPid = reuser.pid as number
+    cleanups.push(() => killQuietly(reuserPid))
+    const started = await processStartMs(reuserPid)
+    if (started === null) throw new Error('could not read the start time of the reuser')
+    await mkdir(join(dir, 'run'), { recursive: true })
+    await writeFile(
+      join(dir, 'run', 'session.lock'),
+      JSON.stringify({
+        pid: reuserPid,
+        nonce: 'before-the-reboot',
+        startedMs: started - 3_600_000,
+      }),
+    )
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const { session } = await bootReady(scsynth)
+    expect(session.state).toBe('ready')
+    expect(JSON.parse(await readFile(join(dir, 'run', 'session.lock'), 'utf8'))).toMatchObject({
+      pid: process.pid,
+    })
+    await session.dispose()
+    expect(await stillRunning(reuser)).toBe(true)
+  })
 
   it('reaps a stale pids.json (its session is gone) only where the pid still runs SC', async () => {
     // The dead session's sclang pid now belongs to something else; its scsynth outlived it.

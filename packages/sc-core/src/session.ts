@@ -1144,13 +1144,26 @@ async function isOurScProcess(
   learnedAtMs: number,
 ): Promise<boolean> {
   if (!isPidAlive(pid) || !(await runsScBinary(pid, role))) return false
+  const startedMs = await processStartMs(pid)
+  return startedMs !== null && startedMs <= learnedAtMs + 1000
+}
+
+/**
+ * When live `pid` started, in ms since the epoch, to the second: `ps -o
+ * lstart=`, read in the C locale and in UTC, so it is one format and no
+ * daylight-saving hour or timezone change moves it. One process always reads
+ * the same, so this tells the process a pid named from a later one given that
+ * pid (#40: lock holders). Null when it can't be told — gone, or unreadable.
+ */
+export async function processStartMs(pid: number): Promise<number | null> {
+  if (!isPidAlive(pid)) return null
   try {
     const { stdout } = await execFileAsync('ps', ['-p', String(pid), '-o', 'lstart='], {
-      env: { ...process.env, LC_ALL: 'C' },
+      env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
     })
-    const startedMs = Date.parse(stdout.trim())
-    return Number.isFinite(startedMs) && startedMs <= learnedAtMs + 1000
+    const startedMs = Date.parse(`${stdout.trim()} GMT`)
+    return Number.isFinite(startedMs) ? startedMs : null
   } catch {
-    return false
+    return null // ps exits 1 for a pid that is gone
   }
 }

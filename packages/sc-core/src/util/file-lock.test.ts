@@ -4,6 +4,7 @@ import { mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { processStartMs } from '../session.js'
 import { holdFileLock, withFileLock } from './file-lock.js'
 
 /** withFileLock on a real temp dir; "another process" is a lock file this test plants. */
@@ -137,6 +138,22 @@ describe('withFileLock', () => {
     expect(await readdir(dir)).toEqual([])
   })
 
+  it('takes over at once a lock whose pid now names a later process (reused), not after staleMs', async () => {
+    const pid = liveOtherPid()
+    const started = await startOf(pid)
+    await plant({ pid, nonce: 'before-the-crash', startedMs: started - 3_600_000 })
+    let ran = false
+    await withFileLock(
+      lockPath,
+      async () => {
+        ran = true
+      },
+      { staleMs: 60_000, timeoutMs: 1000 },
+    )
+    expect(ran).toBe(true)
+    expect(alive(pid)).toBe(true)
+  })
+
   it('takes over a lock older than staleMs even if its process lives', async () => {
     await plant({ pid: process.pid, nonce: 'hung' }, 60_000)
     let ran = false
@@ -217,6 +234,36 @@ afterEach(() => {
   for (const child of others.splice(0)) child.kill('SIGKILL')
 })
 
+/** When `pid` started, as a lock records it — or the test can't go on. */
+async function startOf(pid: number): Promise<number> {
+  const started = await processStartMs(pid)
+  if (started === null) throw new Error(`could not read the start time of pid ${pid}`)
+  return started
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Watches process.kill (calls go through): `signalled()` lists every real
+ * signal sent (a bare kill is SIGTERM) — the liveness probe, signal 0, aside.
+ */
+function watchKills() {
+  const kill = vi.spyOn(process, 'kill')
+  spies.push(kill)
+  return { signalled: () => kill.mock.calls.filter(([, signal]) => signal !== 0) }
+}
+const spies: { mockRestore(): void }[] = []
+afterEach(() => {
+  for (const spy of spies.splice(0)) spy.mockRestore()
+})
+
 describe('holdFileLock — a lock held for as long as its holder lives', () => {
   it('takes a free lock and keeps it until release; meanwhile anyone else is refused, told who holds it', async () => {
     const first = await holdFileLock(lockPath)
@@ -229,11 +276,52 @@ describe('holdFileLock — a lock held for as long as its holder lives', () => {
     expect('held' in second).toBe(true)
   })
 
+  it('records its holder’s start time beside the pid (#40)', async () => {
+    const result = await holdFileLock(lockPath)
+    if (!('held' in result)) throw new Error('a free lock was refused')
+    const body = JSON.parse(await readFile(lockPath, 'utf8')) as Record<string, unknown>
+    expect(body).toEqual({
+      pid: process.pid,
+      nonce: expect.any(String),
+      startedMs: await processStartMs(process.pid),
+    })
+    expect(typeof body.startedMs).toBe('number')
+    await result.held.release()
+  })
+
+  it('takes over a lock whose pid now names a process that started later — reused after a crash or a reboot (#40)', async () => {
+    const kill = watchKills()
+    const pid = liveOtherPid()
+    const started = await startOf(pid)
+    await plant({ pid, nonce: 'before-the-reboot', startedMs: started - 3_600_000 })
+    const result = await holdFileLock(lockPath)
+    expect('held' in result).toBe(true)
+    expect(JSON.parse(await readFile(lockPath, 'utf8'))).toMatchObject({ pid: process.pid })
+    // Judged by start time alone: the process now holding the pid is never signalled.
+    expect(kill.signalled()).toEqual([])
+    expect(alive(pid)).toBe(true)
+  })
+
+  it('still refuses a lock whose live holder started when the lock says it did', async () => {
+    const pid = liveOtherPid()
+    const started = await startOf(pid)
+    await plant({ pid, nonce: 'long-session', startedMs: started }, 3_600_000)
+    expect(await holdFileLock(lockPath)).toEqual({ heldBy: { pid } })
+  })
+
   it('never ages out: a lock its live holder took an hour ago is still refused', async () => {
     const pid = liveOtherPid()
     await plant({ pid, nonce: 'long-session' }, 3_600_000)
     expect(await holdFileLock(lockPath)).toEqual({ heldBy: { pid } })
     expect(JSON.parse(await readFile(lockPath, 'utf8'))).toEqual({ pid, nonce: 'long-session' })
+  })
+
+  it('reads a lock written before #40 (no start time) as before: held while its pid lives, stale once it is gone', async () => {
+    const pid = liveOtherPid()
+    await plant({ pid, nonce: 'old-format' })
+    expect(await holdFileLock(lockPath)).toEqual({ heldBy: { pid } })
+    await plant({ pid: deadPid(), nonce: 'old-format' })
+    expect('held' in (await holdFileLock(lockPath))).toBe(true)
   })
 
   it('takes over a lock whose holder is gone (a crashed session)', async () => {
