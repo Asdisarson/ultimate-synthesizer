@@ -238,14 +238,23 @@ s.statusWatcher.doWhenBooted({ s.statusWatcher.serverBooting = false; s.bootInit
 // port — the status watcher, the one thing that asks it, doesn't start — until
 // lsof finds the port open in our scsynth's own process; if that process ends
 // first, the boot failed. With no lsof installed this can't be told: that is
-// posted, and the watcher starts at once, as before.
+// posted, and the watcher starts at once, as before. An lsof that runs but
+// can't list sockets (a sandbox, a policy) fails every query, which would read
+// as "not yet" until the boot timed out (#40 review): so it is first asked for
+// the one socket it must find — sclang's own lang port, in sclang's own
+// process — and, failing that, treated as missing.
 ~usynLsof = ["/usr/sbin/lsof", "/usr/bin/lsof"].detect { |path| File.exists(path) };
 ~usynHoldsPort = {
   ("% -nP -w -a -p % -iUDP:% >/dev/null 2>&1".format(~usynLsof, s.pid, s.addr.port)).systemCmd == 0
 };
+~usynLsofWorks = {
+  ~usynLsof.notNil and: {
+    ("% -nP -w -a -p % -iUDP:% >/dev/null 2>&1".format(~usynLsof, thisProcess.pid, NetAddr.langPort)).systemCmd == 0
+  }
+};
 ~usynWatchOwnPort = {
-  if(~usynLsof.isNil) {
-    "[usyn] no lsof: can't confirm the scsynth on port % is the one this boot started".format(s.addr.port).warn;
+  if(~usynLsofWorks.value.not) {
+    "[usyn] lsof missing or unable to list sockets: can't confirm the scsynth on port % is the one this boot started".format(s.addr.port).warn;
     s.statusWatcher.startAliveThread;
   } {
     fork {

@@ -225,9 +225,9 @@ describe('buildBootstrap: never quits or adopts a scsynth it did not start (#39)
     expect(gate).toMatch(
       /while \{ s\.pid\.notNil and: \{ ~usynHoldsPort\.value\.not \} \} \{ 0\.1\.wait \};\s*if\(s\.pid\.isNil\) \{ ~usynBootFailed\.value \} \{ s\.statusWatcher\.startAliveThread \};/,
     )
-    // Without lsof it can't be told: the watcher starts at once, and says so.
+    // Without a working lsof it can't be told: the watcher starts at once, and says so.
     expect(gate).toMatch(
-      /if\(~usynLsof\.isNil\) \{[^}]*\.warn;\s*s\.statusWatcher\.startAliveThread;/,
+      /if\(~usynLsofWorks\.value\.not\) \{[^}]*\.warn;\s*s\.statusWatcher\.startAliveThread;/,
     )
     // "Holds it": the port open in our scsynth's own process, not in any process.
     expect(sclangFunction(statements, '~usynHoldsPort')).toContain(
@@ -236,6 +236,24 @@ describe('buildBootstrap: never quits or adopts a scsynth it did not start (#39)
     expect(statements).toContain(
       '~usynLsof = ["/usr/sbin/lsof", "/usr/bin/lsof"].detect { |path| File.exists(path) };',
     )
+  })
+
+  it('probes lsof once against sclang’s own lang port before trusting it: an lsof that runs but can’t list sockets is treated as missing, never waited on for 90 s (#40 review)', () => {
+    // A blocked lsof exits non-zero for every query: read as "not held yet",
+    // the gate would wait out the boot timeout. sclang's own pid and its
+    // bound lang port must match, so a failed probe means lsof can't tell.
+    const works = sclangFunction(statements, '~usynLsofWorks')
+    expect(works).toContain('~usynLsof.notNil and: {')
+    expect(works).toContain(
+      '("% -nP -w -a -p % -iUDP:% >/dev/null 2>&1".format(~usynLsof, thisProcess.pid, NetAddr.langPort)).systemCmd == 0',
+    )
+    const gate = sclangFunction(statements, '~usynWatchOwnPort')
+    // Probed once, before the wait; failing it takes the no-lsof path.
+    expect(gate).toMatch(
+      /^~usynWatchOwnPort = \{\s*if\(~usynLsofWorks\.value\.not\) \{[^}]*\.warn;\s*s\.statusWatcher\.startAliveThread;\s*\} \{\s*fork \{\s*while/,
+    )
+    expect(gate.split('~usynLsofWorks').length - 1).toBe(1)
+    expect(statements.split('startAliveThread').length - 1).toBe(2)
   })
 
   it('reports the pid of the scsynth it started right after starting it — before anything answers (#40)', () => {
