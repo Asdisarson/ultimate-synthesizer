@@ -66,7 +66,6 @@ export async function drivePresetBar(app, client) {
     const listed = await client.request('engine', { op: 'presets', action: 'list', engine: 'fm' })
     return listed.result?.presets?.user.find((preset) => preset.name === name)?.params.index
   }
-  const focusOnPage = () => app.eval(`document.activeElement === document.body`)
 
   try {
     await click(app, RAIL('FM'))
@@ -100,7 +99,14 @@ export async function drivePresetBar(app, client) {
     const listed = await app.eval(USER_OPTIONS)
     const clean = !(await app.eval(DIRTY))
     const main = await fmPreset()
-    const back = await focusOnPage()
+    // The field closes (and focus falls back to the page) when main answers the
+    // save, which may land after the select already reads the new name: wait for it.
+    const back = await waitFor(app, `document.activeElement === document.body`)
+    const focusedAt = back
+      ? 'body'
+      : await app.eval(
+          `(() => { const a = document.activeElement; return a ? a.tagName + (a.className ? '.' + a.className : '') + (a.getAttribute('aria-label') ? '[' + a.getAttribute('aria-label') + ']' : '') : String(a) })()`,
+        )
     check(
       `Save as…, "${NAME}" typed and Enter: the select reads it, the User group lists it, no dirty dot, main has it current; focus back on the page`,
       fieldFocused &&
@@ -110,7 +116,7 @@ export async function drivePresetBar(app, client) {
         main?.name === NAME &&
         main.dirty === false &&
         back,
-      JSON.stringify({ fieldFocused, saved, listed, clean, main, back }),
+      JSON.stringify({ fieldFocused, saved, listed, clean, main, back, focusedAt }),
     )
 
     // A factory name is refused inline, and Esc closes the field.
