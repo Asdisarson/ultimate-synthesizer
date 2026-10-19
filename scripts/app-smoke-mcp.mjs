@@ -20,7 +20,7 @@
  *
  * Each driver returns one { label, ok, detail } per check.
  */
-import { existsSync } from 'node:fs'
+import { existsSync, readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -74,11 +74,14 @@ export async function relaysToApp(call, results, prefix) {
 }
 
 function noHeadless(supportDir, results, prefix) {
-  const dir = join(supportDir, 'run-mcp')
+  // Each MCP's headless run dir is run-mcp-<its pid> (#40); run-mcp before that.
+  const dirs = existsSync(supportDir)
+    ? readdirSync(supportDir).filter((name) => /^run-mcp(-\d+)?$/.test(name))
+    : []
   results.push({
     label: `${prefix}: the MCP never started a headless session of its own`,
-    ok: !existsSync(dir),
-    detail: dir,
+    ok: dirs.length === 0,
+    detail: dirs.length === 0 ? `no run-mcp* dir in ${supportDir}` : dirs.join(', '),
   })
 }
 

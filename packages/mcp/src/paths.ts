@@ -7,7 +7,11 @@ export interface McpPaths {
   readonly supportDir: string
   /** The app's run dir, where a running app's control lockfile is looked for. */
   readonly appRunDir: string
-  /** The headless session's own run dir — never the app's (its pidfiles aren't ours). */
+  /**
+   * The headless session's own run dir, `run-mcp-<pid>`: never the app's (its
+   * pidfiles aren't ours), nor another MCP's — every Claude Code session runs
+   * an MCP server of its own, and a run dir holds one live session (#40).
+   */
   readonly headlessRunDir: string
   /** scsynth's file root (recordings, sample copies), shared with the app. */
   readonly audioDir: string
@@ -26,12 +30,17 @@ export function resolveMcpPaths(env: NodeJS.ProcessEnv = process.env): McpPaths 
   return mcpPathsUnder(override ? resolve(override) : defaultAppSupportDir())
 }
 
-export function mcpPathsUnder(supportDir: string): McpPaths {
+export function mcpPathsUnder(supportDir: string, pid = process.pid): McpPaths {
   return {
     supportDir,
     appRunDir: join(supportDir, 'run'),
-    headlessRunDir: join(supportDir, 'run-mcp'),
+    headlessRunDir: join(supportDir, headlessRunDirName(pid)),
     audioDir: join(supportDir, 'audio'),
     stateDir: supportDir,
   }
+}
+
+/** The headless run dir of the MCP server with `pid`. */
+export function headlessRunDirName(pid: number): string {
+  return `run-mcp-${pid}`
 }

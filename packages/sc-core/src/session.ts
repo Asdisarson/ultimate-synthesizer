@@ -41,7 +41,7 @@ import {
   ScServer,
   type ServerStatus,
 } from './server/sc-server.js'
-import { type HeldLock, holdFileLock } from './util/file-lock.js'
+import { type HeldLock, holdFileLock, lockHolderState } from './util/file-lock.js'
 import { TypedEmitter } from './util/typed-emitter.js'
 
 export type SessionState = 'idle' | 'booting' | 'ready' | 'crashed' | 'disposed'
@@ -1038,27 +1038,67 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
    * process this session didn't start is never its to kill.
    */
   async #killStalePids(): Promise<void> {
-    try {
-      const raw = await readFile(this.#pidsPath(), 'utf8')
-      const writtenMs = (await stat(this.#pidsPath())).mtimeMs
-      const pids = JSON.parse(raw) as { sclang?: number | null; scsynth?: number | null }
-      for (const role of ['sclang', 'scsynth'] as const) {
-        const pid = pids[role]
-        if (typeof pid !== 'number') continue
-        // Started after pids.json was written → a reused pid (maybe another
-        // session's sclang or scsynth), never this run dir's leftover.
-        if (!(await isOurScProcess(pid, role, writtenMs))) continue
-        try {
-          process.kill(pid, 'SIGKILL')
-        } catch {
-          /* already gone */
-        }
-      }
-    } catch {
-      /* no pids file — nothing stale */
-    }
-    await rm(this.#pidsPath(), { force: true }).catch(() => {})
+    await killStalePids(this.#pidsPath())
   }
+}
+
+/**
+ * SIGKILL what the pids.json at `pidsPath` names — each pid only while it
+ * still runs that SC binary and started no later than the file was written
+ * (isOurScProcess) — then remove the file. Only for a run dir no live session
+ * uses: a session's own boot (#killStalePids), or reapRunDir.
+ */
+async function killStalePids(pidsPath: string): Promise<void> {
+  try {
+    const raw = await readFile(pidsPath, 'utf8')
+    const writtenMs = (await stat(pidsPath)).mtimeMs
+    const pids = JSON.parse(raw) as { sclang?: number | null; scsynth?: number | null }
+    for (const role of ['sclang', 'scsynth'] as const) {
+      const pid = pids[role]
+      if (typeof pid !== 'number') continue
+      // Started after pids.json was written → a reused pid (maybe another
+      // session's sclang or scsynth), never this run dir's leftover.
+      if (!(await isOurScProcess(pid, role, writtenMs))) continue
+      try {
+        process.kill(pid, 'SIGKILL')
+      } catch {
+        /* already gone */
+      }
+    }
+  } catch {
+    /* no pids file — nothing stale */
+  }
+  await rm(pidsPath, { force: true }).catch(() => {})
+}
+
+/**
+ * Delete the run dir of a session that is provably gone, and say whether it
+ * did — for run dirs no session will boot in again (a headless MCP's own,
+ * named for its pid, #40). `ownerPid` is the process the dir belongs to, when
+ * known. Provably gone: the dir's session.lock names a holder that is gone
+ * (its pid dead, or reused since — file-lock.ts), or, when it names none (no
+ * session ran since, or one quit cleanly), `ownerPid` is dead. A dir a live
+ * process may still use is left as it is.
+ *
+ * Before the dir goes, the dead session's SC goes the way a boot would reap it
+ * (killStalePids — only a pid that is still the sclang or scsynth pids.json
+ * recorded), so a crashed session's scsynth is not orphaned with its record.
+ * Nothing else is ever signalled: not the owner, whatever its pid names now.
+ */
+export async function reapRunDir(runDir: string, ownerPid?: number): Promise<boolean> {
+  if (ownerPid === process.pid) return false
+  const lockPath = join(runDir, 'session.lock')
+  const named = await lockHolderState(lockPath)
+  if (named !== null && !named.gone) return false // a live session holds it
+  const lockProvesIt = named !== null && (ownerPid === undefined || named.pid === ownerPid)
+  const ownerDead = ownerPid !== undefined && !isPidAlive(ownerPid)
+  if (!lockProvesIt && !ownerDead) return false
+  // Claimed for the reaping: a session that took the dir since keeps it.
+  const claim = await holdFileLock(lockPath)
+  if (!('held' in claim)) return false
+  await killStalePids(join(runDir, 'pids.json'))
+  await rm(runDir, { recursive: true, force: true })
+  return true
 }
 
 /** `permission denied (EACCES)` from a system error's errno; its own message otherwise. */

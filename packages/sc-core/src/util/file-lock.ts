@@ -190,6 +190,19 @@ export async function holdFileLock(lockPath: string): Promise<HoldResult> {
   return { held: { path, release: () => release(path, nonce) } }
 }
 
+/**
+ * The pid the lock at `lockPath` names, and whether that holder is gone
+ * (holderGone) — read only, the lock is left as it is. Null when it names no
+ * holder: there is no lock, or no holder has been written into it yet.
+ */
+export async function lockHolderState(
+  lockPath: string,
+): Promise<{ readonly pid: number; readonly gone: boolean } | null> {
+  const holder = await inspect(resolve(lockPath))
+  if (holder?.pid === undefined) return null
+  return { pid: holder.pid, gone: await holderGone(holder.pid, holder.startedMs) }
+}
+
 async function isStale(holder: Holder, staleMs: number): Promise<boolean> {
   if (holder.pid !== undefined && (await holderGone(holder.pid, holder.startedMs))) return true
   return Date.now() - holder.mtimeMs > staleMs

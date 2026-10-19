@@ -12,7 +12,7 @@ import { encodePacket } from './osc/encode.js'
 import { type DecodedMessage, isDecodedBundle, type OscMessage } from './osc/types.js'
 import { OscUdpPort } from './osc/udp.js'
 import { leaseUdpPort } from './server/port-lease.js'
-import { isPidAlive, processStartMs, ScSession, type SessionState } from './session.js'
+import { isPidAlive, processStartMs, reapRunDir, ScSession, type SessionState } from './session.js'
 
 /**
  * sclang→Node authentication against the real ScSession, CI-safe (no SC).
@@ -1351,5 +1351,136 @@ describe('ScSession owns its scsynth port and its run dir (#39)', () => {
     await expect(boot.created).rejects.toThrow(
       new RegExp(`booted scsynth on port ${scsynth.port + 1}, not its leased ${scsynth.port}`),
     )
+  })
+})
+
+/**
+ * process.kill, watched: the liveness probe (signal 0) goes through; a real
+ * signal is recorded and reaches only a pid in `allowed` — any other is
+ * swallowed, so a regression fails the test instead of killing what it names.
+ * `onSignal` runs first, for each real signal.
+ */
+function guardKills(
+  allowed: ReadonlySet<number>,
+  onSignal: (pid: number) => void = () => {},
+): [number, string | number | undefined][] {
+  const realKill = process.kill.bind(process)
+  const signalled: [number, string | number | undefined][] = []
+  const kill = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+    if (signal === 0) return realKill(pid, 0)
+    onSignal(pid)
+    signalled.push([pid, signal])
+    return allowed.has(pid) ? realKill(pid, signal) : true
+  })
+  cleanups.push(() => kill.mockRestore())
+  return signalled
+}
+
+/** A dead session's run dir, as a crash leaves it: session.lock, pids.json, scratch. */
+async function crashedRunDir(
+  name: string,
+  lock: Record<string, unknown> | null,
+  pids: { sclang: number | null; scsynth: number | null } | null,
+): Promise<string> {
+  const runDir = join(dir, 'support', name)
+  await mkdir(join(runDir, 'sclang-home'), { recursive: true })
+  await writeFile(join(runDir, 'eval.scd'), '1 + 1', 'utf8')
+  if (lock) await writeFile(join(runDir, 'session.lock'), JSON.stringify(lock))
+  if (pids) await writeFile(join(runDir, 'pids.json'), JSON.stringify(pids))
+  return runDir
+}
+
+/** A live `sleep` this test owns (killed after it). */
+function sleeper(): ChildProcess {
+  const child: ChildProcess = spawn('sleep', ['60'], { stdio: 'ignore' })
+  cleanups.push(() => killQuietly(child.pid as number))
+  return child
+}
+
+describe('reapRunDir: the run dir of a session that is gone (#40)', () => {
+  it('reaps a dead owner’s dir — SIGKILLing first the scsynth its pids.json names, and only that', async () => {
+    const owner = deadPid()
+    const leftover = await processNamed('scsynth') // the crashed MCP's scsynth, still running
+    const reuser = sleeper() // the crashed MCP's sclang pid, reused since
+    // Written after both started, as the crashed session wrote it.
+    const runDir = await crashedRunDir(
+      `run-mcp-${owner}`,
+      { pid: owner, nonce: 'crashed', startedMs: 1_000 },
+      { sclang: reuser.pid as number, scsynth: leftover.pid as number },
+    )
+    let dirThereAtKill: boolean | null = null
+    const signalled = guardKills(new Set([leftover.pid as number]), () => {
+      dirThereAtKill = existsSync(runDir)
+    })
+
+    expect(await reapRunDir(runDir, owner)).toBe(true)
+    expect(signalled).toEqual([[leftover.pid, 'SIGKILL']])
+    expect(dirThereAtKill).toBe(true) // the guarded SC reaping ran before the dir went
+    expect(await stillRunning(leftover)).toBe(false)
+    expect(await stillRunning(reuser)).toBe(true)
+    expect(existsSync(runDir)).toBe(false)
+  })
+
+  it('reaps a dir whose owner pid was reused (its lock records another start) — never signalling that pid', async () => {
+    const reuser = sleeper()
+    const pid = reuser.pid as number
+    const started = await processStartMs(pid)
+    if (started === null) throw new Error('could not read the start time of the reuser')
+    const runDir = await crashedRunDir(
+      `run-mcp-${pid}`,
+      { pid, nonce: 'before-the-reboot', startedMs: started - 3_600_000 },
+      null,
+    )
+    const signalled = guardKills(new Set())
+
+    expect(await reapRunDir(runDir, pid)).toBe(true)
+    expect(signalled).toEqual([])
+    expect(await stillRunning(reuser)).toBe(true)
+    expect(existsSync(runDir)).toBe(false)
+  })
+
+  it.each([
+    ['its session holds the lock (pid and start time match)', 'matching'],
+    ['its lock predates #40 (no start time) and the pid lives', 'no start'],
+    ['no session runs (no lock) but the owner lives', 'no lock'],
+  ] as const)('leaves a live owner’s dir alone — %s — and signals nothing', async (_, lockKind) => {
+    const owner = sleeper()
+    const pid = owner.pid as number
+    const leftover = await processNamed('scsynth')
+    const started = await processStartMs(pid)
+    const lock =
+      lockKind === 'no lock'
+        ? null
+        : { pid, nonce: 'live', ...(lockKind === 'matching' ? { startedMs: started } : {}) }
+    const runDir = await crashedRunDir(`run-mcp-${pid}`, lock, {
+      sclang: null,
+      scsynth: leftover.pid as number,
+    })
+    const signalled = guardKills(new Set())
+
+    expect(await reapRunDir(runDir, pid)).toBe(false)
+    expect(signalled).toEqual([])
+    expect(await stillRunning(leftover)).toBe(true)
+    expect(existsSync(join(runDir, 'pids.json'))).toBe(true)
+    expect(existsSync(join(runDir, 'eval.scd'))).toBe(true)
+  })
+
+  it('never reaps the dir of this process, nor one with no owner pid that no lock proves gone', async () => {
+    const mine = await crashedRunDir(`run-mcp-${process.pid}`, null, null)
+    const unknown = await crashedRunDir('run-mcp', null, null)
+    const signalled = guardKills(new Set())
+    expect(await reapRunDir(mine, process.pid)).toBe(false)
+    expect(await reapRunDir(unknown)).toBe(false)
+    expect(signalled).toEqual([])
+    expect(existsSync(mine) && existsSync(unknown)).toBe(true)
+  })
+
+  it('reaps a dir with no owner pid in its name (the shared run-mcp of before #40) once its lock’s holder is gone', async () => {
+    // Written before #40: no start time.
+    const runDir = await crashedRunDir('run-mcp', { pid: deadPid(), nonce: 'crashed' }, null)
+    const signalled = guardKills(new Set())
+    expect(await reapRunDir(runDir)).toBe(true)
+    expect(signalled).toEqual([])
+    expect(existsSync(runDir)).toBe(false)
   })
 })
