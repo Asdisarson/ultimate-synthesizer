@@ -21,6 +21,7 @@ import { escapeScString } from './eval-protocol.js'
  *   → sclang: /usyn/evalfile [token, id]              interpret the scratch eval file
  *   → sclang: /usyn/record   [token, id, path, dur]   record master output to WAV
  *   → sclang: /usyn/shutdown [token]                  graceful quit
+ *   ← Node:   /usyn/scsynthpid [token, pid]          the scsynth this boot just started (#40)
  *   ← Node:   /usyn/ready    [token, scsynthPort, scsynthPid, masterNodeId, resourceDir]
  *   ← Node:   /usyn/bootfailed [token]          the scsynth this boot started ended before it booted
  *   ← Node:   /usyn/eval     [token, id, ok, text]
@@ -230,6 +231,9 @@ s.statusWatcher.serverBooting = true;
 s.statusWatcher.doWhenBooted({ s.statusWatcher.serverBooting = false; s.bootInit }, onFailure: false);
 s.bootServerApp({ s.statusWatcher.startAliveThread });
 ~usynStarted = true;
+// On record in Node before the boot is done: a sclang that dies before ready
+// must not leave this scsynth running unrecorded (#40).
+if(s.pid.notNil) { nodeAddr.sendMsg('/usyn/scsynthpid', token, s.pid) };
 
 s.doWhenBooted({
   if(s.pid.isNil) { ~usynBootFailed.value } { fork {

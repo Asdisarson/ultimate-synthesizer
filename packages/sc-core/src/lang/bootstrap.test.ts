@@ -66,6 +66,7 @@ describe('buildBootstrap', () => {
       '/usyn/recdone',
       '/usyn/serverdied',
       '/usyn/bootfailed',
+      '/usyn/scsynthpid',
     ]) {
       expect(code).toContain(`'${address}'`)
     }
@@ -73,8 +74,8 @@ describe('buildBootstrap', () => {
 
   it('sends the token as the first argument of every reply to Node', () => {
     const sends = code.match(/nodeAddr\.sendMsg\([^\n]*/g) ?? []
-    // ready, bootfailed, master, recstarted, recdone, serverdied, and eval's ok / error / syntax-error replies
-    expect(sends).toHaveLength(9)
+    // scsynthpid, ready, bootfailed, master, recstarted, recdone, serverdied, and eval's ok / error / syntax-error replies
+    expect(sends).toHaveLength(10)
     for (const send of sends) {
       expect(send).toMatch(/^nodeAddr\.sendMsg\('\/usyn\/[a-z]+', token[,)]/)
     }
@@ -214,6 +215,15 @@ describe('buildBootstrap: never quits or adopts a scsynth it did not start (#39)
     expect(statements.slice(ready)).toMatch(
       /^nodeAddr\.sendMsg\('\/usyn\/ready', token, s\.addr\.port, s\.pid,/,
     )
+  })
+
+  it('reports the pid of the scsynth it started right after starting it — before anything answers (#40)', () => {
+    const started = statements.indexOf('s.bootServerApp(')
+    const report = statements.indexOf(
+      "if(s.pid.notNil) { nodeAddr.sendMsg('/usyn/scsynthpid', token, s.pid) };",
+    )
+    expect(report).toBeGreaterThan(started)
+    expect(statements.slice(started, report)).not.toContain('doWhenBooted')
   })
 
   it('stops /quitting the port once its own scsynth has exited: neither its shutdown nor sclang’s own may reach the next holder', () => {

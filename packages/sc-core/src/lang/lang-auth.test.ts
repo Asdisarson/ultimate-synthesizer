@@ -104,7 +104,18 @@ describe('acceptLangMessage while booting (lang port not yet learned)', () => {
     )
   })
 
-  it('accepts nothing but /usyn/ready and /usyn/bootfailed until the port is learned', () => {
+  it('accepts a token-verified /usyn/scsynthpid before the port is learned, from the requested or a fallback port (#40)', () => {
+    const started = msg('/usyn/scsynthpid', s(TOKEN), i(4242))
+    expect(acceptLangMessage(started, from(57200), BOOTING)).toBe(true)
+    expect(acceptLangMessage(started, from(57209), BOOTING)).toBe(true)
+    expect(acceptLangMessage(started, from(57210), BOOTING)).toBe(false)
+    expect(acceptLangMessage(started, from(57200, '10.0.0.7'), BOOTING)).toBe(false)
+    expect(
+      acceptLangMessage(msg('/usyn/scsynthpid', s('nope'), i(4242)), from(57200), BOOTING),
+    ).toBe(false)
+  })
+
+  it('accepts nothing but /usyn/scsynthpid, /usyn/ready and /usyn/bootfailed until the port is learned', () => {
     for (const address of ['/usyn/master', '/usyn/eval', '/usyn/recdone', '/usyn/serverdied']) {
       expect(acceptLangMessage(msg(address, s(TOKEN), i(1)), from(57200), BOOTING)).toBe(false)
     }

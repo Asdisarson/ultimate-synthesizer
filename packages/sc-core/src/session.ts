@@ -216,9 +216,16 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
   #treeWaiters = new Set<TreeWaiter>()
   #synthDefFailures: readonly SynthDefFailure[] = []
   #resourceDir: string | null = null
+  /**
+   * This boot's scsynth: recorded once sclang reports starting it and the
+   * session has checked it is in sclang's process group (/usyn/scsynthpid),
+   * then the one /usyn/ready names. Null until then, and after it died.
+   */
   #scsynthPid: number | null = null
   /** When #scsynthPid was adopted: a process started later reuses the pid. */
   #scsynthAdoptedMs = 0
+  /** The check of the last /usyn/scsynthpid, in flight; reaping awaits it, so it can't miss its pid. */
+  #scsynthReport: Promise<void> = Promise.resolve()
   #desiredVolumeDb = 0
   #rebootAttempts = 0
   #disposed = false
@@ -532,18 +539,10 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
       }
       proc.kill()
     }
-    // A crash-reboot that never reached ready leaves the old pid here; by now it
-    // may be any process's, so kill it only while it is still that scsynth.
-    if (
-      this.#scsynthPid !== null &&
-      (await isOurScProcess(this.#scsynthPid, 'scsynth', this.#scsynthAdoptedMs))
-    ) {
-      try {
-        process.kill(this.#scsynthPid, 'SIGKILL')
-      } catch {
-        /* already gone */
-      }
-    }
+    // A boot whose sclang died before ready leaves its scsynth running, outside
+    // any group signal's reach (#40); by now the pid may be any process's, so
+    // kill it only while it is still that scsynth.
+    await this.#killOwnScsynth()
     await this.#udp.close()
     await this.#pidsWrite
     await rm(this.#pidsPath(), { force: true }).catch(() => {})
@@ -553,6 +552,23 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     this.#runLease = null
     this.#setState('disposed')
     this.removeAllListeners()
+  }
+
+  /**
+   * SIGKILL this boot's recorded scsynth — once a report still being checked
+   * has landed, and only while the pid is still that scsynth (isOurScProcess)
+   * — and forget it. It alone: never a process group.
+   */
+  async #killOwnScsynth(): Promise<void> {
+    await this.#scsynthReport
+    const pid = this.#scsynthPid
+    this.#scsynthPid = null
+    if (pid === null || !(await isOurScProcess(pid, 'scsynth', this.#scsynthAdoptedMs))) return
+    try {
+      process.kill(pid, 'SIGKILL')
+    } catch {
+      /* already gone */
+    }
   }
 
   async #releasePortLease(): Promise<void> {
@@ -690,16 +706,19 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
 
   /**
    * Stop the sclang of an attempt that failed before /usyn/ready. It went no
-   * further (its scsynth had already ended), so it is SIGKILLed: it alone,
-   * never its process group. The next attempt rewrites the run dir's files
-   * only once it is gone.
+   * further, so it is SIGKILLed: it alone, never its process group. Its
+   * scsynth has ended — or, when something else answered on its port before
+   * it could bind it, it is still starting; then it goes too, by its recorded
+   * pid. The next attempt rewrites the run dir's files only once both are gone.
    */
   async #stopBootSclang(): Promise<void> {
     const proc = this.#proc
     this.#proc = null
-    if (!proc) return
-    proc.killAlone()
-    await waitForExit(proc, 3000)
+    if (proc) {
+      proc.killAlone()
+      await waitForExit(proc, 3000)
+    }
+    await this.#killOwnScsynth()
   }
 
   /**
@@ -755,6 +774,9 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
       await this.#udp.close()
       throw new Error('session disposed during boot')
     }
+    // This attempt's scsynth is not known until sclang reports it. An earlier
+    // generation's was reaped already (#killStalePids, #stopBootSclang).
+    this.#scsynthPid = null
     const proc = SclangProcess.spawn({
       sclangPath: this.sclangPath,
       confPath,
@@ -764,6 +786,9 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
       home: sclangHome,
     })
     this.#proc = proc
+    // On record from the start: if this process dies mid-boot, the next boot
+    // in the run dir reaps the sclang it left (#killStalePids).
+    this.#writePids().catch(() => {})
     proc.on('line', (line) => {
       this.#postBuffer.push(line)
       this.emit('post', line)
@@ -936,6 +961,15 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
         this.#onReady?.(args)
         break
       }
+      case '/usyn/scsynthpid': {
+        // Only before ready (lang-auth); ready names the scsynth from then on.
+        const pid = args[0]?.value
+        if (this.#langPort === null && typeof pid === 'number') {
+          const report = this.#recordStartedScsynth(pid)
+          this.#scsynthReport = this.#scsynthReport.then(() => report)
+        }
+        break
+      }
       case '/usyn/bootfailed': {
         // Only before ready (lang-auth): once a boot is ready, a scsynth that
         // ends is /usyn/serverdied's to report.
@@ -997,6 +1031,31 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
       default:
         break
     }
+  }
+
+  /**
+   * sclang reported the pid of the scsynth it just started (#40): record it at
+   * once — in memory, and in pids.json — so that a sclang that dies before
+   * /usyn/ready (SIGKILLed, say: no ServerQuit, no group signal reaches its
+   * scsynth then) leaves no scsynth nobody will reap. Believed only when `ps`
+   * agrees: the pid is in this attempt's sclang's process group — which only
+   * that sclang's descendants are in, and which outlives sclang for as long as
+   * its scsynth runs — and is not sclang itself. A pid anyone else could name
+   * is never recorded. Its binary is not checked here: sclang starts scsynth
+   * through `sh -c`, so the report can land while that pid is still /bin/sh,
+   * before it execs scsynth. Every kill checks it (isOurScProcess) instead.
+   */
+  async #recordStartedScsynth(pid: number): Promise<void> {
+    const token = this.#token
+    const sclangPid = this.#proc?.pid
+    if (sclangPid === undefined || pid === sclangPid) return
+    const learnedMs = Date.now()
+    if ((await processGroupOf(pid)) !== sclangPid) return
+    // A later attempt, or ready, has its own scsynth by now.
+    if (this.#token !== token || this.#langPort !== null) return
+    this.#scsynthPid = pid
+    this.#scsynthAdoptedMs = learnedMs
+    await this.#writePids().catch(() => {})
   }
 
   /**
@@ -1278,6 +1337,18 @@ async function isOurScProcess(
   if (!isPidAlive(pid) || !(await runsScBinary(pid, role))) return false
   const startedMs = await processStartMs(pid)
   return startedMs !== null && startedMs <= learnedAtMs + 1000
+}
+
+/** Live `pid`'s process group (`ps -o pgid=`); null when it can't be told. */
+async function processGroupOf(pid: number): Promise<number | null> {
+  if (!isPidAlive(pid)) return null
+  try {
+    const { stdout } = await execFileAsync('ps', ['-p', String(pid), '-o', 'pgid='])
+    const pgid = Number(stdout.trim())
+    return Number.isInteger(pgid) && pgid > 1 ? pgid : null
+  } catch {
+    return null // ps exits 1 for a pid that is gone
+  }
 }
 
 /**

@@ -308,6 +308,7 @@ async function bootFake(
   bootTimeoutMs = 5000,
   runDir = join(dir, 'run'),
   scan?: { readonly start: number; readonly end: number },
+  sclangPath?: string,
 ) {
   let spawns = 0
   const queue: Spawned[] = []
@@ -316,7 +317,7 @@ async function bootFake(
   let session: ScSession | null = null
   const created = ScSession.create(
     {
-      sclangPath: await idleSclang(),
+      sclangPath: sclangPath ?? (await idleSclang()),
       scsynthPort: scsynth?.port,
       scsynthPortScan: scan,
       runDir,
@@ -1637,5 +1638,140 @@ describe('ScSession gives up a scanned scsynth port another process took, for th
     ])
     expect(signalled.every(([pid]) => allowed.has(pid))).toBe(true)
     for (const pid of pids) expect(isPidAlive(pid)).toBe(false)
+  }, 20_000)
+})
+
+/**
+ * A "sclang" that starts a "scsynth" the way real sclang does — its child, in
+ * its process group (sclang leads one of its own) — and announces both pids.
+ * The scsynth is a node named `scsynth`, so `ps` names the binary as SC's.
+ */
+async function sclangStartingScsynth(): Promise<string> {
+  const bin = join(dir, 'started-bin')
+  await mkdir(bin, { recursive: true })
+  const scsynthPath = join(bin, 'scsynth')
+  await symlink(process.execPath, scsynthPath)
+  const path = join(dir, 'sclang-starting-scsynth')
+  await writeFile(
+    path,
+    [
+      '#!/bin/sh',
+      `"${scsynthPath}" -e 'setTimeout(() => {}, 30000)' </dev/null >/dev/null 2>&1 &`,
+      'echo "fake-scsynth pid=$!"',
+      'echo "fake-sclang pid=$$ args: $*"',
+      'exec sleep 60',
+      '',
+    ].join('\n'),
+    'utf8',
+  )
+  await chmod(path, 0o755)
+  return path
+}
+
+/** The pids of every "scsynth" the session's fake sclangs announced so far, in order. */
+function startedScsynths(session: ScSession | null): number[] {
+  const pids = (session?.postLog(200) ?? []).flatMap((line) => {
+    const match = /^fake-scsynth pid=(\d+)$/.exec(line)
+    return match ? [Number(match[1])] : []
+  })
+  for (const pid of pids) cleanups.push(() => killQuietly(pid))
+  return pids
+}
+
+/** sclang: the scsynth this boot started has pid `pid` (sent right after it started it). */
+const scsynthStarted = (spawned: Spawned, pid: number): OscMessage => ({
+  address: '/usyn/scsynthpid',
+  args: [spawned.token, pid],
+})
+
+type PidsFile = { sclang?: unknown; scsynth?: unknown }
+
+/** pids.json once `done` holds of it — given up to a second (the writes are asynchronous). */
+async function pidsWhen(done: (pids: PidsFile) => boolean): Promise<PidsFile | null> {
+  let pids: PidsFile | null = null
+  for (let i = 0; i < 50; i++) {
+    try {
+      pids = JSON.parse(await readFile(join(dir, 'run', 'pids.json'), 'utf8'))
+    } catch {
+      pids = null
+    }
+    if (pids && done(pids)) return pids
+    await beat()
+  }
+  return pids
+}
+
+/** `pid` (not this test's child, so never a zombie here) is gone within a second. */
+async function goneSoon(pid: number): Promise<boolean> {
+  for (let i = 0; i < 50 && isPidAlive(pid); i++) await beat()
+  return !isPidAlive(pid)
+}
+
+describe('ScSession records the scsynth sclang starts, before it is ready (#40)', () => {
+  it('writes pids.json with sclang at spawn, adds the reported scsynth — and reaps it when sclang dies mid-boot', async () => {
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const sclangPath = await sclangStartingScsynth()
+    const boot = await bootFake(scsynth, 10_000, join(dir, 'run'), undefined, sclangPath)
+    const spawned = await boot.next()
+    const [started] = startedScsynths(boot.session())
+    if (started === undefined) throw new Error('the fake sclang started no scsynth')
+
+    // Before anything is reported: sclang alone, so a crash of this process leaves its record.
+    expect(await pidsWhen((pids) => pids.sclang === spawned.pid)).toEqual({
+      sclang: spawned.pid,
+      scsynth: null,
+    })
+    await spawned.lang.send(scsynthStarted(spawned, started), spawned.nodePort)
+    expect(await pidsWhen((pids) => pids.scsynth === started)).toEqual({
+      sclang: spawned.pid,
+      scsynth: started,
+    })
+
+    killQuietly(spawned.pid) // sclang is SIGKILLed before /usyn/ready; its scsynth runs on
+    const signalled = guardKills(new Set([started]))
+    await expect(boot.created).rejects.toThrow(/sclang exited/)
+    expect(signalled).toEqual([[started, 'SIGKILL']])
+    expect(await goneSoon(started)).toBe(true)
+  }, 15_000)
+
+  it('never records a reported pid outside its sclang’s process group — not even a running scsynth', async () => {
+    const decoy = await processNamed('scsynth') // SC's binary, but in this test's group
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const boot = await bootFake(scsynth, 10_000)
+    const spawned = await boot.next()
+
+    await spawned.lang.send(scsynthStarted(spawned, decoy.pid as number), spawned.nodePort)
+    await pollWindow()
+    expect(await pidsWhen(() => true)).toEqual({ sclang: spawned.pid, scsynth: null })
+
+    killQuietly(spawned.pid)
+    const signalled = guardKills(new Set())
+    await expect(boot.created).rejects.toThrow(/sclang exited/)
+    expect(signalled).toEqual([])
+    expect(await stillRunning(decoy)).toBe(true)
+  }, 15_000)
+
+  it('an attempt given up for the next scanned port takes its scsynth along, while that still runs', async () => {
+    const base = await freePortRun(3)
+    const sclangPath = await sclangStartingScsynth()
+    const scan = { start: base, end: base + 2 }
+    const boot = await bootFake(null, 10_000, join(dir, 'run'), scan, sclangPath)
+    const first = await boot.next()
+    const [started] = startedScsynths(boot.session())
+    if (started === undefined) throw new Error('the fake sclang started no scsynth')
+    await first.lang.send(scsynthStarted(first, started), first.nodePort)
+    await pidsWhen((pids) => pids.scsynth === started)
+
+    const signalled = guardKills(new Set([started]))
+    await squat(base)
+    await first.lang.send(bootFailed(first), first.nodePort)
+    const second = await boot.next()
+    startedScsynths(boot.session()) // the second attempt's too, for the cleanups
+
+    expect(second.scsynthPort).toBe(base + 1)
+    expect(signalled).toEqual([[started, 'SIGKILL']])
+    expect(await goneSoon(started)).toBe(true)
   }, 20_000)
 })
