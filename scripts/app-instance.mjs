@@ -363,6 +363,28 @@ async function listedScProcess(pid, role, writtenMs) {
 }
 
 /**
+ * SIGKILL each recorded SC process that is still the one it was recorded as.
+ * Each entry is `{ pid, role, learnedMs }`: a sclang or scsynth pid, and when
+ * it was learned (found under its app, or read from pids.json — then its
+ * mtime). listedScProcess decides: its executable must still be `role`'s
+ * binary, and it must have started no later than `learnedMs`. A pid ≤ 1, a
+ * pid gone, or one reused since (another binary, or a later start) is never
+ * signalled. Resolves with the entries that were still that SC (and SIGKILLed).
+ */
+export async function killRecordedSc(entries) {
+  const killed = []
+  for (const entry of entries) {
+    const { pid, role, learnedMs } = entry
+    if (!Number.isInteger(pid) || pid <= 1 || !pidAlive(pid)) continue
+    const listed = await listedScProcess(pid, role, learnedMs)
+    if (listed === null || listed.notSc) continue
+    signal(pid, 'SIGKILL')
+    killed.push(entry)
+  }
+  return killed
+}
+
+/**
  * Is `executable` (a process's argv[0]) SuperCollider's `role` binary — a path
  * ending in `/sclang` or `/scsynth`, or the bare name (launched from PATH)?
  * E.g. `…/MacOS/sclang`, `…/Resources/../Resources/scsynth`.

@@ -7,12 +7,13 @@ import { hostname, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WebSocketServer } from 'ws'
 import {
   InstanceBusyError,
   instancePaths,
   isScExecutable,
+  killRecordedSc,
   launchInstance,
   liveInstance,
   teardownInstance,
@@ -579,6 +580,82 @@ describe('teardownInstance', () => {
     const result = await teardownInstance(supportDir)
     expect(result).toMatchObject({ appPid: null, recorded: [], killed: [], leftovers: [] })
     expect(result.note).toMatch(/no app instance/)
+  })
+})
+
+describe('killRecordedSc — what app-smoke’s waitGone SIGKILLs at its deadline (#40)', () => {
+  /**
+   * process.kill, watched: the liveness probe (signal 0) goes through; a real
+   * signal is recorded and reaches only a pid in `allowed`, so a regression
+   * fails here instead of killing what it names.
+   */
+  function guardKills(allowed: ReadonlySet<number>): [number, unknown][] {
+    const realKill = process.kill.bind(process)
+    const signalled: [number, unknown][] = []
+    const kill = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (signal === 0) return realKill(pid, 0)
+      signalled.push([pid, signal])
+      return allowed.has(pid) ? realKill(pid, signal) : true
+    })
+    restores.push(() => kill.mockRestore())
+    return signalled
+  }
+  const restores: (() => void)[] = []
+  afterEach(() => {
+    for (const restore of restores.splice(0)) restore()
+  })
+
+  it('SIGKILLs a recorded scsynth that is still that scsynth', async () => {
+    const scsynth = await leftBehind('scsynth')
+    const pid = scsynth.pid as number
+    const signalled = guardKills(new Set([pid]))
+
+    const killed = await killRecordedSc([{ pid, role: 'scsynth', learnedMs: Date.now() }])
+    expect(killed.map((entry: { pid: number }) => entry.pid)).toEqual([pid])
+    expect(signalled).toEqual([[pid, 'SIGKILL']])
+    await waitFor(() => exited(scsynth))
+  })
+
+  it('never signals a recorded pid that is no longer sclang/scsynth (reused by another binary)', async () => {
+    const reused = idle()
+    const lookalikes = await scLookalikes() // SC paths in their arguments only
+    const signalled = guardKills(new Set())
+    const now = Date.now()
+
+    const killed = await killRecordedSc([
+      { pid: reused.pid as number, role: 'scsynth', learnedMs: now },
+      { pid: lookalikes.sclang.pid as number, role: 'sclang', learnedMs: now },
+      { pid: lookalikes.scsynth.pid as number, role: 'scsynth', learnedMs: now },
+    ])
+    expect(killed).toEqual([])
+    expect(signalled).toEqual([])
+    for (const child of [reused, lookalikes.sclang, lookalikes.scsynth]) {
+      expect(exited(child)).toBe(false)
+    }
+  })
+
+  it('never signals a recorded pid now run by an SC that started after it was recorded (another session’s)', async () => {
+    const other = await leftBehind('scsynth')
+    const signalled = guardKills(new Set())
+
+    const learnedMs = Date.now() - 60_000 // recorded a minute before this one started
+    expect(
+      await killRecordedSc([{ pid: other.pid as number, role: 'scsynth', learnedMs }]),
+    ).toEqual([])
+    expect(signalled).toEqual([])
+    expect(exited(other)).toBe(false)
+  })
+
+  it('never signals a pid ≤ 1, or one that is gone', async () => {
+    const signalled = guardKills(new Set())
+    const now = Date.now()
+    const entries = [-1, 0, 1, await deadAppPid()].map((pid) => ({
+      pid,
+      role: 'scsynth',
+      learnedMs: now,
+    }))
+    expect(await killRecordedSc(entries)).toEqual([])
+    expect(signalled).toEqual([])
   })
 })
 

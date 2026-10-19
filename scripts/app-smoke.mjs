@@ -117,6 +117,7 @@ import { APP_TITLE, connectApp } from './app-driver.mjs'
 import {
   InstanceBusyError,
   instancePaths,
+  killRecordedSc,
   launchInstance,
   teardownInstance,
 } from './app-instance.mjs'
@@ -215,6 +216,17 @@ async function childPids(parentPid, name) {
 }
 
 /**
+ * Record an SC process the instance's teardown must see gone: `pid` as `role`,
+ * learned at `learnedMs`. Only a pid that is still that process — its binary,
+ * started no later than that (killRecordedSc) — is ever SIGKILLed, so a pid
+ * reused since is left alone. The first record of a pid stands.
+ */
+function recordScPid(instance, pid, role, learnedMs = Date.now()) {
+  if (!Number.isInteger(pid) || pid <= 1 || instance.scPids.has(pid)) return
+  instance.scPids.set(pid, { pid, role, learnedMs })
+}
+
+/**
  * Add the instance's SC processes — sclang (the app's child) and scsynth
  * (sclang's) — to the pids its teardown must see gone. Found while the app
  * lives: once sclang dies, scsynth is reparented and only its pid finds it.
@@ -223,32 +235,49 @@ async function recordScTree(instance) {
   const appPid = instance.child?.pid
   if (appPid === undefined) return
   for (const sclang of await childPids(appPid, 'sclang')) {
-    instance.scPids.add(sclang)
-    for (const scsynth of await childPids(sclang, 'scsynth')) instance.scPids.add(scsynth)
+    recordScPid(instance, sclang, 'sclang')
+    for (const scsynth of await childPids(sclang, 'scsynth')) {
+      recordScPid(instance, scsynth, 'scsynth')
+    }
   }
+}
+
+/**
+ * Record the sclang and scsynth run/pids.json names, learned when it was last
+ * written: its mtime (read first, stat second — a rewrite between only makes
+ * it later). Resolves with what it read; null when there is no file.
+ */
+async function recordPidsFile(instance) {
+  const file = instance.paths.pidsFile
+  const pids = await readFile(file, 'utf8').then(JSON.parse, () => null)
+  const writtenMs = await stat(file).then(
+    (info) => info.mtimeMs,
+    () => null,
+  )
+  if (pids !== null && writtenMs !== null) {
+    recordScPid(instance, pids.sclang, 'sclang', writtenMs)
+    recordScPid(instance, pids.scsynth, 'scsynth', writtenMs)
+  }
+  return pids
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /**
- * Poll until every pid is gone, failing at `deadlineMs`. Survivors are
- * SIGKILLed so the smoke never leaves SC behind — and returned, so it fails.
+ * Poll until every recorded SC process (recordScPid) is gone, failing at
+ * `deadlineMs`. Survivors — each pid still the sclang or scsynth it was
+ * recorded as (killRecordedSc; a pid reused since is gone, and never
+ * signalled) — are SIGKILLed so the smoke never leaves SC behind, and their
+ * pids returned, so it fails.
  */
-async function waitGone(pids, deadlineMs = SC_GONE_DEADLINE_MS) {
+async function waitGone(entries, deadlineMs = SC_GONE_DEADLINE_MS) {
   const deadline = Date.now() + deadlineMs
-  let alive = pids.filter(pidAlive)
+  let alive = entries.filter((entry) => pidAlive(entry.pid))
   while (alive.length > 0 && Date.now() < deadline) {
     await sleep(PID_POLL_MS)
-    alive = alive.filter(pidAlive)
+    alive = alive.filter((entry) => pidAlive(entry.pid))
   }
-  for (const pid of alive) {
-    try {
-      process.kill(pid, 'SIGKILL')
-    } catch {
-      /* gone at the last moment */
-    }
-  }
-  return alive
+  return (await killRecordedSc(alive)).map((entry) => entry.pid)
 }
 
 function waitForExit(child, ms) {
@@ -491,8 +520,8 @@ async function checkTornDown(instance, exit) {
   }
   check(`${label}: quit removed the hermetic lockfile`, !existsSync(instance.paths.lockfile))
   if (instance.scPids.size > 0) {
-    const pids = [...instance.scPids]
-    const survivors = await waitGone(pids)
+    const pids = [...instance.scPids.keys()]
+    const survivors = await waitGone([...instance.scPids.values()])
     check(
       `${label}: its sclang and scsynth are gone after the quit`,
       survivors.length === 0,
@@ -509,7 +538,7 @@ async function checkTornDown(instance, exit) {
 
 /** Launch, drive (`body` may quit the app itself), tear down — failures reported, never thrown. */
 async function scenario(label, opts, body) {
-  const instance = { label, scPids: new Set(), exit: undefined }
+  const instance = { label, scPids: new Map(), exit: undefined }
   instances.add(instance)
   const failuresBefore = failures
   try {
@@ -1586,10 +1615,7 @@ async function driveLiveSession(instance) {
     await app.clickText('Boot SC')
     const ready = await waitFor(app, `${SESSION_STATE} === 'ready'`, BOOT_DEADLINE_MS)
     await recordScTree(instance)
-    const pids = await readFile(paths.pidsFile, 'utf8').then(JSON.parse, () => null)
-    for (const pid of [pids?.sclang, pids?.scsynth]) {
-      if (Number.isInteger(pid) && pid > 1) instance.scPids.add(pid)
-    }
+    await recordPidsFile(instance)
     const after = await app.eval(`(async () => ({
       knob: ${cutoff}.getAttribute('aria-valuenow'),
       main: (await window.usyn.invoke('sc:getSnapshot')).engine.params.subtractive.cutoff,
@@ -1649,7 +1675,7 @@ async function driveLiveSession(instance) {
 
 /** Auto-boot on launch: ready with no click, hardening, then SC gone after the quit. */
 async function autoBoot(instance) {
-  const { app, paths } = instance
+  const { app } = instance
 
   // Never clicked: the app boots SC itself. The header's session pill decides —
   // its data-state, not body text that SC's own post lines could also supply.
@@ -1674,13 +1700,10 @@ async function autoBoot(instance) {
     `session pill ${JSON.stringify(pill)}, wait-text ${waited} ms, state ${JSON.stringify(state)}`,
   )
 
-  const pids = await readFile(paths.pidsFile, 'utf8').then(JSON.parse, () => null)
-  for (const pid of [pids?.sclang, pids?.scsynth]) {
-    if (Number.isInteger(pid) && pid > 0) instance.scPids.add(pid)
-  }
+  const pids = await recordPidsFile(instance)
   driveCheck(
     'auto-boot: pids.json names a live sclang and scsynth',
-    instance.scPids.size === 2 && [...instance.scPids].every(pidAlive),
+    instance.scPids.size === 2 && [...instance.scPids.keys()].every(pidAlive),
     JSON.stringify(pids),
   )
   await app.screenshot(readyScreenshotPath)
@@ -1903,7 +1926,8 @@ async function quitMidBoot(instance) {
     if (!scsynth) await sleep(PID_POLL_MS)
   }
   // Recorded now: once sclang dies, scsynth would be reparented and unfindable by tree.
-  for (const pid of [sclang, scsynth]) if (pid) instance.scPids.add(pid)
+  recordScPid(instance, sclang, 'sclang')
+  recordScPid(instance, scsynth, 'scsynth')
   if (!sclang || !scsynth) {
     throw new Error(`sclang (${sclang}) and scsynth (${scsynth}) never both appeared`)
   }
@@ -1960,7 +1984,7 @@ async function teardownAndReport() {
     await recordScTree(instance)
     instance.app?.close()
     instance.child?.kill('SIGKILL')
-    const survivors = await waitGone([...instance.scPids], 0)
+    const survivors = await waitGone([...instance.scPids.values()], 0)
     console.log(
       `[app-smoke] ${instance.label}: killed after the deadline${survivors.length > 0 ? ` (SIGKILLed SC ${survivors.join(', ')})` : ''}`,
     )
