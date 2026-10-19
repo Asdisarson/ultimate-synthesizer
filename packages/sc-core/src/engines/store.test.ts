@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -295,6 +295,60 @@ describe('bad files', () => {
   })
 })
 
+describe('preset references while presets.json cannot be read (#41)', () => {
+  it('a slot keeps naming its user preset, and a knob move never writes preset: null', async () => {
+    const presets = JSON.stringify({
+      version: 1,
+      user: { fm: [{ name: 'My Pad', params: { index: 4 }, updatedAt: NOW.toISOString() }] },
+    })
+    await writeFile(join(dir, PRESETS_FILE), presets, 'utf8')
+    await writeJson(STATE_FILE, {
+      version: 1,
+      activeEngine: 'fm',
+      engines: {
+        fm: { params: { index: 4 }, preset: 'My Pad' },
+        subtractive: { params: {}, preset: 'acid bass' },
+        physical: { params: {}, preset: 'Gone Anyway' },
+      },
+    })
+    await lock(PRESETS_FILE)
+    const store = await open()
+    expect(store.loadOutcome.presets.status).toBe('unreadable')
+    store.setParams('fm', { index: 6 })
+    store.setParams('subtractive', { cutoff: 900 })
+    await store.flush()
+    const state = (await readJson(STATE_FILE)) as {
+      engines: Record<string, { preset: string | null; params: Record<string, number> }>
+    }
+    expect(state.engines.fm).toMatchObject({ preset: 'My Pad', params: { index: 6 } })
+    // A factory reference is still the factory preset's own name.
+    expect(state.engines.subtractive?.preset).toBe('Acid Bass')
+    // Unknown, not gone: kept as stored too, for a later launch that can read presets.json.
+    expect(state.engines.physical?.preset).toBe('Gone Anyway')
+
+    // A later launch that can read presets.json finds the reference whole.
+    await chmod(join(dir, PRESETS_FILE), 0o644)
+    const next = await open()
+    expect(next.status('fm')).toEqual({ name: 'My Pad', factory: false, dirty: true })
+    expect(next.status('physical').name).toBeNull()
+  })
+
+  it('a presets.json that was read forgets a reference to a preset it does not hold, as before', async () => {
+    await writeJson(PRESETS_FILE, { version: 1, user: {} })
+    await writeJson(STATE_FILE, {
+      version: 1,
+      engines: { fm: { params: {}, preset: 'My Pad' } },
+    })
+    const store = await open()
+    store.setParams('fm', { index: 6 })
+    await store.flush()
+    const state = (await readJson(STATE_FILE)) as {
+      engines: Record<string, { preset: string | null }>
+    }
+    expect(state.engines.fm?.preset).toBeNull()
+  })
+})
+
 describe('catalog drift', () => {
   it('drops params the catalog no longer has and gives new ones their defaults, in place', async () => {
     await writeJson(STATE_FILE, {
@@ -431,6 +485,19 @@ describe('catalog drift', () => {
     ])
   })
 
+  it('renames a stored user preset that looks like a factory one (Cyrillic \u0410), instead of losing it (#41)', async () => {
+    await writeJson(PRESETS_FILE, {
+      version: 1,
+      user: {
+        subtractive: [
+          { name: '\u0410cid Bass', params: { cutoff: 600 }, updatedAt: NOW.toISOString() },
+        ],
+      },
+    })
+    const store = await open()
+    expect(userNames(store)).toEqual(['\u0410cid Bass (user)'])
+  })
+
   it('keeps the newest of two user presets whose names differ only in case', async () => {
     await writeJson(PRESETS_FILE, {
       version: 1,
@@ -525,6 +592,25 @@ describe('presets', () => {
     expect(() => store.deletePreset('subtractive', 'Warm Pad')).toThrow(/factory/)
     expect(store.presets('subtractive').user).toEqual([])
     expect(store.presets('subtractive').factory.map((preset) => preset.name)).toContain('Warm Pad')
+  })
+
+  it('a name that looks like a factory one is refused too — Cyrillic, Greek, fullwidth or padded (#41)', async () => {
+    const store = await open()
+    for (const name of ['W\u0430rm P\u0430d', '\u0392ell', '\uff37arm Pad', 'Warm\u200b  Pad']) {
+      const engine = name.includes('ell') ? 'fm' : 'subtractive'
+      expect(() => store.savePreset(engine, name), JSON.stringify(name)).toThrow(
+        /looks like .*factory preset '(Warm Pad|Bell)'/,
+      )
+    }
+    expect(store.presets('subtractive').user).toEqual([])
+    expect(store.presets('fm').user).toEqual([])
+  })
+
+  it('a name saved with invisible characters is stored without them (#41)', async () => {
+    const store = await open()
+    expect(store.savePreset('subtractive', '\u200bMy\u202e Pad\ufeff').name).toBe('My Pad')
+    store.loadPreset('subtractive', 'my\u200b pad')
+    expect(store.status('subtractive').name).toBe('My Pad')
   })
 
   it('a name reserved on one engine is free on another, and user names are per engine', async () => {
@@ -1120,5 +1206,82 @@ describe('dispose', () => {
     expect(await readJson(PRESETS_FILE)).toMatchObject({
       user: { subtractive: [{ name: 'Lands' }] },
     })
+  })
+})
+
+describe('the quit flush and a lock another process holds (#41)', () => {
+  /**
+   * Fake setTimeout and Date only — fs I/O and setImmediate stay real. Pumps
+   * the clock 50 ms at a time, letting real I/O land between steps (a few turns
+   * of the event loop), until `promise` settles or `limitMs` passes.
+   */
+  async function settleWithin<T>(
+    promise: Promise<T>,
+    limitMs: number,
+  ): Promise<{ settled: 'resolved' | 'rejected' | 'pending'; error?: unknown; atMs: number }> {
+    let settled: 'resolved' | 'rejected' | 'pending' = 'pending'
+    let error: unknown
+    promise.then(
+      () => {
+        settled = 'resolved'
+      },
+      (err: unknown) => {
+        settled = 'rejected'
+        error = err
+      },
+    )
+    let atMs = 0
+    while (settled === 'pending' && atMs < limitMs) {
+      for (let turn = 0; turn < 8; turn++) await new Promise((resolve) => setImmediate(resolve))
+      await vi.advanceTimersByTimeAsync(50)
+      atMs += 50
+    }
+    return { settled, error, atMs }
+  }
+
+  /** A lock on state.json naming a holder that never lets go: this live process, as another one would. */
+  async function hungHolder(body: string): Promise<string> {
+    const lockPath = join(dir, `${STATE_FILE}.lock`)
+    await writeFile(lockPath, body)
+    return lockPath
+  }
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('a live holder that hangs delays the quit flush past the stale age, then the flush writes the last knob', async () => {
+    const store = await open()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    await hungHolder(JSON.stringify({ pid: process.pid, nonce: 'hung-holder' }))
+    store.setParams('fm', { index: 9 })
+    const outcome = await settleWithin(store.dispose(), 30_000)
+    expect(outcome).toMatchObject({ settled: 'resolved' })
+    // Not before the lock went stale (10 s): a live holder is waited on, never judged gone.
+    expect(outcome.atMs).toBeGreaterThan(10_000)
+    const state = (await readJson(STATE_FILE)) as { engines: { fm: { params: { index: number } } } }
+    expect(state.engines.fm.params.index).toBe(9)
+  })
+
+  it('a lock a crash left without a holder written in it delays the quit flush, never fails it', async () => {
+    const store = await open()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    await hungHolder('')
+    store.setParams('fm', { index: 7 })
+    expect(await settleWithin(store.dispose(), 30_000)).toMatchObject({ settled: 'resolved' })
+    const state = (await readJson(STATE_FILE)) as { engines: { fm: { params: { index: number } } } }
+    expect(state.engines.fm.params.index).toBe(7)
+  })
+
+  it('a flush that cannot write rejects, never resolves with the change unsaved', async () => {
+    const store = await open()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    // A lock the store can't even look at (a directory there): every try fails at once.
+    await mkdir(join(dir, `${STATE_FILE}.lock`), { recursive: true })
+    await writeFile(join(dir, `${STATE_FILE}.lock`, 'x'), '')
+    store.setParams('fm', { index: 5 })
+    const outcome = await settleWithin(store.dispose(), 30_000)
+    expect(outcome.settled).toBe('rejected')
+    expect(existsSync(join(dir, STATE_FILE))).toBe(false)
   })
 })

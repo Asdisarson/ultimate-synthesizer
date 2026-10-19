@@ -522,8 +522,14 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
    */
   async #presets(cmd: Extract<EngineCommand, { op: 'presets' }>): Promise<PresetListing> {
     const engine = cmd.engine ?? this.#active
-    // Init reads no presets: it never waits on presets.json's lock.
-    if (cmd.action !== 'init') await this.#store.reloadPresets()
+    if (cmd.action === 'init') {
+      // Init never waits on presets.json's lock: one try at reading what others
+      // saved, so the list it returns is fresh (#41); a held lock or a failed
+      // read leaves it as last read, and Init goes ahead.
+      await this.#store.reloadPresets({ timeoutMs: 0 }).catch(() => null)
+    } else {
+      await this.#store.reloadPresets()
+    }
     switch (cmd.action) {
       case 'list':
         return this.#store.presets(engine)

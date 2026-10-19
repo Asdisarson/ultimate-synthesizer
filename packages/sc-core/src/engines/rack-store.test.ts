@@ -417,12 +417,27 @@ describe('EngineRack.execute presets init', () => {
     expect(rack.snapshot().presets.fm).toEqual({ name: null, factory: false, dirty: false })
   })
 
-  it('init reads no presets, so it never waits on presets.json (a held or stale lock cannot fail it)', async () => {
+  it('init returns a fresh user list: what another store saved since is in it (#41)', async () => {
+    const rack = makeRack({ store: await openStore() })
+    const other = await openStore()
+    other.savePreset('subtractive', 'From Elsewhere')
+    await other.flush()
+    const { presets } = await rack.execute({ op: 'presets', action: 'init' })
+    expect(presets?.user.map((preset) => preset.name)).toEqual(['From Elsewhere'])
+  })
+
+  it('init never waits on presets.json: with its lock held, init resolves at once with the list as last read', async () => {
     const store = await openStore()
-    const reload = vi.spyOn(store, 'reloadPresets')
     const rack = makeRack({ store })
-    await rack.execute({ op: 'presets', action: 'init' })
-    expect(reload).not.toHaveBeenCalled()
+    await writeFile(
+      join(dir, `${PRESETS_FILE}.lock`),
+      JSON.stringify({ pid: process.pid, nonce: 'another-process' }),
+    )
+    // Fake timers: a wait on the lock would need the clock to move, and it never does.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const { state, presets } = await rack.execute({ op: 'presets', action: 'init' })
+    expect(state.presets.subtractive.name).toBeNull()
+    expect(presets?.user).toEqual([])
   })
 
   it('init takes no name', async () => {

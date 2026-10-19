@@ -14,7 +14,7 @@ import {
   defaultParams,
   type EngineCommandInput,
   type EngineDef,
-  factoryPreset,
+  factoryLookalike,
   normalizePresetName,
   type PresetStatus,
   sameName,
@@ -88,11 +88,13 @@ export function checkPresetName(
       message: capitalize(err instanceof Error ? err.message : String(err)),
     }
   }
-  const factory = factoryPreset(engine, name)
+  const factory = factoryLookalike(engine, name)
   if (factory) {
     return {
       kind: 'invalid',
-      message: `“${factory.name}” is a factory preset — pick another name`,
+      message: sameName(factory.name, name)
+        ? `“${factory.name}” is a factory preset — pick another name`
+        : `“${name}” looks like the factory preset “${factory.name}” — pick another name`,
     }
   }
   const existing = userNames.find((candidate) => sameName(candidate, name))

@@ -86,6 +86,21 @@ describe('checkPresetName', () => {
     expect(result.kind === 'invalid' && result.message).toMatch(/factory/i)
   })
 
+  it('a name that looks like a factory one (Greek \u0392 for B) is refused, naming the factory preset (#41)', () => {
+    const result = checkPresetName(fm, '\u0392ell', [])
+    expect(result).toEqual({
+      kind: 'invalid',
+      message: `“\u0392ell” looks like the factory preset “${bell}” — pick another name`,
+    })
+  })
+
+  it('invisible characters are stripped before the name is checked (#41)', () => {
+    expect(checkPresetName(fm, 'Night\u200b Bell\u202e', [])).toEqual({
+      kind: 'new',
+      name: 'Night Bell',
+    })
+  })
+
   it('an empty, too long or multi-line name is refused with the reason', () => {
     for (const bad of ['', '   ', 'x'.repeat(65), 'a\nb']) {
       const result = checkPresetName(fm, bad, [])

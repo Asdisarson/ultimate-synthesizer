@@ -77,11 +77,27 @@ export function sameParams(
 const BAD_NAME_CHARACTER = /[\p{Cc}\p{Zl}\p{Zp}]/u
 
 /**
- * A preset name as stored: trimmed, 1–MAX_PRESET_NAME characters, one line.
- * Throws with the reason otherwise.
+ * Format characters (\p{Cf}): zero-width spaces and joiners (U+200B–U+200D),
+ * the direction marks and bidi controls (U+200E–U+200F, U+202A–U+202E,
+ * U+2066–U+2069, U+061C), the word joiner and invisible operators
+ * (U+2060–U+2064), the BOM (U+FEFF), the soft hyphen… All invisible, so a
+ * name never keeps one: "Warm\u200BPad" shows as "WarmPad" yet is another name.
+ */
+const FORMAT_CHARACTERS = /\p{Cf}/gu
+
+/** A name as compared and stored: NFC, with its format characters gone. */
+function canonicalName(name: string): string {
+  return name.normalize('NFC').replace(FORMAT_CHARACTERS, '')
+}
+
+/**
+ * A preset name as stored: NFC, invisible format characters stripped,
+ * trimmed, 1–MAX_PRESET_NAME characters, one line. Throws with the reason
+ * otherwise. Whether it looks like a factory name is `factoryLookalike`'s
+ * call, not this one's — a stored name that does is renamed on load, never dropped.
  */
 export function normalizePresetName(name: string): string {
-  const trimmed = name.trim()
+  const trimmed = canonicalName(name).trim()
   if (trimmed.length === 0) throw new Error('a preset needs a name')
   if (trimmed.length > MAX_PRESET_NAME) {
     throw new Error(`a preset name is at most ${MAX_PRESET_NAME} characters`)
@@ -92,12 +108,95 @@ export function normalizePresetName(name: string): string {
   return trimmed
 }
 
-/** Preset names are unique per engine regardless of case ("warm pad" is "Warm Pad"). */
+/**
+ * Preset names are unique per engine regardless of case ("warm pad" is "Warm
+ * Pad"), of Unicode normal form, and of invisible format characters.
+ */
 export function sameName(a: string, b: string): boolean {
-  return a.toLowerCase() === b.toLowerCase()
+  return canonicalName(a).toLowerCase() === canonicalName(b).toLowerCase()
 }
 
 /** The engine's factory preset called `name` (any case), if there is one. */
 export function factoryPreset(engine: EngineDef, name: string): PresetDef | undefined {
   return engine.presets.find((preset) => sameName(preset.name, name))
+}
+
+/**
+ * Cyrillic and Greek letters (lower case) that look like a Latin one, each
+ * with the Latin letter it passes for: "Acid Bass" typed with a Cyrillic А and
+ * с reads as the factory "Acid Bass". Upper-case lookalikes fold to these
+ * first (Cyrillic Н and Greek Η both land on h). Not every confusable in
+ * Unicode: the scripts a Latin name is likely to be spoofed with. The keys are
+ * escapes, so none of them can be misread as the Latin letter in review.
+ */
+const LATIN_LOOKALIKES: ReadonlyMap<string, string> = new Map([
+  // Cyrillic: а в е һ н і ј к ӏ м о р ԛ ѕ с т ѵ ԝ х у ү ԁ
+  ['\u0430', 'a'],
+  ['\u0432', 'b'],
+  ['\u0435', 'e'],
+  ['\u04bb', 'h'],
+  ['\u043d', 'h'],
+  ['\u0456', 'i'],
+  ['\u0458', 'j'],
+  ['\u043a', 'k'],
+  ['\u04cf', 'l'],
+  ['\u043c', 'm'],
+  ['\u043e', 'o'],
+  ['\u0440', 'p'],
+  ['\u051b', 'q'],
+  ['\u0455', 's'],
+  ['\u0441', 'c'],
+  ['\u0442', 't'],
+  ['\u0475', 'v'],
+  ['\u051d', 'w'],
+  ['\u0445', 'x'],
+  ['\u0443', 'y'],
+  ['\u04af', 'y'],
+  ['\u0501', 'd'],
+  // Greek: α β ϲ ε η ι ϳ κ μ ν ο ρ τ υ γ χ ζ
+  ['\u03b1', 'a'],
+  ['\u03b2', 'b'],
+  ['\u03f2', 'c'],
+  ['\u03b5', 'e'],
+  ['\u03b7', 'h'],
+  ['\u03b9', 'i'],
+  ['\u03f3', 'j'],
+  ['\u03ba', 'k'],
+  ['\u03bc', 'm'],
+  ['\u03bd', 'v'],
+  ['\u03bf', 'o'],
+  ['\u03c1', 'p'],
+  ['\u03c4', 't'],
+  ['\u03c5', 'y'],
+  ['\u03b3', 'y'],
+  ['\u03c7', 'x'],
+  ['\u03b6', 'z'],
+  // Latin letters that pass for another: dotless ı, script ɑ
+  ['\u0131', 'i'],
+  ['\u0251', 'a'],
+])
+
+/**
+ * What a name looks like, for spotting a lookalike: compatibility-normalised
+ * (NFKC folds fullwidth letters, ligatures, ℓ…), invisible characters gone,
+ * lower case, each Cyrillic or Greek lookalike as the Latin letter it passes
+ * for, and white space collapsed to single spaces.
+ */
+function lookalikeKey(name: string): string {
+  let folded = ''
+  for (const char of name.normalize('NFKC').replace(FORMAT_CHARACTERS, '').toLowerCase()) {
+    folded += LATIN_LOOKALIKES.get(char) ?? char
+  }
+  return folded.replace(/\s+/gu, ' ').trim()
+}
+
+/**
+ * The engine's factory preset that `name` is or looks like: its own name in
+ * any case, or one that reads the same ("Acid Bass" with Cyrillic letters,
+ * "Acid  Bass", fullwidth "Ａｃｉｄ Bass"). No user preset may take such a
+ * name — in the list it would pass for the read-only factory one.
+ */
+export function factoryLookalike(engine: EngineDef, name: string): PresetDef | undefined {
+  const key = lookalikeKey(name)
+  return engine.presets.find((preset) => lookalikeKey(preset.name) === key)
 }

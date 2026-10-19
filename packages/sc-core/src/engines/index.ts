@@ -38,6 +38,7 @@ export {
   splitEngineParams,
 } from './commands.js'
 export {
+  factoryLookalike,
   factoryPreset,
   normalizeParams,
   normalizePresetName,

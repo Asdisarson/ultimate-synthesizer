@@ -22,6 +22,7 @@ import {
 } from './catalog.js'
 import { MAX_PRESET_NAME } from './commands.js'
 import {
+  factoryLookalike,
   factoryPreset,
   normalizeParams,
   normalizePresetName,
@@ -221,7 +222,11 @@ export class EngineStore {
     this.#base = normalizeUserPresets(init.presets.user)
     this.#user = this.#base
     this.#active = isEngineId(init.state.activeEngine) ? init.state.activeEngine : DEFAULT_ENGINE
-    this.#slots = normalizeSlots(init.state.engines, this.#user)
+    // Presets that could not be read are no proof a reference is stale (#41):
+    // a slot keeps naming its user preset, and the next state write keeps it.
+    this.#slots = normalizeSlots(init.state.engines, this.#user, {
+      presetsUnread: init.presetsWriter?.readOnly ?? false,
+    })
   }
 
   /** Load (or start) the store in `dir`, default the support dir shared by app and MCP. */
@@ -365,26 +370,32 @@ export class EngineStore {
    * presets: a missing or bad one (set aside now, or left where it is) and one
    * it could not read leave them as they were, and the next write puts them
    * back. Null, with nothing read, for an in-memory store or read-only presets.
+   * `timeoutMs` bounds the wait for the file's lock (file-lock.ts; 0 = one
+   * try), and the reload rejects when it runs out.
    */
-  async reloadPresets(): Promise<JsonLoadOutcome | null> {
+  async reloadPresets(opts: { readonly timeoutMs?: number } = {}): Promise<JsonLoadOutcome | null> {
     const writer = this.#presetsWriter
     if (!writer || writer.readOnly) return null
     // Under the merge lock, so a read never lands between a write and its commit.
-    return withFileLock(jsonFileLockPath(writer.path), async () => {
-      const { value, outcome } = await readJsonFile(
-        writer.path,
-        presetsFileSchema,
-        emptyPresetsFile,
-      )
-      if (outcome.status === 'loaded') {
-        this.#base = normalizeUserPresets(value.user)
-        this.#user = applyPresetOps(this.#base, this.#presetOps)
-      }
-      // Still under the lock: what is there now is what this read found (or
-      // nothing, once a bad file is set aside — the store keeps its presets).
-      this.#seen.presets = await fileFingerprint(writer.path)
-      return outcome
-    })
+    return withFileLock(
+      jsonFileLockPath(writer.path),
+      async () => {
+        const { value, outcome } = await readJsonFile(
+          writer.path,
+          presetsFileSchema,
+          emptyPresetsFile,
+        )
+        if (outcome.status === 'loaded') {
+          this.#base = normalizeUserPresets(value.user)
+          this.#user = applyPresetOps(this.#base, this.#presetOps)
+        }
+        // Still under the lock: what is there now is what this read found (or
+        // nothing, once a bad file is set aside — the store keeps its presets).
+        this.#seen.presets = await fileFingerprint(writer.path)
+        return outcome
+      },
+      opts,
+    )
   }
 
   /**
@@ -454,9 +465,12 @@ export class EngineStore {
     this.#assertOpen()
     const def = getEngine(engine)
     const clean = normalizePresetName(name)
-    if (factoryPreset(def, clean)) {
+    const factory = factoryLookalike(def, clean)
+    if (factory) {
       throw new Error(
-        `'${clean}' is a factory preset of ${engine}, and factory presets are read-only — save under another name`,
+        sameName(factory.name, clean)
+          ? `'${clean}' is a factory preset of ${engine}, and factory presets are read-only — save under another name`
+          : `'${clean}' looks like ${engine}'s factory preset '${factory.name}' — save under another name`,
       )
     }
     this.#assertPresetsWritable()
@@ -719,18 +733,25 @@ function storedSlots(raw: unknown): Partial<Record<EngineId, EngineSlot>> {
   return slots
 }
 
-/** Each catalog engine's slot from state.json's `engines`, with stale preset references forgotten. */
+/**
+ * Each catalog engine's slot from state.json's `engines`, with stale preset
+ * references forgotten — except, while `presetsUnread` (presets.json is there
+ * but could not be read, so its presets are unknown, not gone), a reference
+ * to a user preset is kept as stored.
+ */
 function normalizeSlots(
   raw: unknown,
   user: Readonly<Record<EngineId, readonly UserPreset[]>>,
+  opts: { readonly presetsUnread: boolean },
 ): Record<EngineId, EngineSlot> {
   const stored = storedSlots(raw)
   const slots = {} as Record<EngineId, EngineSlot>
   for (const engine of ENGINES) {
     const slot = stored[engine.id]
+    const name = slot?.preset ?? null
     slots[engine.id] = {
       params: slot?.params ?? normalizeParams(engine, {}),
-      preset: knownPreset(engine, slot?.preset ?? null, user[engine.id]),
+      preset: knownPreset(engine, name, user[engine.id]) ?? (opts.presetsUnread ? name : null),
       samplePath: slot?.samplePath ?? null,
     }
   }
@@ -803,11 +824,14 @@ function latest(a: string, b: string | undefined): string {
   return b !== undefined && savedAt(b) > savedAt(a) ? b : a
 }
 
-/** Rename each user preset whose name a factory preset holds: "Name (user)", "Name (user 2)"… */
+/**
+ * Rename each user preset whose name a factory preset holds, or looks like
+ * (factoryLookalike — saved before #41, or by hand): "Name (user)", "Name (user 2)"…
+ */
 function unshadow(engine: EngineDef, presets: readonly UserPreset[]): UserPreset[] {
   const result = [...presets]
   result.forEach((preset, index) => {
-    if (!factoryPreset(engine, preset.name)) return
+    if (!factoryLookalike(engine, preset.name)) return
     const taken = result.filter((_, other) => other !== index).map((other) => other.name)
     result[index] = { ...preset, name: freeName(engine, preset.name, taken) }
   })
@@ -819,7 +843,7 @@ function freeName(engine: EngineDef, name: string, taken: readonly string[]): st
     const suffix = n === 1 ? ' (user)' : ` (user ${n})`
     const candidate = `${name.slice(0, MAX_PRESET_NAME - suffix.length).trimEnd()}${suffix}`
     const free =
-      !factoryPreset(engine, candidate) && !taken.some((other) => sameName(other, candidate))
+      !factoryLookalike(engine, candidate) && !taken.some((other) => sameName(other, candidate))
     if (free) return candidate
   }
 }

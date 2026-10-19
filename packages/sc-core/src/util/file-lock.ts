@@ -14,7 +14,11 @@ import { isPidAlive, processStartMs } from '../session.js'
  * - Inside one process, callers on the same path take turns on a promise
  *   queue, so they never poll (and never need a timer).
  * - When another process holds the lock, the caller polls until it is free
- *   or `timeoutMs` passes, then rejects, naming the holder.
+ *   or `timeoutMs` passes, then rejects, naming the holder. By default it
+ *   waits a little longer than `staleMs` (#41): any lock it waits on is free,
+ *   gone or stale by then, so a hung or crashed holder delays a save but never
+ *   fails it — the quit's flush included. Only a caller that asks for a
+ *   shorter wait can give up on a holder that is still there.
  * - A lock is stale when its process is gone or it is older than `staleMs`
  *   (a crash or hang mid-write). Gone: its pid is dead, or now names a
  *   process that started more than START_SLACK_MS after the one the lock
@@ -32,14 +36,23 @@ import { isPidAlive, processStartMs } from '../session.js'
 export interface FileLockOptions {
   /** A lock this old is taken over whoever holds it. Default 10 s. */
   readonly staleMs?: number
-  /** How long to wait for a live holder before rejecting. Default 5 s. */
+  /**
+   * How long to wait for a live holder before rejecting. Default: staleMs plus
+   * TIMEOUT_MARGIN_MS, so the wait outlasts the stale age (#41). 0 makes one
+   * try only.
+   */
   readonly timeoutMs?: number
   /** Pause between looks at a lock another process holds. Default ~25 ms. */
   readonly retryMs?: number
 }
 
 const DEFAULT_STALE_MS = 10_000
-const DEFAULT_TIMEOUT_MS = 5_000
+/**
+ * How much longer than staleMs a caller waits by default: many retries past
+ * the stale age, so a lock that turns stale is always seen stale (and taken
+ * over) before the wait runs out — never a rejection on the boundary.
+ */
+const TIMEOUT_MARGIN_MS = 2_000
 const DEFAULT_RETRY_MS = 25
 
 /** Each path's queue of callers in this process: the tail every new caller waits behind. */
@@ -87,7 +100,7 @@ interface Holder {
 async function acquire(path: string, opts: FileLockOptions): Promise<() => Promise<void>> {
   const staleMs = opts.staleMs ?? DEFAULT_STALE_MS
   const retryMs = opts.retryMs ?? DEFAULT_RETRY_MS
-  const deadline = Date.now() + (opts.timeoutMs ?? DEFAULT_TIMEOUT_MS)
+  const deadline = Date.now() + (opts.timeoutMs ?? staleMs + TIMEOUT_MARGIN_MS)
   const nonce = randomUUID()
   await mkdir(dirname(path), { recursive: true })
   for (;;) {

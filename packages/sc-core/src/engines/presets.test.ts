@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { getEngine } from './catalog.js'
 import {
+  factoryLookalike,
   factoryPreset,
   normalizeParams,
   normalizePresetName,
@@ -117,10 +118,86 @@ describe('normalizePresetName', () => {
   })
 })
 
+describe('normalizePresetName: invisible characters and normal form (#41)', () => {
+  /** Invisible format characters, one of each kind the store must never keep. */
+  const INVISIBLE = [
+    '\u200b', // zero-width space
+    '\u200c', // zero-width non-joiner
+    '\u200d', // zero-width joiner
+    '\u200e', // left-to-right mark
+    '\u200f', // right-to-left mark
+    '\u202a', // left-to-right embedding
+    '\u202e', // right-to-left override
+    '\u2060', // word joiner
+    '\u2061', // function application
+    '\u2064', // invisible plus
+    '\u2066', // left-to-right isolate
+    '\u2069', // pop directional isolate
+    '\u061c', // Arabic letter mark
+    '\ufeff', // BOM / zero-width no-break space
+    '\u00ad', // soft hyphen
+  ]
+
+  it.each(INVISIBLE.map((char) => [char.codePointAt(0)?.toString(16), char]))(
+    'strips U+%s inside and around the name',
+    (_code, char) => {
+      expect(normalizePresetName(`${char}My${char}Pad${char}`)).toBe('MyPad')
+      expect(normalizePresetName(`${char} My Pad ${char}`)).toBe('My Pad')
+    },
+  )
+
+  it('a name of invisible characters alone is blank, and refused', () => {
+    expect(() => normalizePresetName(INVISIBLE.join(''))).toThrow(/name/)
+  })
+
+  it('stores NFC: a decomposed \u00e9 is the composed one', () => {
+    expect(normalizePresetName('Cafe\u0301')).toBe('Caf\u00e9')
+  })
+
+  it('counts the length after stripping, so invisible padding cannot push a name past it', () => {
+    expect(normalizePresetName(`${'x'.repeat(64)}\u200b\u200b`)).toBe('x'.repeat(64))
+  })
+})
+
 describe('sameName', () => {
   it('ignores case, so "warm pad" is the factory "Warm Pad"', () => {
     expect(sameName('warm pad', 'Warm Pad')).toBe(true)
     expect(sameName('Warm Pad', 'Warm Pads')).toBe(false)
+  })
+
+  it('ignores normal form and invisible characters (#41)', () => {
+    expect(sameName('Cafe\u0301', 'caf\u00e9')).toBe(true)
+    expect(sameName('Warm\u200bPad', 'warmpad')).toBe(true)
+  })
+})
+
+describe('factoryLookalike (#41)', () => {
+  it('finds the factory preset itself, in any case', () => {
+    expect(factoryLookalike(subtractive, 'ACID BASS')?.name).toBe('Acid Bass')
+  })
+
+  it.each([
+    ['Cyrillic \u0410 and \u0441', '\u0410\u0441id Bass'],
+    ['Cyrillic \u0430 in "Bass"', 'Acid B\u0430ss'],
+    ['Greek \u0391 and \u0392', '\u0391cid \u0392ass'],
+    ['fullwidth letters (NFKC)', '\uff21\uff43\uff49\uff44 Bass'],
+    ['a doubled space', 'Acid  Bass'],
+    ['a zero-width space', 'Acid\u200b Bass'],
+  ])('refuses %s: it reads as "Acid Bass"', (_why, name) => {
+    expect(factoryLookalike(subtractive, name)?.name).toBe('Acid Bass')
+  })
+
+  it('leaves names that only share letters alone', () => {
+    expect(factoryLookalike(subtractive, 'Acid Bassline')).toBeUndefined()
+    expect(factoryLookalike(subtractive, '\u00c1cid Bass')).toBeUndefined()
+    expect(
+      factoryLookalike(subtractive, '\u041a\u0438\u0441\u043b\u043e\u0442\u0430'),
+    ).toBeUndefined()
+  })
+
+  it('compares with this engine’s factory presets only', () => {
+    expect(factoryLookalike(subtractive, '\u0392ell')).toBeUndefined()
+    expect(factoryLookalike(getEngine('fm'), '\u0392ell')?.name).toBe('Bell')
   })
 })
 
