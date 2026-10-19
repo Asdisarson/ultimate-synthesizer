@@ -1,9 +1,20 @@
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  utimes,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
+import { withFileLock } from './file-lock.js'
 import {
   DebouncedJsonWriter,
   type JsonLoadOutcome,
@@ -697,5 +708,51 @@ describe('mergeJsonFile', () => {
     ).rejects.toThrow('no')
     expect(await readJson(path)).toEqual({ count: 5 })
     expect(existsSync(`${path}.lock`)).toBe(false)
+  })
+})
+
+describe('mergeJsonFile: a holder taken over while it stalled (#41 review)', () => {
+  it('a holder paused past the stale age, then taken over, never renames its stale merge over the newer write', async () => {
+    const path = join(dir, 'state.json')
+    await writeFile(path, JSON.stringify({ count: 5, label: 'before' }), 'utf8')
+    // "Another process" reaches the same lock through another path, so it is
+    // not queued behind this one's holder in this process, as another process isn't.
+    const elsewhere = join(dir, 'elsewhere')
+    await symlink(dir, elsewhere)
+    const paused = deferred()
+    const reached = deferred()
+    // A reads, then stops (SIGSTOP, a closed lid) before it writes.
+    const a = mergeJsonFile(path, schema, defaults, async (current) => {
+      reached.resolve()
+      await paused.promise
+      return { ...current, count: current.count + 100, label: 'A, on a stale read' }
+    })
+    a.catch(() => {})
+    await reached.promise
+    // A is still alive but has been stopped longer than the stale age.
+    const then = new Date(Date.now() - 60_000)
+    await utimes(`${path}.lock`, then, then)
+    // B takes the lock over as stale, and writes.
+    await withFileLock(
+      join(elsewhere, 'state.json.lock'),
+      () => writeJsonFileAtomic(path, { count: 6, label: 'B' }),
+      { staleMs: 10_000, timeoutMs: 2000 },
+    )
+    // A resumes: its write is refused, and B's data survives.
+    paused.resolve()
+    await expect(a).rejects.toThrow(/no longer this process's.*abandoned/)
+    expect(await readJson(path)).toEqual({ count: 6, label: 'B' })
+    expect((await readdir(dir)).filter((name) => name.endsWith('.tmp'))).toEqual([])
+    expect(existsSync(`${path}.lock`)).toBe(false)
+  })
+
+  it('a holder that keeps its lock writes as before', async () => {
+    const path = join(dir, 'state.json')
+    await writeFile(path, JSON.stringify({ count: 5, label: 'kept' }), 'utf8')
+    await mergeJsonFile(path, schema, defaults, async (current) => {
+      await realWait(30)
+      return { ...current, count: current.count + 1 }
+    })
+    expect(await readJson(path)).toEqual({ count: 6, label: 'kept' })
   })
 })

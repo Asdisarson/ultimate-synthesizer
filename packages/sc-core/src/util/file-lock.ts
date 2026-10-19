@@ -28,6 +28,12 @@ import { isPidAlive, processStartMs } from '../session.js'
  *   linked back.
  * - Release removes the lock only while it still holds this caller's nonce,
  *   so it never removes a lock someone took over.
+ * - A takeover is fenced (#41 review): a holder that was only paused (a live
+ *   pid, past staleMs) may resume after another took the lock and wrote. So
+ *   `fn` gets a LockLease, and a write under the lock checks
+ *   `lease.assertHeld()` just before its commit (writeJsonFileAtomic's
+ *   `beforeRename`), abandoning a merge built on a stale read. What is left
+ *   is the instant between that check and the rename.
  *
  * holdFileLock is the long-lived variant, on the same file: a lock held for as
  * long as its holder lives (a session's scsynth port, its run dir).
@@ -58,10 +64,26 @@ const DEFAULT_RETRY_MS = 25
 /** Each path's queue of callers in this process: the tail every new caller waits behind. */
 const queues = new Map<string, Promise<void>>()
 
+/**
+ * What `fn` holds while it runs: a way to check, just before it commits, that
+ * the lock is still its own (#41 review). A holder stopped past `staleMs` (a
+ * SIGSTOP, a laptop lid, a debugger) is taken over by the next caller, which
+ * then writes; when the first resumes, its merge was built on a read that is
+ * no longer current, and committing it would undo that newer write.
+ */
+export interface LockLease {
+  /**
+   * Resolves while the lock file still holds this caller's nonce; rejects
+   * once it does not — taken over, or removed. Call it right before the
+   * commit (the rename) and abandon the commit when it rejects.
+   */
+  assertHeld(): Promise<void>
+}
+
 /** Run `fn` holding the lock file at `lockPath`; the lock is released however `fn` ends. */
 export async function withFileLock<T>(
   lockPath: string,
-  fn: () => Promise<T>,
+  fn: (lease: LockLease) => Promise<T>,
   opts: FileLockOptions = {},
 ): Promise<T> {
   const path = resolve(lockPath)
@@ -74,11 +96,11 @@ export async function withFileLock<T>(
   queues.set(path, tail)
   await previous
   try {
-    const release = await acquire(path, opts)
+    const nonce = await acquire(path, opts)
     try {
-      return await fn()
+      return await fn({ assertHeld: () => assertHeld(path, nonce) })
     } finally {
-      await release()
+      await release(path, nonce)
     }
   } finally {
     done()
@@ -97,7 +119,8 @@ interface Holder {
   readonly startedMs?: number
 }
 
-async function acquire(path: string, opts: FileLockOptions): Promise<() => Promise<void>> {
+/** Take the lock at `path`; resolves with the nonce it now holds. */
+async function acquire(path: string, opts: FileLockOptions): Promise<string> {
   const staleMs = opts.staleMs ?? DEFAULT_STALE_MS
   const retryMs = opts.retryMs ?? DEFAULT_RETRY_MS
   const deadline = Date.now() + (opts.timeoutMs ?? staleMs + TIMEOUT_MARGIN_MS)
@@ -105,7 +128,7 @@ async function acquire(path: string, opts: FileLockOptions): Promise<() => Promi
   await mkdir(dirname(path), { recursive: true })
   for (;;) {
     const holder = await tryTake(path, nonce, (h) => isStale(h, staleMs))
-    if (holder === null) return () => release(path, nonce)
+    if (holder === null) return nonce
     if (Date.now() >= deadline) {
       const who =
         holder.pid === undefined ? 'a process that has not written it yet' : `pid ${holder.pid}`
@@ -246,6 +269,15 @@ async function takeOver(path: string, stale: Holder): Promise<void> {
     await link(aside, path).catch(() => {})
   }
   await rm(aside, { force: true })
+}
+
+/** LockLease.assertHeld: the fence a commit under the lock checks first. */
+async function assertHeld(path: string, nonce: string): Promise<void> {
+  const holder = await inspect(path)
+  if (holder?.nonce === nonce) return
+  throw new Error(
+    `${path} is no longer this process's: it was taken over as stale (this holder stalled past the stale age) or removed, so what it was about to write is abandoned`,
+  )
 }
 
 async function release(path: string, nonce: string): Promise<void> {

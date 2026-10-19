@@ -370,3 +370,24 @@ describe('holdFileLock — a lock held for as long as its holder lives', () => {
     })
   })
 })
+
+describe('withFileLock: the fence on a takeover (#41 review)', () => {
+  it('the lease holds while the lock is this caller’s, and fails once another took it over', async () => {
+    await withFileLock(lockPath, async (lease) => {
+      await expect(lease.assertHeld()).resolves.toBeUndefined()
+      // Taken over while this holder stalled: the file now names another holder.
+      await rm(lockPath)
+      await plant({ pid: process.pid, nonce: 'took-it-over' })
+      await expect(lease.assertHeld()).rejects.toThrow(/no longer this process's/)
+    })
+    // Release left the new holder's lock alone.
+    expect(JSON.parse(await readFile(lockPath, 'utf8'))).toMatchObject({ nonce: 'took-it-over' })
+  })
+
+  it('fails once the lock is gone', async () => {
+    await withFileLock(lockPath, async (lease) => {
+      await rm(lockPath)
+      await expect(lease.assertHeld()).rejects.toThrow(/no longer this process's/)
+    })
+  })
+})

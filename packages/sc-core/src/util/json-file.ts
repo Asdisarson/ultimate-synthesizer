@@ -77,8 +77,14 @@ export async function readJsonFile<T>(
  * Write `value` as JSON atomically: a synced temp file in the same directory,
  * then one rename over the target. Readers see the old file or the new one,
  * never a torn write; a failure removes the temp file and rejects.
+ * `beforeRename` runs once the temp file is synced, just before the rename:
+ * when it rejects, nothing replaces the file (a lock's fence, see mergeJsonFile).
  */
-export async function writeJsonFileAtomic(path: string, value: unknown): Promise<void> {
+export async function writeJsonFileAtomic(
+  path: string,
+  value: unknown,
+  opts: { readonly beforeRename?: () => Promise<void> } = {},
+): Promise<void> {
   const text = `${JSON.stringify(value, null, 2)}\n`
   await mkdir(dirname(path), { recursive: true })
   const tmp = `${path}.${process.pid}-${randomUUID().slice(0, 8)}.tmp`
@@ -90,6 +96,7 @@ export async function writeJsonFileAtomic(path: string, value: unknown): Promise
     } finally {
       await file.close()
     }
+    await opts.beforeRename?.()
     await rename(tmp, path)
   } catch (err) {
     await rm(tmp, { force: true }).catch(() => {})
@@ -111,7 +118,9 @@ export function jsonFileLockPath(path: string): string {
  * so a caller that holds a newer view than the defaults can build on it
  * instead. The value is written atomically and handed to `written` before the
  * lock is released, so a commit there is ordered with every other merge on
- * the file. A file that is there but could not be read or set aside is never
+ * the file. A merge whose lock was taken over meanwhile (this holder stalled
+ * past the stale age) rejects without writing: its read is no longer what is
+ * on disk. A file that is there but could not be read or set aside is never
  * replaced: the merge rejects without calling `merge`. Both callbacks may be
  * async (still under the lock), e.g. to fingerprint the file (`fileFingerprint`).
  */
@@ -122,12 +131,14 @@ export async function mergeJsonFile<T, V>(
   merge: (current: T, outcome: JsonLoadOutcome) => V | Promise<V>,
   written?: (value: V) => void | Promise<void>,
 ): Promise<V> {
-  return withFileLock(jsonFileLockPath(path), async () => {
+  return withFileLock(jsonFileLockPath(path), async (lease) => {
     const { value, outcome } = await readJsonFile(path, schema, defaults)
     const kept = keptReason(outcome)
     if (kept !== undefined) throw new Error(`${path} not saved: ${kept}`)
     const next = await merge(value, outcome)
-    await writeJsonFileAtomic(path, next)
+    // Fenced: a holder taken over while it stalled never renames its merge,
+    // built on what it read before, over the newer write (#41 review).
+    await writeJsonFileAtomic(path, next, { beforeRename: () => lease.assertHeld() })
     await written?.(next)
     return next
   })

@@ -1,5 +1,15 @@
 import { existsSync } from 'node:fs'
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -12,9 +22,13 @@ import { EngineStore, type EngineStoreOptions, PRESETS_FILE, STATE_FILE } from '
  * Expected values are read off catalog.ts by hand.
  */
 
-/** Pass-through fs with one hook: run code just before a rename lands (reset after every test). */
+/**
+ * Pass-through fs with hooks (reset after every test): run code just before a
+ * rename lands, or before a file is opened — awaited, so it can hold the open.
+ */
 const fsHooks = vi.hoisted(() => ({
   beforeRename: null as ((from: string, to: string) => void) | null,
+  beforeOpen: null as ((path: string) => void | Promise<void>) | null,
 }))
 
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -25,6 +39,10 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       fsHooks.beforeRename?.(String(from), String(to))
       return actual.rename(from, to)
     },
+    open: (async (path: string, ...rest: unknown[]) => {
+      await fsHooks.beforeOpen?.(String(path))
+      return (actual.open as (...args: unknown[]) => unknown)(path, ...rest)
+    }) as typeof actual.open,
   }
 })
 
@@ -76,6 +94,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   fsHooks.beforeRename = null
+  fsHooks.beforeOpen = null
   for (const store of stores) await store.dispose().catch(() => {})
   for (const path of unlocked.splice(0)) await chmod(path, 0o644).catch(() => {})
   await rm(dir, { recursive: true, force: true })
@@ -1476,5 +1495,56 @@ describe('a presets.json set aside at the load keeps the references to it (#41 r
       engines: Record<string, { preset: string | null }>
     }
     expect(state.engines.fm?.preset).toBe('My Pad')
+  })
+})
+
+describe('a store stalled past the stale age while it held the lock (#41 review)', () => {
+  it('its stale merge is refused once another took the lock over and wrote; the retry keeps both changes', async () => {
+    const a = await open()
+    // B is another process: the same files, reached by another path so this
+    // process's lock queue never orders it behind A.
+    const elsewhere = join(dir, 'elsewhere')
+    await symlink(dir, elsewhere)
+    const b = await EngineStore.open(elsewhere, { debounceMs: 60_000, now: () => NOW })
+    stores.push(b)
+
+    let release!: () => void
+    const paused = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let stalled!: () => void
+    const reached = new Promise<void>((resolve) => {
+      stalled = resolve
+    })
+    // A stops after its read, as it opens its temp file (SIGSTOP, a closed lid).
+    fsHooks.beforeOpen = async (path) => {
+      if (!path.startsWith(join(dir, `${STATE_FILE}.`)) || !path.endsWith('.tmp')) return
+      fsHooks.beforeOpen = null
+      stalled()
+      await paused
+    }
+    a.setParams('fm', { index: 9 })
+    const aFlush = a.flush()
+    aFlush.catch(() => {})
+    await reached
+    // Stopped longer than the stale age: B takes the lock over and writes.
+    const then = new Date(Date.now() - 60_000)
+    await utimes(join(dir, `${STATE_FILE}.lock`), then, then)
+    b.setParams('subtractive', { cutoff: 321 })
+    await b.flush()
+
+    release()
+    await expect(aFlush).rejects.toThrow(/no longer this process's/)
+    const afterRefusal = (await readJson(STATE_FILE)) as {
+      engines: Record<string, { params: Record<string, number> }>
+    }
+    expect(afterRefusal.engines.subtractive?.params.cutoff).toBe(321)
+    // A's change is still unsaved, not lost: the next flush merges it onto B's write.
+    await a.flush()
+    const state = (await readJson(STATE_FILE)) as {
+      engines: Record<string, { params: Record<string, number> }>
+    }
+    expect(state.engines.subtractive?.params.cutoff).toBe(321)
+    expect(state.engines.fm?.params.index).toBe(9)
   })
 })
