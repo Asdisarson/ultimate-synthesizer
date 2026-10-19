@@ -303,17 +303,24 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     this.#disposed = true
     // Flush first: making the last knob move and preset save durable needs no
     // SC, so it must not wait behind (or be skipped by) SC's teardown.
-    const flushed = this.#store?.flush()
+    const flushed = this.#store?.flush().then(
+      () => null,
+      (err: unknown) => ({ err }),
+    )
+    let failed: { readonly err: unknown } | null | undefined
     try {
       this.#scope.dispose()
       await this.#stop()
       this.#rack.dispose()
     } finally {
-      // After the rack, which never disposes its store; this also writes
-      // anything the teardown itself changed.
-      await flushed?.catch(() => {})
-      await this.#store?.dispose()
+      failed = await flushed
+      // A flush that failed has already waited out the disk or a lock (up to
+      // ~12 s): trying again at once only doubles the quit (#41 review), so
+      // its error stands. Otherwise, after the rack (which never disposes its
+      // store), this also writes anything the teardown itself changed.
+      if (!failed) await this.#store?.dispose()
     }
+    if (failed) throw failed.err
   }
 
   /** Dispose the session and the session still booting, and release the boot's waiters. */

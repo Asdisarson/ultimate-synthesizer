@@ -439,8 +439,13 @@ export class EngineStore {
       if (!writer) continue
       const path = writer.path
       const differs = async () => (await fileFingerprint(path)) !== this.#seen[file]
-      // A lock that can't be had (a stuck holder) still gets an answer, unlocked.
-      const changed = await withFileLock(jsonFileLockPath(path), differs).catch(differs)
+      // One try at the lock (#41 review): this runs before every MCP command,
+      // so it never waits out another process's holder (up to ~12 s a file) —
+      // a lock it can't have at once gets its answer unlocked. This store's
+      // own write in flight still goes first: the lock's queue in this process.
+      const changed = await withFileLock(jsonFileLockPath(path), differs, {
+        timeoutMs: 0,
+      }).catch(differs)
       if (changed || this.#stateForeign) return true
     }
     return this.#stateForeign

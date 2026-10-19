@@ -7,6 +7,7 @@ import { openEngineStore, reportStorageTo } from './engine-store-open.js'
 import { InstrumentHost } from './instrument-host.js'
 import { type RendererNotes, registerIpc, releaseNotesWhenRendererGone } from './ipc.js'
 import { installPermissionHandlers, MIDI_WITHOUT_SYSEX_SWITCH } from './permissions.js'
+import { runQuitSequence } from './quit-sequence.js'
 import { samplePicker } from './sample-picker.js'
 import { autoBootEnabled, SettingsStore, settingsPath } from './settings-store.js'
 import { hardenWebContents } from './window-hardening.js'
@@ -140,24 +141,36 @@ app.on('will-quit', (event) => {
   if (cleanedUp) return
   event.preventDefault()
   cleanedUp = true
-  void (async () => {
-    try {
-      await settings?.flush().catch((err: unknown) => {
-        console.error(`[usyn] could not save settings: ${err instanceof Error ? err.message : err}`)
-      })
-      await controlServer?.close()
-      if (host?.getState().sessionState === 'booting') {
-        // The host aborts the boot rather than waiting for it (up to its 90 s timeout).
-        console.error('[usyn] quit while SC was booting; aborting the boot')
-      }
-      // Disposes SC, then flushes the engine store (the last knobs and presets).
-      await host?.dispose().catch((err: unknown) => {
-        console.error(
-          `[usyn] could not save engine state: ${err instanceof Error ? err.message : err}`,
-        )
-      })
-    } finally {
-      app.exit(0)
-    }
-  })()
+  // One deadline for the whole quit (#41 review): past it the app exits anyway.
+  void runQuitSequence(
+    [
+      {
+        name: 'saving settings',
+        run: async () => {
+          await settings?.flush().catch((err: unknown) => {
+            console.error(
+              `[usyn] could not save settings: ${err instanceof Error ? err.message : err}`,
+            )
+          })
+        },
+      },
+      { name: 'closing the control server', run: async () => controlServer?.close() },
+      {
+        name: 'stopping SC and saving engine state',
+        run: async () => {
+          if (host?.getState().sessionState === 'booting') {
+            // The host aborts the boot rather than waiting for it (up to its 90 s timeout).
+            console.error('[usyn] quit while SC was booting; aborting the boot')
+          }
+          // Disposes SC, then flushes the engine store (the last knobs and presets).
+          await host?.dispose().catch((err: unknown) => {
+            console.error(
+              `[usyn] could not save engine state: ${err instanceof Error ? err.message : err}`,
+            )
+          })
+        },
+      },
+    ],
+    { exit: () => app.exit(0), log: (line) => console.error(line) },
+  )
 })

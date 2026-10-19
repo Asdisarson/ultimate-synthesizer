@@ -464,6 +464,22 @@ describe('InstrumentHost engine store', () => {
     await host.dispose()
   })
 
+  it('a flush that fails at dispose is not tried again: the quit waits on the disk once, not twice (#41 review)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'usyn-host-flush-'))
+    try {
+      const store = await EngineStore.open(dir, { debounceMs: 60_000, onError: () => {} })
+      const host = new InstrumentHost({ createSession: hangingBoot().createSession, store })
+      await host.engine({ op: 'setParams', engine: 'fm', params: { index: 3 } }, 'ui')
+      await chmod(dir, 0o555) // nothing can be written there now
+      const flush = vi.spyOn(store, 'flush')
+      await expect(host.dispose()).rejects.toThrow(/EACCES|permission/i)
+      expect(flush).toHaveBeenCalledTimes(1)
+    } finally {
+      await chmod(dir, 0o755)
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('plays from the store it was given and, on dispose, flushes it: a save and the last knobs survive a new host', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'usyn-host-store-'))
     try {

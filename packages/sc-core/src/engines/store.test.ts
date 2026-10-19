@@ -1203,6 +1203,21 @@ describe('changedOnDisk: the files moved on since this store last read or wrote 
     store.setParams('fm', { index: 4 })
     expect(await store.changedOnDisk()).toBe(false)
   })
+
+  it('never waits out another process’s lock: it answers at once, unlocked (#41 review)', async () => {
+    const store = await open()
+    const other = await open()
+    other.setParams('fm', { index: 2 })
+    await other.flush()
+    // Another live process holds state.json's lock (a hung or stopped holder).
+    await writeFile(
+      join(dir, `${STATE_FILE}.lock`),
+      JSON.stringify({ pid: process.pid, nonce: 'another-process' }),
+    )
+    const started = Date.now()
+    expect(await store.changedOnDisk()).toBe(true)
+    expect(Date.now() - started).toBeLessThan(1000)
+  }, 30_000)
 })
 
 describe('dispose', () => {
