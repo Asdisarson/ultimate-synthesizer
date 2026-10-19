@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { app, BrowserWindow, dialog, session } from 'electron'
 import { claimInstance, resolveAppEnv } from './app-paths.js'
 import { ControlServer } from './control-server.js'
-import { openEngineStore, saveFailedNotice } from './engine-store-open.js'
+import { openEngineStore, reportStorageTo } from './engine-store-open.js'
 import { InstrumentHost } from './instrument-host.js'
 import { type RendererNotes, registerIpc, releaseNotesWhenRendererGone } from './ipc.js'
 import { installPermissionHandlers, MIDI_WITHOUT_SYSEX_SWITCH } from './permissions.js'
@@ -100,8 +100,9 @@ if (!singleInstance) {
     reportSettingsLoad(path, settings)
     const { store, storage } = await openEngineStore(appEnv.supportDir, {
       debounceMs: appEnv.storeDebounceMs,
-      // A save failing after launch goes up in the window too (#41).
-      onSaveError: (err) => host?.storageFailed(saveFailedNotice(err)),
+      // A save failing after launch goes up in the window too (#41), and comes
+      // down once one lands (#41 review).
+      ...reportStorageTo(() => host),
     })
     host = new InstrumentHost({
       runDir: appEnv.runDir,

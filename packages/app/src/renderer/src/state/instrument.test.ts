@@ -138,6 +138,12 @@ describe('applySnapshot', () => {
     expect(selectStorage(state)).toEqual(storage)
   })
 
+  it('a storage event with no notice takes it down: a later save landed (#41 review)', () => {
+    const storage = { kind: 'unsaved', detail: 'A save failed' } as const
+    const failed = applyEvent(synced(2), { seq: 3, kind: 'storage', storage })
+    expect(selectStorage(applyEvent(failed, { seq: 4, kind: 'storage', storage: null }))).toBeNull()
+  })
+
   it('ignores a snapshot older than what the store already applied', () => {
     const state = synced(10)
     expect(applySnapshot(state, snapshot(9, { voices: [VOICE] }))).toBe(state)

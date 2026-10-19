@@ -40,6 +40,8 @@ describe('StoragePill', () => {
   it.each([
     ['memory', 'Not saving'],
     ['readOnly', 'Read-only'],
+    ['setAside', 'File set aside'],
+    ['unsaved', 'Not saved'],
   ] as const)(
     'a %s store reads "%s", with the reason in its tooltip and for screen readers',
     (kind, label) => {

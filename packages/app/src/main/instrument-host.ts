@@ -116,7 +116,10 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   /** The live display's tap (#38): runs on the rack's generations, polls only while watched. */
   readonly #scope = new ScopeTap()
   readonly #store: EngineStore | null
-  #storage: StorageNotice | null
+  /** What opening the store found (engine-store-open.ts): fixed for the session. */
+  readonly #openNotice: StorageNotice | null
+  /** A save that failed since launch, until a later one lands. */
+  #saveFailure: StorageNotice | null = null
   /** The active engine the last `state` event reported. */
   #reportedEngine: EngineId
 
@@ -124,7 +127,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     super()
     const { runDir, audioDir } = opts
     this.#store = opts.store ?? null
-    this.#storage = opts.storage ?? null
+    this.#openNotice = opts.storage ?? null
     this.#rack = new EngineRack({
       ...(opts.store ? { store: opts.store } : {}),
       installers: [wavetableInstaller, this.#scope.installer],
@@ -150,12 +153,38 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
 
   /**
    * The engine store failed a save after launch (#41): the window shows
-   * `notice` from now on — unless it already shows why nothing is saved.
+   * `notice` until a save lands (storageSaved) — unless it already shows why
+   * nothing is saved (`memory`, `readOnly`). The first failure's notice stays
+   * up through the retries.
    */
   storageFailed(notice: StorageNotice): void {
-    if (this.#disposed || this.#storage) return
-    this.#storage = notice
-    this.emit('event', { kind: 'storage', storage: notice })
+    if (this.#disposed || this.#saveFailure) return
+    const before = this.#storageNotice()
+    this.#saveFailure = notice
+    this.#emitStorageIfChanged(before)
+  }
+
+  /** A save landed with none left failing (#41 review): a failure's notice comes down. */
+  storageSaved(): void {
+    if (this.#disposed || !this.#saveFailure) return
+    const before = this.#storageNotice()
+    this.#saveFailure = null
+    this.#emitStorageIfChanged(before)
+  }
+
+  /**
+   * The notice the window shows: why nothing (or not everything) is saved
+   * outranks a failed save, which outranks a file set aside at launch.
+   */
+  #storageNotice(): StorageNotice | null {
+    const open = this.#openNotice
+    if (open && open.kind !== 'setAside') return open
+    return this.#saveFailure ?? open
+  }
+
+  #emitStorageIfChanged(before: StorageNotice | null): void {
+    const storage = this.#storageNotice()
+    if (storage !== before) this.emit('event', { kind: 'storage', storage })
   }
 
   serverStatus() {
@@ -238,7 +267,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
       voices,
       status: state.booted ? this.serverStatus() : null,
       postLog: this.postLog(postLines),
-      storage: this.#storage,
+      storage: this.#storageNotice(),
     }
   }
 

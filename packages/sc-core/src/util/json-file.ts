@@ -170,6 +170,11 @@ export interface DebouncedJsonWriterOptions {
    */
   readonly onError?: (err: Error) => void
   /**
+   * Each write that landed, background or flushed — after a failure, the cue
+   * that saving works again (#41 review). Never called by a read-only writer.
+   */
+  readonly onSaved?: () => void
+  /**
    * Set when the file must never be replaced (its load could not read it or set
    * it aside — openJsonFile sets this): saves are held in memory, never written,
    * and `flush()` rejects with this reason while anything is unsaved.
@@ -249,6 +254,7 @@ export class DebouncedJsonWriter {
   readonly path: string
   readonly #debounceMs: number
   readonly #onError: (err: Error) => void
+  readonly #onSaved: (() => void) | undefined
   readonly #readOnlyReason: string | undefined
   readonly #write: (path: string, value: unknown) => Promise<void>
   #reportedReadOnly = false
@@ -266,6 +272,7 @@ export class DebouncedJsonWriter {
     this.#write = opts.write ?? writeJsonFileAtomic
     this.#onError =
       opts.onError ?? ((err) => console.error(`[usyn] could not save ${this.path}: ${err.message}`))
+    this.#onSaved = opts.onSaved
   }
 
   /** True when saves are held in memory and never written (see `readOnlyReason`). */
@@ -340,11 +347,19 @@ export class DebouncedJsonWriter {
     }
     const write = this.#chain
       .then(() => this.#write(this.path, saved.value))
-      .catch((err: unknown) => {
-        // Still unsaved — unless a newer save has replaced it.
-        if (this.#pending === null && saved.seq === this.#lastSeq) this.#pending = saved
-        throw err
-      })
+      .then(
+        () => {
+          // A listener's own failure is no failed write.
+          try {
+            this.#onSaved?.()
+          } catch {}
+        },
+        (err: unknown) => {
+          // Still unsaved — unless a newer save has replaced it.
+          if (this.#pending === null && saved.seq === this.#lastSeq) this.#pending = saved
+          throw err
+        },
+      )
     this.#chain = write.then(
       () => {},
       () => {},

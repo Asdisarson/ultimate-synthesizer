@@ -420,6 +420,39 @@ describe('InstrumentHost engine store', () => {
     await host.dispose()
   })
 
+  it('a save that lands after a failure takes the notice down: a storage event with none (#41 review)', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events: unknown[] = []
+    host.on('event', (event) => events.push(event))
+    host.storageSaved() // nothing failed: nothing to say
+    host.storageFailed({ kind: 'unsaved', detail: 'A save failed' })
+    host.storageSaved()
+    host.storageSaved()
+    expect(events).toEqual([
+      { kind: 'storage', storage: { kind: 'unsaved', detail: 'A save failed' } },
+      { kind: 'storage', storage: null },
+    ])
+    expect(host.snapshot(0).storage).toBeNull()
+    await host.dispose()
+  })
+
+  it('a file set aside at launch: a failed save shows over it, and once one lands the set-aside notice is back (#41 review)', async () => {
+    const storage = { kind: 'setAside', detail: 'presets.json was corrupt' } as const
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession, storage })
+    const events: unknown[] = []
+    host.on('event', (event) => events.push(event))
+    const failed = { kind: 'unsaved', detail: 'A save failed' } as const
+    host.storageFailed(failed)
+    expect(host.snapshot(0).storage).toEqual(failed)
+    host.storageSaved()
+    expect(events).toEqual([
+      { kind: 'storage', storage: failed },
+      { kind: 'storage', storage },
+    ])
+    expect(host.snapshot(0).storage).toEqual(storage)
+    await host.dispose()
+  })
+
   it('a failed save never replaces the reason the window already shows (in memory, read-only)', async () => {
     const storage = { kind: 'memory', detail: 'could not open' } as const
     const host = new InstrumentHost({ createSession: hangingBoot().createSession, storage })

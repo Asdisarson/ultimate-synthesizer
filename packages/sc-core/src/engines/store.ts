@@ -104,6 +104,11 @@ export interface EngineStoreOptions {
   readonly debounceMs?: number
   /** Failed background writes, and the first change a read-only file holds. Default: stderr. */
   readonly onError?: (err: Error) => void
+  /**
+   * A write landed, and neither file's latest background write is still a
+   * failure (onError) — after one, the cue that saving works again (#41 review).
+   */
+  readonly onSaved?: () => void
   /** The clock user presets are stamped with. */
   readonly now?: () => Date
 }
@@ -247,9 +252,22 @@ export class EngineStore {
         if (!store) return Promise.reject(new Error('the engine store is not open yet'))
         return write(store, path)
       }
-    const writerOpts = { debounceMs: opts.debounceMs, onError: opts.onError }
     const presetsPath = join(dir, PRESETS_FILE)
     const statePath = join(dir, STATE_FILE)
+    // Which files' last background write failed: saving works again once none has.
+    const failing = new Set<string>()
+    const writerOpts = (path: string) => ({
+      debounceMs: opts.debounceMs,
+      onError: (err: Error) => {
+        failing.add(path)
+        if (opts.onError) opts.onError(err)
+        else console.error(`[usyn] could not save ${path}: ${err.message}`)
+      },
+      onSaved: () => {
+        failing.delete(path)
+        if (failing.size === 0) opts.onSaved?.()
+      },
+    })
     // Taken before the reads: a write landing in between reads as a change
     // later (a needless reopen), never as none.
     const seen = {
@@ -257,11 +275,11 @@ export class EngineStore {
       state: await fileFingerprint(statePath),
     }
     const presets = await openJsonFile(presetsPath, presetsFileSchema, emptyPresetsFile, {
-      ...writerOpts,
+      ...writerOpts(presetsPath),
       write: writeWith((self, path) => self.#writePresets(path)),
     })
     const state = await openJsonFile(statePath, stateFileSchema, emptyStateFile, {
-      ...writerOpts,
+      ...writerOpts(statePath),
       write: writeWith((self, path) => self.#writeState(path)),
     })
     // A file the load set aside is gone from the path now.

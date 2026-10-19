@@ -84,18 +84,23 @@ export interface UiSnapshot {
 }
 
 /**
- * Why the engine store (state.json, presets.json) can't save this session
- * (#41) — fixed when main opens it at launch, so it comes in the snapshot.
+ * Why the engine store (state.json, presets.json) isn't saving this session,
+ * or what it did to a file at launch (#41) — what main found opening it comes
+ * in the snapshot.
  * - `memory`: the store could not open; nothing is saved, and Save and Save
  *   as… last until the app quits.
  * - `readOnly`: a file the load could not read (or set aside) is left as it
  *   is, and changes to it are kept in memory only.
+ * - `setAside`: a file was bad and the load moved it aside (#41 review) —
+ *   saving works, onto a fresh file, but what the bad one held (the user's
+ *   presets) is only in the copy the detail names.
  * - `unsaved`: a save failed after launch (a dir that can't be written, a
- *   full disk) — sent as a `storage` event, and it stays up: the store
- *   retries, but nothing says when one lands.
+ *   full disk) — sent as a `storage` event. The store retries on the next
+ *   change and at quit; a save that lands sends the notice main shows
+ *   without it (null, or the launch's).
  */
 export interface StorageNotice {
-  readonly kind: 'memory' | 'readOnly' | 'unsaved'
+  readonly kind: 'memory' | 'readOnly' | 'setAside' | 'unsaved'
   /** What failed, and where — the notice's tooltip. */
   readonly detail: string
 }
@@ -176,8 +181,11 @@ export type IpcEvent =
    */
   | { kind: 'scope'; frame: ScopeFrame }
   | { kind: 'state'; state: AppUiState }
-  /** A save failed after launch (#41): the window shows the storage notice from now on. */
-  | { kind: 'storage'; storage: StorageNotice }
+  /**
+   * The storage notice changed since the snapshot: a save failed after launch
+   * (#41), or a later one landed and the failure is cleared (null: saving works).
+   */
+  | { kind: 'storage'; storage: StorageNotice | null }
   /** The engine rack's state: active engine, every engine's params, wheels, pedal. */
   | { kind: 'engine'; state: RackState }
   /** The full current voice set (self-healing: a missed event loses nothing). */
