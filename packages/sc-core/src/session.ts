@@ -1223,7 +1223,10 @@ async function killStalePids(pidsPath: string): Promise<void> {
  * Delete the run dir of a session that is provably gone, and say whether it
  * did — for run dirs no session will boot in again (a headless MCP's own,
  * named for its pid, #40). `ownerPid` is the process the dir belongs to, when
- * known. Provably gone: the dir's session.lock names a holder that is gone
+ * known. While `ownerPid` is alive the dir is never reaped, whatever its lock
+ * says (#40 review): that may be the owner itself, between sessions or before
+ * its first. A dir whose owner pid was reused so stays until that pid ends.
+ * Otherwise provably gone: the dir's session.lock names a holder that is gone
  * (its pid dead, or reused since — file-lock.ts), or, when it names none (no
  * session ran since, or one quit cleanly), `ownerPid` is dead. A dir a live
  * process may still use is left as it is.
@@ -1235,6 +1238,7 @@ async function killStalePids(pidsPath: string): Promise<void> {
  */
 export async function reapRunDir(runDir: string, ownerPid?: number): Promise<boolean> {
   if (ownerPid === process.pid) return false
+  if (ownerPid !== undefined && isPidAlive(ownerPid)) return false // pid > 1 and alive
   const lockPath = join(runDir, 'session.lock')
   const named = await lockHolderState(lockPath)
   if (named !== null && !named.gone) return false // a live session holds it

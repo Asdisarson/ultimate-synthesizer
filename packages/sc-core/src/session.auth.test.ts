@@ -286,13 +286,20 @@ const portLeaseDir = () => join(dir, 'port-leases')
 /**
  * sclang's `-u` port for one boot: a Peer bound to port 0 (never a fixed port,
  * which another test run — another worktree's — may hold), kept in `peers` by
- * port. Low enough that the nine fallback ports after it exist.
+ * port. Low enough that the nine fallback ports after it exist, and none of
+ * the ten in SuperCollider's range (57110–57140, sclang's 57120 among them):
+ * a port the OS hands out there is let go at once and another drawn (#40 review).
  */
+const SC_PORTS = { start: 57_110, end: 57_140 }
 async function ephemeralLangPort(peers: Map<number, Peer>): Promise<number> {
   for (;;) {
     const peer = await Peer.bind(0)
     if (!peer) throw new Error('could not bind an ephemeral lang port')
     if (peer.port + 9 > 65_535) continue // its socket is closed by the cleanups
+    if (peer.port + 9 >= SC_PORTS.start && peer.port <= SC_PORTS.end) {
+      peer.socket.close() // now, not at cleanup: never left open next to sclang's port
+      continue
+    }
     peers.set(peer.port, peer)
     return peer.port
   }
@@ -1437,23 +1444,37 @@ describe('reapRunDir: the run dir of a session that is gone (#40)', () => {
     expect(existsSync(runDir)).toBe(false)
   })
 
-  it('reaps a dir whose owner pid was reused (its lock records another start) — never signalling that pid', async () => {
-    const reuser = sleeper()
-    const pid = reuser.pid as number
-    const started = await processStartMs(pid)
-    if (started === null) throw new Error('could not read the start time of the reuser')
-    const runDir = await crashedRunDir(
-      `run-mcp-${pid}`,
-      { pid, nonce: 'before-the-reboot', startedMs: started - 3_600_000 },
-      null,
-    )
-    const signalled = guardKills(new Set())
+  it.each([
+    ['its lock names the owner pid with an earlier start (reused, or a clock off)', 'reused'],
+    ['its lock names another pid, now dead', 'dead holder'],
+  ] as const)(
+    'leaves a dir alone while its owner pid lives, however stale its lock — %s — and signals nothing (#40 review)',
+    async (_, lockKind) => {
+      // A live owner pid may be the MCP itself, still starting or between boots:
+      // its dir is never reaped from under it. (A dir whose pid was reused so
+      // lingers until that pid ends.)
+      const owner = sleeper()
+      const pid = owner.pid as number
+      const leftover = await processNamed('scsynth')
+      const started = await processStartMs(pid)
+      if (started === null) throw new Error('could not read the start time of the owner')
+      const lock =
+        lockKind === 'reused'
+          ? { pid, nonce: 'before-the-reboot', startedMs: started - 3_600_000 }
+          : { pid: deadPid(), nonce: 'crashed' }
+      const runDir = await crashedRunDir(`run-mcp-${pid}`, lock, {
+        sclang: null,
+        scsynth: leftover.pid as number,
+      })
+      const signalled = guardKills(new Set())
 
-    expect(await reapRunDir(runDir, pid)).toBe(true)
-    expect(signalled).toEqual([])
-    expect(await stillRunning(reuser)).toBe(true)
-    expect(existsSync(runDir)).toBe(false)
-  })
+      expect(await reapRunDir(runDir, pid)).toBe(false)
+      expect(signalled).toEqual([])
+      expect(await stillRunning(owner)).toBe(true)
+      expect(await stillRunning(leftover)).toBe(true)
+      expect(existsSync(join(runDir, 'pids.json'))).toBe(true)
+    },
+  )
 
   it.each([
     ['its session holds the lock (pid and start time match)', 'matching'],
@@ -1639,6 +1660,50 @@ describe('ScSession gives up a scanned scsynth port another process took, for th
     expect(signalled.every(([pid]) => allowed.has(pid))).toBe(true)
     for (const pid of pids) expect(isPidAlive(pid)).toBe(false)
   }, 20_000)
+
+  /** The lease files left in this test's lease dir. */
+  async function leaseFiles(): Promise<string[]> {
+    const { readdir } = await import('node:fs/promises')
+    return (await readdir(portLeaseDir()).catch(() => [] as string[])).filter((name) =>
+      name.endsWith('.lock'),
+    )
+  }
+
+  it('disposed while it leases its first scsynth port: the boot fails and the lease is given up (#40 review)', async () => {
+    const base = await freePortRun(2)
+    let boot: Awaited<ReturnType<typeof bootFake>> | null = null
+    let disposing: Promise<void> | null = null
+    fsHooks.duringWriteFile = async (path) => {
+      if (!/udp-\d+\.lock$/.test(path) || disposing) return
+      disposing = boot?.session()?.dispose() ?? null
+    }
+    boot = await bootFake(null, 10_000, join(dir, 'run'), { start: base, end: base + 1 })
+    await expect(boot.created).rejects.toThrow(/session disposed during boot/)
+    expect(disposing).not.toBeNull()
+    await disposing
+    expect(boot.spawns()).toBe(0)
+    expect(await leaseFiles()).toEqual([])
+  }, 15_000)
+
+  it('disposed while it leases the next port after a /usyn/bootfailed: no lease is left behind, no sclang started (#40 review)', async () => {
+    const base = await freePortRun(3)
+    const boot = await bootFake(null, 10_000, join(dir, 'run'), { start: base, end: base + 2 })
+    const first = await boot.next()
+    let disposing: Promise<void> | null = null
+    fsHooks.duringWriteFile = async (path) => {
+      if (!path.endsWith(`udp-${base + 1}.lock`) || disposing) return
+      disposing = boot.session()?.dispose() ?? null
+    }
+    await squat(base)
+    await first.lang.send(bootFailed(first), first.nodePort)
+    await expect(boot.created).rejects.toThrow()
+    expect(disposing).not.toBeNull()
+    await disposing
+    await pollWindow()
+    expect(boot.spawns()).toBe(1)
+    expect(isPidAlive(first.pid)).toBe(false)
+    expect(await leaseFiles()).toEqual([])
+  }, 15_000)
 })
 
 /**
