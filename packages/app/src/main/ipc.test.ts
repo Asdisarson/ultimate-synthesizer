@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { TypedEmitter } from '@usyn/sc-core'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   IPC_CHANNELS,
   IPC_EVENT_CHANNEL,
@@ -22,7 +22,7 @@ vi.mock('electron', () => ({
   },
 }))
 
-const { registerIpc, releaseNotesWhenRendererGone } = await import('./ipc.js')
+const { registerIpc, recoverWhenRendererGone } = await import('./ipc.js')
 type IpcHost = Parameters<typeof registerIpc>[0]
 
 class FakeHost extends TypedEmitter<{ event: (event: IpcEvent) => void }> {
@@ -330,32 +330,126 @@ describe('renderer notes (stuck-note safety when the renderer dies)', () => {
     expect(controls(sent)).toEqual([])
   })
 
-  it('releaseNotesWhenRendererGone releases them on render-process-gone, and on nothing else', () => {
-    const contents = new EventEmitter()
-    const notes = { releaseAll: vi.fn(async () => {}) }
+  it('recoverWhenRendererGone releases them on render-process-gone, and on nothing else', () => {
+    const { contents, link } = recovering()
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
-    releaseNotesWhenRendererGone(contents, notes)
     contents.emit('did-finish-load')
     contents.emit('destroyed')
-    expect(notes.releaseAll).not.toHaveBeenCalled()
+    expect(link.releaseAll).not.toHaveBeenCalled()
     contents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 11 })
-    expect(notes.releaseAll).toHaveBeenCalledTimes(1)
+    expect(link.releaseAll).toHaveBeenCalledTimes(1)
     expect(errors).toHaveBeenCalledWith(expect.stringContaining('crashed'))
     errors.mockRestore()
   })
 
-  it('releaseNotesWhenRendererGone also releases on a reload or navigation of the main frame', () => {
+  it('recoverWhenRendererGone also releases on a reload or navigation of the main frame', () => {
     // A reload (Cmd+R) with a note or the pedal down: the page's own hidden/
     // unload releases may not reach main before teardown, and the new page
     // starts believing the pedal is up — so main resets on the navigation.
-    const contents = new EventEmitter()
-    const notes = { releaseAll: vi.fn(async () => {}) }
-    releaseNotesWhenRendererGone(contents, notes)
+    const { contents, link } = recovering()
     contents.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false })
     contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true })
-    expect(notes.releaseAll).not.toHaveBeenCalled()
+    expect(link.releaseAll).not.toHaveBeenCalled()
     contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
-    expect(notes.releaseAll).toHaveBeenCalledTimes(1)
+    expect(link.releaseAll).toHaveBeenCalledTimes(1)
+  })
+})
+
+/** A window's contents (an EventEmitter that can reload) under recoverWhenRendererGone. */
+function recovering(opts: { quitting?: () => boolean; destroyed?: boolean } = {}) {
+  const contents = Object.assign(new EventEmitter(), {
+    reload: vi.fn(),
+    isDestroyed: () => opts.destroyed ?? false,
+  })
+  const link = {
+    releaseAll: vi.fn(async () => {}),
+    rendererGone: vi.fn(),
+    rendererBack: vi.fn(),
+  }
+  let now = 0
+  const onGiveUp = vi.fn()
+  recoverWhenRendererGone(contents, link, {
+    quitting: opts.quitting ?? (() => false),
+    now: () => now,
+    onGiveUp,
+  })
+  const crash = (reason = 'crashed') =>
+    contents.emit('render-process-gone', {}, { reason, exitCode: 11 })
+  return {
+    contents,
+    link,
+    onGiveUp,
+    crash,
+    advance: (ms: number) => {
+      now += ms
+    },
+  }
+}
+
+describe('renderer-crash recovery (#23, #33)', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('a crashed renderer is sent nothing until its page loads again — events keep their seq', async () => {
+    host.trigger({ kind: 'post', line: 'before' })
+    rendererNotes.rendererGone()
+    host.trigger({ kind: 'post', line: 'to the dead frame' })
+    host.trigger({ kind: 'voices', voices: [] })
+    expect(send).toHaveBeenCalledTimes(1)
+    // The reloaded page's snapshot holds what it missed: seq 3.
+    const snapshot = (await handlers.get('sc:getSnapshot')?.(RENDERER)) as UiSnapshot
+    expect(snapshot.seq).toBe(3)
+    rendererNotes.rendererBack()
+    host.trigger({ kind: 'post', line: 'after' })
+    expect(send.mock.calls.map(([, event]) => (event as { seq: number }).seq)).toEqual([1, 4])
+  })
+
+  it('on a crash: stops sending, releases its notes and reloads the window', () => {
+    const { contents, link, crash } = recovering()
+    crash()
+    expect(link.rendererGone).toHaveBeenCalledOnce()
+    expect(link.releaseAll).toHaveBeenCalledOnce()
+    expect(contents.reload).toHaveBeenCalledOnce()
+  })
+
+  it('sending resumes when the new page starts loading', () => {
+    const { contents, link, crash } = recovering()
+    crash()
+    expect(link.rendererBack).not.toHaveBeenCalled()
+    contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+    expect(link.rendererBack).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['a clean exit', { reason: 'clean-exit' }],
+    ['a quit in progress', { quitting: () => true }],
+    ['a destroyed window', { destroyed: true }],
+  ])('does not reload on %s', (_what, opts) => {
+    const { reason, ...rest } = opts as { reason?: string; quitting?: () => boolean }
+    const { contents, link, crash, onGiveUp } = recovering(rest as never)
+    crash(reason)
+    expect(link.releaseAll).toHaveBeenCalledOnce()
+    expect(contents.reload).not.toHaveBeenCalled()
+    expect(onGiveUp).not.toHaveBeenCalled()
+  })
+
+  it('a renderer that keeps crashing is not reloaded in a loop: past the limit it gives up and asks', () => {
+    const { contents, crash, onGiveUp, advance } = recovering()
+    crash()
+    advance(1_000)
+    crash()
+    advance(1_000)
+    crash()
+    expect(contents.reload).toHaveBeenCalledTimes(2)
+    expect(onGiveUp).toHaveBeenCalledOnce()
+    // A minute on, a crash is reloaded again.
+    advance(60_000)
+    crash()
+    expect(contents.reload).toHaveBeenCalledTimes(3)
   })
 })
 

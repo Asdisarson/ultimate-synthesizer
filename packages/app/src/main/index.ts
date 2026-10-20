@@ -5,7 +5,7 @@ import { claimInstance, resolveAppEnv } from './app-paths.js'
 import { ControlServer } from './control-server.js'
 import { openEngineStore, reportStorageTo } from './engine-store-open.js'
 import { InstrumentHost } from './instrument-host.js'
-import { type RendererNotes, registerIpc, releaseNotesWhenRendererGone } from './ipc.js'
+import { type RendererNotes, recoverWhenRendererGone, registerIpc } from './ipc.js'
 import { installPermissionHandlers, MIDI_WITHOUT_SYSEX_SWITCH } from './permissions.js'
 import { runQuitSequence } from './quit-sequence.js'
 import { samplePicker } from './sample-picker.js'
@@ -26,6 +26,8 @@ let controlServer: ControlServer | null = null
 let rendererNotes: RendererNotes | null = null
 let window: BrowserWindow | null = null
 let cleanedUp = false
+/** Set once the app starts quitting: a renderer that goes now is not reloaded. */
+let quitting = false
 
 /** The renderer's --surface-0, so the window never flashes another colour while loading. */
 const WINDOW_BACKGROUND = '#18191c'
@@ -57,13 +59,37 @@ function createWindow(): void {
   window.on('closed', () => {
     window = null
   })
-  // A crashed renderer sends no more keyups: its held notes are released here.
-  if (rendererNotes) releaseNotesWhenRendererGone(window.webContents, rendererNotes)
+  // A crashed renderer sends no more keyups: its held notes are released here,
+  // and the window reloads rather than staying blank (#33).
+  if (rendererNotes) {
+    const contents = window.webContents
+    recoverWhenRendererGone(contents, rendererNotes, {
+      quitting: () => quitting,
+      onGiveUp: () => void askToReload(contents),
+    })
+  }
   if (devUrl) {
     void window.loadURL(devUrl)
   } else {
     void window.loadFile(join(import.meta.dirname, '../renderer/index.html'))
   }
+}
+
+/** The window keeps crashing (recoverWhenRendererGone gave up): reload once more, or quit. */
+async function askToReload(contents: Electron.WebContents): Promise<void> {
+  const options = {
+    type: 'error' as const,
+    message: 'The window keeps crashing',
+    detail: 'SuperCollider and your notes are safe. Reload the window, or quit the app.',
+    buttons: ['Reload', 'Quit'],
+    defaultId: 0,
+    cancelId: 1,
+  }
+  const { response } = window
+    ? await dialog.showMessageBox(window, options)
+    : await dialog.showMessageBox(options)
+  if (response === 0 && !contents.isDestroyed()) contents.reload()
+  else app.quit()
 }
 
 function reportSettingsLoad(path: string, store: SettingsStore): void {
@@ -137,7 +163,12 @@ app.on('window-all-closed', () => {
   app.quit()
 })
 
+app.on('before-quit', () => {
+  quitting = true
+})
+
 app.on('will-quit', (event) => {
+  quitting = true
   if (cleanedUp) return
   event.preventDefault()
   cleanedUp = true

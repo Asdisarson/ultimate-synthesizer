@@ -47,6 +47,14 @@ export interface RendererNotes {
    * stops too: a gone page never sends the unwatch (a new page watches anew).
    */
   releaseAll(): Promise<void>
+  /**
+   * The window's renderer is gone (crashed or killed): send it nothing until
+   * `rendererBack`. Events still count their seq, so the reloaded page's
+   * snapshot holds everything it missed (#33).
+   */
+  rendererGone(): void
+  /** A new page is loading in the window: events flow to it again. */
+  rendererBack(): void
 }
 
 /** The ops a dying renderer can leave behind: a note, the pedal, the pitch wheel. */
@@ -134,17 +142,26 @@ export function registerIpc(
   ipcMain.handle('sc:scope', (_event, on: unknown) => host.watchScope(on === true))
 
   let seq = 0
+  /** False from a renderer crash until its page loads again: nothing is sent to a dead frame. */
+  let rendererLive = true
   ipcMain.handle(
     'sc:getSnapshot',
     (): UiSnapshot => ({ seq, ...host.snapshot(SNAPSHOT_POST_LINES) }),
   )
   host.on('event', (event) => {
     seq += 1
+    if (!rendererLive) return
     const sequenced: SequencedEvent = { ...event, seq }
     getWindow()?.webContents.send(IPC_EVENT_CHANNEL, sequenced)
   })
 
   return {
+    rendererGone() {
+      rendererLive = false
+    },
+    rendererBack() {
+      rendererLive = true
+    },
     async releaseAll() {
       host.watchScope(false)
       const sources = [...rendererSources]
@@ -176,6 +193,8 @@ export function registerIpc(
 
 /** The slice of WebContents this needs (tests pass an EventEmitter). */
 interface RendererContents {
+  reload(): void
+  isDestroyed(): boolean
   on(
     event: 'render-process-gone',
     listener: (event: unknown, details: RenderProcessGoneDetails) => void,
@@ -189,22 +208,57 @@ interface RendererContents {
   ): unknown
 }
 
+/** At most this many automatic reloads in RELOAD_WINDOW_MS; one more crash asks the user. */
+export const MAX_AUTO_RELOADS = 2
+export const RELOAD_WINDOW_MS = 60_000
+
+export interface RecoveryOptions {
+  /** True once the app is quitting: a renderer that goes then is not brought back. */
+  quitting(): boolean
+  /** A renderer that keeps crashing: no more automatic reloads — ask the user (index.ts). */
+  onGiveUp(): void
+  now?: () => number
+}
+
 /**
  * A renderer that crashes (or is killed) while keys are down never sends their
  * keyups: release every note it was playing (D13 stuck-note safety). The MCP's
  * notes are not the renderer's, and play on. A reload or navigation of the
  * page does the same: its own hidden/unload releases may not reach main before
  * the document is torn down, and the new page starts with the pedal up.
+ *
+ * The window itself comes back (#33): main stops sending to the dead frame and
+ * reloads the page, which mirrors main again from its snapshot (state/sync.ts);
+ * events flow once the new page starts loading. Not while quitting, not for a
+ * clean exit or a destroyed window, and not in a loop — past MAX_AUTO_RELOADS
+ * in RELOAD_WINDOW_MS, `onGiveUp` asks instead.
  */
-export function releaseNotesWhenRendererGone(
+export function recoverWhenRendererGone(
   contents: RendererContents,
   notes: RendererNotes,
+  opts: RecoveryOptions,
 ): void {
+  const now = opts.now ?? Date.now
+  let reloads: number[] = []
   contents.on('render-process-gone', (_event, details) => {
     console.error(`[usyn] the window's renderer is gone (${details.reason}); releasing its notes`)
+    notes.rendererGone()
     void notes.releaseAll()
+    if (details.reason === 'clean-exit' || opts.quitting() || contents.isDestroyed()) return
+    const at = now()
+    reloads = reloads.filter((time) => at - time < RELOAD_WINDOW_MS)
+    if (reloads.length >= MAX_AUTO_RELOADS) {
+      console.error('[usyn] the window keeps crashing; not reloading it again on its own')
+      opts.onGiveUp()
+      return
+    }
+    reloads.push(at)
+    console.error('[usyn] reloading the window')
+    contents.reload()
   })
   contents.on('did-start-navigation', (details) => {
-    if (details.isMainFrame && !details.isSameDocument) void notes.releaseAll()
+    if (!details.isMainFrame || details.isSameDocument) return
+    void notes.releaseAll()
+    notes.rendererBack()
   })
 }
