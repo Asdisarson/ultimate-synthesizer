@@ -492,6 +492,28 @@ describe('EngineRack: notes', () => {
     expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1000, params: RELEASE }])
   })
 
+  it('a sustain command carries its source (#29): MIDI pedal-up leaves the MCP’s pedal down', async () => {
+    const { rack, port } = playing()
+    await rack.execute({ op: 'sustain', on: true, source: 'mcp' })
+    await rack.execute({ op: 'sustain', on: true })
+    rack.noteOn(60, 100, 'kbd')
+    rack.noteOff(60, 'kbd')
+    const { state } = await rack.execute({ op: 'sustain', on: false })
+    expect(state.sustain).toBe(true)
+    expect(port.sets()).toEqual([])
+    expect(voiceStates(rack)).toEqual([['subtractive', 1000, 'sustained']])
+    const after = await rack.execute({ op: 'sustain', on: false, source: 'mcp' })
+    expect(after.state.sustain).toBe(false)
+    expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1000, params: RELEASE }])
+  })
+
+  it('allNotesOff lifts every pedal as well', () => {
+    const { rack } = playing()
+    rack.sustain(true, 'mcp')
+    rack.allNotesOff()
+    expect(rack.snapshot().sustain).toBe(false)
+  })
+
   it('allNotesOff releases every held and sustained voice in every engine and source', () => {
     const { rack, port } = playing({ synthDefs: ['usyn-subtractive', 'usyn-fm'] })
     rack.sustain(true)

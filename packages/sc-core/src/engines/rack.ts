@@ -159,6 +159,7 @@ export interface RackState {
   readonly bend: number
   /** Mod wheel 0..1, applied inside each SynthDef to its macro target. */
   readonly mod: number
+  /** Whether any source's sustain pedal is down (#29). */
   readonly sustain: boolean
   /** Why each engine that can't sound right now can't; an engine absent here is playable. */
   readonly unavailable: Readonly<Partial<Record<EngineId, string>>>
@@ -322,7 +323,6 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   #params: Record<EngineId, Record<string, number>>
   #bend = 0
   #mod = 0
-  #sustain = false
 
   readonly #store: EngineStore
   readonly #router: VoiceRouter
@@ -452,7 +452,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         this.releaseSource(cmd.source)
         break
       case 'sustain':
-        this.sustain(cmd.on)
+        this.sustain(cmd.on, cmd.source)
         break
       case 'bend':
         this.bend(cmd.value)
@@ -648,9 +648,9 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#stateEvents.request()
   }
 
-  sustain(on: boolean): void {
-    this.#sustain = on
-    this.#apply(this.#router.sustain(on))
+  /** `source`'s pedal (default: the one default pedal); notes sustain while any pedal is down (#29). */
+  sustain(on: boolean, source?: string): void {
+    this.#apply(this.#router.sustain(on, source))
     this.#stateEvents.request()
   }
 
@@ -669,9 +669,15 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#apply(this.#router.releaseSource(source))
   }
 
-  /** Release every held and sustained voice in every engine. */
+  /**
+   * Release every held and sustained voice in every engine, and lift every
+   * pedal: a source gone with its pedal down would sustain every later note.
+   */
   allNotesOff(): void {
+    const pedalDown = this.#router.sustained
+    this.#router.liftPedals()
     this.#apply(this.#router.releaseAll())
+    if (pedalDown) this.#stateEvents.request()
   }
 
   /**
@@ -953,7 +959,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       ) as Record<EngineId, Record<string, number>>,
       bend: this.#bend,
       mod: this.#mod,
-      sustain: this.#sustain,
+      sustain: this.#router.sustained,
       unavailable,
       presets: Object.fromEntries(
         ENGINE_IDS.map((engine) => [engine, this.#store.status(engine)]),

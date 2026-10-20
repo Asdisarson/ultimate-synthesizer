@@ -170,6 +170,47 @@ describe('VoiceManager', () => {
       expect(vm.sustain(true)).toEqual([])
       expect(states(vm)).toEqual([[1000, 'held']])
     })
+
+    it('per source (#29): one pedal coming up never lifts another source’s pedal', () => {
+      const vm = fm()
+      vm.sustain(true, 'mcp')
+      vm.sustain(true, 'midi')
+      vm.noteOn('kbd', 60, 0.5)
+      vm.noteOff('kbd', 60)
+      expect(vm.sustain(false, 'midi')).toEqual([])
+      expect(states(vm)).toEqual([[1000, 'sustained']])
+      expect(vm.sustained).toBe(true)
+      expect(vm.sustain(false, 'mcp')).toEqual([release(1000)])
+      expect(vm.sustained).toBe(false)
+    })
+
+    it('a note-off sustains while ANY pedal is down', () => {
+      const vm = fm()
+      vm.sustain(true, 'mcp')
+      vm.noteOn('midi:a', 60, 0.5)
+      expect(vm.noteOff('midi:a', 60)).toEqual([])
+      expect(states(vm)).toEqual([[1000, 'sustained']])
+    })
+
+    it('without a source it is one default pedal, as before', () => {
+      const vm = fm()
+      vm.sustain(true)
+      vm.sustain(true, 'mcp')
+      vm.noteOn('kbd', 60, 0.5)
+      vm.noteOff('kbd', 60)
+      expect(vm.sustain(false)).toEqual([])
+      expect(vm.sustain(false, 'mcp')).toEqual([release(1000)])
+    })
+
+    it('a pedal-up from a source whose pedal is not down changes nothing', () => {
+      const vm = fm()
+      vm.sustain(true, 'mcp')
+      vm.noteOn('kbd', 60, 0.5)
+      vm.noteOff('kbd', 60)
+      expect(vm.sustain(false, 'midi')).toEqual([])
+      expect(vm.sustain(false)).toEqual([])
+      expect(states(vm)).toEqual([[1000, 'sustained']])
+    })
   })
 
   describe('releaseSource', () => {
@@ -202,6 +243,19 @@ describe('VoiceManager', () => {
       expect(vm.releaseAll()).toEqual([release(1001), release(1002), release(1003)])
       expect(states(vm).every(([, state]) => state === 'released')).toBe(true)
       expect(vm.noteOff('kbd', 60)).toEqual([])
+    })
+
+    it('liftPedals lifts every source’s pedal: one that died with it down can’t sustain forever', () => {
+      const vm = fm()
+      vm.sustain(true, 'gone')
+      vm.sustain(true)
+      vm.noteOn('kbd', 60, 0.5)
+      vm.releaseAll()
+      expect(vm.sustained).toBe(true)
+      vm.liftPedals()
+      expect(vm.sustained).toBe(false)
+      vm.noteOn('kbd', 62, 0.5)
+      expect(vm.noteOff('kbd', 62)).toEqual([release(1001)])
     })
 
     it('sends nothing to voices already released or stolen', () => {
@@ -295,6 +349,24 @@ describe('VoiceRouter', () => {
     expect(r.noteOn('granular', 'kbd', 62, 0.5)).toEqual([
       steal(1001, 'granular'),
       spawn(1002, 62, 0.5, 'granular'),
+    ])
+  })
+
+  it('keeps each source’s pedal in every engine: pedal-up from one leaves another’s down', () => {
+    const r = new VoiceRouter({
+      maxVoices: { subtractive: 4, granular: 4 },
+      nodeIds: new MonotonicAllocator(1000, 9999),
+    })
+    r.sustain(true, 'mcp')
+    r.sustain(true, 'midi')
+    r.noteOn('subtractive', 'kbd', 60, 0.5)
+    r.noteOn('granular', 'kbd', 62, 0.5)
+    r.noteOff('kbd', 60)
+    r.noteOff('kbd', 62)
+    expect(r.sustain(false, 'midi')).toEqual([])
+    expect(r.sustain(false, 'mcp')).toEqual([
+      release(1000, 'subtractive'),
+      release(1001, 'granular'),
     ])
   })
 

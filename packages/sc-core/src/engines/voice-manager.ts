@@ -40,6 +40,9 @@ export interface VoiceInfo {
   readonly state: VoiceState
 }
 
+/** The pedal of a `sustain` that names no source: one pedal for every such caller, as before #29. */
+export const DEFAULT_PEDAL_SOURCE = 'default'
+
 export interface NodeIdSource {
   alloc(): number
 }
@@ -71,6 +74,12 @@ interface Voice {
  * forced release and stops counting, so the server briefly holds cap + stolen
  * nodes. `/n_end` (`nodeEnded`) is the only way a voice leaves; ids the
  * manager never created (master, default groups) are ignored.
+ *
+ * The sustain pedal is per source too (#29): each source (`midi`, `mcp`…)
+ * puts its own pedal down and up, and a note-off sustains while ANY pedal is
+ * down — so a MIDI pedal-up never lifts a pedal the MCP put down. Sustained
+ * voices are released when the last pedal comes up. A `sustain` without a
+ * source works the one default pedal (DEFAULT_PEDAL_SOURCE).
  */
 export class VoiceManager {
   readonly engine: string
@@ -80,7 +89,8 @@ export class VoiceManager {
   #voices = new Map<number, Voice>()
   /** Held and sustained voices — what note-offs and retriggers address. */
   #owned = new Map<string, Voice>()
-  #sustain = false
+  /** The sources whose pedal is down. */
+  #pedals = new Set<string>()
   #clock = 0
 
   constructor(opts: VoiceManagerOptions) {
@@ -123,17 +133,31 @@ export class VoiceManager {
   noteOff(source: string, note: number): VoiceIntent[] {
     const voice = this.#owned.get(ownerKey(source, note))
     if (voice?.state !== 'held') return []
-    if (this.#sustain) {
+    if (this.#pedals.size > 0) {
       voice.state = 'sustained'
       return []
     }
     return [this.#release(voice)]
   }
 
-  sustain(on: boolean): VoiceIntent[] {
-    this.#sustain = on
-    if (on) return []
+  /** Whether any source's pedal is down. */
+  get sustained(): boolean {
+    return this.#pedals.size > 0
+  }
+
+  /** `source`'s pedal down or up; sustained voices are released once no pedal is down. */
+  sustain(on: boolean, source: string = DEFAULT_PEDAL_SOURCE): VoiceIntent[] {
+    if (on) {
+      this.#pedals.add(source)
+      return []
+    }
+    if (!this.#pedals.delete(source) || this.#pedals.size > 0) return []
     return this.#releaseWhere((voice) => voice.state === 'sustained')
+  }
+
+  /** Every pedal up, releasing nothing (all notes off: so no dead source's pedal stays down). */
+  liftPedals(): void {
+    this.#pedals.clear()
   }
 
   /** Release every held or sustained voice of one source now, pedal or not (stuck-note safety). */
@@ -258,8 +282,18 @@ export class VoiceRouter {
     return this.#everyEngine((manager) => manager.noteOff(source, note))
   }
 
-  sustain(on: boolean): VoiceIntent[] {
-    return this.#everyEngine((manager) => manager.sustain(on))
+  sustain(on: boolean, source: string = DEFAULT_PEDAL_SOURCE): VoiceIntent[] {
+    return this.#everyEngine((manager) => manager.sustain(on, source))
+  }
+
+  /** Whether any source's pedal is down (every engine sees the same pedals). */
+  get sustained(): boolean {
+    for (const manager of this.#managers.values()) if (manager.sustained) return true
+    return false
+  }
+
+  liftPedals(): void {
+    for (const manager of this.#managers.values()) manager.liftPedals()
   }
 
   releaseSource(source: string): VoiceIntent[] {

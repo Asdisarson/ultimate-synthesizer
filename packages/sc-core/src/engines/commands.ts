@@ -88,7 +88,11 @@ export const engineCommandSchema = z.discriminatedUnion('op', [
   /** Routed to whichever engine owns the note, so held notes ring out across a switch. */
   z.strictObject({ op: z.literal('noteOff'), note: midiNote, source }),
   z.strictObject({ op: z.literal('releaseSource'), source }),
-  z.strictObject({ op: z.literal('sustain'), on: z.boolean() }),
+  /**
+   * `source`'s pedal (#29): a note-off sustains while any source's pedal is
+   * down. Without a source it is the one default pedal.
+   */
+  z.strictObject({ op: z.literal('sustain'), on: z.boolean(), source: source.optional() }),
   /** Normalized wheel position; the engine's `bendRange` turns it into semitones. */
   z.strictObject({ op: z.literal('bend'), value: z.number().min(-1).max(1) }),
   z.strictObject({ op: z.literal('mod'), value: z.number().min(0).max(1) }),
