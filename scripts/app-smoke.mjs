@@ -3,7 +3,7 @@
  * App smoke: launches the BUILT Electron app as hermetic instances — each with
  * its own support dir, userData (so its own single-instance lock), lockfile,
  * debug port and an ephemeral control port — so they run beside the user's own
- * app, and drives them over CDP. Three launches, one after another, each quit
+ * app, and drives them over CDP. The launches below run one after another, each quit
  * with SIGTERM (a graceful quit):
  *
  *   drive          USYN_NO_AUTOBOOT=1. The instrument shell renders (7 engines in
@@ -47,6 +47,14 @@
  *                  every engine at 1280×800; at 1600×1000 shown (idle) on
  *                  engines without a sample, hidden on Sampler and Granular,
  *                  no panel scrolling.
+ *   post-window   USYN_NO_AUTOBOOT=1, USYN_SCLANG = a fake sclang (a shell
+ *                  script in its own temp dir) that prints in batches and
+ *                  exits 3 (app-smoke-post.mjs, #6/#33): with the Code drawer
+ *                  open the boot's output shows while the pill reads booting
+ *                  and is followed; scrolled up (real wheel) new output
+ *                  doesn't move it, scrolled back down it follows again; the
+ *                  failed boot keeps every line plus "[usyn] boot failed";
+ *                  a reloaded window shows them all again.
  *   presets       USYN_NO_AUTOBOOT=1, #30's acceptance: Save as… on FM, Index
  *                  turned past it, a quit inside the store's debounce (made
  *                  10 min long, USYN_STORE_DEBOUNCE_MS, so only the quit's
@@ -70,7 +78,8 @@
  *                  client gets no scope frames, and at 1280×800 the slot
  *                  unwatches and main stops sending (#38); a held note lights its key and an engine switch
  *                  dots the engine still sounding; an sclang error badges the
- *                  Code button until the drawer opens; a knob turned after Quit
+ *                  Code button until the drawer opens, and so does a WS eval
+ *                  that fails at run time (#33); a knob turned after Quit
  *                  SC survives Boot SC (both from the header); a WS (MCP)
  *                  playNotes lights its keys on the strip and a note held by
  *                  the sustain pedal shows outlined (#28); the wavetable
@@ -78,7 +87,10 @@
  *                  buffer commands), and so do the sampler and granular (each
  *                  loads SC's bundled a11wlk01.wav, from a copy in the
  *                  instance's audio dir, into a buffer of its own); window.open is
- *                  denied and navigation away is cancelled; quit by
+ *                  denied and navigation away is cancelled; the renderer is
+ *                  crashed holding a key, the pedal and a bend — main releases
+ *                  them and reloads the window, which comes back Ready and
+ *                  follows main again (a WS select, meter frames: #33); quit by
  *                  app-instance.mjs's teardown, every pid it
  *                  recorded (the app, its tree, pids.json's SC) is gone with none
  *                  SIGKILLed, and the sclang and scsynth pids.json named are gone.
@@ -134,8 +146,9 @@ import {
   pedalResetAfterCrash,
 } from './app-smoke-midi.mjs'
 import { click, driveLivePanel, KNOB, RAIL, TITLE } from './app-smoke-panel.mjs'
+import { drivePostWindow, writeFakeSclang } from './app-smoke-post.mjs'
 import {
-  BUTTON,
+  clickBarButton,
   DIRTY,
   drivePresetBar,
   NAME_FIELD,
@@ -441,7 +454,7 @@ function driveCheck(label, condition, detail) {
  * Launch a hermetic instance into `instance` (filled as it goes, so a launch
  * that dies half-way is still torn down) and connect the driver to its page.
  */
-async function launch(instance, { autoBoot, storeDebounceMs }) {
+async function launch(instance, { autoBoot, storeDebounceMs, env }) {
   // A relaunch (the presets scenario) comes back into the same dir.
   instance.supportDir ??= await mkdtemp(join(tmpdir(), `usyn-app-smoke-${instance.label}-`))
   instance.paths = instancePaths(instance.supportDir)
@@ -451,6 +464,7 @@ async function launch(instance, { autoBoot, storeDebounceMs }) {
       ...process.env,
       USYN_NO_AUTOBOOT: autoBoot ? '0' : '1',
       ...(storeDebounceMs ? { USYN_STORE_DEBOUNCE_MS: String(storeDebounceMs) } : {}),
+      ...env,
     },
     timeoutMs: LAUNCH_DEADLINE_MS,
   })
@@ -1439,7 +1453,7 @@ async function driveTyping(instance) {
     // The preset bar's Save-as name field (#30): letters type the name and
     // never play — not the note keys, not Z / X — and Esc gives the keys back.
     phase = 'auto-boot: musical typing — preset name field'
-    await click(instance.app, BUTTON('Save as…'))
+    await clickBarButton(instance.app, 'Save as…', CALL_TIMEOUT_MS)
     const fieldFocused = await waitFor(
       app,
       `document.activeElement === ${NAME_FIELD}`,
@@ -1525,6 +1539,47 @@ async function driveRendererCrash(instance) {
       'auto-boot: the renderer crashes with a MIDI pedal down and the bend off-centre — main lifts the pedal and centres the bend (render-process-gone, #29)',
       pedalHeld && crashed && pedal.reset,
       JSON.stringify({ pedalHeld, crashed, ...pedal }),
+    )
+
+    // The window comes back (#33): main reloads it, and the new page mirrors
+    // main from its snapshot — the live session, and the events after it.
+    phase = 'auto-boot: renderer crash recovery'
+    instance.app.close()
+    instance.app = null
+    const back = await connectApp({ port: instance.port, callTimeoutMs: CALL_TIMEOUT_MS }).catch(
+      (err) => err,
+    )
+    if (back instanceof Error) {
+      driveCheck('auto-boot: after the crash main reloads the window', false, back.message)
+      return
+    }
+    instance.app = back
+    const page = await back.waitText(APP_TITLE, CALL_TIMEOUT_MS).catch(() => null)
+    const pill = await waitFor(
+      back,
+      `${SESSION_STATE} === 'ready' && document.querySelector('.session-pill').textContent.trim()`,
+      CALL_TIMEOUT_MS,
+    )
+    // Main sends again: an engine select over the WS (the MCP's path) shows on the
+    // reloaded page, and so do the meter frames.
+    await client.request('engine', { op: 'select', engine: 'fm' })
+    const followed = await waitFor(back, `${PANEL_TITLE} === 'FM'`, CALL_TIMEOUT_MS)
+    const metersFrom = (await back.eval('window.__usynRenders?.meters')) ?? 0
+    const metered = await waitFor(
+      back,
+      `(window.__usynRenders?.meters ?? 0) - ${metersFrom} >= 5`,
+      CALL_TIMEOUT_MS,
+    )
+    await client.request('engine', { op: 'select', engine: 'subtractive' })
+    const errors = await back.errors()
+    driveCheck(
+      'auto-boot: after the crash main reloads the window — the page is back on the live session (Ready) and main sends to it again: a WS engine select and meter frames show (#33)',
+      page !== null &&
+        pill === READY_LABEL &&
+        followed === true &&
+        metered === true &&
+        errors?.length === 0,
+      JSON.stringify({ page, pill, followed, metered, errors }),
     )
   } finally {
     client.close()
@@ -1837,7 +1892,7 @@ async function autoBoot(instance) {
   const errors = await app.errors()
   driveCheck('auto-boot: no renderer errors', errors?.length === 0, JSON.stringify(errors))
 
-  // Last: the renderer is gone after this.
+  // Last: the renderer crashes, and main reloads the window (instance.app is the new page's driver).
   await driveRendererCrash(instance)
 }
 
@@ -1857,7 +1912,7 @@ async function presetsRelaunch(instance) {
   phase = 'presets: save as'
   await click(app, RAIL('FM'))
   await waitFor(app, `${TITLE} === 'FM'`, CALL_TIMEOUT_MS)
-  await click(app, BUTTON('Save as…'))
+  await clickBarButton(app, 'Save as…', CALL_TIMEOUT_MS)
   await waitFor(app, `document.activeElement === ${NAME_FIELD}`, CALL_TIMEOUT_MS)
   await typeText(app, NAME)
   await app.key('Enter', 'press')
@@ -2011,6 +2066,25 @@ async function quitMidBoot(instance) {
 }
 
 await scenario('drive', { autoBoot: false }, drive)
+{
+  // Its own launch: USYN_SCLANG names a fake sclang outside every support dir (app-smoke-post.mjs).
+  const fakeDir = await mkdtemp(join(tmpdir(), 'usyn-app-smoke-fake-sclang-'))
+  try {
+    const fakeSclang = await writeFakeSclang(fakeDir)
+    await scenario(
+      'post-window',
+      { autoBoot: false, env: { USYN_SCLANG: fakeSclang } },
+      async (instance) => {
+        phase = 'post-window: boot output, scroll, failed boot, reload'
+        for (const { label, ok, detail } of await drivePostWindow(instance.app, fakeDir)) {
+          driveCheck(label, ok, detail)
+        }
+      },
+    )
+  } finally {
+    await rm(fakeDir, { recursive: true, force: true })
+  }
+}
 await scenario(
   'presets',
   { autoBoot: false, storeDebounceMs: PRESETS_DEBOUNCE_MS },
