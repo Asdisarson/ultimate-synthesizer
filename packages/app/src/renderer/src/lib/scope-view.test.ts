@@ -7,10 +7,13 @@ import {
   findTrigger,
   REDUCED_MOTION_INTERVAL_MS,
   SCOPE_MIN_PEAK,
+  SCOPE_SILENCE_PEAK,
   SCOPE_SPAN,
   SPECTRUM_MAX_HZ,
   SPECTRUM_MIN_HZ,
   scopeGain,
+  scopeLabel,
+  scopePeak,
   smoothColumns,
   spectrumColumns,
 } from './scope-view.js'
@@ -155,6 +158,27 @@ describe('scopeGain', () => {
   it('reads only its span', () => {
     const samples = new Float32Array([1, 0.25, 0.25, 1])
     expect(scopeGain(samples, 1, 2)).toBe(4)
+  })
+})
+
+describe('scopePeak and scopeLabel (the scope trace’s level, #33)', () => {
+  it('reads the span’s true peak, below the auto-gain’s −60 dBFS stop too', () => {
+    expect(scopePeak(new Float32Array([0, -0.5, 0.25]), 0, 3)).toBe(0.5)
+    expect(scopePeak(sine(440, 10 ** (-70 / 20)), 0, SCOPE_SPAN)).toBeCloseTo(10 ** (-70 / 20), 6)
+    expect(scopePeak(new Float32Array([1, 0.25, 0.25, 1]), 1, 2)).toBe(0.25)
+  })
+
+  it('labels a quiet trace by its level — −70 dBFS is not "silent"', () => {
+    expect(scopeLabel(0.5)).toBe('peak −6 dBFS')
+    expect(scopeLabel(1)).toBe('peak 0 dBFS')
+    expect(scopeLabel(10 ** (-70 / 20))).toBe('peak −70 dBFS')
+    expect(scopeLabel(10 ** (-89.6 / 20))).toBe('peak −90 dBFS')
+  })
+
+  it('reads "silent" only under −90 dBFS', () => {
+    expect(SCOPE_SILENCE_PEAK).toBeCloseTo(10 ** (-90 / 20), 9)
+    expect(scopeLabel(10 ** (-91 / 20))).toBe('silent')
+    expect(scopeLabel(0)).toBe('silent')
   })
 })
 

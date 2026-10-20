@@ -14,13 +14,14 @@ import {
 import {
   createDrawPacer,
   findTrigger,
-  SCOPE_MIN_PEAK,
   SCOPE_SPAN,
   SPECTRUM_BOTTOM_DB,
   SPECTRUM_MAX_HZ,
   SPECTRUM_MIN_HZ,
   SPECTRUM_TOP_DB,
   scopeGain,
+  scopeLabel,
+  scopePeak,
   smoothColumns,
   spectrumColumns,
 } from '../lib/scope-view.js'
@@ -382,15 +383,11 @@ function drawScope(
   c.lineWidth = 1.5
   c.lineJoin = 'round'
   c.stroke()
-  const peak = 1 / gain
   c.fillStyle = p.label
   c.font = p.font
   c.textBaseline = 'top'
-  c.fillText(
-    peak > SCOPE_MIN_PEAK ? `peak ${(20 * Math.log10(peak)).toFixed(0)} dBFS` : 'silent',
-    6,
-    4,
-  )
+  // The true peak, not 1 / gain: the gain stops at −60 dBFS, the label doesn't (#33).
+  c.fillText(scopeLabel(scopePeak(samples, start, SCOPE_SPAN)), 6, 4)
 }
 
 function errorText(err: unknown): string {

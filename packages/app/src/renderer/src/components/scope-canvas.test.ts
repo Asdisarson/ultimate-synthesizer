@@ -1,0 +1,164 @@
+// @vitest-environment happy-dom
+import { SCOPE_FRAMES, type ScopeFrame } from '@usyn/sc-core/dsp'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createStore } from '../state/store.js'
+import { createScopeView, SLOT_MIN_HEIGHT_PX } from './scope-canvas.js'
+
+/**
+ * The display slot's canvas outside React (#38, #33): happy-dom has no layout,
+ * no canvas and no ResizeObserver, so the slot's size, a recording 2D context,
+ * the observer and animation frames are stand-ins the test drives by hand.
+ */
+
+const SR = 48_000
+
+function sine(amp: number, hz = 440): Float32Array {
+  const out = new Float32Array(SCOPE_FRAMES)
+  for (let i = 0; i < out.length; i++) out[i] = amp * Math.sin((2 * Math.PI * hz * i) / SR)
+  return out
+}
+
+/** A 2D context that records the text it is asked to draw; every other call is a no-op. */
+function recordingContext() {
+  const texts: string[] = []
+  const context = new Proxy(
+    {
+      fillText: (text: string) => {
+        texts.push(text)
+      },
+    } as Record<string | symbol, unknown>,
+    {
+      get(target, key) {
+        if (key in target) return target[key]
+        return () => {}
+      },
+      set(target, key, value) {
+        target[key] = value
+        return true
+      },
+    },
+  )
+  return { context, texts }
+}
+
+let frames: Array<FrameRequestCallback | null>
+let observers: Array<() => void>
+let slotHeight: number
+let visibility: DocumentVisibilityState
+
+/** Run the animation frames queued so far (each may queue more for the next call). */
+function runFrames(now = 10_000): void {
+  const due = frames
+  frames = []
+  for (const callback of due) callback?.(now)
+}
+
+beforeEach(() => {
+  frames = []
+  observers = []
+  slotHeight = 200
+  visibility = 'visible'
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    frames.push(callback)
+    return frames.length
+  })
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+    frames[id - 1] = null
+  })
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(callback: () => void) {
+        observers.push(callback)
+      }
+      observe() {}
+      disconnect() {}
+    },
+  )
+  vi.spyOn(window, 'matchMedia').mockImplementation(
+    () =>
+      ({
+        matches: false,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }) as unknown as MediaQueryList,
+  )
+  vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility)
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+  document.body.innerHTML = ''
+})
+
+function setup(mode: 'scope' | 'spectrum' = 'scope') {
+  const slot = document.createElement('div')
+  const canvas = document.createElement('canvas')
+  slot.append(canvas)
+  document.body.append(slot)
+  const rect = () => ({ width: 400, height: slotHeight }) as DOMRect
+  slot.getBoundingClientRect = rect
+  canvas.getBoundingClientRect = rect
+  const { context, texts } = recordingContext()
+  canvas.getContext = (() => context) as never
+  const store = createStore<ScopeFrame | null>(null)
+  const watch = vi.fn(async (_on: boolean) => {})
+  const view = createScopeView(slot, canvas, { frames: store, watch }, mode)
+  return { slot, store, watch, view, texts }
+}
+
+describe('createScopeView', () => {
+  it('watches while shown in a visible window, and stops when hidden or too short', () => {
+    const { slot, watch } = setup()
+    expect(slot.dataset.shown).toBe('true')
+    expect(watch.mock.calls).toEqual([[true]])
+
+    visibility = 'hidden'
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(watch.mock.calls.at(-1)).toEqual([false])
+    visibility = 'visible'
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(watch.mock.calls.at(-1)).toEqual([true])
+
+    // Below its minimum height the slot hides and watches nothing.
+    slotHeight = SLOT_MIN_HEIGHT_PX - 1
+    for (const observer of observers) observer()
+    runFrames()
+    expect(slot.dataset.shown).toBe('false')
+    expect(watch.mock.calls.at(-1)).toEqual([false])
+  })
+
+  it('draws a frame on the next animation frame: live, with its peak in the debug hook', () => {
+    const { slot, store } = setup('spectrum')
+    store.set({ samples: sine(0.5), sampleRate: SR })
+    runFrames()
+    expect(slot.dataset.live).toBe('true')
+    expect(window.__usynScope?.draws).toBeGreaterThan(0)
+    expect(window.__usynScope?.peakHz).toBeGreaterThan(415)
+    expect(window.__usynScope?.peakHz).toBeLessThan(466)
+  })
+
+  it('labels a −70 dBFS trace by its level, not "silent" (#33)', () => {
+    const { store, texts } = setup('scope')
+    store.set({ samples: sine(10 ** (-70 / 20)), sampleRate: SR })
+    runFrames()
+    expect(texts.at(-1)).toBe('peak −70 dBFS')
+  })
+
+  it('labels true silence "silent"', () => {
+    const { store, texts } = setup('scope')
+    store.set({ samples: new Float32Array(SCOPE_FRAMES), sampleRate: SR })
+    runFrames()
+    expect(texts.at(-1)).toBe('silent')
+  })
+
+  it('dispose stops watching and stops listening to the store', () => {
+    const { store, watch, view } = setup()
+    view.dispose()
+    expect(watch.mock.calls.at(-1)).toEqual([false])
+    const drawsBefore = window.__usynScope?.frames
+    store.set({ samples: sine(0.5), sampleRate: SR })
+    expect(window.__usynScope?.frames).toBe(drawsBefore)
+  })
+})

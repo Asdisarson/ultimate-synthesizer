@@ -119,11 +119,31 @@ export const SCOPE_MIN_PEAK = 0.001
  * 1 / SCOPE_MIN_PEAK, so silence and hiss stay a flat line.
  */
 export function scopeGain(samples: ArrayLike<number>, start: number, span: number): number {
+  return 1 / Math.max(scopePeak(samples, start, span), SCOPE_MIN_PEAK)
+}
+
+/** The largest |sample| of `span` samples from `start` — the trace's true peak, however quiet. */
+export function scopePeak(samples: ArrayLike<number>, start: number, span: number): number {
   let peak = 0
   const end = Math.min(samples.length, start + span)
   for (let i = Math.max(0, start); i < end; i++)
     peak = Math.max(peak, Math.abs(samples[i] as number))
-  return 1 / Math.max(peak, SCOPE_MIN_PEAK)
+  return peak
+}
+
+/** The quietest level the scope labels (−90 dBFS, the master fader's floor). */
+const SCOPE_SILENCE_DB = -90
+export const SCOPE_SILENCE_PEAK = 10 ** (SCOPE_SILENCE_DB / 20)
+
+/**
+ * The scope trace's label: its peak in whole dBFS — even where the auto-gain
+ * has stopped (−60 dBFS) and the trace is drawn small — or "silent" once that
+ * rounds below −90 dBFS (#33).
+ */
+export function scopeLabel(peak: number): string {
+  const db = peak > 0 ? Math.round(20 * Math.log10(peak)) : Number.NEGATIVE_INFINITY
+  if (db < SCOPE_SILENCE_DB) return 'silent'
+  return `peak ${db < 0 ? `−${-db}` : db} dBFS`
 }
 
 export interface DrawPacer {
