@@ -98,8 +98,10 @@ sc-core: `npm run build:libs` before relying on the tools. `sc_play_and_capture`
 hear-what-you-make loop for sclang code; `synth_play_notes` with `capture: true` is the one
 for the engines. With the app running, every tool relays through it (app mode) and the UI
 mirrors the `synth_*` tools; otherwise the server boots its own headless SC when a tool
-needs it. Only `sc_boot`, `sc_eval`, `sc_set_volume`, `sc_record`, `sc_play_and_capture`,
-`synth_play_notes` and `synth_load_sample` boot SC. README, MCP.
+needs it. Headless, only `sc_boot`, `sc_eval`, `sc_set_volume`, `sc_record`,
+`sc_play_and_capture`, `synth_play_notes` and `synth_load_sample` boot SC. In app mode,
+`sc_boot`, `sc_eval`, `sc_record` and `sc_play_and_capture` boot the app's SC, while
+`synth_play_notes` and a `synth_load_sample` with a path fail while it is off. README, MCP.
 
 ## Agent skills
 

@@ -206,10 +206,10 @@ is an error (`APP_PROTOCOL_MISMATCH`), never a reason to go headless beside it.
 The killer loop: `sc_play_and_capture { code, seconds }` evals sclang, records the result and
 returns the analysis (peak/RMS dB, pitch, spectral summary). Claude hears what it makes.
 
-| Tool | Does | Boots SC |
+| Tool | Does | Boots headless SC |
 |---|---|---|
 | `sc_status` | mode (`app` / `headless`), session state, CPU, nodes, sample rate | never |
-| `sc_boot` | make sure a session is up (a no-op in app mode) | yes |
+| `sc_boot` | make sure a session is up | yes |
 | `sc_quit` | quit the headless session; refused in app mode (the app owns SC) | never |
 | `sc_eval` | run sclang code; returns the result or a structured error | yes |
 | `sc_stop_all` | CmdPeriod: frees every node; the node tree and master respawn | never |
@@ -227,8 +227,12 @@ returns the analysis (peak/RMS dB, pitch, spectral summary). Claude hears what i
 | `synth_load_sample` | load a sound file into sampler or granular by absolute path; `null` goes back to `a11wlk01.wav` | yes |
 | `synth_presets` | `list`, `load`, `save`, `delete`, `init`; shared with the app's preset bar | never |
 
-The `synth_*` tools that never boot SC work with SC off: engine choice, knobs and presets
-need no SC. Headless mode keeps engine state and user presets in the same `state.json` /
+The last column is headless mode. In app mode the app's SC is used: `sc_boot`, `sc_eval`,
+`sc_record` and `sc_play_and_capture` boot it if it is off (`InstrumentHost` in
+`packages/app/src/main/instrument-host.ts`). `synth_play_notes`, and `synth_load_sample` with a
+path, fail with "SuperCollider is not running" instead, and `sc_set_volume` sets the level the
+app applies at its next boot. The tools marked never work with SC off in both modes: engine
+choice, knobs and presets need no SC. Headless mode keeps engine state and user presets in the same `state.json` /
 `presets.json` as the app; writes merge under the store's lock. `USYN_APP_SUPPORT_DIR` moves
 every dir the MCP server touches, as it does the app's. `npm run smoke` drives the headless
 side, every engine included (`scripts/e2e-smoke.mjs`). `npm run smoke:app` drives the app side
@@ -287,9 +291,10 @@ with the real, built MCP server (`scripts/app-smoke-mcp.mjs`).
   `/usyn/ready` and takes its bufnums from `BufnumAllocator` (`BUFNUM_BASE = 256`,
   `allocators.ts`). A Node buffer below 256 would land on one sclang hands out, and sclang
   code that names a fixed bufnum of 256 or more lands on Node's. Buffers survive CmdPeriod,
-  so Node's allocator starts over only for a new scsynth, never on Panic. On a fresh scsynth
-  the wavetables take 256–264 (8 tables and one guard bufnum `VOsc` must never read), each
-  sample load takes a fresh bufnum, and the scope ring takes one.
+  so Node's allocator starts over only for a new scsynth, never on Panic. The wavetables take
+  the first free block of 9 (8 tables and one guard bufnum that `VOsc` must never read;
+  256–264 when nothing else has allocated yet), each sample load takes a fresh bufnum, and the
+  scope ring takes one.
 - **Engine SynthDefs** are a generated NamedControl preamble (one control per catalog
   param) plus a hand-written body; the session installs them in one eval after
   `/usyn/ready`, then `/sync`s from Node before it reports ready. Failures are listed by
