@@ -265,10 +265,14 @@ button.segment:hover:not([data-selected="true"]) {
   color: var(--text-primary);
 }
 
+/* Selected: the lifted fill alone is 1.7:1 on the inset well, so an accent underline
+   (4.1:1 on surface-4) carries the state too — WCAG 1.4.11, the rail's accent bar in small (#33). */
 .segment[data-selected="true"] {
   background: var(--surface-4);
   color: var(--text-primary);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.35);
+  box-shadow:
+    inset 0 -2px 0 var(--accent),
+    0 1px 2px rgb(0 0 0 / 0.35);
 }
 
 /* Native select, restyled. */
