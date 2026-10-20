@@ -13,6 +13,31 @@ export interface QuitStep {
   readonly run: () => Promise<unknown>
 }
 
+/** The slice of Electron's will-quit event the handler needs. */
+export interface WillQuitEvent {
+  preventDefault(): void
+}
+
+/**
+ * The app's will-quit handler: the first will-quit holds the quit and runs
+ * `sequence` (which ends in `app.exit`, so emits no will-quit of its own). Any
+ * will-quit while it runs — another `app.quit()`, a second Cmd+Q — is held too,
+ * and starts nothing: letting it through would exit with SC undisposed and the
+ * store unflushed (#33 review). Once the sequence has ended, nothing is held.
+ */
+export function quitOnce(sequence: () => Promise<void>): (event: WillQuitEvent) => void {
+  let phase: 'idle' | 'running' | 'done' = 'idle'
+  return (event) => {
+    if (phase === 'done') return
+    event.preventDefault()
+    if (phase === 'running') return
+    phase = 'running'
+    void sequence().finally(() => {
+      phase = 'done'
+    })
+  }
+}
+
 /** How long the quit may take before the app exits regardless. */
 export const QUIT_DEADLINE_MS = 15_000
 

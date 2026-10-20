@@ -7,7 +7,8 @@ import { openEngineStore, reportStorageTo } from './engine-store-open.js'
 import { InstrumentHost } from './instrument-host.js'
 import { type RendererNotes, recoverWhenRendererGone, registerIpc } from './ipc.js'
 import { installPermissionHandlers, MIDI_WITHOUT_SYSEX_SWITCH } from './permissions.js'
-import { runQuitSequence } from './quit-sequence.js'
+import { quitOnce, runQuitSequence } from './quit-sequence.js'
+import { askToReload as promptReload } from './reload-prompt.js'
 import { samplePicker } from './sample-picker.js'
 import { autoBootEnabled, SettingsStore, settingsPath } from './settings-store.js'
 import { hardenWebContents } from './window-hardening.js'
@@ -25,7 +26,6 @@ let settings: SettingsStore | null = null
 let controlServer: ControlServer | null = null
 let rendererNotes: RendererNotes | null = null
 let window: BrowserWindow | null = null
-let cleanedUp = false
 /** Set once the app starts quitting: a renderer that goes now is not reloaded. */
 let quitting = false
 
@@ -76,20 +76,13 @@ function createWindow(): void {
 }
 
 /** The window keeps crashing (recoverWhenRendererGone gave up): reload once more, or quit. */
-async function askToReload(contents: Electron.WebContents): Promise<void> {
-  const options = {
-    type: 'error' as const,
-    message: 'The window keeps crashing',
-    detail: 'SuperCollider and your notes are safe. Reload the window, or quit the app.',
-    buttons: ['Reload', 'Quit'],
-    defaultId: 0,
-    cancelId: 1,
-  }
-  const { response } = window
-    ? await dialog.showMessageBox(window, options)
-    : await dialog.showMessageBox(options)
-  if (response === 0 && !contents.isDestroyed()) contents.reload()
-  else app.quit()
+function askToReload(contents: Electron.WebContents): Promise<void> {
+  return promptReload(contents, {
+    show: (options) =>
+      window ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options),
+    quitting: () => quitting,
+    quit: () => app.quit(),
+  })
 }
 
 function reportSettingsLoad(path: string, store: SettingsStore): void {
@@ -167,13 +160,10 @@ app.on('before-quit', () => {
   quitting = true
 })
 
-app.on('will-quit', (event) => {
-  quitting = true
-  if (cleanedUp) return
-  event.preventDefault()
-  cleanedUp = true
+// The first will-quit runs the quit sequence; one more while it runs is held, not let through.
+const holdQuitForSequence = quitOnce(() =>
   // One deadline for the whole quit (#41 review): past it the app exits anyway.
-  void runQuitSequence(
+  runQuitSequence(
     [
       {
         name: 'saving settings',
@@ -203,5 +193,10 @@ app.on('will-quit', (event) => {
       },
     ],
     { exit: () => app.exit(0), log: (line) => console.error(line) },
-  )
+  ),
+)
+
+app.on('will-quit', (event) => {
+  quitting = true
+  holdQuitForSequence(event)
 })
