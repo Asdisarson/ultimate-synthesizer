@@ -116,7 +116,9 @@ async function scBinaries(): Promise<string> {
  * app stops its children (FAKE_TREE_MODE=graceful, slowly, like a real
  * dispose), exits leaving them orphaned (orphan), or ignores it (stuck: only
  * SIGKILL ends it). With FAKE_LATE_PIDS set, the app first writes that JSON to
- * FAKE_PIDS_FILE — a pids.json that changed after teardown read it.
+ * FAKE_PIDS_FILE — a pids.json that changed after teardown read it. With
+ * FAKE_PID_LAG_MS set, each pid file is created empty and filled that much
+ * later — the window a reader can land in (#40's flake, read as 0).
  */
 async function fakeAppTree(): Promise<string> {
   const path = join(dir, 'fake-app-tree.cjs')
@@ -130,7 +132,14 @@ const role = process.argv[2] ?? 'app'
 const out = process.env.FAKE_TREE_DIR
 const next = { app: 'sclang', sclang: 'scsynth' }[role]
 const child = next ? spawn(join(${JSON.stringify(bin)}, next), [__filename, next], { stdio: 'ignore' }) : null
-writeFileSync(join(out, role + '.pid'), String(process.pid))
+const pidFile = join(out, role + '.pid')
+const lag = Number(process.env.FAKE_PID_LAG_MS || 0)
+if (lag > 0) {
+  writeFileSync(pidFile, '')
+  setTimeout(() => writeFileSync(pidFile, String(process.pid)), lag)
+} else {
+  writeFileSync(pidFile, String(process.pid))
+}
 process.on('SIGTERM', () => {
   if (role === 'app' && process.env.FAKE_TREE_MODE === 'stuck') return
   if (role === 'app' && process.env.FAKE_LATE_PIDS) {
@@ -150,9 +159,25 @@ setInterval(() => {}, 1000)
   return path
 }
 
+/**
+ * The pid in `path` once it has landed: a file can exist before its content
+ * does (created, then written), and an empty one read as a pid is 0 (#40).
+ * Bounded by waitFor's deadline.
+ */
+async function readPidFile(path: string): Promise<number> {
+  let pid = 0
+  await waitFor(async () => {
+    const text = await readFile(path, 'utf8').catch(() => '')
+    pid = Number(text)
+    return Number.isInteger(pid) && pid > 1
+  })
+  return pid
+}
+
 async function startTree(
   mode: 'graceful' | 'orphan' | 'stuck',
   latePids?: { sclang: number | null; scsynth: number | null },
+  pidLagMs = 0,
 ) {
   const script = await fakeAppTree()
   const app = spawn(process.execPath, [script], {
@@ -163,15 +188,14 @@ async function startTree(
       FAKE_TREE_MODE: mode,
       FAKE_PIDS_FILE: instancePaths(supportDir).pidsFile,
       FAKE_LATE_PIDS: latePids ? JSON.stringify(latePids) : '',
+      FAKE_PID_LAG_MS: String(pidLagMs),
     },
   })
   spawned.push(app)
-  await waitFor(() => existsSync(join(dir, 'scsynth.pid')))
-  const pid = async (role: string) => Number(await readFile(join(dir, `${role}.pid`), 'utf8'))
   const tree = {
     app: app.pid as number,
-    sclang: await pid('sclang'),
-    scsynth: await pid('scsynth'),
+    sclang: await readPidFile(join(dir, 'sclang.pid')),
+    scsynth: await readPidFile(join(dir, 'scsynth.pid')),
   }
   extraPids.push(tree.sclang, tree.scsynth)
   return { script, tree }
@@ -352,6 +376,16 @@ describe('launchInstance', () => {
       timeoutMs: 5_000,
     })
     await expect(launch).rejects.toThrow(/exited during launch \(code 0/)
+  })
+})
+
+describe('the fake app tree (test harness)', () => {
+  it('startTree reads each pid only once its content has landed, never an empty file as 0 (#40)', async () => {
+    const { tree } = await startTree('graceful', undefined, 300)
+    for (const pid of [tree.sclang, tree.scsynth]) {
+      expect(pid).toBeGreaterThan(1)
+      expect(alive(pid)).toBe(true)
+    }
   })
 })
 
