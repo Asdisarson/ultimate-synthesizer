@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OscMessage } from '../osc/types.js'
-import { MonotonicAllocator } from '../server/allocators.js'
+import { BufnumAllocator, MonotonicAllocator } from '../server/allocators.js'
 import { ENGINES_GROUP } from '../server/layout.js'
 import type { BufferInfo } from '../server/sc-server.js'
 import type { RecordingResult, RecordOptions, ScSessionEvents, SessionState } from '../session.js'
@@ -61,6 +61,8 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
 
   /** Every buffer command, in order; each gets its `/done` at once. */
   readonly buffers: OscMessage[] = []
+  /** The session's bufnums for its scsynth (unset: the rack keeps its own per generation). */
+  bufnums?: BufnumAllocator
 
   async bufferCommand(msg: OscMessage): Promise<void> {
     this.#assertReady()
@@ -876,6 +878,39 @@ describe('EngineRack: the wavetables (default installer)', () => {
     await vi.waitFor(() => expect(port.buffers).toHaveLength(32))
     expect(tableCommands(port).slice(16, 18)).toEqual(['/b_alloc 256', '/b_gen 256'])
     await vi.waitFor(() => expect(rack.snapshot().unavailable.wavetable).toBeUndefined())
+  })
+
+  it('detach with scsynth still running /b_free’s the tables’ block (#19)', async () => {
+    const { rack, port } = playing()
+    await vi.waitFor(() => expect(rack.snapshot().unavailable.wavetable).toBeUndefined())
+    rack.detach()
+    await vi.waitFor(() =>
+      expect(tableCommands(port).filter((line) => line.startsWith('/b_free'))).toEqual(
+        [256, 257, 258, 259, 260, 261, 262, 263, 264].map((b) => `/b_free ${b}`),
+      ),
+    )
+  })
+
+  it('a new rack on the same running scsynth builds its tables past a block still held (#19)', async () => {
+    const port = readyPort()
+    port.bufnums = new BufnumAllocator()
+    const first = makeRack()
+    first.attach(port)
+    await vi.waitFor(() => expect(first.snapshot().unavailable.wavetable).toBeUndefined())
+    const done = port.bufferCommand.bind(port)
+    port.bufferCommand = async (msg) => {
+      await done(msg)
+      if (msg.address === '/b_free') throw new Error('/b_free timed out')
+    }
+    first.dispose()
+    const second = makeRack()
+    second.attach(port)
+    await vi.waitFor(() => expect(second.snapshot().unavailable.wavetable).toBeUndefined())
+    expect(
+      tableCommands(port)
+        .filter((line) => line.startsWith('/b_alloc'))
+        .at(-8),
+    ).toBe('/b_alloc 265')
   })
 
   it('a failed build leaves only the wavetable engine unplayable, with scsynth’s reason', async () => {

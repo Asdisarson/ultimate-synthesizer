@@ -25,7 +25,7 @@ import {
   type TaggedOscArg,
 } from './osc/types.js'
 import { type OscSender, OscUdpPort } from './osc/udp.js'
-import { type BlockAllocator, createNodeIdAllocator } from './server/allocators.js'
+import { type BlockAllocator, BufnumAllocator, createNodeIdAllocator } from './server/allocators.js'
 import {
   defaultPortLeaseDir,
   isUdpPortFree,
@@ -216,6 +216,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
   #treeWaiters = new Set<TreeWaiter>()
   #synthDefFailures: readonly SynthDefFailure[] = []
   #resourceDir: string | null = null
+  #bufnums = new BufnumAllocator()
   /**
    * This boot's scsynth: recorded once sclang reports starting it and the
    * session has checked it is in sclang's process group (/usyn/scsynthpid),
@@ -343,6 +344,15 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
   /** Engine SynthDefs this boot could not install (empty = every engine is playable). */
   get synthDefFailures(): readonly SynthDefFailure[] {
     return this.#synthDefFailures
+  }
+
+  /**
+   * The bufnums (256–1023) of the scsynth this session runs now — one set per
+   * scsynth, shared by every rack that plays on it in turn, so a rack that
+   * attaches after another left can't take a buffer still occupied (#19).
+   */
+  get bufnums(): BufnumAllocator {
+    return this.#bufnums
   }
 
   /** SuperCollider's resource dir (`Platform.resourceDir`) — `sounds/a11wlk01.wav` lives here. */
@@ -843,6 +853,8 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     }
     this.#scsynthPid = scsynthPid
     this.#scsynthAdoptedMs = Date.now()
+    // A new scsynth holds no buffers: its bufnums start empty.
+    this.#bufnums = new BufnumAllocator()
     this.#masterNodeId = masterNodeId ?? null
     this.#treeEra = 0
     const resourceDir = ready[3]?.value

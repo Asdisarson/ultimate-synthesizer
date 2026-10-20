@@ -239,4 +239,31 @@ describe('sampler engine (real SC)', () => {
     const analysis = await hear('back-to-default', 60, { root: 60 })
     expect(analysis.silent).toBe(false)
   })
+
+  // Last: it detaches the file's rack.
+  it('a rack leaving the running scsynth frees every buffer it held; the next rack reuses them (#19)', async () => {
+    const held = Object.values(rack.snapshot().samples).map((sample) => sample.bufnum)
+    expect(held.length).toBeGreaterThan(0)
+    rack.detach()
+    const settled = { timeout: 10_000, interval: 50 }
+    await vi.waitFor(() => expect(session.bufnums.blocks()).toEqual([]), settled)
+    for (const bufnum of held) expect((await probe.bufferInfo(bufnum)).frames).toBe(0)
+
+    // The default installers too: the wavetables' block, its never-allocated guard included.
+    const next = new EngineRack()
+    try {
+      next.attach(session)
+      await vi.waitFor(() => {
+        const { unavailable } = next.snapshot()
+        expect(unavailable.wavetable).toBeUndefined()
+        expect(unavailable.sampler).toBeUndefined()
+      }, settled)
+      expect(session.bufnums.blocks()[0]?.base).toBe(256)
+      next.detach()
+      await vi.waitFor(() => expect(session.bufnums.blocks()).toEqual([]), settled)
+      expect((await probe.bufferInfo(256)).frames).toBe(0)
+    } finally {
+      next.dispose()
+    }
+  })
 })

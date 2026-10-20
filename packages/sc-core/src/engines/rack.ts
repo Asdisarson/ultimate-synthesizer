@@ -103,12 +103,23 @@ export interface RackPort {
   readonly audioDir: string
   /** SuperCollider's resource dir (the default sample's home), known once the session is ready. */
   readonly resourceDir: string | null
+  /**
+   * The bufnums of the scsynth running now, kept by the session (one set per
+   * scsynth): each rack generation allocates in a view of it, so a rack that
+   * attaches after another left can't take a buffer still occupied. Absent:
+   * the rack keeps a fresh set per generation.
+   */
+  readonly bufnums?: BufnumAllocator
 }
 
 export interface InstallContext {
   /** The generation's session (an installer that only builds buffers needs `bufferCommand` alone). */
   readonly port: RackPort
-  /** This generation's bufnums (256–1023), fresh for every new scsynth. */
+  /**
+   * This generation's bufnums (256–1023), fresh for every new scsynth; a view
+   * of the session's set, so what is still held when the rack leaves a
+   * running scsynth can be freed (detach).
+   */
   readonly bufnums: BufnumAllocator
   /**
    * Aborted when this generation ends (a new scsynth, or the rack leaving the
@@ -394,7 +405,10 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
    * still running, every held and pedal-sustained voice is released there
    * first (stuck-note safety): once detached, the rack hears none of that
    * session's `/n_end` and forgets its voices, so a gate left open would ring
-   * forever.
+   * forever. Every buffer the generation holds there (samples, wavetables,
+   * the scope ring) is then `/b_free`d, its bufnums going back to the
+   * session's set on scsynth's `/done` (#19) — so the release tails of
+   * sample and wavetable voices just let go are cut short.
    */
   detach(): void {
     const port = this.#port
@@ -402,9 +416,12 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     port.off('state', this.#onState)
     port.off('nodeEnd', this.#onNodeEnd)
     // Before #endGeneration: #readyPort() needs the generation still live.
-    if (this.#readyPort()) this.#apply(this.#router.releaseAll())
+    const running = this.#readyPort()
+    if (running) this.#apply(this.#router.releaseAll())
+    const bufnums = this.#bufnums
     this.#endGeneration()
     this.#port = null
+    if (running) freeBuffers(running, bufnums)
   }
 
   dispose(): void {
@@ -820,9 +837,10 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#live = true
     const generation = ++this.#generation
     this.#router.reset()
-    // A fresh allocator, not a reset: an install still running from the old
-    // generation keeps its own and can't take the new generation's bufnums.
-    this.#bufnums = new BufnumAllocator()
+    // A fresh view, not a reset: an install still running from the old
+    // generation keeps its own. The view is of the session's set for this
+    // scsynth, so bufnums another rack left occupied (frees unconfirmed) stay taken.
+    this.#bufnums = (port.bufnums ?? new BufnumAllocator()).view()
     this.#installs = new AbortController()
     this.#voiceControls.clear()
     this.#defFailures = new Map(port.synthDefFailures.map(({ def, error }) => [def, error]))
@@ -980,6 +998,25 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   #voices(): RackVoice[] {
     return ENGINE_IDS.flatMap((engine) =>
       this.#router.voices(engine).map((voice) => ({ engine, ...voice })),
+    )
+  }
+}
+
+const FREE_TIMEOUT_MS = 10_000
+
+/**
+ * `/b_free` every block `bufnums` holds on a scsynth still running, each
+ * block going back to the allocator once scsynth has freed all of it; one
+ * not confirmed stays reserved for that scsynth. Never rejects.
+ */
+function freeBuffers(port: RackPort, bufnums: BufnumAllocator): void {
+  for (const { base, count } of bufnums.blocks()) {
+    const frees = Array.from({ length: count }, async (_, k) =>
+      port.bufferCommand({ address: '/b_free', args: [base + k] }, FREE_TIMEOUT_MS),
+    )
+    Promise.all(frees).then(
+      () => bufnums.free(base),
+      () => {},
     )
   }
 }

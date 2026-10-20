@@ -149,4 +149,42 @@ describe('BufnumAllocator', () => {
     expect(() => bufs.alloc(0)).toThrow(/count/)
     expect(() => bufs.alloc(1.5)).toThrow(/count/)
   })
+
+  describe('views (one scsynth’s bufnums shared by racks in turn, #19)', () => {
+    it('allocate in the shared set: a view never takes a block another view still holds', () => {
+      const scsynth = new BufnumAllocator()
+      const first = scsynth.view()
+      expect(first.alloc(9)).toBe(256)
+      const second = scsynth.view()
+      expect(second.alloc()).toBe(265)
+      expect(scsynth.blocks()).toEqual([
+        { base: 256, count: 9 },
+        { base: 265, count: 1 },
+      ])
+    })
+
+    it('list and free only their own blocks; a free in the view frees it in the set', () => {
+      const scsynth = new BufnumAllocator()
+      const first = scsynth.view()
+      const second = scsynth.view()
+      first.alloc(2)
+      second.alloc()
+      expect(first.blocks()).toEqual([{ base: 256, count: 2 }])
+      second.free(256) // not its block: ignored
+      expect(scsynth.blocks()).toHaveLength(2)
+      first.free(256)
+      expect(scsynth.blocks()).toEqual([{ base: 258, count: 1 }])
+      expect(second.alloc(2)).toBe(256)
+    })
+
+    it('reset on a view forgets only its own blocks', () => {
+      const scsynth = new BufnumAllocator()
+      const first = scsynth.view()
+      const second = scsynth.view()
+      first.alloc()
+      second.alloc()
+      first.reset()
+      expect(scsynth.blocks()).toEqual([{ base: 257, count: 1 }])
+    })
+  })
 })

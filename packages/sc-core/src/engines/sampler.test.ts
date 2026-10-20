@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { sineWav } from '../audio/wav.js'
 import type { OscMessage } from '../osc/types.js'
-import { MonotonicAllocator } from '../server/allocators.js'
+import { BufnumAllocator, MonotonicAllocator } from '../server/allocators.js'
 import { engineGroupId } from '../server/layout.js'
 import type { BufferInfo } from '../server/sc-server.js'
 import type { RecordingResult, ScSessionEvents, SessionState } from '../session.js'
@@ -78,6 +78,8 @@ class SamplePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   framesPerLoad = 4410
   /** Answers each buffer command; the default plays scsynth. */
   answer: (msg: OscMessage) => Promise<void> = async (msg) => this.scsynth(msg)
+  /** This scsynth's bufnums, as the session keeps them: a fresh set for each new scsynth. */
+  bufnums = new BufnumAllocator()
 
   constructor(
     readonly audioDir: string,
@@ -117,6 +119,7 @@ class SamplePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   }
 
   setState(state: SessionState): void {
+    if (state === 'ready' && this.state !== 'ready') this.bufnums = new BufnumAllocator()
     this.state = state
     this.emit('state', state)
   }
@@ -472,6 +475,56 @@ describe('loadSample', () => {
       target: engineGroupId('sampler'),
       params: { buf: 256, root: 60, freq: 220 },
     })
+  })
+})
+
+describe('leaving a session whose scsynth still runs (#19)', () => {
+  it('detach /b_free’s every sample buffer the rack holds — the current one and a retired one still read', async () => {
+    const { rack, port } = sampling()
+    await playable(rack)
+    rack.noteOn(60, 100, 'kbd') // keeps 256 retired, not freed, after the next load
+    await rack.loadSample(await fixture('tone.wav'))
+    expect(port.log()).not.toContain('/b_free 256')
+    rack.detach()
+    await vi.waitFor(() =>
+      expect(port.log()).toEqual(expect.arrayContaining(['/b_free 256', '/b_free 257'])),
+    )
+    expect(port.held.size).toBe(0)
+  })
+
+  it('a new rack on the same running scsynth never takes a bufnum whose /b_free is unconfirmed', async () => {
+    const { rack, port } = sampling()
+    await playable(rack)
+    port.answer = async (msg) => {
+      if (msg.address === '/b_free') throw new Error('/b_free timed out')
+      port.scsynth(msg)
+    }
+    rack.dispose()
+    await vi.waitFor(() => expect(port.log()).toContain('/b_free 256'))
+    const next = sampling({}, port)
+    await playable(next.rack)
+    expect(port.log().at(-1)).toBe('/b_allocReadChannel 257')
+    expect(next.rack.snapshot().samples.sampler?.bufnum).toBe(257)
+  })
+
+  it('once scsynth confirms the frees, their bufnums are free again: the next rack loads at 256', async () => {
+    const { rack, port } = sampling()
+    await playable(rack)
+    rack.dispose()
+    await vi.waitFor(() => expect(port.log()).toContain('/b_free 256'))
+    await new Promise((resolve) => setImmediate(resolve))
+    const next = sampling({}, port)
+    await playable(next.rack)
+    expect(next.rack.snapshot().samples.sampler?.bufnum).toBe(256)
+  })
+
+  it('a detach after scsynth went away frees nothing (its buffers died with it)', async () => {
+    const { rack, port } = sampling()
+    await playable(rack)
+    port.setState('crashed')
+    rack.detach()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(port.log()).not.toContain('/b_free 256')
   })
 })
 

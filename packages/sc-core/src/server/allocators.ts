@@ -82,16 +82,32 @@ export function createVoiceNodeIdAllocator(): MonotonicAllocator {
  * bufnums), first-fit. Buffers survive CmdPeriod, so the owner resets this
  * only when a new scsynth generation boots — never on stopAll/Panic. Free a
  * block only after the server has freed the buffer (`/b_free` → `/done`).
+ *
+ * One scsynth's bufnums can be shared by several users in turn (the session
+ * keeps one set per scsynth, and each rack generation takes a `view` of it):
+ * a view allocates in the shared set, frees only its own blocks, and lists
+ * them (`blocks`), so whoever leaves a still-running scsynth can free what it
+ * held while the next user can't take a bufnum still occupied.
  */
 export class BufnumAllocator {
-  /** Allocated blocks: base → length. */
+  /** Allocated blocks: base → length (shared with every view). */
   #blocks = new Map<number, number>()
+  /** A view's own block bases; null for the set itself. */
+  #own: Set<number> | null = null
 
   constructor(
     readonly start = BUFNUM_BASE,
     readonly end = BUFNUM_MAX,
   ) {
     if (start >= end) throw new Error(`invalid allocator range ${start}..${end}`)
+  }
+
+  /** A view that allocates in these bufnums and knows (and frees) only its own blocks. */
+  view(): BufnumAllocator {
+    const view = new BufnumAllocator(this.start, this.end)
+    view.#blocks = this.#blocks
+    view.#own = new Set()
+    return view
   }
 
   /** Allocate `count` consecutive bufnums; returns the first. */
@@ -106,19 +122,37 @@ export class BufnumAllocator {
       throw new Error(`bufnum allocator exhausted (${count} needed in ${this.start}..${this.end})`)
     }
     this.#blocks.set(cursor, count)
+    this.#own?.add(cursor)
     return cursor
   }
 
-  /** Free the block that starts at `base`. Anything else (double free, mid-block) is ignored. */
+  /**
+   * Free the block that starts at `base`. Anything else (double free,
+   * mid-block, another view's block) is ignored.
+   */
   free(base: number): void {
     if (base < this.start || base > this.end) {
       throw new Error(`bufnum ${base} outside allocator range ${this.start}..${this.end}`)
     }
+    if (this.#own && !this.#own.delete(base)) return
     this.#blocks.delete(base)
   }
 
-  /** Forget every block — a new scsynth generation starts with no buffers. */
+  /** The blocks allocated (a view: its own), base first. */
+  blocks(): { readonly base: number; readonly count: number }[] {
+    return [...this.#blocks]
+      .filter(([base]) => !this.#own || this.#own.has(base))
+      .sort((a, b) => a[0] - b[0])
+      .map(([base, count]) => ({ base, count }))
+  }
+
+  /** Forget every block (a view: its own) — a new scsynth generation starts with no buffers. */
   reset(): void {
-    this.#blocks.clear()
+    if (!this.#own) {
+      this.#blocks.clear()
+      return
+    }
+    for (const base of this.#own) this.#blocks.delete(base)
+    this.#own.clear()
   }
 }
