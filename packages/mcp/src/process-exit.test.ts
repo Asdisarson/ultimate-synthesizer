@@ -6,19 +6,26 @@ import { installExitHandlers, SHUTDOWN_DEADLINE_MS } from './process-exit.js'
 function harness(dispose: () => Promise<void> = async () => {}) {
   const proc = new EventEmitter()
   const stdin = new EventEmitter()
+  const stdout = new EventEmitter()
   const exits: number[] = []
   const logs: string[] = []
   const disposeSpy = vi.fn(dispose)
   installExitHandlers({
     proc,
     stdin,
+    stdout,
     dispose: disposeSpy,
     exit: (code) => {
       exits.push(code)
     },
     log: (line) => logs.push(line),
   })
-  return { proc, stdin, exits, logs, dispose: disposeSpy }
+  return { proc, stdin, stdout, exits, logs, dispose: disposeSpy }
+}
+
+/** A write error as Node raises it: an Error carrying a `code`. */
+function codeError(code: string): Error {
+  return Object.assign(new Error(`write ${code}`), { code })
 }
 
 /** Resolves once the queued microtasks (dispose's settle → exit) have run. */
@@ -127,12 +134,83 @@ describe('installExitHandlers (#25: a closed pipe or a crash must not lose the s
     }
   })
 
-  it('a second crash during shutdown exits 1 at once', async () => {
+  it('a crash during shutdown is logged once and the shutdown keeps waiting for dispose (H1)', async () => {
+    let finish = () => {}
+    const h = harness(() => new Promise<void>((resolve) => (finish = resolve)))
+    h.stdin.emit('end')
+    h.proc.emit('uncaughtException', new Error('again'))
+    h.proc.emit('uncaughtException', new Error('and again'))
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(h.exits).toEqual([])
+    expect(h.dispose).toHaveBeenCalledTimes(1)
+    finish()
+    await settle()
+    // A real crash happened: the shutdown it let finish still says so.
+    expect(h.exits).toEqual([1])
+    const log = h.logs.join('\n')
+    expect(log).toMatch(/again/)
+    expect(log).not.toMatch(/and again/)
+  })
+
+  it('a crash during a hung shutdown is still cut off by the deadline: exit 1', async () => {
     const h = harness(() => new Promise<void>(() => {}))
     h.stdin.emit('end')
     h.proc.emit('uncaughtException', new Error('again'))
+    await vi.advanceTimersByTimeAsync(SHUTDOWN_DEADLINE_MS - 1)
+    expect(h.exits).toEqual([])
+    await vi.advanceTimersByTimeAsync(1)
     expect(h.exits).toEqual([1])
+  })
+
+  it.each(['EPIPE', 'ERR_STREAM_DESTROYED'])(
+    'stdout failing with %s means the client is gone: a clean shutdown, exit 0 (H1)',
+    async (code) => {
+      const h = harness()
+      h.stdout.emit('error', codeError(code))
+      expect(h.dispose).toHaveBeenCalledTimes(1)
+      await settle()
+      expect(h.exits).toEqual([0])
+      expect(h.logs.join('\n')).toMatch(/client gone|stdout closed/)
+    },
+  )
+
+  it('the reviewer’s case: stdin ends mid tool-call, then the error reply hits EPIPE — dispose finishes, exit 0', async () => {
+    let finish = () => {}
+    const h = harness(() => new Promise<void>((resolve) => (finish = resolve)))
+    h.stdin.emit('end')
+    h.stdout.emit('error', codeError('EPIPE'))
+    h.stdout.emit('error', codeError('EPIPE'))
+    // The same error, had it reached the process (no stdout listener yet).
+    h.proc.emit('uncaughtException', codeError('EPIPE'))
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(h.exits).toEqual([])
+    finish()
+    await settle()
+    expect(h.exits).toEqual([0])
     expect(h.dispose).toHaveBeenCalledTimes(1)
+  })
+
+  it('any other stdout error is a crash: dispose, then exit 1', async () => {
+    const h = harness()
+    h.stdout.emit('error', codeError('EIO'))
+    expect(h.dispose).toHaveBeenCalledTimes(1)
+    await settle()
+    expect(h.exits).toEqual([1])
+    expect(h.logs.join('\n')).toMatch(/EIO/)
+  })
+
+  it('sends no signal itself: SC is stopped through the session’s guarded kill paths only', async () => {
+    const kill = vi.spyOn(process, 'kill').mockImplementation(() => true)
+    try {
+      const h = harness()
+      h.stdout.emit('error', codeError('EPIPE'))
+      h.proc.emit('uncaughtException', new Error('boom'))
+      h.proc.emit('SIGTERM')
+      await vi.advanceTimersByTimeAsync(SHUTDOWN_DEADLINE_MS)
+      expect(kill).not.toHaveBeenCalled()
+    } finally {
+      kill.mockRestore()
+    }
   })
 
   it('exits once, whatever else fires after', async () => {

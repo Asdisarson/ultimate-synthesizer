@@ -23,6 +23,7 @@ registerTools(server, manager)
 installExitHandlers({
   proc: process,
   stdin: process.stdin,
+  stdout: process.stdout,
   dispose: () => manager.dispose(),
   exit: (code) => process.exit(code),
   log: (line) => console.error(line),
