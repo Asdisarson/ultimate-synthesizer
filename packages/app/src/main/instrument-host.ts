@@ -28,6 +28,13 @@ import type {
 /** Logged (stderr) whenever a session the host wired reaches ready. app-smoke mirrors it. */
 export const SESSION_READY_LINE = '[usyn] SC session ready'
 
+/**
+ * How the bootstrap's eval reply starts for a syntax error (sc-core
+ * lang/bootstrap.ts, `/usyn/evalfile`). sclang posts its own `ERROR:` lines for
+ * one, so the host posts no second report of it.
+ */
+const SYNTAX_ERROR_REPLY = 'syntax error — see the post log'
+
 interface InstrumentHostEvents {
   event: (event: IpcEvent) => void
 }
@@ -213,9 +220,25 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   async eval(code: string, timeoutMs?: number): Promise<EvalResult> {
     const session = await this.#ready()
     this.#lastEval = code
-    const result = await session.eval(code, timeoutMs)
+    let result: EvalResult
+    try {
+      result = await session.eval(code, timeoutMs)
+    } catch (err) {
+      this.#postEvalFailure(err instanceof Error ? err.message : String(err))
+      throw err
+    }
+    // A runtime error is caught in the bootstrap and travels over OSC alone, so
+    // sclang posts no ERROR line for it: the post window (and the Code button's
+    // badge) hear of it here — whoever ran the eval, the window or the MCP (#33).
+    if (!result.ok && !result.error?.startsWith(SYNTAX_ERROR_REPLY)) {
+      this.#postEvalFailure(result.error ?? 'no reason given')
+    }
     this.#emitState()
     return result
+  }
+
+  #postEvalFailure(reason: string): void {
+    this.#post(`[usyn] eval failed: ${reason.split('\n')[0]}`)
   }
 
   async stopAll(): Promise<void> {

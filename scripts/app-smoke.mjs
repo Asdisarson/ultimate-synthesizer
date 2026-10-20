@@ -1609,6 +1609,26 @@ async function driveLiveSession(instance) {
       result?.ok === true && badged !== null && readOnOpen === true && closedRead === true,
       `eval ${JSON.stringify(result)}, badge ${badgeBefore} → ${JSON.stringify(badged)}, on open ${readOnOpen}, after close ${closedRead}`,
     )
+    // An eval that fails itself: the bootstrap catches the error and answers over
+    // OSC alone, so sclang posts no ERROR line — main reports it (#33).
+    const failed = await client.request('eval', { code: '1.usynSmokeNoSuchMethod' })
+    const failBadged = await waitFor(app, `(Number(${CODE_BADGE}) || 0) >= 1`, CALL_TIMEOUT_MS)
+    const failLine = await app.eval(
+      `document.querySelector('#post-log')?.textContent.includes('[usyn] eval failed: ') ?? false`,
+    )
+    await app.eval(`${codeButton}.click()`)
+    await waitFor(app, `${codeButton}.getAttribute('aria-pressed') === 'true'`, CALL_TIMEOUT_MS)
+    await app.eval(`${codeButton}.click()`)
+    const failRead = await waitFor(
+      app,
+      `${codeButton}.getAttribute('aria-pressed') === 'false' && ${CODE_BADGE} === null`,
+      CALL_TIMEOUT_MS,
+    )
+    driveCheck(
+      'auto-boot: a WS (MCP) eval that fails at run time badges the Code button and is in the post window, though sclang posts no ERROR line for it (#33)',
+      failed?.result?.ok === false && failBadged === true && failLine === true && failRead === true,
+      `eval ${JSON.stringify(failed)}, badged ${failBadged}, post line ${failLine}, read ${failRead}`,
+    )
 
     // Knobs work while SC is off and apply on boot (the #27 acceptance), from the header.
     phase = 'auto-boot: knob while SC is off, then boot'

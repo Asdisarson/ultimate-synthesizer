@@ -144,6 +144,17 @@ describe('storesTarget', () => {
     expect(stores.errors.getState()).toBe(1 + LOG_LINES)
   })
 
+  it("counts a failed eval's report (main posts it: a runtime error in an eval reaches sclang's post stream as no ERROR line) — #33", () => {
+    const { stores, target } = setup()
+    target.event({
+      kind: 'post',
+      line: "[usyn] eval failed: Message 'foo' not understood.",
+      seq: 4,
+    })
+    expect(stores.errors.getState()).toBe(1)
+    expect(stores.log.getState().at(-1)).toBe("[usyn] eval failed: Message 'foo' not understood.")
+  })
+
   it('hands every other event to the instrument reducer', () => {
     const { stores, target } = setup()
     const events: SequencedEvent[] = [

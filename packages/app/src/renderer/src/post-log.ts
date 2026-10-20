@@ -6,10 +6,11 @@
 
 /**
  * sclang's error lines (`ERROR: …`, `*** ERROR: …`, `FAILURE IN SERVER …`)
- * and the app's own reports of a failure (`[usyn] boot failed: …`).
+ * and the app's own reports of a failure (`[usyn] boot failed: …`, and
+ * `[usyn] eval failed: …` for an eval's runtime error, which sclang never posts).
  */
 const ERROR_LINE =
-  /^(?:(?:\*\*\* )?ERROR:|FAILURE IN SERVER\b|\[usyn\] (?:(?:auto-)?boot failed:|SynthDef \S+ failed\b|scsynth died\b|OSC error:|could not\b|cannot\b))/
+  /^(?:(?:\*\*\* )?ERROR:|FAILURE IN SERVER\b|\[usyn\] (?:(?:auto-)?boot failed:|eval failed:|SynthDef \S+ failed\b|scsynth died\b|OSC error:|could not\b|cannot\b))/
 
 /**
  * Whether a post line reports an error — for the Code button's unread-error

@@ -12,6 +12,7 @@ describe('isErrorLine (the Code button’s unread-error badge — display only)'
     '[usyn] SynthDef usyn-subtractive failed to install: ERROR: Message',
     '[usyn] scsynth died unexpectedly',
     '[usyn] OSC error: bind EADDRINUSE 127.0.0.1',
+    "[usyn] eval failed: Message 'foo' not understood.",
   ])('counts %j', (line) => {
     expect(isErrorLine(line)).toBe(true)
   })

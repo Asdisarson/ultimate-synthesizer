@@ -984,6 +984,52 @@ describe('InstrumentHost state events follow the active engine', () => {
   })
 })
 
+describe('InstrumentHost eval failures (the Code button badge, #33)', () => {
+  async function bootedHost() {
+    const boot = controlledBoot()
+    const host = new InstrumentHost({ createSession: boot.createSession })
+    const booted = host.boot()
+    await boot.attached
+    boot.succeed()
+    await booted
+    return { host, session: boot.session, events: recordEvents(host) }
+  }
+  const posts = (events: IpcEvent[]) =>
+    events.flatMap((event) => (event.kind === 'post' ? [event.line] : []))
+
+  it('posts a failed eval — a runtime error sclang reports only over OSC — as an error line', async () => {
+    const { host, session, events } = await bootedHost()
+    session.eval.mockResolvedValueOnce({
+      ok: false,
+      error: "Message 'foo' not understood.\nRECEIVER: 1",
+      durationMs: 1,
+    } as never)
+    const result = await host.eval('1.foo')
+    expect(result.ok).toBe(false)
+    expect(posts(events)).toEqual(["[usyn] eval failed: Message 'foo' not understood."])
+    expect(host.postLog(1)).toEqual(["[usyn] eval failed: Message 'foo' not understood."])
+  })
+
+  it('posts nothing for a syntax error (sclang posts its own ERROR lines) or a good eval', async () => {
+    const { host, session, events } = await bootedHost()
+    session.eval.mockResolvedValueOnce({
+      ok: false,
+      error: 'syntax error — see the post log for details',
+      durationMs: 1,
+    } as never)
+    await host.eval('{')
+    await host.eval('1 + 1')
+    expect(posts(events)).toEqual([])
+  })
+
+  it('posts an eval that never answered, and still rejects', async () => {
+    const { host, session, events } = await bootedHost()
+    session.eval.mockRejectedValueOnce(new Error('eval timed out after 30000 ms'))
+    await expect(host.eval('inf.wait')).rejects.toThrow('timed out')
+    expect(posts(events)).toEqual(['[usyn] eval failed: eval timed out after 30000 ms'])
+  })
+})
+
 describe('InstrumentHost snapshot', () => {
   it('holds everything a new window needs at one instant: app state, rack, voices, status, post log', async () => {
     const { host, session } = await readyHost()
