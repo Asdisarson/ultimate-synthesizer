@@ -1,5 +1,5 @@
 import { ENGINES_GROUP, engineGroupIds } from '../server/layout.js'
-import { escapeScString } from './eval-protocol.js'
+import { EVAL_REPLY_STATUS, escapeScString } from './eval-protocol.js'
 
 /**
  * The sclang side of every protocol in the system. Written to a .scd file and
@@ -24,7 +24,7 @@ import { escapeScString } from './eval-protocol.js'
  *   ← Node:   /usyn/scsynthpid [token, pid]          the scsynth this boot just started (#40)
  *   ← Node:   /usyn/ready    [token, scsynthPort, scsynthPid, masterNodeId, resourceDir]
  *   ← Node:   /usyn/bootfailed [token]          the scsynth this boot started ended before it booted
- *   ← Node:   /usyn/eval     [token, id, ok, text]
+ *   ← Node:   /usyn/eval     [token, id, status, text]  status: EVAL_REPLY_STATUS (eval-protocol.ts)
  *   ← Node:   /usyn/master   [token, nodeId, era]     node tree (re)built: boot + after CmdPeriod
  *   ← Node:   /usyn/recstarted [token, id]            the recorder is running
  *   ← Node:   /usyn/recdone  [token, id, path]
@@ -127,14 +127,14 @@ OSCdef(\\usynEvalFile, { |msg|
       code = File.readAllString(evalPath);
       func = code.compile;
       if(func.isNil) {
-        nodeAddr.sendMsg('/usyn/eval', token, id, 0, "syntax error — see the post log for details");
+        nodeAddr.sendMsg('/usyn/eval', token, id, ${EVAL_REPLY_STATUS.syntaxError}, "syntax error — see the post log for details");
       } {
         result = func.value;
-        nodeAddr.sendMsg('/usyn/eval', token, id, 1, result.asString.keep(8000));
+        nodeAddr.sendMsg('/usyn/eval', token, id, ${EVAL_REPLY_STATUS.ok}, result.asString.keep(8000));
       };
     } { |err|
       emsg = if(err.respondsTo(\\errorString)) { err.errorString } { err.asString };
-      nodeAddr.sendMsg('/usyn/eval', token, id, 0, emsg.asString.keep(8000));
+      nodeAddr.sendMsg('/usyn/eval', token, id, ${EVAL_REPLY_STATUS.error}, emsg.asString.keep(8000));
     };
   };
 }, '/usyn/evalfile', nodeAddr).permanent_(true);

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { engineSynthDefs, INSTALL_REPLY_PREFIX } from './engines/synthdefs.js'
-import { PendingEvals } from './lang/eval-protocol.js'
+import { EVAL_REPLY_STATUS, PendingEvals } from './lang/eval-protocol.js'
 import { decodePacket } from './osc/decode.js'
 import { encodePacket } from './osc/encode.js'
 import { type DecodedMessage, isDecodedBundle, type OscMessage } from './osc/types.js'
@@ -191,8 +191,8 @@ class Peer {
   }
 }
 
-/** An eval reply: ok flag + text, as sclang's /usyn/eval carries them. */
-type EvalReply = readonly [0 | 1, string]
+/** An eval reply: status (EVAL_REPLY_STATUS) + text, as sclang's /usyn/eval carries them. */
+type EvalReply = readonly [0 | 1 | 2, string]
 
 interface SclangScript {
   /** The reply to the boot's SynthDef install eval. Default: everything installed. */
@@ -707,11 +707,34 @@ describe('ScSession boot: SynthDef install, node tree, recording', () => {
     )
   })
 
+  it('decodes the eval reply status: a syntax error is its own status, whatever its text says', async () => {
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const { session } = await bootReady(scsynth, {
+      evalReply: (code) => {
+        if (code === '1 +') return [EVAL_REPLY_STATUS.syntaxError, 'see the post log']
+        if (code === '1.foo') return [EVAL_REPLY_STATUS.error, 'syntax error — see the post log']
+        return [EVAL_REPLY_STATUS.ok, '2']
+      },
+    })
+    expect(await session.eval('1 +')).toMatchObject({
+      ok: false,
+      syntaxError: true,
+      error: 'see the post log',
+    })
+    const runtime = await session.eval('1.foo')
+    expect(runtime).toMatchObject({ ok: false, error: 'syntax error — see the post log' })
+    expect(runtime.syntaxError).toBeUndefined()
+    const good = await session.eval('1 + 1')
+    expect(good).toMatchObject({ ok: true, result: '2' })
+    expect(good.syntaxError).toBeUndefined()
+  })
+
   it('fails every def when the install eval itself fails — still ready, no 90 s timeout', async () => {
     const scsynth = await new FakeScsynth().open()
     cleanups.push(() => scsynth.socket.close())
     const { session } = await bootReady(scsynth, {
-      install: [0, 'syntax error — see the post log for details'],
+      install: [EVAL_REPLY_STATUS.syntaxError, 'syntax error — see the post log for details'],
     })
     expect(session.state).toBe('ready')
     expect(session.synthDefFailures).toEqual(

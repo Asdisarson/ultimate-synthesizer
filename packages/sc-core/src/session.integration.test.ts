@@ -177,6 +177,7 @@ describe('ScSession against real SuperCollider', () => {
   it('reports syntax errors instead of silently returning nil', async () => {
     const result = await session.eval('1 +')
     expect(result.ok).toBe(false)
+    expect(result.syntaxError).toBe(true)
     expect(result.error).toMatch(/syntax error/i)
   })
 

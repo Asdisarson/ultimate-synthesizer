@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { ENGINES_GROUP, engineGroupIds } from '../server/layout.js'
 import { buildBootstrap, buildSclangConf } from './bootstrap.js'
-import { escapeScString } from './eval-protocol.js'
+import { EVAL_REPLY_STATUS, escapeScString } from './eval-protocol.js'
 
 /** The body of an `~name = { … };` assignment in the generated bootstrap. */
 function sclangFunction(code: string, name: string): string {
@@ -84,6 +84,20 @@ describe('buildBootstrap', () => {
   it('compiles user code before running it (syntax errors do not raise in sclang)', () => {
     expect(code).toContain('code.compile')
     expect(code).toContain('func.isNil')
+  })
+
+  it('replies to a syntax error with its own status, so Node never matches the text', () => {
+    const syntaxBranch =
+      /if\(func\.isNil\) \{\s*nodeAddr\.sendMsg\('\/usyn\/eval', token, id, (\d+),/.exec(code)
+    expect(Number(syntaxBranch?.[1])).toBe(EVAL_REPLY_STATUS.syntaxError)
+    const statuses = [...code.matchAll(/sendMsg\('\/usyn\/eval', token, id, (\d+),/g)].map((m) =>
+      Number(m[1]),
+    )
+    expect(statuses).toEqual([
+      EVAL_REPLY_STATUS.syntaxError,
+      EVAL_REPLY_STATUS.ok,
+      EVAL_REPLY_STATUS.error,
+    ])
   })
 
   it('forces WAV float recording (SC defaults to AIFF, which the analyzer rejects)', () => {

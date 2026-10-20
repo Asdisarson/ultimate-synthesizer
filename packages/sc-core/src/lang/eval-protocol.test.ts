@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { escapeScString, PendingEvals } from './eval-protocol.js'
+import { EVAL_REPLY_STATUS, escapeScString, PendingEvals } from './eval-protocol.js'
 
 describe('escapeScString', () => {
   it('escapes backslashes before quotes', () => {
@@ -23,7 +23,7 @@ describe('PendingEvals', () => {
   it('resolves a registered eval from an OSC reply', async () => {
     const pending = new PendingEvals()
     const promise = pending.register('one', 1000)
-    expect(pending.resolve('one', true, '2')).toBe(true)
+    expect(pending.resolve('one', EVAL_REPLY_STATUS.ok, '2')).toBe(true)
     const result = await promise
     expect(result.ok).toBe(true)
     expect(result.result).toBe('2')
@@ -32,15 +32,37 @@ describe('PendingEvals', () => {
   it('resolves errors as ok:false with the message', async () => {
     const pending = new PendingEvals()
     const promise = pending.register('bad', 1000)
-    pending.resolve('bad', false, 'ERROR: something')
+    pending.resolve('bad', EVAL_REPLY_STATUS.error, 'ERROR: something')
     const result = await promise
     expect(result.ok).toBe(false)
     expect(result.error).toContain('something')
+    expect(result.syntaxError).toBeUndefined()
+  })
+
+  it('a syntax-error reply (its own status) resolves as ok:false with syntaxError set', async () => {
+    const pending = new PendingEvals()
+    const promise = pending.register('syntax', 1000)
+    pending.resolve('syntax', EVAL_REPLY_STATUS.syntaxError, 'any text at all')
+    expect(await promise).toEqual({
+      ok: false,
+      syntaxError: true,
+      error: 'any text at all',
+      durationMs: expect.any(Number),
+    })
+  })
+
+  it('a status it does not know is a failure, not a syntax error', async () => {
+    const pending = new PendingEvals()
+    const promise = pending.register('odd', 1000)
+    pending.resolve('odd', 7, 'x')
+    const result = await promise
+    expect(result.ok).toBe(false)
+    expect(result.syntaxError).toBeUndefined()
   })
 
   it('ignores replies for unknown ids', () => {
     const pending = new PendingEvals()
-    expect(pending.resolve('ghost', true, 'x')).toBe(false)
+    expect(pending.resolve('ghost', EVAL_REPLY_STATUS.ok, 'x')).toBe(false)
   })
 
   it('times out without hanging and reports the interpreter as suspect', async () => {

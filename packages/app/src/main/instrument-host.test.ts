@@ -1014,12 +1014,26 @@ describe('InstrumentHost eval failures (the Code button badge, #33)', () => {
     const { host, session, events } = await bootedHost()
     session.eval.mockResolvedValueOnce({
       ok: false,
-      error: 'syntax error — see the post log for details',
+      syntaxError: true,
+      error: 'any reason at all',
       durationMs: 1,
     } as never)
     await host.eval('{')
     await host.eval('1 + 1')
     expect(posts(events)).toEqual([])
+  })
+
+  it('a runtime error is posted even when its text reads like the syntax-error reply — the host checks syntaxError, not the text', async () => {
+    const { host, session, events } = await bootedHost()
+    session.eval.mockResolvedValueOnce({
+      ok: false,
+      error: 'syntax error — see the post log, said the user code',
+      durationMs: 1,
+    } as never)
+    await host.eval('Error("syntax error — see the post log, said the user code").throw')
+    expect(posts(events)).toEqual([
+      '[usyn] eval failed: syntax error — see the post log, said the user code',
+    ])
   })
 
   it('posts an eval that never answered, and still rejects', async () => {

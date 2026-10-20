@@ -13,7 +13,7 @@ import {
 } from './engines/synthdefs.js'
 import { classLibraryDirFor, findSclang, ugenPluginsDirFor } from './find-sc.js'
 import { buildBootstrap, buildSclangConf } from './lang/bootstrap.js'
-import { type EvalResult, PendingEvals } from './lang/eval-protocol.js'
+import { EVAL_REPLY_STATUS, type EvalResult, PendingEvals } from './lang/eval-protocol.js'
 import { acceptLangMessage } from './lang/lang-auth.js'
 import { PostBuffer } from './lang/post-buffer.js'
 import { SclangProcess } from './lang/sclang-process.js'
@@ -992,9 +992,10 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
         break
       }
       case '/usyn/eval': {
-        const [id, ok, text] = args
+        const [id, status, text] = args
         if (typeof id?.value === 'string') {
-          this.#pendingEvals.resolve(id.value, ok?.value === 1, String(text?.value ?? ''))
+          const code = typeof status?.value === 'number' ? status.value : EVAL_REPLY_STATUS.error
+          this.#pendingEvals.resolve(id.value, code, String(text?.value ?? ''))
         }
         break
       }
