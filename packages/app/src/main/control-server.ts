@@ -210,7 +210,7 @@ export class ControlServer {
         return this.#setParams(host, values)
       }
       case 'engine':
-        return host.engine(params, 'mcp')
+        return host.engine(withMcpPedal(params), 'mcp')
       default:
         throw new Error(`unknown method ${method}`)
     }
@@ -255,4 +255,16 @@ export class ControlServer {
       if (client.readyState === client.OPEN) client.send(frame)
     }
   }
+}
+
+/**
+ * A WS client's `sustain` that names no source works the `mcp` pedal (#29):
+ * else it would share the default pedal, which a MIDI pedal-up could lift.
+ * Anything else goes to the rack as sent; the rack validates it.
+ */
+function withMcpPedal(params: unknown): unknown {
+  if (typeof params !== 'object' || params === null) return params
+  const cmd = params as { op?: unknown; source?: unknown }
+  if (cmd.op !== 'sustain' || cmd.source !== undefined) return params
+  return { ...cmd, source: 'mcp' }
 }

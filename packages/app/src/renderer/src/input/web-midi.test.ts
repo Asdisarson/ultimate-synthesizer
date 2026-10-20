@@ -5,6 +5,7 @@ import type { FrameScheduler } from '../state/frame-coalescer.js'
 import { attachMusicalTyping, TYPING_SOURCE } from './use-musical-typing.js'
 import {
   attachWebMidi,
+  MIDI_PEDAL_SOURCE,
   type MidiAccessLike,
   type MidiDevice,
   type MidiPortLike,
@@ -225,8 +226,8 @@ describe('attachWebMidi — sustain pedal (CC64)', () => {
     keys.play(0xb0, 64, 20)
     keys.play(0xb0, 64, 0)
     expect(sent).toEqual([
-      { op: 'sustain', on: true },
-      { op: 'sustain', on: false },
+      { op: 'sustain', on: true, source: 'midi' },
+      { op: 'sustain', on: false, source: 'midi' },
     ])
   })
 
@@ -238,9 +239,24 @@ describe('attachWebMidi — sustain pedal (CC64)', () => {
     a.play(...PEDAL_DOWN)
     b.play(...PEDAL_DOWN)
     a.play(...PEDAL_UP)
-    expect(sent).toEqual([{ op: 'sustain', on: true }])
+    expect(sent).toEqual([{ op: 'sustain', on: true, source: 'midi' }])
     b.play(...PEDAL_UP)
-    expect(sent.at(-1)).toEqual({ op: 'sustain', on: false })
+    expect(sent.at(-1)).toEqual({ op: 'sustain', on: false, source: 'midi' })
+  })
+})
+
+describe('attachWebMidi — the MIDI pedal is its own source (#33 review, M1)', () => {
+  it('every sustain it sends names the `midi` pedal, never the default one', () => {
+    const { access, midi, sent } = setup()
+    const keys = access.plug(new FakeInput('in-1'))
+    midi.select(null)
+    keys.play(...PEDAL_DOWN)
+    keys.play(...PEDAL_UP)
+    expect(sent.filter((cmd) => cmd.op === 'sustain')).toEqual([
+      { op: 'sustain', on: true, source: MIDI_PEDAL_SOURCE },
+      { op: 'sustain', on: false, source: MIDI_PEDAL_SOURCE },
+    ])
+    expect(MIDI_PEDAL_SOURCE).toBe('midi')
   })
 })
 
@@ -290,7 +306,7 @@ describe('attachWebMidi — wheels', () => {
     clock.tick()
     expect(sent.slice(from)).toEqual(
       expect.arrayContaining([
-        { op: 'sustain', on: false },
+        { op: 'sustain', on: false, source: 'midi' },
         { op: 'bend', value: 0 },
         { op: 'mod', value: 0 },
       ]),
@@ -323,7 +339,7 @@ describe('attachWebMidi — stuck-note safety', () => {
     access.unplug(keys)
     expect(sent.slice(from)).toEqual([
       { op: 'releaseSource', source: 'midi:1' },
-      { op: 'sustain', on: false },
+      { op: 'sustain', on: false, source: 'midi' },
       { op: 'bend', value: 0 },
     ])
     expect(held.at(-1)).toEqual([])
@@ -351,7 +367,9 @@ describe('attachWebMidi — stuck-note safety', () => {
     a.play(...PEDAL_DOWN)
     b.play(...PEDAL_DOWN)
     access.unplug(a)
-    expect(sent.filter((cmd) => cmd.op === 'sustain')).toEqual([{ op: 'sustain', on: true }])
+    expect(sent.filter((cmd) => cmd.op === 'sustain')).toEqual([
+      { op: 'sustain', on: true, source: 'midi' },
+    ])
   })
 
   it('a device that played nothing is unplugged quietly', () => {
@@ -388,7 +406,7 @@ describe('attachWebMidi — stuck-note safety', () => {
     expect(sent.slice(from)).toEqual([
       { op: 'releaseSource', source: 'midi:1' },
       { op: 'releaseSource', source: 'midi:2' },
-      { op: 'sustain', on: false },
+      { op: 'sustain', on: false, source: 'midi' },
       { op: 'bend', value: 0 },
     ])
     // The pedal still physically down sends nothing until it moves again.
@@ -406,7 +424,7 @@ describe('attachWebMidi — stuck-note safety', () => {
     midi.detach()
     expect(sent.slice(-2)).toEqual([
       { op: 'releaseSource', source: 'midi:1' },
-      { op: 'sustain', on: false },
+      { op: 'sustain', on: false, source: 'midi' },
     ])
     expect(keys.listeners.size).toBe(0)
     expect(access.stateListeners.size).toBe(0)
@@ -455,12 +473,12 @@ describe('attachWebMidi — choosing the input', () => {
     b.play(...PEDAL_DOWN)
     expect(sent).toEqual([
       { op: 'noteOn', note: 62, velocity: 100, source: 'midi:1' },
-      { op: 'sustain', on: true },
+      { op: 'sustain', on: true, source: 'midi' },
     ])
     midi.select('in-a')
     expect(sent.slice(2)).toEqual([
       { op: 'releaseSource', source: 'midi:1' },
-      { op: 'sustain', on: false },
+      { op: 'sustain', on: false, source: 'midi' },
     ])
     b.play(...on(64))
     a.play(...on(65))
@@ -503,7 +521,7 @@ function rackStandIn() {
         router.noteOff(parsed.source, parsed.note)
         break
       case 'sustain':
-        router.sustain(parsed.on)
+        router.sustain(parsed.on, parsed.source)
         break
       case 'releaseSource':
         router.releaseSource(parsed.source)
@@ -517,7 +535,7 @@ function rackStandIn() {
       .voices('subtractive')
       .filter((voice) => voice.source === source && voice.note === note)
       .map((voice) => voice.state)
-  return { send, stateOf }
+  return { send, stateOf, router }
 }
 
 /** A window stand-in for musical typing: key events dispatched on an EventTarget. */
@@ -545,6 +563,46 @@ function typingOn(send: (cmd: EngineCommandInput) => void) {
 }
 
 describe('musical typing under a MIDI sustain pedal (#29 / #23 review)', () => {
+  it('#29: a MIDI pedal-up never lifts the pedal a WS/MCP client put down (`mcp`), and vice versa', () => {
+    const rack = rackStandIn()
+    const { access, midi } = setup({ send: rack.send })
+    const keys = access.plug(new FakeInput('in-1'))
+    midi.select(null)
+    const typing = typingOn(rack.send)
+    // The control server names an MCP client's pedal `mcp` (control-server.ts).
+    rack.send({ op: 'sustain', on: true, source: 'mcp' })
+    keys.play(...PEDAL_DOWN)
+    typing.key('keydown', 'KeyA')
+    typing.key('keyup', 'KeyA')
+    keys.play(...PEDAL_UP)
+    expect(rack.stateOf(TYPING_SOURCE, 60)).toEqual(['sustained'])
+    rack.send({ op: 'sustain', on: false, source: 'mcp' })
+    expect(rack.stateOf(TYPING_SOURCE, 60)).toEqual(['released'])
+
+    keys.play(...PEDAL_DOWN)
+    rack.send({ op: 'sustain', on: true, source: 'mcp' })
+    typing.key('keydown', 'KeyS')
+    typing.key('keyup', 'KeyS')
+    rack.send({ op: 'sustain', on: false, source: 'mcp' })
+    expect(rack.stateOf(TYPING_SOURCE, 62)).toEqual(['sustained'])
+    keys.play(...PEDAL_UP)
+    expect(rack.stateOf(TYPING_SOURCE, 62)).toEqual(['released'])
+  })
+
+  it('#29: an MCP call with no source works the default pedal, which MIDI never touches', () => {
+    const rack = rackStandIn()
+    const { access, midi } = setup({ send: rack.send })
+    const keys = access.plug(new FakeInput('in-1'))
+    midi.select(null)
+    const typing = typingOn(rack.send)
+    rack.send({ op: 'sustain', on: true })
+    keys.play(...PEDAL_DOWN)
+    keys.play(...PEDAL_UP)
+    typing.key('keydown', 'KeyA')
+    typing.key('keyup', 'KeyA')
+    expect(rack.stateOf(TYPING_SOURCE, 60)).toEqual(['sustained'])
+  })
+
   it('a typed note released under the pedal is sustained, and ends when the pedal lifts', () => {
     const rack = rackStandIn()
     const { access, midi } = setup({ send: rack.send })

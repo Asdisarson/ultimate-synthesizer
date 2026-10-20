@@ -509,6 +509,41 @@ describe('EngineRack: notes', () => {
     expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1000, params: RELEASE }])
   })
 
+  it('releaseSource lifts that source’s pedal as well (#33 review, M1)', async () => {
+    const { rack, port } = playing()
+    await rack.execute({ op: 'sustain', on: true, source: 'midi' })
+    rack.noteOn(60, 100, 'kbd')
+    rack.noteOff(60, 'kbd')
+    const { state } = await rack.execute({ op: 'releaseSource', source: 'midi' })
+    expect(state.sustain).toBe(false)
+    expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1000, params: RELEASE }])
+  })
+
+  it('Panic (CmdPeriod’s rebuilt tree) lifts every pedal, sending nothing to the freed voices (#33 review, M1)', () => {
+    const { rack, port } = playing()
+    rack.sustain(true, 'midi')
+    rack.sustain(true, 'mcp')
+    rack.sustain(true)
+    rack.noteOn(60, 100, 'kbd')
+    rack.noteOff(60, 'kbd')
+    port.master()
+    expect(rack.snapshot().sustain).toBe(false)
+    expect(port.sets()).toEqual([])
+    // CmdPeriod freed the voice; the next note-off is not deferred by a stale pedal.
+    port.endNode(1000)
+    rack.noteOn(62, 100, 'kbd')
+    rack.noteOff(62, 'kbd')
+    expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1001, params: RELEASE }])
+  })
+
+  it('a new scsynth generation starts with every pedal up (#33 review, M1)', () => {
+    const { rack, port } = playing()
+    rack.sustain(true, 'midi')
+    port.setState('booting')
+    port.setState('ready')
+    expect(rack.snapshot().sustain).toBe(false)
+  })
+
   it('allNotesOff lifts every pedal as well', () => {
     const { rack } = playing()
     rack.sustain(true, 'mcp')

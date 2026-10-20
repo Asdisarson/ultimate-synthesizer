@@ -89,9 +89,10 @@ export function registerIpc(
 ): RendererNotes {
   // Only the renderer's: MCP notes reach the host over the WS, never through here.
   const rendererSources = new Set<string>()
-  // The rack has one pedal and one pitch wheel: whether the renderer (its MIDI
-  // input) left them down / off-centre, so a dead renderer's are reset too (#29).
-  let rendererPedal = false
+  // The pedals the renderer (its MIDI input: `midi`) left down — undefined is
+  // the default pedal — and whether it left the one pitch wheel off-centre, so
+  // a dead renderer's are reset too (#29).
+  const rendererPedals = new Set<string | undefined>()
   let rendererBent = false
 
   ipcMain.handle('sc:boot', () => host.boot())
@@ -110,8 +111,10 @@ export function registerIpc(
     // Recorded before the host runs it: a crash mid-command still releases the note.
     const tracked = trackedCommand(cmd)
     if (tracked?.op === 'noteOn') rendererSources.add(tracked.source)
-    else if (tracked?.op === 'sustain') rendererPedal = tracked.on
-    else if (tracked?.op === 'bend') rendererBent = tracked.value !== 0
+    else if (tracked?.op === 'sustain') {
+      if (tracked.on) rendererPedals.add(tracked.source)
+      else rendererPedals.delete(tracked.source)
+    } else if (tracked?.op === 'bend') rendererBent = tracked.value !== 0
     return host.engine(cmd, windowOrigin(origin))
   })
 
@@ -160,9 +163,11 @@ export function registerIpc(
       // After its notes: lifting the pedal then ends only what other sources left
       // sustained on it — a pedal left down would defer every later note-off.
       const resets: Promise<void>[] = []
-      if (rendererPedal) resets.push(run({ op: 'sustain', on: false }, 'sustain pedal'))
+      for (const source of rendererPedals) {
+        resets.push(run({ op: 'sustain', on: false, ...(source && { source }) }, 'sustain pedal'))
+      }
       if (rendererBent) resets.push(run({ op: 'bend', value: 0 }, 'pitch bend'))
-      rendererPedal = false
+      rendererPedals.clear()
       rendererBent = false
       await Promise.all(resets)
     },

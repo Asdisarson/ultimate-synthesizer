@@ -288,7 +288,9 @@ type InstallerStatus =
  * The rack outlives sessions: its owner (InstrumentHost in the app, the
  * headless session holder in MCP) keeps one rack and `attach`es each session
  * it boots. Knobs, engine choice, wheels and the pedal work while SC is off;
- * notes need a ready session. Engine groups hold no state, so nothing is
+ * notes need a ready session. Every new scsynth generation, and every
+ * CmdPeriod (Panic), starts with all the pedals up; so does a source let go
+ * (`releaseSource`) with its own. Engine groups hold no state, so nothing is
  * pushed at boot: every voice spawns with the rack's full current params, and
  * a knob `/n_set`s its engine group to retune the voices already sounding.
  *
@@ -398,6 +400,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     port.on('state', this.#onState)
     port.on('nodeEnd', this.#onNodeEnd)
     port.on('nodeGo', this.#onNodeGo)
+    port.on('master', this.#onMaster)
     if (port.state === 'ready') this.#startGeneration()
   }
 
@@ -417,6 +420,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     port.off('state', this.#onState)
     port.off('nodeEnd', this.#onNodeEnd)
     port.off('nodeGo', this.#onNodeGo)
+    port.off('master', this.#onMaster)
     // Before #endGeneration: #readyPort() needs the generation still live.
     const running = this.#readyPort()
     if (running) this.#apply(this.#router.releaseAll())
@@ -683,9 +687,11 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#apply(this.#router.noteOff(source, note))
   }
 
-  /** Release every note `source` holds, pedal or not (stuck-note safety). */
+  /** Release every note `source` holds, pedal or not (stuck-note safety), and lift its pedal. */
   releaseSource(source: string): void {
+    const pedalDown = this.#router.sustained
     this.#apply(this.#router.releaseSource(source))
+    if (pedalDown !== this.#router.sustained) this.#stateEvents.request()
   }
 
   /**
@@ -835,6 +841,18 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
 
   #onNodeGo = (nodeId: number): void => {
     this.#samples.nodeStarted(nodeId)
+  }
+
+  /**
+   * The node tree was (re)built: at boot, and after every CmdPeriod — Panic
+   * (the app's button, `sc_stop`) and any `CmdPeriod.run` an eval sends. CmdPeriod
+   * freed every voice, so the pedals come up with nothing to release: a pedal
+   * left down would sustain every note after the Panic (#33 review, M1).
+   */
+  #onMaster = (): void => {
+    if (!this.#router.sustained) return
+    this.#router.liftPedals()
+    this.#stateEvents.request()
   }
 
   #startGeneration(): void {

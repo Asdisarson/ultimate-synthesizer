@@ -160,11 +160,17 @@ export class VoiceManager {
     this.#pedals.clear()
   }
 
-  /** Release every held or sustained voice of one source now, pedal or not (stuck-note safety). */
+  /**
+   * Release every held or sustained voice of one source now, pedal or not
+   * (stuck-note safety), and lift that source's pedal: a source let go will
+   * never send its pedal-up. If it was the last pedal down, every sustained
+   * voice is released too, as on any last pedal-up.
+   */
   releaseSource(source: string): VoiceIntent[] {
-    return this.#releaseWhere(
+    const released = this.#releaseWhere(
       (voice) => voice.source === source && (voice.state === 'held' || voice.state === 'sustained'),
     )
+    return [...released, ...this.sustain(false, source)]
   }
 
   /** Release every held or sustained voice of every source now, pedal or not (all notes off). */
@@ -181,10 +187,11 @@ export class VoiceManager {
     return true
   }
 
-  /** Forget every voice — a new scsynth generation has none (and sends no `/n_end`). */
+  /** Forget every voice and lift every pedal — a new scsynth generation has none (and sends no `/n_end`). */
   reset(): void {
     this.#voices.clear()
     this.#owned.clear()
+    this.#pedals.clear()
   }
 
   voices(): VoiceInfo[] {

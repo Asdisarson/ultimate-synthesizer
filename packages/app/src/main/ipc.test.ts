@@ -276,6 +276,26 @@ describe('renderer notes (stuck-note safety when the renderer dies)', () => {
     ])
   })
 
+  it('lifts the same pedal the renderer put down: its MIDI pedal is `midi` (#33 review, M1)', async () => {
+    await fromRenderer({ op: 'sustain', on: true, source: 'midi' }, 'midi')
+    const sent = host.engine.mock.calls.length
+    await rendererNotes.releaseAll()
+    expect(controls(sent)).toEqual([{ op: 'sustain', on: false, source: 'midi' }])
+  })
+
+  it('lifts each pedal the renderer left down, and none it lifted itself', async () => {
+    await fromRenderer({ op: 'sustain', on: true, source: 'midi' }, 'midi')
+    await fromRenderer({ op: 'sustain', on: true })
+    await fromRenderer({ op: 'sustain', on: true, source: 'other' })
+    await fromRenderer({ op: 'sustain', on: false, source: 'other' })
+    const sent = host.engine.mock.calls.length
+    await rendererNotes.releaseAll()
+    expect(controls(sent)).toEqual([
+      { op: 'sustain', on: false, source: 'midi' },
+      { op: 'sustain', on: false },
+    ])
+  })
+
   it('centres a bend the renderer left off-centre', async () => {
     await fromRenderer({ op: 'bend', value: -0.5 }, 'midi')
     const sent = host.engine.mock.calls.length

@@ -125,7 +125,7 @@ describe('connectWebMidi', () => {
     target.dispatchEvent(new Event('blur'))
     expect(sent.slice(-2)).toEqual([
       { op: 'releaseSource', source: 'midi:1' },
-      { op: 'sustain', on: false },
+      { op: 'sustain', on: false, source: 'midi' },
     ])
   })
 

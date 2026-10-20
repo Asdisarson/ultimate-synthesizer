@@ -228,6 +228,42 @@ describe('VoiceManager', () => {
         [1002, 'held'],
       ])
     })
+
+    it('lifts that source’s pedal too: the last one down releases every sustained voice (#33 review, M1)', () => {
+      const vm = fm()
+      vm.sustain(true, 'midi')
+      vm.noteOn('kbd', 60, 0.5)
+      vm.noteOff('kbd', 60)
+      vm.noteOn('midi', 62, 0.5)
+      // Its own voice first, then what its pedal sustained.
+      expect(vm.releaseSource('midi')).toEqual([release(1001), release(1000)])
+      expect(vm.sustained).toBe(false)
+      expect(states(vm)).toEqual([
+        [1000, 'released'],
+        [1001, 'released'],
+      ])
+    })
+
+    it('another source’s pedal still down keeps the other sustained voices sustained', () => {
+      const vm = fm()
+      vm.sustain(true, 'midi')
+      vm.sustain(true, 'mcp')
+      vm.noteOn('kbd', 60, 0.5)
+      vm.noteOff('kbd', 60)
+      expect(vm.releaseSource('midi')).toEqual([])
+      expect(vm.sustained).toBe(true)
+      expect(states(vm)).toEqual([[1000, 'sustained']])
+      expect(vm.releaseSource('mcp')).toEqual([release(1000)])
+    })
+
+    it('a source with no pedal down leaves the other pedals alone', () => {
+      const vm = fm()
+      vm.sustain(true, 'mcp')
+      vm.noteOn('kbd', 60, 0.5)
+      vm.noteOff('kbd', 60)
+      expect(vm.releaseSource('kbd')).toEqual([release(1000)])
+      expect(vm.sustained).toBe(true)
+    })
   })
 
   describe('releaseAll', () => {
@@ -312,6 +348,16 @@ describe('VoiceManager', () => {
     vm.reset()
     expect(vm.voices()).toEqual([])
     expect(vm.noteOff('kbd', 60)).toEqual([])
+  })
+
+  it('reset lifts every pedal: a new generation starts with none down (#33 review, M1)', () => {
+    const vm = fm()
+    vm.sustain(true, 'midi')
+    vm.sustain(true)
+    vm.reset()
+    expect(vm.sustained).toBe(false)
+    vm.noteOn('kbd', 60, 0.5)
+    expect(vm.noteOff('kbd', 60)).toEqual([release(1000)])
   })
 })
 

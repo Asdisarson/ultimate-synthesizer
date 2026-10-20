@@ -5,9 +5,11 @@
  * every connected input or one chosen input, hot-plugged.
  *
  * Each input plays on its own source (`midi:1`, `midi:2`… — short, whatever
- * Chromium's opaque port id is), so it can be released alone. The instrument
- * has one sustain pedal (the rack's): it is down while any played input holds
- * its pedal down, and a `sustain` command goes out only when that changes.
+ * Chromium's opaque port id is), so it can be released alone. MIDI has one
+ * pedal in the rack, its own (`MIDI_PEDAL_SOURCE`, #29): it is down while any
+ * played input holds its pedal down, and a `sustain` command goes out only
+ * when that changes — so a MIDI pedal-up never lifts the pedal an MCP client
+ * or the default pedal put down.
  *
  * Stuck-note safety (D13): an input that is unplugged, or no longer chosen,
  * has its notes released (pedal or not), its pedal lifted and its bend
@@ -24,6 +26,9 @@
 import type { EngineCommandInput } from '@usyn/sc-core/engines'
 import { FrameCoalescer, type FrameScheduler } from '../state/frame-coalescer.js'
 import { parseMidi } from './midi-parse.js'
+
+/** The rack pedal every MIDI input's CC64 works (#29): never the default one. */
+export const MIDI_PEDAL_SOURCE = 'midi'
 
 /** The slice of a Web MIDI `MIDIInput` (or a test's fake) read here. */
 export interface MidiPortLike {
@@ -151,7 +156,7 @@ export function attachWebMidi(opts: WebMidiOptions): WebMidi {
     if (down === pedalSent) return
     wheels.flush()
     pedalSent = down
-    send({ op: 'sustain', on: down })
+    send({ op: 'sustain', on: down, source: MIDI_PEDAL_SOURCE })
   }
 
   const centreBend = (input: Played) => {

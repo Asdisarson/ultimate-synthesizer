@@ -290,6 +290,26 @@ describe('ControlServer engine method', () => {
     ws.close()
   })
 
+  it('a sustain with no source from a WS client works the `mcp` pedal, not the default one (#33 review, M1)', async () => {
+    const ws = await connect({ token: server.token })
+    await request(ws, 'engine', { op: 'sustain', on: true })
+    expect(host.engine).toHaveBeenCalledExactlyOnceWith(
+      { op: 'sustain', on: true, source: 'mcp' },
+      'mcp',
+    )
+    ws.close()
+  })
+
+  it('a sustain naming its source keeps it', async () => {
+    const ws = await connect({ token: server.token })
+    await request(ws, 'engine', { op: 'sustain', on: false, source: 'looper' })
+    expect(host.engine).toHaveBeenCalledExactlyOnceWith(
+      { op: 'sustain', on: false, source: 'looper' },
+      'mcp',
+    )
+    ws.close()
+  })
+
   it('answers a command the host rejects with an error naming why', async () => {
     host.engine.mockRejectedValueOnce(new Error("engine 'fm' has no param 'wobble'"))
     const ws = await connect({ token: server.token })
