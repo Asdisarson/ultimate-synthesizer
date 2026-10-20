@@ -170,6 +170,22 @@ describe('scope tap on real SC', () => {
     bench.cpuTapOff = await medianCpu()
   })
 
+  it('re-watching clears the ring first (/b_zero → /done): the first frame comes at once and holds nothing from before (#38)', async () => {
+    tap.watch(true)
+    tone = session.playTestTone(TONE_HZ, TONE_AMP)
+    await frameWhere((f) => frameRms(f.samples) > TAP_AMP * 0.6, Date.now())
+    tap.watch(false) // the ring is full of the tone now
+    tone.free()
+    tone = null
+    await sleep(150)
+    const since = Date.now()
+    tap.watch(true)
+    const first = await frameWhere(() => true, since, 1000)
+    expect(frameRms(first.samples)).toBe(0)
+    tap.watch(false)
+    await sleep(100)
+  })
+
   it('posted no server failure', () => {
     expect(posts.filter((line) => /FAILURE|ERROR/.test(line))).toEqual([])
   })
