@@ -29,6 +29,39 @@ export const DIRTY = `document.querySelector('.preset-bar .preset-dirty')?.datas
 /** A preset-bar button by its exact text. */
 export const BUTTON = (text) =>
   `[...document.querySelectorAll('.preset-bar button')].find((el) => el.textContent.trim() === ${JSON.stringify(text)})`
+/** The bar's mode and buttons as the page has them — what a click that can't happen says. */
+const BAR_STATE = `(() => {
+  const bar = document.querySelector('.preset-bar')
+  if (!bar) return { mounted: false }
+  return {
+    mounted: true,
+    mode: bar.dataset.mode,
+    buttons: [...bar.querySelectorAll('button')].map((el) => el.textContent.trim() + (el.disabled ? ' (disabled)' : '')),
+  }
+})()`
+
+/**
+ * A real click on the preset-bar button `text` once it can take one: the page
+ * mounted and the bar in the mode that shows it (Save as… only exists while
+ * idle), enabled (not busy with the last action). Without the wait a click
+ * could find nothing ("nothing to click … Save as…", #30/#38), or land on a
+ * disabled button and do nothing. Throws, naming the bar's state, if it never can.
+ */
+export async function clickBarButton(app, text, timeoutMs) {
+  const button = BUTTON(text)
+  const ready = await waitFor(
+    app,
+    `(() => { const b = ${button}; return !!b && !b.disabled })()`,
+    timeoutMs,
+  )
+  if (!ready) {
+    throw new Error(
+      `preset bar: "${text}" never clickable — ${JSON.stringify(await app.eval(BAR_STATE))}`,
+    )
+  }
+  await click(app, button)
+}
+
 /** The User group's option texts. */
 export const USER_OPTIONS = `[...document.querySelectorAll('.preset-select optgroup[label="User"] option')].map((el) => el.textContent)`
 const MESSAGE = `(document.querySelector('.preset-bar .preset-message')?.textContent ?? null)`
@@ -91,7 +124,7 @@ export async function drivePresetBar(app, client) {
     )
 
     // Save as…: a typed name and Enter.
-    await click(app, BUTTON('Save as…'))
+    await clickBarButton(app, 'Save as…')
     const fieldFocused = await waitFor(app, `document.activeElement === ${NAME_FIELD}`)
     await typeText(app, NAME)
     await app.key('Enter', 'press')
@@ -120,7 +153,7 @@ export async function drivePresetBar(app, client) {
     )
 
     // A factory name is refused inline, and Esc closes the field.
-    await click(app, BUTTON('Save as…'))
+    await clickBarButton(app, 'Save as…')
     await waitFor(app, `document.activeElement === ${NAME_FIELD}`)
     await typeText(app, bell.toLowerCase())
     await app.key('Enter', 'press')
@@ -138,13 +171,13 @@ export async function drivePresetBar(app, client) {
     // A user preset's name asks to replace it; Replace overwrites it.
     await setIndex(5)
     const dirtyBefore = await waitFor(app, DIRTY)
-    await click(app, BUTTON('Save as…'))
+    await clickBarButton(app, 'Save as…')
     await waitFor(app, `document.activeElement === ${NAME_FIELD}`)
     await typeText(app, NAME)
     await app.key('Enter', 'press')
     const asked = await waitFor(app, `${MESSAGE} === ${JSON.stringify(`Replace “${NAME}”?`)}`)
     const notYet = await savedIndex(NAME)
-    await click(app, BUTTON('Replace'))
+    await clickBarButton(app, 'Replace')
     const replaced = await until(async () => (await savedIndex(NAME)) === 5)
     const cleanAgain = await waitFor(app, `!(${DIRTY})`)
     check(
@@ -156,7 +189,7 @@ export async function drivePresetBar(app, client) {
     // Save overwrites the current user preset at once.
     await setIndex(7)
     const dirtyAt7 = await waitFor(app, DIRTY)
-    await click(app, BUTTON('Save'))
+    await clickBarButton(app, 'Save')
     const overwritten = await until(async () => (await savedIndex(NAME)) === 7)
     const cleanAt7 = await waitFor(app, `!(${DIRTY})`)
     check(
@@ -168,7 +201,7 @@ export async function drivePresetBar(app, client) {
     // On a factory preset Save has nothing of the user's to overwrite: it opens Save as.
     await pickWithMouse(app, SELECT, `preset:${bell}`)
     await selectIs(`preset:${bell}`)
-    await click(app, BUTTON('Save'))
+    await clickBarButton(app, 'Save')
     const opensField = await waitFor(app, `document.activeElement === ${NAME_FIELD}`)
     await app.key('Escape', 'press')
     await waitFor(app, `${NAME_FIELD} === null`)
@@ -181,10 +214,10 @@ export async function drivePresetBar(app, client) {
     // Delete asks once more.
     await pickWithMouse(app, SELECT, `preset:${NAME}`)
     await selectIs(`preset:${NAME}`)
-    await click(app, BUTTON('Delete'))
+    await clickBarButton(app, 'Delete')
     const confirm = await waitFor(app, `${MESSAGE} === ${JSON.stringify(`Delete “${NAME}”?`)}`)
     const kept = JSON.stringify(await fmUser()) === JSON.stringify([NAME])
-    await click(app, BUTTON('Delete'))
+    await clickBarButton(app, 'Delete')
     const gone = await until(async () => (await fmUser())?.length === 0)
     const readsInit = await selectIs('init')
     const empty = await app.eval(USER_OPTIONS)
