@@ -166,7 +166,14 @@ const appDir = join(repoRoot, 'packages/app')
 const screenshotPath = join(repoRoot, '.run/screens/app-smoke.png')
 const readyScreenshotPath = join(repoRoot, '.run/screens/app-smoke-ready.png')
 const LAUNCH_DEADLINE_MS = 30_000
-const QUIT_DEADLINE_MS = 10_000
+/**
+ * Longer than the app's own quit deadline (quit-sequence.ts QUIT_DEADLINE_MS, 15 s): a quit
+ * that hangs then exits on its own and logs the step it cut, which fails the scenario below —
+ * a SIGKILL first would leave no trace of where it hung.
+ */
+const QUIT_DEADLINE_MS = 20_000
+/** quit-sequence.ts logs this when the quit ran past its deadline: a hang, wherever it was. */
+const QUIT_CUT_SHORT = /\[usyn\] quit took longer than .*unfinished/
 const CALL_TIMEOUT_MS = 10_000
 /** The presets scenario's store debounce: longer than the scenario, so only the quit writes (#41). */
 const PRESETS_DEBOUNCE_MS = 600_000
@@ -592,6 +599,12 @@ async function scenario(label, opts, body) {
   if (instance.child) {
     const exit = instance.exit ?? (await teardownQuit(instance))
     await checkTornDown(instance, exit)
+    const cut = (await appLog(instance)).match(QUIT_CUT_SHORT)
+    driveCheck(
+      `${label}: the quit finished within the app's own deadline`,
+      cut === null,
+      cut?.[0] ?? '',
+    )
   }
   if (failures > failuresBefore && instance.paths) {
     const log = await appLog(instance)
