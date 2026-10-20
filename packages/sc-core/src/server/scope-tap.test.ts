@@ -74,12 +74,38 @@ class FakePort extends TypedEmitter<ScSessionEvents> {
   readonly frees: number[] = []
   readonly reads: PendingRead[] = []
 
+  /** Addresses whose next command scsynth `/fail`s (once each). */
+  readonly failing = new Set<string>()
+  /** Whether the next `/b_query` gets no reply. */
+  failQuery = false
+  /** Held `/b_zero`s: scsynth's `/done` is sent by the test. */
+  holdZero = false
+  readonly zeros: (() => void)[] = []
+
   async bufferCommand(msg: OscMessage): Promise<void> {
     this.buffers.push(msg)
+    if (this.failing.delete(msg.address)) throw new Error(`${msg.address} failed: test`)
+    if (msg.address === '/b_zero' && this.holdZero) {
+      await new Promise<void>((resolve) => this.zeros.push(resolve))
+    }
   }
 
   async bufferInfo(bufnum: number) {
+    if (this.failQuery) {
+      this.failQuery = false
+      throw new Error('no /b_info within 1000 ms')
+    }
     return { bufnum, frames: SCOPE_FRAMES + 1, channels: 1, sampleRate: 48_000 }
+  }
+
+  /** `address bufnum` of every buffer command, in order. */
+  log(): string[] {
+    return this.buffers.map((m) => `${m.address} ${m.args[0]}`)
+  }
+
+  /** scsynth's `/n_end` for `nodeId`. */
+  endNode(nodeId: number): void {
+    this.emit('nodeEnd', nodeId)
   }
 
   sNew(
@@ -247,7 +273,7 @@ describe('ScopeTap', () => {
     tap.watch(false)
     tap.watch(true)
     await clock.advance(0)
-    expect(port.buffers).toHaveLength(1)
+    expect(port.log().filter((line) => line.startsWith('/b_alloc'))).toHaveLength(1)
     expect(port.news).toHaveLength(2)
     // The first request is still out: no second one beside it.
     expect(port.reads).toHaveLength(1)
@@ -261,8 +287,9 @@ describe('ScopeTap', () => {
     tap.watch(true)
     await clock.advance(0)
     port.announceMaster(5151)
+    await clock.advance(0)
     expect(port.news.map((n) => n.target)).toEqual([MASTER, 5151])
-    expect(port.buffers).toHaveLength(1)
+    expect(port.log().filter((line) => line.startsWith('/b_alloc'))).toHaveLength(1)
     // Not watching: a rebuild places nothing.
     tap.watch(false)
     port.announceMaster(6161)
@@ -319,6 +346,160 @@ describe('ScopeTap', () => {
     expect(port.news).toHaveLength(0)
     port.announceMaster(99)
     expect(port.news.map((n) => n.target)).toEqual([99])
+  })
+
+  describe('placement, as scsynth confirms it (#38)', () => {
+    it('a tap scsynth freed (/n_end: CmdPeriod) is not freed again on unwatch — no false FAILURE IN SERVER', async () => {
+      const { clock, port, tap } = await rig()
+      tap.watch(true)
+      await clock.advance(0)
+      port.endNode(SCOPE_TAP_NODE)
+      tap.watch(false)
+      expect(port.frees).toEqual([])
+    })
+
+    it('the late /n_end of the tap it freed never unplaces the tap placed since', async () => {
+      const { clock, port, tap } = await rig()
+      tap.watch(true)
+      await clock.advance(0)
+      tap.watch(false)
+      tap.watch(true)
+      await clock.advance(0)
+      expect(port.news).toHaveLength(2)
+      port.endNode(SCOPE_TAP_NODE) // the first tap's, after the second was placed
+      tap.watch(false)
+      expect(port.frees).toEqual([SCOPE_TAP_NODE, SCOPE_TAP_NODE])
+    })
+
+    it('other nodes’ /n_end change nothing', async () => {
+      const { clock, port, tap } = await rig()
+      tap.watch(true)
+      await clock.advance(0)
+      port.endNode(SCOPE_TAP_NODE + 1)
+      tap.watch(false)
+      expect(port.frees).toEqual([SCOPE_TAP_NODE])
+    })
+
+    it('a rebuilt tree forgets the frees still unanswered: the next /n_end is the new tap’s', async () => {
+      const { clock, port, tap } = await rig()
+      tap.watch(true)
+      await clock.advance(0)
+      tap.watch(false) // its /n_end never comes
+      port.announceMaster(5151)
+      tap.watch(true)
+      await clock.advance(0)
+      port.endNode(SCOPE_TAP_NODE)
+      tap.watch(false)
+      expect(port.frees).toEqual([SCOPE_TAP_NODE])
+    })
+  })
+
+  describe('the ring’s bufnum when its setup fails (#38)', () => {
+    it('a failed /b_alloc frees the bufnum and gives it back: the next watch allocates the same one', async () => {
+      const { clock, port, tap } = await rig()
+      port.failing.add('/b_alloc')
+      tap.watch(true)
+      await clock.advance(0)
+      expect(port.log()).toEqual(['/b_alloc 256', '/b_free 256'])
+      expect(port.news).toEqual([])
+      tap.watch(false)
+      tap.watch(true)
+      await clock.advance(0)
+      expect(port.log().slice(2)).toEqual(['/b_alloc 256'])
+      expect(port.news).toHaveLength(1)
+    })
+
+    it('a failed /b_query frees the allocated ring too', async () => {
+      const { clock, port, tap } = await rig()
+      port.failQuery = true
+      tap.watch(true)
+      await clock.advance(0)
+      expect(port.log()).toEqual(['/b_alloc 256', '/b_free 256'])
+      tap.watch(false)
+      tap.watch(true)
+      await clock.advance(0)
+      expect(port.log().slice(2)).toEqual(['/b_alloc 256'])
+    })
+
+    it('a bufnum whose /b_free fails stays reserved for the generation', async () => {
+      const { clock, port, tap } = await rig()
+      port.failing.add('/b_alloc')
+      port.failing.add('/b_free')
+      tap.watch(true)
+      await clock.advance(0)
+      tap.watch(false)
+      tap.watch(true)
+      await clock.advance(0)
+      expect(port.log().slice(2)).toEqual(['/b_alloc 257'])
+    })
+  })
+
+  describe('a re-placed tap starts from a clear ring (#38)', () => {
+    it('re-watching zeroes the ring (/b_zero → /done) before the tap is placed again', async () => {
+      const { clock, port, tap } = await rig()
+      tap.watch(true)
+      await clock.advance(0)
+      tap.watch(false)
+      port.holdZero = true
+      tap.watch(true)
+      await clock.advance(0)
+      expect(port.log().at(-1)).toBe('/b_zero 256')
+      expect(port.news).toHaveLength(1)
+      port.zeros.shift()?.()
+      await clock.advance(0)
+      expect(port.news).toHaveLength(2)
+    })
+
+    it('the first placement needs no zeroing: a fresh /b_alloc is already silent', async () => {
+      const { clock, port, tap } = await rig()
+      tap.watch(true)
+      await clock.advance(0)
+      expect(port.log()).toEqual(['/b_alloc 256'])
+    })
+
+    it('a reply to a request sent before the re-placement is dropped, and polling carries on', async () => {
+      const { clock, port, tap, frames } = await rig()
+      tap.watch(true)
+      await clock.advance(0)
+      expect(port.reads).toHaveLength(1)
+      tap.watch(false)
+      tap.watch(true)
+      await clock.advance(0)
+      port.answer() // read from the ring before it was cleared
+      await clock.advance(0)
+      expect(frames).toHaveLength(0)
+      await clock.advance(SCOPE_POLL_MS)
+      expect(port.reads).toHaveLength(1)
+      port.answer()
+      await clock.advance(0)
+      expect(frames).toHaveLength(1)
+    })
+
+    it('a CmdPeriod re-placement zeroes the ring as well', async () => {
+      const { clock, port, tap } = await rig()
+      tap.watch(true)
+      await clock.advance(0)
+      port.endNode(SCOPE_TAP_NODE)
+      port.announceMaster(5151)
+      await clock.advance(0)
+      expect(port.log()).toEqual(['/b_alloc 256', '/b_zero 256'])
+      expect(port.news.map((n) => n.target)).toEqual([MASTER, 5151])
+    })
+
+    it('an unwatch while the zeroing runs places nothing', async () => {
+      const { clock, port, tap } = await rig()
+      tap.watch(true)
+      await clock.advance(0)
+      tap.watch(false)
+      port.holdZero = true
+      tap.watch(true)
+      await clock.advance(0)
+      tap.watch(false)
+      port.zeros.shift()?.()
+      await clock.advance(1000)
+      expect(port.news).toHaveLength(1)
+      expect(port.frees).toEqual([SCOPE_TAP_NODE])
+    })
   })
 
   it('dispose stops everything', async () => {
