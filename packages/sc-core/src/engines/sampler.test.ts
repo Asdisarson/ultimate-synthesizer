@@ -489,10 +489,23 @@ describe('which voices hold a retired buffer (#19)', () => {
   it('a voice that never started (its /s_new failed: no /n_go) stops holding the old buffer after the bound', async () => {
     const { rack, port } = sampling({ samples: { voiceStartTimeoutMs: START_TIMEOUT_MS } })
     await playable(rack)
-    rack.noteOn(60, 100, 'kbd') // scsynth /fails it: no /n_go, no /n_end
-    await rack.loadSample(await fixture('tone.wav'))
-    expect(port.log()).not.toContain('/b_free 256')
-    await vi.waitFor(() => expect(port.log()).toContain('/b_free 256'), { timeout: 2000 })
+    const path = await fixture('tone.wav')
+    // The bound runs on fake time (#33 review, L2): however long the copy and
+    // the load take on a real disk, it expires only when the test says so.
+    const realSetTimeout = globalThis.setTimeout
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      rack.noteOn(60, 100, 'kbd') // scsynth /fails it: no /n_go, no /n_end
+      await new Promise((resolve) => realSetTimeout(resolve, START_TIMEOUT_MS + 40)) // a slow disk
+      await rack.loadSample(path)
+      expect(port.log()).not.toContain('/b_free 256')
+      await vi.advanceTimersByTimeAsync(START_TIMEOUT_MS - 1)
+      expect(port.log()).not.toContain('/b_free 256')
+      await vi.advanceTimersByTimeAsync(1)
+    } finally {
+      vi.useRealTimers()
+    }
+    await vi.waitFor(() => expect(port.log()).toContain('/b_free 256'))
   })
 
   it('a voice scsynth started (/n_go) holds it until its /n_end, however long that is', async () => {

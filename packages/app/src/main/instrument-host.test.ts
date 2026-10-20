@@ -2,10 +2,12 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  BufnumAllocator,
   EngineStore,
   engineGroupId,
   type OscMessage,
   RACK_EVENT_WINDOW_MS,
+  type RackPort,
   RELEASE_GATE,
   SCOPE_FRAMES,
   SCOPE_TAP_DEF,
@@ -24,6 +26,16 @@ import type { IpcEvent } from '../shared/ipc-contract.js'
 import { type HostSession, InstrumentHost } from './instrument-host.js'
 
 /** Stands in for ScSession: same events, same lifecycle (a failed boot disposes before rejecting). */
+/**
+ * #33 review, L5 (checked by `npm run typecheck`, which covers the app's tests):
+ * every port must hand the rack its scsynth's bufnums. An optional field let a
+ * port fall back to a per-rack allocator, which can take a buffer another rack
+ * left occupied on the same scsynth.
+ */
+type BufnumsRequired = Omit<RackPort, 'bufnums'> extends RackPort ? 'optional' : 'required'
+const bufnumsRequired: BufnumsRequired = 'required'
+void bufnumsRequired
+
 class FakeSession extends TypedEmitter<ScSessionEvents> implements HostSession {
   state: SessionState = 'idle'
   scsynthPort = 57117
@@ -34,10 +46,17 @@ class FakeSession extends TypedEmitter<ScSessionEvents> implements HostSession {
   record = vi.fn(async () => ({ path: '/tmp/r.wav', seconds: 1, analysis: {} }) as never)
   dispose = vi.fn(async () => this.setState('disposed'))
   synthDefFailures: readonly SynthDefFailure[] = []
-  /** The rack's fast path to scsynth; like ScSession, it throws unless ready. */
+  /** This session's scsynth bufnums (one session, one scsynth). */
+  readonly bufnums = new BufnumAllocator()
+  /**
+   * The rack's fast path to scsynth; like ScSession, it throws unless ready.
+   * scsynth answers each `/s_new` with its `/n_go` (the scope tap polls from then).
+   */
   sNew = vi.fn(
-    (_def: string, _id: number, _action: number, _target: number, _p?: Record<string, number>) =>
-      this.#assertReady(),
+    (_def: string, id: number, _action: number, _target: number, _p?: Record<string, number>) => {
+      this.#assertReady()
+      queueMicrotask(() => this.emit('nodeGo', id))
+    },
   )
   nSet = vi.fn((_nodeId: number, _params: Record<string, number>) => this.#assertReady())
   nFree = vi.fn((_nodeId: number) => this.#assertReady())

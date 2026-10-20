@@ -61,8 +61,8 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
 
   /** Every buffer command, in order; each gets its `/done` at once. */
   readonly buffers: OscMessage[] = []
-  /** The session's bufnums for its scsynth (unset: the rack keeps its own per generation). */
-  bufnums?: BufnumAllocator
+  /** The session's bufnums for its scsynth: a fresh set for each new scsynth, as the session keeps them. */
+  bufnums = new BufnumAllocator()
 
   async bufferCommand(msg: OscMessage): Promise<void> {
     this.#assertReady()
@@ -90,6 +90,7 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   }
 
   setState(state: SessionState): void {
+    if (state === 'ready' && this.state !== 'ready') this.bufnums = new BufnumAllocator()
     this.state = state
     this.emit('state', state)
   }

@@ -106,10 +106,10 @@ export interface RackPort {
   /**
    * The bufnums of the scsynth running now, kept by the session (one set per
    * scsynth): each rack generation allocates in a view of it, so a rack that
-   * attaches after another left can't take a buffer still occupied. Absent:
-   * the rack keeps a fresh set per generation.
+   * attaches after another left can't take a buffer still occupied. Required
+   * (#33 review, L5): a port without them would leave the rack its own set.
    */
-  readonly bufnums?: BufnumAllocator
+  readonly bufnums: BufnumAllocator
 }
 
 export interface InstallContext {
@@ -864,7 +864,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     // A fresh view, not a reset: an install still running from the old
     // generation keeps its own. The view is of the session's set for this
     // scsynth, so bufnums another rack left occupied (frees unconfirmed) stay taken.
-    this.#bufnums = (port.bufnums ?? new BufnumAllocator()).view()
+    this.#bufnums = port.bufnums.view()
     this.#installs = new AbortController()
     this.#voiceControls.clear()
     this.#defFailures = new Map(port.synthDefFailures.map(({ def, error }) => [def, error]))

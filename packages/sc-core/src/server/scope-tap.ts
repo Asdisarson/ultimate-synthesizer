@@ -47,26 +47,29 @@ interface Generation {
   ring: { readonly bufnum: number; readonly sampleRate: number } | null
   allocating: boolean
   /**
-   * Whether the tap node is on the server now, as far as this side knows:
-   * set on `/s_new`, cleared on its `/n_end` (CmdPeriod frees it) and on a
-   * rebuilt tree.
+   * Whether the tap node is on the server now, as scsynth told it: set by the
+   * tap's `/n_go` (scsynth's answer to its `/s_new`), cleared by ANY `/n_end`
+   * for the tap's id (CmdPeriod, or our own `/n_free`) and by a rebuilt tree.
+   * The id is fixed, so a late `/n_end` of a tap freed before a re-placement
+   * does unplace — and the re-placement's own `/n_go`, which scsynth sends
+   * after it, places again (#33 review, L3).
    */
   placed: boolean
+  /** A `/s_new` is out whose `/n_go` hasn't come: an unwatch must free that node too. */
+  placing: boolean
+  /** An `/n_free` went out since the latest `/s_new`: that tap's late `/n_go` needs none. */
+  freed: boolean
   /** A `/b_zero` before a re-placement is out: nothing is placed meanwhile. */
   zeroing: boolean
   /** The ring has been written by a tap: a re-placement zeroes it first. */
   ringUsed: boolean
   /** Bumped on each placement: a `/b_getn` sent before the latest one is stale. */
   placement: number
-  /**
-   * `/n_free`s sent for the tap whose `/n_end` hasn't come back: the node id
-   * is fixed, so the old tap's late `/n_end` must not unplace the new one.
-   */
-  unansweredFrees: number
   timer: unknown
   inFlight: boolean
   readonly onMaster: () => void
   readonly onNodeEnd: (nodeId: number) => void
+  readonly onNodeGo: (nodeId: number) => void
 }
 
 /**
@@ -82,9 +85,11 @@ interface Generation {
  * generation's end — a new scsynth, a quit — stops it. CmdPeriod frees the
  * node but keeps the ring; the rebuilt tree's `master` places it again.
  *
- * Placement follows scsynth: the tap's `/n_end` (CmdPeriod freeing it)
- * clears it, so an unwatch in the CmdPeriod gap sends no `/n_free` for a
- * node that is gone. A re-placed tap starts from a zeroed ring (`/b_zero`,
+ * Placement follows scsynth: the tap's `/n_go` places it (polling starts
+ * then) and its `/n_end` (CmdPeriod freeing it) clears it, so an unwatch in
+ * the CmdPeriod gap sends no `/n_free` for a node that is gone. A tap whose
+ * `/n_go` arrives once nobody watches is freed then, unless its free already
+ * went out. A re-placed tap starts from a zeroed ring (`/b_zero`,
  * awaited), and a `/b_getn` sent before the re-placement is dropped, so the
  * first frame after a re-watch is never the old one. A ring whose
  * `/b_alloc` or `/b_query` fails is `/b_free`d, and its bufnum goes back to
@@ -92,7 +97,11 @@ interface Generation {
  *
  * Known limit (like the rack's notes): a watch that begins in the instant
  * between CmdPeriod freeing the tree and its rebuild targets the old master,
- * and scsynth `/fail`s that `/s_new`; the rebuild then places the tap.
+ * and scsynth `/fail`s that `/s_new`; the rebuild then places the tap. A lost
+ * `/n_go` (UDP) leaves the tap unpolled until the next placement.
+ *
+ * Known (#33 review, L4): `detach` (the rack leaving a running scsynth) leaves
+ * the tap node there: the app disposes the session right after, which ends it.
  */
 export class ScopeTap extends TypedEmitter<ScopeTapEvents> {
   readonly #clock: ScopeClock
@@ -149,28 +158,41 @@ export class ScopeTap extends TypedEmitter<ScopeTapEvents> {
       ring: null,
       allocating: false,
       placed: false,
+      placing: false,
+      freed: false,
       zeroing: false,
       ringUsed: false,
       placement: 0,
-      unansweredFrees: 0,
       timer: null,
       inFlight: false,
       onMaster: () => {
-        // A rebuilt tree: CmdPeriod freed the tap with every other node, and
-        // any `/n_end` still owed is for a node long gone.
+        // A rebuilt tree: CmdPeriod freed the tap with every other node.
         generation.placed = false
-        generation.unansweredFrees = 0
+        generation.placing = false
         if (this.#wanted && this.#current(generation)) this.#place(generation)
       },
       onNodeEnd: (nodeId) => {
-        if (nodeId !== SCOPE_TAP_NODE) return
-        if (generation.unansweredFrees > 0) generation.unansweredFrees -= 1
-        else generation.placed = false
+        if (nodeId === SCOPE_TAP_NODE) generation.placed = false
+      },
+      onNodeGo: (nodeId) => {
+        if (nodeId !== SCOPE_TAP_NODE || !this.#current(generation)) return
+        // A tap freed since, with no /s_new after the free: its /n_end follows.
+        if (generation.freed && !generation.placing) return
+        generation.placing = false
+        if (this.#wanted) {
+          generation.placed = true
+          this.#kick(generation)
+          return
+        }
+        // Started once nobody watched, and no free was sent for it.
+        generation.port.nFree(SCOPE_TAP_NODE)
+        generation.freed = true
       },
     }
     this.#generation = generation
     ctx.port.on('master', generation.onMaster)
     ctx.port.on('nodeEnd', generation.onNodeEnd)
+    ctx.port.on('nodeGo', generation.onNodeGo)
     ctx.signal.addEventListener('abort', () => this.#endGeneration(generation), { once: true })
     if (this.#wanted) this.#start(generation)
   }
@@ -183,6 +205,7 @@ export class ScopeTap extends TypedEmitter<ScopeTapEvents> {
     this.#clearTimer(generation)
     generation.port.off('master', generation.onMaster)
     generation.port.off('nodeEnd', generation.onNodeEnd)
+    generation.port.off('nodeGo', generation.onNodeGo)
   }
 
   #current(generation: Generation): boolean {
@@ -205,11 +228,12 @@ export class ScopeTap extends TypedEmitter<ScopeTapEvents> {
 
   #stop(generation: Generation): void {
     this.#clearTimer(generation)
-    if (generation.placed && this.#current(generation)) {
+    if ((generation.placed || generation.placing) && this.#current(generation)) {
       generation.port.nFree(SCOPE_TAP_NODE)
-      generation.unansweredFrees += 1
+      generation.freed = true
     }
     generation.placed = false
+    generation.placing = false
   }
 
   /** The ring (`SCOPE_FRAMES` + the phase slot, mono), once per generation. */
@@ -263,7 +287,7 @@ export class ScopeTap extends TypedEmitter<ScopeTapEvents> {
   /** Place the tap (once the ring is zeroed, if a tap wrote it before), then poll. */
   #place(generation: Generation): void {
     const { ring } = generation
-    if (generation.placed || generation.zeroing || !ring) return
+    if (generation.placed || generation.placing || generation.zeroing || !ring) return
     if (generation.port.masterNodeId === null) return
     if (!generation.ringUsed) {
       this.#placeNow(generation)
@@ -287,11 +311,17 @@ export class ScopeTap extends TypedEmitter<ScopeTapEvents> {
   #placeNow(generation: Generation): void {
     const { port, ring } = generation
     const master = port.masterNodeId
-    if (generation.placed || !ring || master === null) return
+    if (generation.placed || generation.placing || !ring || master === null) return
     port.sNew(SCOPE_TAP_DEF, SCOPE_TAP_NODE, ADD_AFTER, master, { buf: ring.bufnum })
-    generation.placed = true
+    // Placed (and polled) once its /n_go says scsynth started it.
+    generation.placing = true
+    generation.freed = false
     generation.ringUsed = true
     generation.placement += 1
+  }
+
+  /** Start polling now, unless a request or a timer is already out. */
+  #kick(generation: Generation): void {
     if (!generation.inFlight && generation.timer === null) this.#schedule(generation, 0)
   }
 

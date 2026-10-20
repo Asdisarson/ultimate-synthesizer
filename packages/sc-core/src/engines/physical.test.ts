@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { OscMessage } from '../osc/types.js'
+import { BufnumAllocator } from '../server/allocators.js'
 import type { BufferInfo } from '../server/sc-server.js'
 import type { RecordingResult, ScSessionEvents, SessionState } from '../session.js'
 import { TypedEmitter } from '../util/typed-emitter.js'
@@ -167,6 +168,7 @@ describe('the blown tube', () => {
 class ReadyPort extends TypedEmitter<ScSessionEvents> implements RackPort {
   readonly state: SessionState = 'ready'
   readonly spawned: string[] = []
+  readonly bufnums = new BufnumAllocator()
 
   constructor(readonly synthDefFailures: readonly SynthDefFailure[]) {
     super()

@@ -47,6 +47,12 @@ export const SAMPLE_LOAD_TIMEOUT_MS = 60_000
  * A `/s_new` scsynth `/fail`s (no node id in the reply) sends neither `/n_go`
  * nor `/n_end`: past this, a voice that never started stops holding the
  * buffer it would have read. A real `/n_go` comes within milliseconds.
+ *
+ * Known (#33 review, L1): this is an expiry, not a readiness check — it only
+ * bounds how long an unstarted voice pins its buffer. Its failure mode is a
+ * lost `/n_go` (UDP) for a voice that did start: past the bound it no longer
+ * counts as a reader, so a retired buffer it still reads can be `/b_free`d
+ * under it (that voice goes silent; nothing else is affected).
  */
 export const VOICE_START_TIMEOUT_MS = 3_000
 const FREE_TIMEOUT_MS = 10_000

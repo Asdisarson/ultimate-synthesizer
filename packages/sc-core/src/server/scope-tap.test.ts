@@ -108,6 +108,14 @@ class FakePort extends TypedEmitter<ScSessionEvents> {
     this.emit('nodeEnd', nodeId)
   }
 
+  /** Whether scsynth answers each `/s_new` with its `/n_go` (a reply, so a microtask later). */
+  autoGo = true
+
+  /** scsynth's `/n_go` for `nodeId`. */
+  startNode(nodeId: number): void {
+    this.emit('nodeGo', nodeId)
+  }
+
   sNew(
     def: string,
     nodeId: number,
@@ -116,6 +124,7 @@ class FakePort extends TypedEmitter<ScSessionEvents> {
     params: Record<string, number> = {},
   ): void {
     this.news.push({ def, nodeId, addAction, target, params })
+    if (this.autoGo) queueMicrotask(() => this.startNode(nodeId))
   }
 
   nFree(nodeId: number): void {
@@ -358,17 +367,103 @@ describe('ScopeTap', () => {
       expect(port.frees).toEqual([])
     })
 
-    it('the late /n_end of the tap it freed never unplaces the tap placed since', async () => {
+    it('the late /n_end of the tap it freed never unplaces the tap placed since: its /n_go follows', async () => {
       const { clock, port, tap } = await rig()
       tap.watch(true)
       await clock.advance(0)
       tap.watch(false)
+      port.autoGo = false
       tap.watch(true)
       await clock.advance(0)
       expect(port.news).toHaveLength(2)
-      port.endNode(SCOPE_TAP_NODE) // the first tap's, after the second was placed
+      // scsynth answers in command order: the first tap's /n_end, then the second's /n_go.
+      port.endNode(SCOPE_TAP_NODE)
+      port.startNode(SCOPE_TAP_NODE)
+      await clock.advance(SCOPE_POLL_MS)
+      expect(port.reads).toHaveLength(1)
       tap.watch(false)
       expect(port.frees).toEqual([SCOPE_TAP_NODE, SCOPE_TAP_NODE])
+    })
+
+    it('polling starts on the tap’s /n_go, not on its /s_new (#33 review, L3)', async () => {
+      const { clock, port, tap } = await rig()
+      port.autoGo = false
+      tap.watch(true)
+      await clock.advance(SCOPE_POLL_MS * 3)
+      expect(port.news).toHaveLength(1)
+      expect(port.reads).toEqual([])
+      port.startNode(SCOPE_TAP_NODE)
+      await clock.advance(0)
+      expect(port.reads).toHaveLength(1)
+    })
+
+    it('a free for a tap that never started (no /n_end comes back) never swallows the next real /n_end (#33 review, L3)', async () => {
+      const { clock, port, tap } = await rig()
+      port.autoGo = false
+      tap.watch(true) // scsynth /fails it: no /n_go, no /n_end
+      await clock.advance(0)
+      tap.watch(false) // its /n_free /fails too: no /n_end
+      expect(port.frees).toEqual([SCOPE_TAP_NODE])
+      port.autoGo = true
+      tap.watch(true)
+      await clock.advance(0)
+      expect(port.reads).toHaveLength(1)
+      port.answer()
+      port.endNode(SCOPE_TAP_NODE) // something freed the new tap
+      await clock.advance(SCOPE_POLL_MS * 3)
+      expect(port.reads).toEqual([])
+      tap.watch(false)
+      expect(port.frees).toEqual([SCOPE_TAP_NODE])
+    })
+
+    it('an unwatch before the /n_go still frees the tap, and its late /n_go places nothing', async () => {
+      const { clock, port, tap } = await rig()
+      port.autoGo = false
+      tap.watch(true)
+      await clock.advance(0)
+      tap.watch(false)
+      expect(port.frees).toEqual([SCOPE_TAP_NODE])
+      port.startNode(SCOPE_TAP_NODE)
+      await clock.advance(SCOPE_POLL_MS * 3)
+      expect(port.reads).toEqual([])
+      expect(port.frees).toEqual([SCOPE_TAP_NODE])
+    })
+
+    it('the late /n_go of a tap freed since never stands in for the re-placement still zeroing', async () => {
+      const { clock, port, tap } = await rig()
+      port.autoGo = false
+      tap.watch(true)
+      await clock.advance(0)
+      tap.watch(false)
+      port.holdZero = true
+      tap.watch(true) // zeroing the ring before the second /s_new
+      await clock.advance(0)
+      port.startNode(SCOPE_TAP_NODE) // the first tap's /n_go, late
+      port.zeros.shift()?.()
+      await clock.advance(0)
+      expect(port.news).toHaveLength(2)
+      expect(port.reads).toEqual([])
+      port.startNode(SCOPE_TAP_NODE)
+      await clock.advance(0)
+      expect(port.reads).toHaveLength(1)
+    })
+
+    it('a tap that starts once nobody wants it (its free was never sent) is freed then', async () => {
+      const { clock, port, tap } = await rig()
+      port.autoGo = false
+      tap.watch(true)
+      await clock.advance(0)
+      tap.watch(false) // frees the first
+      tap.watch(true) // a second /s_new on the same id
+      await clock.advance(0)
+      port.startNode(SCOPE_TAP_NODE) // the first's /n_go
+      port.endNode(SCOPE_TAP_NODE) // the first's /n_end: nothing is known placed now
+      tap.watch(false) // nothing to free, as far as this side knows
+      expect(port.frees).toEqual([SCOPE_TAP_NODE])
+      port.startNode(SCOPE_TAP_NODE) // the second's /n_go, unwanted
+      expect(port.frees).toEqual([SCOPE_TAP_NODE, SCOPE_TAP_NODE])
+      await clock.advance(SCOPE_POLL_MS * 3)
+      expect(port.reads).toEqual([])
     })
 
     it('other nodes’ /n_end change nothing', async () => {
