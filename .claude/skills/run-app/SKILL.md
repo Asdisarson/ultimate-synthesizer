@@ -20,7 +20,8 @@ user's app and never touches their files or their control port 47110.
 npm run build && npm run smoke:app
 ```
 
-Four scenarios, one after another, each a hermetic launch through `app-instance.mjs` (presets
+Five scenarios, one after another in this order: drive, post-window, presets, auto-boot,
+quit-mid-boot. Each is a hermetic launch through `app-instance.mjs` (presets
 relaunches once into its own dir), torn down and checked that nothing is left. Drive and
 auto-boot also spawn the real, built MCP server over stdio, pointed at the instance's dir, so it
 relays in app mode (`scripts/app-smoke-mcp.mjs`, #25). With SC off, `synth_select_engine fm`
@@ -68,6 +69,13 @@ headless run dir in the instance's dir:
   an unplug mid-note ends it, an unplug with the pedal down lifts it (a typed note then releases at
   once), a blur releases, one input picked in the indicator plays alone (saved as `midiInput`),
   and a burst of 200 messages blinks the LED with no re-render.
+- **post-window** (`USYN_NO_AUTOBOOT=1`, `scripts/app-smoke-post.mjs`, #6/#33): `USYN_SCLANG`
+  names a fake sclang, a shell script in its own temp dir that prints in batches (each waits for
+  a go file the smoke creates, so there are no guessed delays) and then exits 3, so the boot
+  fails. No real SC runs. Checked in the Code drawer's post window: the boot's lines show while
+  the pill reads booting, and the log follows them; scrolled up with a real wheel, new lines
+  don't move it (held), and scrolled back to the end it follows again (pinned); the failed boot
+  keeps every line plus `[usyn] boot failed: …`; a reloaded window shows them all again.
 - **presets** (`USYN_NO_AUTOBOOT=1`), #30's acceptance: Save as… on FM, Index turned past it, a
   quit inside the store's debounce, a relaunch into the same support dir — the page is back on FM
   with the preset selected and listed, the last Index and the dirty dot. The user's own
@@ -84,7 +92,9 @@ headless run dir in the instance's dir:
   the slot goes quiet (RMS 0) after the release; App, Header, panel and slot never re-render
   meanwhile; the WS client gets no `scope` frames; with the window hidden (a `visibilitychange`)
   and again back at 1280×800 it unwatches and main stops sending them (visible again, they flow). A held note lights its key and an engine switch dots the engine still sounding;
-  an sclang error posted while the Code drawer is shut badges the Code button until it opens;
+  an sclang error posted while the Code drawer is shut badges the Code button until it opens,
+  and so does a WS (MCP) eval that fails at run time, which sclang posts no `ERROR` line for
+  (main posts `[usyn] eval failed: …`);
   a knob turned after **Quit SC** is still on the knob and in main after **Boot SC**. The sample
   drop zone (#31): a 1.5 s 32 kHz WAV dropped on the sampler shows its name, 1.50 s, Mono,
   32.0 kHz and plays from a new buffer (a note is a sampler voice); a text file named `.wav` shows
@@ -99,11 +109,20 @@ headless run dir in the instance's dir:
   playing, Esc leaves the editor (keys play again) and a second Esc closes the drawer.
   `window.open` and navigation away are blocked. Last, the renderer is crashed (CDP `Page.crash`)
   with a key held and a MIDI pedal down and bend off-centre, and main must release that note,
-  lift the pedal and centre the bend. It quits through `app-instance.mjs
+  lift the pedal and centre the bend. Main then reloads the window: the new page is back on the
+  live session (Ready) and main sends to it again (a WS engine select and meter frames show).
+  Main's `[usyn] the window's page is back: …` line must say it sent the dead frame nothing
+  between the crash and the new page's navigation. It quits through `app-instance.mjs
   teardown`, which must see every pid it recorded gone with none SIGKILLed; its sclang and
   scsynth are gone.
 - **quit-mid-boot**: quits while SC is still booting; the boot is aborted and no sclang/scsynth
   survives.
+
+Every quit gets 20 s, past the app's own 15 s quit deadline: a quit that hangs exits by itself
+and logs the step it cut (`[usyn] quit took longer than …`), and that line fails the scenario.
+Preset-bar clicks go through `clickBarButton` (`scripts/app-smoke-presets.mjs`), which waits
+until the bar shows the button (Save as… exists only while the bar is idle) and it is enabled,
+not busy with the last action.
 
 So it needs SuperCollider installed. No sound is heard: auto-boot's notes play with the master
 at −90 dB. If the user's own app is running, the
@@ -131,10 +150,11 @@ Shell state doesn't persist between calls, so every command names the dir inline
      `.run/app/app.log`, and fails if the app quits during launch.
    - It never deletes `.run/app/run/pids.json`. Teardown reads that file to stop an
      sclang/scsynth that a crashed run left behind, so **tear a crashed instance down before you
-     relaunch into its dir**. Otherwise the new instance's first SC boot SIGKILLs what the old
-     file lists, with no report. It does check each pid first, as teardown does: it kills one
-     only if the pid still runs the `sclang` or `scsynth` binary and started no later than the
-     file was written (`killStalePids` in `packages/sc-core/src/session.ts`).
+     relaunch into its dir**. Otherwise the new instance's first SC boot SIGKILLs the old
+     run's leftover SC, with no report, where teardown would stop it gracefully and say what
+     survived. The boot checks each listed pid first, as teardown does: it kills one only if
+     the pid still runs the `sclang` or `scsynth` binary and started no later than the file
+     was written (`killStalePids`, `isOurScProcess` in `packages/sc-core/src/session.ts`).
 3. Drive the app. Each call is `USYN_APP_SUPPORT_DIR=.run/app node scripts/app-driver.mjs <command>`:
 
 | Command | Does |

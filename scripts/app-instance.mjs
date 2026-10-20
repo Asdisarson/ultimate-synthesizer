@@ -33,8 +33,10 @@
  * Last, once the app is gone, pids.json is re-read and cut down to the pids
  * that are still the SC it recorded, or removed when none are. A graceful quit has
  * removed it already; after a crash or a SIGKILL it would keep naming stopped
- * pids, and the next SC boot SIGKILLs every live pid listed there without
- * checking what runs it — whoever reused one. An SC still listed is still
+ * pids. The next SC boot checks each listed pid's binary and start time before
+ * it SIGKILLs it (killStalePids / isOurScProcess in packages/sc-core/src/session.ts),
+ * but the start time counts whole seconds, so the file keeps naming only what is
+ * still the SC it recorded. An SC still listed is still
  * running, so it is reported with the leftovers (the CLI exits 1).
  */
 import { execFile, spawn } from 'node:child_process'
@@ -274,9 +276,11 @@ export async function teardownInstance(
 }
 
 /**
- * run/pids.json once its app is gone. The next SC boot SIGKILLs every live pid
- * named there, without checking what runs it — so a pid that was stopped (or
- * was never SC) must not stay listed for another process to reuse. Re-read
+ * run/pids.json once its app is gone. The next SC boot SIGKILLs a pid named
+ * there once it has checked that the pid still runs that SC binary and started
+ * no later than the file was written (session.ts killStalePids / isOurScProcess).
+ * That start time counts whole seconds, so a pid that was stopped (or was never
+ * SC) still must not stay listed for another process to reuse. Re-read
  * here, not reused from before the quit: a mid-boot app may have written a
  * fresh scsynth pid since. Kept: each pid that is still the SC it recorded
  * (listedScProcess; the next boot reaps it), also returned in `stillRunning` —

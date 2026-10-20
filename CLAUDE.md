@@ -34,13 +34,23 @@ Where things are:
     No OSC reply can say which process answers on a port, so nothing is sent there
     before that. Readiness itself still waits on `/status.reply`. Don't copy the
     pattern anywhere else.
+  - Not a readiness guess: the sample bank's 3 s `VOICE_START_TIMEOUT_MS`
+    (`engines/sample-bank.ts`). It waits for nothing; it only bounds how long a voice whose
+    `/n_go` never came keeps a replaced buffer from being freed. Started is still `/n_go`.
 - **Node's bufnums are 256–1023, from `BufnumAllocator` only** (`server/allocators.ts`,
   `BUFNUM_BASE`). sclang is scsynth's client 0 of `maxLogins` 4, so its own allocator owns
   0–255 (`Buffer.alloc`/`read` in eval'd code, `Server.record`). Never hard-code a bufnum.
-  Buffers survive CmdPeriod: reset the allocator only for a new scsynth, and give a bufnum
-  back only after scsynth's `/done` for its `/b_free`. README, Architecture notes.
+  The session keeps one set per scsynth (`ScSession.bufnums`, required on `RackPort`), and
+  each rack generation allocates in its own `view()` of it: never give a rack an allocator of
+  its own. Buffers survive CmdPeriod: a new set only for a new scsynth. Give a bufnum back
+  only after scsynth's `/done` for its `/b_free`. A rack that detaches from a running scsynth
+  frees every block it holds. README, Architecture notes.
 - **Engine nodes go in the constant groups of `server/layout.ts`** (ENGINES 999_990_000, one
   child per engine), with ids from `allocators.ts`. Voice ids are never reused.
+- **Sustain is per source** (`engines/voice-manager.ts`, #29): a note-off sustains while
+  any source's pedal is down. MIDI's CC64 is the `midi` pedal, a WS `sustain` without a source
+  is `mcp` (`main/control-server.ts`), any other call without one is the default pedal. A new
+  input sends `sustain` with its own `source`, or a pedal-up elsewhere can lift its pedal.
 - **A param id is the SynthDef control name.** Never name a param after a reserved rack
   control (`freq gate amp bend mod out pan buf tableBase numTables`, `RESERVED_CONTROLS`).
 - **Never multiply GrainBuf's rate by `BufRateScale`**: GrainBuf already applies the
@@ -101,7 +111,10 @@ mirrors the `synth_*` tools; otherwise the server boots its own headless SC when
 needs it. Headless, only `sc_boot`, `sc_eval`, `sc_set_volume`, `sc_record`,
 `sc_play_and_capture`, `synth_play_notes` and `synth_load_sample` boot SC. In app mode,
 `sc_boot`, `sc_eval`, `sc_record` and `sc_play_and_capture` boot the app's SC, while
-`synth_play_notes` and a `synth_load_sample` with a path fail while it is off. README, MCP.
+`synth_play_notes` and a `synth_load_sample` with a path fail while it is off. The server
+ends on stdin end/close, SIGINT/SIGTERM or a stdout EPIPE/ERR_STREAM_DESTROYED (exit 0), or
+on a crash (exit 1): either way it flushes the store and disposes SC first, under one 15 s
+deadline (`packages/mcp/src/process-exit.ts`), logging to stderr only. README, MCP.
 
 ## Agent skills
 

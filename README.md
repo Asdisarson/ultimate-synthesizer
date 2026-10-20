@@ -16,7 +16,7 @@ the MCP boots its own headless SC session.
 |---|---|
 | `packages/sc-core` | The SC connection layer: sclang process supervision, OSC codec (hand-rolled), eval protocol, recording + WAV and spectral analysis, WS control protocol schemas. Also the engines (`src/engines/`): catalog, SynthDefs, the rack and its voice manager, sample import, and the store for engine state and presets |
 | `packages/mcp` | MCP server (stdio): the `sc_*`, `app_*` and `synth_*` tools (see MCP below) |
-| `packages/app` | Electron app, the instrument: a header (session and storage pills, Boot/Quit SC, Panic, master fader and meters, Code and Settings buttons), the engine rail, the engine panel (presets, knobs, envelope view, macro row), the display-only keyboard strip, a live scope slot on large windows, and the Code drawer (eval box and post window). Graphite dark with azure accents, system font, 1280×800 minimum. Main runs the WS control server the MCP connects to |
+| `packages/app` | Electron app, the instrument: a header (session and storage pills, Boot/Quit SC, Panic, master fader and meters, Code and Settings buttons), the engine rail, the engine panel (presets, knobs, envelope view, macro row), the display-only keyboard strip, a live scope slot on large windows, and the Code drawer (eval box and post window). The scope's label is the trace's true peak in whole dBFS, or "silent" once that rounds below −90 dBFS (`lib/scope-view.ts`, `scopeLabel`). A selected segment carries a 2 px accent underline, so its state doesn't rest on the fill's contrast alone (`styles/base.css`). Graphite dark with azure accents, system font, 1280×800 minimum. Main runs the WS control server the MCP connects to |
 
 ## Requirements
 
@@ -79,7 +79,10 @@ move.
   oldest pedal-sustained one, then the oldest held one. The stolen voice gets a 20 ms forced
   release (`engines/voice-manager.ts`). Knob changes reach scsynth as at most one merged
   `/n_set` per 16 ms (`engines/param-coalescer.ts`). Panic (`sc_stop_all`) is a CmdPeriod;
-  voices leave the rack only on their `/n_end`.
+  voices leave the rack only on their `/n_end`. Every CmdPeriod (Panic, or a `CmdPeriod.run`
+  in eval'd code) rebuilds the node tree, and on that rebuild (the session's `master` event)
+  every sustain pedal comes up (`engines/rack.ts`). The `allNotesOff` command releases every
+  voice and lifts every pedal too.
 - **Wavetables.** Node builds 8 single-cycle tables in server buffers (`/b_gen sine1`) once
   per scsynth: sine, triangle, sine+2nd, saw8, square32, saw32, formant, equal24. That is
   their order by brightness (spectral centroid), so brightness rises with `position`
@@ -89,7 +92,12 @@ move.
   `synth_load_sample`: WAV, RF64, AIFF, AIFC or FLAC, at most 10 minutes and 1 GiB. The
   header is checked first, the file is copied into `audio/samples/<sha256><ext>`, and scsynth
   reads the copy's channel 0 (`engines/samples.ts`, `engines/sample-bank.ts`). Each engine
-  remembers its sample.
+  remembers its sample. A new sample doesn't free the old buffer while a voice still reads it.
+  A voice counts as a reader from its `/s_new`, and scsynth's `/n_go` confirms it started;
+  from then on it holds the buffer until its `/n_end`. A voice with no `/n_go` within 3 s (a
+  `/s_new` scsynth failed) stops holding it (`VOICE_START_TIMEOUT_MS`). That is an expiry, not
+  a readiness check, and the one timer there: if the `/n_go` of a voice that did start is lost,
+  its old buffer can be freed under it and that voice goes silent.
 - **Granular pitch.** `GrainBuf` already applies the buffer's sample rate, so the grain rate
   is never multiplied by `BufRateScale`; only the scan `Phasor` uses it (`defs/granular.ts`).
   The sampler's `PlayBuf` does need `BufRateScale`, and has it.
@@ -114,8 +122,13 @@ labels each key with what your layout types there.
 | `Z` / `X` | octave down / up: −1 to 8, default 4, where `A` is C4 = MIDI 60. The strip's −/+ buttons do the same. The octave is saved (`qwertyOctave` in `settings.json`) |
 
 - **Velocity** is always 100. Velocity comes from a MIDI controller.
-- **Sustain** has no typing key. It comes from a MIDI pedal (CC64). The rack has one pedal
-  for every source, so a pedal-up from any input lifts it.
+- **Sustain** has no typing key. It comes from a MIDI pedal (CC64). Each source has its own
+  pedal, and a released note keeps sounding while any pedal is down, so a MIDI pedal-up never
+  lifts a pedal the MCP put down (`engines/voice-manager.ts`). Every MIDI input works the one
+  `midi` pedal, down while any played input holds its pedal down (`input/web-midi.ts`). A WS
+  `sustain` command that names no source works the `mcp` pedal (`main/control-server.ts`);
+  any other `sustain` without a source works the default pedal. A source let go
+  (`releaseSource`) lifts its own pedal, and Panic lifts every pedal (see Engines, Voices).
 - **Stuck-note safety.** Key auto-repeat is ignored. Every typing note is released when ⌘
   goes down (macOS drops the keyups of keys let go while ⌘ is held), when the window loses
   focus and when the page is hidden. A keyup is always honoured, wherever focus is.
@@ -203,6 +216,15 @@ one live engine store at a time. With no app running, the server boots its own h
 session in `run-mcp-<pid>/` when a tool needs SC. An app that speaks another protocol version
 is an error (`APP_PROTOCOL_MISMATCH`), never a reason to go headless beside it.
 
+**How the server ends** (`packages/mcp/src/process-exit.ts`). stdin ending or closing, SIGINT,
+SIGTERM, and stdout failing with EPIPE or ERR_STREAM_DESTROYED (the client is gone) are a clean
+end: the server flushes the engine store, disposes SC and exits 0. An uncaught exception or an
+unhandled rejection runs the same shutdown and exits 1, and so does a dispose that fails. A crash
+during the shutdown makes the code 1 but doesn't cut the shutdown short. One 15 s deadline
+(`SHUTDOWN_DEADLINE_MS`) bounds it all; past it the server exits 1, and a boot still in flight
+may leave its SC running, which the next MCP server's run-dir reaper stops. It logs to stderr
+only.
+
 The killer loop: `sc_play_and_capture { code, seconds }` evals sclang, records the result and
 returns the analysis (peak/RMS dB, pitch, spectral summary). Claude hears what it makes.
 
@@ -262,6 +284,13 @@ with the real, built MCP server (`scripts/app-smoke-mcp.mjs`).
   sclang as token-authenticated OSC to its own UDP port; eval code travels via a scratch
   file (no UDP size limit, no symbol-interning leak); results return over OSC. stdout is
   a display-only post stream.
+- **Eval replies:** `/usyn/eval` carries a status: 0 the code threw, 1 it ran, 2 it didn't
+  compile (`EVAL_REPLY_STATUS` in `sc-core/src/lang/eval-protocol.ts`, sent by
+  `bootstrap.ts`). A syntax error sets `EvalResult.syntaxError`. In the app, main posts
+  `[usyn] eval failed: …` for an eval that threw or got no answer, whoever ran it, the window
+  or the MCP (`packages/app/src/main/instrument-host.ts`): sclang posts nothing for those, and
+  that line is what badges the Code button. A syntax error isn't posted again, since sclang
+  posts its own `ERROR:` lines for it, so it counts once.
 - **CmdPeriod-safe:** control OSCdefs are `permanent`; the node tree respawns via
   `ServerTree` (`~usynSpawnTree` in `sc-core/src/lang/bootstrap.ts`, see the layout below).
   `stopAll` resolves once that rebuild is on the server.
@@ -282,6 +311,10 @@ with the real, built MCP server (`scripts/app-smoke-mcp.mjs`).
 
   So every voice runs before the master, and recordings carry the post-limiter mix. Voices
   are `/s_new`'d into their engine's group, and `/n_set` on the group retunes every voice.
+  The scope tap (`sc-core/src/server/scope-tap.ts`) counts as placed only once its own `/n_go`
+  comes, and as gone on any `/n_end` for its id (CmdPeriod, or its own `/n_free`). A
+  re-placed tap waits for the `/done` of a `/b_zero` on its ring, so the first frame after a
+  re-watch is never the old one.
   Node's own node ids are far above sclang's (4 clients × 2^26): ad-hoc nodes from
   1 000 000 000, voices from 1 500 000 000, never reused (`sc-core/src/server/allocators.ts`).
 - **Bufnums: Node uses 256–1023, never below 256.** sclang divides scsynth's 1024 buffers
@@ -291,7 +324,14 @@ with the real, built MCP server (`scripts/app-smoke-mcp.mjs`).
   `/usyn/ready` and takes its bufnums from `BufnumAllocator` (`BUFNUM_BASE = 256`,
   `allocators.ts`). A Node buffer below 256 would land on one sclang hands out, and sclang
   code that names a fixed bufnum of 256 or more lands on Node's. Buffers survive CmdPeriod,
-  so Node's allocator starts over only for a new scsynth, never on Panic. The wavetables take
+  so Node's bufnums start over only for a new scsynth, never on Panic. The session keeps one
+  set per scsynth (`ScSession.bufnums` in `sc-core/src/session.ts`, required on `RackPort`),
+  and each rack generation allocates in its own `view()` of it, so a rack that attaches after
+  another left can't take a bufnum still occupied. A bufnum goes back to the set only on
+  scsynth's `/done` for its `/b_free`; one never confirmed stays taken. A rack that detaches
+  while scsynth is still up `/b_free`s every block it holds (samples, wavetables, the scope
+  ring), so the release tails of the sample and wavetable voices it just let go are cut short
+  (`engines/rack.ts`). The wavetables take
   the first free block of 9 (8 tables and one guard bufnum that `VOsc` must never read;
   256–264 when nothing else has allocated yet), each sample load takes a fresh bufnum, and the
   scope ring takes one.
@@ -320,8 +360,23 @@ with the real, built MCP server (`scripts/app-smoke-mcp.mjs`).
   whose ping `/quit`s whatever already answers there and boots again. If its scsynth ends
   before the boot is done (its port was taken), sclang says so with `/usyn/bootfailed` and
   the boot fails at once, adopting nothing. One live session per run dir (`run/session.lock`);
-  the stale-pid reaping at boot kills a listed pid only while it still runs sclang or
-  scsynth.
+  the stale-pid reaping at boot kills a listed pid only while it still runs the sclang or
+  scsynth binary and started no later than `pids.json` was written (`killStalePids`,
+  `isOurScProcess` in `sc-core/src/session.ts`).
+- **Renderer crash** (`packages/app/src/main/ipc.ts`, `recoverWhenRendererGone`): main
+  releases the notes the window was playing, lifts the pedals it left down and centres the
+  bend. It stops sending to the dead frame, but keeps numbering events, so the new page's
+  snapshot covers what it missed, and reloads the window. Events flow again once the new page
+  starts navigating, and main logs `[usyn] the window's page is back: N events held back while
+  its renderer was gone, 0 sent to it`. At most 2 automatic reloads in 60 s; one more crash
+  asks with a Reload/Quit dialog (`main/reload-prompt.ts`). Nothing is reloaded after a clean
+  exit or once the app is quitting.
+- **Quit** (`packages/app/src/main/quit-sequence.ts`, `index.ts`): the first `will-quit` runs
+  the quit sequence (save settings, close the control server, dispose SC and flush the engine
+  store) under one 15 s deadline (`QUIT_DEADLINE_MS`). Past it the app exits anyway and logs
+  the step it cut. `quitOnce` holds any `will-quit` that comes while the sequence runs (a
+  second ⌘Q, another `app.quit()`), so none exits early. The crash dialog never cuts it short:
+  an answer given once the app is quitting does nothing.
 
 ## Security notes
 

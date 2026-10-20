@@ -90,7 +90,9 @@
  *                  denied and navigation away is cancelled; the renderer is
  *                  crashed holding a key, the pedal and a bend — main releases
  *                  them and reloads the window, which comes back Ready and
- *                  follows main again (a WS select, meter frames: #33); quit by
+ *                  follows main again (a WS select, meter frames: #33), and
+ *                  main's "page is back" line says it sent the dead frame
+ *                  nothing between the crash and the new page; quit by
  *                  app-instance.mjs's teardown, every pid it
  *                  recorded (the app, its tree, pids.json's SC) is gone with none
  *                  SIGKILLed, and the sclang and scsynth pids.json named are gone.
@@ -101,6 +103,10 @@
  * Every launch goes through scripts/app-instance.mjs — the same code the run-app
  * skill uses. drive and quit-mid-boot send their SIGTERM themselves, the moment
  * their check needs it; teardown's recording first would cost that moment.
+ * Every quit gets QUIT_DEADLINE_MS (20 s), past the app's own 15 s quit
+ * deadline: a quit that hangs exits by itself and logs the step it cut, and
+ * that line fails the scenario. Preset-bar clicks wait for the button to be
+ * shown and enabled (clickBarButton, app-smoke-presets.mjs).
  *
  * The SC launches boot real SuperCollider. No sound is heard: auto-boot's
  * notes (velocity 64, amp ≈ 0.15) play with the master at −90 dB. SC processes
