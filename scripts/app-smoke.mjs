@@ -188,6 +188,12 @@ const QUIT_MID_BOOT_LINE = '[usyn] quit while SC was booting; aborting the boot'
  * the session's own reply-driven ready, even one the host then refuses.
  */
 const SESSION_READY_LINE = '[usyn] SC session ready'
+/**
+ * Main logs it as a new page loads after a renderer crash (ipc.ts rendererBackLine):
+ * [1] the events it held back from the dead frame, [2] the sends that reached it anyway.
+ */
+const RENDERER_BACK_LINE =
+  /\[usyn\] the window's page is back: (\d+) events held back while its renderer was gone, (\d+) sent to it/g
 /** Musical typing's voice source (renderer input/use-musical-typing.ts). */
 const TYPING_SOURCE = 'typing'
 /** The header's session pill label at data-state "ready" (Header.tsx SESSION_LABELS). */
@@ -1554,6 +1560,20 @@ async function driveRendererCrash(instance) {
       return
     }
     instance.app = back
+    // Main logs, as the new page starts loading (did-start-navigation), what it held
+    // back from the dead frame since render-process-gone — and what it sent there anyway.
+    let backLine = null
+    for (const deadline = Date.now() + CALL_TIMEOUT_MS; backLine === null; await sleep(25)) {
+      backLine = [...(await appLog(instance)).matchAll(RENDERER_BACK_LINE)].at(-1) ?? null
+      if (Date.now() >= deadline) break
+    }
+    const heldBack = backLine ? Number(backLine[1]) : null
+    const sentWhileGone = backLine ? Number(backLine[2]) : null
+    driveCheck(
+      'auto-boot: between the crash (render-process-gone) and the new page (did-start-navigation) main sent the dead frame nothing — the events it held back were counted (#33 review)',
+      sentWhileGone === 0 && heldBack > 0,
+      backLine ? backLine[0] : 'no "the window\'s page is back" line in the app log',
+    )
     const page = await back.waitText(APP_TITLE, CALL_TIMEOUT_MS).catch(() => null)
     const pill = await waitFor(
       back,

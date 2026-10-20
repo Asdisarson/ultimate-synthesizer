@@ -57,6 +57,15 @@ export interface RendererNotes {
   rendererBack(): void
 }
 
+/**
+ * Logged (stderr) when a new page loads after a renderer crash: what main held
+ * back from the dead frame, and what it sent there anyway (always 0). app-smoke
+ * mirrors it.
+ */
+export function rendererBackLine(whileGone: { heldBack: number; sent: number }): string {
+  return `[usyn] the window's page is back: ${whileGone.heldBack} events held back while its renderer was gone, ${whileGone.sent} sent to it`
+}
+
 /** The ops a dying renderer can leave behind: a note, the pedal, the pitch wheel. */
 const TRACKED_OPS = new Set(['noteOn', 'sustain', 'bend'])
 
@@ -144,23 +153,42 @@ export function registerIpc(
   let seq = 0
   /** False from a renderer crash until its page loads again: nothing is sent to a dead frame. */
   let rendererLive = true
+  /**
+   * While the renderer is gone: the events held back, and the sends that reached
+   * the window anyway (none, by the guard) — logged when it comes back, so the
+   * app smoke can hold main to it (#33 review).
+   */
+  let whileGone: { heldBack: number; sent: number } | null = null
+  const send = (event: SequencedEvent) => {
+    const contents = getWindow()?.webContents
+    if (!contents) return
+    if (whileGone) whileGone.sent += 1
+    contents.send(IPC_EVENT_CHANNEL, event)
+  }
   ipcMain.handle(
     'sc:getSnapshot',
     (): UiSnapshot => ({ seq, ...host.snapshot(SNAPSHOT_POST_LINES) }),
   )
   host.on('event', (event) => {
     seq += 1
-    if (!rendererLive) return
-    const sequenced: SequencedEvent = { ...event, seq }
-    getWindow()?.webContents.send(IPC_EVENT_CHANNEL, sequenced)
+    if (!rendererLive) {
+      if (whileGone) whileGone.heldBack += 1
+      return
+    }
+    send({ ...event, seq })
   })
 
   return {
     rendererGone() {
       rendererLive = false
+      whileGone ??= { heldBack: 0, sent: 0 }
     },
     rendererBack() {
       rendererLive = true
+      if (whileGone) {
+        console.error(rendererBackLine(whileGone))
+        whileGone = null
+      }
     },
     async releaseAll() {
       host.watchScope(false)

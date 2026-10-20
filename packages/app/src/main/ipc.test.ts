@@ -22,7 +22,7 @@ vi.mock('electron', () => ({
   },
 }))
 
-const { registerIpc, recoverWhenRendererGone } = await import('./ipc.js')
+const { registerIpc, recoverWhenRendererGone, rendererBackLine } = await import('./ipc.js')
 type IpcHost = Parameters<typeof registerIpc>[0]
 
 class FakeHost extends TypedEmitter<{ event: (event: IpcEvent) => void }> {
@@ -406,6 +406,23 @@ describe('renderer-crash recovery (#23, #33)', () => {
     rendererNotes.rendererBack()
     host.trigger({ kind: 'post', line: 'after' })
     expect(send.mock.calls.map(([, event]) => (event as { seq: number }).seq)).toEqual([1, 4])
+  })
+
+  it('when the page is back, main logs what it held back from the dead frame and that it sent it nothing', () => {
+    const errors = vi.mocked(console.error)
+    rendererNotes.rendererGone()
+    host.trigger({ kind: 'post', line: 'to the dead frame' })
+    host.trigger({ kind: 'voices', voices: [] })
+    expect(send).not.toHaveBeenCalled()
+    rendererNotes.rendererBack()
+    expect(errors).toHaveBeenCalledWith(rendererBackLine({ heldBack: 2, sent: 0 }))
+    expect(rendererBackLine({ heldBack: 2, sent: 0 })).toBe(
+      "[usyn] the window's page is back: 2 events held back while its renderer was gone, 0 sent to it",
+    )
+    // A navigation with no crash before it logs nothing.
+    errors.mockClear()
+    rendererNotes.rendererBack()
+    expect(errors).not.toHaveBeenCalled()
   })
 
   it('on a crash: stops sending, releases its notes and reloads the window', () => {
