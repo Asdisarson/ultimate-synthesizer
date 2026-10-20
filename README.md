@@ -128,7 +128,9 @@ labels each key with what your layout types there.
   `midi` pedal, down while any played input holds its pedal down (`input/web-midi.ts`). A WS
   `sustain` command that names no source works the `mcp` pedal (`main/control-server.ts`);
   any other `sustain` without a source works the default pedal. A source let go
-  (`releaseSource`) lifts its own pedal, and Panic lifts every pedal (see Engines, Voices).
+  (`releaseSource`) lifts the pedal of the same name, and Panic lifts every pedal (see Engines,
+  Voices). MIDI notes play on per-input sources (`midi:1`…), so the shared `midi` pedal comes
+  up only through Web MIDI's own tracking (an unplug, CC121, a blur) or Panic.
 - **Stuck-note safety.** Key auto-repeat is ignored. Every typing note is released when ⌘
   goes down (macOS drops the keyups of keys let go while ⌘ is held), when the window loses
   focus and when the page is hidden. A keyup is always honoured, wherever focus is.
