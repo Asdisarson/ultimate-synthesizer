@@ -7,8 +7,11 @@ description: Use when a change to the ultimate-synthesizer Electron app (rendere
 
 Drive the **built** Electron app over CDP with `scripts/app-driver.mjs` (zero deps). Launch and
 teardown go through `scripts/app-instance.mjs`. Every run is **hermetic**: `USYN_APP_SUPPORT_DIR`
-gives the instance its own run dir, recordings, control lockfile, Electron userData (so its own
-single-instance lock and debug-port file), and an ephemeral control port. It runs beside the
+gives the instance its own run dir, recordings, control lockfile, `state.json`, `presets.json`,
+`settings.json`, Electron userData (so its own single-instance lock and debug-port file), and an
+ephemeral control port. Port leases are the one thing it shares with every other session: they
+stay in `~/Library/Caches/ultimate-synthesizer/port-leases`, so instances never share a scsynth
+port. It runs beside the
 user's app and never touches their files or their control port 47110.
 
 ## Quick check
@@ -17,8 +20,15 @@ user's app and never touches their files or their control port 47110.
 npm run build && npm run smoke:app
 ```
 
-Three hermetic launches, each through `app-instance.mjs`, torn down and checked that nothing is
-left:
+Four scenarios, one after another, each a hermetic launch through `app-instance.mjs` (presets
+relaunches once into its own dir), torn down and checked that nothing is left. Drive and
+auto-boot also spawn the real, built MCP server over stdio, pointed at the instance's dir, so it
+relays in app mode (`scripts/app-smoke-mcp.mjs`, #25). With SC off, `synth_select_engine fm`
+moves the rail and the panel, `synth_set_params` `fm.index` shows on the Index knob, and
+`synth_presets list` answers from the app's store. With SC up, `synth_play_notes` holding C4
+lights its key while it plays and clears it after, and with `capture` it is heard. Every MCP
+clause first checks that `sc_status` says `mode: "app"`, and the MCP server must never make a
+headless run dir in the instance's dir:
 - **drive** (`USYN_NO_AUTOBOOT=1`): waits for the page, checks the instrument shell (7 rail
   engines, knobs, keyboard strip), asserts `errors` is empty and that the control port isn't
   47110, writes `.run/screens/app-smoke.png`, exercises every driver command, checks every engine
@@ -121,8 +131,10 @@ Shell state doesn't persist between calls, so every command names the dir inline
      `.run/app/app.log`, and fails if the app quits during launch.
    - It never deletes `.run/app/run/pids.json`. Teardown reads that file to stop an
      sclang/scsynth that a crashed run left behind, so **tear a crashed instance down before you
-     relaunch into its dir**. Otherwise the new instance's first SC boot SIGKILLs every live pid
-     the old file lists, and it doesn't check what runs that pid.
+     relaunch into its dir**. Otherwise the new instance's first SC boot SIGKILLs what the old
+     file lists, with no report. It does check each pid first, as teardown does: it kills one
+     only if the pid still runs the `sclang` or `scsynth` binary and started no later than the
+     file was written (`killStalePids` in `packages/sc-core/src/session.ts`).
 3. Drive the app. Each call is `USYN_APP_SUPPORT_DIR=.run/app node scripts/app-driver.mjs <command>`:
 
 | Command | Does |
@@ -156,8 +168,8 @@ Shell state doesn't persist between calls, so every command names the dir inline
    - once the app is gone, re-reads `pids.json` and keeps only the pids that are still the
      sclang or scsynth it recorded (the check below). It removes the file when none are. A
      graceful quit has already removed it. After a crash, or a quit that fell back to SIGKILL,
-     the file would otherwise still name stopped pids. The next SC boot SIGKILLs every live pid
-     listed there, so it would hit whatever process reused one. The output says whether the file was removed or rewritten. A rewritten file
+     the file would otherwise still name stopped pids for the next SC boot to check and kill.
+     The output says whether the file was removed or rewritten. A rewritten file
      means an SC is still running, for example one written mid-boot after teardown read the
      file. Teardown names it as STILL ALIVE and exits 1.
 
@@ -190,9 +202,9 @@ Keep any test tone at amplitude ≤ 0.2 and quit SC — or the app — before yo
 | Launching with a bare `npx electron packages/app …` | no live-instance guard: a second launch into a live dir loses the single-instance lock, quits silently, and its teardown may hit another agent's app |
 | No `USYN_APP_SUPPORT_DIR` on driver calls | the driver falls back to port 9333, which is not your instance |
 | Fixed `--remote-debugging-port=9333` | another agent's app may own it; the driver refuses pages from other checkouts |
-| `npm run dev` | blank window — build, then launch |
+| `npm run dev` | it renders, but it is not a hermetic instance: no live-instance guard, the user's real support dir (their `state.json`, presets, lockfile), port 47110, and it boots SC on launch unless the user's setting is off. Build, then launch with `app-instance.mjs` |
 | `rm -rf .run/app` instead of teardown | deletes `pids.json`, so an SC a crashed run left behind is never stopped |
-| Relaunching into a crashed instance's dir without teardown | the new instance's SC boot SIGKILLs every live pid the old `pids.json` lists, without checking what runs it |
+| Relaunching into a crashed instance's dir without teardown | the new instance's SC boot SIGKILLs the old run's leftover SC with no report (it checks each pid's binary and start time first); teardown would stop it gracefully and say what survived |
 | `kill <app pid>` and walking away | nothing confirms the app's SC and helpers exited; `teardown` polls until they have |
 | `alert()` from a timer or event handler | the dialog opens with no driver connected; it can't be dismissed over CDP, so tear down |
 | Skipping teardown | open debug port + orphan Electron/SC processes |

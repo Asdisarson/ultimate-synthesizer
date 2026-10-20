@@ -14,9 +14,9 @@ the MCP boots its own headless SC session.
 
 | Package | What it is |
 |---|---|
-| `packages/sc-core` | The SC connection layer: sclang process supervision, OSC codec (hand-rolled), eval protocol, recording + WAV analysis, WS control protocol schemas |
-| `packages/mcp` | MCP server (stdio) — `sc_eval`, `sc_play_and_capture`, `sc_record`, `synth_play_notes`, `app_set_params`, … |
-| `packages/app` | Electron app: proof panel (eval box, post log, master volume, VU meters) + the WS control server the MCP connects to |
+| `packages/sc-core` | The SC connection layer: sclang process supervision, OSC codec (hand-rolled), eval protocol, recording + WAV and spectral analysis, WS control protocol schemas. Also the engines (`src/engines/`): catalog, SynthDefs, the rack and its voice manager, sample import, and the store for engine state and presets |
+| `packages/mcp` | MCP server (stdio): the `sc_*`, `app_*` and `synth_*` tools (see MCP below) |
+| `packages/app` | Electron app, the instrument: a header (session and storage pills, Boot/Quit SC, Panic, master fader and meters, Code and Settings buttons), the engine rail, the engine panel (presets, knobs, envelope view, macro row), the display-only keyboard strip, a live scope slot on large windows, and the Code drawer (eval box and post window). Graphite dark with azure accents, system font, 1280×800 minimum. Main runs the WS control server the MCP connects to |
 
 ## Requirements
 
@@ -29,13 +29,161 @@ the MCP boots its own headless SC session.
 ```bash
 npm install            # once
 npm run build          # tsc for libs + electron-vite for the app
+npm run build:libs     # tsc for sc-core + mcp only (what the MCP server runs)
 npm run dev            # launch the Electron app (dev, HMR)
 npm test               # unit tests (no SC needed)
 npm run test:integration  # real-SC integration suite (boots sclang+scsynth, makes sound)
 npm run smoke          # end-to-end MCP smoke test (spawns the MCP like Claude Code does)
 npm run smoke:app      # drives the built app over CDP beside your own instance (scripts/app-driver.mjs)
-npm run lint           # biome
+npm run lint           # biome (it doesn't check Markdown)
+npm run typecheck
 ```
+
+`npm run dev` uses your real support dir and, unless Settings says otherwise, boots SC on
+launch. To
+drive the app from an agent or a script, use the `run-app` skill
+(`.claude/skills/run-app/SKILL.md`): it launches the built app as a hermetic instance
+(`scripts/app-instance.mjs`) and drives it over CDP (`scripts/app-driver.mjs`), beside your own
+instance.
+
+Environment: `USYN_SCLANG` (sclang's path), `USYN_APP_SUPPORT_DIR` (a hermetic support dir;
+see Where state lives), `USYN_NO_AUTOBOOT=1` (don't boot SC on launch, whatever the setting
+says), and, for the smokes, `USYN_SMOKE_DEADLINE_MS` and `USYN_STORE_DEBOUNCE_MS` (honoured
+only in a hermetic instance).
+
+## Engines
+
+Seven engines, one active at a time (the rail, `synth_select_engine`). Notes held on the
+old engine ring out after a switch. The catalog, `packages/sc-core/src/engines/catalog.ts`,
+is the one description of every engine: the app's panels, the rack and the MCP tools all
+read it. A param id is the SynthDef control name, so `/n_set` on an engine's group retunes
+every voice. The SynthDef bodies are in `packages/sc-core/src/engines/defs/`. They use core
+UGens only, no sc3-plugins (D4).
+
+Every engine also has an envelope (`attack`, `decay`, `sustain`, `release`) and `level` (dB,
+−60 to +6). Pitch bend is ±2 semitones. Velocity sets the voice's `amp`, linear up to 0.3 at
+127. The mod wheel acts inside the SynthDef on the engine's macro target; the knob doesn't
+move.
+
+| Engine | SynthDef · voices · mod wheel | Params (besides envelope and level) | Factory presets |
+|---|---|---|---|
+| subtractive | `usyn-subtractive` · 16 · cutoff +4 oct | `shape` (saw → pulse), `pw`, `detune` (ct), `sub`, `noise`, `cutoff` (30 Hz–18 kHz), `res`, `envAmt` (−1–1, ×5 oct), `keyTrack` | Warm Pad, Acid Bass, Bright Lead |
+| fm | `usyn-fm` · 16 · index +8 | `ratio` (0.25–16), `feedback` (full knob = 0.95 rad), `index` (0–20), `indexEnv`, `modDecay` (0.01–10 s) | E-Piano, Bell, Growl Bass |
+| wavetable | `usyn-wavetable` · 16 · position +0.5 | `position`, `detune`, `cutoff`, `res`, `lfoRate` (0.01–20 Hz), `lfoDepth` | Morph Pad, Digital Pluck, Glass Lead |
+| additive | `usyn-additive` · 16 · tilt × (1 − mod) | `partials` (1–32), `stretch` (0–0.05), `tilt` (0–3; partial k at k^−tilt), `evenLevel`, `shimmer` | Organ, Hollow Clarinet, Shimmer Choir |
+| sampler | `usyn-sampler` · 16 · cutoff +4 oct | `root` (MIDI 24–96), `tune` (±24 st), `start` (read at note-on), `loop`, `cutoff`, `res` | Tape Voice, Looped Texture, Low Drone |
+| granular | `usyn-granular` · 8 · spray +0.5 | `position`, `root`, `density` (1–200/s), `size` (0.01–0.5 s), `scan` (−1–1 × real time), `spray`, `pitchJitter` (0–12 st), `spread` | Cloud, Frozen, Stutter |
+| physical | `usyn-phys-string` / `-bar` / `-tube`, picked per note by `model` · 16 · brightness +0.5 | `model` (String, Bar, Tube; read at note-on), `material` (bar), `breath` (tube), `noise`, `brightness`, `decayTime` (0.1–10 s), `damping` | Nylon Pluck (string), Marimba (bar), Breathy Flute (tube) |
+
+- **Voices.** At an engine's cap, a new note steals the oldest released voice first, then the
+  oldest pedal-sustained one, then the oldest held one. The stolen voice gets a 20 ms forced
+  release (`engines/voice-manager.ts`). Knob changes reach scsynth as at most one merged
+  `/n_set` per 16 ms (`engines/param-coalescer.ts`). Panic (`sc_stop_all`) is a CmdPeriod;
+  voices leave the rack only on their `/n_end`.
+- **Wavetables.** Node builds 8 single-cycle tables in server buffers (`/b_gen sine1`) once
+  per scsynth: sine, triangle, sine+2nd, saw8, square32, saw32, formant, equal24. That is
+  their order by brightness (spectral centroid), so brightness rises with `position`
+  (`engines/wavetables.ts`).
+- **Samples (sampler, granular).** The default is SuperCollider's bundled `a11wlk01.wav`.
+  Load your own by dropping a file on the sample area, with **Load sample…**, or with
+  `synth_load_sample`: WAV, RF64, AIFF, AIFC or FLAC, at most 10 minutes and 1 GiB. The
+  header is checked first, the file is copied into `audio/samples/<sha256><ext>`, and scsynth
+  reads the copy's channel 0 (`engines/samples.ts`, `engines/sample-bank.ts`). Each engine
+  remembers its sample.
+- **Granular pitch.** `GrainBuf` already applies the buffer's sample rate, so the grain rate
+  is never multiplied by `BufRateScale`; only the scan `Phasor` uses it (`defs/granular.ts`).
+  The sampler's `PlayBuf` does need `BufRateScale`, and has it.
+- **Physical.** The tube's pitch is capped at 600 Hz: its loop runs through
+  `LocalIn`/`LocalOut`, so one block is its shortest period. The string and the tube take
+  their loss filter's phase delay off the delay time, which keeps them in tune
+  (`defs/physical.ts`).
+
+## Playing
+
+### Musical typing
+
+The computer keyboard plays the active engine (`packages/app/src/renderer/src/input/`:
+`qwerty.ts` is the key map, `use-musical-typing.ts` the listeners). Keys are physical
+positions (`KeyboardEvent.code`), so the map is the same on every layout. The keyboard strip
+labels each key with what your layout types there.
+
+| Keys | Do |
+|---|---|
+| `A S D F G H J K L ;` | white keys, from C of the typing octave to the E above |
+| `W E` · `T Y U` · `O P` | black keys |
+| `Z` / `X` | octave down / up: −1 to 8, default 4, where `A` is C4 = MIDI 60. The strip's −/+ buttons do the same. The octave is saved (`qwertyOctave` in `settings.json`) |
+
+- **Velocity** is always 100. Velocity comes from a MIDI controller.
+- **Sustain** has no typing key. It comes from a MIDI pedal (CC64). The rack has one pedal
+  for every source, so a pedal-up from any input lifts it.
+- **Stuck-note safety.** Key auto-repeat is ignored. Every typing note is released when ⌘
+  goes down (macOS drops the keyups of keys let go while ⌘ is held), when the window loses
+  focus and when the page is hidden. A keyup is always honoured, wherever focus is.
+- **Where keys type instead of play:** text fields (the Code drawer's editor, the preset
+  name field) and anything inside `[data-typing-zone]`. A select, the fader and buttons keep
+  playing. A focused select gets neither a playing key nor a type-ahead letter, which would
+  load a preset.
+- **The Code drawer never takes focus.** Opening it leaves the keys playing until you click
+  into its editor. In the editor, ⌘↩ (or Ctrl+↩) runs the code, and Esc leaves the editor:
+  the drawer stays open and the keys play again. A second Esc closes the drawer. Esc closes
+  one layer at a time, the most recently opened first: a preset replace or delete confirm,
+  the settings popover, the drawer.
+- **The keyboard strip is display-only**, C2–C7. It lights the notes from every source (held
+  notes filled, pedal-sustained ones outlined), shows arrows for lit notes past either end,
+  and shows the MIDI input. Clicking or dragging on it plays nothing.
+
+### Web MIDI
+
+A MIDI controller plays the same engine through the same command channel
+(`input/web-midi.ts`, `input/midi-parse.ts`). By default every connected input plays, on
+every channel. The MIDI indicator on the strip picks one input instead, saved as `midiInput`
+in `settings.json`. Inputs can be plugged in and out while the app runs.
+
+- Note-on with velocity, note-off (and note-on at velocity 0), CC64 sustain (≥ 64 is down),
+  pitch bend and the CC1 mod wheel.
+- CC120, CC123 and CC124–127 release that input's notes only, never the MCP's. CC121 resets
+  that input's controllers: pedal up, bend centred, mod wheel at 0.
+- Unplugging an input, or picking another one, releases its notes, lifts its pedal and
+  centres its bend. A window blur or a hidden page does the same for every input.
+- **No SysEx, ever.** Electron grants the app's own page `midi` and no other permission, never
+  `midiSysex` (`packages/app/src/main/permissions.ts`). Main starts Chromium with
+  `--disable-features=BlockMidiByDefault`. With that feature on (it is in Electron 44), every
+  `requestMIDIAccess` call, `{ sysex: false }` included, reaches the permission handler as
+  `midiSysex`, so MIDI could only be granted together with SysEx.
+
+## Where state lives
+
+Everything is under `~/Library/Application Support/ultimate-synthesizer/`, or under
+`USYN_APP_SUPPORT_DIR` when that is set. The variable moves every dir below, for the app and
+the MCP server alike, and gives an app instance its own Electron `userData` and an
+ephemeral control port (`packages/app/src/main/app-paths.ts`, `packages/mcp/src/paths.ts`).
+
+| Path | What |
+|---|---|
+| `state.json` | the active engine, and each engine's last params, preset and sample. Shared by the app and headless MCP (`packages/sc-core/src/engines/store.ts`) |
+| `presets.json` | user presets. Factory presets live in the catalog, never on disk |
+| `settings.json` | app only: `autoBoot`, `midiInput`, `qwertyOctave` (`packages/app/src/main/settings-store.ts`) |
+| `run/` | the app's run dir: `control.json` (the lockfile, with the WS port and token), `session.lock`, `pids.json`, `bootstrap.scd`, `eval.scd`, `sclang_conf.yaml`, `sclang-home/` |
+| `run-mcp-<pid>/` | each headless MCP server's own run dir (#40). At startup an MCP server deletes the run dirs of MCP servers that are gone, after stopping the SC each one left running (`packages/mcp/src/run-dirs.ts`) |
+| `audio/` | scsynth's only file dir (`-P`): `recordings/` and `samples/` |
+
+The port leases live outside that tree, in `~/Library/Caches/ultimate-synthesizer/port-leases`
+(see Architecture notes); `USYN_APP_SUPPORT_DIR` doesn't move them.
+
+The stores write atomically, after a debounce, and flush on quit. A file that isn't JSON, or
+is of another version, is set aside as `<file>.corrupt-<ts>` (`util/json-file.ts`). When the
+engine store isn't saving, a pill beside the session pill says so, with what failed and where
+in its tooltip (`components/StoragePill.tsx`, #41):
+
+| Pill | Means |
+|---|---|
+| Not saving | the store could not open: nothing is saved this session |
+| Read-only | a file could not be read; it is left as it is, and changes stay in memory |
+| File set aside | a bad file was moved aside; saving works, but its presets are only in the copy the tooltip names |
+| Not saved | a save failed after launch; the store retries on the next change and at quit |
+
+There is no pill while saving works. It can't be focused, so it takes no keys from musical
+typing. The session pill beside it reads Off, Booting…, Ready or Crashed.
 
 ## MCP
 
@@ -43,30 +191,64 @@ The repo's `.mcp.json` registers the server for Claude Code sessions in this rep
 (build first: `npm run build`). To register globally:
 
 ```bash
-claude mcp add ultimate-synthesizer -- node /Users/cy/developer/ultimate-synthesizer/packages/mcp/dist/index.js
+claude mcp add ultimate-synthesizer -- node /Users/cy/Developer/ultimate-synthesizer/packages/mcp/dist/index.js
 ```
 
-The killer loop: `sc_play_and_capture { code, seconds }` — eval sclang, record the result,
-return peak/RMS/pitch analysis. Claude hears what it makes.
+**App mode or headless, decided on every tool call** (`packages/mcp/src/backend-manager.ts`).
+When the app's lockfile (`run/control.json`) names a live app that accepts a WS upgrade with
+its token, every tool relays through the app: Claude turns the knobs the user sees, the rail
+follows `synth_select_engine`, and `synth_play_notes` lights the keyboard strip. Before it
+relays, the MCP server shuts down anything it was running headless, so there is one SC and
+one live engine store at a time. With no app running, the server boots its own headless SC
+session in `run-mcp-<pid>/` when a tool needs SC. An app that speaks another protocol version
+is an error (`APP_PROTOCOL_MISMATCH`), never a reason to go headless beside it.
 
-The seven engines have their own tools, in app mode (the UI mirrors them) and headless:
-`synth_list_engines`, `synth_select_engine`, `synth_set_params` (`fm.index`-style keys,
-clamped), `synth_play_notes` (note names, C4 = MIDI 60; `capture: true` returns the
-analysis and spectrum), `synth_load_sample` (the sampler's own import: header-checked,
-copied into the audio dir) and `synth_presets` (list / load / save / delete / init). Only
-plays and sample loads boot SC. Headless mode keeps engine state and user presets in the
-same `state.json` / `presets.json` as the app (writes merge under the store's lock).
-`USYN_APP_SUPPORT_DIR` moves every dir the MCP server touches, as it does the app's.
+The killer loop: `sc_play_and_capture { code, seconds }` evals sclang, records the result and
+returns the analysis (peak/RMS dB, pitch, spectral summary). Claude hears what it makes.
+
+| Tool | Does | Boots SC |
+|---|---|---|
+| `sc_status` | mode (`app` / `headless`), session state, CPU, nodes, sample rate | never |
+| `sc_boot` | make sure a session is up (a no-op in app mode) | yes |
+| `sc_quit` | quit the headless session; refused in app mode (the app owns SC) | never |
+| `sc_eval` | run sclang code; returns the result or a structured error | yes |
+| `sc_stop_all` | CmdPeriod: frees every node; the node tree and master respawn | never |
+| `sc_set_volume` | master volume, −90 to +6 dB; the app's fader moves | yes |
+| `sc_record` | record the master output for 0.1–60 s, with analysis | yes |
+| `sc_play_and_capture` | eval, record, stop (unless `stopAfter: false`), analyze | yes |
+| `sc_analyze_wav` | analyze any WAV; pass `f0Hz` for harmonicity and even/odd balance | no SC needed |
+| `sc_post_log` | the tail of the post window (the one the app shows) | never |
+| `app_get_state` | the app's instrument state (app mode only) | never |
+| `app_set_params` | `masterVolumeDb` and `<engine>.<param>` keys (app mode only) | never |
+| `synth_list_engines` | every engine's params (ranges, units, current values), presets, which is active and playable | never |
+| `synth_select_engine` | make an engine the active one | never |
+| `synth_set_params` | `fm.index`-style keys, or bare ids with `engine`; values clamped, one bad key changes nothing | never |
+| `synth_play_notes` | a timed phrase (note names, C4 = MIDI 60, or numbers; up to 128 notes within 30 s), optionally on `engine`; `capture: true` records and analyzes it | yes |
+| `synth_load_sample` | load a sound file into sampler or granular by absolute path; `null` goes back to `a11wlk01.wav` | yes |
+| `synth_presets` | `list`, `load`, `save`, `delete`, `init`; shared with the app's preset bar | never |
+
+The `synth_*` tools that never boot SC work with SC off: engine choice, knobs and presets
+need no SC. Headless mode keeps engine state and user presets in the same `state.json` /
+`presets.json` as the app; writes merge under the store's lock. `USYN_APP_SUPPORT_DIR` moves
+every dir the MCP server touches, as it does the app's. `npm run smoke` drives the headless
+side, every engine included (`scripts/e2e-smoke.mjs`). `npm run smoke:app` drives the app side
+with the real, built MCP server (`scripts/app-smoke-mcp.mjs`).
 
 ## Manual E2E
 
-1. `npm run dev` → click **Boot SC** → type `{ SinOsc.ar(440, 0, 0.2) ! 2 }.play` → ⌘⏎ —
-   hear the tone, watch the VU meters move.
-2. With the app still running, open Claude Code in this repo and ask Claude to check
-   `sc_status` (expect `mode: "app"`), eval a chord, and set the volume — the app's
-   slider moves and its post log shows Claude's evals.
-3. Quit the app; `sc_status` now reports headless; `sc_play_and_capture` still works.
-4. After quitting everything: `pgrep -fl "sclang|scsynth"` shows nothing.
+1. `npm run dev`. SC boots on launch (Settings: "Boot SuperCollider on launch"; with it off,
+   click **Boot SC**) and the session pill reads Ready.
+2. Play `A S D F` on the computer keyboard: the strip lights the keys and the meters move.
+   `X` moves up an octave. Click another engine in the rail and play again.
+3. Open **Code**, click into the editor, type `{ SinOsc.ar(440, 0, 0.2) ! 2 }.play`, press
+   ⌘↩ and hear the tone. Esc, then play the keys again; Panic stops everything.
+4. With the app still running, open Claude Code in this repo and ask Claude to check
+   `sc_status` (expect `mode: "app"`), select the FM engine, set `fm.index`, and play a
+   chord with `synth_play_notes`. The rail, the Index knob and the strip follow, and the
+   post window shows Claude's evals.
+5. Quit the app; `sc_status` now reports headless; `sc_play_and_capture` and
+   `synth_play_notes` still work.
+6. After quitting everything: `pgrep -fl "sclang|scsynth"` shows nothing of yours.
 
 ## Architecture notes
 
@@ -77,10 +259,37 @@ same `state.json` / `presets.json` as the app (writes merge under the store's lo
   file (no UDP size limit, no symbol-interning leak); results return over OSC. stdout is
   a display-only post stream.
 - **CmdPeriod-safe:** control OSCdefs are `permanent`; the node tree respawns via
-  `ServerTree` — an `ENGINES` group after group 1 holding one group per engine (constant
-  ids from 999 990 000, `sc-core/src/server/layout.ts`), then the master chain (volume +
-  limiter + `SendPeakRMS` meters) at the root tail. `stopAll` resolves once that rebuild is
-  on the server.
+  `ServerTree` (`~usynSpawnTree` in `sc-core/src/lang/bootstrap.ts`, see the layout below).
+  `stopAll` resolves once that rebuild is on the server.
+- **Node/group layout** (`sc-core/src/server/layout.ts`), built on boot and after every
+  CmdPeriod:
+
+  ```
+  root 0
+  ├─ sclang's default groups (1 is the default target for eval'd synths)
+  ├─ ENGINES 999_990_000           right after group 1
+  │   ├─ subtractive 999_990_001   one child group per engine, in rail order
+  │   ├─ …
+  │   └─ physical    999_990_007
+  ├─ usyn-master                   root tail: volume, Limiter (0.99), SendPeakRMS meters
+  ├─ usyn-scope-tap 999_990_100    after the master, only while the window watches (#38)
+  └─ recorder                      Server.record adds it at the root tail, after the master
+  ```
+
+  So every voice runs before the master, and recordings carry the post-limiter mix. Voices
+  are `/s_new`'d into their engine's group, and `/n_set` on the group retunes every voice.
+  Node's own node ids are far above sclang's (4 clients × 2^26): ad-hoc nodes from
+  1 000 000 000, voices from 1 500 000 000, never reused (`sc-core/src/server/allocators.ts`).
+- **Bufnums: Node uses 256–1023, never below 256.** sclang divides scsynth's 1024 buffers
+  among `maxLogins` (4) clients, 256 each. sclang registers with scsynth first, during its
+  boot, so it is client 0 and its allocator hands out 0–255: every `Buffer.alloc` or
+  `Buffer.read` in eval'd code, and `Server.record`'s buffer. Node registers after
+  `/usyn/ready` and takes its bufnums from `BufnumAllocator` (`BUFNUM_BASE = 256`,
+  `allocators.ts`). A Node buffer below 256 would land on one sclang hands out, and sclang
+  code that names a fixed bufnum of 256 or more lands on Node's. Buffers survive CmdPeriod,
+  so Node's allocator starts over only for a new scsynth, never on Panic. On a fresh scsynth
+  the wavetables take 256–264 (8 tables and one guard bufnum `VOsc` must never read), each
+  sample load takes a fresh bufnum, and the scope ring takes one.
 - **Engine SynthDefs** are a generated NamedControl preamble (one control per catalog
   param) plus a hand-written body; the session installs them in one eval after
   `/usyn/ready`, then `/sync`s from Node before it reports ready. Failures are listed by
@@ -93,10 +302,16 @@ same `state.json` / `presets.json` as the app (writes merge under the store's lo
   `~/Library/Application Support/ultimate-synthesizer/run/control.json` is the source of
   truth. WS upgrades require the lockfile token and reject any browser `Origin`.
 - **Sessions side by side** (the app beside a headless MCP, two app instances, two test
-  runs): each session leases its scsynth port — a lock file per port in a per-user dir
-  under the temp dir, kept until the session is disposed (`sc-core/src/server/port-lease.ts`)
-  — so two sessions never pick one port, even while the first one's scsynth is still
-  starting. sclang boots only the scsynth it starts on that port: never `Server.boot`,
+  runs): each session leases its scsynth port, with a lock file per port kept until the
+  session is disposed (`sc-core/src/server/port-lease.ts`). So two sessions never pick one
+  port, even while the first one's scsynth is still starting. Every session of a user shares
+  one lease dir, `~/Library/Caches/ultimate-synthesizer/port-leases` (`~/.cache/…`
+  elsewhere), whatever its support dir, `TMPDIR` or `HOME`: the home dir comes from the user
+  database (`os.userInfo()`), not from the environment (#40). It is not in `/tmp`, where
+  another user could create the name first. The dir must be a real dir (no symlink), ours,
+  mode 0700, or every lease is refused; lease files are created exclusively, mode 0600. The
+  unit tests use a lease dir of their own (`tests/setup/test-port-lease-dir.ts`); `npm run
+  smoke` uses the real one. sclang boots only the scsynth it starts on that port: never `Server.boot`,
   whose ping `/quit`s whatever already answers there and boots again. If its scsynth ends
   before the boot is done (its port was taken), sclang says so with `/usyn/bootfailed` and
   the boot fails at once, adopting nothing. One live session per run dir (`run/session.lock`);
@@ -124,7 +339,7 @@ what is not:
   that token matches and the datagram comes from Node's own socket
   (`127.0.0.1:<nodePort>`, the OSCdef `srcID` filter). The token is drawn afresh on
   every boot, including crash reboots.
-- **sclang → Node.** Node accepts sclang's replies (`/usyn/ready|eval|master|recstarted|recdone|serverdied`)
+- **sclang → Node.** Node accepts sclang's replies (`/usyn/scsynthpid|ready|bootfailed|eval|master|recstarted|recdone|serverdied`)
   only from `127.0.0.1`, only from the port sclang proved it holds, and only with the
   current boot's token as the first argument. Replies and meters from scsynth are accepted
   from the scsynth address and port only. That check proves which socket sent a datagram,
@@ -346,9 +561,14 @@ carries only the linker's ad-hoc signature, scsynth ran that plugin's `load`.
 
 ## Roadmap
 
-Phased build: **P2** seven synthesis engines (subtractive, FM, wavetable, additive, sampler,
-granular, physical modeling) + an instrument-first UI — in progress on the wayfinder map
-[Seven synthesis engines + instrument-first UI](https://github.com/Asdisarson/ultimate-synthesizer/issues/1),
-integration branch `feat/seven-engines` → **P3** step sequencer/groovebox (NTP-timetag
-scheduling) → **P4** modular patch editor → **P5** live-code pane (CodeMirror), plus
-workstation views (server dashboard, node tree, buffer manager, scope) along the way.
+**P2**, the seven engines and the instrument-first UI described above, is built on the
+integration branch `feat/seven-engines` (wayfinder map
+[#1](https://github.com/Asdisarson/ultimate-synthesizer/issues/1)). Its last ticket,
+[#33](https://github.com/Asdisarson/ultimate-synthesizer/issues/33), runs the consolidated
+`/ship` and opens the PR to `main`.
+
+Next: **P3** step sequencer/groovebox (NTP-timetag scheduling) → **P4** modular patch editor
+→ **P5** live-code pane (CodeMirror; the Code drawer's editor is a plain text area today),
+plus workstation views (server dashboard, node tree, buffer manager) along the way. A live
+spectrum/scope landed in #38. It shows only when the window leaves room beside the panel
+(not at 1280×800), and not on Sampler and Granular.

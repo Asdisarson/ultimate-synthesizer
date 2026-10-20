@@ -5,6 +5,17 @@ SuperCollider workstation: Electron app + MCP server sharing one live instrument
 `packages/sc-core`. sclang eval = universal path (100% of SC); direct OSC to scsynth =
 knob fast path. Full architecture rationale in README.md.
 
+Where things are:
+- Engines: `packages/sc-core/src/engines/`. `catalog.ts` holds the seven engines' params,
+  macros and 21 factory presets (README, Engines); `defs/*.ts` are the SynthDef bodies;
+  `rack.ts` plays them; `voice-manager.ts` does polyphony and stealing; `store.ts` writes
+  `state.json` / `presets.json`.
+- Node tree and ids: `sc-core/src/server/layout.ts` (groups) and `server/allocators.ts`
+  (node ids, bufnums). The tree is built by `~usynSpawnTree` in `sc-core/src/lang/bootstrap.ts`.
+- Musical typing and Web MIDI: `packages/app/src/renderer/src/input/` (README, Playing).
+- MCP tools: `packages/mcp/src/tools.ts` (`sc_*`, `app_*`) and `synth-tools.ts` (`synth_*`);
+  app mode vs headless is decided per call in `backend-manager.ts`.
+
 ## Hard rules
 - **No `console.log` in `packages/mcp`** — stdout is the MCP transport; log to stderr
   (`console.error`). Biome enforces this.
@@ -23,6 +34,23 @@ knob fast path. Full architecture rationale in README.md.
     No OSC reply can say which process answers on a port, so nothing is sent there
     before that. Readiness itself still waits on `/status.reply`. Don't copy the
     pattern anywhere else.
+- **Node's bufnums are 256–1023, from `BufnumAllocator` only** (`server/allocators.ts`,
+  `BUFNUM_BASE`). sclang is scsynth's client 0 of `maxLogins` 4, so its own allocator owns
+  0–255 (`Buffer.alloc`/`read` in eval'd code, `Server.record`). Never hard-code a bufnum.
+  Buffers survive CmdPeriod: reset the allocator only for a new scsynth, and give a bufnum
+  back only after scsynth's `/done` for its `/b_free`. README, Architecture notes.
+- **Engine nodes go in the constant groups of `server/layout.ts`** (ENGINES 999_990_000, one
+  child per engine), with ids from `allocators.ts`. Voice ids are never reused.
+- **A param id is the SynthDef control name.** Never name a param after a reserved rack
+  control (`freq gate amp bend mod out pan buf tableBase numTables`, `RESERVED_CONTROLS`).
+- **Never multiply GrainBuf's rate by `BufRateScale`**: GrainBuf already applies the
+  buffer's sample rate (the #2 table was wrong; `defs/granular.ts`). PlayBuf does need it.
+- **Musical typing owns the keyboard.** Nothing may take focus on its own (the Code drawer
+  opens without focus), and a new control that takes letters must be a text field or sit
+  inside `[data-typing-zone]` (`input/use-musical-typing.ts`).
+- **Electron grants `midi` only, never `midiSysex`** (`main/permissions.ts`). Main needs
+  `--disable-features=BlockMidiByDefault` for that: with the feature on, plain MIDI is
+  requested as `midiSysex`.
 - **scsynth's files live in the audio dir only** (`<support dir>/audio/`, scsynth `-P`):
   any local user can write any bytes there through scsynth's open port, so never put code
   or config in it, and copy a file in before scsynth reads it (samples, incl. SC's bundled
@@ -47,6 +75,13 @@ knob fast path. Full architecture rationale in README.md.
   already answering on the port (another session's) and boots again. The bootstrap boots
   its own scsynth without it and reports `/usyn/bootfailed` if that one ends first; the
   session leases its scsynth port (`server/port-lease.ts`) so sessions never share one (#39).
+- Port leases: `~/Library/Caches/ultimate-synthesizer/port-leases`, one dir for every
+  session of the user, never moved by `USYN_APP_SUPPORT_DIR`, `TMPDIR` or `HOME` (#40). Tests
+  get their own (`tests/setup/test-port-lease-dir.ts`).
+- Run dirs: the app's is `<support dir>/run` (`control.json`, `session.lock`, `pids.json`);
+  each headless MCP server has its own `<support dir>/run-mcp-<pid>`, and an MCP server
+  deletes those of dead MCP servers at startup (`packages/mcp/src/run-dirs.ts`, #40). Engine
+  state, presets and `settings.json` sit in the support dir itself (README, Where state lives).
 
 ## Commands
 - `npm test` — unit suite, CI-safe, no SC
@@ -60,7 +95,11 @@ knob fast path. Full architecture rationale in README.md.
 ## MCP dogfooding
 `.mcp.json` registers the built server for sessions in this repo. After changing mcp or
 sc-core: `npm run build:libs` before relying on the tools. `sc_play_and_capture` is the
-hear-what-you-make loop.
+hear-what-you-make loop for sclang code; `synth_play_notes` with `capture: true` is the one
+for the engines. With the app running, every tool relays through it (app mode) and the UI
+mirrors the `synth_*` tools; otherwise the server boots its own headless SC when a tool
+needs it. Only `sc_boot`, `sc_eval`, `sc_set_volume`, `sc_record`, `sc_play_and_capture`,
+`synth_play_notes` and `synth_load_sample` boot SC. README, MCP.
 
 ## Agent skills
 
