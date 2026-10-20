@@ -175,6 +175,27 @@ describe('ScServer accepts packets only from the scsynth port', () => {
     await genuine
     expect(ended).toEqual([1_500_000_001])
   })
+
+  it('emits nodeGo for scsynth’s /n_go (a node started) — never for a forged one', async () => {
+    const started: number[] = []
+    const genuine = new Promise<void>((resolve) => {
+      server.on('nodeGo', (nodeId) => {
+        started.push(nodeId)
+        if (nodeId === 1_500_000_003) resolve()
+      })
+    })
+    stranger.send({ address: '/n_go', args: [1_500_000_002, 1, -1, -1, 0] }, { port: session.port })
+    setTimeout(
+      () =>
+        scsynth.send(
+          { address: '/n_go', args: [1_500_000_003, 1, -1, -1, 0] },
+          { port: session.port },
+        ),
+      20,
+    )
+    await genuine
+    expect(started).toEqual([1_500_000_003])
+  })
 })
 
 describe('ScServer.sync', () => {

@@ -397,6 +397,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#port = port
     port.on('state', this.#onState)
     port.on('nodeEnd', this.#onNodeEnd)
+    port.on('nodeGo', this.#onNodeGo)
     if (port.state === 'ready') this.#startGeneration()
   }
 
@@ -415,6 +416,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     if (!port) return
     port.off('state', this.#onState)
     port.off('nodeEnd', this.#onNodeEnd)
+    port.off('nodeGo', this.#onNodeGo)
     // Before #endGeneration: #readyPort() needs the generation still live.
     const running = this.#readyPort()
     if (running) this.#apply(this.#router.releaseAll())
@@ -795,7 +797,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
             mod: this.#mod,
           },
         )
-        this.#samples.voiceStarted(engine, intent.nodeId)
+        this.#samples.voiceSpawned(engine, intent.nodeId)
       }
     }
     this.#voiceEvents.request()
@@ -829,6 +831,10 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   #onNodeEnd = (nodeId: number): void => {
     this.#samples.nodeEnded(nodeId)
     if (this.#router.nodeEnded(nodeId) !== null) this.#voiceEvents.request()
+  }
+
+  #onNodeGo = (nodeId: number): void => {
+    this.#samples.nodeStarted(nodeId)
   }
 
   #startGeneration(): void {

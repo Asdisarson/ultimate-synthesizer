@@ -240,6 +240,21 @@ describe('sampler engine (real SC)', () => {
     expect(analysis.silent).toBe(false)
   })
 
+  it('scsynth confirms each voice it starts with /n_go, which the session forwards (#19)', async () => {
+    const started: number[] = []
+    const onGo = (nodeId: number) => started.push(nodeId)
+    session.on('nodeGo', onGo)
+    try {
+      const voice = rack.noteOn(A3, 64, 'n_go')
+      expect(voice).not.toBeNull()
+      await vi.waitFor(() => expect(started).toContain(voice), { timeout: 2000, interval: 10 })
+      rack.noteOff(A3, 'n_go')
+      await voicesUntil((voices) => voices.length === 0)
+    } finally {
+      session.off('nodeGo', onGo)
+    }
+  })
+
   // Last: it detaches the file's rack.
   it('a rack leaving the running scsynth frees every buffer it held; the next rack reuses them (#19)', async () => {
     const held = Object.values(rack.snapshot().samples).map((sample) => sample.bufnum)

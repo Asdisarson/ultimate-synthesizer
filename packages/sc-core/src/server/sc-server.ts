@@ -73,6 +73,8 @@ interface ScServerEvents {
   meter: (meter: MeterFrame) => void
   /** `/n_end`: a node ended and was freed (needs `/notify 1`). After CmdPeriod its parent is −1. */
   nodeEnd: (nodeId: number) => void
+  /** `/n_go`: a node was created and started (needs `/notify 1`); a `/s_new` that failed sends none. */
+  nodeGo: (nodeId: number) => void
 }
 
 /**
@@ -108,9 +110,10 @@ export class ScServer extends TypedEmitter<ScServerEvents> {
       if (isDecodedBundle(packet) || !this.#fromServer(from)) return
       if (packet.address === '/usyn/meter') {
         this.emit('meter', parseMeter(packet))
-      } else if (packet.address === '/n_end') {
+      } else if (packet.address === '/n_end' || packet.address === '/n_go') {
         const nodeId = packet.args[0]?.value
-        if (typeof nodeId === 'number') this.emit('nodeEnd', nodeId)
+        if (typeof nodeId !== 'number') return
+        this.emit(packet.address === '/n_end' ? 'nodeEnd' : 'nodeGo', nodeId)
       }
     }
     udp.on('message', this.#notificationListener)

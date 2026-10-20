@@ -38,9 +38,17 @@ export interface SampleGeneration {
 export interface SampleBankOptions {
   /** `/b_allocReadChannel` → `/done`. Default 60 s: a 10-minute sample is a big read. */
   readonly loadTimeoutMs?: number
+  /** How long a new voice may wait for its `/n_go` before it no longer counts as a reader. */
+  readonly voiceStartTimeoutMs?: number
 }
 
 export const SAMPLE_LOAD_TIMEOUT_MS = 60_000
+/**
+ * A `/s_new` scsynth `/fail`s (no node id in the reply) sends neither `/n_go`
+ * nor `/n_end`: past this, a voice that never started stops holding the
+ * buffer it would have read. A real `/n_go` comes within milliseconds.
+ */
+export const VOICE_START_TIMEOUT_MS = 3_000
 const FREE_TIMEOUT_MS = 10_000
 
 /**
@@ -59,6 +67,12 @@ const FREE_TIMEOUT_MS = 10_000
  * the allocator only after scsynth's `/done` for its `/b_free`: one whose free
  * failed or timed out stays reserved for the generation.
  *
+ * A voice reads its buffer from its `/s_new`, so it counts as a reader at
+ * once — but only until VOICE_START_TIMEOUT_MS passes without its `/n_go`
+ * (`nodeStarted`): a `/s_new` that failed must not pin a retired buffer for
+ * the generation. A started voice holds it until its `/n_end` (one lost
+ * `/n_end` still pins it until the generation ends).
+ *
  * Loads run one at a time, in order (`bufferCommand` is single-flight per
  * command + bufnum). A new scsynth generation starts with no buffers: the
  * owner calls `endGeneration` and loads again.
@@ -67,6 +81,7 @@ export class SampleBank {
   readonly engines: readonly EngineId[]
   readonly #onChange: () => void
   readonly #loadTimeoutMs: number
+  readonly #voiceStartTimeoutMs: number
   #gen: SampleGeneration | null = null
   #chain: Promise<unknown> = Promise.resolve()
   #current = new Map<EngineId, LoadedSample>()
@@ -78,11 +93,14 @@ export class SampleBank {
   #voiceBuf = new Map<number, number>()
   /** Replaced buffers → the voices still reading them. */
   #retired = new Map<number, Set<number>>()
+  /** Voices sent but not yet started (`/n_go`), each with its expiry. */
+  #unstarted = new Map<number, NodeJS.Timeout>()
 
   constructor(engines: readonly EngineId[], onChange: () => void, opts: SampleBankOptions = {}) {
     this.engines = engines
     this.#onChange = onChange
     this.#loadTimeoutMs = opts.loadTimeoutMs ?? SAMPLE_LOAD_TIMEOUT_MS
+    this.#voiceStartTimeoutMs = opts.voiceStartTimeoutMs ?? VOICE_START_TIMEOUT_MS
   }
 
   startGeneration(gen: SampleGeneration): void {
@@ -100,6 +118,8 @@ export class SampleBank {
     this.#missing.clear()
     this.#voiceBuf.clear()
     this.#retired.clear()
+    for (const timer of this.#unstarted.values()) clearTimeout(timer)
+    this.#unstarted.clear()
   }
 
   plays(engine: EngineId): boolean {
@@ -140,12 +160,34 @@ export class SampleBank {
     return sample ? { buf: sample.bufnum } : undefined
   }
 
-  voiceStarted(engine: EngineId, nodeId: number): void {
+  /** A voice of `engine` was just sent (`/s_new`): it reads the current buffer, once scsynth starts it. */
+  voiceSpawned(engine: EngineId, nodeId: number): void {
     const sample = this.#current.get(engine)
-    if (sample) this.#voiceBuf.set(nodeId, sample.bufnum)
+    if (!sample) return
+    this.#voiceBuf.set(nodeId, sample.bufnum)
+    const expiry = setTimeout(() => {
+      // Never started: its /s_new failed, or the reply was lost. It reads nothing.
+      this.#unstarted.delete(nodeId)
+      this.nodeEnded(nodeId)
+    }, this.#voiceStartTimeoutMs)
+    expiry.unref?.()
+    this.#unstarted.set(nodeId, expiry)
+  }
+
+  /** `/n_go`: scsynth started the node, so it holds its buffer until its `/n_end`. */
+  nodeStarted(nodeId: number): void {
+    const expiry = this.#unstarted.get(nodeId)
+    if (expiry === undefined) return
+    clearTimeout(expiry)
+    this.#unstarted.delete(nodeId)
   }
 
   nodeEnded(nodeId: number): void {
+    const expiry = this.#unstarted.get(nodeId)
+    if (expiry !== undefined) {
+      clearTimeout(expiry)
+      this.#unstarted.delete(nodeId)
+    }
     const bufnum = this.#voiceBuf.get(nodeId)
     if (bufnum === undefined) return
     this.#voiceBuf.delete(nodeId)

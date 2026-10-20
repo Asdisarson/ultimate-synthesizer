@@ -142,6 +142,8 @@ export interface ScSessionEvents {
    * generation sends none for the old one's nodes.
    */
   nodeEnd: (nodeId: number) => void
+  /** scsynth started a node (`/n_go`); a `/s_new` it `/fail`ed sends none (and no `/n_end`). */
+  nodeGo: (nodeId: number) => void
 }
 
 export function defaultAppSupportDir(): string {
@@ -865,6 +867,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     server.on('status', (status) => this.emit('status', status))
     server.on('meter', (meter) => this.emit('meter', meter))
     server.on('nodeEnd', (nodeId) => this.emit('nodeEnd', nodeId))
+    server.on('nodeGo', (nodeId) => this.emit('nodeGo', nodeId))
     try {
       await server.notify()
       await server.status()

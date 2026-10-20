@@ -127,6 +127,11 @@ class SamplePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   endNode(nodeId: number): void {
     this.emit('nodeEnd', nodeId)
   }
+
+  /** scsynth's `/n_go`: the node started. */
+  startNode(nodeId: number): void {
+    this.emit('nodeGo', nodeId)
+  }
 }
 
 let dir: string
@@ -475,6 +480,43 @@ describe('loadSample', () => {
       target: engineGroupId('sampler'),
       params: { buf: 256, root: 60, freq: 220 },
     })
+  })
+})
+
+describe('which voices hold a retired buffer (#19)', () => {
+  const START_TIMEOUT_MS = 60
+
+  it('a voice that never started (its /s_new failed: no /n_go) stops holding the old buffer after the bound', async () => {
+    const { rack, port } = sampling({ samples: { voiceStartTimeoutMs: START_TIMEOUT_MS } })
+    await playable(rack)
+    rack.noteOn(60, 100, 'kbd') // scsynth /fails it: no /n_go, no /n_end
+    await rack.loadSample(await fixture('tone.wav'))
+    expect(port.log()).not.toContain('/b_free 256')
+    await vi.waitFor(() => expect(port.log()).toContain('/b_free 256'), { timeout: 2000 })
+  })
+
+  it('a voice scsynth started (/n_go) holds it until its /n_end, however long that is', async () => {
+    const { rack, port } = sampling({ samples: { voiceStartTimeoutMs: START_TIMEOUT_MS } })
+    await playable(rack)
+    const held = rack.noteOn(60, 100, 'kbd') as number
+    port.startNode(held)
+    await rack.loadSample(await fixture('tone.wav'))
+    await new Promise((resolve) => setTimeout(resolve, START_TIMEOUT_MS * 4))
+    expect(port.log()).not.toContain('/b_free 256')
+    port.endNode(held)
+    await vi.waitFor(() => expect(port.log()).toContain('/b_free 256'))
+  })
+
+  it('a voice still waiting for its /n_go when the sample changes counts as a reader', async () => {
+    const { rack, port } = sampling({ samples: { voiceStartTimeoutMs: 10_000 } })
+    await playable(rack)
+    const pending = rack.noteOn(60, 100, 'kbd') as number
+    await rack.loadSample(await fixture('tone.wav'))
+    port.startNode(pending) // its /n_go arrives after the swap
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(port.log()).not.toContain('/b_free 256')
+    port.endNode(pending)
+    await vi.waitFor(() => expect(port.log()).toContain('/b_free 256'))
   })
 })
 
