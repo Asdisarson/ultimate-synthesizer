@@ -538,3 +538,30 @@ describe('ControlServer perform and clock methods (#58, 50.7)', () => {
     ws.close()
   })
 })
+
+describe('ControlServer stuck-note safety for live notes (#58)', () => {
+  it('a client that goes away releases the sources it pressed notes on — once each', async () => {
+    const ws = await connect({ token: server.token })
+    ws.send(JSON.stringify({ type: 'hello', token: server.token, version: PROTOCOL_VERSION }))
+    await request(ws, 'engine', { op: 'noteOn', note: 60, velocity: 90, source: 'mcp' })
+    await request(ws, 'engine', { op: 'noteOn', note: 64, velocity: 90, source: 'mcp' })
+    await request(ws, 'engine', { op: 'select', engine: 'fm' })
+    host.engine.mockClear()
+    ws.close()
+    await vi.waitFor(() =>
+      expect(host.engine).toHaveBeenCalledExactlyOnceWith(
+        { op: 'releaseSource', source: 'mcp' },
+        'mcp',
+      ),
+    )
+  })
+
+  it('a client that pressed no note releases nothing when it goes', async () => {
+    const ws = await connect({ token: server.token })
+    await request(ws, 'engine', { op: 'select', engine: 'fm' })
+    host.engine.mockClear()
+    ws.close()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(host.engine).not.toHaveBeenCalled()
+  })
+})

@@ -150,6 +150,18 @@ export class ControlServer {
     // Set by a bad hello. The socket is closing, but frames already on the wire
     // still arrive — none of them may run.
     let rejected = false
+    // The sources this client pressed live notes on (#58, `synth_note`): a client
+    // that goes away sends no note-off, so they are released then (stuck-note safety).
+    const noteSources = new Set<string>()
+    ws.on('close', () => {
+      for (const source of noteSources) {
+        host.engine({ op: 'releaseSource', source }, 'mcp').catch((err: unknown) => {
+          const reason = err instanceof Error ? err.message : String(err)
+          console.error(`[usyn] could not release a gone WS client's '${source}' notes: ${reason}`)
+        })
+      }
+      noteSources.clear()
+    })
     ws.on('message', async (raw) => {
       if (rejected) return
       let frame: unknown
@@ -185,6 +197,8 @@ export class ControlServer {
         return
       }
       const { id, method, params } = parsed.data
+      const source = method === 'engine' ? noteOnSource(params) : null
+      if (source !== null) noteSources.add(source)
       try {
         const result = await this.#dispatch(host, method, params)
         ws.send(JSON.stringify({ id, result }))
@@ -290,6 +304,13 @@ export class ControlServer {
       if (client.readyState === client.OPEN) client.send(frame)
     }
   }
+}
+
+/** The source of a `noteOn` engine command (recorded before the host runs it), else null. */
+function noteOnSource(params: unknown): string | null {
+  if (typeof params !== 'object' || params === null) return null
+  const cmd = params as { op?: unknown; source?: unknown }
+  return cmd.op === 'noteOn' && typeof cmd.source === 'string' ? cmd.source : null
 }
 
 /**
