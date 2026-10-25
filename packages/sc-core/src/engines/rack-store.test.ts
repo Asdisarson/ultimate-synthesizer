@@ -644,6 +644,40 @@ describe('the performance block is store-backed (#57, 50.3, 50.6)', () => {
   })
 })
 
+describe('no stuck note when a preset load or an engine switch flips the arp (#57)', () => {
+  it('a key held through a load that turns the arp on is released at its key-up', async () => {
+    const store = await openStore()
+    const { rack } = playing({ store })
+    await rack.execute({ op: 'presets', action: 'load', name: 'Warm Pad' })
+    rack.noteOn(60, 100, 'kbd')
+    expect(
+      rack.snapshot().voices.filter((voice) => voice.state === 'held' || voice.state === 'pending'),
+    ).toHaveLength(1)
+    await rack.execute({ op: 'presets', action: 'load', name: 'Acid Bass' })
+    rack.noteOff(60, 'kbd')
+    expect(
+      rack.snapshot().voices.filter((voice) => voice.state === 'held' || voice.state === 'pending'),
+    ).toEqual([])
+  })
+
+  it('a key held into the arp, then a switch to an engine whose arp is off: its key-up leaves nothing held or stepping', async () => {
+    vi.useFakeTimers()
+    const store = await openStore()
+    const { rack } = playing({ store })
+    rack.setArpSettings({ on: true })
+    rack.noteOn(60, 100, 'kbd')
+    rack.select('fm')
+    rack.noteOff(60, 'kbd')
+    const spawned = rack.snapshot().voices.length
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(
+      rack.snapshot().voices.filter((voice) => voice.state === 'held' || voice.state === 'pending'),
+    ).toEqual([])
+    // Nothing steps on: no voice spawned after the key-up.
+    expect(rack.snapshot().voices.length).toBeLessThanOrEqual(spawned)
+  })
+})
+
 describe('the clock’s settings are store-backed (#57, 50.5)', () => {
   it('the rack’s own clock starts at the stored tempo and source', async () => {
     await writeFile(
