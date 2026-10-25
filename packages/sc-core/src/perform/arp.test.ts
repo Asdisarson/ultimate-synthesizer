@@ -130,6 +130,21 @@ const notes = (player: FakePlayer) => player.ons().map((c) => c.note)
 const times = (player: FakePlayer) => player.ons().map((c) => c.at)
 
 describe('Arpeggiator: stepping on the clock (46.4, 46.6)', () => {
+  it('never plays a step again when the clock hands back a time it already played (#56 review)', () => {
+    const { arp, player, clock, time } = setup()
+    arp.keyDown('kbd', 60, v(60))
+    // A clock that sticks on one step whatever it is asked (float round trip
+    // at epoch-ms times): the pump must stop, not loop on it. Bounded, so a
+    // regression fails here instead of hanging the run.
+    let calls = 0
+    const stuck = { index: 1, beat: 0.25, timeMs: T0 + STEP }
+    ;(clock as { nextStep: PerformanceClock['nextStep'] }).nextStep = () =>
+      ++calls > 500 ? null : stuck
+    time.advanceTo(T0 + STEP)
+    expect(times(player)).toEqual([T0, T0 + STEP])
+    expect(calls).toBeLessThan(10)
+  })
+
   it('the first note after silence starts a step at once, a lead ahead, and re-anchors the internal grid there', () => {
     const { arp, player, clock } = setup()
     arp.keyDown('kbd', 60, v(60))

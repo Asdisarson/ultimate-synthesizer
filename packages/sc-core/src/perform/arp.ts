@@ -255,6 +255,9 @@ export class Arpeggiator {
         if (!this.#running) break
         const step = this.#nextStepAt(now)
         if (step === null || step > horizon) break
+        // A step must move on from the last one: should the clock ever hand
+        // back a time already played, stop here rather than play it forever.
+        if (this.#lastStepAt !== null && step <= this.#lastStepAt) break
         this.#play(step)
       }
       this.#sendOffs(horizon)
