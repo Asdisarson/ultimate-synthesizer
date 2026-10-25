@@ -3,6 +3,18 @@
  * renderer, main and the MCP share. The node-side runtime (the clock, the
  * scheduler) is in `sc-core/src/perform/`, on the main entry.
  */
+
+export {
+  CHORD_SHAPES,
+  type ChordScale,
+  type ChordShape,
+  type ChordVoicing,
+  chordSchema,
+  expandChord,
+  SPREAD_MAX,
+  USER_OFFSET_MAX,
+  USER_SHAPE_MAX,
+} from './chord.js'
 export {
   BEATS_PER_BAR,
   CLOCK_SOURCES,
@@ -46,6 +58,32 @@ export {
   type TickSample,
   tickMs,
 } from './follower.js'
+export {
+  applyScaleChordPatch,
+  DEFAULT_SCALE_CHORD_SETTINGS,
+  type LiveNoteOptions,
+  liveNotes,
+  type ScaleChordSettings,
+  type ScaleChordSettingsPatch,
+  scaleChordSettingsPatchSchema,
+  TRANSPOSE_MAX,
+  transposeSchema,
+} from './pipeline.js'
+export {
+  CHROMATIC_MASK,
+  degreeNote,
+  isChromatic,
+  maskFromSemitones,
+  noteDegree,
+  SCALE_MASKS,
+  SCALE_NAMES,
+  type Scale,
+  type ScaleName,
+  scaleMask,
+  scaleSchema,
+  scaleSemitones,
+  snapDown,
+} from './scale.js'
 export {
   BPM_MAX,
   BPM_MIN,
