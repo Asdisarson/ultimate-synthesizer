@@ -226,3 +226,47 @@ describe('arpStep: the step index walks the cycle', () => {
     expect(() => arpStep(GCE, 'up', 1, 0.5)).toThrow(RangeError)
   })
 })
+
+describe('every mode across 1-4 octaves (47.1, 47.2)', () => {
+  // C E G pressed G, C, E: every pass of `octaves` shifts the set by +12.
+  const base = [60, 64, 67]
+  const pressed = [67, 60, 64]
+  const up = (octaves: number) =>
+    Array.from({ length: octaves }, (_, o) => base.map((n) => n + 12 * o)).flat()
+  const back = (line: number[]) => [...line, ...line.slice(1, -1).reverse()]
+  const expected: Record<Exclude<ArpMode, 'random'>, (octaves: number) => number[][]> = {
+    up: (o) => up(o).map((n) => [n]),
+    down: (o) => [...up(o)].reverse().map((n) => [n]),
+    upDown: (o) => back(up(o)).map((n) => [n]),
+    downUp: (o) => back([...up(o)].reverse()).map((n) => [n]),
+    asPlayed: (o) =>
+      Array.from({ length: o }, (_, k) => pressed.map((n) => n + 12 * k))
+        .flat()
+        .map((n) => [n]),
+    chord: (o) => Array.from({ length: o }, (_, k) => base.map((n) => n + 12 * k)),
+  }
+  const modes = ARP_MODES.filter((mode) => mode !== 'random') as Exclude<ArpMode, 'random'>[]
+  const cases = modes.flatMap((mode) => [1, 2, 3, 4].map((octaves) => [mode, octaves] as const))
+
+  it.each(cases)('%s over %i octave(s): the whole cycle, then it repeats', (mode, octaves) => {
+    const cycle = expected[mode](octaves)
+    expect(notesOf(arpCycle(GCE, mode, octaves))).toEqual(cycle)
+    expect(run(GCE, mode, octaves, cycle.length * 2)).toEqual([...cycle, ...cycle])
+  })
+
+  it.each([1, 2, 3, 4])(
+    'random over %i octave(s): each pass draws from its own octave',
+    (octaves) => {
+      let r = 0
+      const rng = () => {
+        r = (r + 0.37) % 1
+        return r
+      }
+      for (let index = 0; index < 3 * octaves * 2; index++) {
+        const octave = Math.floor(index / 3) % octaves
+        const [step] = arpStep(GCE, 'random', octaves, index, rng)
+        expect(base.map((n) => n + 12 * octave)).toContain(step?.note)
+      }
+    },
+  )
+})
