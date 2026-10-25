@@ -310,6 +310,25 @@ describe('ControlServer engine method', () => {
     ws.close()
   })
 
+  it('answers bad params on a known method as EBADREQUEST naming the first issue, like a malformed frame', async () => {
+    const ws = await connect({ token: server.token })
+    for (const [method, params] of [
+      ['setVolume', { db: 99 }],
+      ['eval', { code: '' }],
+      ['record', { seconds: 'ten' }],
+      ['postLog', { lines: 0.5 }],
+    ] as const) {
+      const { error } = (await request(ws, method, params)) as {
+        error?: { code: string; message: string }
+      }
+      expect(error?.code, method).toBe('EBADREQUEST')
+      expect(error?.message, method).not.toMatch(/^\s*\[/)
+    }
+    expect(host.setVolume).not.toHaveBeenCalled()
+    expect(host.eval).not.toHaveBeenCalled()
+    ws.close()
+  })
+
   it('answers a command the host rejects with an error naming why', async () => {
     host.engine.mockRejectedValueOnce(new Error("engine 'fm' has no param 'wobble'"))
     const ws = await connect({ token: server.token })

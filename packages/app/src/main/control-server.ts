@@ -21,6 +21,7 @@ import {
   setVolumeParamsSchema,
 } from '@usyn/sc-core/protocol'
 import { type WebSocket, WebSocketServer } from 'ws'
+import { ZodError } from 'zod'
 import type { AppUiState, CommandOrigin, IpcEvent } from '../shared/ipc-contract.js'
 
 /** The narrow surface the control server needs — InstrumentHost satisfies it,
@@ -167,12 +168,12 @@ export class ControlServer {
         const result = await this.#dispatch(host, method, params)
         ws.send(JSON.stringify({ id, result }))
       } catch (err) {
-        ws.send(
-          JSON.stringify({
-            id,
-            error: { code: 'EFAILED', message: err instanceof Error ? err.message : String(err) },
-          }),
-        )
+        // Bad params on a known method are a bad request too, named like a malformed frame's.
+        const error =
+          err instanceof ZodError
+            ? { code: 'EBADREQUEST', message: err.issues[0]?.message ?? 'malformed request' }
+            : { code: 'EFAILED', message: err instanceof Error ? err.message : String(err) }
+        ws.send(JSON.stringify({ id, error }))
       }
     })
   }
