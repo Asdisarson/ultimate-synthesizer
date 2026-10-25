@@ -5,6 +5,12 @@ import { EnginePanel } from './components/EnginePanel.js'
 import { EngineRail } from './components/EngineRail.js'
 import { Header } from './components/Header.js'
 import { KeyboardStrip } from './components/KeyboardStrip.js'
+// PROTOTYPE (#51) — throwaway; lives on branch proto/perf-strip only.
+import {
+  ProtoStrip,
+  PrototypeSwitcher,
+  useProtoParams,
+} from './components/prototype/PrototypeSwitcher.js'
 import { ScopeSlot } from './components/ScopeSlot.js'
 import { handBackFocus, useDismissLayer } from './components/use-dismiss-layer.js'
 import { useMusicalTyping } from './input/use-musical-typing.js'
@@ -47,6 +53,8 @@ export function App() {
   const [codeOpen, setCodeOpen] = useState(false)
   const codeButton = useRef<HTMLButtonElement>(null)
   const drawer = useRef<HTMLElement>(null)
+  // PROTOTYPE (#51): ?proto=1&variant=A|B|C|none&demo=idle|running|midi-lost
+  const proto = useProtoParams()
 
   // The rail shows the engine main plays, so a switch made elsewhere (an MCP
   // select) moves it too; a click selects in main, which reports it at once.
@@ -114,7 +122,9 @@ export function App() {
           onLeaveEditor={() => codeButton.current?.focus()}
         />
       </div>
+      {proto.on && <ProtoStrip variant={proto.variant} demo={proto.demo} />}
       <KeyboardStrip octave={typingOctave} onOctave={inputActions.setOctave} />
+      {proto.on && <PrototypeSwitcher variant={proto.variant} demo={proto.demo} />}
     </div>
   )
 }

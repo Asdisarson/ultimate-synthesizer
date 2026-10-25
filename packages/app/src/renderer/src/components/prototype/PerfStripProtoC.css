@@ -1,0 +1,380 @@
+/*
+ * PROTOTYPE (#51) — throwaway; lives on branch proto/perf-strip only.
+ * Variant C, "Arp lane". Tokens from tokens.css only; one accent.
+ */
+
+.psc {
+  /* 56 px at an 800 px window, growing to 60 px by 1000 px. */
+  --psc-height: clamp(56px, calc(56px + (100vh - 800px) * 0.02), 60px);
+  --psc-pad: 5px;
+  --psc-gap: 4px;
+  /* Two lines fill the strip. */
+  --psc-ctl: calc((var(--psc-height) - 2 * var(--psc-pad) - var(--psc-gap)) / 2);
+  --knob-size: var(--psc-ctl);
+
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: stretch;
+  column-gap: var(--space-4);
+  box-sizing: border-box;
+  height: var(--psc-height);
+  padding: var(--psc-pad) var(--space-6) var(--psc-pad) var(--space-5);
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-1);
+  font-size: var(--text-xs);
+  min-width: 0;
+}
+
+.psc-stack {
+  display: grid;
+  grid-template-rows: var(--psc-ctl) var(--psc-ctl);
+  row-gap: var(--psc-gap);
+  align-content: center;
+  min-width: 0;
+}
+
+.psc-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: var(--psc-ctl);
+}
+
+.psc-cap {
+  flex: none;
+  width: 52px;
+  color: var(--text-tertiary);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+}
+
+/* ---------- Compact primitives ---------- */
+
+.psc-seg.segmented {
+  height: var(--psc-ctl);
+  padding: 1px;
+}
+
+.psc-seg .segment {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 7px;
+  font-size: var(--text-xs);
+}
+
+.psc-seg[data-dense="true"] .segment {
+  padding: 0 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.psc-select {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+.psc-select select {
+  height: var(--psc-ctl);
+  width: 80px;
+  padding: 0 16px 0 7px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-3);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  appearance: none;
+  cursor: default;
+}
+
+.psc-select[data-narrow="true"] select {
+  width: 50px;
+}
+
+.psc-select select:hover {
+  background: var(--surface-4);
+}
+
+/* A small down-caret, drawn with borders. */
+.psc-select::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 7px;
+  border-top: 4px solid var(--text-secondary);
+  border-inline: 3px solid transparent;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.psc-toggle {
+  display: inline-flex;
+  align-items: center;
+  height: var(--psc-ctl);
+  padding: 0 9px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-3);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  cursor: default;
+}
+
+.psc-toggle:hover {
+  background: var(--surface-4);
+  color: var(--text-primary);
+}
+
+.psc-toggle[data-on="true"] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+/* The arp switch is the one filled control on the strip. */
+.psc-arp-power[data-on="true"] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.psc-knob {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+.psc-knob-text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1;
+}
+
+.psc-knob-label {
+  color: var(--text-tertiary);
+  font-size: var(--text-2xs);
+}
+
+.psc-knob-value {
+  color: var(--text-primary);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Centre: the arp ---------- */
+
+.psc-arp {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  column-gap: var(--space-3);
+  min-width: 0;
+  padding-inline: var(--space-4);
+  border-inline: 1px solid var(--border-subtle);
+}
+
+.psc-lane-wrap {
+  position: relative;
+  min-width: 0;
+}
+
+.psc-lane {
+  display: grid;
+  gap: 3px;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.psc-step {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 3px 4px 4px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-xs);
+  background: var(--surface-inset);
+}
+
+/* Each beat's first step reads a touch stronger. */
+.psc-step[data-beat="true"] {
+  border-color: var(--border-default);
+}
+
+.psc-step-note {
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* Octave passes stack bottom-up: pass 1 at the bottom. */
+.psc-step-rows {
+  display: flex;
+  flex: 1;
+  flex-direction: column-reverse;
+  gap: 1px;
+  min-height: 0;
+}
+
+.psc-row {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  border-radius: 1px;
+  background: var(--surface-0);
+}
+
+/* The bar's length is the gate; an off-step's bar is nudged right by the swing. */
+.psc-bar {
+  border-radius: 1px;
+  background: var(--knob-track);
+}
+
+.psc-step[data-current="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.psc-step[data-current="true"] .psc-step-note {
+  color: var(--text-primary);
+}
+
+.psc-step[data-current="true"] .psc-bar {
+  background: var(--accent);
+}
+
+/* Arp off: the lane is a ghost of what it would play. */
+.psc[data-arp="off"] .psc-lane {
+  opacity: 0.35;
+}
+
+.psc-lane-note {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  pointer-events: none;
+}
+
+/* ---------- Right: tempo, clock, transpose ---------- */
+
+.psc-clock {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.psc-tempo {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  min-width: 78px;
+}
+
+.psc-bpm {
+  color: var(--text-primary);
+  font-size: calc(var(--text-xl) * 1.4);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  line-height: 1;
+}
+
+.psc-bpm-unit {
+  color: var(--text-tertiary);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+}
+
+.psc[data-lock="lost"] .psc-bpm {
+  color: var(--warn);
+}
+
+.psc-lock {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 52px;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.psc-lock-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-disabled);
+}
+
+.psc-lock[data-lock="locked"] .psc-lock-dot {
+  background: var(--ok);
+}
+
+.psc-lock[data-lock="waiting"] .psc-lock-dot {
+  background: var(--warn);
+}
+
+.psc-lock[data-lock="lost"] {
+  color: var(--danger-text);
+}
+
+.psc-lock[data-lock="lost"] .psc-lock-dot {
+  background: var(--danger);
+}
+
+.psc-beats {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.psc-beat {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  background: var(--meter-empty);
+}
+
+.psc-beat[data-lit="true"] {
+  background: var(--accent);
+}
+
+.psc-beat[data-lit="true"][data-down="true"] {
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.psc-transpose {
+  justify-items: start;
+}
+
+.psc-transpose .psc-cap {
+  display: flex;
+  align-items: flex-end;
+  width: auto;
+}
+
+.psc .stepper {
+  height: var(--psc-ctl);
+}
+
+.psc .stepper-button {
+  width: 20px;
+  font-size: var(--text-md);
+}
+
+.psc .stepper-value {
+  min-width: 32px;
+  font-size: var(--text-xs);
+}

@@ -1,0 +1,304 @@
+/* PROTOTYPE (#51) — throwaway; lives on branch proto/perf-strip only. */
+
+/* Variant B: a 32 px summary bar above the keyboard strip — columns line up with it
+   (rail-width caption column, then the pills). Panels float above; the bar never grows. */
+.pb-strip {
+  position: relative;
+  z-index: 25;
+  display: grid;
+  grid-template-columns: var(--rail-width) minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: var(--space-4);
+  height: 32px;
+  padding: 0 var(--space-4) 0 0;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-1);
+}
+
+.pb-caption {
+  padding-left: var(--space-5);
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+}
+
+.pb-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pb-anchor {
+  position: relative;
+  flex: none;
+}
+
+/* A pill: the .button look, rounded, with a quiet section label before its value. */
+.button.pb-pill {
+  gap: 6px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
+  font-size: var(--text-sm);
+}
+
+.pb-label {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+}
+
+.pb-value {
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.pb-value [data-off="true"] {
+  color: var(--text-tertiary);
+}
+
+.pb-tag {
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+}
+
+.pb-tag[data-lock] {
+  background: var(--surface-4);
+  color: var(--text-secondary);
+}
+
+.pb-tag[data-lock="locked"] {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.pb-tag[data-lock="lost"] {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+/* The arp's step window: eight dots, the current step in the accent. */
+.pb-steps {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.pb-step {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--meter-empty);
+}
+
+.pb-step[data-lit="true"] {
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+/* The beat flash: dim between beats, lit on the beat (120 BPM in the mock = 500 ms). */
+.pb-beat {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-disabled);
+}
+
+.pb-beat[data-flash="true"] {
+  background: var(--accent);
+  animation: pb-beat 500ms steps(1, end) infinite;
+}
+
+.pb-tag[data-lock="lost"] + .pb-beat[data-flash="true"],
+.pb-lock[data-lock="lost"] .pb-beat[data-flash="true"] {
+  background: var(--warn);
+}
+
+@keyframes pb-beat {
+  0% {
+    opacity: 1;
+  }
+  30% {
+    opacity: 0.55;
+  }
+}
+
+/* ---------- Section panels ---------- */
+
+.pb-panel {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  width: max-content;
+  min-width: 280px;
+  max-width: 420px;
+  padding: var(--space-4);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-float);
+}
+
+.pb-anchor[data-align="end"] .pb-panel {
+  right: 0;
+  left: auto;
+}
+
+.pb-panel-title {
+  font-size: var(--text-md);
+}
+
+.pb-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pb-row-label {
+  display: flex;
+  justify-content: space-between;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+}
+
+.pb-row-value {
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.pb-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.pb-segmented {
+  width: fit-content;
+}
+
+.pb-switches {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.pb-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.pb-switches .pb-steps {
+  margin-left: auto;
+}
+
+/* Root keys and chord shapes: a grid of pressable cells, the segment look. */
+.pb-grid {
+  display: grid;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-inset);
+}
+
+.pb-grid-12 {
+  grid-template-columns: repeat(12, minmax(26px, 1fr));
+}
+
+.pb-grid-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.pb-cell {
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.pb-cell:hover:not(:disabled):not([data-selected="true"]) {
+  color: var(--text-primary);
+}
+
+.pb-cell:disabled {
+  color: var(--text-disabled);
+}
+
+.pb-cell[data-selected="true"] {
+  background: var(--surface-4);
+  color: var(--text-primary);
+  box-shadow:
+    inset 0 -2px 0 var(--accent),
+    0 1px 2px rgb(0 0 0 / 0.35);
+}
+
+.pb-stepper-value {
+  min-width: 56px;
+}
+
+.pb-stepper-value[data-disabled="true"] {
+  color: var(--text-tertiary);
+}
+
+.pb-range {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+.pb-select {
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-3);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  cursor: default;
+}
+
+.pb-lock {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.pb-lock[data-lock="locked"] {
+  color: var(--ok);
+}
+
+.pb-lock[data-lock="lost"] {
+  color: var(--warn);
+}
+
+.pb-hint {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pb-beat[data-flash="true"] {
+    animation: none;
+  }
+}
