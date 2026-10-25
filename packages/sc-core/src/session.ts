@@ -440,6 +440,16 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
   }
 
   /**
+   * An OSC bundle scsynth runs at `timetag` (NTP), over the direct OSC fast
+   * path — split into several datagrams at the same timetag past the UDP
+   * ceiling. Returns the datagrams sent. The scheduler (perform/scheduler.ts)
+   * is the caller; a bundle cannot be recalled.
+   */
+  sendBundle(timetag: bigint, messages: readonly OscMessage[]): number {
+    return this.#readyServer().sendBundle(timetag, messages)
+  }
+
+  /**
    * An asynchronous buffer command over the direct OSC fast path, bufnum first
    * (`/b_alloc`, `/b_gen`, `/b_free`, …): resolves on scsynth's `/done`,
    * rejects with its reason on a `/fail` — and at once when scsynth goes away.

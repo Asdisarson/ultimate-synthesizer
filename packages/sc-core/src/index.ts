@@ -114,6 +114,7 @@ export {
   encodePacket,
   MAX_UDP_PACKET,
   OscSizeError,
+  splitBundle,
 } from './osc/encode.js'
 export { ntpTimetag, ntpToUnixMs } from './osc/timetag.js'
 export {
@@ -134,6 +135,15 @@ export {
 } from './osc/types.js'
 export { OscDecodeError, OscUdpPort } from './osc/udp.js'
 export {
+  type BundlePort,
+  LOOKAHEAD_MS,
+  MAX_SCHEDULED_BUNDLES,
+  type ScheduledBundle,
+  Scheduler,
+  type SchedulerOptions,
+  wallClockMs,
+} from './perform/scheduler.js'
+export {
   BlockAllocator,
   BUFNUM_BASE,
   BUFNUM_MAX,
@@ -152,10 +162,12 @@ export {
   type BufferInfo,
   DEFAULT_GROUP,
   type MeterFrame,
+  nSetMessage,
   parseMeter,
   parseStatusReply,
   ScServer,
   type ServerStatus,
+  sNewMessage,
 } from './server/sc-server.js'
 export {
   SCOPE_POLL_MS,
