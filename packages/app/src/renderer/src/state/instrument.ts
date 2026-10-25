@@ -31,6 +31,7 @@ import type {
   StorageNotice,
   UiSnapshot,
 } from '../../../shared/ipc-contract.js'
+import { type ArpStep, INITIAL_ARP_STEP, nextArpStep } from '../lib/perform-strip.js'
 import { shareEqual } from './share.js'
 
 /** The window's own value for one param, over main's. */
@@ -220,6 +221,8 @@ export const selectActiveEngine = (state: InstrumentState): EngineId => state.ac
 export const selectStatus = (state: InstrumentState): ServerStatus | null => state.status
 export const selectVoices = (state: InstrumentState): readonly RackVoice[] => state.voices
 export const selectStorage = (state: InstrumentState): StorageNotice | null => state.storage
+/** The active engine's performance block and the global transpose (50.9), as main reports them. */
+export const selectPerform = (state: InstrumentState): AppUiState['perform'] => state.app.perform
 
 /** The mod wheel, 0..1, as main holds it (0 before the snapshot). */
 export const selectMod = (state: InstrumentState): number => state.rack?.mod ?? 0
@@ -303,5 +306,24 @@ export function engineParamsSelector(
     lastLocal = state.local
     lastMerged = shareEqual(lastMerged, merged)
     return lastMerged
+  }
+}
+
+/**
+ * The arp's step window on the performance strip (47.10): it moves one dot on
+ * per new arp voice of the active engine. Stateful across calls (it counts
+ * steps), but a re-read of the same voices hands back the same object.
+ */
+export function arpStepSelector(): (state: InstrumentState) => ArpStep {
+  let last = INITIAL_ARP_STEP
+  let lastVoices: readonly RackVoice[] | undefined
+  let lastEngine: EngineId | undefined
+  return (state) => {
+    if (state.voices !== lastVoices || state.activeEngine !== lastEngine) {
+      lastVoices = state.voices
+      lastEngine = state.activeEngine
+      last = nextArpStep(last, state.voices, state.activeEngine)
+    }
+    return last
   }
 }

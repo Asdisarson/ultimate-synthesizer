@@ -10,6 +10,7 @@ import type {
 import {
   applyEvent,
   applySnapshot,
+  arpStepSelector,
   editParam,
   engineParamsSelector,
   INITIAL_INSTRUMENT_STATE,
@@ -24,6 +25,7 @@ import {
   selectApp,
   selectMod,
   selectParam,
+  selectPerform,
   selectStorage,
 } from './instrument.js'
 
@@ -527,5 +529,40 @@ describe('the perform event (#58, 50.9)', () => {
       performance: DEFAULT_PERFORMANCE,
       transpose: 0,
     })
+  })
+})
+
+describe('performance strip selectors (#60)', () => {
+  const arpVoice = (nodeId: number, note: number, engine: RackVoice['engine'] = 'subtractive') =>
+    ({ engine, nodeId, source: 'arp', note, state: 'held' }) satisfies RackVoice
+
+  it("selectPerform: the active engine's block and the transpose, as the perform event leaves them", () => {
+    const state = synced(10)
+    expect(selectPerform(state)).toBe(state.app.perform)
+    const arpOn = {
+      engine: 'subtractive' as const,
+      performance: { ...DEFAULT_PERFORMANCE, arp: { ...DEFAULT_PERFORMANCE.arp, on: true } },
+      transpose: -12,
+    }
+    const after = applyEvent(state, at(11, { kind: 'perform', perform: arpOn }))
+    expect(selectPerform(after)).toEqual(arpOn)
+  })
+
+  it('arpStepSelector: one dot on per new arp step of the active engine, stable in between', () => {
+    const steps = arpStepSelector()
+    let state = synced(10)
+    expect(steps(state).step).toBeNull()
+    state = applyEvent(state, at(11, { kind: 'voices', voices: [arpVoice(1, 60)] }))
+    const first = steps(state)
+    expect(first.step).toBe(0)
+    // Read again, or after a knob event: the same object.
+    expect(steps(state)).toBe(first)
+    state = applyEvent(state, at(12, cutoffIs(500)))
+    expect(steps(state)).toBe(first)
+    state = applyEvent(state, at(13, { kind: 'voices', voices: [arpVoice(2, 64)] }))
+    expect(steps(state).step).toBe(1)
+    // Another engine's arp voice is not this engine's step.
+    state = applyEvent(state, at(14, { kind: 'voices', voices: [arpVoice(3, 67, 'fm')] }))
+    expect(steps(state).step).toBeNull()
   })
 })

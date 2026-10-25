@@ -17,6 +17,7 @@ import type {
   EngineCommandInput,
   EngineId,
 } from '@usyn/sc-core/engines'
+import type { PerformParams, PerformState } from '@usyn/sc-core/protocol'
 import type {
   AppSettings,
   AppSettingsPatch,
@@ -71,6 +72,11 @@ export const usyn = {
     window.usyn.invoke('sc:clockFollow', update),
   /** Change the active engine's arp settings (#56). */
   setArp: (patch: ArpSettingsPatch): Promise<ArpSettings> => window.usyn.invoke('sc:setArp', patch),
+  /** Read or change the active engine's performance block and the global transpose (#58, 50.7). */
+  perform: (params: PerformParams): Promise<PerformState> =>
+    window.usyn.invoke('sc:perform', params),
+  /** One tap of tap tempo (46.3); the clock's state after it. */
+  tapClock: (): Promise<ClockState> => window.usyn.invoke('sc:tapClock'),
   /** The path of a dropped file, for `loadSample` ('' for one that is not on disk). */
   pathForFile: (file: File): string => window.usyn.pathForFile(file),
   onEvent: (callback: (event: SequencedEvent) => void): (() => void) =>
