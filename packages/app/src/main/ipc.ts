@@ -5,6 +5,12 @@ import {
   engineIdSchema,
   getEngine,
 } from '@usyn/sc-core/engines'
+import {
+  evalParamsSchema,
+  postLogParamsSchema,
+  recordParamsSchema,
+  setVolumeParamsSchema,
+} from '@usyn/sc-core/protocol'
 import type { BrowserWindow, RenderProcessGoneDetails } from 'electron'
 import { ipcMain } from 'electron'
 import {
@@ -114,12 +120,22 @@ export function registerIpc(
 
   ipcMain.handle('sc:boot', () => host.boot())
   ipcMain.handle('sc:quit', () => host.quit())
-  ipcMain.handle('sc:eval', (_event, code: string) => host.eval(code))
+  // Untrusted renderer input, checked with the WS path's schemas before the
+  // host runs (eval and record boot SC; a NaN volume or length passes a clamp).
+  ipcMain.handle('sc:eval', (_event, code: unknown) =>
+    host.eval(evalParamsSchema.parse({ code }).code),
+  )
   ipcMain.handle('sc:stopAll', () => host.stopAll())
-  ipcMain.handle('sc:setVolume', (_event, db: number) => host.setVolume(db))
-  ipcMain.handle('sc:record', (_event, seconds: number) => host.record(seconds))
+  ipcMain.handle('sc:setVolume', (_event, db: unknown) =>
+    host.setVolume(setVolumeParamsSchema.parse({ db }).db),
+  )
+  ipcMain.handle('sc:record', (_event, seconds: unknown) =>
+    host.record(recordParamsSchema.parse({ seconds }).seconds),
+  )
   ipcMain.handle('sc:getState', () => host.getState())
-  ipcMain.handle('sc:postLog', (_event, lines: number) => host.postLog(lines))
+  ipcMain.handle('sc:postLog', (_event, lines: unknown) =>
+    host.postLog(postLogParamsSchema.parse({ lines }).lines ?? 100),
+  )
   ipcMain.handle('sc:getSettings', () => settings.get())
   // The patch is untrusted renderer input — the store validates it.
   ipcMain.handle('sc:setSettings', (_event, patch: unknown) => settings.update(patch))

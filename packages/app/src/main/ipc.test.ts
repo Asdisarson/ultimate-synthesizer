@@ -139,6 +139,41 @@ describe('registerIpc', () => {
     expect(host.engine).not.toHaveBeenCalled()
   })
 
+  it('sc:eval, sc:setVolume, sc:record and sc:postLog check their (untrusted) args with the WS schemas before the host runs — nothing boots on a bad one', async () => {
+    const bad: [string, unknown][] = [
+      ['sc:eval', ''],
+      ['sc:eval', 42],
+      ['sc:setVolume', Number.NaN],
+      ['sc:setVolume', 12],
+      ['sc:setVolume', '-6'],
+      ['sc:record', Number.NaN],
+      ['sc:record', 600],
+      ['sc:postLog', 1.5],
+      ['sc:postLog', 5000],
+    ]
+    for (const [channel, arg] of bad) {
+      await expect(
+        Promise.resolve().then(() => handlers.get(channel)?.(RENDERER, arg)),
+        `${channel}(${String(arg)})`,
+      ).rejects.toThrow()
+    }
+    expect(host.eval).not.toHaveBeenCalled()
+    expect(host.setVolume).not.toHaveBeenCalled()
+    expect(host.record).not.toHaveBeenCalled()
+    expect(host.postLog).not.toHaveBeenCalled()
+  })
+
+  it('sc:eval, sc:setVolume, sc:record and sc:postLog hand a valid arg to the host as sent', async () => {
+    await handlers.get('sc:eval')?.(RENDERER, '1 + 1')
+    await handlers.get('sc:setVolume')?.(RENDERER, -90)
+    await handlers.get('sc:record')?.(RENDERER, 2)
+    await handlers.get('sc:postLog')?.(RENDERER, 200)
+    expect(host.eval).toHaveBeenCalledExactlyOnceWith('1 + 1')
+    expect(host.setVolume).toHaveBeenCalledExactlyOnceWith(-90)
+    expect(host.record).toHaveBeenCalledExactlyOnceWith(2)
+    expect(host.postLog).toHaveBeenCalledExactlyOnceWith(200)
+  })
+
   it('pushes host events — engine and voices included — to the window', () => {
     const events: IpcEvent[] = [
       { kind: 'engine', state: { activeEngine: 'fm' } as never },
