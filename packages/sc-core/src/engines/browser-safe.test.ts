@@ -71,6 +71,7 @@ describe('@usyn/sc-core/engines subpath', () => {
         'src/engines/commands.ts',
         // The performance layer's stage maths (#43) ride the same subpath.
         'src/engines/perform/index.ts',
+        'src/engines/perform/arp.ts',
         'src/engines/perform/follower.ts',
         'src/engines/perform/clock-schema.ts',
       ]),

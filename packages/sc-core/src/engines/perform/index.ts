@@ -5,6 +5,21 @@
  */
 
 export {
+  ARP_GATE_MAX,
+  ARP_GATE_MIN,
+  ARP_MODES,
+  ARP_OCTAVES_MAX,
+  type ArpMode,
+  type ArpNote,
+  type ArpSettings,
+  type ArpSettingsPatch,
+  applyArpPatch,
+  arpCycle,
+  arpSettingsPatchSchema,
+  arpStep,
+  DEFAULT_ARP_SETTINGS,
+} from './arp.js'
+export {
   CHORD_SHAPES,
   type ChordScale,
   type ChordShape,
