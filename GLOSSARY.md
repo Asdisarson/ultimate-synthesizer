@@ -30,6 +30,10 @@ _Avoid_: Sequence, pattern, live note
 The ordered stages a live note passes through between the engine command channel and the voice manager.
 _Avoid_: Chain, effects chain, processor
 
+**Transpose**:
+The note pipeline's first stage: a global shift of every live note by whole semitones (±24); phrases play as written.
+_Avoid_: Octave shift, pitch shift
+
 **Scale lock**:
 The stage that snaps notes to a key and scale.
 _Avoid_: Quantizer, key lock
