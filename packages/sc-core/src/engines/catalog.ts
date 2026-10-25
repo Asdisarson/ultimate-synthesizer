@@ -22,7 +22,7 @@ export type EngineId = (typeof ENGINE_IDS)[number]
 
 /**
  * Controls the rack sets on every voice itself (pitch, gate, velocity, wheels,
- * routing, buffers) — no engine param may reuse these names.
+ * routing, buffers, the glide time) — no engine param may reuse these names.
  */
 export const RESERVED_CONTROLS = [
   'freq',
@@ -35,6 +35,8 @@ export const RESERVED_CONTROLS = [
   'buf',
   'tableBase',
   'numTables',
+  'glide',
+  'glideFrom',
 ] as const
 
 /** Panel sections, in display order; an engine lists its params in this order. */

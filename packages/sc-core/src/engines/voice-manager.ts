@@ -23,8 +23,8 @@ export type VoiceState = 'pending' | 'held' | 'sustained' | 'released' | 'stolen
 /**
  * What the owner should send: `spawn` → `/s_new`, `release` → `/n_set nodeId
  * gate <gate>`, `retune` → `/n_set nodeId freq <note's Hz>` (legato, #49). A
- * spawn with `glideFrom` starts at that note's pitch and glides to its own
- * (`/s_new` at `glideFrom`, then `/n_set freq` to `note`). With `at` (wall-clock ms, perform/scheduler.ts) it goes out in
+ * spawn with `glideFrom` starts at that note's pitch and glides to its own.
+ * With `at` (wall-clock ms, perform/scheduler.ts) it goes out in
  * a bundle scsynth runs then; without, at once. Intents at the same `at` keep
  * their order (scsynth runs equal timetags in arrival order).
  */

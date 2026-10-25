@@ -9,6 +9,7 @@ import {
   controlPreamble,
   engineSynthDefs,
   GATE_LATCH,
+  GLIDE_LAG,
   INSTALL_REPLY_PREFIX,
   MAX_SYNTHDEF_BYTES,
   parseInstallReply,
@@ -18,6 +19,13 @@ import {
 const ALWAYS_RESERVED = ['freq', 'gate', 'amp', 'bend', 'mod', 'out', 'pan']
 /** The one preamble line that is more than a plain NamedControl. */
 const LATCHED_GATE = 'var gate = \\gate.kr(1) + Impulse.kr(0);'
+/**
+ * The other: the note's pitch, lagged by the glide time in the MIDI-note
+ * domain (49.3), starting at `glideFrom` (Hz) when the rack sets one.
+ */
+const GLIDE_CONTROLS = ['var glide = \\glide.kr(0);', 'var glideFrom = \\glideFrom.kr(0);']
+const LAGGED_FREQ =
+  'var freq = VarLag.kr(\\freq.kr(440).cpsmidi, glide, 0, \\lin, Select.kr(glideFrom > 0, [\\freq.kr(440).cpsmidi, glideFrom.cpsmidi])).midicps;'
 
 function balanced(code: string): boolean {
   const pairs: Record<string, string> = { ')': '(', '}': '{', ']': '[' }
@@ -63,7 +71,7 @@ describe('controlPreamble', () => {
   it('is var declarations only, so a body may still declare its own vars', () => {
     for (const engine of ENGINES) {
       for (const line of controlPreamble(engine).split('\n')) {
-        if (line === LATCHED_GATE) continue
+        if (line === LATCHED_GATE || line === LAGGED_FREQ) continue
         expect(line).toMatch(
           /^var [a-z][A-Za-z0-9]* = (\\[a-z][A-Za-z0-9]*\.kr\(-?[\d.e-]+\)|[\d.]+);$/,
         )
@@ -86,6 +94,24 @@ describe('controlPreamble', () => {
     },
   )
 
+  // Glide (#49): constant time, linear in semitones — a linear VarLag on the
+  // note number, back to Hz before the body sees it, so bend (applied in the
+  // bodies, on top of freq) is never lagged. A spawn that glides starts at
+  // `glideFrom`: VarLag's start, read once when the synth first runs — a
+  // `/n_set freq` in the same bundle as the `/s_new` lands before that, so it
+  // cannot glide a new voice (measured on scsynth 3.14.1).
+  it.each(ENGINES.map((engine) => [engine.id, engine] as const))(
+    '%s: declares glide, then hands the body freq lagged by it in the MIDI-note domain',
+    (_id, engine) => {
+      expect(`var freq = ${GLIDE_LAG};`).toBe(LAGGED_FREQ)
+      const lines = controlPreamble(engine).split('\n')
+      const controlsAt = GLIDE_CONTROLS.map((line) => lines.indexOf(line))
+      for (const at of controlsAt) expect(at).toBeGreaterThanOrEqual(0)
+      expect(lines.indexOf(LAGGED_FREQ)).toBeGreaterThan(Math.max(...controlsAt))
+      expect(lines.filter((line) => line.startsWith('var freq '))).toEqual([LAGGED_FREQ])
+    },
+  )
+
   it('refuses a param id that is not a plain sclang identifier', () => {
     const subtractive = getEngine('subtractive')
     const withParam = (id: string): EngineDef => ({
@@ -96,6 +122,8 @@ describe('controlPreamble', () => {
     expect(() => controlPreamble(withParam('Cutoff'))).toThrow(/Cutoff/)
     expect(() => controlPreamble(withParam('bad-id'))).toThrow(/bad-id/)
     expect(() => controlPreamble(withParam('freq'))).toThrow(/freq/)
+    expect(() => controlPreamble(withParam('glide'))).toThrow(/glide/)
+    expect(() => controlPreamble(withParam('glideFrom'))).toThrow(/glideFrom/)
   })
 })
 
@@ -115,6 +143,7 @@ describe('engineSynthDefs', () => {
       for (const p of getEngine(def.engine).params) expect(def.code).toContain(`\\${p.id}.kr(`)
       expect(def.code).toContain('doneAction: 2')
       expect(def.code).toContain(LATCHED_GATE)
+      expect(def.code).toContain(LAGGED_FREQ)
       expect(def.code).toMatch(word('bend'))
       expect(def.code).toMatch(word('mod'))
       expect(def.code).not.toContain('${')

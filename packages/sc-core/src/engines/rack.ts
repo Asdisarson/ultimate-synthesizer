@@ -870,10 +870,9 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
    * timed ones go out now as one bundle per time, in intent order.
    *
    * A retune (legato) is a `/n_set freq` on its own node, never the coalesced
-   * group path: it is a note, not a knob. A spawn with `glideFrom` starts at
-   * that note's pitch and is set to its own right after, in the same bundle
-   * when timed: the SynthDef's lag starts from the `/s_new` value and glides
-   * from there (synthdefs.ts, glide).
+   * group path: it is a note, not a knob. A spawn with `glideFrom` sends that
+   * note's pitch as the `glideFrom` control, where the voice's glide starts
+   * (synthdefs.ts, GLIDE_LAG).
    */
   #apply(intents: readonly VoiceIntent[]): void {
     const port = this.#readyPort()
@@ -896,12 +895,9 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         const engine = intent.engine as EngineId
         const def = synthDefFor(getEngine(engine), this.#params[engine])
         const group = engineGroupId(engine)
-        const params = this.#spawnParams(engine, intent.glideFrom ?? intent.note, intent.velocity)
+        const params = this.#spawnParams(engine, intent.note, intent.velocity, intent.glideFrom)
         if (intent.at === undefined) port.sNew(def, intent.nodeId, ADD_TO_TAIL, group, params)
         else queue(bundles, intent.at, sNewMessage(def, intent.nodeId, ADD_TO_TAIL, group, params))
-        if (intent.glideFrom !== undefined) {
-          nSet(intent.at, intent.nodeId, { freq: midiToFreq(intent.note) })
-        }
         this.#samples.voiceSpawned(engine, intent.nodeId)
       }
       for (const [at, messages] of bundles) scheduler.at(at, messages)
@@ -911,9 +907,14 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
 
   /**
    * A new voice's controls: the engine's current params, its voice controls,
-   * pitch, amp, glide and the wheels.
+   * pitch, amp, glide (from `glideFrom`'s pitch; 0 = from its own) and the wheels.
    */
-  #spawnParams(engine: EngineId, note: number, velocity: number): Record<string, number> {
+  #spawnParams(
+    engine: EngineId,
+    note: number,
+    velocity: number,
+    glideFrom?: number,
+  ): Record<string, number> {
     return {
       ...this.#params[engine],
       ...this.#voiceControls.get(engine),
@@ -921,6 +922,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       freq: midiToFreq(note),
       amp: velocityToAmp(velocity),
       glide: this.#voiceModes[engine].glide,
+      glideFrom: glideFrom === undefined ? 0 : midiToFreq(glideFrom),
       bend: this.#bend,
       mod: this.#mod,
     }

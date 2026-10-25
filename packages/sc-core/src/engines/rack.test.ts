@@ -268,6 +268,7 @@ describe('EngineRack: attach', () => {
           freq: 220,
           amp: MAX_VOICE_AMP,
           glide: 0,
+          glideFrom: 0,
           bend: 0,
           mod: 0,
         },
@@ -1441,15 +1442,15 @@ describe('EngineRack: voice modes and glide (#53)', () => {
     ])
   })
 
-  it('with glide on, a new voice starts at the last note’s pitch and is set to its own at once', () => {
+  it('with glide on, a new voice is told the last note’s pitch to glide from; without, glideFrom is 0', () => {
     const { rack, port } = playing()
-    rack.setVoiceModeSettings({ glide: 0.3 })
     rack.noteOn(C4, 100, 'kbd')
+    rack.setVoiceModeSettings({ glide: 0.3 })
     rack.noteOn(E4, 100, 'kbd')
-    const sent = port.sent.slice(-2)
-    expect(sent[0]).toMatchObject({ op: '/s_new', nodeId: 1001 })
-    expect(sent[0]?.params.freq).toBe(midiToFreq(C4))
-    expect(sent[1]).toEqual({ op: '/n_set', nodeId: 1001, params: { freq: midiToFreq(E4) } })
+    expect(port.spawns().map((s) => [s.params.freq, s.params.glideFrom])).toEqual([
+      [midiToFreq(C4), 0],
+      [midiToFreq(E4), midiToFreq(C4)],
+    ])
   })
 
   it('scheduled: a legato retune and a gliding spawn go out in the bundle at their time', () => {
@@ -1466,8 +1467,10 @@ describe('EngineRack: voice modes and glide (#53)', () => {
     rack.scheduleNoteOn('subtractive', C4, 100, 'arp', T + 200)
     const last = port.bundles.at(-1)
     expect(last?.timetag).toBe(ntpTimetag(T + 200))
-    expect(last?.messages.map((message) => message.address)).toEqual(['/s_new', '/n_set'])
-    expect(last?.messages[1]).toEqual(nSetMessage(1001, { freq: midiToFreq(C4) }))
+    expect(last?.messages.map((message) => message.address)).toEqual(['/s_new'])
+    expect(port.spawns()).toEqual([])
+    const args = last?.messages[0]?.args ?? []
+    expect(args[args.indexOf('glideFrom') + 1]).toBeCloseTo(midiToFreq(E4), 3)
     // Immediate: only the glide knob on the group. The mode change's release of
     // the pending voice is scheduled at its start, like any send to it.
     expect(port.sent).toEqual([{ op: '/n_set', nodeId: GROUP.subtractive, params: { glide: 0.1 } }])
