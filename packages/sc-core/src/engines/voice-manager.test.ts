@@ -505,6 +505,70 @@ describe('VoiceManager: scheduled voices (#54)', () => {
     })
   })
 
+  describe('CmdPeriod with notes still being scheduled (#54 review)', () => {
+    it('drops only the voices sent before the CmdPeriod began: one sent after its /clearSched survives', () => {
+      const vm = fm()
+      vm.noteOn('arp', 60, 0.5, 1_000) // queued before the CmdPeriod: /clearSched drops it
+      vm.cmdPeriod()
+      vm.noteOn('arp', 62, 0.5, 1_100) // sent after, before the tree is back: it will play
+      expect(vm.dropUnstarted()).toBe(true)
+      expect(states(vm)).toEqual([[1001, 'pending']])
+      expect(vm.nodeStarted(1001)).toBe(true)
+      expect(vm.noteOff('arp', 62)).toEqual([release(1001)])
+    })
+
+    it('without a CmdPeriod mark (a tree built at boot), every unstarted voice goes, as before', () => {
+      const vm = fm()
+      vm.noteOn('arp', 60, 0.5, 1_000)
+      expect(vm.dropUnstarted()).toBe(true)
+      expect(vm.voices()).toEqual([])
+    })
+
+    it('the mark is used once: the next tree rebuild without a CmdPeriod drops everything unstarted', () => {
+      const vm = fm()
+      vm.cmdPeriod()
+      vm.noteOn('arp', 60, 0.5, 1_000)
+      expect(vm.dropUnstarted()).toBe(false)
+      expect(vm.dropUnstarted()).toBe(true)
+    })
+
+    it('a dropped voice that starts after all (the race at the boundary) is released at once by reclaim', () => {
+      const vm = fm()
+      vm.noteOn('arp', 60, 0.5, 1_000)
+      vm.cmdPeriod()
+      vm.dropUnstarted()
+      expect(vm.nodeStarted(1000)).toBe(false)
+      expect(vm.reclaim(1000)).toEqual([steal(1000)])
+      expect(vm.reclaim(1000)).toEqual([])
+      expect(vm.reclaim(4242)).toEqual([])
+      expect(vm.voices()).toEqual([])
+    })
+
+    it('reset forgets the CmdPeriod mark and the dropped ids', () => {
+      const vm = fm()
+      vm.noteOn('arp', 60, 0.5, 1_000)
+      vm.dropUnstarted()
+      vm.cmdPeriod()
+      vm.reset()
+      expect(vm.reclaim(1000)).toEqual([])
+      vm.noteOn('arp', 62, 0.5, 1_000)
+      expect(vm.dropUnstarted()).toBe(true)
+    })
+
+    it('the router marks and reclaims in every engine', () => {
+      const r = new VoiceRouter({
+        maxVoices: { fm: 2, granular: 2 },
+        nodeIds: new MonotonicAllocator(1000, 9999),
+      })
+      r.noteOn('granular', 'arp', 60, 0.5, 1_000)
+      r.cmdPeriod()
+      r.noteOn('fm', 'arp', 62, 0.5, 1_100)
+      expect(r.dropUnstarted()).toBe(true)
+      expect(r.voices('fm')).toHaveLength(1)
+      expect(r.reclaim(1000)).toEqual([steal(1000, 'granular')])
+    })
+  })
+
   describe('a spawn that never went out (#54 review)', () => {
     it('abandon forgets the voice everywhere: not counted, not owned, not the mono voice', () => {
       const vm = fm(1)

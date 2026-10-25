@@ -458,6 +458,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     port.on('nodeEnd', this.#onNodeEnd)
     port.on('nodeGo', this.#onNodeGo)
     port.on('master', this.#onMaster)
+    port.on('cmdPeriod', this.#onCmdPeriod)
     if (port.state === 'ready') this.#startGeneration()
   }
 
@@ -478,6 +479,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     port.off('nodeEnd', this.#onNodeEnd)
     port.off('nodeGo', this.#onNodeGo)
     port.off('master', this.#onMaster)
+    port.off('cmdPeriod', this.#onCmdPeriod)
     // Before #endGeneration: #readyPort() needs the generation still live.
     const running = this.#readyPort()
     if (running) this.#apply(this.#router.releaseAll())
@@ -1086,7 +1088,18 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
 
   #onNodeGo = (nodeId: number): void => {
     this.#samples.nodeStarted(nodeId)
-    if (this.#router.nodeStarted(nodeId) !== null) this.#voiceEvents.request()
+    if (this.#router.nodeStarted(nodeId) !== null) {
+      this.#voiceEvents.request()
+      return
+    }
+    // A voice the last tree rebuild dropped started after all: end it (VoiceManager.reclaim).
+    const reclaimed = this.#router.reclaim(nodeId)
+    if (reclaimed.length > 0) this.#apply(reclaimed)
+  }
+
+  /** A CmdPeriod began: the voices scheduled so far are the ones its `/clearSched` drops (#54 review). */
+  #onCmdPeriod = (): void => {
+    this.#router.cmdPeriod()
   }
 
   /**
@@ -1094,9 +1107,10 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
    * (the app's button, `sc_stop`) and any `CmdPeriod.run` an eval sends. CmdPeriod
    * freed every voice, so the pedals come up with nothing to release: a pedal
    * left down would sustain every note after the Panic (#33 review, M1). Its
-   * `/clearSched` dropped every scheduled `/s_new`, so the voices that never
-   * started are forgotten (no `/n_go` or `/n_end` will come for them); the
-   * started ones leave on their `/n_end` as before (#54).
+   * `/clearSched` dropped every scheduled `/s_new` queued when it began, so
+   * those voices that never started are forgotten (no `/n_go` or `/n_end` will
+   * come for them) — but not one scheduled after it began (`cmdPeriod`), which
+   * still plays; the started ones leave on their `/n_end` as before (#54).
    */
   #onMaster = (): void => {
     if (this.#router.dropUnstarted()) this.#voiceEvents.request()

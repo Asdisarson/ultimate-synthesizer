@@ -171,6 +171,10 @@ export class VoiceManager {
   #keys: HeldKey[] = []
   /** Mono/legato: the one voice sounding, held or pedal-sustained. */
   #sounding: Voice | null = null
+  /** The event clock when the last CmdPeriod began: voices stamped at or before it lost their queued `/s_new`. */
+  #cmdPeriodMark: number | null = null
+  /** Unstarted voices the last tree rebuild dropped: one that starts after all is ended at once (`reclaim`). */
+  #dropped = new Set<number>()
 
   constructor(opts: VoiceManagerOptions) {
     if (!Number.isInteger(opts.maxVoices) || opts.maxVoices < 1) {
@@ -336,20 +340,45 @@ export class VoiceManager {
   }
 
   /**
-   * CmdPeriod (Panic): its `/clearSched` dropped every queued `/s_new`, so a
-   * voice that has not started will never send `/n_go` or `/n_end` — forget
-   * those. Started voices stay: `/g_freeAll` frees them and their `/n_end`
-   * removes them, and a note spawned just after the tree came back keeps its
-   * owner. Returns whether anything was dropped.
+   * A CmdPeriod began (sclang's `/usyn/cmdperiod`, sent just before its
+   * `/clearSched`): the voices spawned so far are the ones whose queued
+   * `/s_new` it drops. Ones spawned from here on were sent after it and will
+   * play, though the tree rebuild (`dropUnstarted`) is still to come.
+   */
+  cmdPeriod(): void {
+    this.#cmdPeriodMark = this.#clock
+  }
+
+  /**
+   * The node tree was rebuilt — after a CmdPeriod (Panic), whose `/clearSched`
+   * dropped every queued `/s_new`, or at boot: a voice that has not started
+   * and was spawned before the CmdPeriod began (`cmdPeriod`; with no mark,
+   * every unstarted voice) will never send `/n_go` or `/n_end` — forget those
+   * (#54 review: one spawned after the CmdPeriod began still plays, and stays
+   * owned). Started voices stay: `/g_freeAll` frees them and their `/n_end`
+   * removes them. The mark is used up. Returns whether anything was dropped.
    */
   dropUnstarted(): boolean {
-    let dropped = false
+    const mark = this.#cmdPeriodMark ?? Number.POSITIVE_INFINITY
+    this.#cmdPeriodMark = null
+    this.#dropped = new Set()
     for (const voice of [...this.#voices.values()]) {
-      if (voice.startAt === null) continue
+      if (voice.startAt === null || voice.startedAt > mark) continue
       this.#forget(voice)
-      dropped = true
+      this.#dropped.add(voice.nodeId)
     }
-    return dropped
+    return this.#dropped.size > 0
+  }
+
+  /**
+   * `/n_go` for a node no voice holds: if it is one the last tree rebuild
+   * dropped, its `/s_new` reached scsynth after the `/clearSched` after all
+   * (the race at the CmdPeriod mark) — it sounds, owned by no key, so end it
+   * at once (the forced release). Anything else: nothing.
+   */
+  reclaim(nodeId: number): VoiceIntent[] {
+    if (!this.#dropped.delete(nodeId)) return []
+    return [{ type: 'release', engine: this.engine, nodeId, gate: STEAL_GATE }]
   }
 
   /**
@@ -389,6 +418,8 @@ export class VoiceManager {
     this.#keys = []
     this.#sounding = null
     this.#lastNote = null
+    this.#cmdPeriodMark = null
+    this.#dropped = new Set()
   }
 
   voices(): VoiceInfo[] {
@@ -714,7 +745,17 @@ export class VoiceRouter {
     return false
   }
 
-  /** CmdPeriod: forget every voice whose scheduled `/s_new` never started, in every engine. */
+  /** A CmdPeriod began (VoiceManager.cmdPeriod), in every engine. */
+  cmdPeriod(): void {
+    for (const manager of this.#managers.values()) manager.cmdPeriod()
+  }
+
+  /** `/n_go` for a node no voice holds: end it if a tree rebuild dropped it (VoiceManager.reclaim). */
+  reclaim(nodeId: number): VoiceIntent[] {
+    return this.#everyEngine((manager) => manager.reclaim(nodeId))
+  }
+
+  /** The tree was rebuilt: forget the voices whose scheduled `/s_new` the CmdPeriod dropped, in every engine. */
   dropUnstarted(): boolean {
     let dropped = false
     for (const manager of this.#managers.values()) dropped = manager.dropUnstarted() || dropped

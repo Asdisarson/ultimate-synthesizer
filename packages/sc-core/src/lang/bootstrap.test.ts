@@ -74,8 +74,8 @@ describe('buildBootstrap', () => {
 
   it('sends the token as the first argument of every reply to Node', () => {
     const sends = code.match(/nodeAddr\.sendMsg\([^\n]*/g) ?? []
-    // scsynthpid, ready, bootfailed, master, recstarted, recdone, serverdied, and eval's ok / error / syntax-error replies
-    expect(sends).toHaveLength(10)
+    // scsynthpid, ready, bootfailed, master, cmdperiod, recstarted, recdone, serverdied, and eval's ok / error / syntax-error replies
+    expect(sends).toHaveLength(11)
     for (const send of sends) {
       expect(send).toMatch(/^nodeAddr\.sendMsg\('\/usyn\/[a-z]+', token[,)]/)
     }
@@ -112,6 +112,18 @@ describe('buildBootstrap', () => {
     // other order would spawn the tree twice.
     expect(code.indexOf('~usynSpawnTree.value;')).toBeGreaterThan(-1)
     expect(code.indexOf('~usynSpawnTree.value;')).toBeLessThan(
+      code.indexOf('ServerTree.add(~usynSpawnTree)'),
+    )
+  })
+
+  it('tells Node when a CmdPeriod begins, before its /clearSched, with the era it ends (#54 review)', () => {
+    // CmdPeriod.run calls its objects before Server.freeAll's /clearSched.
+    expect(code).toContain(
+      "CmdPeriod.add({ nodeAddr.sendMsg('/usyn/cmdperiod', token, CmdPeriod.era + 1) });",
+    )
+    // Registered once per boot, beside the tree rebuild.
+    expect(code.split("'/usyn/cmdperiod'")).toHaveLength(2)
+    expect(code.indexOf("'/usyn/cmdperiod'")).toBeGreaterThan(
       code.indexOf('ServerTree.add(~usynSpawnTree)'),
     )
   })

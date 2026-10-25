@@ -1428,6 +1428,31 @@ describe('EngineRack: scheduled notes (#54)', () => {
     expect(voiceStates(rack)).toEqual([['subtractive', 1000, 'released']])
   })
 
+  it('a note scheduled after the CmdPeriod began survives its tree rebuild (#54 review)', () => {
+    const { rack, port } = playing()
+    rack.scheduleNoteOn('subtractive', 60, 100, 'arp', T)
+    port.emit('cmdPeriod', 1)
+    rack.scheduleNoteOn('subtractive', 62, 100, 'arp', T + 100)
+    port.master()
+    expect(voiceStates(rack)).toEqual([['subtractive', 1001, 'pending']])
+    rack.releaseSource('arp')
+    expect(port.bundles.at(-1)).toEqual({
+      timetag: ntpTimetag(T + 100),
+      messages: [nSetMessage(1001, RELEASE)],
+    })
+  })
+
+  it('a dropped voice that starts after all is ended at once, never left sounding unowned', () => {
+    const { rack, port } = playing()
+    rack.scheduleNoteOn('subtractive', 60, 100, 'arp', T)
+    port.emit('cmdPeriod', 1)
+    port.master()
+    expect(voiceStates(rack)).toEqual([])
+    port.startNode(1000)
+    expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1000, params: STEAL }])
+    expect(voiceStates(rack)).toEqual([])
+  })
+
   it('drops a scheduled note while SC is off or the engine cannot play, like a live one', () => {
     const rack = makeRack()
     expect(rack.scheduleNoteOn('subtractive', 60, 100, 'arp', T)).toBeNull()

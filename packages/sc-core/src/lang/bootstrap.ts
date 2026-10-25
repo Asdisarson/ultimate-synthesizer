@@ -26,6 +26,7 @@ import { EVAL_REPLY_STATUS, escapeScString } from './eval-protocol.js'
  *   ← Node:   /usyn/bootfailed [token]          the scsynth this boot started ended before it booted
  *   ← Node:   /usyn/eval     [token, id, status, text]  status: EVAL_REPLY_STATUS (eval-protocol.ts)
  *   ← Node:   /usyn/master   [token, nodeId, era]     node tree (re)built: boot + after CmdPeriod
+ *   ← Node:   /usyn/cmdperiod [token, era]           a CmdPeriod began (before its /clearSched); era: the one its rebuild reports
  *   ← Node:   /usyn/recstarted [token, id]            the recorder is running
  *   ← Node:   /usyn/recdone  [token, id, path]
  *   ← Node:   /usyn/serverdied [token]          scsynth quit or died (ServerQuit); session → crashed
@@ -301,6 +302,9 @@ s.doWhenBooted({
     s.sync;
     ~usynSpawnTree.value;
     ServerTree.add(~usynSpawnTree);
+    // CmdPeriod.run calls its objects before Server.freeAll sends /clearSched:
+    // Node marks which scheduled notes that /clearSched will drop (#54 review).
+    CmdPeriod.add({ nodeAddr.sendMsg('/usyn/cmdperiod', token, CmdPeriod.era + 1) });
     // Ready names the scsynth this boot started, so it must still be running.
     if(s.pid.isNil) { ~usynBootFailed.value } {
       ~usynBootDone = true;

@@ -137,6 +137,12 @@ export interface ScSessionEvents {
    */
   master: (nodeId: number) => void
   /**
+   * A CmdPeriod began (`/usyn/cmdperiod`), just before its `/clearSched`
+   * drops every bundle queued in scsynth; `era` is the one its tree rebuild
+   * (`master`) will report.
+   */
+  cmdPeriod: (era: number) => void
+  /**
    * scsynth freed a node (`/n_end`) — every node, including each one CmdPeriod
    * frees (with parent −1, so attribute it by id alone). A new scsynth
    * generation sends none for the old one's nodes.
@@ -1020,6 +1026,11 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
             if (this.#treeEra >= waiter.era) waiter.resolve()
           }
         }
+        break
+      }
+      case '/usyn/cmdperiod': {
+        const era = args[0]?.value
+        if (typeof era === 'number') this.emit('cmdPeriod', era)
         break
       }
       case '/usyn/recstarted': {
