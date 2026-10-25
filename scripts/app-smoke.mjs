@@ -82,7 +82,10 @@
  *                  that fails at run time (#33); a knob turned after Quit
  *                  SC survives Boot SC (both from the header); a WS (MCP)
  *                  playNotes lights its keys on the strip and a note held by
- *                  the sustain pedal shows outlined (#28); the wavetable
+ *                  the sustain pedal shows outlined (#28); typing a C-E-G
+ *                  chord with the arp on (2 octaves) lights the upper octave's
+ *                  C, E and G on the strip one after another, and nothing stays
+ *                  lit once the keys are up (#56); the wavetable
  *                  engine becomes playable (its tables built over the session's
  *                  buffer commands), and so do the sampler and granular (each
  *                  loads SC's bundled a11wlk01.wav, from a copy in the
@@ -1626,6 +1629,51 @@ async function driveRendererCrash(instance) {
   }
 }
 
+/**
+ * The arp (#56), SC up: with the arp on (up, 1/8, 2 octaves), typing a C-E-G
+ * chord with real keys lights the steps on the strip one after another. The
+ * typed keys light the moment they go down, so the steps are read in the
+ * octave above them, which no key holds: C, E and G there must light in turn.
+ * Once the keys are up the arp stops, and nothing stays lit.
+ */
+async function driveArp(instance) {
+  const { app } = instance
+  phase = 'auto-boot: arp'
+  await app.eval(`window.usyn.invoke('sc:engine', { op: 'select', engine: 'subtractive' })`)
+  const octave = await app.eval(`window.usyn.invoke('sc:getSettings').then((s) => s.qwertyOctave)`)
+  const low = (Number(octave) + 1) * 12
+  const upper = [low + 12, low + 16, low + 19]
+  const settings = await app.eval(
+    `window.usyn.invoke('sc:setArp', { on: true, mode: 'up', octaves: 2, division: '1/8', gate: 0.9 })`,
+  )
+  const LIT = `[...document.querySelectorAll('.keyboard-strip .key')].flatMap((key) => key.dataset.state === 'held' ? [Number(key.dataset.midi)] : [])`
+  /** The upper-octave step lit in each sample, in order, repeats collapsed. */
+  const steps = []
+  const keys = ['KeyA', 'KeyD', 'KeyG']
+  try {
+    for (const code of keys) await app.key(code, 'down')
+    const deadline = Date.now() + 3_500
+    while (Date.now() < deadline) {
+      const lit = (await app.eval(LIT)) ?? []
+      const step = upper.find((note) => lit.includes(note))
+      if (step !== undefined && steps.at(-1) !== step) steps.push(step)
+      await sleep(15)
+    }
+  } finally {
+    for (const code of keys) await app.key(code, 'up').catch(() => {})
+  }
+  const inTurn = steps.some(
+    (note, i) => note === upper[0] && steps[i + 1] === upper[1] && steps[i + 2] === upper[2],
+  )
+  const cleared = await waitFor(app, `(${LIT}).length === 0`, CALL_TIMEOUT_MS)
+  await app.eval(`window.usyn.invoke('sc:setArp', { on: false })`)
+  driveCheck(
+    'auto-boot: typing a C-E-G chord with the arp on (up, 1/8, 2 octaves) lights the upper C, E and G on the strip in turn, and nothing stays lit after the keys are up (#56)',
+    settings?.on === true && inTurn && cleared === true,
+    `arp ${JSON.stringify(settings)}, upper steps lit in order ${JSON.stringify(steps)}, cleared ${cleared}`,
+  )
+}
+
 /** The keyboard strip's key for a MIDI note (the strip draws C2 = 36 upward), as a page expression. */
 const STRIP_KEY = (note) => `document.querySelectorAll('.keyboard-strip .key')[${note - 36}]`
 /** The rail row for an engine label, as a page expression. */
@@ -1863,6 +1911,7 @@ async function autoBoot(instance) {
   }
   await driveTyping(instance)
   await driveLiveSession(instance)
+  await driveArp(instance)
 
   // The sample drop zone (#31), SC up: a real drop loads and plays, a bad file
   // is refused inline, Use built-in goes back (app-smoke-samples.mjs).
