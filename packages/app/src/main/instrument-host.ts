@@ -304,6 +304,9 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     // A panic button must never BOOT the stack as a side effect.
     const session = this.#session
     if (session?.state !== 'ready') return
+    // The arp first, sending nothing (CmdPeriod frees every node): no step may
+    // be scheduled between the CmdPeriod's /clearSched and its tree rebuild.
+    this.#rack.stopArp({ release: false })
     await session.stopAll()
   }
 

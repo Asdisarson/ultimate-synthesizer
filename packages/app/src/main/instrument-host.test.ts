@@ -1239,6 +1239,29 @@ describe('InstrumentHost clock (#55)', () => {
     await host.dispose()
   })
 
+  it('Panic stops the arp before it sends the CmdPeriod: no step is scheduled into the /clearSched', async () => {
+    const time = handClock()
+    const boot = controlledBoot()
+    const host = new InstrumentHost({ createSession: boot.createSession, clock: time.clock })
+    const booted = host.boot()
+    await boot.attached
+    boot.succeed()
+    await booted
+    host.setArp({ on: true, latch: true })
+    await host.engine({ op: 'noteOn', note: 60, velocity: 100, source: 'kbd' }, 'ui')
+    let bundlesAtPanic = -1
+    boot.session.stopAll.mockImplementation(async () => {
+      bundlesAtPanic = boot.session.sendBundle.mock.calls.length
+    })
+    await host.stopAll()
+    expect(bundlesAtPanic).toBe(1)
+    // Stopped, sending nothing (CmdPeriod frees every node), and the latch is gone.
+    time.advanceTo(101_000)
+    expect(boot.session.sendBundle).toHaveBeenCalledOnce()
+    expect(boot.session.nSet).not.toHaveBeenCalled()
+    await host.dispose()
+  })
+
   it('setArp refuses a bad patch and changes nothing', async () => {
     const host = new InstrumentHost({ createSession: hangingBoot().createSession })
     expect(() => host.setArp({ gate: 2 } as never)).toThrow()

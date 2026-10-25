@@ -851,9 +851,13 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     return after
   }
 
-  /** Clear the arp's set, latched keys too, and stop it (47.6: the renderer that controls it is gone). */
-  stopArp(): void {
-    this.#arp.clear()
+  /**
+   * Clear the arp's set, latched keys too, and stop it (47.6: the renderer
+   * that controls it is gone). Its step voices are released, unless `release`
+   * is false (a Panic about to free every node).
+   */
+  stopArp(opts: { readonly release?: boolean } = {}): void {
+    this.#arp.clear(opts)
   }
 
   /** The global transpose, in semitones. */
