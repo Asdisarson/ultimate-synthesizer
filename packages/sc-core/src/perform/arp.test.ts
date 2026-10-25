@@ -55,6 +55,8 @@ class FakePlayer implements ArpPlayer {
   readonly settingsBy = new Map<string, ArpSettings>()
   readonly modes = new Map<string, VoiceMode>()
   failNext: Error | null = null
+  failOffNext: Error | null = null
+  failModeNext: Error | null = null
 
   engine(): string {
     return this.active
@@ -63,6 +65,11 @@ class FakePlayer implements ArpPlayer {
     return this.settingsBy.get(engine) ?? { ...DEFAULT_ARP_SETTINGS, on: true }
   }
   voiceMode(engine: string): VoiceMode {
+    if (this.failModeNext) {
+      const err = this.failModeNext
+      this.failModeNext = null
+      throw err
+    }
     return this.modes.get(engine) ?? 'poly'
   }
   stepOn(engine: string, key: number, note: number, velocity: number, at: number): void {
@@ -74,6 +81,11 @@ class FakePlayer implements ArpPlayer {
     this.calls.push({ op: 'on', engine, key, note, velocity, at })
   }
   stepOff(engine: string, key: number, at: number): void {
+    if (this.failOffNext) {
+      const err = this.failOffNext
+      this.failOffNext = null
+      throw err
+    }
     this.calls.push({ op: 'off', engine, key, at })
   }
   releaseSteps(): void {
@@ -508,6 +520,50 @@ describe('Arpeggiator: robustness', () => {
     expect(errors).toEqual([new Error('scsynth queue full')])
     time.advanceTo(T0 + 2 * STEP)
     expect(notes(player)).toEqual([64, 67])
+  })
+
+  it('a release that cannot be scheduled (from the timer) is reported, and the arp steps on', () => {
+    const { arp, player, time, errors } = setup()
+    holdTriad(arp)
+    player.failOffNext = new Error('scsynth queue full')
+    expect(() => time.advanceTo(T0 + 3 * STEP)).not.toThrow()
+    expect(errors).toEqual([new Error('scsynth queue full')])
+    expect(notes(player)).toEqual([60, 64, 67, 60])
+    expect(time.pending()).toBe(2) // the clock's beat timer and the arp's tick: still armed
+  })
+
+  it('a legato release that cannot be scheduled is reported, and the line steps on', () => {
+    const { arp, player, time, errors } = setup()
+    player.modes.set('subtractive', 'legato')
+    holdTriad(arp)
+    player.failOffNext = new Error('packet too large')
+    expect(() => time.advanceTo(T0 + 3 * STEP)).not.toThrow()
+    expect(errors).toEqual([new Error('packet too large')])
+    expect(notes(player)).toEqual([60, 64, 67, 60])
+  })
+
+  it('a release that cannot be scheduled on a key-down is reported, not thrown to the caller', () => {
+    const { arp, player, time, errors } = setup()
+    arp.keyDown('kbd', 60, v(60))
+    // The first step's release (T0 + STEP / 2) is inside the lookahead now, but no tick has sent it yet.
+    time.advanceTo(T0 + STEP / 2 - LOOKAHEAD_MS + 1)
+    expect(player.calls.filter((c) => c.op === 'off')).toEqual([])
+    player.failOffNext = new Error('scsynth queue full')
+    expect(() => arp.keyDown('kbd', 64, v(64))).not.toThrow()
+    expect(errors).toEqual([new Error('scsynth queue full')])
+    time.advanceTo(T0 + 2 * STEP)
+    expect(notes(player)).toEqual([60, 64, 60])
+  })
+
+  it('whatever else throws inside a look-ahead, the arp is still armed and steps on', () => {
+    const { arp, player, time } = setup()
+    holdTriad(arp)
+    player.failModeNext = new Error('engine gone')
+    expect(() => time.advanceTo(T0 + STEP)).toThrow('engine gone')
+    time.advanceTo(T0 + 3 * STEP)
+    // The step at T0 + STEP is lost; the ones after it play in order.
+    expect(times(player)).toEqual([T0, T0 + 2 * STEP, T0 + 3 * STEP])
+    expect(notes(player)).toEqual([60, 64, 67])
   })
 
   it('dispose stops every timer and ignores later keys', () => {

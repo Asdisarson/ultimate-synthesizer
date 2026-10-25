@@ -69,7 +69,7 @@ export interface ArpeggiatorOptions {
   readonly timers?: ClockTimers
   /** `random` mode's draws (tests); default Math.random. */
   readonly random?: () => number
-  /** A step that could not be played (the scheduler refused it): the arp steps on. Default: stderr. */
+  /** A step or release that could not be scheduled (the scheduler refused it): the arp steps on. Default: stderr. */
   readonly onError?: (err: unknown) => void
 }
 
@@ -130,7 +130,8 @@ export class Arpeggiator {
     this.#random = opts.random ?? Math.random
     this.#onError =
       opts.onError ??
-      ((err) => console.error(`[usyn] an arp step could not be scheduled: ${errorText(err)}`))
+      ((err) =>
+        console.error(`[usyn] an arp step or release could not be scheduled: ${errorText(err)}`))
     this.#unsubscribe = this.#clock.onChange((state) => {
       if (!state.running) this.#pause()
       this.#pump()
@@ -248,21 +249,25 @@ export class Arpeggiator {
     if (this.#disposed) return
     const now = this.#clock.now()
     const horizon = now + LOOKAHEAD_MS
-    for (;;) {
+    try {
+      for (;;) {
+        this.#sendOffs(horizon)
+        if (!this.#running) break
+        const step = this.#nextStepAt(now)
+        if (step === null || step > horizon) break
+        this.#play(step)
+      }
       this.#sendOffs(horizon)
-      if (!this.#running) break
-      const step = this.#nextStepAt(now)
-      if (step === null || step > horizon) break
-      this.#play(step)
+    } finally {
+      // Whatever went wrong above, the arp keeps looking ahead while it runs.
+      this.#arm()
     }
-    this.#sendOffs(horizon)
-    this.#arm()
   }
 
   #sendOffs(horizon: number): void {
     while (this.#offs.length > 0 && (this.#offs[0] as PendingOff).at <= horizon) {
       const off = this.#offs.shift() as PendingOff
-      this.#player.stepOff(off.engine, off.key, off.at)
+      this.#stepOff(off.engine, off.key, off.at)
     }
   }
 
@@ -324,7 +329,20 @@ export class Arpeggiator {
     const legato = this.#legato
     if (!legato) return
     this.#legato = null
-    this.#player.stepOff(legato.engine, legato.key, at)
+    this.#stepOff(legato.engine, legato.key, at)
+  }
+
+  /**
+   * A release the scheduler refused (queue full, an oversized packet) is
+   * reported like a refused step, never thrown: #pump runs from the timer and
+   * the clock listener, where a throw would be uncaught in main.
+   */
+  #stepOff(engine: string, key: number, at: number): void {
+    try {
+      this.#player.stepOff(engine, key, at)
+    } catch (err) {
+      this.#onError(err)
+    }
   }
 
   #arm(): void {
