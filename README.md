@@ -250,13 +250,30 @@ returns the analysis (peak/RMS dB, pitch, spectral summary). Claude hears what i
 | `synth_play_notes` | a timed phrase (note names, C4 = MIDI 60, or numbers; up to 128 notes within 30 s), optionally on `engine`; `capture: true` records and analyzes it | yes |
 | `synth_load_sample` | load a sound file into sampler or granular by absolute path; `null` goes back to `a11wlk01.wav` | yes |
 | `synth_presets` | `list`, `load`, `save`, `delete`, `init`; shared with the app's preset bar | never |
+| `synth_perform` | `get`, or `set` part of an engine's performance block (voice mode, glide, scale lock, chord, arp; the active engine or `engine`) and the global `transpose`; one bad field changes nothing | never |
+| `synth_clock` | `get` the clock (bpm, source, locked, running, sync), `set` the tempo (20–300) and source, `tap` | never |
+| `synth_note` | `on` / `off` live notes of the source `mcp` (names or numbers, up to 16), `release` every one the MCP holds | `on` does |
 
 The last column is headless mode. In app mode the app's SC is used: `sc_boot`, `sc_eval`,
 `sc_record` and `sc_play_and_capture` boot it if it is off (`InstrumentHost` in
 `packages/app/src/main/instrument-host.ts`). `synth_play_notes`, and `synth_load_sample` with a
 path, fail with "SuperCollider is not running" instead, and `sc_set_volume` sets the level the
 app applies at its next boot. The tools marked never work with SC off in both modes: engine
-choice, knobs and presets need no SC. Headless mode keeps engine state and user presets in the same `state.json` /
+choice, knobs and presets need no SC. `synth_note` `on` boots as `synth_play_notes` does.
+
+**The performance layer over the MCP** (#58). `synth_perform` reads and patches the preset's
+`performance` block field by field, the names the preset file uses; it marks the preset dirty,
+and in app mode the window follows it (the WS `perform` event). `synth_clock` is global, never
+in a preset. A phrase (`synth_play_notes`) plays as written; a live note (`synth_note`, like a
+key or MIDI) passes the note pipeline, so `synth_perform` with the arp on and a chord held with
+`synth_note` plays an arpeggio on the clock until `synth_note` `release` (or, latched, until the
+arp is turned off). Headless runs the same pipeline on the internal clock only: it has no MIDI
+input, so `synth_clock` refuses `source: 'midi'` there. In app mode a WS client that goes away
+releases the live notes it held. The WS protocol is v3: `perform` and `clock` methods, the
+`perform` event, and `perform` and `clock` in the app state; the clock's per-beat event stays
+in the app.
+
+Headless mode keeps engine state and user presets in the same `state.json` /
 `presets.json` as the app; writes merge under the store's lock. `USYN_APP_SUPPORT_DIR` moves
 every dir the MCP server touches, as it does the app's. `npm run smoke` drives the headless
 side, every engine included (`scripts/e2e-smoke.mjs`). `npm run smoke:app` drives the app side
