@@ -27,7 +27,7 @@ _Avoid_: Sequence, pattern, live note
 ### The performance layer
 
 **Note pipeline**:
-The ordered stages a live note passes through between the engine command channel and the voice manager: scale lock, chord mode, arp, then voice mode and glide.
+The ordered stages a live note passes through between the engine command channel and the voice manager.
 _Avoid_: Chain, effects chain, processor
 
 **Scale lock**:
