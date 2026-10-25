@@ -11,6 +11,8 @@ import type {
   ServerStatus,
 } from '@usyn/sc-core'
 import type {
+  ArpSettings,
+  ArpSettingsPatch,
   ClockFollowUpdate,
   ClockHandshake,
   ClockSettingsPatch,
@@ -162,6 +164,12 @@ export interface IpcCommands {
    * at once): main follows it while the source is `midi`, after a handshake.
    */
   'sc:clockFollow': (update: ClockFollowUpdate) => Promise<void>
+  /**
+   * Change the active engine's arp settings (#56): on, mode, octaves,
+   * division, gate, swing, latch. Rejects (changing nothing) unless the patch
+   * is valid. The window's arp controls and the `perform` event are #58's.
+   */
+  'sc:setArp': (patch: ArpSettingsPatch) => Promise<ArpSettings>
 }
 
 export type IpcChannel = keyof IpcCommands
@@ -189,6 +197,7 @@ const IPC_CHANNEL_ALLOWLIST = {
   'sc:setClock': true,
   'sc:clockHandshake': true,
   'sc:clockFollow': true,
+  'sc:setArp': true,
 } as const satisfies Record<IpcChannel, true>
 
 export const IPC_CHANNELS = Object.keys(IPC_CHANNEL_ALLOWLIST) as readonly IpcChannel[]

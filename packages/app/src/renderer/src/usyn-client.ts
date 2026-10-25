@@ -8,6 +8,8 @@ import type {
   ServerStatus,
 } from '@usyn/sc-core'
 import type {
+  ArpSettings,
+  ArpSettingsPatch,
   ClockFollowUpdate,
   ClockHandshake,
   ClockSettingsPatch,
@@ -67,6 +69,8 @@ export const usyn = {
   /** MIDI clock in: the follower's state, on change (sent only while the source is `midi`). */
   clockFollow: (update: ClockFollowUpdate): Promise<void> =>
     window.usyn.invoke('sc:clockFollow', update),
+  /** Change the active engine's arp settings (#56). */
+  setArp: (patch: ArpSettingsPatch): Promise<ArpSettings> => window.usyn.invoke('sc:setArp', patch),
   /** The path of a dropped file, for `loadSample` ('' for one that is not on disk). */
   pathForFile: (file: File): string => window.usyn.pathForFile(file),
   onEvent: (callback: (event: SequencedEvent) => void): (() => void) =>

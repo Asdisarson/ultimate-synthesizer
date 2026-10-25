@@ -1,4 +1,5 @@
 import {
+  arpSettingsPatchSchema,
   clockFollowSchema,
   clockHandshakeSchema,
   clockSettingsPatchSchema,
@@ -46,6 +47,8 @@ export interface IpcHost
     | 'clockHandshake'
     | 'clockFollow'
     | 'clockPageGone'
+    | 'setArp'
+    | 'stopArp'
   > {
   on(event: 'event', listener: (event: IpcEvent) => void): unknown
 }
@@ -64,7 +67,8 @@ export interface RendererNotes {
   /**
    * The window's renderer is gone (crashed or killed): send it nothing until
    * `rendererBack`. Events still count their seq, so the reloaded page's
-   * snapshot holds everything it missed (#33).
+   * snapshot holds everything it missed (#33). The arp stops and its latched
+   * set is cleared: the UI that controls it is gone (47.6).
    */
   rendererGone(): void
   /** A new page is loading in the window: events flow to it again. */
@@ -184,6 +188,10 @@ export function registerIpc(
   ipcMain.handle('sc:clockFollow', (_event, update: unknown) => {
     host.clockFollow(clockFollowSchema.parse(update))
   })
+  // The arp (#56): parsed (strict) before the host runs; the rack parses it again.
+  ipcMain.handle('sc:setArp', (_event, patch: unknown) =>
+    host.setArp(arpSettingsPatchSchema.parse(patch)),
+  )
 
   let seq = 0
   /** False from a renderer crash until its page loads again: nothing is sent to a dead frame. */
@@ -215,6 +223,9 @@ export function registerIpc(
 
   return {
     rendererGone() {
+      // 47.6: the UI that controls the arp is gone, so a latched set is too.
+      // (A reload or navigation is the page's own doing, and keeps it.)
+      host.stopArp()
       rendererLive = false
       whileGone ??= { heldBack: 0, sent: 0 }
     },

@@ -2,10 +2,12 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  ARP_START_LEAD_MS,
   BufnumAllocator,
   type ClockTimers,
   EngineStore,
   engineGroupId,
+  ntpTimetag,
   type OscMessage,
   PerformanceClock,
   RACK_EVENT_WINDOW_MS,
@@ -1217,6 +1219,32 @@ describe('InstrumentHost clock (#55)', () => {
     })
     return events
   }
+
+  it("the arp steps on the host's clock: its first step is on that clock's time base (#56)", async () => {
+    const time = handClock()
+    const boot = controlledBoot()
+    const host = new InstrumentHost({ createSession: boot.createSession, clock: time.clock })
+    const booted = host.boot()
+    await boot.attached
+    boot.succeed()
+    await booted
+    expect(host.setArp({ on: true, octaves: 2 })).toMatchObject({ on: true, octaves: 2 })
+    await host.engine({ op: 'noteOn', note: 60, velocity: 100, source: 'kbd' }, 'ui')
+    expect(boot.session.sendBundle).toHaveBeenCalledOnce()
+    expect(boot.session.sendBundle.mock.calls[0]?.[0]).toBe(ntpTimetag(100_000 + ARP_START_LEAD_MS))
+    // The renderer gone: the latched set is cleared and the arp stops.
+    host.setArp({ latch: true })
+    host.stopArp()
+    expect(host.snapshot(0).voices.map((v) => v.state)).toEqual(['released'])
+    await host.dispose()
+  })
+
+  it('setArp refuses a bad patch and changes nothing', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    expect(() => host.setArp({ gate: 2 } as never)).toThrow()
+    expect(host.setArp({})).toMatchObject({ on: false, gate: 0.5 })
+    await host.dispose()
+  })
 
   it('owns a clock for life: internal, 120 BPM, in the snapshot', async () => {
     const host = new InstrumentHost({ createSession: hangingBoot().createSession })

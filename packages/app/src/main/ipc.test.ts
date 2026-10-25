@@ -40,6 +40,8 @@ class FakeHost extends TypedEmitter<{ event: (event: IpcEvent) => void }> {
   clockHandshake = vi.fn((_page: unknown) => {})
   clockFollow = vi.fn((_update: unknown) => {})
   clockPageGone = vi.fn()
+  setArp = vi.fn((patch: unknown) => ({ arp: patch }) as never)
+  stopArp = vi.fn()
   /** Read at one instant, like the host's: the post log is what has been posted so far. */
   posted: string[] = []
   snapshot = vi.fn((postLines: number) => ({
@@ -537,6 +539,48 @@ describe("the display slot's scope (#38)", () => {
   it('a gone renderer stops the scope it watched', async () => {
     await rendererNotes.releaseAll()
     expect(host.watchScope).toHaveBeenCalledWith(false)
+  })
+})
+
+describe('the arp channel (#56)', () => {
+  const call = (channel: string, ...args: unknown[]) =>
+    Promise.resolve().then(() => handlers.get(channel)?.(RENDERER, ...args))
+
+  it('sc:setArp hands a valid patch to the host and returns the settings', async () => {
+    await expect(
+      call('sc:setArp', { on: true, mode: 'upDown', division: '1/8t' }),
+    ).resolves.toEqual({ arp: { on: true, mode: 'upDown', division: '1/8t' } })
+    expect(host.setArp).toHaveBeenCalledExactlyOnceWith({
+      on: true,
+      mode: 'upDown',
+      division: '1/8t',
+    })
+  })
+
+  it('sc:setArp rejects a bad patch before the host sees it', async () => {
+    for (const bad of [
+      undefined,
+      null,
+      'on',
+      { on: 'yes' },
+      { octaves: 5 },
+      { gate: 0 },
+      { division: '1/64' },
+      { mode: 'pingpong' },
+      { swing: 0.8 },
+      { on: true, tempo: 120 },
+      { latch: undefined },
+    ]) {
+      await expect(call('sc:setArp', bad), JSON.stringify(bad)).rejects.toThrow()
+    }
+    expect(host.setArp).not.toHaveBeenCalled()
+  })
+
+  it('a renderer crash clears the latched arp and stops it; a navigation does not', async () => {
+    rendererNotes.rendererGone()
+    expect(host.stopArp).toHaveBeenCalledOnce()
+    await rendererNotes.releaseAll()
+    expect(host.stopArp).toHaveBeenCalledOnce()
   })
 })
 

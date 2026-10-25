@@ -19,6 +19,8 @@ import {
   wavetableInstaller,
 } from '@usyn/sc-core'
 import type {
+  ArpSettings,
+  ArpSettingsPatch,
   ClockFollowUpdate,
   ClockHandshake,
   ClockSettingsPatch,
@@ -172,6 +174,20 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   /** Change the clock's settings (validated by the caller: clockSettingsPatchSchema). */
   setClock(patch: ClockSettingsPatch): ClockState {
     return this.#clock.set(patch)
+  }
+
+  /**
+   * Change the active engine's arp settings (#56; validated again by the
+   * rack's schema). In memory until the store ticket (#57) persists them, and
+   * not yet mirrored to the window: the perform event is #58's.
+   */
+  setArp(patch: ArpSettingsPatch): ArpSettings {
+    return this.#rack.setArpSettings(patch)
+  }
+
+  /** Clear the arp's set, latched keys too, and stop it: the renderer that controls it is gone (47.6). */
+  stopArp(): void {
+    this.#rack.stopArp()
   }
 
   /** The window's page clock, for MIDI clock in (validated by the caller: clockHandshakeSchema). */
