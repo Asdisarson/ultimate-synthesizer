@@ -600,6 +600,32 @@ const voiceEvents = (events: IpcEvent[]) =>
 const activeEngines = (events: IpcEvent[]) =>
   events.flatMap((e) => (e.kind === 'state' ? [e.state.activeEngine] : []))
 
+describe('InstrumentHost performance state in the store (#57)', () => {
+  it('the tempo, clock source and arp survive a new host; the clock starts at the stored tempo', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'usyn-host-perform-'))
+    try {
+      const opts = { debounceMs: 60_000, onError: () => {} }
+      const first = new InstrumentHost({
+        createSession: hangingBoot().createSession,
+        store: await EngineStore.open(dir, opts),
+      })
+      first.setClock({ bpm: 87.5, source: 'midi' })
+      first.setArp({ on: true, mode: 'downUp' })
+      await first.dispose()
+
+      const second = new InstrumentHost({
+        createSession: hangingBoot().createSession,
+        store: await EngineStore.open(dir, opts),
+      })
+      expect(second.snapshot(0).clock).toMatchObject({ bpm: 87.5, source: 'midi' })
+      expect(second.setArp({})).toMatchObject({ on: true, mode: 'downUp' })
+      await second.dispose()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('InstrumentHost engine commands', () => {
   it('reports the active engine in its state, in exactly the WS protocol shape', () => {
     const host = new InstrumentHost({ createSession: hangingBoot().createSession })

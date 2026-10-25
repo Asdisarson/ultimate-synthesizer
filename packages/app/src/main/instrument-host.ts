@@ -88,8 +88,9 @@ export interface InstrumentHostOptions {
   readonly storage?: StorageNotice | null
   /**
    * The clock the host owns for life (#55): it is the host's from here on, and
-   * `dispose()` stops it. Default: internal, 120 BPM, on main's time base.
-   * Its settings live in memory until the store ticket persists them.
+   * `dispose()` stops it. Default: on main's time base, at the store's tempo
+   * and source (internal, 120 BPM without one). Either way, the rack writes
+   * every tempo or source change through to the store (#57).
    */
   readonly clock?: PerformanceClock
 }
@@ -147,7 +148,10 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     const { runDir, audioDir } = opts
     this.#store = opts.store ?? null
     this.#openNotice = opts.storage ?? null
-    this.#clock = opts.clock ?? new PerformanceClock()
+    // The tempo and clock source are global and kept in state.json (#57, 50.5):
+    // a clock the host makes starts there, and the rack writes changes back.
+    this.#clock =
+      opts.clock ?? new PerformanceClock(opts.store ? { settings: opts.store.clock() } : {})
     // One clock: the rack's arp steps on the host's, and schedules on its time base (#56).
     this.#rack = new EngineRack({
       ...(opts.store ? { store: opts.store } : {}),
@@ -178,8 +182,8 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
 
   /**
    * Change the active engine's arp settings (#56; validated again by the
-   * rack's schema). In memory until the store ticket (#57) persists them, and
-   * not yet mirrored to the window: the perform event is #58's.
+   * rack's schema). Kept in the preset's performance block (#57); not yet
+   * mirrored to the window: the perform event is #58's.
    */
   setArp(patch: ArpSettingsPatch): ArpSettings {
     return this.#rack.setArpSettings(patch)
