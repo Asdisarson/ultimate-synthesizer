@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ntpTimetag } from '../osc/timetag.js'
 import type { OscMessage } from '../osc/types.js'
+import { PerformanceClock } from '../perform/clock.js'
+import { MAX_SCHEDULED_BUNDLES } from '../perform/scheduler.js'
 import { BufnumAllocator, MonotonicAllocator } from '../server/allocators.js'
 import { ENGINES_GROUP } from '../server/layout.js'
 import { type BufferInfo, nSetMessage, sNewMessage } from '../server/sc-server.js'
@@ -1357,6 +1359,25 @@ describe('EngineRack: scheduled notes (#54)', () => {
     port.endNode(1000)
     port.endNode(1001)
     expect(voiceStates(rack)).toEqual([])
+  })
+
+  it("schedules on the clock's time base: the scheduler reads the rack's clock (#55 follow-up)", () => {
+    let now = T
+    const clock = new PerformanceClock({ now: () => now })
+    const { rack, port } = playing({ clock })
+    expect(rack.clock).toBe(clock)
+    // Fill the queue ahead of the clock's now; past it, it has drained.
+    const fill = () => {
+      for (let i = 0; i <= MAX_SCHEDULED_BUNDLES; i++) {
+        const node = rack.scheduleNoteOn('subtractive', 60, 100, 'arp', T + 10)
+        if (node !== null) port.startNode(node)
+        rack.releaseSource('arp')
+      }
+    }
+    expect(fill).toThrow(/already queued/)
+    now = T + 11
+    expect(() => rack.scheduleNoteOn('subtractive', 61, 100, 'arp', T + 20)).not.toThrow()
+    clock.dispose()
   })
 
   it('drops a scheduled note while SC is off or the engine cannot play, like a live one', () => {

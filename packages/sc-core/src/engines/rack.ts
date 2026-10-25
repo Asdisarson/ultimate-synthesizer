@@ -1,5 +1,6 @@
 import { basename } from 'node:path'
 import type { OscMessage } from '../osc/types.js'
+import { type Clock, PerformanceClock } from '../perform/clock.js'
 import { Scheduler } from '../perform/scheduler.js'
 import { BufnumAllocator } from '../server/allocators.js'
 import { engineGroupId } from '../server/layout.js'
@@ -182,6 +183,12 @@ export interface EngineRackOptions {
   readonly store?: EngineStore
   /** Sample loading (sample-bank.ts). */
   readonly samples?: SampleBankOptions
+  /**
+   * The clock the arp steps on, and whose time base the scheduler uses (#56):
+   * the owner's (the app's host clock, #55), which stays the owner's to
+   * dispose. Default: an internal clock of the rack's own, at 120 BPM.
+   */
+  readonly clock?: Clock
 }
 
 /** Everything the rack holds except its voices — what a UI mirrors. */
@@ -356,8 +363,11 @@ type InstallerStatus =
  */
 export class EngineRack extends TypedEmitter<EngineRackEvents> {
   #port: RackPort | null = null
-  /** Scheduled notes' bundles to the attached session. */
+  /** Scheduled notes' bundles to the attached session, on the clock's time base. */
   #scheduler: Scheduler | null = null
+  readonly #clock: Clock
+  /** The clock the rack made for itself (no `clock` option): the rack disposes it. */
+  readonly #ownClock: PerformanceClock | null
   /** A ready scsynth generation the rack is playing on. */
   #live = false
   /** Bumped whenever a generation starts or ends — async work from an older one is dropped. */
@@ -405,6 +415,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   constructor(opts: EngineRackOptions = {}) {
     super()
     this.#store = opts.store ?? EngineStore.inMemory()
+    this.#ownClock = opts.clock ? null : new PerformanceClock()
+    this.#clock = opts.clock ?? (this.#ownClock as PerformanceClock)
     this.#active = this.#store.activeEngine
     this.#params = Object.fromEntries(
       ENGINES.map((engine) => [engine.id, this.#store.params(engine.id)]),
@@ -439,7 +451,9 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     if (this.#port === port) return
     this.detach()
     this.#port = port
-    this.#scheduler = new Scheduler(port)
+    // One time base (#55 follow-up): step times come from the clock, so the
+    // scheduler reads the clock's now, never a clock of its own.
+    this.#scheduler = new Scheduler(port, { now: () => this.#clock.now() })
     port.on('state', this.#onState)
     port.on('nodeEnd', this.#onNodeEnd)
     port.on('nodeGo', this.#onNodeGo)
@@ -478,6 +492,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     if (this.#disposed) return
     this.detach()
     this.#disposed = true
+    this.#ownClock?.dispose()
     this.#stateEvents.dispose()
     this.#voiceEvents.dispose()
     this.removeAllListeners()
@@ -485,6 +500,11 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
 
   snapshot(): RackSnapshot {
     return { ...this.#state(), voices: this.#voices() }
+  }
+
+  /** The clock the arp steps on (the owner's, or the rack's own). */
+  get clock(): Clock {
+    return this.#clock
   }
 
   /** The engine new notes play on — `snapshot().activeEngine` without building the snapshot. */

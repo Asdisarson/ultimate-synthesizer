@@ -35,11 +35,14 @@ import {
   beatAtTime as tempoBeatAt,
   timeAtBeat as tempoTimeAt,
 } from '../engines/index.js'
+import { wallClockMs } from './scheduler.js'
 
-/** Main's time base: ms on `performance.timeOrigin + performance.now()`. */
-export function mainClockNow(): number {
-  return performance.timeOrigin + performance.now()
-}
+/**
+ * Main's time base: ms on `performance.timeOrigin + performance.now()` — the
+ * scheduler's `wallClockMs` itself, so a step time the clock gives is a time
+ * the scheduler turns into a timetag, with nothing to convert (#56).
+ */
+export const mainClockNow: () => number = wallClockMs
 
 /** One step of the grid: its index from beat 0, its beat (swing applied) and when it falls. */
 export interface ClockStep {
@@ -50,6 +53,8 @@ export interface ClockStep {
 
 /** What the arp (and the P3 sequencer) read from the clock (46.8). */
 export interface Clock {
+  /** Now, on the clock's time base: the one step times are on, and the one the scheduler takes. */
+  now(): number
   readonly bpm: number
   readonly source: ClockSource
   /** Steps are due: false while MIDI clock waits for ticks or is stopped. */
@@ -131,6 +136,10 @@ export class PerformanceClock implements Clock {
     this.#sync = internal ? 'internal' : 'waiting'
     this.#running = internal
     this.#scheduleBeat()
+  }
+
+  now(): number {
+    return this.#now()
   }
 
   get settings(): ClockSettings {

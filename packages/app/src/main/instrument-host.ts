@@ -145,9 +145,12 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     const { runDir, audioDir } = opts
     this.#store = opts.store ?? null
     this.#openNotice = opts.storage ?? null
+    this.#clock = opts.clock ?? new PerformanceClock()
+    // One clock: the rack's arp steps on the host's, and schedules on its time base (#56).
     this.#rack = new EngineRack({
       ...(opts.store ? { store: opts.store } : {}),
       installers: [wavetableInstaller, this.#scope.installer],
+      clock: this.#clock,
     })
     this.#reportedEngine = this.#rack.activeEngine
     this.#createSession =
@@ -155,7 +158,6 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     this.#rack.on('state', (state) => this.#onRackState(state))
     this.#rack.on('voices', (voices) => this.emit('event', { kind: 'voices', voices }))
     this.#scope.on('frame', (frame) => this.emit('event', { kind: 'scope', frame }))
-    this.#clock = opts.clock ?? new PerformanceClock()
     // 46.7: one `clock` event at each beat boundary and on any change.
     const emitClock = (clock: ClockState) => this.emit('event', { kind: 'clock', clock })
     this.#clock.onBeat(emitClock)

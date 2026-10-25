@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ClockFollowUpdate, ClockState } from '../engines/index.js'
 import { type ClockTimers, mainClockNow, PerformanceClock } from './clock.js'
+import { wallClockMs } from './scheduler.js'
 
 /** A hand-driven time base and timer queue: nothing here waits on a real clock. */
 function fakeTime(start = 100_000, early = 0) {
@@ -402,5 +403,20 @@ describe('mainClockNow', () => {
     const after = performance.timeOrigin + performance.now()
     expect(now).toBeGreaterThanOrEqual(before)
     expect(now).toBeLessThanOrEqual(after)
+  })
+})
+
+describe('one time base for the clock and the scheduler (#55 follow-up, #56)', () => {
+  it("mainClockNow is the scheduler's wallClockMs itself, not a copy of it", () => {
+    expect(mainClockNow).toBe(wallClockMs)
+  })
+
+  it('now() reads the time base the clock steps on', () => {
+    const time = fakeTime(5_000)
+    const clock = new PerformanceClock({ now: time.now, timers: time.timers })
+    expect(clock.now()).toBe(5_000)
+    time.advanceTo(5_250)
+    expect(clock.now()).toBe(5_250)
+    clock.dispose()
   })
 })
