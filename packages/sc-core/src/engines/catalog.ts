@@ -8,6 +8,12 @@
  * A param id IS the SynthDef control name: `/n_set` on an engine group with
  * `{ cutoff: 800 }` retunes every voice, with no mapping table to drift.
  */
+import {
+  applyPerformancePatch,
+  DEFAULT_PERFORMANCE,
+  type PerformanceBlock,
+  type PerformancePatch,
+} from './perform/schema.js'
 
 export const ENGINE_IDS = [
   'subtractive',
@@ -96,6 +102,8 @@ export type EngineNeed = 'sample' | 'wavetables'
 export interface PresetDef {
   readonly name: string
   readonly params: Readonly<Record<string, number>>
+  /** Its performance block's changes from the defaults (50.4); absent = the defaults. */
+  readonly performance?: PerformancePatch
 }
 
 export interface EngineDef {
@@ -239,6 +247,7 @@ export const ENGINES: readonly EngineDef[] = [
       },
       {
         name: 'Acid Bass',
+        performance: { arp: { on: true, mode: 'up', division: '1/16', octaves: 1, gate: 0.5 } },
         params: {
           detune: 0,
           sub: 0.4,
@@ -383,6 +392,7 @@ export const ENGINES: readonly EngineDef[] = [
       },
       {
         name: 'Digital Pluck',
+        performance: { arp: { on: true, mode: 'upDown', division: '1/16', octaves: 2 } },
         params: {
           position: 0.75,
           detune: 4,
@@ -452,6 +462,8 @@ export const ENGINES: readonly EngineDef[] = [
       },
       {
         name: 'Shimmer Choir',
+        // 50.4 says spread 0.5; spread is whole octaves (0-3) since #52.
+        performance: { chord: { shape: 'triad', spread: 1 } },
         params: {
           partials: 24,
           tilt: 1.6,
@@ -585,6 +597,7 @@ export const ENGINES: readonly EngineDef[] = [
       },
       {
         name: 'Stutter',
+        performance: { arp: { on: true, mode: 'random', division: '1/32', octaves: 1 } },
         params: {
           position: 0.2,
           density: 8,
@@ -680,6 +693,13 @@ export function clampParam(param: ParamDef, value: number): number {
 /** A preset's full param set: its overrides on top of the engine defaults. */
 export function presetParams(engine: EngineDef, preset: PresetDef): Record<string, number> {
   return { ...defaultParams(engine), ...preset.params }
+}
+
+/** A preset's full performance block: its changes on top of the defaults (50.4). */
+export function presetPerformance(preset: PresetDef): PerformanceBlock {
+  return preset.performance
+    ? applyPerformancePatch(DEFAULT_PERFORMANCE, preset.performance)
+    : DEFAULT_PERFORMANCE
 }
 
 /** Every SynthDef the engine needs installed. */

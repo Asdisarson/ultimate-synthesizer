@@ -21,6 +21,7 @@ export {
   type ParamUnit,
   type PresetDef,
   presetParams,
+  presetPerformance,
   RESERVED_CONTROLS,
   type SynthDefSelector,
   synthDefFor,
