@@ -11,7 +11,10 @@
  *   SC up (auto-boot)     synth_play_notes holds C4 → its key lights while it
  *                         plays and goes dark after; with capture it is heard
  *                         (the master lifted to −20 dB for it; the recording
- *                         is in the instance's audio dir)
+ *                         is in the instance's audio dir); synth_perform turns
+ *                         the arp on and the app's state says so, synth_note
+ *                         holds C-E-G and the strip lights the arp's upper-octave
+ *                         steps in turn, release and nothing stays lit (#58)
  *
  * Safety: every clause first asks sc_status, which never boots, and goes on
  * only if it says `mode: 'app'`. Were the lockfile missed, a tool that boots
@@ -185,6 +188,7 @@ export async function driveMcpLive(app, supportDir) {
         heard.recording.path.startsWith(join(supportDir, 'audio')),
       detail: heard.error ?? `rms ${analysis?.rmsDb} dB, ${heard.recording?.path}`,
     })
+    results.push(await mcpArp(app, mcp.call, prefix))
     noHeadless(supportDir, results, prefix)
   } catch (err) {
     results.push({
@@ -196,4 +200,63 @@ export async function driveMcpLive(app, supportDir) {
     await mcp.close()
   }
   return results
+}
+
+/** MIDI notes the keyboard strip lights as held, as a page expression. */
+const LIT = `[...document.querySelectorAll('.keyboard-strip .key')].flatMap((key) => key.dataset.state === 'held' ? [Number(key.dataset.midi)] : [])`
+
+/**
+ * The MCP sets the arp and the app mirrors it (#58): synth_perform turns it on
+ * (up, 1/8, 2 octaves) and the app's state carries the block; synth_note
+ * holds C-E-G as live notes of the source mcp, and the strip lights the arp's
+ * steps — read in the octave above the held keys, C, E and G must light in
+ * turn; synth_note release ends it and nothing stays lit.
+ */
+async function mcpArp(app, call, prefix) {
+  const LOW = [60, 64, 67]
+  const UPPER = LOW.map((note) => note + 12)
+  const steps = []
+  let set = null
+  let state = null
+  let held = null
+  let released = null
+  try {
+    set = await call('synth_perform', {
+      action: 'set',
+      engine: 'subtractive',
+      performance: { arp: { on: true, mode: 'up', octaves: 2, division: '1/8', gate: 0.9 } },
+    })
+    state = await call('app_get_state')
+    held = await call('synth_note', { action: 'on', notes: ['C4', 'E4', 'G4'], velocity: 60 })
+    const deadline = Date.now() + 3_500
+    while (Date.now() < deadline) {
+      const lit = (await app.eval(LIT)) ?? []
+      const step = UPPER.find((note) => lit.includes(note))
+      if (step !== undefined && steps.at(-1) !== step) steps.push(step)
+      await new Promise((resolve) => setTimeout(resolve, 15))
+    }
+  } finally {
+    released = await call('synth_note', { action: 'release' })
+  }
+  const cleared = await waitFor(app, `(${LIT}).length === 0`)
+  await call('synth_perform', {
+    action: 'set',
+    engine: 'subtractive',
+    performance: { arp: { on: false } },
+  })
+  const inTurn = steps.some(
+    (note, i) => note === UPPER[0] && steps[i + 1] === UPPER[1] && steps[i + 2] === UPPER[2],
+  )
+  return {
+    label: `${prefix}: synth_perform arp on → the app's state carries it; synth_note C-E-G → the strip lights the arp's upper C, E and G in turn, and nothing after release`,
+    ok:
+      set?.mode === 'app' &&
+      set.performance?.arp?.on === true &&
+      state?.perform?.performance?.arp?.on === true &&
+      held?.notes?.join() === LOW.join() &&
+      released?.action === 'release' &&
+      inTurn &&
+      cleared === true,
+    detail: `perform ${JSON.stringify(set?.performance?.arp ?? set?.error)}, app ${JSON.stringify(state?.perform?.performance?.arp)}, upper steps lit ${JSON.stringify(steps)}, cleared ${cleared}`,
+  }
 }
