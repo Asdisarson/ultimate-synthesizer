@@ -60,3 +60,12 @@ export {
   tapTempo,
   timeAtBeat,
 } from './tempo.js'
+export {
+  DEFAULT_VOICE_MODE_SETTINGS,
+  GLIDE_MAX_SECONDS,
+  VOICE_MODES,
+  type VoiceMode,
+  type VoiceModeSettings,
+  type VoiceModeSettingsPatch,
+  voiceModeSettingsPatchSchema,
+} from './voice-mode.js'
