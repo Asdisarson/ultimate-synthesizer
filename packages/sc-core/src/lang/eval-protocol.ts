@@ -79,7 +79,7 @@ export class PendingEvals {
 
   /** Fail everything in flight (interpreter crashed or session disposed). */
   rejectAll(reason: string): void {
-    for (const [, pending] of this.#pending) {
+    for (const pending of this.#pending.values()) {
       clearTimeout(pending.timer)
       pending.resolve({ ok: false, error: reason, durationMs: Date.now() - pending.startedAt })
     }

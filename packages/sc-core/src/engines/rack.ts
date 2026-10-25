@@ -652,8 +652,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         this.#store.setSamplePath(engine, previous)
       }
       this.#stateEvents.request()
-      const reason = err instanceof Error ? err.message : String(err)
-      throw new Error(`preset '${preset}' loaded, but not its sample: ${reason}`)
+      throw new Error(`preset '${preset}' loaded, but not its sample: ${errorText(err)}`)
     }
   }
 
@@ -950,7 +949,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       try {
         controls = await installer.install({ port, bufnums, signal })
       } catch (err) {
-        status = { kind: 'failed', error: err instanceof Error ? err.message : String(err) }
+        status = { kind: 'failed', error: errorText(err) }
       }
       if (generation !== this.#generation) return
       if (status) {
@@ -965,7 +964,6 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     }
   }
 
-  /** Why `engine` can't sound right now, or null when it can. */
   #bumpSampleIntent(engine: EngineId): number {
     const next = (this.#sampleIntent.get(engine) ?? 0) + 1
     this.#sampleIntent.set(engine, next)
