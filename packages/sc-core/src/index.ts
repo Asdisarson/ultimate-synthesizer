@@ -140,6 +140,14 @@ export {
 } from './osc/types.js'
 export { OscDecodeError, OscUdpPort } from './osc/udp.js'
 export {
+  type Clock,
+  type ClockStep,
+  type ClockTimers,
+  mainClockNow,
+  PerformanceClock,
+  type PerformanceClockOptions,
+} from './perform/clock.js'
+export {
   type BundlePort,
   LOOKAHEAD_MS,
   MAX_SCHEDULED_BUNDLES,
