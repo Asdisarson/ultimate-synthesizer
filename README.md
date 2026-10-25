@@ -16,7 +16,7 @@ the MCP boots its own headless SC session.
 |---|---|
 | `packages/sc-core` | The SC connection layer: sclang process supervision, OSC codec (hand-rolled), eval protocol, recording + WAV and spectral analysis, WS control protocol schemas. Also the engines (`src/engines/`): catalog, SynthDefs, the rack and its voice manager, sample import, and the store for engine state and presets |
 | `packages/mcp` | MCP server (stdio): the `sc_*`, `app_*` and `synth_*` tools (see MCP below) |
-| `packages/app` | Electron app, the instrument: a header (session and storage pills, Boot/Quit SC, Panic, master fader and meters, Code and Settings buttons), the engine rail, the engine panel (presets, knobs, envelope view, macro row), the display-only keyboard strip, a live scope slot on large windows, and the Code drawer (eval box and post window). The scope's label is the trace's true peak in whole dBFS, or "silent" once that rounds below −90 dBFS (`lib/scope-view.ts`, `scopeLabel`). A selected segment carries a 2 px accent underline, so its state doesn't rest on the fill's contrast alone (`styles/base.css`). Graphite dark with azure accents, system font, 1280×800 minimum. Main runs the WS control server the MCP connects to |
+| `packages/app` | Electron app, the instrument: a header (session and storage pills, Boot/Quit SC, Panic, master fader and meters, Code and Settings buttons), the engine rail, the engine panel (presets, knobs, envelope view, macro row), the performance strip, the display-only keyboard strip, a live scope slot on large windows, and the Code drawer (eval box and post window). The scope's label is the trace's true peak in whole dBFS, or "silent" once that rounds below −90 dBFS (`lib/scope-view.ts`, `scopeLabel`). A selected segment carries a 2 px accent underline, so its state doesn't rest on the fill's contrast alone (`styles/base.css`). Graphite dark with azure accents, system font, 1280×800 minimum. Main runs the WS control server the MCP connects to |
 
 ## Requirements
 
@@ -146,6 +146,14 @@ labels each key with what your layout types there.
 - **The keyboard strip is display-only**, C2–C7. It lights the notes from every source (held
   notes filled, pedal-sustained ones outlined), shows arrows for lit notes past either end,
   and shows the MIDI input. Clicking or dragging on it plays nothing.
+- **The performance strip** sits over the keyboard strip (#60): one row of pills that read the
+  active engine's performance block (Voice, Scale, Chord, Arp), the transpose and the clock.
+  A pill opens its controls in a panel above the row, one panel at a time; Esc or a click
+  outside closes it. The Arp pill is split: its label turns the arp on and off and its Latch tag
+  toggles latch in one click, while the value opens the panel. Its dots light one per arp step,
+  and the Clock pill's dot flashes on each beat (frozen, in amber, when MIDI clock is lost).
+  Nothing on it takes letters, so the keys keep playing with a panel open. Every change goes
+  through main, like `synth_perform` and `synth_clock`, so the strip and the MCP mirror each other.
 
 ### Web MIDI
 

@@ -69,3 +69,7 @@ _Avoid_: Play mode, polyphony mode
 **Glide**:
 The pitch slide time between successive notes of one voice.
 _Avoid_: Portamento, slide
+
+**Performance strip**:
+The row of summary pills over the keyboard strip that shows and changes the active engine's performance block, the transpose and the clock.
+_Avoid_: Perform bar, toolbar, arp lane
