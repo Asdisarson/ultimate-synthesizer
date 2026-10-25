@@ -180,6 +180,10 @@ class ReadyPort extends TypedEmitter<ScSessionEvents> implements RackPort {
 
   nSet(): void {}
 
+  sendBundle(): number {
+    return 1
+  }
+
   record(): Promise<RecordingResult> {
     return Promise.reject(new Error('no recorder here'))
   }

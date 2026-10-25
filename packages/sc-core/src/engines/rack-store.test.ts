@@ -38,6 +38,10 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
     this.sent.push({ op: '/n_set', nodeId, params: { ...params } })
   }
 
+  sendBundle(): number {
+    return 1
+  }
+
   record(): Promise<RecordingResult> {
     return Promise.reject(new Error('no recorder in this fake'))
   }

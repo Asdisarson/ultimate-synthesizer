@@ -1,8 +1,9 @@
 import { basename } from 'node:path'
 import type { OscMessage } from '../osc/types.js'
+import { Scheduler } from '../perform/scheduler.js'
 import { BufnumAllocator } from '../server/allocators.js'
 import { engineGroupId } from '../server/layout.js'
-import { ADD_TO_TAIL, type BufferInfo } from '../server/sc-server.js'
+import { ADD_TO_TAIL, type BufferInfo, nSetMessage, sNewMessage } from '../server/sc-server.js'
 import type { RecordingResult, RecordOptions, ScSessionEvents, SessionState } from '../session.js'
 import { TypedEmitter } from '../util/typed-emitter.js'
 import {
@@ -85,6 +86,12 @@ export interface RackPort {
   ): void
   nSet(nodeId: number, params: Record<string, number>): void
   nFree(nodeId: number): void
+  /**
+   * An OSC bundle scsynth runs at `timetag` (NTP), split at the UDP ceiling
+   * into datagrams at the same timetag; returns how many went out. Scheduled
+   * notes (`scheduleNoteOn`) go this way, through perform/scheduler.ts.
+   */
+  sendBundle(timetag: bigint, messages: readonly OscMessage[]): number
   /** The node tree's `usyn-master`; null until the session knows it. */
   readonly masterNodeId: number | null
   record(opts: RecordOptions): Promise<RecordingResult>
@@ -299,6 +306,14 @@ type InstallerStatus =
  * left off, and the `presets` op lists, loads, saves and deletes presets.
  * The wheels and the pedal are performance gestures and never persist.
  *
+ * Scheduled notes (#54): `scheduleNoteOn`/`scheduleNoteOff` (the arp's, and
+ * later the sequencer's) go out as NTP-timetagged bundles that scsynth plays
+ * at their time (perform/scheduler.ts); live notes keep the immediate path. A
+ * scheduled voice is `pending` until its `/n_go`, and anything sent to it
+ * before then is scheduled at or after its start (voice-manager.ts). CmdPeriod
+ * clears scsynth's queue, so every `master` event forgets the voices that
+ * never started.
+ *
  * Voices end only by `/n_end` (Panic/CmdPeriod included). Releases go out the
  * moment they happen, however soon after the spawn: a note-off in the same
  * tick as its note-on (a tap, a 1 ms `playNotes` note) reaches scsynth before
@@ -326,6 +341,8 @@ type InstallerStatus =
  */
 export class EngineRack extends TypedEmitter<EngineRackEvents> {
   #port: RackPort | null = null
+  /** Scheduled notes' bundles to the attached session. */
+  #scheduler: Scheduler | null = null
   /** A ready scsynth generation the rack is playing on. */
   #live = false
   /** Bumped whenever a generation starts or ends — async work from an older one is dropped. */
@@ -397,6 +414,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     if (this.#port === port) return
     this.detach()
     this.#port = port
+    this.#scheduler = new Scheduler(port)
     port.on('state', this.#onState)
     port.on('nodeEnd', this.#onNodeEnd)
     port.on('nodeGo', this.#onNodeGo)
@@ -427,6 +445,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     const bufnums = this.#bufnums
     this.#endGeneration()
     this.#port = null
+    this.#scheduler = null
     if (running) freeBuffers(running, bufnums)
   }
 
@@ -681,6 +700,34 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     return this.#noteOn(this.#active, note, velocity, source)
   }
 
+  /**
+   * Start a note on `engine` at `atMs` (wall-clock ms, `wallClockMs()`; schedule
+   * within LOOKAHEAD_MS of now): its `/s_new` goes out now in a bundle scsynth
+   * plays then, sample-exact. For the arp and other clock-driven players; live
+   * notes use `noteOn`. Returns the voice's node id, or null if nothing will sound.
+   */
+  scheduleNoteOn(
+    engine: EngineId,
+    note: number,
+    velocity: number,
+    source: string,
+    atMs: number,
+  ): number | null {
+    getEngine(engine)
+    assertTime(atMs)
+    return this.#noteOn(engine, note, velocity, source, atMs)
+  }
+
+  /**
+   * Release `source`'s note in `engine` at `atMs` (wall-clock ms) — at its
+   * start, if that is later and the voice has not started yet.
+   */
+  scheduleNoteOff(engine: EngineId, note: number, source: string, atMs: number): void {
+    getEngine(engine)
+    assertTime(atMs)
+    this.#apply(this.#router.noteOff(source, note, engine, atMs))
+  }
+
   /** Release `source`'s note in whichever engine holds it (held notes outlive a switch). */
   noteOff(note: number, source: string): void {
     this.#apply(this.#router.noteOff(source, note))
@@ -759,7 +806,13 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     }
   }
 
-  #noteOn(engine: EngineId, note: number, velocity: number, source: string): number | null {
+  #noteOn(
+    engine: EngineId,
+    note: number,
+    velocity: number,
+    source: string,
+    atMs?: number,
+  ): number | null {
     if (!Number.isInteger(note) || note < 0 || note > 127) {
       throw new RangeError(`note ${note} is outside MIDI 0–127`)
     }
@@ -767,7 +820,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       throw new RangeError(`velocity ${velocity} is outside 1–127`)
     }
     if (!this.#readyPort() || this.#unavailableReason(engine)) return null
-    const intents = this.#router.noteOn(engine, source, note, velocity)
+    const intents = this.#router.noteOn(engine, source, note, velocity, atMs)
     this.#apply(intents)
     return intents.find((intent) => intent.type === 'spawn')?.nodeId ?? null
   }
@@ -775,37 +828,44 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   /**
    * Turn voice intents into `/s_new` / `/n_set gate` on the server, and report
    * the voices — even with no intents, since a pedal-held note-off still turns
-   * a held voice into a sustained one.
+   * a held voice into a sustained one. Intents without a time go out at once;
+   * timed ones go out now as one bundle per time, in intent order.
    */
   #apply(intents: readonly VoiceIntent[]): void {
     const port = this.#readyPort()
-    if (port) {
+    const scheduler = this.#scheduler
+    if (port && scheduler) {
+      const bundles = new Map<number, OscMessage[]>()
       for (const intent of intents) {
         if (intent.type === 'release') {
-          port.nSet(intent.nodeId, { gate: intent.gate })
+          if (intent.at === undefined) port.nSet(intent.nodeId, { gate: intent.gate })
+          else queue(bundles, intent.at, nSetMessage(intent.nodeId, { gate: intent.gate }))
           continue
         }
         const engine = intent.engine as EngineId
-        const params = this.#params[engine]
-        port.sNew(
-          synthDefFor(getEngine(engine), params),
-          intent.nodeId,
-          ADD_TO_TAIL,
-          engineGroupId(engine),
-          {
-            ...params,
-            ...this.#voiceControls.get(engine),
-            ...this.#samples.controls(engine),
-            freq: midiToFreq(intent.note),
-            amp: velocityToAmp(intent.velocity),
-            bend: this.#bend,
-            mod: this.#mod,
-          },
-        )
+        const def = synthDefFor(getEngine(engine), this.#params[engine])
+        const group = engineGroupId(engine)
+        const params = this.#spawnParams(engine, intent.note, intent.velocity)
+        if (intent.at === undefined) port.sNew(def, intent.nodeId, ADD_TO_TAIL, group, params)
+        else queue(bundles, intent.at, sNewMessage(def, intent.nodeId, ADD_TO_TAIL, group, params))
         this.#samples.voiceSpawned(engine, intent.nodeId)
       }
+      for (const [at, messages] of bundles) scheduler.at(at, messages)
     }
     this.#voiceEvents.request()
+  }
+
+  /** A new voice's controls: the engine's current params, its voice controls, pitch, amp and the wheels. */
+  #spawnParams(engine: EngineId, note: number, velocity: number): Record<string, number> {
+    return {
+      ...this.#params[engine],
+      ...this.#voiceControls.get(engine),
+      ...this.#samples.controls(engine),
+      freq: midiToFreq(note),
+      amp: velocityToAmp(velocity),
+      bend: this.#bend,
+      mod: this.#mod,
+    }
   }
 
   /** `/n_set` the engine group (coalesced to ≤ 60 Hz) — every voice in it retunes. */
@@ -840,15 +900,20 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
 
   #onNodeGo = (nodeId: number): void => {
     this.#samples.nodeStarted(nodeId)
+    if (this.#router.nodeStarted(nodeId) !== null) this.#voiceEvents.request()
   }
 
   /**
    * The node tree was (re)built: at boot, and after every CmdPeriod — Panic
    * (the app's button, `sc_stop`) and any `CmdPeriod.run` an eval sends. CmdPeriod
    * freed every voice, so the pedals come up with nothing to release: a pedal
-   * left down would sustain every note after the Panic (#33 review, M1).
+   * left down would sustain every note after the Panic (#33 review, M1). Its
+   * `/clearSched` dropped every scheduled `/s_new`, so the voices that never
+   * started are forgotten (no `/n_go` or `/n_end` will come for them); the
+   * started ones leave on their `/n_end` as before (#54).
    */
   #onMaster = (): void => {
+    if (this.#router.dropUnstarted()) this.#voiceEvents.request()
     if (!this.#router.sustained) return
     this.#router.liftPedals()
     this.#stateEvents.request()
@@ -1045,6 +1110,17 @@ function freeBuffers(port: RackPort, bufnums: BufnumAllocator): void {
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
+}
+
+/** Add `message` to the bundle at `at`, keeping intent order. */
+function queue(bundles: Map<number, OscMessage[]>, at: number, message: OscMessage): void {
+  const messages = bundles.get(at)
+  if (messages) messages.push(message)
+  else bundles.set(at, [message])
+}
+
+function assertTime(atMs: number): void {
+  if (!Number.isFinite(atMs)) throw new RangeError(`note time ${atMs} must be a finite number`)
 }
 
 function clampFinite(name: string, value: number, min: number, max: number): number {

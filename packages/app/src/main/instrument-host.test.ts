@@ -60,6 +60,10 @@ class FakeSession extends TypedEmitter<ScSessionEvents> implements HostSession {
   )
   nSet = vi.fn((_nodeId: number, _params: Record<string, number>) => this.#assertReady())
   nFree = vi.fn((_nodeId: number) => this.#assertReady())
+  sendBundle = vi.fn((_timetag: bigint, _messages: readonly OscMessage[]) => {
+    this.#assertReady()
+    return 1
+  })
   masterNodeId: number | null = 4242
   /** The scope tap's ring reads: answered at once with this ring (newest index last). */
   ring: Float32Array | null = null

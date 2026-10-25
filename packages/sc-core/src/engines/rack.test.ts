@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ntpTimetag } from '../osc/timetag.js'
 import type { OscMessage } from '../osc/types.js'
 import { BufnumAllocator, MonotonicAllocator } from '../server/allocators.js'
 import { ENGINES_GROUP } from '../server/layout.js'
-import type { BufferInfo } from '../server/sc-server.js'
+import { type BufferInfo, nSetMessage, sNewMessage } from '../server/sc-server.js'
 import type { RecordingResult, RecordOptions, ScSessionEvents, SessionState } from '../session.js'
 import { TypedEmitter } from '../util/typed-emitter.js'
 import { defaultParams, ENGINE_IDS, type EngineId, getEngine } from './catalog.js'
@@ -59,6 +60,15 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
     this.sent.push({ op: '/n_set', nodeId, params: { ...params } })
   }
 
+  /** Every bundle sent, in order (one datagram each). */
+  readonly bundles: { timetag: bigint; messages: readonly OscMessage[] }[] = []
+
+  sendBundle(timetag: bigint, messages: readonly OscMessage[]): number {
+    this.#assertReady()
+    this.bundles.push({ timetag, messages })
+    return 1
+  }
+
   /** Every buffer command, in order; each gets its `/done` at once. */
   readonly buffers: OscMessage[] = []
   /** The session's bufnums for its scsynth: a fresh set for each new scsynth, as the session keeps them. */
@@ -102,6 +112,11 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
 
   master(nodeId = 1000): void {
     this.emit('master', nodeId)
+  }
+
+  /** scsynth's `/n_go`, as the session forwards it. */
+  startNode(nodeId: number): void {
+    this.emit('nodeGo', nodeId)
   }
 
   spawns(): Extract<Sent, { op: '/s_new' }>[] {
@@ -1234,5 +1249,127 @@ describe('EngineRack.playNotes', () => {
     port.setState('ready')
     await vi.advanceTimersByTimeAsync(1000)
     expect(port.spawns()).toHaveLength(1)
+  })
+})
+
+describe('EngineRack: scheduled notes (#54)', () => {
+  const T = 1_700_000_000_000.5
+  /** The `/s_new` the immediate path would send for this voice — the bundled one must be the same. */
+  const spawnMessage = (
+    nodeId: number,
+    note: number,
+    velocity: number,
+    engine: EngineId = 'subtractive',
+  ) => {
+    const { rack: twin, port: twinPort } = playing()
+    twin.select(engine)
+    twin.noteOn(note, velocity, 'twin')
+    const sent = twinPort.spawns()[0]
+    if (!sent) throw new Error('the twin rack spawned nothing')
+    return sNewMessage(sent.def, nodeId, sent.addAction, sent.target, sent.params)
+  }
+
+  it('scheduleNoteOn sends the /s_new in a bundle at the time, the same message the live path sends', () => {
+    const { rack, port } = playing()
+    expect(rack.scheduleNoteOn('subtractive', 57, 127, 'arp', T)).toBe(1000)
+    expect(port.sent).toEqual([])
+    expect(port.bundles).toEqual([
+      { timetag: ntpTimetag(T), messages: [spawnMessage(1000, 57, 127)] },
+    ])
+    expect(voiceStates(rack)).toEqual([['subtractive', 1000, 'pending']])
+  })
+
+  it('plays on the engine it names, not the active one', () => {
+    const { rack, port } = playing()
+    expect(rack.activeEngine).toBe('subtractive')
+    rack.scheduleNoteOn('fm', 60, 100, 'arp', T)
+    expect(port.bundles[0]?.messages).toEqual([spawnMessage(1000, 60, 100, 'fm')])
+    expect(voiceStates(rack)).toEqual([['fm', 1000, 'pending']])
+  })
+
+  it('scheduleNoteOff releases at its own time, in that engine', () => {
+    const { rack, port } = playing()
+    rack.scheduleNoteOn('fm', 60, 100, 'arp', T)
+    rack.scheduleNoteOff('fm', 60, 'arp', T + 40)
+    expect(port.bundles[1]).toEqual({
+      timetag: ntpTimetag(T + 40),
+      messages: [nSetMessage(1000, RELEASE)],
+    })
+    expect(port.sent).toEqual([])
+    expect(voiceStates(rack)).toEqual([['fm', 1000, 'released']])
+  })
+
+  it('a live release of a voice not started yet is scheduled at its start, never sent at once', () => {
+    const { rack, port } = playing()
+    rack.scheduleNoteOn('subtractive', 60, 100, 'arp', T)
+    rack.releaseSource('arp')
+    expect(port.sent).toEqual([])
+    expect(port.bundles[1]).toEqual({
+      timetag: ntpTimetag(T),
+      messages: [nSetMessage(1000, RELEASE)],
+    })
+  })
+
+  it('/n_go turns a pending voice held, and from then on a release goes out at once', () => {
+    const { rack, port } = playing()
+    rack.scheduleNoteOn('subtractive', 60, 100, 'arp', T)
+    port.startNode(1000)
+    expect(voiceStates(rack)).toEqual([['subtractive', 1000, 'held']])
+    rack.allNotesOff()
+    expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1000, params: RELEASE }])
+    expect(port.bundles).toHaveLength(1)
+  })
+
+  it('at the cap, the steal and the spawn share one bundle at the start time', () => {
+    const { rack, port } = playing()
+    const cap = getEngine('fm').voiceCap
+    for (let i = 0; i < cap; i++) rack.scheduleNoteOn('fm', 40 + i, 100, 'arp', T)
+    port.bundles.length = 0
+    rack.scheduleNoteOn('fm', 100, 100, 'arp', T + 100)
+    expect(port.bundles).toHaveLength(1)
+    expect(port.bundles[0]?.timetag).toBe(ntpTimetag(T + 100))
+    expect(port.bundles[0]?.messages.map((m) => m.address)).toEqual(['/n_set', '/s_new'])
+    expect(port.bundles[0]?.messages[0]).toEqual(nSetMessage(1000, STEAL))
+  })
+
+  it('live notes keep the immediate path', () => {
+    const { rack, port } = playing()
+    rack.noteOn(60, 100, 'kbd')
+    rack.noteOff(60, 'kbd')
+    expect(port.bundles).toEqual([])
+    expect(port.sent.map((s) => s.op)).toEqual(['/s_new', '/n_set'])
+  })
+
+  it('CmdPeriod (master) drops voices that never started; started ones wait for their /n_end', () => {
+    const { rack, port } = playing()
+    rack.noteOn(48, 100, 'kbd')
+    rack.scheduleNoteOn('subtractive', 60, 100, 'arp', T)
+    rack.scheduleNoteOn('subtractive', 62, 100, 'arp', T + 100)
+    port.startNode(1001)
+    port.master()
+    expect(voiceStates(rack)).toEqual([
+      ['subtractive', 1000, 'held'],
+      ['subtractive', 1001, 'held'],
+    ])
+    port.endNode(1000)
+    port.endNode(1001)
+    expect(voiceStates(rack)).toEqual([])
+  })
+
+  it('drops a scheduled note while SC is off or the engine cannot play, like a live one', () => {
+    const rack = makeRack()
+    expect(rack.scheduleNoteOn('subtractive', 60, 100, 'arp', T)).toBeNull()
+    expect(rack.snapshot().voices).toEqual([])
+  })
+
+  it('rejects a bad note, velocity, time or engine', () => {
+    const { rack } = playing()
+    expect(() => rack.scheduleNoteOn('subtractive', 128, 100, 'arp', T)).toThrow(/0–127/)
+    expect(() => rack.scheduleNoteOn('subtractive', 60, 0, 'arp', T)).toThrow(/1–127/)
+    expect(() => rack.scheduleNoteOn('subtractive', 60, 100, 'arp', Number.NaN)).toThrow(/finite/)
+    expect(() => rack.scheduleNoteOff('subtractive', 60, 'arp', Number.POSITIVE_INFINITY)).toThrow(
+      /finite/,
+    )
+    expect(() => rack.scheduleNoteOn('theremin' as EngineId, 60, 100, 'arp', T)).toThrow(/theremin/)
   })
 })
