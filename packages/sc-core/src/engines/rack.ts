@@ -3,6 +3,7 @@ import type { OscMessage } from '../osc/types.js'
 import { Arpeggiator } from '../perform/arp.js'
 import { type Clock, type ClockTimers, PerformanceClock } from '../perform/clock.js'
 import { Scheduler } from '../perform/scheduler.js'
+import { type PerformState, performParamsSchema } from '../protocol/control.js'
 import { BufnumAllocator } from '../server/allocators.js'
 import { engineGroupId } from '../server/layout.js'
 import { ADD_TO_TAIL, type BufferInfo, nSetMessage, sNewMessage } from '../server/sc-server.js'
@@ -885,6 +886,24 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#store.setPerformance(engine, applyPerformancePatch(before, change))
     this.#performanceChanged(engine, before)
     return this.performance(engine)
+  }
+
+  /**
+   * The perform request (50.7: the MCP's `synth_perform`, the WS and IPC
+   * `perform`), untrusted: `get` an engine's block (default: the active
+   * one's) with the global transpose, or `set` part of the block and the
+   * transpose. A set is checked whole first, so a bad field changes nothing.
+   * Answers with the engine's state after.
+   */
+  perform(params: unknown): PerformState {
+    const request = performParamsSchema.parse(params)
+    const engine = request.engine ?? this.#active
+    if (request.action === 'set') {
+      // The transpose first: the state event the block's change sends then carries both.
+      if (request.transpose !== undefined) this.setTranspose(request.transpose)
+      if (request.performance) this.setPerformance(request.performance, engine)
+    }
+    return { engine, performance: this.performance(engine), transpose: this.transpose }
   }
 
   /**

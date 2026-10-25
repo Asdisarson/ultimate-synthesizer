@@ -33,7 +33,6 @@ import {
   clockStatus,
   type PerformSet,
   type PerformState,
-  performSetSchema,
 } from '@usyn/sc-core/protocol'
 import type {
   AppUiState,
@@ -212,32 +211,21 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   }
 
   /** `engine`'s (default: the active one's) performance block and the global transpose (50.7). */
-  perform(engine: EngineId = this.#rack.activeEngine): PerformState {
-    return {
-      engine,
-      performance: this.#rack.performance(engine),
-      transpose: this.#rack.transpose,
-    }
+  perform(engine?: EngineId): PerformState {
+    return this.#rack.perform({ action: 'get', ...(engine ? { engine } : {}) })
   }
 
   /**
    * Patch `engine`'s (default: the active one's) performance block and set
    * the global transpose (50.7: the MCP's `synth_perform`, the window's
-   * `sc:perform`). Untrusted: checked whole first, so one bad field changes
-   * nothing. The window hears of it as a `perform` event when the active
-   * engine's state changed. Returns `engine`'s state after.
+   * `sc:perform`). Untrusted: the rack checks it whole first, so one bad
+   * field changes nothing. The window hears of it as a `perform` event when
+   * the active engine's state changed. Returns `engine`'s state after.
    */
   setPerform(set: Omit<PerformSet, 'action'>): PerformState {
-    const {
-      engine = this.#rack.activeEngine,
-      performance,
-      transpose,
-    } = performSetSchema.parse({ ...set, action: 'set' })
-    // The transpose first: the rack's state event for the block then carries both, as one change.
-    if (transpose !== undefined) this.#rack.setTranspose(transpose)
-    if (performance) this.#rack.setPerformance(performance, engine)
+    const after = this.#rack.perform({ ...set, action: 'set' })
     this.#emitPerformIfChanged()
-    return this.perform(engine)
+    return after
   }
 
   /** Clear the arp's set, latched keys too, and stop it: the renderer that controls it is gone (47.6). */

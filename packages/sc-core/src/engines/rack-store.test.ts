@@ -781,3 +781,46 @@ describe('the whole performance block, read and patched at once (#58, 50.7)', ()
     ).toEqual([])
   })
 })
+
+describe('EngineRack.perform: the perform request, as the app and headless MCP run it (#58, 50.7)', () => {
+  it('get answers the active engine’s block and the transpose, or a named engine’s', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    rack.setTranspose(4)
+    rack.setPerformance({ glide: 1 }, 'fm')
+    expect(rack.perform({ action: 'get' })).toEqual({
+      engine: 'subtractive',
+      performance: DEFAULT_PERFORMANCE,
+      transpose: 4,
+    })
+    expect(rack.perform({ action: 'get', engine: 'fm' }).performance.glide).toBe(1)
+  })
+
+  it('set applies the patch and the transpose and answers with the engine’s state after', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    const after = rack.perform({
+      action: 'set',
+      engine: 'fm',
+      performance: { arp: { on: true, mode: 'chord' } },
+      transpose: -24,
+    })
+    expect(after.engine).toBe('fm')
+    expect(after.performance.arp).toMatchObject({ on: true, mode: 'chord' })
+    expect(after.transpose).toBe(-24)
+    expect(store.performance('fm').arp.mode).toBe('chord')
+    expect(store.transpose).toBe(-24)
+  })
+
+  it('refuses a bad request whole: a good transpose beside a bad block changes nothing', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    expect(() =>
+      rack.perform({ action: 'set', transpose: 5, performance: { arp: { gate: 0 } } }),
+    ).toThrow()
+    expect(() => rack.perform({ action: 'set' })).toThrow()
+    expect(() => rack.perform({ action: 'get', engine: 'theremin' })).toThrow()
+    expect(store.transpose).toBe(0)
+    expect(store.performance('subtractive')).toEqual(DEFAULT_PERFORMANCE)
+  })
+})
