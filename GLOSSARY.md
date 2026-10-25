@@ -46,6 +46,10 @@ _Avoid_: Chord memory, harmonizer
 The stage that turns held notes into a timed sequence on the clock.
 _Avoid_: Arpeggio, sequencer
 
+**Held set**:
+The notes the arp steps over: the keys every source holds, after chord expansion, in press order, plus the latched ones; the sustain pedal never keeps a key in it.
+_Avoid_: Arp buffer, note list
+
 **Latch**:
 The arp keeps running after the keys are released.
 _Avoid_: Hold, sustain
