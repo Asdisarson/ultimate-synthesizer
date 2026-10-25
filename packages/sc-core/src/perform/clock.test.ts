@@ -3,14 +3,15 @@ import type { ClockFollowUpdate, ClockState } from '../engines/index.js'
 import { type ClockTimers, mainClockNow, PerformanceClock } from './clock.js'
 
 /** A hand-driven time base and timer queue: nothing here waits on a real clock. */
-function fakeTime(start = 100_000) {
+function fakeTime(start = 100_000, early = 0) {
   let now = start
   let nextId = 1
   const timers = new Map<number, { at: number; fn: () => void }>()
   const api: ClockTimers = {
     setTimeout: (fn, ms) => {
       const id = nextId++
-      timers.set(id, { at: now + Math.max(0, ms), fn })
+      // `early`: a real timer can fire up to ~1 ms before a fractional deadline.
+      timers.set(id, { at: now + Math.max(0, ms - early), fn })
       return id
     },
     clearTimeout: (handle) => {
@@ -23,7 +24,8 @@ function fakeTime(start = 100_000) {
     pending: () => timers.size,
     /** Move time on to `to`, firing each due timer at its own time, in order. */
     advanceTo(to: number) {
-      for (;;) {
+      for (let fired = 0; ; fired++) {
+        if (fired > 10_000) throw new Error('timer storm: a timer keeps re-arming at the same time')
         const due = [...timers.entries()]
           .filter(([, timer]) => timer.at <= to)
           .sort((a, b) => a[1].at - b[1].at)[0]
@@ -175,6 +177,32 @@ describe('PerformanceClock events', () => {
       [2, 101_000],
       [3, 101_500],
     ])
+    clock.dispose()
+  })
+
+  it('emits each beat once when its timer fires a little early', () => {
+    const time = fakeTime(100_000, 1)
+    const clock = new PerformanceClock({ now: time.now, timers: time.timers })
+    const beats: ClockState[] = []
+    clock.onBeat((state) => beats.push(state))
+    time.advanceTo(101_600)
+    expect(beats.map((state) => [state.beat, state.beatAtMs])).toEqual([
+      [1, 100_500],
+      [2, 101_000],
+      [3, 101_500],
+    ])
+    clock.dispose()
+  })
+
+  it('a change right after an early beat does not emit that beat again', () => {
+    const time = fakeTime(100_000, 1)
+    const clock = new PerformanceClock({ now: time.now, timers: time.timers })
+    const beats: number[] = []
+    clock.onBeat((state) => beats.push(state.beat))
+    time.advanceTo(100_499.5) // beat 1 fired at 100_499, a ms early
+    clock.set({ bpm: 121 }) // re-arms the timer while beat 1 has not quite fallen
+    time.advanceTo(101_400)
+    expect(beats).toEqual([1, 2])
     clock.dispose()
   })
 

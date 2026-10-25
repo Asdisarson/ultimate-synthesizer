@@ -115,6 +115,8 @@ export class PerformanceClock implements Clock {
   #pageOffset: number | null = null
   #pageOrigin: number | null = null
   #beatTimer: unknown = null
+  /** The beat event last emitted, and when its beat fell: a timer that fires early must not emit it twice. */
+  #lastBeat: { readonly beat: number; readonly atMs: number } | null = null
   #disposed = false
   readonly #beatListeners = new Set<(state: ClockState) => void>()
   readonly #changeListeners = new Set<(state: ClockState) => void>()
@@ -326,7 +328,18 @@ export class PerformanceClock implements Clock {
     this.#clearBeat()
     if (this.#disposed || !this.#running) return
     const now = this.#now()
-    const target = Math.floor(this.beatAt(now) + BEAT_SLACK) + 1
+    let target = Math.floor(this.beatAt(now) + BEAT_SLACK) + 1
+    // A Node timer can fire up to ~1 ms before a fractional deadline, while
+    // beatAt(now) still reads just under the beat it emitted: that beat is
+    // done. (A restart's beat 1 falls a whole beat on, so it is not skipped.)
+    const last = this.#lastBeat
+    if (
+      last !== null &&
+      target === last.beat &&
+      Math.abs(this.timeAt(target) - last.atMs) < 30_000 / this.#line.bpm
+    ) {
+      target += 1
+    }
     this.#beatTimer = this.#timers.setTimeout(
       () => this.#onBeatTimer(target),
       this.timeAt(target) - now,
@@ -337,6 +350,7 @@ export class PerformanceClock implements Clock {
     this.#beatTimer = null
     if (this.#disposed || !this.#running) return
     const state: ClockState = { ...this.state(), beat: target, beatAtMs: this.timeAt(target) }
+    this.#lastBeat = { beat: target, atMs: state.beatAtMs }
     for (const listener of [...this.#beatListeners]) listener(state)
     this.#scheduleBeat()
   }
