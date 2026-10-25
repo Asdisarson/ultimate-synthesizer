@@ -19,7 +19,12 @@
  * `ui` naming it, or a refusal); then main's value shows again.
  */
 import type { RackState, RackVoice, ServerStatus } from '@usyn/sc-core'
-import { ENGINE_IDS, type EngineId } from '@usyn/sc-core/engines'
+import {
+  DEFAULT_CLOCK_SETTINGS,
+  DEFAULT_PERFORMANCE,
+  ENGINE_IDS,
+  type EngineId,
+} from '@usyn/sc-core/engines'
 import type {
   AppUiState,
   SequencedEvent,
@@ -65,6 +70,8 @@ export const INITIAL_INSTRUMENT_STATE: InstrumentState = {
     masterVolumeDb: 0,
     lastEval: null,
     activeEngine: 'subtractive',
+    perform: { engine: 'subtractive', performance: DEFAULT_PERFORMANCE, transpose: 0 },
+    clock: { ...DEFAULT_CLOCK_SETTINGS, locked: true, running: true, sync: 'internal' },
   },
   activeEngine: 'subtractive',
   rack: null,
@@ -113,6 +120,13 @@ export function applyEvent(state: InstrumentState, event: SequencedEvent): Instr
       return { ...state, seq, voices: shareEqual(state.voices, event.voices) }
     case 'storage':
       return { ...state, seq, storage: shareEqual(state.storage, event.storage) }
+    case 'perform':
+      // The active engine's block and the transpose (50.9): the app state carries them.
+      return {
+        ...state,
+        seq,
+        app: { ...state.app, perform: shareEqual(state.app.perform, event.perform) },
+      }
     case 'status':
       return { ...state, seq, status: shareEqual(state.status, event.status) }
     case 'params': {

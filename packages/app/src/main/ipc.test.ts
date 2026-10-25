@@ -42,6 +42,9 @@ class FakeHost extends TypedEmitter<{ event: (event: IpcEvent) => void }> {
   clockPageGone = vi.fn()
   setArp = vi.fn((patch: unknown) => ({ arp: patch }) as never)
   stopArp = vi.fn()
+  perform = vi.fn((engine?: string) => ({ got: engine ?? 'active' }) as never)
+  setPerform = vi.fn((set: unknown) => ({ set }) as never)
+  tapClock = vi.fn(() => ({ tapped: true }) as never)
   /** Read at one instant, like the host's: the post log is what has been posted so far. */
   posted: string[] = []
   snapshot = vi.fn((postLines: number) => ({
@@ -668,5 +671,45 @@ describe('the clock channels (#55)', () => {
   it('a gone renderer loses the MIDI clock it followed', async () => {
     await rendererNotes.releaseAll()
     expect(host.clockPageGone).toHaveBeenCalledOnce()
+  })
+})
+
+describe('the perform and tap channels (#58)', () => {
+  const call = (channel: string, ...args: unknown[]) =>
+    Promise.resolve().then(() => handlers.get(channel)?.(RENDERER, ...args))
+
+  it('sc:perform get reads the active engine’s state, or a named one’s', async () => {
+    await expect(call('sc:perform', { action: 'get' })).resolves.toEqual({ got: 'active' })
+    await expect(call('sc:perform', { action: 'get', engine: 'fm' })).resolves.toEqual({
+      got: 'fm',
+    })
+  })
+
+  it('sc:perform set hands the host a valid set without its action', async () => {
+    const set = { performance: { chord: { shape: 'triad' } }, transpose: 12 }
+    await expect(call('sc:perform', { action: 'set', ...set })).resolves.toEqual({ set })
+    expect(host.setPerform).toHaveBeenCalledExactlyOnceWith(set)
+  })
+
+  it('sc:perform rejects a bad request before the host sees it', async () => {
+    for (const bad of [
+      undefined,
+      null,
+      'set',
+      { action: 'set' },
+      { action: 'set', transpose: 25 },
+      { action: 'set', performance: { arp: { swing: 0.9 } } },
+      { action: 'set', performance: { voiceMode: 'duo' } },
+      { action: 'get', engine: 'theremin' },
+    ]) {
+      await expect(call('sc:perform', bad), JSON.stringify(bad)).rejects.toThrow()
+    }
+    expect(host.setPerform).not.toHaveBeenCalled()
+    expect(host.perform).not.toHaveBeenCalled()
+  })
+
+  it('sc:tapClock taps the host’s clock and returns its state', async () => {
+    await expect(call('sc:tapClock')).resolves.toEqual({ tapped: true })
+    expect(host.tapClock).toHaveBeenCalledOnce()
   })
 })

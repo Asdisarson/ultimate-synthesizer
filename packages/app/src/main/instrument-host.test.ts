@@ -23,7 +23,7 @@ import {
   sineWav,
   TypedEmitter,
 } from '@usyn/sc-core'
-import { defaultParams, getEngine, presetParams } from '@usyn/sc-core/engines'
+import { DEFAULT_PERFORMANCE, defaultParams, getEngine, presetParams } from '@usyn/sc-core/engines'
 import { appStateSchema } from '@usyn/sc-core/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import type { IpcEvent } from '../shared/ipc-contract.js'
@@ -1352,5 +1352,130 @@ describe('InstrumentHost clock (#55)', () => {
     expect(time.pending()).toBe(0)
     time.advanceTo(110_000)
     expect(events).toEqual([])
+  })
+})
+
+describe('InstrumentHost perform (#58, 50.7, 50.9)', () => {
+  const performEvents = (events: IpcEvent[]) =>
+    events.flatMap((e) => (e.kind === 'perform' ? [e.perform] : []))
+
+  it('reports the active engine’s block, the transpose and the clock in its state', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const state = host.getState()
+    expect(state.perform).toEqual({
+      engine: 'subtractive',
+      performance: DEFAULT_PERFORMANCE,
+      transpose: 0,
+    })
+    expect(state.clock).toEqual({
+      bpm: 120,
+      source: 'internal',
+      locked: true,
+      running: true,
+      sync: 'internal',
+    })
+    expect(appStateSchema.strict().parse(state)).toEqual(state)
+    await host.dispose()
+  })
+
+  it('reads a named engine’s block', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    await host.engine({ op: 'presets', action: 'load', engine: 'fm', name: 'Bell' }, 'ui')
+    expect(host.perform('fm')).toEqual({
+      engine: 'fm',
+      performance: DEFAULT_PERFORMANCE,
+      transpose: 0,
+    })
+    await host.dispose()
+  })
+
+  it('sets part of the block and the transpose, and sends one perform event with both', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+    const set = host.setPerform({
+      performance: { arp: { on: true, division: '1/8' }, voiceMode: 'legato' },
+      transpose: 7,
+    })
+    expect(set).toEqual({
+      engine: 'subtractive',
+      performance: {
+        ...DEFAULT_PERFORMANCE,
+        voiceMode: 'legato',
+        arp: { ...DEFAULT_PERFORMANCE.arp, on: true, division: '1/8' },
+      },
+      transpose: 7,
+    })
+    expect(performEvents(events)).toEqual([set])
+    expect(host.getState().perform).toEqual(set)
+    await host.dispose()
+  })
+
+  it('a set on another engine changes it, and sends no perform event (the window shows the active one)', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+    const set = host.setPerform({ engine: 'fm', performance: { glide: 0.5 } })
+    expect(set.engine).toBe('fm')
+    expect(set.performance.glide).toBe(0.5)
+    expect(host.perform().performance.glide).toBe(0)
+    expect(performEvents(events)).toEqual([])
+    // Switch to it: its block is the one the window now shows (50.6).
+    await host.engine({ op: 'select', engine: 'fm' }, 'ui')
+    await vi.waitFor(() => expect(performEvents(events).at(-1)).toEqual(set))
+    await host.dispose()
+  })
+
+  it('refuses a bad set whole: a valid block with a bad transpose changes neither', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+    expect(() => host.setPerform({ performance: { glide: 1 }, transpose: 40 } as never)).toThrow()
+    expect(() =>
+      host.setPerform({ performance: { arp: { gate: 2 } }, transpose: 3 } as never),
+    ).toThrow()
+    expect(host.perform()).toEqual({
+      engine: 'subtractive',
+      performance: DEFAULT_PERFORMANCE,
+      transpose: 0,
+    })
+    expect(performEvents(events)).toEqual([])
+    await host.dispose()
+  })
+
+  it('a preset load from the window that changes the block sends a perform event; a knob does not', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+    await host.engine({ op: 'setParams', params: { cutoff: 500 } }, 'ui')
+    await host.engine({ op: 'presets', action: 'load', name: 'Acid Bass' }, 'ui')
+    await vi.waitFor(() =>
+      expect(performEvents(events).at(-1)?.performance.arp).toMatchObject({ on: true }),
+    )
+    expect(performEvents(events)).toHaveLength(1)
+    await host.dispose()
+  })
+
+  it('setArp sends a perform event too', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+    host.setArp({ on: true })
+    expect(performEvents(events).at(-1)?.performance.arp.on).toBe(true)
+    await host.dispose()
+  })
+
+  it('taps the tempo: four taps 400 ms apart set 150 BPM', async () => {
+    let now = 50_000
+    const clock = new PerformanceClock({ now: () => now })
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession, clock })
+    host.setClock({ bpm: 90 })
+    for (let tap = 0; tap < 4; tap++) {
+      host.tapClock()
+      now += 400
+    }
+    expect(host.clockStatus()).toEqual({
+      bpm: 150,
+      source: 'internal',
+      locked: true,
+      running: true,
+      sync: 'internal',
+    })
+    await host.dispose()
   })
 })

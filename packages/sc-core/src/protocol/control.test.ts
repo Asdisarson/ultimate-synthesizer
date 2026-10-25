@@ -1,40 +1,126 @@
 import { describe, expect, it } from 'vitest'
+import { DEFAULT_PERFORMANCE } from '../engines/perform/schema.js'
 import {
   appStateSchema,
+  clockParamsSchema,
+  clockStatus,
   controlMethodSchema,
   PROTOCOL_VERSION,
+  performParamsSchema,
   serverFrameSchema,
 } from './control.js'
 
-describe('control protocol v2', () => {
-  it('speaks protocol version 2 (the engine channel is not wire-compatible with v1)', () => {
-    expect(PROTOCOL_VERSION).toBe(2)
+const APP_STATE = {
+  sessionState: 'off',
+  booted: false,
+  masterVolumeDb: 0,
+  lastEval: null,
+  activeEngine: 'fm',
+  perform: { engine: 'fm', performance: DEFAULT_PERFORMANCE, transpose: 0 },
+  clock: { bpm: 120, source: 'internal', locked: true, running: true, sync: 'internal' },
+}
+
+describe('control protocol v3', () => {
+  it('speaks protocol version 3 (perform and clock are not wire-compatible with v2)', () => {
+    expect(PROTOCOL_VERSION).toBe(3)
   })
 
-  it('has an engine method', () => {
-    expect(controlMethodSchema.safeParse('engine').success).toBe(true)
+  it.each(['engine', 'perform', 'clock'])('has a %s method', (method) => {
+    expect(controlMethodSchema.safeParse(method).success).toBe(true)
   })
 
   // The MCP's AppClient drops any frame serverFrameSchema rejects.
-  it.each(['engine', 'voices'])('passes %s event frames through serverFrameSchema', (event) => {
-    const frame = { event, data: { kind: event } }
-    expect(serverFrameSchema.parse(frame)).toEqual(frame)
-  })
+  it.each(['engine', 'voices', 'perform', 'clock'])(
+    'passes %s event frames through serverFrameSchema',
+    (event) => {
+      const frame = { event, data: { kind: event } }
+      expect(serverFrameSchema.parse(frame)).toEqual(frame)
+    },
+  )
 
   it('still rejects an event kind it does not know', () => {
     expect(serverFrameSchema.safeParse({ event: 'bogus', data: {} }).success).toBe(false)
   })
 
-  it('carries the active engine in the app state', () => {
-    const state = {
-      sessionState: 'off',
-      booted: false,
-      masterVolumeDb: 0,
-      lastEval: null,
-      activeEngine: 'fm',
+  it('carries the active engine, its performance block with transpose, and the clock in the app state', () => {
+    expect(appStateSchema.parse(APP_STATE)).toEqual(APP_STATE)
+    expect(appStateSchema.safeParse({ ...APP_STATE, activeEngine: undefined }).success).toBe(false)
+    expect(appStateSchema.safeParse({ ...APP_STATE, activeEngine: 'theremin' }).success).toBe(false)
+    expect(appStateSchema.safeParse({ ...APP_STATE, perform: undefined }).success).toBe(false)
+    expect(appStateSchema.safeParse({ ...APP_STATE, clock: undefined }).success).toBe(false)
+  })
+})
+
+describe('the perform method (50.7)', () => {
+  it('gets the active engine, or a named one', () => {
+    expect(performParamsSchema.parse({ action: 'get' })).toEqual({ action: 'get' })
+    expect(performParamsSchema.parse({ action: 'get', engine: 'fm' })).toEqual({
+      action: 'get',
+      engine: 'fm',
+    })
+    expect(performParamsSchema.safeParse({ action: 'get', engine: 'theremin' }).success).toBe(false)
+  })
+
+  it('sets a partial block and the global transpose', () => {
+    const set = {
+      action: 'set',
+      engine: 'subtractive',
+      performance: { arp: { on: true, division: '1/8t' }, scale: { root: 2, name: 'dorian' } },
+      transpose: -12,
     }
-    expect(appStateSchema.parse(state)).toEqual(state)
-    expect(appStateSchema.safeParse({ ...state, activeEngine: undefined }).success).toBe(false)
-    expect(appStateSchema.safeParse({ ...state, activeEngine: 'theremin' }).success).toBe(false)
+    expect(performParamsSchema.parse(set)).toEqual(set)
+  })
+
+  it('refuses a set that changes nothing', () => {
+    expect(performParamsSchema.safeParse({ action: 'set' }).success).toBe(false)
+    expect(performParamsSchema.safeParse({ action: 'set', engine: 'fm' }).success).toBe(false)
+  })
+
+  it.each([
+    ['an unknown field', { performance: { tempo: 120 } }],
+    ['an arp field out of range', { performance: { arp: { octaves: 5 } } }],
+    ['a division the clock lacks', { performance: { arp: { division: '1/64' } } }],
+    ['a transpose past two octaves', { transpose: 25 }],
+    ['a fractional transpose', { transpose: 1.5 }],
+    ['a glide over 2 s', { performance: { glide: 3 } }],
+  ])('refuses %s', (_what, fields) => {
+    expect(performParamsSchema.safeParse({ action: 'set', ...fields }).success).toBe(false)
+  })
+})
+
+describe('the clock method (50.7)', () => {
+  it('gets, sets bpm and source, and taps', () => {
+    expect(clockParamsSchema.parse({ action: 'get' })).toEqual({ action: 'get' })
+    expect(clockParamsSchema.parse({ action: 'set', bpm: 98.5, source: 'midi' })).toEqual({
+      action: 'set',
+      bpm: 98.5,
+      source: 'midi',
+    })
+    expect(clockParamsSchema.parse({ action: 'tap' })).toEqual({ action: 'tap' })
+  })
+
+  it.each([
+    ['a set that changes nothing', { action: 'set' }],
+    ['a tempo under 20', { action: 'set', bpm: 10 }],
+    ['a tempo over 300', { action: 'set', bpm: 301 }],
+    ['an unknown source', { action: 'set', source: 'link' }],
+    ['an unknown field', { action: 'tap', bpm: 120 }],
+  ])('refuses %s', (_what, params) => {
+    expect(clockParamsSchema.safeParse(params).success).toBe(false)
+  })
+
+  it('reads a status from the clock event: no beat, no time base', () => {
+    expect(
+      clockStatus({
+        bpm: 97,
+        source: 'midi',
+        locked: false,
+        running: true,
+        sync: 'lost',
+        beat: 12,
+        beatAtMs: 1_000_000,
+        beatsPerBar: 4,
+      }),
+    ).toEqual({ bpm: 97, source: 'midi', locked: false, running: true, sync: 'lost' })
   })
 })

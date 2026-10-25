@@ -11,6 +11,7 @@ import {
 } from '@usyn/sc-core/engines'
 import {
   evalParamsSchema,
+  performParamsSchema,
   postLogParamsSchema,
   recordParamsSchema,
   setVolumeParamsSchema,
@@ -49,6 +50,9 @@ export interface IpcHost
     | 'clockPageGone'
     | 'setArp'
     | 'stopArp'
+    | 'perform'
+    | 'setPerform'
+    | 'tapClock'
   > {
   on(event: 'event', listener: (event: IpcEvent) => void): unknown
 }
@@ -192,6 +196,14 @@ export function registerIpc(
   ipcMain.handle('sc:setArp', (_event, patch: unknown) =>
     host.setArp(arpSettingsPatchSchema.parse(patch)),
   )
+  // The performance block and transpose (#58): the WS `perform` method's schema, checked whole.
+  ipcMain.handle('sc:perform', (_event, params: unknown) => {
+    const request = performParamsSchema.parse(params)
+    if (request.action === 'get') return host.perform(request.engine)
+    const { action: _set, ...set } = request
+    return host.setPerform(set)
+  })
+  ipcMain.handle('sc:tapClock', () => host.tapClock())
 
   let seq = 0
   /** False from a renderer crash until its page loads again: nothing is sent to a dead frame. */

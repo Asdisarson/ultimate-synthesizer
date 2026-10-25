@@ -1,5 +1,5 @@
 import { EngineRack, type RackState, type RackVoice } from '@usyn/sc-core'
-import type { ClockState } from '@usyn/sc-core/engines'
+import { type ClockState, DEFAULT_PERFORMANCE } from '@usyn/sc-core/engines'
 import { describe, expect, it } from 'vitest'
 import type {
   AppUiState,
@@ -55,6 +55,8 @@ const APP: AppUiState = {
   masterVolumeDb: 0,
   lastEval: null,
   activeEngine: 'subtractive',
+  perform: { engine: 'subtractive', performance: DEFAULT_PERFORMANCE, transpose: 0 },
+  clock: { bpm: 120, source: 'internal', locked: true, running: true, sync: 'internal' },
 }
 
 const STATUS = {
@@ -491,5 +493,39 @@ describe('live panel selectors (#27)', () => {
       ;(s as { mod: number }).mod = 0.4
     })
     expect(selectMod(synced(10, { engine: moved }))).toBe(0.4)
+  })
+})
+
+describe('the perform event (#58, 50.9)', () => {
+  it('replaces the app state’s perform; the rest of the app state keeps its reference', () => {
+    const state = applySnapshot(INITIAL_INSTRUMENT_STATE, {
+      seq: 1,
+      state: APP,
+      engine: rackState(),
+      voices: [],
+      status: null,
+      postLog: [],
+      storage: null,
+      clock: CLOCK,
+    })
+    const perform = {
+      engine: 'subtractive' as const,
+      performance: { ...DEFAULT_PERFORMANCE, arp: { ...DEFAULT_PERFORMANCE.arp, on: true } },
+      transpose: 3,
+    }
+    const next = applyEvent(state, { kind: 'perform', perform, seq: 2 })
+    expect(selectApp(next).perform).toEqual(perform)
+    expect(selectApp(next).clock).toBe(selectApp(state).clock)
+    expect(next.seq).toBe(2)
+    // Already applied (the snapshot held it): dropped.
+    expect(applyEvent(next, { kind: 'perform', perform: APP.perform, seq: 2 })).toBe(next)
+  })
+
+  it('starts from the defaults before the snapshot', () => {
+    expect(selectApp(INITIAL_INSTRUMENT_STATE).perform).toEqual({
+      engine: 'subtractive',
+      performance: DEFAULT_PERFORMANCE,
+      transpose: 0,
+    })
   })
 })

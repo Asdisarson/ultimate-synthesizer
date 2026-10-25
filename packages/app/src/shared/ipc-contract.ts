@@ -20,7 +20,7 @@ import type {
   EngineCommandInput,
   EngineId,
 } from '@usyn/sc-core/engines'
-import type { AppState } from '@usyn/sc-core/protocol'
+import type { AppState, PerformParams, PerformState } from '@usyn/sc-core/protocol'
 
 /**
  * The typed contract between main, preload, and renderer — one module imported
@@ -167,9 +167,17 @@ export interface IpcCommands {
   /**
    * Change the active engine's arp settings (#56): on, mode, octaves,
    * division, gate, swing, latch. Rejects (changing nothing) unless the patch
-   * is valid. The window's arp controls and the `perform` event are #58's.
+   * is valid. The change comes back as a `perform` event too.
    */
   'sc:setArp': (patch: ArpSettingsPatch) => Promise<ArpSettings>
+  /**
+   * The WS `perform` method's request (50.7): `get` an engine's block (default
+   * the active one's) and the transpose, or `set` part of the block and the
+   * transpose. Rejects (changing nothing) unless the whole request is valid.
+   */
+  'sc:perform': (params: PerformParams) => Promise<PerformState>
+  /** A tap of tap tempo (46.3); the clock's state after it. */
+  'sc:tapClock': () => Promise<ClockState>
 }
 
 export type IpcChannel = keyof IpcCommands
@@ -198,6 +206,8 @@ const IPC_CHANNEL_ALLOWLIST = {
   'sc:clockHandshake': true,
   'sc:clockFollow': true,
   'sc:setArp': true,
+  'sc:perform': true,
+  'sc:tapClock': true,
 } as const satisfies Record<IpcChannel, true>
 
 export const IPC_CHANNELS = Object.keys(IPC_CHANNEL_ALLOWLIST) as readonly IpcChannel[]
@@ -232,6 +242,11 @@ export type IpcEvent =
   | { kind: 'clock'; clock: ClockState }
   /** The full current voice set (self-healing: a missed event loses nothing). */
   | { kind: 'voices'; voices: readonly RackVoice[] }
+  /**
+   * The active engine's performance block and the global transpose (50.9),
+   * sent when either changed: a set from anywhere, a preset load, Init, an engine switch.
+   */
+  | { kind: 'perform'; perform: PerformState }
   /**
    * Params one command changed, sent at once (the `engine` event follows at
    * ≤ 30 Hz): the values the rack stored (clamped) and who changed them. The

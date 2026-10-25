@@ -28,6 +28,13 @@ import type {
   EngineCommandInput,
   EngineId,
 } from '@usyn/sc-core/engines'
+import {
+  type ClockStatus,
+  clockStatus,
+  type PerformSet,
+  type PerformState,
+  performSetSchema,
+} from '@usyn/sc-core/protocol'
 import type {
   AppUiState,
   CommandOrigin,
@@ -142,6 +149,8 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   #reportedEngine: EngineId
   /** The tempo source the arp will step on (#55): outlives sessions, like the rack. */
   readonly #clock: PerformanceClock
+  /** The perform state the last `perform` event reported (JSON): one is sent only on a change. */
+  #reportedPerform: string
 
   constructor(opts: InstrumentHostOptions = {}) {
     super()
@@ -159,6 +168,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
       clock: this.#clock,
     })
     this.#reportedEngine = this.#rack.activeEngine
+    this.#reportedPerform = JSON.stringify(this.perform())
     this.#createSession =
       opts.createSession ?? ((attach) => ScSession.create({ runDir, audioDir }, attach))
     this.#rack.on('state', (state) => this.#onRackState(state))
@@ -180,13 +190,54 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     return this.#clock.set(patch)
   }
 
+  /** A tap of tap tempo (46.3): the internal tempo is set once a run of taps gives one. */
+  tapClock(): ClockState {
+    return this.#clock.tap()
+  }
+
+  /** The clock as the MCP reads it (50.7): tempo, source, lock and transport. */
+  clockStatus(): ClockStatus {
+    return clockStatus(this.#clock.state())
+  }
+
   /**
    * Change the active engine's arp settings (#56; validated again by the
-   * rack's schema). Kept in the preset's performance block (#57); not yet
-   * mirrored to the window: the perform event is #58's.
+   * rack's schema). Kept in the preset's performance block (#57), and sent
+   * as a `perform` event (#58).
    */
   setArp(patch: ArpSettingsPatch): ArpSettings {
-    return this.#rack.setArpSettings(patch)
+    const arp = this.#rack.setArpSettings(patch)
+    this.#emitPerformIfChanged()
+    return arp
+  }
+
+  /** `engine`'s (default: the active one's) performance block and the global transpose (50.7). */
+  perform(engine: EngineId = this.#rack.activeEngine): PerformState {
+    return {
+      engine,
+      performance: this.#rack.performance(engine),
+      transpose: this.#rack.transpose,
+    }
+  }
+
+  /**
+   * Patch `engine`'s (default: the active one's) performance block and set
+   * the global transpose (50.7: the MCP's `synth_perform`, the window's
+   * `sc:perform`). Untrusted: checked whole first, so one bad field changes
+   * nothing. The window hears of it as a `perform` event when the active
+   * engine's state changed. Returns `engine`'s state after.
+   */
+  setPerform(set: Omit<PerformSet, 'action'>): PerformState {
+    const {
+      engine = this.#rack.activeEngine,
+      performance,
+      transpose,
+    } = performSetSchema.parse({ ...set, action: 'set' })
+    // The transpose first: the rack's state event for the block then carries both, as one change.
+    if (transpose !== undefined) this.#rack.setTranspose(transpose)
+    if (performance) this.#rack.setPerformance(performance, engine)
+    this.#emitPerformIfChanged()
+    return this.perform(engine)
   }
 
   /** Clear the arp's set, latched keys too, and stop it: the renderer that controls it is gone (47.6). */
@@ -217,6 +268,8 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
       masterVolumeDb: this.#masterVolumeDb,
       lastEval: this.#lastEval,
       activeEngine: this.#rack.activeEngine,
+      perform: this.perform(),
+      clock: this.clockStatus(),
     }
   }
 
@@ -535,6 +588,18 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   #onRackState(state: RackState): void {
     this.emit('event', { kind: 'engine', state })
     if (state.activeEngine !== this.#reportedEngine) this.#emitState()
+    // A preset load, Init or an engine switch can change the active block (50.6).
+    this.#emitPerformIfChanged()
+  }
+
+  /** A `perform` event (50.9) when the active engine's block or the transpose changed since the last. */
+  #emitPerformIfChanged(): void {
+    if (this.#disposed) return
+    const perform = this.perform()
+    const json = JSON.stringify(perform)
+    if (json === this.#reportedPerform) return
+    this.#reportedPerform = json
+    this.emit('event', { kind: 'perform', perform })
   }
 }
 
