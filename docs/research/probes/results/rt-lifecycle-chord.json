@@ -1,0 +1,92 @@
+{
+  "boot": {
+    "port": 57117,
+    "args": "-u 57117 -B 127.0.0.1 -U /Applications/SuperCollider.app/Contents/Resources/plugins -D 0 -R 0 -l 4 -i 0 -o 2 -n 4096",
+    "status": [
+      1,
+      0,
+      0,
+      1,
+      0,
+      0.05831936001777649,
+      0.5023406147956848,
+      48000,
+      48000.00000301863
+    ],
+    "stdout": [
+      "Number of Devices: 4",
+      "   0 : \"Egill’s iPhone Micropho\"",
+      "   1 : \"BlackHole 16ch\"",
+      "   2 : \"MacBook Pro Microphone\"",
+      "   3 : \"MacBook Pro Speakers\"",
+      "\"MacBook Pro Microphone\" Input Device",
+      "   Streams: 1",
+      "      0  channels 1",
+      "\"MacBook Pro Speakers\" Output Device",
+      "   Streams: 1",
+      "      0  channels 2",
+      "SC_AudioDriver: sample rate = 48000.000000, driver's block size = 512",
+      "SuperCollider 3 server ready."
+    ]
+  },
+  "lifecycle": {
+    "n_go_args": [
+      10000,
+      0,
+      -1,
+      -1,
+      0
+    ],
+    "n_end_args": [
+      10000,
+      0,
+      -1,
+      -1,
+      0
+    ],
+    "goMinusT1_ms": -15.66,
+    "endMinusT2_ms": 81.87,
+    "note": "Linen release is 100 ms, so n_end is expected ~T2+100 ms (minus output latency)",
+    "fails": []
+  },
+  "releaseBeforeStart": {
+    "fails": [
+      [
+        "/n_set",
+        "Node 10001 not found"
+      ]
+    ],
+    "n_go": true,
+    "n_end": false,
+    "stdout": [
+      "FAILURE IN SERVER /n_set Node 10001 not found"
+    ]
+  },
+  "sameBundleAndFifo": {
+    "sameBundle": {
+      "go": true,
+      "end": false
+    },
+    "equalTimetagTwoBundles": {
+      "go": true,
+      "end": false
+    },
+    "fails": []
+  },
+  "chord": {
+    "params": 18,
+    "s_newBytes": 296,
+    "n_setBytes": 32,
+    "bundleBytes_8x2": 2704
+  },
+  "stdoutTail": [
+    "   Streams: 1",
+    "      0  channels 1",
+    "\"MacBook Pro Speakers\" Output Device",
+    "   Streams: 1",
+    "      0  channels 2",
+    "SC_AudioDriver: sample rate = 48000.000000, driver's block size = 512",
+    "SuperCollider 3 server ready.",
+    "FAILURE IN SERVER /n_set Node 10001 not found"
+  ]
+}

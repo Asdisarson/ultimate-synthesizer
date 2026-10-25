@@ -1,0 +1,87 @@
+{
+  "boot": {
+    "port": 57117,
+    "args": "-u 57117 -B 127.0.0.1 -U /Applications/SuperCollider.app/Contents/Resources/plugins -D 0 -R 0 -l 4 -i 0 -o 2 -n 4096",
+    "status": [
+      1,
+      0,
+      0,
+      1,
+      0,
+      0.029009578749537468,
+      0.20468437671661377,
+      48000,
+      47999.999997009305
+    ],
+    "stdout": [
+      "Number of Devices: 4",
+      "   0 : \"Egill’s iPhone Micropho\"",
+      "   1 : \"BlackHole 16ch\"",
+      "   2 : \"MacBook Pro Microphone\"",
+      "   3 : \"MacBook Pro Speakers\"",
+      "\"MacBook Pro Microphone\" Input Device",
+      "   Streams: 1",
+      "      0  channels 1",
+      "\"MacBook Pro Speakers\" Output Device",
+      "   Streams: 1",
+      "      0  channels 2",
+      "SC_AudioDriver: sample rate = 48000.000000, driver's block size = 512",
+      "SuperCollider 3 server ready."
+    ]
+  },
+  "size2": {
+    "9214": "sent",
+    "9215": "sent",
+    "9216": "sent",
+    "9217": "EMSGSIZE",
+    "9220": "EMSGSIZE",
+    "9300": "EMSGSIZE"
+  },
+  "drift": {
+    "0-25s": {
+      "n": 25,
+      "min": -11.59,
+      "p50": -6.86,
+      "p95": -2.32,
+      "max": -0.93
+    },
+    "25-50s": {
+      "n": 25,
+      "min": -11.65,
+      "p50": -6.57,
+      "p95": -1.75,
+      "max": -1.51
+    },
+    "50-75s": {
+      "n": 25,
+      "min": -11.17,
+      "p50": -6.91,
+      "p95": -2.07,
+      "max": -2
+    },
+    "first5": [
+      -4.33,
+      -2.55,
+      -11.43,
+      -10.17,
+      -7.53
+    ],
+    "last5": [
+      -6.91,
+      -4.49,
+      -2.07,
+      -10.09,
+      -7.47
+    ]
+  },
+  "stdoutTail": [
+    "\"MacBook Pro Microphone\" Input Device",
+    "   Streams: 1",
+    "      0  channels 1",
+    "\"MacBook Pro Speakers\" Output Device",
+    "   Streams: 1",
+    "      0  channels 2",
+    "SC_AudioDriver: sample rate = 48000.000000, driver's block size = 512",
+    "SuperCollider 3 server ready."
+  ]
+}

@@ -1,0 +1,389 @@
+{
+  "boot": {
+    "port": 57117,
+    "args": "-u 57117 -B 127.0.0.1 -U /Applications/SuperCollider.app/Contents/Resources/plugins -D 0 -R 0 -l 4 -i 0 -o 2 -n 4096",
+    "status": [
+      1,
+      0,
+      0,
+      1,
+      0,
+      0.04059784486889839,
+      0.3085874915122986,
+      48000,
+      48000.00000296649
+    ],
+    "stdout": [
+      "Number of Devices: 4",
+      "   0 : \"Egill’s iPhone Micropho\"",
+      "   1 : \"BlackHole 16ch\"",
+      "   2 : \"MacBook Pro Microphone\"",
+      "   3 : \"MacBook Pro Speakers\"",
+      "\"MacBook Pro Microphone\" Input Device",
+      "   Streams: 1",
+      "      0  channels 1",
+      "\"MacBook Pro Speakers\" Output Device",
+      "   Streams: 1",
+      "      0  channels 2",
+      "SC_AudioDriver: sample rate = 48000.000000, driver's block size = 512",
+      "SuperCollider 3 server ready."
+    ]
+  },
+  "lead": {
+    "lead-100ms": {
+      "arrivalMinusTimetag_ms": {
+        "n": 25,
+        "min": 102.48,
+        "p50": 102.87,
+        "p95": 103.88,
+        "max": 110.67
+      },
+      "arrivalMinusSend_ms": {
+        "n": 25,
+        "min": 2.48,
+        "p50": 2.87,
+        "p95": 3.88,
+        "max": 10.67
+      },
+      "lateLines": 25,
+      "firstLate": [
+        "late 0.122658667",
+        "late 0.114834667",
+        "late 0.114650667"
+      ]
+    },
+    "lead-20ms": {
+      "arrivalMinusTimetag_ms": {
+        "n": 25,
+        "min": 21.93,
+        "p50": 23.01,
+        "p95": 24.39,
+        "max": 30.7
+      },
+      "arrivalMinusSend_ms": {
+        "n": 25,
+        "min": 1.93,
+        "p50": 3,
+        "p95": 4.39,
+        "max": 10.7
+      },
+      "lateLines": 25,
+      "firstLate": [
+        "late 0.042390083",
+        "late 0.034333958",
+        "late 0.033859583"
+      ]
+    },
+    "lead0ms": {
+      "arrivalMinusTimetag_ms": {
+        "n": 25,
+        "min": 0.91,
+        "p50": 2.82,
+        "p95": 3.58,
+        "max": 4.16
+      },
+      "arrivalMinusSend_ms": {
+        "n": 25,
+        "min": 0.9,
+        "p50": 2.82,
+        "p95": 3.57,
+        "max": 4.15
+      },
+      "lateLines": 25,
+      "firstLate": [
+        "late 0.012855417",
+        "late 0.014906667",
+        "late 0.014641708"
+      ]
+    },
+    "lead2ms": {
+      "arrivalMinusTimetag_ms": {
+        "n": 25,
+        "min": -1.17,
+        "p50": 0.97,
+        "p95": 1.87,
+        "max": 1.87
+      },
+      "arrivalMinusSend_ms": {
+        "n": 25,
+        "min": 0.83,
+        "p50": 2.96,
+        "p95": 3.87,
+        "max": 3.87
+      },
+      "lateLines": 25,
+      "firstLate": [
+        "late 0.010890583",
+        "late 0.012942667",
+        "late 0.012880750"
+      ]
+    },
+    "lead5ms": {
+      "arrivalMinusTimetag_ms": {
+        "n": 25,
+        "min": -2.39,
+        "p50": -2.11,
+        "p95": -1.14,
+        "max": 6.29
+      },
+      "arrivalMinusSend_ms": {
+        "n": 25,
+        "min": 2.61,
+        "p50": 2.89,
+        "p95": 3.86,
+        "max": 11.29
+      },
+      "lateLines": 25,
+      "firstLate": [
+        "late 0.018087083",
+        "late 0.009876125",
+        "late 0.009966208"
+      ]
+    },
+    "lead10ms": {
+      "arrivalMinusTimetag_ms": {
+        "n": 25,
+        "min": -7.39,
+        "p50": -7.01,
+        "p95": -6.27,
+        "max": 1.36
+      },
+      "arrivalMinusSend_ms": {
+        "n": 25,
+        "min": 2.61,
+        "p50": 2.98,
+        "p95": 3.73,
+        "max": 11.36
+      },
+      "lateLines": 25,
+      "firstLate": [
+        "late 0.013127625",
+        "late 0.005168750",
+        "late 0.004714833"
+      ]
+    },
+    "lead15ms": {
+      "arrivalMinusTimetag_ms": {
+        "n": 25,
+        "min": -12.87,
+        "p50": -12.08,
+        "p95": -11.52,
+        "max": -3.93
+      },
+      "arrivalMinusSend_ms": {
+        "n": 25,
+        "min": 2.13,
+        "p50": 2.91,
+        "p95": 3.48,
+        "max": 11.07
+      },
+      "lateLines": 6,
+      "firstLate": [
+        "late 0.008000292",
+        "late 0.000268083",
+        "late 0.000032333"
+      ]
+    },
+    "lead20ms": {
+      "arrivalMinusTimetag_ms": {
+        "n": 25,
+        "min": -17.48,
+        "p50": -16.96,
+        "p95": -16.12,
+        "max": -15.7
+      },
+      "arrivalMinusSend_ms": {
+        "n": 25,
+        "min": 2.52,
+        "p50": 3.03,
+        "p95": 3.88,
+        "max": 4.3
+      },
+      "lateLines": 0,
+      "firstLate": []
+    },
+    "lead30ms": {
+      "arrivalMinusTimetag_ms": {
+        "n": 25,
+        "min": -18.71,
+        "p50": -16.43,
+        "p95": -15.66,
+        "max": -15.6
+      },
+      "arrivalMinusSend_ms": {
+        "n": 25,
+        "min": 11.28,
+        "p50": 13.57,
+        "p95": 14.34,
+        "max": 14.39
+      },
+      "lateLines": 0,
+      "firstLate": []
+    },
+    "lead50ms": {
+      "arrivalMinusTimetag_ms": {
+        "n": 25,
+        "min": -17.55,
+        "p50": -15.08,
+        "p95": -14.67,
+        "max": -14.53
+      },
+      "arrivalMinusSend_ms": {
+        "n": 25,
+        "min": 32.45,
+        "p50": 34.92,
+        "p95": 35.33,
+        "max": 35.47
+      },
+      "lateLines": 0,
+      "firstLate": []
+    },
+    "lead100ms": {
+      "arrivalMinusTimetag_ms": {
+        "n": 25,
+        "min": -22.57,
+        "p50": -21.92,
+        "p95": -11.82,
+        "max": -11.66
+      },
+      "arrivalMinusSend_ms": {
+        "n": 25,
+        "min": 77.43,
+        "p50": 78.08,
+        "p95": 88.18,
+        "max": 88.34
+      },
+      "lateLines": 0,
+      "firstLate": []
+    },
+    "lead300ms": {
+      "arrivalMinusTimetag_ms": {
+        "n": 25,
+        "min": -21.49,
+        "p50": -19.71,
+        "p95": -18.98,
+        "max": -18.87
+      },
+      "arrivalMinusSend_ms": {
+        "n": 25,
+        "min": 278.5,
+        "p50": 280.29,
+        "p95": 281.02,
+        "max": 281.12
+      },
+      "lateLines": 0,
+      "firstLate": []
+    }
+  },
+  "clearSched": [
+    {
+      "label": "nothing",
+      "n_go": true,
+      "n_end": false
+    },
+    {
+      "label": "/g_freeAll 0 only",
+      "n_go": true,
+      "n_end": false
+    },
+    {
+      "label": "/clearSched",
+      "n_go": false,
+      "n_end": false
+    },
+    {
+      "label": "/g_freeAll 0 + /clearSched (what Server.freeAll sends)",
+      "n_go": false,
+      "n_end": false
+    }
+  ],
+  "queue": {
+    "sent": 2100,
+    "executed": 2048,
+    "stdout": []
+  },
+  "size": [
+    {
+      "bytes": 924,
+      "messages": 38,
+      "sendError": null,
+      "executed": true
+    },
+    {
+      "bytes": 3924,
+      "messages": 163,
+      "sendError": null,
+      "executed": true
+    },
+    {
+      "bytes": 7932,
+      "messages": 330,
+      "sendError": null,
+      "executed": true
+    },
+    {
+      "bytes": 8940,
+      "messages": 372,
+      "sendError": null,
+      "executed": true
+    },
+    {
+      "bytes": 9132,
+      "messages": 380,
+      "sendError": null,
+      "executed": true
+    },
+    {
+      "bytes": 9156,
+      "messages": 381,
+      "sendError": null,
+      "executed": true
+    },
+    {
+      "bytes": 9180,
+      "messages": 382,
+      "sendError": null,
+      "executed": true
+    },
+    {
+      "bytes": 11940,
+      "messages": 497,
+      "sendError": "EMSGSIZE",
+      "executed": false
+    },
+    {
+      "bytes": 15924,
+      "messages": 663,
+      "sendError": "EMSGSIZE",
+      "executed": false
+    },
+    {
+      "bytes": 31932,
+      "messages": 1330,
+      "sendError": "EMSGSIZE",
+      "executed": false
+    },
+    {
+      "bytes": 59940,
+      "messages": 2497,
+      "sendError": "EMSGSIZE",
+      "executed": false
+    },
+    {
+      "bytes": 64932,
+      "messages": 2705,
+      "sendError": "EMSGSIZE",
+      "executed": false
+    }
+  ],
+  "stdoutTail": [
+    "late 0.004804417",
+    "late 0.005082500",
+    "late 0.008000292",
+    "late 0.000268083",
+    "late 0.000032333",
+    "late 0.000119750",
+    "late 0.000234958",
+    "late 0.000097208"
+  ]
+}

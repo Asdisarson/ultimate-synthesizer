@@ -1,0 +1,201 @@
+{
+  "onsetOut": [
+    {
+      "idealSample": 9600,
+      "idealMod64": 0,
+      "firstNonzero": 9601,
+      "delta": 1,
+      "onsetMod64": 0
+    },
+    {
+      "idealSample": 19207,
+      "idealMod64": 7,
+      "firstNonzero": 19201,
+      "delta": -6,
+      "onsetMod64": 0
+    },
+    {
+      "idealSample": 28814,
+      "idealMod64": 14,
+      "firstNonzero": 28801,
+      "delta": -13,
+      "onsetMod64": 0
+    },
+    {
+      "idealSample": 38421,
+      "idealMod64": 21,
+      "firstNonzero": 38401,
+      "delta": -20,
+      "onsetMod64": 0
+    },
+    {
+      "idealSample": 48028,
+      "idealMod64": 28,
+      "firstNonzero": 48001,
+      "delta": -27,
+      "onsetMod64": 0
+    },
+    {
+      "idealSample": 57635,
+      "idealMod64": 35,
+      "firstNonzero": 57601,
+      "delta": -34,
+      "onsetMod64": 0
+    },
+    {
+      "idealSample": 67242,
+      "idealMod64": 42,
+      "firstNonzero": 67201,
+      "delta": -41,
+      "onsetMod64": 0
+    },
+    {
+      "idealSample": 76849,
+      "idealMod64": 49,
+      "firstNonzero": 76801,
+      "delta": -48,
+      "onsetMod64": 0
+    },
+    {
+      "idealSample": 86456,
+      "idealMod64": 56,
+      "firstNonzero": 86401,
+      "delta": -55,
+      "onsetMod64": 0
+    },
+    {
+      "idealSample": 96063,
+      "idealMod64": 63,
+      "firstNonzero": 96001,
+      "delta": -62,
+      "onsetMod64": 0
+    }
+  ],
+  "onsetOffsetOut": [
+    {
+      "idealSample": 9600,
+      "idealMod64": 0,
+      "firstNonzero": 9601,
+      "delta": 1,
+      "onsetMod64": 0
+    },
+    {
+      "idealSample": 19207,
+      "idealMod64": 7,
+      "firstNonzero": 19208,
+      "delta": 1,
+      "onsetMod64": 7
+    },
+    {
+      "idealSample": 28814,
+      "idealMod64": 14,
+      "firstNonzero": 28815,
+      "delta": 1,
+      "onsetMod64": 14
+    },
+    {
+      "idealSample": 38421,
+      "idealMod64": 21,
+      "firstNonzero": 38422,
+      "delta": 1,
+      "onsetMod64": 21
+    },
+    {
+      "idealSample": 48028,
+      "idealMod64": 28,
+      "firstNonzero": 48029,
+      "delta": 1,
+      "onsetMod64": 28
+    },
+    {
+      "idealSample": 57635,
+      "idealMod64": 35,
+      "firstNonzero": 57636,
+      "delta": 1,
+      "onsetMod64": 35
+    },
+    {
+      "idealSample": 67242,
+      "idealMod64": 42,
+      "firstNonzero": 67243,
+      "delta": 1,
+      "onsetMod64": 42
+    },
+    {
+      "idealSample": 76849,
+      "idealMod64": 49,
+      "firstNonzero": 76850,
+      "delta": 1,
+      "onsetMod64": 49
+    },
+    {
+      "idealSample": 86456,
+      "idealMod64": 56,
+      "firstNonzero": 86457,
+      "delta": 1,
+      "onsetMod64": 56
+    },
+    {
+      "idealSample": 96063,
+      "idealMod64": 63,
+      "firstNonzero": 96064,
+      "delta": 1,
+      "onsetMod64": 63
+    }
+  ],
+  "onsetSummary": {
+    "Out_delta_samples": [
+      1,
+      -6,
+      -13,
+      -20,
+      -27,
+      -34,
+      -41,
+      -48,
+      -55,
+      -62
+    ],
+    "OffsetOut_delta_samples": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "note": "delta = first nonzero sample - ideal start sample (SinOsc starts at sin(0)=0, so a delta of +1 is an exact start)"
+  },
+  "nSetPlain": {
+    "setAt_s": 0.5,
+    "lastCycleAtOldFreq_s": 0.5,
+    "firstCycleAtNewFreq_s": 0.50114,
+    "note": "cycle timestamps are the END of a cycle; the set lands within the 64-sample block (1.33 ms at 48 kHz) at/after 0.5 s"
+  },
+  "nSetLag": {
+    "freqAfterFirstSet_Hz": {
+      "1.5": 440,
+      "1.505": 520.5,
+      "1.52": 665.5,
+      "1.55": 802.7,
+      "1.6": 866.1,
+      "1.65": 877.6,
+      "1.69": 879.4
+    },
+    "freqAfterSecondSetAt1_7_Hz": {
+      "2": 660,
+      "1.7": 875.2,
+      "1.705": 842.7,
+      "1.72": 769.4,
+      "1.75": 698.5,
+      "1.8": 666.8,
+      "1.9": 660.2,
+      "2.2": 660
+    },
+    "note": "Lag.kr(freq, 0.2): the glide begins at the set time and runs from the CURRENT lagged value (continuity), also when interrupted mid-glide"
+  }
+}

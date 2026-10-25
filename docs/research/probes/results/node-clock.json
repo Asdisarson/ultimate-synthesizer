@@ -1,0 +1,52 @@
+{
+  "dateNowStep_ms": [
+    1,
+    1,
+    1,
+    1,
+    1
+  ],
+  "performanceNowStep_ms": [
+    0.0016669999999976426,
+    0.014665999999998292,
+    0.012208999999998582
+  ],
+  "drift": {
+    "seconds": 120,
+    "dateMinusHrtime_ms": {
+      "n": 120,
+      "min": -0.83,
+      "p50": -0.23,
+      "p95": 0.19,
+      "max": 0.29
+    },
+    "perfMinusHrtime_ms": {
+      "n": 120,
+      "min": -0.02,
+      "p50": 0,
+      "p95": 0,
+      "max": 0
+    },
+    "final": {
+      "s": 120,
+      "dateMinusHr": 0.08908400000655092,
+      "perfMinusHr": -0.000515609368449077,
+      "dateMinusPerf": 0.089599609375
+    },
+    "timeOriginIsWallAnchored": "performance.timeOrigin is fixed at process start; it does NOT follow later wall-clock steps (NTP/manual changes)"
+  },
+  "setTimeout10ms_idle_lateness_ms": {
+    "n": 1397,
+    "min": -0.89,
+    "p50": 0.88,
+    "p95": 1.14,
+    "max": 1.63
+  },
+  "setTimeout10ms_with_3to15ms_blocks_15pct_lateness_ms": {
+    "n": 1340,
+    "min": -0.94,
+    "p50": 0.21,
+    "p95": 7.09,
+    "max": 16.31
+  }
+}
