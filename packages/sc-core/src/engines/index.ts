@@ -37,6 +37,7 @@ export {
   MAX_PRESET_NAME,
   splitEngineParams,
 } from './commands.js'
+export * from './perform/index.js'
 export {
   factoryLookalike,
   factoryPreset,
