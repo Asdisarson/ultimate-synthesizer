@@ -27,6 +27,15 @@ import {
 import { type EngineCommand, type EngineCommandInput, engineCommandSchema } from './commands.js'
 import { ParamCoalescer } from './param-coalescer.js'
 import {
+  applyScaleChordPatch,
+  DEFAULT_SCALE_CHORD_SETTINGS,
+  liveNotes,
+  type ScaleChordSettings,
+  type ScaleChordSettingsPatch,
+  scaleChordSettingsPatchSchema,
+  transposeSchema,
+} from './perform/pipeline.js'
+import {
   DEFAULT_VOICE_MODE_SETTINGS,
   type VoiceModeSettings,
   type VoiceModeSettingsPatch,
@@ -363,6 +372,12 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   #voiceModes = Object.fromEntries(
     ENGINES.map((engine) => [engine.id, DEFAULT_VOICE_MODE_SETTINGS]),
   ) as Record<EngineId, VoiceModeSettings>
+  /** Each engine's scale lock and chord (#52), in memory: the store ticket (#57) persists them. */
+  #scaleChords = Object.fromEntries(
+    ENGINES.map((engine) => [engine.id, DEFAULT_SCALE_CHORD_SETTINGS]),
+  ) as Record<EngineId, ScaleChordSettings>
+  /** Global transpose in semitones (48.6), live notes only; #57 keeps it in `state.json`. */
+  #transpose = 0
 
   readonly #store: EngineStore
   readonly #router: VoiceRouter
@@ -713,6 +728,45 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     return after
   }
 
+  /** `engine`'s (default: the active one's) scale lock and chord mode. */
+  scaleChordSettings(engine: EngineId = this.#active): ScaleChordSettings {
+    getEngine(engine)
+    return this.#scaleChords[engine]
+  }
+
+  /**
+   * Change `engine`'s (default: the active one's) scale lock and chord mode
+   * (#48); works while SC is off. A patch the schema refuses throws and
+   * changes nothing. Keys already held keep what they sound until their
+   * key-up, which still releases them (voices are owned by the pressed note).
+   * Returns the settings now in force.
+   */
+  setScaleChordSettings(
+    patch: ScaleChordSettingsPatch,
+    engine: EngineId = this.#active,
+  ): ScaleChordSettings {
+    getEngine(engine)
+    const change = scaleChordSettingsPatchSchema.parse(patch)
+    const after = applyScaleChordPatch(this.#scaleChords[engine], change)
+    this.#scaleChords[engine] = after
+    return after
+  }
+
+  /** The global transpose, in semitones. */
+  get transpose(): number {
+    return this.#transpose
+  }
+
+  /**
+   * Set the global transpose: whole semitones, ±24, the first stage of every
+   * live note in every engine (48.6); phrases play as written. A value out of
+   * range throws and changes nothing. Returns it.
+   */
+  setTranspose(semitones: number): number {
+    this.#transpose = transposeSchema.parse(semitones)
+    return this.#transpose
+  }
+
   /** Pitch wheel, normalized −1..1 (clamped); retunes the active engine's voices. */
   bend(value: number): void {
     this.#bend = clampFinite('bend', value, -1, 1)
@@ -733,9 +787,19 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#stateEvents.request()
   }
 
-  /** Start a note on the active engine. Returns the voice's node id, or null if nothing sounded. */
+  /**
+   * A live note (D3): `source` pressed key `note` on the active engine. It
+   * passes the note pipeline first — transpose, scale lock, then chord mode in
+   * poly (D4; mono and legato play the one note, 49.6) — and the key owns
+   * every voice it sounds. Returns the lowest voice's node id, or null if
+   * nothing sounded (SC off, or a key the pipeline moved out of MIDI 0–127).
+   */
   noteOn(note: number, velocity: number, source: string): number | null {
-    return this.#noteOn(this.#active, note, velocity, source)
+    const engine = this.#active
+    const notes = liveNotes(note, this.#transpose, this.#scaleChords[engine], {
+      chord: this.#voiceModes[engine].voiceMode === 'poly',
+    })
+    return this.#noteOn(engine, note, velocity, source, undefined, notes)
   }
 
   /**
@@ -844,12 +908,14 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     }
   }
 
+  /** `notes`: what the key sounds (default: the key itself) — phrases and scheduled notes play as written. */
   #noteOn(
     engine: EngineId,
     note: number,
     velocity: number,
     source: string,
     atMs?: number,
+    notes: readonly number[] = [note],
   ): number | null {
     if (!Number.isInteger(note) || note < 0 || note > 127) {
       throw new RangeError(`note ${note} is outside MIDI 0–127`)
@@ -858,7 +924,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       throw new RangeError(`velocity ${velocity} is outside 1–127`)
     }
     if (!this.#readyPort() || this.#unavailableReason(engine)) return null
-    const intents = this.#router.noteOn(engine, source, note, velocity, atMs)
+    const intents = this.#router.chordOn(engine, source, note, notes, velocity, atMs)
     this.#apply(intents)
     return intents.find((intent) => intent.type !== 'release')?.nodeId ?? null
   }

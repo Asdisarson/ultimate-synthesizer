@@ -1491,3 +1491,129 @@ describe('EngineRack: voice modes and glide (#53)', () => {
     ])
   })
 })
+
+describe('EngineRack: the note pipeline — transpose, scale lock, chord (#52)', () => {
+  const T = 1_700_000_000_000.5
+  const C_MAJOR_TRIAD = {
+    scale: { root: 0, name: 'major' as const },
+    chord: { shape: 'triad' as const },
+  }
+  const freqs = (port: FakePort) => port.spawns().map((s) => s.params.freq)
+
+  it('every engine starts with scale lock off, no chord and no transpose: a key plays as pressed', () => {
+    const { rack, port } = playing()
+    for (const engine of ENGINE_IDS) {
+      expect(rack.scaleChordSettings(engine)).toEqual({
+        scale: { root: 0, name: 'chromatic' },
+        chord: { shape: 'none', spread: 0, user: [0] },
+      })
+    }
+    expect(rack.transpose).toBe(0)
+    rack.noteOn(61, 100, 'kbd')
+    expect(freqs(port)).toEqual([midiToFreq(61)])
+  })
+
+  it('a one-finger triad in C major on D plays D F A, lowest first; the key-up releases all three', () => {
+    const { rack, port } = playing()
+    rack.setScaleChordSettings(C_MAJOR_TRIAD)
+    expect(rack.noteOn(62, 100, 'midi')).toBe(1000)
+    expect(freqs(port)).toEqual([midiToFreq(62), midiToFreq(65), midiToFreq(69)])
+    expect(rack.snapshot().voices.map((v) => v.note)).toEqual([62, 65, 69])
+    rack.noteOff(62, 'midi')
+    expect(port.sets()).toEqual([
+      { op: '/n_set', nodeId: 1000, params: RELEASE },
+      { op: '/n_set', nodeId: 1001, params: RELEASE },
+      { op: '/n_set', nodeId: 1002, params: RELEASE },
+    ])
+  })
+
+  it('settings are per engine (default: the active one), work while SC is off, and refuse a bad patch', () => {
+    const rack = makeRack()
+    expect(rack.setScaleChordSettings({ chord: { spread: 2 } }, 'fm')).toEqual({
+      scale: { root: 0, name: 'chromatic' },
+      chord: { shape: 'none', spread: 2, user: [0] },
+    })
+    expect(rack.scaleChordSettings().chord.spread).toBe(0)
+    for (const bad of [
+      { chord: { shape: 'eleventh' } },
+      { scale: { root: 12, name: 'major' } },
+      { x: 1 },
+    ]) {
+      expect(() => rack.setScaleChordSettings(bad as never)).toThrow()
+    }
+    expect(rack.scaleChordSettings('fm').chord.spread).toBe(2)
+  })
+
+  it('transpose is global, ±24, the first stage; a bad value throws and changes nothing', () => {
+    const { rack, port } = playing()
+    rack.setScaleChordSettings(C_MAJOR_TRIAD)
+    expect(rack.setTranspose(1)).toBe(1)
+    rack.noteOn(60, 100, 'kbd') // C# → snapped to C → C E G
+    expect(freqs(port)).toEqual([midiToFreq(60), midiToFreq(64), midiToFreq(67)])
+    for (const bad of [25, -25, 0.5]) expect(() => rack.setTranspose(bad)).toThrow()
+    expect(rack.transpose).toBe(1)
+    rack.select('fm')
+    rack.noteOn(60, 100, 'kbd')
+    expect(freqs(port).at(-1)).toBe(midiToFreq(61))
+  })
+
+  it('a held key is released by its own number after transpose, scale and chord all change', () => {
+    const { rack } = playing()
+    rack.setScaleChordSettings(C_MAJOR_TRIAD)
+    rack.noteOn(62, 100, 'kbd')
+    rack.setTranspose(5)
+    rack.setScaleChordSettings({ scale: { root: 3, name: 'blues' }, chord: { shape: 'ninth' } })
+    rack.noteOff(62, 'kbd')
+    expect(rack.snapshot().voices.every((v) => v.state === 'released')).toBe(true)
+    expect(rack.snapshot().voices).toHaveLength(3)
+  })
+
+  it('a key the pipeline drops sounds nothing and returns null', () => {
+    const { rack, port } = playing()
+    rack.setTranspose(24)
+    expect(rack.noteOn(120, 100, 'kbd')).toBeNull()
+    expect(port.spawns()).toEqual([])
+    expect(() => rack.noteOn(128, 100, 'kbd')).toThrow(RangeError)
+  })
+
+  it('mono and legato ignore chord mode: the scale-locked, transposed note plays alone (49.6)', () => {
+    const { rack, port } = playing()
+    rack.setScaleChordSettings(C_MAJOR_TRIAD)
+    rack.setVoiceModeSettings({ voiceMode: 'mono' })
+    rack.noteOn(63, 100, 'kbd')
+    expect(freqs(port)).toEqual([midiToFreq(62)])
+    rack.noteOff(63, 'kbd')
+    expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1000, params: RELEASE }])
+  })
+
+  it('a playNotes phrase plays as written (D3)', async () => {
+    vi.useFakeTimers()
+    const { rack, port } = playing()
+    rack.setScaleChordSettings(C_MAJOR_TRIAD)
+    rack.setTranspose(3)
+    const played = rack.playNotes([{ note: 61, velocity: 64, start: 0, duration: 0.1 }])
+    await vi.advanceTimersByTimeAsync(200)
+    await played
+    expect(freqs(port)).toEqual([midiToFreq(61)])
+  })
+
+  it('scheduled notes (the arp, after the chord stage) bypass it too', () => {
+    const { rack, port } = playing()
+    rack.setScaleChordSettings(C_MAJOR_TRIAD)
+    rack.setTranspose(3)
+    rack.scheduleNoteOn('subtractive', 61, 100, 'arp', T)
+    expect(port.bundles).toHaveLength(1)
+    expect(port.bundles[0]?.messages).toHaveLength(1)
+    const args = port.bundles[0]?.messages[0]?.args ?? []
+    expect(args[args.indexOf('freq') + 1]).toBeCloseTo(midiToFreq(61), 3)
+  })
+
+  it('execute noteOn from any source goes through the pipeline', async () => {
+    const { rack, port } = playing()
+    rack.setScaleChordSettings(C_MAJOR_TRIAD)
+    await rack.execute({ op: 'noteOn', note: 62, velocity: 90, source: 'mcp' })
+    expect(freqs(port)).toEqual([midiToFreq(62), midiToFreq(65), midiToFreq(69)])
+    await rack.execute({ op: 'noteOff', note: 62, source: 'mcp' })
+    expect(port.sets()).toHaveLength(3)
+  })
+})
