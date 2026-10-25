@@ -23,7 +23,12 @@ export {
   type SoundFileInfo,
   SoundFileProbeError,
 } from './audio/sound-file.js'
-export { analyzeSpectrum, type SpectralSummary, type SpectrumOptions } from './audio/spectrum.js'
+export {
+  analyzeSpectrum,
+  envelopeOnsets,
+  type SpectralSummary,
+  type SpectrumOptions,
+} from './audio/spectrum.js'
 export { decodeWav, encodeWav16, sineWav, type WavData } from './audio/wav.js'
 export {
   type ControlLockfile,

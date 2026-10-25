@@ -77,6 +77,44 @@ export function analyzeSpectrum(data: WavData, opts: SpectrumOptions = {}): Spec
   }
 }
 
+/** Envelope frames at or below −60 dBFS a note must follow to count as a new onset. */
+const ONSET_GAP_FRAMES = 2
+
+/**
+ * Every note onset in a recording, in seconds from its start, to the sample:
+ * each 10 ms envelope frame above −60 dBFS that follows at least 20 ms of
+ * frames at or below it (the start of the clip counts as silence), refined to
+ * the first sample in it or the frame before whose level passes −60 dBFS. For
+ * timing tests (#54): notes that sound alike cross the threshold at the same
+ * point of their attack, so the spacing of their onsets is the spacing of
+ * their starts.
+ */
+export function envelopeOnsets(data: WavData): number[] {
+  const mono = mixdown(data)
+  const hop = Math.max(1, Math.round(data.sampleRate * ENVELOPE_SECONDS))
+  const onsets: number[] = []
+  let silentRun = ONSET_GAP_FRAMES
+  for (let start = 0; start < mono.length; start += hop) {
+    const end = Math.min(mono.length, start + hop)
+    let sumSquares = 0
+    for (let i = start; i < end; i++) sumSquares += (mono[i] as number) ** 2
+    if (Math.sqrt(sumSquares / (end - start)) <= ACTIVE_RMS) {
+      silentRun++
+      continue
+    }
+    if (silentRun >= ONSET_GAP_FRAMES) {
+      for (let i = Math.max(0, start - hop); i < end; i++) {
+        if (Math.abs(mono[i] as number) > ACTIVE_RMS) {
+          onsets.push(i / data.sampleRate)
+          break
+        }
+      }
+    }
+    silentRun = 0
+  }
+  return onsets
+}
+
 function mixdown(data: WavData): Float32Array {
   const { samples, channels, frames } = data
   if (channels === 1) return samples.subarray(0, frames)
