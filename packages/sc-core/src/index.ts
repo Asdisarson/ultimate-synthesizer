@@ -46,6 +46,7 @@ export {
 } from './engines/capture.js'
 export { KNOB_WINDOW_MS, ParamCoalescer } from './engines/param-coalescer.js'
 export {
+  ARP_SOURCE,
   type EngineInstaller,
   EngineRack,
   type EngineRackEvents,

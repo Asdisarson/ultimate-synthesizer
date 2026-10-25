@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ntpTimetag } from '../osc/timetag.js'
 import type { OscMessage } from '../osc/types.js'
-import { PerformanceClock } from '../perform/clock.js'
+import { ARP_START_LEAD_MS } from '../perform/arp.js'
+import { type ClockTimers, PerformanceClock } from '../perform/clock.js'
 import { MAX_SCHEDULED_BUNDLES } from '../perform/scheduler.js'
 import { BufnumAllocator, MonotonicAllocator } from '../server/allocators.js'
 import { ENGINES_GROUP } from '../server/layout.js'
@@ -9,6 +10,7 @@ import { type BufferInfo, nSetMessage, sNewMessage } from '../server/sc-server.j
 import type { RecordingResult, RecordOptions, ScSessionEvents, SessionState } from '../session.js'
 import { TypedEmitter } from '../util/typed-emitter.js'
 import { defaultParams, ENGINE_IDS, type EngineId, getEngine } from './catalog.js'
+import { DEFAULT_ARP_SETTINGS } from './perform/arp.js'
 import {
   EngineRack,
   type EngineRackOptions,
@@ -1709,5 +1711,244 @@ describe('EngineRack: the note pipeline — transpose, scale lock, chord (#52)',
     expect(freqs(port)).toEqual([midiToFreq(62), midiToFreq(65), midiToFreq(69)])
     await rack.execute({ op: 'noteOff', note: 62, source: 'mcp' })
     expect(port.sets()).toHaveLength(3)
+  })
+})
+
+describe('EngineRack: the arp (#56)', () => {
+  const START = 1_700_000_000_000
+  const LEAD = ARP_START_LEAD_MS
+  /** 120 BPM, 1/16. */
+  const STEP = 125
+
+  /** The clock's and the arp's time, driven by hand. */
+  function handTime() {
+    let now = START
+    let id = 0
+    const timers = new Map<number, { at: number; fn: () => void }>()
+    const api: ClockTimers = {
+      setTimeout: (fn, ms) => {
+        timers.set(++id, { at: now + Math.max(0, ms), fn })
+        return id
+      },
+      clearTimeout: (handle) => {
+        timers.delete(handle as number)
+      },
+    }
+    return {
+      now: () => now,
+      timers: api,
+      advanceTo(to: number) {
+        for (;;) {
+          const due = [...timers.entries()]
+            .filter(([, t]) => t.at <= to)
+            .sort((a, b) => a[1].at - b[1].at)[0]
+          if (!due) break
+          timers.delete(due[0])
+          now = Math.max(now, due[1].at)
+          due[1].fn()
+        }
+        now = to
+      },
+    }
+  }
+
+  function arpRack(opts: { random?: () => number } = {}) {
+    const time = handTime()
+    const clock = new PerformanceClock({ now: time.now, timers: time.timers })
+    const { rack, port } = playing({ clock, arp: { timers: time.timers, ...opts } })
+    rack.setArpSettings({ on: true })
+    return { rack, port, time, clock }
+  }
+
+  const argOf = (message: OscMessage | undefined, name: string) => {
+    const args = message?.args ?? []
+    return args[args.indexOf(name) + 1]
+  }
+  /** Every scheduled `/s_new`: [MIDI note, timetag]. */
+  const stepNotes = (port: FakePort) =>
+    port.bundles.flatMap((b) =>
+      b.messages
+        .filter((m) => m.address === '/s_new')
+        .map((m) => [
+          Math.round(69 + 12 * Math.log2((argOf(m, 'freq') as number) / 440)),
+          b.timetag,
+        ]),
+    )
+  const notesOnly = (port: FakePort) => stepNotes(port).map(([note]) => note)
+
+  it('every engine starts with its arp off: defaults, and a patch per engine', () => {
+    const rack = makeRack()
+    for (const engine of ENGINE_IDS) expect(rack.arpSettings(engine)).toEqual(DEFAULT_ARP_SETTINGS)
+    expect(rack.setArpSettings({ on: true, octaves: 2 }, 'fm')).toEqual({
+      ...DEFAULT_ARP_SETTINGS,
+      on: true,
+      octaves: 2,
+    })
+    expect(rack.arpSettings('subtractive')).toEqual(DEFAULT_ARP_SETTINGS)
+    for (const bad of [{ octaves: 5 }, { gate: 0 }, { mode: 'updown' }, { bpm: 120 }]) {
+      expect(() => rack.setArpSettings(bad as never)).toThrow()
+    }
+    expect(rack.arpSettings('fm').octaves).toBe(2)
+  })
+
+  it('with the arp on, a live note joins the set: steps go out as bundles, owned by source arp', () => {
+    const { rack, port, time } = arpRack()
+    expect(rack.noteOn(60, 100, 'kbd')).toBeNull()
+    rack.noteOn(64, 100, 'kbd')
+    rack.noteOn(67, 100, 'kbd')
+    expect(port.spawns()).toEqual([])
+    time.advanceTo(START + LEAD + 3 * STEP)
+    expect(stepNotes(port)).toEqual([
+      [60, ntpTimetag(START + LEAD)],
+      [64, ntpTimetag(START + LEAD + STEP)],
+      [67, ntpTimetag(START + LEAD + 2 * STEP)],
+      [60, ntpTimetag(START + LEAD + 3 * STEP)],
+    ])
+    expect(new Set(rack.snapshot().voices.map((v) => v.source))).toEqual(new Set(['arp']))
+  })
+
+  it('the set is what the earlier stages made: transpose, scale lock, chord expansion (D4)', () => {
+    const { rack, port, time } = arpRack()
+    rack.setScaleChordSettings({ scale: { root: 0, name: 'major' }, chord: { shape: 'triad' } })
+    rack.setTranspose(2)
+    rack.noteOn(60, 100, 'kbd') // D: the triad D F A
+    time.advanceTo(START + LEAD + 3 * STEP)
+    expect(notesOnly(port)).toEqual([62, 65, 69, 62])
+  })
+
+  it('a key-up removes its notes from the set; the sounding step ends by its gate', () => {
+    const { rack, port, time } = arpRack()
+    rack.noteOn(60, 100, 'kbd')
+    rack.noteOn(72, 100, 'kbd')
+    time.advanceTo(START + LEAD + STEP)
+    rack.noteOff(60, 'kbd')
+    rack.noteOff(72, 'kbd')
+    time.advanceTo(START + LEAD + 10 * STEP)
+    expect(notesOnly(port)).toEqual([60, 72])
+    expect(rack.snapshot().voices.map((v) => v.state)).toEqual(['released', 'released'])
+  })
+
+  it('the pedal does not latch: a pedalled key leaves the set, but each step note-off is sustained', () => {
+    const { rack, port, time } = arpRack()
+    rack.sustain(true, 'midi')
+    rack.noteOn(60, 100, 'kbd')
+    rack.noteOff(60, 'kbd')
+    time.advanceTo(START + LEAD + 5 * STEP)
+    expect(notesOnly(port)).toEqual([60])
+    expect(rack.snapshot().voices.map((v) => v.state)).toEqual(['sustained'])
+    rack.sustain(false, 'midi')
+    expect(rack.snapshot().voices.map((v) => v.state)).toEqual(['released'])
+  })
+
+  it("releaseSource removes that source's keys from the set; a latched set survives it", () => {
+    const { rack, port, time } = arpRack()
+    rack.noteOn(60, 100, 'kbd')
+    rack.noteOn(72, 100, 'midi:a')
+    rack.releaseSource('kbd')
+    time.advanceTo(START + LEAD + 3 * STEP)
+    expect(notesOnly(port)).toEqual([60, 72, 72, 72])
+    rack.setArpSettings({ latch: true })
+    rack.releaseSource('midi:a')
+    time.advanceTo(START + LEAD + 5 * STEP)
+    expect(notesOnly(port).slice(4)).toEqual([72, 72])
+  })
+
+  it('allNotesOff clears the latched set and stops the arp, its step released', () => {
+    const { rack, port, time } = arpRack()
+    rack.setArpSettings({ latch: true })
+    rack.noteOn(60, 100, 'kbd')
+    rack.noteOff(60, 'kbd')
+    time.advanceTo(START + LEAD + STEP)
+    port.startNode(1000)
+    rack.allNotesOff()
+    time.advanceTo(START + LEAD + 10 * STEP)
+    expect(notesOnly(port)).toEqual([60, 60])
+    expect(rack.snapshot().voices.every((v) => v.state === 'released')).toBe(true)
+  })
+
+  it('stopArp (the renderer gone) clears the latch and stops', () => {
+    const { rack, port, time } = arpRack()
+    rack.setArpSettings({ latch: true })
+    rack.noteOn(60, 100, 'kbd')
+    rack.noteOff(60, 'kbd')
+    rack.stopArp()
+    time.advanceTo(START + LEAD + 10 * STEP)
+    expect(notesOnly(port)).toEqual([60])
+  })
+
+  it('a CmdPeriod (Panic) clears and stops the arp at once, sending nothing more', () => {
+    const { rack, port, time } = arpRack()
+    rack.noteOn(60, 100, 'kbd')
+    const bundles = port.bundles.length
+    port.emit('cmdPeriod', 1)
+    port.master()
+    time.advanceTo(START + LEAD + 10 * STEP)
+    expect(port.bundles).toHaveLength(bundles)
+    expect(port.sets()).toEqual([])
+  })
+
+  it('an engine switch plays the newly active engine from the next step', () => {
+    const { rack, time } = arpRack()
+    rack.setArpSettings({ on: true }, 'fm')
+    rack.noteOn(60, 100, 'kbd')
+    time.advanceTo(START + LEAD + 10)
+    rack.select('fm')
+    time.advanceTo(START + LEAD + 2 * STEP)
+    expect(rack.snapshot().voices.map((v) => [v.engine, v.note])).toEqual([
+      ['subtractive', 60],
+      ['fm', 60],
+      ['fm', 60],
+    ])
+  })
+
+  it("turning the active engine's arp off clears the set and releases its steps", () => {
+    const { rack, port, time } = arpRack()
+    rack.noteOn(60, 100, 'kbd')
+    port.startNode(1000)
+    rack.setArpSettings({ on: false })
+    expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1000, params: RELEASE }])
+    time.advanceTo(START + LEAD + 10 * STEP)
+    expect(notesOnly(port)).toEqual([60])
+    // Live notes play as before.
+    rack.noteOn(62, 100, 'kbd')
+    expect(port.spawns().map((s) => s.nodeId)).toEqual([1001])
+  })
+
+  it('legato: one voice retuned per step (/n_set freq at the step time), the gate ignored', () => {
+    const { rack, port, time } = arpRack()
+    rack.setVoiceModeSettings({ voiceMode: 'legato' })
+    rack.noteOn(60, 100, 'kbd')
+    rack.noteOn(64, 100, 'kbd')
+    time.advanceTo(START + LEAD + 2 * STEP)
+    const sent = port.bundles.flatMap((b) => b.messages.map((m) => [m.address, b.timetag]))
+    expect(sent).toEqual([
+      ['/s_new', ntpTimetag(START + LEAD)],
+      ['/n_set', ntpTimetag(START + LEAD + STEP)],
+      ['/n_set', ntpTimetag(START + LEAD + 2 * STEP)],
+    ])
+    expect(argOf(port.bundles[1]?.messages[0], 'freq')).toBeCloseTo(midiToFreq(64), 6)
+    expect(rack.snapshot().voices).toHaveLength(1)
+  })
+
+  it("mono: a voice per step, the old one stolen at the new one's start", () => {
+    const { rack, time } = arpRack()
+    rack.setVoiceModeSettings({ voiceMode: 'mono' })
+    rack.setArpSettings({ gate: 1 })
+    rack.noteOn(60, 100, 'kbd')
+    rack.noteOn(64, 100, 'kbd')
+    time.advanceTo(START + LEAD + STEP)
+    expect(
+      rack.snapshot().voices.filter((v) => v.state === 'pending' || v.state === 'held'),
+    ).toHaveLength(1)
+  })
+
+  it('with SC off a note does not start the arp', () => {
+    const time = handTime()
+    const clock = new PerformanceClock({ now: time.now, timers: time.timers })
+    const rack = makeRack({ clock, arp: { timers: time.timers } })
+    rack.setArpSettings({ on: true })
+    expect(rack.noteOn(60, 100, 'kbd')).toBeNull()
+    expect(() => rack.noteOn(128, 100, 'kbd')).toThrow(/0–127/)
+    expect(() => rack.noteOn(60, 0, 'kbd')).toThrow(/1–127/)
   })
 })

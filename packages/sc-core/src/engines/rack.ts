@@ -1,6 +1,7 @@
 import { basename } from 'node:path'
 import type { OscMessage } from '../osc/types.js'
-import { type Clock, PerformanceClock } from '../perform/clock.js'
+import { Arpeggiator } from '../perform/arp.js'
+import { type Clock, type ClockTimers, PerformanceClock } from '../perform/clock.js'
 import { Scheduler } from '../perform/scheduler.js'
 import { BufnumAllocator } from '../server/allocators.js'
 import { engineGroupId } from '../server/layout.js'
@@ -27,6 +28,13 @@ import {
 } from './catalog.js'
 import { type EngineCommand, type EngineCommandInput, engineCommandSchema } from './commands.js'
 import { ParamCoalescer } from './param-coalescer.js'
+import {
+  type ArpSettings,
+  type ArpSettingsPatch,
+  applyArpPatch,
+  arpSettingsPatchSchema,
+  DEFAULT_ARP_SETTINGS,
+} from './perform/arp.js'
 import {
   applyScaleChordPatch,
   DEFAULT_SCALE_CHORD_SETTINGS,
@@ -189,7 +197,12 @@ export interface EngineRackOptions {
    * dispose. Default: an internal clock of the rack's own, at 120 BPM.
    */
   readonly clock?: Clock
+  /** The arp's timers and `random` mode's draws (tests). */
+  readonly arp?: { readonly timers?: ClockTimers; readonly random?: () => number }
 }
+
+/** The synthetic source that owns the arp's step voices (47.5): a key-up never cuts a sounding step. */
+export const ARP_SOURCE = 'arp'
 
 /** Everything the rack holds except its voices — what a UI mirrors. */
 export interface RackState {
@@ -328,6 +341,12 @@ type InstallerStatus =
  * left off, and the `presets` op lists, loads, saves and deletes presets.
  * The wheels and the pedal are performance gestures and never persist.
  *
+ * The arp (#56): with the active engine's arp on, a live note passes the
+ * pipeline into the arp's held set (perform/arp.ts) instead of sounding, and
+ * the arp plays its steps as scheduled voices of the source `arp` on the
+ * active engine. A key-up, `releaseSource`, `allNotesOff`, a CmdPeriod and a
+ * generation's end reach it like any voice; `stopArp` clears a latched set.
+ *
  * Scheduled notes (#54): `scheduleNoteOn`/`scheduleNoteOff` (the arp's, and
  * later the sequencer's) go out as NTP-timetagged bundles that scsynth plays
  * at their time (perform/scheduler.ts); live notes keep the immediate path. A
@@ -388,6 +407,13 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   ) as Record<EngineId, ScaleChordSettings>
   /** Global transpose in semitones (48.6), live notes only; #57 keeps it in `state.json`. */
   #transpose = 0
+  /** Each engine's arp settings (#56), in memory: the store ticket (#57) persists them. */
+  #arps = Object.fromEntries(ENGINES.map((engine) => [engine.id, DEFAULT_ARP_SETTINGS])) as Record<
+    EngineId,
+    ArpSettings
+  >
+  /** The one arp, over every source's keys, stepping the active engine (47.5, 47.6). */
+  readonly #arp: Arpeggiator
 
   readonly #store: EngineStore
   readonly #router: VoiceRouter
@@ -443,6 +469,26 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       () => this.emit('voices', this.#voices()),
       RACK_EVENT_WINDOW_MS,
     )
+    this.#arp = new Arpeggiator({
+      clock: this.#clock,
+      ...opts.arp,
+      player: {
+        engine: () => this.#active,
+        settings: (engine) => this.#arps[engine as EngineId],
+        voiceMode: (engine) => this.#voiceModes[engine as EngineId].voiceMode,
+        stepOn: (engine, key, note, velocity, atMs) => {
+          const id = engine as EngineId
+          if (!this.#readyPort() || this.#unavailableReason(id)) return
+          this.#apply(this.#router.chordOn(id, ARP_SOURCE, key, [note], velocity, atMs))
+        },
+        stepOff: (engine, key, atMs) => {
+          this.#apply(this.#router.noteOff(ARP_SOURCE, key, engine, atMs))
+        },
+        releaseSteps: () => {
+          this.#apply(this.#router.releaseSource(ARP_SOURCE))
+        },
+      },
+    })
   }
 
   /** Play on `port` from its next (or current) ready generation on; detaches any previous one. */
@@ -482,6 +528,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     port.off('cmdPeriod', this.#onCmdPeriod)
     // Before #endGeneration: #readyPort() needs the generation still live.
     const running = this.#readyPort()
+    // Its step voices are released with the rest, just below.
+    this.#arp.clear({ release: false })
     if (running) this.#apply(this.#router.releaseAll())
     const bufnums = this.#bufnums
     this.#endGeneration()
@@ -494,6 +542,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     if (this.#disposed) return
     this.detach()
     this.#disposed = true
+    this.#arp.dispose()
     this.#ownClock?.dispose()
     this.#stateEvents.dispose()
     this.#voiceEvents.dispose()
@@ -572,6 +621,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     getEngine(engine)
     this.#store.setActiveEngine(engine)
     this.#active = engine
+    // The arp plays the new engine from its next step (47.6), with its settings.
+    this.#arp.refresh()
     this.#stateEvents.request()
   }
 
@@ -774,6 +825,37 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     return after
   }
 
+  /** `engine`'s (default: the active one's) arp settings. */
+  arpSettings(engine: EngineId = this.#active): ArpSettings {
+    getEngine(engine)
+    return this.#arps[engine]
+  }
+
+  /**
+   * Change `engine`'s (default: the active one's) arp settings (#56); works
+   * while SC is off. A patch the schema refuses throws and changes nothing.
+   * For the active engine: turning the arp off clears its set and releases
+   * its steps; latch off releases what no key holds (47.4); the rest takes
+   * effect at the next step. Returns the settings now in force.
+   */
+  setArpSettings(patch: ArpSettingsPatch, engine: EngineId = this.#active): ArpSettings {
+    getEngine(engine)
+    const change = arpSettingsPatchSchema.parse(patch)
+    const before = this.#arps[engine]
+    const after = applyArpPatch(before, change)
+    this.#arps[engine] = after
+    if (engine === this.#active) {
+      if (before.on && !after.on) this.#arp.clear()
+      else this.#arp.refresh()
+    }
+    return after
+  }
+
+  /** Clear the arp's set, latched keys too, and stop it (47.6: the renderer that controls it is gone). */
+  stopArp(): void {
+    this.#arp.clear()
+  }
+
   /** The global transpose, in semitones. */
   get transpose(): number {
     return this.#transpose
@@ -821,7 +903,19 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     const notes = liveNotes(note, this.#transpose, this.#scaleChords[engine], {
       chord: this.#voiceModes[engine].voiceMode === 'poly',
     })
-    return this.#noteOn(engine, note, velocity, source, undefined, notes)
+    if (!this.#arps[engine].on)
+      return this.#noteOn(engine, note, velocity, source, undefined, notes)
+    // The arp (D4: after chord expansion): the key joins the held set; its
+    // steps are voices of their own (source `arp`), so nothing sounds now.
+    assertNote(note, velocity)
+    if (this.#readyPort() && !this.#unavailableReason(engine)) {
+      this.#arp.keyDown(
+        source,
+        note,
+        notes.map((sounding) => ({ note: sounding, velocity })),
+      )
+    }
+    return null
   }
 
   /**
@@ -852,13 +946,18 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#apply(this.#router.noteOff(source, note, engine, atMs))
   }
 
-  /** Release `source`'s note in whichever engine holds it (held notes outlive a switch). */
+  /**
+   * Release `source`'s note in whichever engine holds it (held notes outlive a
+   * switch), and take its key out of the arp's set — pedal or not (47.4).
+   */
   noteOff(note: number, source: string): void {
+    this.#arp.keyUp(source, note)
     this.#apply(this.#router.noteOff(source, note))
   }
 
   /** Release every note `source` holds, pedal or not (stuck-note safety), and lift its pedal. */
   releaseSource(source: string): void {
+    this.#arp.releaseSource(source)
     const pedalDown = this.#router.sustained
     this.#apply(this.#router.releaseSource(source))
     if (pedalDown !== this.#router.sustained) this.#stateEvents.request()
@@ -869,6 +968,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
    * pedal: a source gone with its pedal down would sustain every later note.
    */
   allNotesOff(): void {
+    // The latched set too, and the arp stops (47.4).
+    this.#arp.clear()
     const pedalDown = this.#router.sustained
     this.#router.liftPedals()
     this.#apply(this.#router.releaseAll())
@@ -939,12 +1040,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     atMs?: number,
     notes: readonly number[] = [note],
   ): number | null {
-    if (!Number.isInteger(note) || note < 0 || note > 127) {
-      throw new RangeError(`note ${note} is outside MIDI 0–127`)
-    }
-    if (!Number.isInteger(velocity) || velocity < 1 || velocity > 127) {
-      throw new RangeError(`velocity ${velocity} is outside 1–127`)
-    }
+    assertNote(note, velocity)
     if (!this.#readyPort() || this.#unavailableReason(engine)) return null
     const intents = this.#router.chordOn(engine, source, note, notes, velocity, atMs)
     this.#apply(intents)
@@ -1099,6 +1195,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
 
   /** A CmdPeriod began: the voices scheduled so far are the ones its `/clearSched` drops (#54 review). */
   #onCmdPeriod = (): void => {
+    // Panic stops the arp (47.4), sending nothing: CmdPeriod frees every node.
+    this.#arp.clear({ release: false })
     this.#router.cmdPeriod()
   }
 
@@ -1186,6 +1284,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   }
 
   #endGeneration(): void {
+    this.#arp.clear({ release: false })
     const wasLive = this.#live
     this.#live = false
     this.#generation += 1
@@ -1324,6 +1423,15 @@ function queue(
     bundle.messages.push(message)
     bundle.intents.push(intent)
   } else bundles.set(at, { messages: [message], intents: [intent] })
+}
+
+function assertNote(note: number, velocity: number): void {
+  if (!Number.isInteger(note) || note < 0 || note > 127) {
+    throw new RangeError(`note ${note} is outside MIDI 0–127`)
+  }
+  if (!Number.isInteger(velocity) || velocity < 1 || velocity > 127) {
+    throw new RangeError(`velocity ${velocity} is outside 1–127`)
+  }
 }
 
 function assertTime(atMs: number): void {
