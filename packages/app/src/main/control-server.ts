@@ -8,12 +8,23 @@ import {
   removeLockfile,
   writeLockfile,
 } from '@usyn/sc-core'
-import { type EngineId, splitEngineParams } from '@usyn/sc-core/engines'
 import {
+  type ClockSettingsPatch,
+  type ClockState,
+  type EngineId,
+  splitEngineParams,
+} from '@usyn/sc-core/engines'
+import {
+  type ClockStatus,
+  clockParamsSchema,
+  clockStatus,
   DEFAULT_CONTROL_PORT,
   evalParamsSchema,
   helloSchema,
+  type PerformSet,
+  type PerformState,
   PROTOCOL_VERSION,
+  performParamsSchema,
   postLogParamsSchema,
   recordParamsSchema,
   requestSchema,
@@ -37,6 +48,13 @@ export interface ControlHost {
   postLog(lines: number): string[]
   /** One engine command, untrusted — the host's rack validates it. Ours are all `mcp`. */
   engine(cmd: unknown, origin: CommandOrigin): Promise<EngineResult>
+  /** An engine's (default: the active one's) performance block and the transpose (50.7). */
+  perform(engine?: EngineId): PerformState
+  /** Patch a block and set the transpose; the host checks the set whole again. */
+  setPerform(set: Omit<PerformSet, 'action'>): PerformState
+  clockStatus(): ClockStatus
+  setClock(patch: ClockSettingsPatch): ClockState
+  tapClock(): ClockState
   on(event: 'event', listener: (event: IpcEvent) => void): unknown
 }
 
@@ -51,6 +69,9 @@ const BROADCAST_KINDS: ReadonlySet<IpcEvent['kind']> = new Set([
   'state',
   'engine',
   'voices',
+  // The active engine's performance block and transpose, on change (50.9). The
+  // clock's beat events stay in the app (46.7): the MCP reads the clock on demand.
+  'perform',
 ])
 
 /**
@@ -212,6 +233,19 @@ export class ControlServer {
       }
       case 'engine':
         return host.engine(withMcpPedal(params), 'mcp')
+      case 'perform': {
+        const request = performParamsSchema.parse(params)
+        if (request.action === 'get') return host.perform(request.engine)
+        const { action: _set, ...set } = request
+        return host.setPerform(set)
+      }
+      case 'clock': {
+        const request = clockParamsSchema.parse(params)
+        if (request.action === 'get') return host.clockStatus()
+        if (request.action === 'tap') return clockStatus(host.tapClock())
+        const { action: _set, ...patch } = request
+        return clockStatus(host.setClock(patch))
+      }
       default:
         throw new Error(`unknown method ${method}`)
     }
