@@ -1003,3 +1003,140 @@ describe('VoiceRouter: voice modes', () => {
     expect(() => router().setVoiceMode('nope', 'mono')).toThrow(/unknown engine/)
   })
 })
+
+describe('VoiceManager: chords owned by (source, pressed note, chord index) (#48, #52)', () => {
+  it('a chord spawns one voice per note, lowest first, all owned by the pressed key', () => {
+    const vm = fm(8)
+    expect(vm.chordOn('kbd', 62, [62, 65, 69], 0.5)).toEqual([
+      spawn(1000, 62),
+      spawn(1001, 65),
+      spawn(1002, 69),
+    ])
+    expect(vm.voices().map((v) => [v.nodeId, v.note, v.state])).toEqual([
+      [1000, 62, 'held'],
+      [1001, 65, 'held'],
+      [1002, 69, 'held'],
+    ])
+  })
+
+  it('one note-off for the pressed key releases every voice of its chord', () => {
+    const vm = fm(8)
+    vm.chordOn('kbd', 62, [62, 65, 69], 0.5)
+    expect(vm.noteOff('kbd', 65)).toEqual([])
+    expect(vm.noteOff('kbd', 62)).toEqual([release(1000), release(1001), release(1002)])
+  })
+
+  it('owns by the pressed note, not the sounding one: a transposed key is released by its own number', () => {
+    const vm = fm(8)
+    vm.chordOn('kbd', 60, [62], 0.5)
+    expect(vm.noteOff('kbd', 62)).toEqual([])
+    expect(vm.noteOff('kbd', 60)).toEqual([release(1000)])
+  })
+
+  it('two keys snapped to the same note are two owners', () => {
+    const vm = fm(8)
+    vm.chordOn('kbd', 60, [60], 0.5)
+    vm.chordOn('kbd', 61, [60], 0.5)
+    expect(vm.noteOff('kbd', 61)).toEqual([release(1001)])
+    expect(states(vm)).toEqual([
+      [1000, 'held'],
+      [1001, 'released'],
+    ])
+  })
+
+  it('retriggering a key releases its whole old chord first', () => {
+    const vm = fm(8)
+    vm.chordOn('kbd', 62, [62, 65], 0.5)
+    expect(vm.chordOn('kbd', 62, [62, 65], 0.5)).toEqual([
+      release(1000),
+      release(1001),
+      spawn(1002, 62),
+      spawn(1003, 65),
+    ])
+  })
+
+  it('with the pedal down a key-up sustains its whole chord, and pedal-up releases it', () => {
+    const vm = fm(8)
+    vm.sustain(true)
+    vm.chordOn('kbd', 60, [60, 64, 67], 0.5)
+    expect(vm.noteOff('kbd', 60)).toEqual([])
+    expect(states(vm).map(([, state]) => state)).toEqual(['sustained', 'sustained', 'sustained'])
+    expect(vm.sustain(false)).toEqual([release(1000), release(1001), release(1002)])
+  })
+
+  it('at the cap the top notes steal, in the usual order (oldest first)', () => {
+    const vm = fm(4)
+    vm.noteOn('kbd', 40, 0.5)
+    vm.noteOn('kbd', 41, 0.5)
+    expect(vm.chordOn('kbd', 60, [60, 64, 67], 0.5)).toEqual([
+      spawn(1002, 60),
+      spawn(1003, 64),
+      steal(1000),
+      spawn(1004, 67),
+    ])
+    expect(vm.noteOff('kbd', 60)).toEqual([release(1002), release(1003), release(1004)])
+  })
+
+  it('a stolen chord voice leaves its chord; the key-up releases the rest', () => {
+    const vm = fm(3)
+    vm.chordOn('kbd', 60, [60, 64, 67], 0.5)
+    expect(vm.noteOn('midi', 70, 0.5)).toEqual([steal(1000), spawn(1003, 70)])
+    expect(vm.noteOff('kbd', 60)).toEqual([release(1001), release(1002)])
+  })
+
+  it('an empty chord (a key out of range) spawns nothing but still ends what the key held', () => {
+    const vm = fm(8)
+    expect(vm.chordOn('kbd', 60, [], 0.5)).toEqual([])
+    vm.chordOn('kbd', 61, [61], 0.5)
+    expect(vm.chordOn('kbd', 61, [], 0.5)).toEqual([release(1000)])
+    expect(vm.noteOff('kbd', 61)).toEqual([])
+  })
+
+  it('releaseSource ends every chord voice of the source', () => {
+    const vm = fm(8)
+    vm.chordOn('kbd', 60, [60, 64], 0.5)
+    vm.chordOn('midi', 50, [50, 54], 0.5)
+    expect(vm.releaseSource('kbd')).toEqual([release(1000), release(1001)])
+  })
+
+  it('scheduled chords: every voice pending at its time; the key-up releases them at or after it', () => {
+    const vm = fm(8)
+    vm.chordOn('arp', 60, [60, 64], 0.5, 5000)
+    expect(vm.noteOff('arp', 60, 4000)).toEqual([
+      { ...release(1000), at: 5000 },
+      { ...release(1001), at: 5000 },
+    ])
+  })
+
+  it('mono and legato play the first note of a chord alone, held under the pressed key', () => {
+    const vm = fm(8)
+    vm.setVoiceMode('legato')
+    expect(vm.chordOn('kbd', 60, [62, 65, 69], 0.5)).toEqual([spawn(1000, 62)])
+    expect(vm.chordOn('kbd', 64, [64], 0.5)).toEqual([
+      { type: 'retune', engine: 'fm', nodeId: 1000, note: 64 },
+    ])
+    // Back to the first key: its sounding note, not the pressed one.
+    expect(vm.noteOff('kbd', 64)).toEqual([
+      { type: 'retune', engine: 'fm', nodeId: 1000, note: 62 },
+    ])
+    expect(vm.noteOff('kbd', 62)).toEqual([])
+    expect(vm.noteOff('kbd', 60)).toEqual([release(1000)])
+  })
+})
+
+describe('VoiceRouter: chords (#52)', () => {
+  it('plays a chord in the named engine, and a key-up anywhere releases all of it', () => {
+    const router = new VoiceRouter({
+      maxVoices: { fm: 8, granular: 8 },
+      nodeIds: new MonotonicAllocator(1000, 9999),
+    })
+    expect(router.chordOn('granular', 'kbd', 60, [60, 64], 0.5)).toEqual([
+      spawn(1000, 60, 0.5, 'granular'),
+      spawn(1001, 64, 0.5, 'granular'),
+    ])
+    expect(router.noteOff('kbd', 60)).toEqual([
+      release(1000, 'granular'),
+      release(1001, 'granular'),
+    ])
+  })
+})

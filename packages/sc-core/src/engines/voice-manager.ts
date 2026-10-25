@@ -77,8 +77,14 @@ export interface VoiceManagerOptions {
 
 interface Voice {
   readonly nodeId: number
-  /** The key the voice plays: a legato retune moves it to the new key. */
+  /**
+   * The key that owns the voice — (source, pressed note, chord index): a
+   * legato retune moves it to the new key. `key` is the note pressed, before
+   * the pipeline transposed, snapped and expanded it; `note` is what sounds.
+   */
   source: string
+  key: number
+  readonly chordIndex: number
   note: number
   state: VoiceState
   /** Event-order stamps: "oldest" without a clock. */
@@ -95,14 +101,21 @@ interface Voice {
 /** A key physically held down, for mono and legato's return stack. */
 interface HeldKey {
   readonly source: string
+  /** The note pressed: what its note-off names. */
+  readonly key: number
+  /** The note it sounds. */
   readonly note: number
   readonly velocity: number
 }
 
 /**
  * One engine's voice bookkeeping — pure, no OSC. Every operation returns the
- * intents to send, in order. Voices are owned by (source, note), so a note-off
- * from the keyboard never releases the same note held on a MIDI controller.
+ * intents to send, in order. Voices are owned by (source, pressed note, chord
+ * index) (48.7), so a note-off from the keyboard never releases the same note
+ * held on a MIDI controller, and one key-up releases every voice of the chord
+ * its key expanded into — whatever the note pipeline has changed since: the
+ * pressed note is the owner, never the note that sounds. A chord spawns lowest
+ * note first, so under pressure its top notes are the ones that steal.
  *
  * At the cap, a note-on steals one voice first: the oldest released, then the
  * oldest pedal-sustained, then the oldest held. A stolen voice gets the 20 ms
@@ -144,8 +157,8 @@ export class VoiceManager {
   #nodeIds: NodeIdSource
   /** Every voice still on the server, by node id, in start order. */
   #voices = new Map<number, Voice>()
-  /** Held and sustained voices — what note-offs and retriggers address. */
-  #owned = new Map<string, Voice>()
+  /** Held and sustained voices by key (source, pressed note), in chord-index order — what note-offs and retriggers address. */
+  #owned = new Map<string, Voice[]>()
   /** The sources whose pedal is down. */
   #pedals = new Set<string>()
   #clock = 0
@@ -175,23 +188,44 @@ export class VoiceManager {
    * too. Ids are allocated now, monotonic whatever the start order.
    */
   noteOn(source: string, note: number, velocity: number, at?: number): VoiceIntent[] {
+    return this.chordOn(source, note, [note], velocity, at)
+  }
+
+  /**
+   * The key (`source`, `key`) sounds `notes` (lowest first, from the note
+   * pipeline), each a voice owned by the key and its chord index; `noteOn` is
+   * the one-note chord of the key itself. Retriggering a key releases its old
+   * chord first; an empty chord (a key the pipeline dropped) only does that.
+   * Mono and legato play `notes[0]` alone (49.6). `at` as in `noteOn`.
+   */
+  chordOn(
+    source: string,
+    key: number,
+    notes: readonly number[],
+    velocity: number,
+    at?: number,
+  ): VoiceIntent[] {
+    const first = notes[0]
     if (this.#mode !== 'poly') {
-      this.#keys = this.#keys.filter((key) => !isKey(key, source, note))
-      this.#keys.push({ source, note, velocity })
-      return this.#play(source, note, velocity, at)
+      if (first === undefined) return []
+      this.#keys = this.#keys.filter((held) => !isKey(held, source, key))
+      this.#keys.push({ source, key, note: first, velocity })
+      return this.#play(source, key, first, velocity, at)
     }
     const intents: VoiceIntent[] = []
-    const sounding = this.#owned.get(ownerKey(source, note))
-    if (sounding) intents.push(this.#release(sounding, at))
-
-    while (this.#liveCount(at) >= this.maxVoices) {
-      const victim = this.#stealVictim(at)
-      if (!victim) break
-      this.#steal(victim, intents, at)
+    for (const sounding of this.#owned.get(ownerKey(source, key)) ?? []) {
+      intents.push(this.#release(sounding, at))
     }
-
-    const voice = this.#spawn(source, note, velocity, intents, at)
-    this.#owned.set(ownerKey(source, note), voice)
+    notes.forEach((note, chordIndex) => {
+      while (this.#liveCount(at) >= this.maxVoices) {
+        const victim = this.#stealVictim(at)
+        if (!victim) break
+        this.#steal(victim, intents, at)
+      }
+      const voice = this.#spawn(source, key, chordIndex, note, velocity, intents, at)
+      const owner = ownerKey(source, key)
+      this.#owned.set(owner, [...(this.#owned.get(owner) ?? []), voice])
+    })
     return intents
   }
 
@@ -228,19 +262,20 @@ export class VoiceManager {
    */
   noteOff(source: string, note: number, at?: number): VoiceIntent[] {
     if (this.#mode !== 'poly') {
-      const index = this.#keys.findIndex((key) => isKey(key, source, note))
+      const index = this.#keys.findIndex((held) => isKey(held, source, note))
       if (index === -1) return []
       const wasTop = index === this.#keys.length - 1
       this.#keys.splice(index, 1)
       return wasTop ? this.#returnToHeld(at) : []
     }
-    const voice = this.#owned.get(ownerKey(source, note))
-    if (voice?.state !== 'held' && voice?.state !== 'pending') return []
+    const voices = (this.#owned.get(ownerKey(source, note)) ?? []).filter(
+      (voice) => voice.state === 'held' || voice.state === 'pending',
+    )
     if (this.#pedals.size > 0) {
-      voice.state = 'sustained'
+      for (const voice of voices) voice.state = 'sustained'
       return []
     }
-    return [this.#release(voice, at)]
+    return voices.map((voice) => this.#release(voice, at))
   }
 
   /** Whether any source's pedal is down. */
@@ -351,12 +386,14 @@ export class VoiceManager {
    * Mono/legato: sound `note` — legato retunes the sounding voice, mono
    * force-releases it and spawns; with nothing sounding, both spawn.
    */
-  #play(source: string, note: number, velocity: number, at?: number): VoiceIntent[] {
+  #play(source: string, key: number, note: number, velocity: number, at?: number): VoiceIntent[] {
     const sounding = this.#sounding
-    if (this.#mode === 'legato' && sounding) return [this.#retune(sounding, source, note, at)]
+    if (this.#mode === 'legato' && sounding) {
+      return [this.#retune(sounding, source, key, note, at)]
+    }
     const intents: VoiceIntent[] = []
     if (sounding) this.#steal(sounding, intents, at)
-    this.#sounding = this.#spawn(source, note, velocity, intents, at)
+    this.#sounding = this.#spawn(source, key, 0, note, velocity, intents, at)
     return intents
   }
 
@@ -366,7 +403,7 @@ export class VoiceManager {
    */
   #returnToHeld(at?: number, force = false): VoiceIntent[] {
     const top = this.#keys.at(-1)
-    if (top) return this.#play(top.source, top.note, top.velocity, at)
+    if (top) return this.#play(top.source, top.key, top.note, top.velocity, at)
     const sounding = this.#sounding
     if (!sounding || !isKeyed(sounding)) return []
     if (!force && this.#pedals.size > 0) {
@@ -379,6 +416,8 @@ export class VoiceManager {
   /** A new voice on a fresh id, its spawn appended to `intents`. */
   #spawn(
     source: string,
+    key: number,
+    chordIndex: number,
     note: number,
     velocity: number,
     intents: VoiceIntent[],
@@ -388,6 +427,8 @@ export class VoiceManager {
     const voice: Voice = {
       nodeId,
       source,
+      key,
+      chordIndex,
       note,
       state: at === undefined ? 'held' : 'pending',
       startedAt: ++this.#clock,
@@ -404,9 +445,10 @@ export class VoiceManager {
     return voice
   }
 
-  /** Legato: move `voice` to the key (source, note) — never before its own start. */
-  #retune(voice: Voice, source: string, note: number, at?: number): VoiceIntent {
+  /** Legato: move `voice` to the key (source, key), sounding `note` — never before its own start. */
+  #retune(voice: Voice, source: string, key: number, note: number, at?: number): VoiceIntent {
     voice.source = source
+    voice.key = key
     voice.note = note
     if (voice.state === 'sustained') voice.state = voice.startAt === null ? 'held' : 'pending'
     this.#lastNote = note
@@ -471,18 +513,24 @@ export class VoiceManager {
 
   /** No key or pedal owns `voice` any more: it is no longer the poly owner nor the mono voice. */
   #disown(voice: Voice): void {
-    const key = ownerKey(voice.source, voice.note)
-    if (this.#owned.get(key) === voice) this.#owned.delete(key)
+    const owner = ownerKey(voice.source, voice.key)
+    const chord = this.#owned.get(owner)
+    if (chord?.includes(voice)) {
+      const rest = chord.filter((other) => other !== voice)
+      if (rest.length > 0) this.#owned.set(owner, rest)
+      else this.#owned.delete(owner)
+    }
     if (this.#sounding === voice) this.#sounding = null
   }
 }
 
-function isKey(key: HeldKey, source: string, note: number): boolean {
-  return key.source === source && key.note === note
+function isKey(held: HeldKey, source: string, key: number): boolean {
+  return held.source === source && held.key === key
 }
 
-function ownerKey(source: string, note: number): string {
-  return `${note}|${source}`
+/** A key: (source, pressed note). Its voices are listed by chord index. */
+function ownerKey(source: string, key: number): string {
+  return `${key}|${source}`
 }
 
 /** Held, pending or pedal-sustained: a voice a key or pedal still owns. */
@@ -563,6 +611,18 @@ export class VoiceRouter {
     at?: number,
   ): VoiceIntent[] {
     return this.#manager(engine).noteOn(source, note, velocity, at)
+  }
+
+  /** The key (`source`, `key`) sounds `notes` in `engine` (VoiceManager.chordOn). */
+  chordOn(
+    engine: string,
+    source: string,
+    key: number,
+    notes: readonly number[],
+    velocity: number,
+    at?: number,
+  ): VoiceIntent[] {
+    return this.#manager(engine).chordOn(source, key, notes, velocity, at)
   }
 
   /** In `engine` alone when named (a scheduled note knows its engine), else in every engine. */
