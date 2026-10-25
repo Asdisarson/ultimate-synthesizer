@@ -100,6 +100,17 @@ export {
   snapDown,
 } from './scale.js'
 export {
+  applyPerformancePatch,
+  DEFAULT_PERFORMANCE,
+  isDefaultPerformance,
+  normalizePerformance,
+  type PerformanceBlock,
+  type PerformancePatch,
+  performancePatchSchema,
+  performanceSchema,
+  samePerformance,
+} from './schema.js'
+export {
   BPM_MAX,
   BPM_MIN,
   BPM_STEP,
