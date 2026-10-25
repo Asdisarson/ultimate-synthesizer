@@ -361,6 +361,170 @@ describe('VoiceManager', () => {
   })
 })
 
+/** The same intents, scheduled at `at` (wall-clock ms). */
+const at = <T extends object>(intent: T, time: number) => ({ ...intent, at: time })
+
+describe('VoiceManager: scheduled voices (#54)', () => {
+  it('a scheduled note-on spawns a pending voice at its start time, with a fresh id', () => {
+    const vm = fm()
+    expect(vm.noteOn('arp', 60, 0.5, 1_000)).toEqual([at(spawn(1000, 60), 1_000)])
+    expect(vm.voices()).toEqual([{ nodeId: 1000, source: 'arp', note: 60, state: 'pending' }])
+  })
+
+  it('/n_go turns a pending voice held; after it, a release is immediate again', () => {
+    const vm = fm()
+    vm.noteOn('arp', 60, 0.5, 1_000)
+    expect(vm.nodeStarted(1000)).toBe(true)
+    expect(states(vm)).toEqual([[1000, 'held']])
+    expect(vm.noteOff('arp', 60)).toEqual([release(1000)])
+  })
+
+  it('nodeStarted ignores ids it never created', () => {
+    const vm = fm()
+    expect(vm.nodeStarted(4242)).toBe(false)
+  })
+
+  it('an immediate note-on is held at once, with no time on its intents (the live path is unchanged)', () => {
+    const vm = fm()
+    const intents = vm.noteOn('kbd', 60, 0.5)
+    expect(intents).toEqual([spawn(1000, 60)])
+    expect('at' in (intents[0] as object)).toBe(false)
+  })
+
+  describe('release before /n_go — never immediate ("Node not found" leaves a stuck note)', () => {
+    it('an immediate note-off of a pending voice is scheduled at its start', () => {
+      const vm = fm()
+      vm.noteOn('arp', 60, 0.5, 1_000)
+      expect(vm.noteOff('arp', 60)).toEqual([at(release(1000), 1_000)])
+      expect(states(vm)).toEqual([[1000, 'released']])
+    })
+
+    it('a scheduled note-off keeps its own time when that is after the start', () => {
+      const vm = fm()
+      vm.noteOn('arp', 60, 0.5, 1_000)
+      expect(vm.noteOff('arp', 60, 1_040)).toEqual([at(release(1000), 1_040)])
+    })
+
+    it('a scheduled note-off timed before the start is moved to the start', () => {
+      const vm = fm()
+      vm.noteOn('arp', 60, 0.5, 1_000)
+      expect(vm.noteOff('arp', 60, 990)).toEqual([at(release(1000), 1_000)])
+    })
+
+    it('a voice released before /n_go stays released when its /n_go comes', () => {
+      const vm = fm()
+      vm.noteOn('arp', 60, 0.5, 1_000)
+      vm.noteOff('arp', 60)
+      vm.nodeStarted(1000)
+      expect(states(vm)).toEqual([[1000, 'released']])
+      // Not owned any more: a later note-off sends nothing.
+      expect(vm.noteOff('arp', 60)).toEqual([])
+    })
+
+    it('pedal-up, releaseSource and releaseAll schedule a not-yet-started voice at its start', () => {
+      const vm = fm()
+      vm.sustain(true, 'midi')
+      vm.noteOn('arp', 60, 0.5, 1_000)
+      expect(vm.noteOff('arp', 60)).toEqual([])
+      expect(states(vm)).toEqual([[1000, 'sustained']])
+      expect(vm.sustain(false, 'midi')).toEqual([at(release(1000), 1_000)])
+
+      vm.noteOn('arp', 62, 0.5, 2_000)
+      expect(vm.releaseSource('arp')).toEqual([at(release(1001), 2_000)])
+
+      vm.noteOn('arp', 64, 0.5, 3_000)
+      vm.noteOn('kbd', 65, 0.5)
+      expect(vm.releaseAll()).toEqual([at(release(1002), 3_000), release(1003)])
+    })
+
+    it('a retrigger of a pending (source, note) releases the old voice at or after its start', () => {
+      const vm = fm()
+      vm.noteOn('arp', 60, 0.5, 1_000)
+      expect(vm.noteOn('arp', 60, 0.5, 1_100)).toEqual([
+        at(release(1000), 1_100),
+        at(spawn(1001, 60), 1_100),
+      ])
+      // An immediate retrigger of a pending voice: its release waits for its start.
+      vm.noteOn('arp', 62, 0.5, 2_000)
+      expect(vm.noteOn('arp', 62, 0.5)).toEqual([at(release(1002), 2_000), spawn(1003, 62)])
+    })
+  })
+
+  describe('the cap, counted at the start time', () => {
+    it('a scheduled note-on steals at its own start time, not now — a sounding voice is not cut early', () => {
+      const vm = fm(2)
+      vm.noteOn('kbd', 60, 0.5)
+      vm.noteOn('kbd', 61, 0.5)
+      expect(vm.noteOn('arp', 62, 0.5, 5_000)).toEqual([
+        at(steal(1000), 5_000),
+        at(spawn(1002, 62), 5_000),
+      ])
+    })
+
+    it('steals a pending voice at or after its start, never before', () => {
+      const vm = fm(1)
+      vm.noteOn('arp', 60, 0.5, 1_000)
+      // 1000 is still pending (no /n_go) when the next step is scheduled.
+      expect(vm.noteOn('arp', 62, 0.5, 1_100)).toEqual([
+        at(steal(1000), 1_100),
+        at(spawn(1001, 62), 1_100),
+      ])
+      expect(states(vm)).toEqual([
+        [1000, 'stolen'],
+        [1001, 'pending'],
+      ])
+      // Stolen before it started: its /n_go does not bring it back.
+      vm.nodeStarted(1000)
+      expect(states(vm)[0]).toEqual([1000, 'stolen'])
+    })
+
+    it('voices that start after the new one do not count against it', () => {
+      const vm = fm(1)
+      vm.noteOn('arp', 60, 0.5, 2_000)
+      // Starts before 1000 does: at 1 500 nothing is sounding yet.
+      expect(vm.noteOn('arp', 62, 0.5, 1_500)).toEqual([at(spawn(1001, 62), 1_500)])
+    })
+
+    it('a voice scheduled at or before the new start counts', () => {
+      const vm = fm(1)
+      vm.noteOn('arp', 60, 0.5, 1_500)
+      expect(vm.noteOn('arp', 62, 0.5, 1_500)).toEqual([
+        at(steal(1000), 1_500),
+        at(spawn(1001, 62), 1_500),
+      ])
+    })
+
+    it('an immediate note-on counts only voices that have started: a pending voice is never an immediate victim', () => {
+      const vm = fm(2)
+      vm.noteOn('kbd', 60, 0.5)
+      vm.noteOn('arp', 62, 0.5, 1_000)
+      expect(vm.noteOn('kbd', 64, 0.5)).toEqual([spawn(1002, 64)])
+      // Once it has started, the cap holds again: two steals bring it back to two voices.
+      vm.nodeStarted(1001)
+      expect(vm.noteOn('kbd', 65, 0.5)).toEqual([steal(1000), steal(1001), spawn(1003, 65)])
+    })
+  })
+
+  describe('CmdPeriod mid-flight', () => {
+    it('dropUnstarted forgets voices /clearSched took (no /n_go, no /n_end ever) and keeps started ones', () => {
+      const vm = fm(2)
+      vm.noteOn('kbd', 60, 0.5)
+      vm.noteOn('arp', 62, 0.5, 1_000)
+      vm.noteOn('arp', 64, 0.5, 900) // starts before 1001: no steal at the cap of 2
+      vm.noteOff('arp', 64) // released before it started: still never ends
+      expect(vm.dropUnstarted()).toBe(true)
+      expect(states(vm)).toEqual([[1000, 'held']])
+      // No ghosts against the cap or as owners: the next notes spawn without a steal…
+      expect(vm.noteOn('arp', 62, 0.5, 2_000)).toEqual([at(spawn(1003, 62), 2_000)])
+      // …the started voice still ends by its /n_end (g_freeAll frees it).
+      expect(vm.nodeEnded(1000)).toBe(true)
+      expect(vm.dropUnstarted()).toBe(true)
+      expect(vm.voices()).toEqual([])
+      expect(vm.dropUnstarted()).toBe(false)
+    })
+  })
+})
+
 describe('VoiceRouter', () => {
   function router(): VoiceRouter {
     return new VoiceRouter({
@@ -466,5 +630,19 @@ describe('VoiceRouter', () => {
     r.noteOn('granular', 'kbd', 64, 0.5)
     r.reset()
     expect([...r.voices('subtractive'), ...r.voices('granular')]).toEqual([])
+  })
+
+  it('routes scheduled notes, /n_go and CmdPeriod drops to the owning engine', () => {
+    const r = router()
+    expect(r.noteOn('granular', 'arp', 60, 0.5, 1_000)).toEqual([
+      at(spawn(1000, 60, 0.5, 'granular'), 1_000),
+    ])
+    expect(r.noteOff('arp', 60, 'granular', 1_040)).toEqual([at(release(1000, 'granular'), 1_040)])
+    r.noteOn('subtractive', 'arp', 62, 0.5, 2_000)
+    expect(r.nodeStarted(1001)).toBe('subtractive')
+    expect(r.nodeStarted(4242)).toBeNull()
+    expect(r.dropUnstarted()).toBe(true)
+    expect(r.voices('granular')).toEqual([])
+    expect(r.voices('subtractive')).toHaveLength(1)
   })
 })
