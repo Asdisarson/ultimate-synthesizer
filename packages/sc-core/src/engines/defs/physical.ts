@@ -50,7 +50,7 @@ var excite = LPF.ar(WhiteNoise.ar, ((pitch * 2) * (2 ** (bright * 6))).clip(20, 
 var pick = (Decay2.ar(Impulse.ar(0), 0.0005, 0.01) * WhiteNoise.ar) * (noise * 0.5);
 var sig = LeakDC.ar(Pluck.ar(excite, Impulse.kr(0), 0.05, period, decayTime, coef)) + pick;
 DetectSilence.ar(sig, doneAction: 2);
-Out.ar(out, Pan2.ar(((sig * env) * amp) * level.dbamp, pan));`
+OffsetOut.ar(out, Pan2.ar(((sig * env) * amp) * level.dbamp, pan));`
 
 /**
  * Six Ringz modes (DynKlank) struck by a Decay2 mallet. Their ratios blend
@@ -72,7 +72,7 @@ var strike = Decay2.ar(Impulse.ar(0), contact * 0.25, contact) * (6.9078 / ((con
 var click = (Decay2.ar(Impulse.ar(0), 0.0002, 0.004) * WhiteNoise.ar) * (noise * 0.3);
 var sig = DynKlank.ar(Ref([ratios, weights / weights.sum.max(0.001), rings]), strike, pitch) + click;
 DetectSilence.ar(sig, doneAction: 2);
-Out.ar(out, Pan2.ar(((sig * env) * amp) * level.dbamp, pan));`
+OffsetOut.ar(out, Pan2.ar(((sig * env) * amp) * level.dbamp, pan));`
 
 /**
  * A self-oscillating bore: LocalIn → DelayC(1/f − one block − the loss
@@ -99,4 +99,4 @@ var bore = LeakDC.ar(OnePole.ar(DelayC.ar(LocalIn.ar(1), 0.05, delay), loss), 0.
 var wave = ((bore * gain) + turbulence + chiff).tanh;
 var sig = LPF.ar(LeakDC.ar(wave), (pitch * (1.5 + (bright * 24))).clip(20, SampleRate.ir * 0.45));
 LocalOut.ar(wave);
-Out.ar(out, Pan2.ar(((sig * env) * amp) * level.dbamp, pan));`
+OffsetOut.ar(out, Pan2.ar(((sig * env) * amp) * level.dbamp, pan));`

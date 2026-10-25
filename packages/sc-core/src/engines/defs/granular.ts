@@ -42,4 +42,4 @@ var pos = (position + head + (TRand.ar(-0.5, 0.5, trig) * width)).wrap(0, 1);
 var grainPan = (pan + TRand.ar(spread.neg, spread, trig)).clip(-1, 1);
 var gain = 1 / ((density * size).max(1).sqrt);
 var sig = GrainBuf.ar(2, trig, size, buf, rate * jitter, pos, 2, grainPan) * gain * env * amp * level.dbamp;
-Out.ar(out, sig);`
+OffsetOut.ar(out, sig);`

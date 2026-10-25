@@ -38,4 +38,4 @@ var bank = (1..32).collect { |k|
 var odd = bank[0, 2..].flop.collect { |column| column.sum };
 var even = bank[1, 3..].flop.collect { |column| column.sum };
 var sig = (odd[0] + (even[0] * evenLevel)) / (odd[1] + (even[1] * evenLevel)).max(1);
-Out.ar(out, Pan2.ar(sig * env * amp * level.dbamp, pan));`
+OffsetOut.ar(out, Pan2.ar(sig * env * amp * level.dbamp, pan));`

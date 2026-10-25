@@ -121,6 +121,15 @@ describe('engineSynthDefs', () => {
       expect(balanced(def.code)).toBe(true)
     },
   )
+
+  it.each(engineSynthDefs().map((def) => [def.name, def] as const))(
+    '%s: writes the bus with OffsetOut, so a scheduled onset lands on its exact sample (#46, 46.9)',
+    (_name, def) => {
+      // Out.ar starts a voice at its block's start: up to 63 samples early.
+      expect(def.code).toMatch(/\bOffsetOut\.ar\(out,/)
+      expect(def.code).not.toMatch(/(?<![A-Za-z])Out\.ar\(/)
+    },
+  )
 })
 
 describe('the subtractive body', () => {

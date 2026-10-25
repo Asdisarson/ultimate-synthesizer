@@ -21,4 +21,4 @@ var bufpos = tableBase + (pos * (numTables - 1.001));
 var src = (VOsc.ar(bufpos, pitch * spread) + VOsc.ar(bufpos, pitch / spread)) * 0.5;
 var fc = cutoff.clip(20, SampleRate.ir * 0.45);
 var sig = RLPF.ar(src, fc, 1 - (0.95 * res)) * env * amp * level.dbamp;
-Out.ar(out, Pan2.ar(sig, pan));`
+OffsetOut.ar(out, Pan2.ar(sig, pan));`

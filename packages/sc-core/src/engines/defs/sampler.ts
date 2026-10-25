@@ -20,4 +20,4 @@ var rate = (freq / root.midicps) * ((tune + (bend * bendRange)).midiratio) * Buf
 var src = PlayBuf.ar(1, buf, rate, 1, start * BufFrames.kr(buf), loop, doneAction: 2);
 var fc = (cutoff * (2 ** (mod * 4))).clip(20, SampleRate.ir * 0.45);
 var sig = RLPF.ar(src, fc, 1 - (0.95 * res)) * env * amp * level.dbamp;
-Out.ar(out, Pan2.ar(sig, pan));`
+OffsetOut.ar(out, Pan2.ar(sig, pan));`
