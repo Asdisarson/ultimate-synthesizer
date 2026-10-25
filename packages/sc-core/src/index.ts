@@ -140,6 +140,13 @@ export {
 } from './osc/types.js'
 export { OscDecodeError, OscUdpPort } from './osc/udp.js'
 export {
+  ARP_START_LEAD_MS,
+  ARP_TICK_MS,
+  Arpeggiator,
+  type ArpeggiatorOptions,
+  type ArpPlayer,
+} from './perform/arp.js'
+export {
   type Clock,
   type ClockStep,
   type ClockTimers,
