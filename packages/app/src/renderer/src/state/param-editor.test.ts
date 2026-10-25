@@ -1,3 +1,4 @@
+import type { ClockState } from '@usyn/sc-core/engines'
 import { describe, expect, it, vi } from 'vitest'
 import type { IpcEvent, UiSnapshot } from '../../../shared/ipc-contract.js'
 import { FakeFrames } from './fake-frames.js'
@@ -10,6 +11,18 @@ import {
 } from './instrument.js'
 import { createParamEditor } from './param-editor.js'
 import { createStore } from './store.js'
+
+/** The clock as a fresh main reports it (#55). */
+const CLOCK: ClockState = {
+  bpm: 120,
+  source: 'internal',
+  locked: true,
+  running: true,
+  sync: 'internal',
+  beat: 0,
+  beatAtMs: 0,
+  beatsPerBar: 4,
+}
 
 const RACK_PARAMS = {
   subtractive: { cutoff: 800, res: 0.2 },
@@ -26,6 +39,7 @@ function setup(send = vi.fn(async (_cmd: unknown) => ({}))) {
       status: null,
       postLog: [],
       storage: null,
+      clock: CLOCK,
     } satisfies UiSnapshot),
   )
   const frames = new FakeFrames()

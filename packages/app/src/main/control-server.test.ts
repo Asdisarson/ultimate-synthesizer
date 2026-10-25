@@ -443,4 +443,15 @@ describe('ControlServer broadcast', () => {
     expect((await received).map((frame) => frame.event)).toEqual(['post'])
     ws.close()
   })
+
+  it('keeps clock events (one a beat) in the app — not on the MCP broadcast (46.7)', async () => {
+    const ws = await connect({ token: server.token })
+    const received = nextEvents(ws, 1)
+    const clock = { bpm: 120, source: 'internal', beat: 4 } as never
+    host.trigger({ kind: 'clock', clock })
+    host.trigger({ kind: 'clock', clock })
+    host.trigger({ kind: 'post', line: 'after the clock' })
+    expect((await received).map((frame) => frame.event)).toEqual(['post'])
+    ws.close()
+  })
 })

@@ -1,4 +1,7 @@
 import {
+  clockFollowSchema,
+  clockHandshakeSchema,
+  clockSettingsPatchSchema,
   type EngineCommand,
   type EngineCommandInput,
   engineCommandSchema,
@@ -39,6 +42,10 @@ export interface IpcHost
     | 'engine'
     | 'snapshot'
     | 'watchScope'
+    | 'setClock'
+    | 'clockHandshake'
+    | 'clockFollow'
+    | 'clockPageGone'
   > {
   on(event: 'event', listener: (event: IpcEvent) => void): unknown
 }
@@ -51,6 +58,7 @@ export interface RendererNotes {
    * centre the pitch bend if the renderer (its MIDI input) left them so. Never
    * rejects: a failed release is logged. The scope its display slot watched
    * stops too: a gone page never sends the unwatch (a new page watches anew).
+   * So does the MIDI clock it followed: lost, its last tempo held (#55).
    */
   releaseAll(): Promise<void>
   /**
@@ -166,6 +174,17 @@ export function registerIpc(
   // The display slot: only a literal `true` watches.
   ipcMain.handle('sc:scope', (_event, on: unknown) => host.watchScope(on === true))
 
+  // The clock (#55): untrusted too, each parsed (strict, finite numbers) before the host runs.
+  ipcMain.handle('sc:setClock', (_event, patch: unknown) =>
+    host.setClock(clockSettingsPatchSchema.parse(patch)),
+  )
+  ipcMain.handle('sc:clockHandshake', (_event, page: unknown) => {
+    host.clockHandshake(clockHandshakeSchema.parse(page))
+  })
+  ipcMain.handle('sc:clockFollow', (_event, update: unknown) => {
+    host.clockFollow(clockFollowSchema.parse(update))
+  })
+
   let seq = 0
   /** False from a renderer crash until its page loads again: nothing is sent to a dead frame. */
   let rendererLive = true
@@ -208,6 +227,8 @@ export function registerIpc(
     },
     async releaseAll() {
       host.watchScope(false)
+      // Its MIDI clock follower is gone with it: nothing will report a loss now (46.2).
+      host.clockPageGone()
       const sources = [...rendererSources]
       rendererSources.clear()
       const run = (cmd: EngineCommandInput, what: string) =>

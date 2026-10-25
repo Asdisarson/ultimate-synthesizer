@@ -1,8 +1,10 @@
 import {
+  type Clock,
   EngineRack,
   type EngineResult,
   type EngineStore,
   type EvalResult,
+  PerformanceClock,
   PostBuffer,
   type RackPort,
   type RackState,
@@ -16,7 +18,14 @@ import {
   TypedEmitter,
   wavetableInstaller,
 } from '@usyn/sc-core'
-import type { EngineCommandInput, EngineId } from '@usyn/sc-core/engines'
+import type {
+  ClockFollowUpdate,
+  ClockHandshake,
+  ClockSettingsPatch,
+  ClockState,
+  EngineCommandInput,
+  EngineId,
+} from '@usyn/sc-core/engines'
 import type {
   AppUiState,
   CommandOrigin,
@@ -75,6 +84,12 @@ export interface InstrumentHostOptions {
    * the window shows it (#41). Default null: every change is saved.
    */
   readonly storage?: StorageNotice | null
+  /**
+   * The clock the host owns for life (#55): it is the host's from here on, and
+   * `dispose()` stops it. Default: internal, 120 BPM, on main's time base.
+   * Its settings live in memory until the store ticket persists them.
+   */
+  readonly clock?: PerformanceClock
 }
 
 /** One boot in flight. Quit and dispose abort it — they never wait for it to finish. */
@@ -122,6 +137,8 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   #saveFailure: StorageNotice | null = null
   /** The active engine the last `state` event reported. */
   #reportedEngine: EngineId
+  /** The tempo source the arp will step on (#55): outlives sessions, like the rack. */
+  readonly #clock: PerformanceClock
 
   constructor(opts: InstrumentHostOptions = {}) {
     super()
@@ -138,6 +155,36 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     this.#rack.on('state', (state) => this.#onRackState(state))
     this.#rack.on('voices', (voices) => this.emit('event', { kind: 'voices', voices }))
     this.#scope.on('frame', (frame) => this.emit('event', { kind: 'scope', frame }))
+    this.#clock = opts.clock ?? new PerformanceClock()
+    // 46.7: one `clock` event at each beat boundary and on any change.
+    const emitClock = (clock: ClockState) => this.emit('event', { kind: 'clock', clock })
+    this.#clock.onBeat(emitClock)
+    this.#clock.onChange(emitClock)
+  }
+
+  /** The clock, for the stages that step on it (the arp, #56). */
+  get clock(): Clock {
+    return this.#clock
+  }
+
+  /** Change the clock's settings (validated by the caller: clockSettingsPatchSchema). */
+  setClock(patch: ClockSettingsPatch): ClockState {
+    return this.#clock.set(patch)
+  }
+
+  /** The window's page clock, for MIDI clock in (validated by the caller: clockHandshakeSchema). */
+  clockHandshake(page: ClockHandshake): void {
+    this.#clock.handshake(page)
+  }
+
+  /** The window's MIDI clock follower state (validated by the caller: clockFollowSchema). */
+  clockFollow(update: ClockFollowUpdate): void {
+    this.#clock.follow(update)
+  }
+
+  /** The page that followed MIDI clock is gone (crashed or navigated): the clock is lost. */
+  clockPageGone(): void {
+    this.#clock.externalGone()
   }
 
   getState(): AppUiState {
@@ -285,6 +332,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
       status: state.booted ? this.serverStatus() : null,
       postLog: this.postLog(postLines),
       storage: this.#storageNotice(),
+      clock: this.#clock.state(),
     }
   }
 
@@ -326,6 +374,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     )
     let failed: { readonly err: unknown } | null | undefined
     try {
+      this.#clock.dispose()
       this.#scope.dispose()
       await this.#stop()
       this.#rack.dispose()

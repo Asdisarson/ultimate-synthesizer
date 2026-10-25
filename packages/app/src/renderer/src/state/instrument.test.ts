@@ -1,4 +1,5 @@
 import { EngineRack, type RackState, type RackVoice } from '@usyn/sc-core'
+import type { ClockState } from '@usyn/sc-core/engines'
 import { describe, expect, it } from 'vitest'
 import type {
   AppUiState,
@@ -25,6 +26,18 @@ import {
   selectParam,
   selectStorage,
 } from './instrument.js'
+
+/** The clock as a fresh main reports it (#55). */
+const CLOCK: ClockState = {
+  bpm: 120,
+  source: 'internal',
+  locked: true,
+  running: true,
+  sync: 'internal',
+  beat: 0,
+  beatAtMs: 0,
+  beatsPerBar: 4,
+}
 
 /** The rack state main sends, from a real rack (every engine, every param), as a structured clone. */
 function rackState(change?: (state: RackState) => void): RackState {
@@ -72,6 +85,7 @@ function snapshot(seq: number, overrides: Partial<UiSnapshot> = {}): UiSnapshot 
     status: STATUS,
     postLog: [],
     storage: null,
+    clock: CLOCK,
     ...overrides,
   }
 }

@@ -36,6 +36,10 @@ class FakeHost extends TypedEmitter<{ event: (event: IpcEvent) => void }> {
   postLog = vi.fn(() => [])
   engine = vi.fn(async (cmd: unknown, _origin: string) => ({ ran: cmd }) as never)
   watchScope = vi.fn((_on: boolean) => {})
+  setClock = vi.fn((patch: unknown) => ({ set: patch }) as never)
+  clockHandshake = vi.fn((_page: unknown) => {})
+  clockFollow = vi.fn((_update: unknown) => {})
+  clockPageGone = vi.fn()
   /** Read at one instant, like the host's: the post log is what has been posted so far. */
   posted: string[] = []
   snapshot = vi.fn((postLines: number) => ({
@@ -45,6 +49,7 @@ class FakeHost extends TypedEmitter<{ event: (event: IpcEvent) => void }> {
     status: null,
     postLog: this.posted.slice(-postLines),
     storage: null,
+    clock: { bpm: 120, source: 'internal' } as never,
   }))
 
   trigger(event: IpcEvent): void {
@@ -532,5 +537,92 @@ describe("the display slot's scope (#38)", () => {
   it('a gone renderer stops the scope it watched', async () => {
     await rendererNotes.releaseAll()
     expect(host.watchScope).toHaveBeenCalledWith(false)
+  })
+})
+
+describe('the clock channels (#55)', () => {
+  const call = (channel: string, ...args: unknown[]) =>
+    Promise.resolve().then(() => handlers.get(channel)?.(RENDERER, ...args))
+
+  it('sc:setClock hands a valid patch to the host and returns the clock state', async () => {
+    await expect(call('sc:setClock', { bpm: 96.5, source: 'midi' })).resolves.toEqual({
+      set: { bpm: 96.5, source: 'midi' },
+    })
+    expect(host.setClock).toHaveBeenCalledExactlyOnceWith({ bpm: 96.5, source: 'midi' })
+  })
+
+  it('sc:setClock rejects a bad patch before the host sees it', async () => {
+    for (const bad of [
+      undefined,
+      null,
+      'midi',
+      { bpm: 19 },
+      { bpm: 301 },
+      { bpm: Number.NaN },
+      { bpm: '120' },
+      { source: 'link' },
+      { source: 'midi', tap: true },
+      { bpm: undefined },
+    ]) {
+      await expect(call('sc:setClock', bad), JSON.stringify(bad)).rejects.toThrow()
+    }
+    expect(host.setClock).not.toHaveBeenCalled()
+  })
+
+  it('sc:clockHandshake hands a valid page clock to the host', async () => {
+    await expect(
+      call('sc:clockHandshake', { timeOrigin: 1.7e12, now: 4242.5 }),
+    ).resolves.toBeUndefined()
+    expect(host.clockHandshake).toHaveBeenCalledExactlyOnceWith({ timeOrigin: 1.7e12, now: 4242.5 })
+  })
+
+  it('sc:clockHandshake rejects a bad one before the host sees it', async () => {
+    for (const bad of [
+      undefined,
+      {},
+      { timeOrigin: 1.7e12 },
+      { timeOrigin: 0, now: 1 },
+      { timeOrigin: 1.7e12, now: -5 },
+      { timeOrigin: Number.POSITIVE_INFINITY, now: 1 },
+      { timeOrigin: 1.7e12, now: 1, extra: 1 },
+    ]) {
+      await expect(call('sc:clockHandshake', bad), JSON.stringify(bad)).rejects.toThrow()
+    }
+    expect(host.clockHandshake).not.toHaveBeenCalled()
+  })
+
+  it('sc:clockFollow hands a valid follower state to the host', async () => {
+    const update = { sync: 'locked', bpm: 121.7, phaseAtMs: 812.25, running: true }
+    await expect(call('sc:clockFollow', update)).resolves.toBeUndefined()
+    expect(host.clockFollow).toHaveBeenCalledExactlyOnceWith(update)
+  })
+
+  it('sc:clockFollow rejects a bad one before the host sees it', async () => {
+    const good = { sync: 'locked', bpm: 121.7, phaseAtMs: 812.25, running: true }
+    for (const bad of [
+      undefined,
+      [good],
+      { ...good, bpm: 0 },
+      { ...good, bpm: 2000 },
+      { ...good, bpm: null },
+      { ...good, phaseAtMs: Number.NaN },
+      { ...good, running: 1 },
+      { ...good, sync: 'synced' },
+      { ...good, extra: true },
+    ]) {
+      await expect(call('sc:clockFollow', bad), JSON.stringify(bad)).rejects.toThrow()
+    }
+    expect(host.clockFollow).not.toHaveBeenCalled()
+  })
+
+  it('pushes clock events to the window, sequenced like every event', () => {
+    const clock = { bpm: 120, beat: 3 } as never
+    host.trigger({ kind: 'clock', clock })
+    expect(send).toHaveBeenCalledWith(IPC_EVENT_CHANNEL, { kind: 'clock', clock, seq: 1 })
+  })
+
+  it('a gone renderer loses the MIDI clock it followed', async () => {
+    await rendererNotes.releaseAll()
+    expect(host.clockPageGone).toHaveBeenCalledOnce()
   })
 })

@@ -3,9 +3,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   BufnumAllocator,
+  type ClockTimers,
   EngineStore,
   engineGroupId,
   type OscMessage,
+  PerformanceClock,
   RACK_EVENT_WINDOW_MS,
   type RackPort,
   RELEASE_GATE,
@@ -162,9 +164,16 @@ function settlesWithin(promise: Promise<unknown>, ms = 1_000): Promise<'settled'
   ])
 }
 
+/**
+ * The host's events, but the clock's: its beat events tick on real time (every
+ * 500 ms at 120 BPM), and these tests count everything else. The clock's own
+ * events are checked in 'InstrumentHost clock', on a hand-driven clock.
+ */
 function recordEvents(host: InstrumentHost): IpcEvent[] {
   const events: IpcEvent[] = []
-  host.on('event', (event) => events.push(event))
+  host.on('event', (event) => {
+    if (event.kind !== 'clock') events.push(event)
+  })
   return events
 }
 
@@ -1163,5 +1172,108 @@ describe('InstrumentHost scope (the live display, #38)', () => {
     await booted
     await vi.waitFor(() => expect(scopeFrames(events).length).toBeGreaterThan(0))
     await host.dispose()
+  })
+})
+
+describe('InstrumentHost clock (#55)', () => {
+  /** A clock on a hand-driven time base and timer queue. */
+  function handClock() {
+    let now = 100_000
+    let id = 0
+    const timers = new Map<number, { at: number; fn: () => void }>()
+    const api: ClockTimers = {
+      setTimeout: (fn, ms) => {
+        id += 1
+        timers.set(id, { at: now + ms, fn })
+        return id
+      },
+      clearTimeout: (handle) => {
+        timers.delete(handle as number)
+      },
+    }
+    const clock = new PerformanceClock({ now: () => now, timers: api })
+    return {
+      clock,
+      pending: () => timers.size,
+      advanceTo(to: number) {
+        for (;;) {
+          const due = [...timers.entries()]
+            .filter(([, timer]) => timer.at <= to)
+            .sort((a, b) => a[1].at - b[1].at)[0]
+          if (!due) break
+          timers.delete(due[0])
+          now = due[1].at
+          due[1].fn()
+        }
+        now = to
+      },
+    }
+  }
+
+  function clockEvents(host: InstrumentHost) {
+    const events: Extract<IpcEvent, { kind: 'clock' }>['clock'][] = []
+    host.on('event', (event) => {
+      if (event.kind === 'clock') events.push(event.clock)
+    })
+    return events
+  }
+
+  it('owns a clock for life: internal, 120 BPM, in the snapshot', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    expect(host.clock.source).toBe('internal')
+    expect(host.snapshot(0).clock).toMatchObject({
+      bpm: 120,
+      source: 'internal',
+      locked: true,
+      running: true,
+      beatsPerBar: 4,
+    })
+    await host.dispose()
+  })
+
+  it('sends a clock event at each beat and on a change, as the window sees it', async () => {
+    const time = handClock()
+    const host = new InstrumentHost({
+      createSession: hangingBoot().createSession,
+      clock: time.clock,
+    })
+    const events = clockEvents(host)
+    time.advanceTo(101_100)
+    expect(events.map((state) => state.beat)).toEqual([1, 2])
+    expect(host.setClock({ bpm: 90 })).toMatchObject({ bpm: 90 })
+    expect(events.at(-1)).toMatchObject({ bpm: 90, source: 'internal' })
+    expect(host.snapshot(0).clock.bpm).toBe(90)
+    await host.dispose()
+  })
+
+  it('follows MIDI clock after the page’s handshake, and loses it when the page goes', async () => {
+    const time = handClock()
+    const host = new InstrumentHost({
+      createSession: hangingBoot().createSession,
+      clock: time.clock,
+    })
+    const events = clockEvents(host)
+    host.setClock({ source: 'midi' })
+    expect(events.at(-1)).toMatchObject({ source: 'midi', sync: 'waiting', running: false })
+    host.clockHandshake({ timeOrigin: 1.7e12, now: 1_000 })
+    host.clockFollow({ sync: 'locked', bpm: 140, phaseAtMs: 1_000, running: true })
+    expect(events.at(-1)).toMatchObject({ sync: 'locked', bpm: 140, running: true, locked: true })
+    expect(host.clock.beatAt(100_000)).toBeCloseTo(0, 9)
+    host.clockPageGone()
+    expect(events.at(-1)).toMatchObject({ sync: 'lost', running: true, locked: false })
+    await host.dispose()
+  })
+
+  it('stops the clock on dispose: no more beat events, no timer left', async () => {
+    const time = handClock()
+    const host = new InstrumentHost({
+      createSession: hangingBoot().createSession,
+      clock: time.clock,
+    })
+    const events = clockEvents(host)
+    await host.dispose()
+    expect(time.pending()).toBe(0)
+    time.advanceTo(110_000)
+    expect(events).toEqual([])
   })
 })

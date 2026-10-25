@@ -7,7 +7,14 @@ import type {
   RecordingResult,
   ServerStatus,
 } from '@usyn/sc-core'
-import type { EngineCommandInput, EngineId } from '@usyn/sc-core/engines'
+import type {
+  ClockFollowUpdate,
+  ClockHandshake,
+  ClockSettingsPatch,
+  ClockState,
+  EngineCommandInput,
+  EngineId,
+} from '@usyn/sc-core/engines'
 import type {
   AppSettings,
   AppSettingsPatch,
@@ -51,6 +58,15 @@ export const usyn = {
   /** Load sample…: main's own file dialog, then a load into `engine`; null if cancelled. */
   pickSample: (engine: EngineId): Promise<EngineResult | null> =>
     window.usyn.invoke('sc:pickSample', engine),
+  /** Change the clock's internal tempo (20-300) or source (#55). */
+  setClock: (patch: ClockSettingsPatch): Promise<ClockState> =>
+    window.usyn.invoke('sc:setClock', patch),
+  /** MIDI clock in: this page's clock, for main's offset (sent only while the source is `midi`). */
+  clockHandshake: (page: ClockHandshake): Promise<void> =>
+    window.usyn.invoke('sc:clockHandshake', page),
+  /** MIDI clock in: the follower's state, on change (sent only while the source is `midi`). */
+  clockFollow: (update: ClockFollowUpdate): Promise<void> =>
+    window.usyn.invoke('sc:clockFollow', update),
   /** The path of a dropped file, for `loadSample` ('' for one that is not on disk). */
   pathForFile: (file: File): string => window.usyn.pathForFile(file),
   onEvent: (callback: (event: SequencedEvent) => void): (() => void) =>
