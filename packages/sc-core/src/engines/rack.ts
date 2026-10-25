@@ -33,19 +33,17 @@ import {
   type ArpSettingsPatch,
   applyArpPatch,
   arpSettingsPatchSchema,
-  DEFAULT_ARP_SETTINGS,
 } from './perform/arp.js'
 import {
   applyScaleChordPatch,
-  DEFAULT_SCALE_CHORD_SETTINGS,
   liveNotes,
   type ScaleChordSettings,
   type ScaleChordSettingsPatch,
   scaleChordSettingsPatchSchema,
   transposeSchema,
 } from './perform/pipeline.js'
+import type { PerformanceBlock } from './perform/schema.js'
 import {
-  DEFAULT_VOICE_MODE_SETTINGS,
   type VoiceModeSettings,
   type VoiceModeSettingsPatch,
   voiceModeSettingsPatchSchema,
@@ -397,21 +395,11 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   #params: Record<EngineId, Record<string, number>>
   #bend = 0
   #mod = 0
-  /** Each engine's voice mode and glide (#53), in memory: the store ticket (#57) persists them. */
-  #voiceModes = Object.fromEntries(
-    ENGINES.map((engine) => [engine.id, DEFAULT_VOICE_MODE_SETTINGS]),
-  ) as Record<EngineId, VoiceModeSettings>
-  /** Each engine's scale lock and chord (#52), in memory: the store ticket (#57) persists them. */
-  #scaleChords = Object.fromEntries(
-    ENGINES.map((engine) => [engine.id, DEFAULT_SCALE_CHORD_SETTINGS]),
-  ) as Record<EngineId, ScaleChordSettings>
-  /** Global transpose in semitones (48.6), live notes only; #57 keeps it in `state.json`. */
-  #transpose = 0
-  /** Each engine's arp settings (#56), in memory: the store ticket (#57) persists them. */
-  #arps = Object.fromEntries(ENGINES.map((engine) => [engine.id, DEFAULT_ARP_SETTINGS])) as Record<
-    EngineId,
-    ArpSettings
-  >
+  // Each engine's performance block (voice mode and glide, scale lock and
+  // chord, arp) and the global transpose live in the store (#57): it is the
+  // one copy, read on every note and step, written by every change.
+  /** Stops writing the clock's settings through to the store. */
+  #unsubscribeClock: () => void = () => {}
   /** The one arp, over every source's keys, stepping the active engine (47.5, 47.6). */
   readonly #arp: Arpeggiator
 
@@ -441,7 +429,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   constructor(opts: EngineRackOptions = {}) {
     super()
     this.#store = opts.store ?? EngineStore.inMemory()
-    this.#ownClock = opts.clock ? null : new PerformanceClock()
+    // The rack's own clock (headless) starts at the stored tempo and source (50.5).
+    this.#ownClock = opts.clock ? null : new PerformanceClock({ settings: this.#store.clock() })
     this.#clock = opts.clock ?? (this.#ownClock as PerformanceClock)
     this.#active = this.#store.activeEngine
     this.#params = Object.fromEntries(
@@ -451,6 +440,13 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       maxVoices: Object.fromEntries(ENGINES.map((engine) => [engine.id, engine.voiceCap])),
       nodeIds: opts.nodeIds,
     })
+    // Each engine's stored voice mode and glide, in the voice manager from the
+    // first note (no voices yet, so nothing to release). Nothing is written.
+    for (const engine of ENGINE_IDS) {
+      const { voiceMode, glide } = this.#store.performance(engine)
+      this.#router.setGlide(engine, glide)
+      this.#router.setVoiceMode(engine, voiceMode)
+    }
     this.#installers = opts.installers ?? [wavetableInstaller]
     this.#installedDefs = new Set(opts.synthDefs ?? engineSynthDefs().map((def) => def.name))
     // Every sample engine whose SynthDefs are installed gets a sample each generation.
@@ -474,8 +470,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       ...opts.arp,
       player: {
         engine: () => this.#active,
-        settings: (engine) => this.#arps[engine as EngineId],
-        voiceMode: (engine) => this.#voiceModes[engine as EngineId].voiceMode,
+        settings: (engine) => this.#store.performance(engine as EngineId).arp,
+        voiceMode: (engine) => this.#store.performance(engine as EngineId).voiceMode,
         stepOn: (engine, key, note, velocity, atMs) => {
           const id = engine as EngineId
           if (!this.#readyPort() || this.#unavailableReason(id)) return
@@ -489,6 +485,18 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         },
       },
     })
+    // A clock whose settings are ours to keep (the rack's own, or the app
+    // host's): every tempo or source change — set, tapped — lands in the store.
+    const clock = this.#clock
+    if (clock instanceof PerformanceClock) {
+      this.#unsubscribeClock = clock.onChange(() => {
+        const settings = clock.settings
+        const stored = this.#store.clock()
+        if (settings.bpm !== stored.bpm || settings.source !== stored.source) {
+          this.#store.setClock(settings)
+        }
+      })
+    }
   }
 
   /** Play on `port` from its next (or current) ready generation on; detaches any previous one. */
@@ -542,6 +550,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     if (this.#disposed) return
     this.detach()
     this.#disposed = true
+    this.#unsubscribeClock()
     this.#arp.dispose()
     this.#ownClock?.dispose()
     this.#stateEvents.dispose()
@@ -676,15 +685,20 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         return this.#store.presets(engine)
       case 'load': {
         const previousSample = this.#store.samplePath(engine)
+        const before = this.#store.performance(engine)
         this.#store.loadPreset(engine, cmd.name)
         this.#takeStoredParams(engine)
+        this.#performanceChanged(engine, before)
         await this.#loadPresetSample(engine, previousSample, cmd.name)
         break
       }
-      case 'init':
+      case 'init': {
+        const before = this.#store.performance(engine)
         this.#store.loadInit(engine)
         this.#takeStoredParams(engine)
+        this.#performanceChanged(engine, before)
         break
+      }
       case 'save':
         this.#store.savePreset(engine, cmd.name)
         break
@@ -776,7 +790,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   /** `engine`'s (default: the active one's) voice mode and glide. */
   voiceModeSettings(engine: EngineId = this.#active): VoiceModeSettings {
     getEngine(engine)
-    return this.#voiceModes[engine]
+    const { voiceMode, glide } = this.#store.performance(engine)
+    return { voiceMode, glide }
   }
 
   /**
@@ -792,19 +807,17 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   ): VoiceModeSettings {
     getEngine(engine)
     const change = voiceModeSettingsPatchSchema.parse(patch)
-    const before = this.#voiceModes[engine]
-    const after: VoiceModeSettings = { ...before, ...change }
-    this.#voiceModes[engine] = after
-    this.#router.setGlide(engine, after.glide)
-    if (after.glide !== before.glide) this.#retune(engine, { glide: after.glide })
-    this.#apply(this.#router.setVoiceMode(engine, after.voiceMode))
-    return after
+    const before = this.#store.performance(engine)
+    this.#store.setPerformance(engine, { ...before, ...change })
+    this.#performanceChanged(engine, before)
+    return this.voiceModeSettings(engine)
   }
 
   /** `engine`'s (default: the active one's) scale lock and chord mode. */
   scaleChordSettings(engine: EngineId = this.#active): ScaleChordSettings {
     getEngine(engine)
-    return this.#scaleChords[engine]
+    const { scale, chord } = this.#store.performance(engine)
+    return { scale, chord }
   }
 
   /**
@@ -820,15 +833,16 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   ): ScaleChordSettings {
     getEngine(engine)
     const change = scaleChordSettingsPatchSchema.parse(patch)
-    const after = applyScaleChordPatch(this.#scaleChords[engine], change)
-    this.#scaleChords[engine] = after
-    return after
+    const before = this.#store.performance(engine)
+    this.#store.setPerformance(engine, { ...before, ...applyScaleChordPatch(before, change) })
+    this.#performanceChanged(engine, before)
+    return this.scaleChordSettings(engine)
   }
 
   /** `engine`'s (default: the active one's) arp settings. */
   arpSettings(engine: EngineId = this.#active): ArpSettings {
     getEngine(engine)
-    return this.#arps[engine]
+    return this.#store.performance(engine).arp
   }
 
   /**
@@ -841,14 +855,31 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   setArpSettings(patch: ArpSettingsPatch, engine: EngineId = this.#active): ArpSettings {
     getEngine(engine)
     const change = arpSettingsPatchSchema.parse(patch)
-    const before = this.#arps[engine]
-    const after = applyArpPatch(before, change)
-    this.#arps[engine] = after
+    const before = this.#store.performance(engine)
+    this.#store.setPerformance(engine, { ...before, arp: applyArpPatch(before.arp, change) })
+    this.#performanceChanged(engine, before)
+    return this.arpSettings(engine)
+  }
+
+  /**
+   * `engine`'s performance block changed from `before` to what the store now
+   * holds (a setter, a preset load, Init): the voice manager takes the voice
+   * mode and glide (a mode change releases the engine's keyed voices, a glide
+   * change retunes the voices sounding); for the active engine, an arp turned
+   * off clears its set and releases its steps, any other change takes effect
+   * at the next step (latch off releases what no key holds, 47.4). The preset
+   * bar hears of it: the change may make the preset dirty (50.3).
+   */
+  #performanceChanged(engine: EngineId, before: PerformanceBlock): void {
+    const after = this.#store.performance(engine)
+    this.#router.setGlide(engine, after.glide)
+    if (after.glide !== before.glide) this.#retune(engine, { glide: after.glide })
+    this.#apply(this.#router.setVoiceMode(engine, after.voiceMode))
     if (engine === this.#active) {
-      if (before.on && !after.on) this.#arp.clear()
+      if (before.arp.on && !after.arp.on) this.#arp.clear()
       else this.#arp.refresh()
     }
-    return after
+    this.#stateEvents.request()
   }
 
   /**
@@ -862,7 +893,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
 
   /** The global transpose, in semitones. */
   get transpose(): number {
-    return this.#transpose
+    return this.#store.transpose
   }
 
   /**
@@ -871,8 +902,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
    * range throws and changes nothing. Returns it.
    */
   setTranspose(semitones: number): number {
-    this.#transpose = transposeSchema.parse(semitones)
-    return this.#transpose
+    this.#store.setTranspose(transposeSchema.parse(semitones))
+    return this.#store.transpose
   }
 
   /** Pitch wheel, normalized −1..1 (clamped); retunes the active engine's voices. */
@@ -904,11 +935,11 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
    */
   noteOn(note: number, velocity: number, source: string): number | null {
     const engine = this.#active
-    const notes = liveNotes(note, this.#transpose, this.#scaleChords[engine], {
-      chord: this.#voiceModes[engine].voiceMode === 'poly',
+    const performance = this.#store.performance(engine)
+    const notes = liveNotes(note, this.#store.transpose, performance, {
+      chord: performance.voiceMode === 'poly',
     })
-    if (!this.#arps[engine].on)
-      return this.#noteOn(engine, note, velocity, source, undefined, notes)
+    if (!performance.arp.on) return this.#noteOn(engine, note, velocity, source, undefined, notes)
     // The arp (D4: after chord expansion): the key joins the held set; its
     // steps are voices of their own (source `arp`), so nothing sounds now.
     assertNote(note, velocity)
@@ -1149,7 +1180,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       ...this.#samples.controls(engine),
       freq: midiToFreq(note),
       amp: velocityToAmp(velocity),
-      glide: this.#voiceModes[engine].glide,
+      glide: this.#store.performance(engine).glide,
       glideFrom: glideFrom === undefined ? 0 : midiToFreq(glideFrom),
       bend: this.#bend,
       mod: this.#mod,
