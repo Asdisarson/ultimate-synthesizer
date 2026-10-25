@@ -59,6 +59,11 @@ headless run dir in the instance's dir:
   The live display slot (`scripts/app-smoke-scope.mjs`, #38): at 1280×800 it is hidden and
   watches nothing on every engine; at 1600×1000 it shows (idle, "SuperCollider is off") on the
   engines without a sample and stays hidden on Sampler and Granular, with no panel scrolling.
+  The performance strip (`scripts/app-smoke-perform.mjs`, #60): a 32 px row of pills over the
+  keys; real clicks on the Arp label and its Latch tag toggle the arp and latch in main; a pill
+  opens its panel, one at a time, Esc closes it with focus back on the pill, and a press outside
+  closes one; `key KeyA` still plays with a panel open; with the strip, every engine panel fits
+  1280×800 and 1600×1000. In auto-boot its step dots move one on per arp step and go dark after.
   In auto-boot, a WS `playNotes` (the MCP's path) lights its keys and a pedal-held note shows
   outlined. Web MIDI (`scripts/app-smoke-midi.mjs`, #29): in drive, the real permission —
   `requestMIDIAccess({ sysex: false })` resolves, `{ sysex: true }` is refused and reads denied.

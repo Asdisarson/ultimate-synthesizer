@@ -46,7 +46,14 @@
  *                  slot (app-smoke-scope.mjs, #38): hidden and unwatched on
  *                  every engine at 1280×800; at 1600×1000 shown (idle) on
  *                  engines without a sample, hidden on Sampler and Granular,
- *                  no panel scrolling.
+ *                  no panel scrolling. The performance strip
+ *                  (app-smoke-perform.mjs, #60): a 32 px row of pills over the
+ *                  keys; real clicks on the Arp label and Latch tag toggle the
+ *                  arp and latch in main; a pill opens its panel, one at a
+ *                  time, and Esc closes it with focus back on the pill; a
+ *                  press outside closes one; KeyA still plays with a panel
+ *                  open; with the strip, every engine panel fits 1280×800 and
+ *                  1600×1000 without scrolling.
  *   post-window   USYN_NO_AUTOBOOT=1, USYN_SCLANG = a fake sclang (a shell
  *                  script in its own temp dir) that prints in batches and
  *                  exits 3 (app-smoke-post.mjs, #6/#33): with the Code drawer
@@ -85,7 +92,8 @@
  *                  the sustain pedal shows outlined (#28); typing a C-E-G
  *                  chord with the arp on (2 octaves) lights the upper octave's
  *                  C, E and G on the strip one after another, and nothing stays
- *                  lit once the keys are up (#56); the wavetable
+ *                  lit once the keys are up (#56), and the performance strip's
+ *                  step dots move one on per step, dark after (#60); the wavetable
  *                  engine becomes playable (its tables built over the session's
  *                  buffer commands), and so do the sampler and granular (each
  *                  loads SC's bundled a11wlk01.wav, from a copy in the
@@ -155,6 +163,7 @@ import {
   pedalResetAfterCrash,
 } from './app-smoke-midi.mjs'
 import { click, driveLivePanel, KNOB, RAIL, TITLE } from './app-smoke-panel.mjs'
+import { drivePerformOff } from './app-smoke-perform.mjs'
 import { drivePostWindow, writeFakeSclang } from './app-smoke-post.mjs'
 import {
   clickBarButton,
@@ -840,6 +849,11 @@ async function drive(instance) {
     Array.isArray(fitNaming) && fitNaming.length === 0,
     JSON.stringify(fitNaming),
   )
+
+  // The performance strip (#60), SC off: the Arp pill's toggles reach main, a panel
+  // opens and Esc closes it, typing still plays, and every engine fits with it (app-smoke-perform.mjs).
+  phase = 'drive: performance strip'
+  for (const { label, ok, detail } of await drivePerformOff(app)) driveCheck(label, ok, detail)
 
   // The Cutoff knob under real keys, wheel and mouse (app-smoke-knob.mjs).
   phase = 'drive: knob'
@@ -1647,8 +1661,11 @@ async function driveArp(instance) {
     `window.usyn.invoke('sc:setArp', { on: true, mode: 'up', octaves: 2, division: '1/8', gate: 0.9 })`,
   )
   const LIT = `[...document.querySelectorAll('.keyboard-strip .key')].flatMap((key) => key.dataset.state === 'held' ? [Number(key.dataset.midi)] : [])`
+  const DOT = `[...document.querySelectorAll('.perform-strip .ps-step')].findIndex((dot) => dot.dataset.lit === 'true')`
   /** The upper-octave step lit in each sample, in order, repeats collapsed. */
   const steps = []
+  /** The performance strip's lit step dot in each sample (#60), repeats collapsed. */
+  const dots = []
   const keys = ['KeyA', 'KeyD', 'KeyG']
   try {
     for (const code of keys) await app.key(code, 'down')
@@ -1657,6 +1674,8 @@ async function driveArp(instance) {
       const lit = (await app.eval(LIT)) ?? []
       const step = upper.find((note) => lit.includes(note))
       if (step !== undefined && steps.at(-1) !== step) steps.push(step)
+      const dot = await app.eval(DOT)
+      if (typeof dot === 'number' && dot >= 0 && dots.at(-1) !== dot) dots.push(dot)
       await sleep(15)
     }
   } finally {
@@ -1671,6 +1690,15 @@ async function driveArp(instance) {
     'auto-boot: typing a C-E-G chord with the arp on (up, 1/8, 2 octaves) lights the upper C, E and G on the strip in turn, and nothing stays lit after the keys are up (#56)',
     settings?.on === true && inTurn && cleared === true,
     `arp ${JSON.stringify(settings)}, upper steps lit in order ${JSON.stringify(steps)}, cleared ${cleared}`,
+  )
+  // The strip's step window moves one dot on per step, from the voices event (#60, 47.10).
+  const advancing =
+    dots.length >= 4 && dots.every((dot, i) => i === 0 || dot === (dots[i - 1] + 1) % 8)
+  const dark = await waitFor(app, `(${DOT}) === -1`, CALL_TIMEOUT_MS)
+  driveCheck(
+    'auto-boot: the performance strip lights its step dots one after another while the arp plays, and none once it stops (#60)',
+    advancing && dark === true,
+    `dots lit in order ${JSON.stringify(dots)}, dark after ${dark}`,
   )
 }
 
