@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest'
-import { analyzeWavData } from './analyze.js'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { analyzeWavData, analyzeWavFile } from './analyze.js'
 import { decodeWav } from './wav.js'
 
 function buildWav(opts: {
@@ -132,5 +135,73 @@ describe('analyzeWavData', () => {
     const samples = sine(100, 44100, 0.2, 1.5).map((v) => Math.max(-1, Math.min(1, v)))
     const wav = decodeWav(buildWav({ format: 'float32', sampleRate: 44100, channels: 1, samples }))
     expect(analyzeWavData(wav).clipped).toBe(true)
+  })
+
+  it('attaches a spectral summary; harmonicity waits for a known f0', () => {
+    const wav = decodeWav(
+      buildWav({
+        format: 'float32',
+        sampleRate: 44100,
+        channels: 1,
+        samples: sine(1000, 44100, 1, 0.5),
+      }),
+    )
+    const plain = analyzeWavData(wav)
+    expect(plain.spectrum?.centroidHz as number).toBeGreaterThan(990)
+    expect(plain.spectrum?.centroidHz as number).toBeLessThan(1010)
+    expect(plain.spectrum?.harmonicity).toBeNull()
+
+    const withF0 = analyzeWavData(wav, { f0Hz: 1000 })
+    expect(withF0.spectrum?.harmonicity as number).toBeGreaterThan(0.95)
+  })
+
+  it('keeps a summary between −80 and −60 dBFS null-or-finite, never NaN', () => {
+    // RMS −70 dBFS: above the −80 dBFS silence rule, so a summary is attached, but
+    // every frame is under the −60 dBFS activity gate, so nothing can be measured.
+    const wav = decodeWav(
+      buildWav({
+        format: 'float32',
+        sampleRate: 48000,
+        channels: 1,
+        samples: sine(440, 48000, 1, Math.SQRT2 * 10 ** (-70 / 20)),
+      }),
+    )
+    const analysis = analyzeWavData(wav, { f0Hz: 440 })
+    expect(analysis.silent).toBe(false)
+    expect(analysis.spectrum).toBeDefined()
+    for (const [key, value] of Object.entries(analysis.spectrum ?? {})) {
+      expect(value === null || Number.isFinite(value), `${key} = ${value}`).toBe(true)
+    }
+  })
+
+  it('omits the spectral summary for silence, like the pitch', () => {
+    const wav = decodeWav(
+      buildWav({
+        format: 'float32',
+        sampleRate: 44100,
+        channels: 1,
+        samples: new Array(8192).fill(0),
+      }),
+    )
+    expect(analyzeWavData(wav).spectrum).toBeUndefined()
+  })
+})
+
+describe('analyzeWavFile', () => {
+  let dir: string
+  beforeAll(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'usyn-analyze-'))
+  })
+  afterAll(async () => {
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  it('passes the known f0 through to the spectral summary', async () => {
+    const path = join(dir, 'square.wav')
+    const samples = sine(220, 48000, 1, 0.3).map((v) => (v >= 0 ? 0.3 : -0.3))
+    await writeFile(path, buildWav({ format: 'pcm24', sampleRate: 48000, channels: 1, samples }))
+    const analysis = await analyzeWavFile(path, { f0Hz: 220 })
+    expect(analysis.spectrum?.harmonicity as number).toBeGreaterThan(0.9)
+    expect(analysis.spectrum?.evenOddRatio as number).toBeLessThan(0.05)
   })
 })

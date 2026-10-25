@@ -1,0 +1,479 @@
+import { existsSync } from 'node:fs'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { OscMessage } from '../osc/types.js'
+import { BufnumAllocator, MonotonicAllocator } from '../server/allocators.js'
+import { ENGINES_GROUP } from '../server/layout.js'
+import type { BufferInfo } from '../server/sc-server.js'
+import type { RecordingResult, ScSessionEvents, SessionState } from '../session.js'
+import { TypedEmitter } from '../util/typed-emitter.js'
+import { ENGINE_IDS, type EngineId } from './catalog.js'
+import { EngineRack, type EngineRackOptions, type RackPort, type RackState } from './rack.js'
+import { EngineStore, PRESETS_FILE, STATE_FILE } from './store.js'
+
+/**
+ * EngineRack with an EngineStore: the rack starts from the store, writes
+ * every engine choice and knob through to it, and runs the `presets` op on it.
+ * A minimal fake session records the rack's sends; stores on disk debounce
+ * for a minute, so only an explicit flush writes.
+ */
+
+type Sent =
+  | { readonly op: '/s_new'; readonly def: string; readonly params: Record<string, number> }
+  | { readonly op: '/n_set'; readonly nodeId: number; readonly params: Record<string, number> }
+
+class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
+  state: SessionState = 'ready'
+  readonly synthDefFailures = []
+  readonly sent: Sent[] = []
+  readonly bufnums = new BufnumAllocator()
+
+  sNew(def: string, _nodeId: number, _add: number, _target: number, params = {}): void {
+    this.sent.push({ op: '/s_new', def, params: { ...params } })
+  }
+
+  nSet(nodeId: number, params: Record<string, number>): void {
+    this.sent.push({ op: '/n_set', nodeId, params: { ...params } })
+  }
+
+  record(): Promise<RecordingResult> {
+    return Promise.reject(new Error('no recorder in this fake'))
+  }
+
+  /** The rack's default wavetable install: every buffer command settles as on an instant `/done`. */
+  async bufferCommand(_msg: OscMessage): Promise<void> {}
+
+  /** No resource dir and no audio dir: the sample engines stay unplayable (sampler.test.ts plays them). */
+  readonly audioDir = '/nonexistent/usyn-audio'
+  readonly resourceDir: string | null = null
+
+  async bufferInfo(bufnum: number): Promise<BufferInfo> {
+    return { bufnum, frames: 0, channels: 0, sampleRate: 0 }
+  }
+
+  spawns() {
+    return this.sent.filter((s): s is Extract<Sent, { op: '/s_new' }> => s.op === '/s_new')
+  }
+
+  groupSets(engine: EngineId) {
+    const group = ENGINES_GROUP + 1 + ENGINE_IDS.indexOf(engine)
+    return this.sent.filter(
+      (s): s is Extract<Sent, { op: '/n_set' }> => s.op === '/n_set' && s.nodeId === group,
+    )
+  }
+}
+
+/** The subtractive engine's catalog defaults, read off catalog.ts by hand. */
+const SUBTRACTIVE_DEFAULTS = {
+  shape: 0,
+  pw: 0.5,
+  detune: 7,
+  sub: 0.3,
+  noise: 0,
+  cutoff: 2000,
+  res: 0.2,
+  envAmt: 0.3,
+  keyTrack: 0.5,
+  attack: 0.01,
+  decay: 0.3,
+  sustain: 0.7,
+  release: 0.4,
+  level: 0,
+}
+
+/** "Acid Bass": its overrides on the defaults. */
+const ACID_BASS = {
+  ...SUBTRACTIVE_DEFAULTS,
+  detune: 0,
+  sub: 0.4,
+  cutoff: 250,
+  res: 0.85,
+  envAmt: 0.8,
+  keyTrack: 0.2,
+  attack: 0.002,
+  decay: 0.25,
+  sustain: 0.2,
+  release: 0.08,
+}
+
+const ALL_DEFS = [
+  'usyn-subtractive',
+  'usyn-fm',
+  'usyn-phys-string',
+  'usyn-phys-bar',
+  'usyn-phys-tube',
+]
+
+let dir: string
+let racks: EngineRack[]
+let stores: EngineStore[]
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'usyn-rack-store-'))
+  racks = []
+  stores = []
+})
+
+afterEach(async () => {
+  for (const rack of racks) rack.dispose()
+  for (const store of stores) await store.dispose().catch(() => {})
+  vi.useRealTimers()
+  await rm(dir, { recursive: true, force: true })
+})
+
+async function openStore(): Promise<EngineStore> {
+  const store = await EngineStore.open(dir, { debounceMs: 60_000, onError: () => {} })
+  stores.push(store)
+  return store
+}
+
+function makeRack(opts: EngineRackOptions = {}): EngineRack {
+  const rack = new EngineRack({
+    nodeIds: new MonotonicAllocator(1000, 9999),
+    synthDefs: ALL_DEFS,
+    ...opts,
+  })
+  racks.push(rack)
+  return rack
+}
+
+function playing(opts: EngineRackOptions = {}): { rack: EngineRack; port: FakePort } {
+  const rack = makeRack(opts)
+  const port = new FakePort()
+  rack.attach(port)
+  return { rack, port }
+}
+
+describe('EngineRack restores from its store', () => {
+  it('starts with the active engine and every engine’s params the store loaded from disk', async () => {
+    await writeFile(
+      join(dir, STATE_FILE),
+      JSON.stringify({
+        version: 1,
+        activeEngine: 'fm',
+        engines: { fm: { params: { index: 7 } }, subtractive: { params: { cutoff: 640 } } },
+      }),
+      'utf8',
+    )
+    const rack = makeRack({ store: await openStore() })
+    const { activeEngine, params } = rack.snapshot()
+    expect(activeEngine).toBe('fm')
+    expect(params.fm.index).toBe(7)
+    expect(params.subtractive).toEqual({ ...SUBTRACTIVE_DEFAULTS, cutoff: 640 })
+  })
+
+  it('a restored engine plays its restored params from the first note', async () => {
+    await writeFile(
+      join(dir, STATE_FILE),
+      JSON.stringify({ version: 1, engines: { subtractive: { params: { cutoff: 640 } } } }),
+      'utf8',
+    )
+    const { rack, port } = playing({ store: await openStore() })
+    rack.noteOn(57, 64, 'kbd')
+    expect(port.spawns()[0]?.params).toMatchObject({ cutoff: 640, shape: 0 })
+  })
+})
+
+describe('EngineRack writes through to its store', () => {
+  it('select and setParams land in the store, and on disk after a flush', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    rack.select('fm')
+    rack.setParams({ index: 7 })
+    rack.setParams({ cutoff: 99_999 }, 'subtractive')
+    expect(store.activeEngine).toBe('fm')
+    expect(store.params('fm').index).toBe(7)
+    expect(store.params('subtractive').cutoff).toBe(18_000)
+    await store.flush()
+    const disk = JSON.parse(await readFile(join(dir, STATE_FILE), 'utf8'))
+    expect(disk.activeEngine).toBe('fm')
+    expect(disk.engines.fm.params.index).toBe(7)
+    expect(disk.engines.subtractive.params.cutoff).toBe(18_000)
+  })
+
+  it('a rejected setParams stores none of the change', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    expect(() => rack.setParams({ cutoff: 500, wobble: 1 })).toThrow(/wobble/)
+    expect(store.params('subtractive').cutoff).toBe(2000)
+  })
+
+  it('the wheels and the pedal are never stored', async () => {
+    const store = await openStore()
+    const { rack } = playing({ store })
+    rack.bend(1)
+    rack.mod(0.5)
+    rack.sustain(true)
+    await store.flush()
+    expect(existsSync(join(dir, STATE_FILE))).toBe(false)
+  })
+
+  it('a store that refuses the change leaves the rack unchanged too', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    await store.dispose()
+    expect(() => rack.setParams({ cutoff: 500 })).toThrow(/disposed/)
+    expect(() => rack.select('fm')).toThrow(/disposed/)
+    expect(rack.snapshot()).toMatchObject({ activeEngine: 'subtractive' })
+    expect(rack.snapshot().params.subtractive.cutoff).toBe(2000)
+  })
+
+  it('without a store the rack keeps its state (and presets) in memory', async () => {
+    const rack = makeRack()
+    rack.setParams({ cutoff: 900 })
+    const { presets } = await rack.execute({ op: 'presets', action: 'save', name: 'Scratch' })
+    expect(presets?.user.map((preset) => preset.name)).toEqual(['Scratch'])
+    expect(rack.snapshot().presets.subtractive).toEqual({
+      name: 'Scratch',
+      factory: false,
+      dirty: false,
+    })
+  })
+})
+
+describe('EngineRack.execute presets', () => {
+  it('list answers with the engine’s factory and user presets; the snapshot carries every engine’s status', async () => {
+    const rack = makeRack({ store: await openStore() })
+    const { presets, state } = await rack.execute({ op: 'presets', action: 'list' })
+    expect(presets?.engine).toBe('subtractive')
+    expect(presets?.factory.map((preset) => preset.name)).toEqual([
+      'Warm Pad',
+      'Acid Bass',
+      'Bright Lead',
+    ])
+    expect(presets?.user).toEqual([])
+    expect(Object.keys(state.presets)).toEqual([...ENGINE_IDS])
+    expect(state.presets.subtractive).toEqual({ name: null, factory: false, dirty: false })
+  })
+
+  it('load replaces the engine’s params, retunes its live voices, and the next note uses them', async () => {
+    vi.useFakeTimers()
+    const { rack, port } = playing({ store: await openStore() })
+    rack.setParams({ shape: 0.9, cutoff: 7000 })
+    vi.advanceTimersByTime(100)
+    port.sent.length = 0
+    const { state } = await rack.execute({ op: 'presets', action: 'load', name: 'Acid Bass' })
+    expect(state.params.subtractive).toEqual(ACID_BASS)
+    expect(state.presets.subtractive).toEqual({ name: 'Acid Bass', factory: true, dirty: false })
+    vi.advanceTimersByTime(100)
+    const retuned = Object.assign({}, ...port.groupSets('subtractive').map((s) => s.params))
+    expect(retuned).toEqual(ACID_BASS)
+    rack.noteOn(45, 64, 'kbd')
+    expect(port.spawns().at(-1)?.params).toMatchObject(ACID_BASS)
+  })
+
+  it('load of a model change waits for the next note: the note-on-scope param is not sent live', async () => {
+    vi.useFakeTimers()
+    const { rack, port } = playing({ store: await openStore() })
+    await rack.execute({ op: 'presets', action: 'load', engine: 'physical', name: 'Marimba' })
+    vi.advanceTimersByTime(100)
+    const sent = port.groupSets('physical').flatMap((s) => Object.keys(s.params))
+    expect(sent).toContain('material')
+    expect(sent).not.toContain('model')
+    rack.select('physical')
+    rack.noteOn(60, 64, 'kbd')
+    expect(port.spawns().at(-1)?.def).toBe('usyn-phys-bar')
+  })
+
+  it('save keeps the current knobs as a user preset and makes it current; a knob move makes it dirty', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    rack.setParams({ cutoff: 900 })
+    const { presets, state } = await rack.execute({
+      op: 'presets',
+      action: 'save',
+      name: 'Dark Saw',
+    })
+    expect(presets?.user).toEqual([
+      expect.objectContaining({
+        name: 'Dark Saw',
+        params: { ...SUBTRACTIVE_DEFAULTS, cutoff: 900 },
+      }),
+    ])
+    expect(state.presets.subtractive).toEqual({ name: 'Dark Saw', factory: false, dirty: false })
+    rack.setParams({ cutoff: 950 })
+    expect(rack.snapshot().presets.subtractive.dirty).toBe(true)
+    rack.setParams({ cutoff: 900 })
+    expect(rack.snapshot().presets.subtractive.dirty).toBe(false)
+  })
+
+  it('a preset op without an engine works on the active one; with one, on that engine', async () => {
+    const rack = makeRack({ store: await openStore() })
+    rack.select('fm')
+    await rack.execute({ op: 'presets', action: 'save', name: 'On FM' })
+    await rack.execute({ op: 'presets', action: 'save', engine: 'subtractive', name: 'On Sub' })
+    const fm = await rack.execute({ op: 'presets', action: 'list' })
+    expect(fm.presets?.user.map((preset) => preset.name)).toEqual(['On FM'])
+    const sub = await rack.execute({ op: 'presets', action: 'list', engine: 'subtractive' })
+    expect(sub.presets?.user.map((preset) => preset.name)).toEqual(['On Sub'])
+  })
+
+  it('save and delete refuse factory names; load and delete refuse unknown ones', async () => {
+    const rack = makeRack({ store: await openStore() })
+    await expect(rack.execute({ op: 'presets', action: 'save', name: 'warm pad' })).rejects.toThrow(
+      /factory/,
+    )
+    await expect(
+      rack.execute({ op: 'presets', action: 'delete', name: 'Warm Pad' }),
+    ).rejects.toThrow(/factory/)
+    await expect(rack.execute({ op: 'presets', action: 'load', name: 'Nope' })).rejects.toThrow(
+      /no preset/,
+    )
+    await expect(rack.execute({ op: 'presets', action: 'delete', name: 'Nope' })).rejects.toThrow(
+      /no user preset/,
+    )
+  })
+
+  it('delete removes the user preset; deleting the current one leaves no preset', async () => {
+    const rack = makeRack({ store: await openStore() })
+    await rack.execute({ op: 'presets', action: 'save', name: 'Doomed' })
+    const { presets, state } = await rack.execute({
+      op: 'presets',
+      action: 'delete',
+      name: 'Doomed',
+    })
+    expect(presets?.user).toEqual([])
+    expect(state.presets.subtractive).toEqual({ name: null, factory: false, dirty: false })
+  })
+
+  it('sees the presets another process saved or deleted since the rack’s store last looked', async () => {
+    const other = await openStore()
+    const rack = makeRack({ store: await openStore() })
+    other.setParams('subtractive', { cutoff: 900 })
+    other.savePreset('subtractive', 'From Elsewhere')
+    other.savePreset('subtractive', 'Gone Soon')
+    await other.flush()
+
+    const { presets } = await rack.execute({ op: 'presets', action: 'list' })
+    expect(presets?.user.map((preset) => preset.name)).toEqual(['From Elsewhere', 'Gone Soon'])
+    const { state } = await rack.execute({ op: 'presets', action: 'load', name: 'from elsewhere' })
+    expect(state.params.subtractive.cutoff).toBe(900)
+
+    other.deletePreset('subtractive', 'Gone Soon')
+    await other.flush()
+    await expect(
+      rack.execute({ op: 'presets', action: 'load', name: 'Gone Soon' }),
+    ).rejects.toThrow(/no preset/)
+  })
+
+  it('a save after presets.json went bad keeps every user preset the rack’s store held', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    await rack.execute({ op: 'presets', action: 'save', name: 'X' })
+    await rack.execute({ op: 'presets', action: 'save', name: 'Y' })
+    await store.flush()
+    await writeFile(join(dir, PRESETS_FILE), '{ oops', 'utf8')
+
+    const { presets } = await rack.execute({ op: 'presets', action: 'save', name: 'Z' })
+    expect(presets?.user.map((preset) => preset.name)).toEqual(['X', 'Y', 'Z'])
+    await store.flush()
+    const reopened = await openStore()
+    expect(reopened.presets('subtractive').user.map((preset) => preset.name)).toEqual([
+      'X',
+      'Y',
+      'Z',
+    ])
+  })
+
+  it('a preset change goes out as a state event', async () => {
+    vi.useFakeTimers()
+    const rack = makeRack({ store: await openStore() })
+    vi.advanceTimersByTime(100)
+    const events: RackState[] = []
+    rack.on('state', (state) => events.push(state))
+    await rack.execute({ op: 'presets', action: 'save', name: 'Evented' })
+    vi.advanceTimersByTime(100)
+    expect(events.at(-1)?.presets.subtractive.name).toBe('Evented')
+    await rack.execute({ op: 'presets', action: 'delete', name: 'Evented' })
+    vi.advanceTimersByTime(100)
+    expect(events.at(-1)?.presets.subtractive.name).toBeNull()
+  })
+})
+
+describe('EngineRack.execute presets init', () => {
+  it('init sets the engine’s params to their defaults, clears its preset and retunes its live voices', async () => {
+    vi.useFakeTimers()
+    const { rack, port } = playing({ store: await openStore() })
+    await rack.execute({ op: 'presets', action: 'load', name: 'Acid Bass' })
+    vi.advanceTimersByTime(100)
+    port.sent.length = 0
+    const { state, presets } = await rack.execute({ op: 'presets', action: 'init' })
+    expect(state.params.subtractive).toEqual(SUBTRACTIVE_DEFAULTS)
+    expect(state.presets.subtractive).toEqual({ name: null, factory: false, dirty: false })
+    expect(presets?.current).toEqual({ name: null, factory: false, dirty: false })
+    vi.advanceTimersByTime(100)
+    const retuned = Object.assign({}, ...port.groupSets('subtractive').map((s) => s.params))
+    expect(retuned).toMatchObject({ cutoff: SUBTRACTIVE_DEFAULTS.cutoff, res: 0.2 })
+    rack.noteOn(45, 64, 'kbd')
+    expect(port.spawns().at(-1)?.params).toMatchObject(SUBTRACTIVE_DEFAULTS)
+  })
+
+  it('after init, one edit still names no preset — the select never reads the old one again (#27 note)', async () => {
+    const rack = makeRack({ store: await openStore() })
+    await rack.execute({ op: 'presets', action: 'load', engine: 'fm', name: 'Bell' })
+    await rack.execute({ op: 'presets', action: 'init', engine: 'fm' })
+    rack.setParams({ index: 3 }, 'fm')
+    expect(rack.snapshot().presets.fm).toEqual({ name: null, factory: false, dirty: false })
+  })
+
+  it('init returns a fresh user list: what another store saved since is in it (#41)', async () => {
+    const rack = makeRack({ store: await openStore() })
+    const other = await openStore()
+    other.savePreset('subtractive', 'From Elsewhere')
+    await other.flush()
+    const { presets } = await rack.execute({ op: 'presets', action: 'init' })
+    expect(presets?.user.map((preset) => preset.name)).toEqual(['From Elsewhere'])
+  })
+
+  it('init never waits on presets.json: with its lock held, init resolves at once with the list as last read', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    await writeFile(
+      join(dir, `${PRESETS_FILE}.lock`),
+      JSON.stringify({ pid: process.pid, nonce: 'another-process' }),
+    )
+    // Fake timers: a wait on the lock would need the clock to move, and it never does.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const { state, presets } = await rack.execute({ op: 'presets', action: 'init' })
+    expect(state.presets.subtractive.name).toBeNull()
+    expect(presets?.user).toEqual([])
+  })
+
+  it('init takes no name', async () => {
+    const rack = makeRack({ store: await openStore() })
+    await expect(
+      rack.execute({ op: 'presets', action: 'init', name: 'Warm Pad' }),
+    ).rejects.toThrow()
+  })
+})
+
+describe('EngineRack state lists the user presets', () => {
+  it('every engine’s user preset names, in the order first saved; a save and a delete show in the state', async () => {
+    vi.useFakeTimers()
+    const rack = makeRack({ store: await openStore() })
+    expect(rack.snapshot().userPresets).toEqual(
+      Object.fromEntries(ENGINE_IDS.map((engine) => [engine, []])),
+    )
+    const events: RackState[] = []
+    rack.on('state', (state) => events.push(state))
+    await rack.execute({ op: 'presets', action: 'save', name: 'B Side' })
+    await rack.execute({ op: 'presets', action: 'save', name: 'A Side' })
+    await rack.execute({ op: 'presets', action: 'save', engine: 'fm', name: 'On FM' })
+    vi.advanceTimersByTime(100)
+    expect(events.at(-1)?.userPresets.subtractive).toEqual(['B Side', 'A Side'])
+    expect(events.at(-1)?.userPresets.fm).toEqual(['On FM'])
+    await rack.execute({ op: 'presets', action: 'delete', name: 'b side' })
+    vi.advanceTimersByTime(100)
+    expect(events.at(-1)?.userPresets.subtractive).toEqual(['A Side'])
+  })
+
+  it('a rack restored from disk lists the presets saved before', async () => {
+    const first = await openStore()
+    first.savePreset('fm', 'Kept')
+    await first.dispose()
+    const rack = makeRack({ store: await openStore() })
+    expect(rack.snapshot().userPresets.fm).toEqual(['Kept'])
+  })
+})

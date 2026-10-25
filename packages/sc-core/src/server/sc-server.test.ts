@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest'
-import type { DecodedMessage } from '../osc/types.js'
-import { parseMeter, parseStatusReply } from './sc-server.js'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { DecodedMessage, OscMessage } from '../osc/types.js'
+import { OscUdpPort } from '../osc/udp.js'
+import { type MeterFrame, parseMeter, parseStatusReply, ScServer } from './sc-server.js'
 
 function msg(address: string, values: (number | string)[]): DecodedMessage {
   return {
@@ -46,5 +47,361 @@ describe('parseMeter', () => {
       rms: [0.2],
     })
     expect(parseMeter(msg('/usyn/meter', [1001, 3]))).toEqual({ peaks: [], rms: [] })
+  })
+})
+
+/**
+ * Real loopback sockets, no SC: `scsynth` is the server's target, `stranger`
+ * is any other local process. Each case sends the forgery FIRST, then the
+ * genuine packet — a filter-less ScServer would take the forgery.
+ */
+describe('ScServer accepts packets only from the scsynth port', () => {
+  let session: OscUdpPort
+  let scsynth: OscUdpPort
+  let stranger: OscUdpPort
+  let server: ScServer
+
+  beforeEach(async () => {
+    session = new OscUdpPort()
+    scsynth = new OscUdpPort()
+    stranger = new OscUdpPort()
+    await Promise.all([session.open(), scsynth.open(), stranger.open()])
+    server = new ScServer(session, { host: '127.0.0.1', port: scsynth.port })
+  })
+
+  afterEach(async () => {
+    server.dispose()
+    await Promise.all([session.close(), scsynth.close(), stranger.close()])
+  })
+
+  const statusReply = (numUGens: number): OscMessage => ({
+    address: '/status.reply',
+    args: [1, numUGens, 3, 2, 5, 0.1, 0.2, 48000, 48000.5],
+  })
+
+  it('ignores a forged /status.reply from a stranger port', async () => {
+    scsynth.on('message', (packet, rinfo) => {
+      if (!('address' in packet) || packet.address !== '/status') return
+      stranger.send(statusReply(666), { port: session.port })
+      // A beat later, so the forgery is first in line on the session socket.
+      setTimeout(() => scsynth.send(statusReply(7), { port: rinfo.port }), 20)
+    })
+    const status = await server.status()
+    expect(status.numUGens).toBe(7)
+    expect(server.lastStatus?.numUGens).toBe(7)
+  })
+
+  it('ignores a forged /usyn/meter from a stranger port', async () => {
+    const frames: MeterFrame[] = []
+    const genuine = new Promise<void>((resolve) => {
+      server.on('meter', (frame) => {
+        frames.push(frame)
+        if (frame.peaks[0] === 0.25) resolve()
+      })
+    })
+    stranger.send({ address: '/usyn/meter', args: [1000, 3, 0.99, 0.9] }, { port: session.port })
+    setTimeout(
+      () =>
+        scsynth.send(
+          { address: '/usyn/meter', args: [1000, 3, 0.25, 0.125] },
+          { port: session.port },
+        ),
+      20,
+    )
+    await genuine
+    expect(frames).toEqual([{ peaks: [0.25], rms: [0.125] }])
+  })
+
+  it('dispose() fails a pending request at once, so a later reply from the old port is never taken', async () => {
+    // After scsynth dies its port is free for anyone; a request in flight must
+    // not resolve with whatever arrives from there.
+    let polled: () => void = () => {}
+    const reached = new Promise<void>((resolve) => {
+      polled = resolve
+    })
+    scsynth.on('message', (packet) => {
+      if ('address' in packet && packet.address === '/status') polled()
+    })
+    const pending = server.status(2000)
+    await reached
+    server.dispose()
+    scsynth.send(statusReply(4242), { port: session.port })
+    await expect(pending).rejects.toThrow(/disposed/)
+    expect(server.lastStatus).toBeNull()
+  })
+
+  it('a disposed server sends nothing to the old port: no knobs, frees, polls or requests', async () => {
+    // A SynthHandle (or ParamCoalescer) captured before scsynth died still holds
+    // this object; whoever binds the freed port must hear none of it.
+    const reachedOldPort: string[] = []
+    scsynth.on('message', (packet) => {
+      if ('address' in packet) reachedOldPort.push(packet.address)
+    })
+    server.dispose()
+
+    server.sNew('usyn-test-tone', 1000, 0, 1, { freq: 440 })
+    server.nSet(1000, { freq: 880 })
+    server.nFree(1000)
+    server.startPolling(20)
+    const started = Date.now()
+    await expect(server.status(2000)).rejects.toThrow(/disposed/)
+    expect(Date.now() - started).toBeLessThan(500) // at once, not at the 2 s timeout
+    await new Promise((resolve) => setTimeout(resolve, 150)) // several poll intervals
+
+    expect(reachedOldPort).toEqual([])
+  })
+
+  it('emits nodeEnd for scsynth’s /n_end — never for a forged one from a stranger port', async () => {
+    const ended: number[] = []
+    const genuine = new Promise<void>((resolve) => {
+      server.on('nodeEnd', (nodeId) => {
+        ended.push(nodeId)
+        if (nodeId === 1_500_000_001) resolve()
+      })
+    })
+    // A forged /n_end would free a voice slot (and its ownership) that is still sounding.
+    stranger.send(
+      { address: '/n_end', args: [1_500_000_000, -1, -1, -1, 0] },
+      { port: session.port },
+    )
+    setTimeout(
+      () =>
+        scsynth.send(
+          { address: '/n_end', args: [1_500_000_001, -1, -1, -1, 0] },
+          { port: session.port },
+        ),
+      20,
+    )
+    await genuine
+    expect(ended).toEqual([1_500_000_001])
+  })
+
+  it('emits nodeGo for scsynth’s /n_go (a node started) — never for a forged one', async () => {
+    const started: number[] = []
+    const genuine = new Promise<void>((resolve) => {
+      server.on('nodeGo', (nodeId) => {
+        started.push(nodeId)
+        if (nodeId === 1_500_000_003) resolve()
+      })
+    })
+    stranger.send({ address: '/n_go', args: [1_500_000_002, 1, -1, -1, 0] }, { port: session.port })
+    setTimeout(
+      () =>
+        scsynth.send(
+          { address: '/n_go', args: [1_500_000_003, 1, -1, -1, 0] },
+          { port: session.port },
+        ),
+      20,
+    )
+    await genuine
+    expect(started).toEqual([1_500_000_003])
+  })
+})
+
+describe('ScServer.sync', () => {
+  let session: OscUdpPort
+  let scsynth: OscUdpPort
+  let stranger: OscUdpPort
+  let server: ScServer
+
+  beforeEach(async () => {
+    session = new OscUdpPort()
+    scsynth = new OscUdpPort()
+    stranger = new OscUdpPort()
+    await Promise.all([session.open(), scsynth.open(), stranger.open()])
+    server = new ScServer(session, { host: '127.0.0.1', port: scsynth.port })
+  })
+
+  afterEach(async () => {
+    server.dispose()
+    await Promise.all([session.close(), scsynth.close(), stranger.close()])
+  })
+
+  it('resolves on the /synced that echoes its own id — not a stranger’s or another id', async () => {
+    const ids: number[] = []
+    let answered = false
+    scsynth.on('message', (packet, rinfo) => {
+      if (!('address' in packet) || packet.address !== '/sync') return
+      const id = packet.args[0]?.value as number
+      ids.push(id)
+      // A forged /synced with the right id, and scsynth's reply to someone else's /sync, first.
+      stranger.send({ address: '/synced', args: [id] }, { port: session.port })
+      scsynth.send({ address: '/synced', args: [id + 1] }, { port: rinfo.port })
+      setTimeout(() => {
+        answered = true
+        scsynth.send({ address: '/synced', args: [id] }, { port: rinfo.port })
+      }, 30)
+    })
+    await server.sync()
+    expect(answered).toBe(true)
+    answered = false
+    await server.sync()
+    expect(answered).toBe(true)
+    expect(ids).toHaveLength(2)
+    expect(ids[0]).not.toBe(ids[1])
+  })
+
+  it('rejects when scsynth never answers', async () => {
+    await expect(server.sync(50)).rejects.toThrow(/\/synced/)
+  })
+})
+
+describe('ScServer.bufferCommand', () => {
+  let session: OscUdpPort
+  let scsynth: OscUdpPort
+  let stranger: OscUdpPort
+  let server: ScServer
+  /** Set the moment scsynth sends the genuine reply (after every decoy). */
+  let genuineSent: boolean
+
+  beforeEach(async () => {
+    session = new OscUdpPort()
+    scsynth = new OscUdpPort()
+    stranger = new OscUdpPort()
+    await Promise.all([session.open(), scsynth.open(), stranger.open()])
+    server = new ScServer(session, { host: '127.0.0.1', port: scsynth.port })
+    genuineSent = false
+  })
+
+  afterEach(async () => {
+    server.dispose()
+    await Promise.all([session.close(), scsynth.close(), stranger.close()])
+  })
+
+  /**
+   * scsynth answers `address` with `replies(bufnum)`: every reply but the last
+   * is a decoy scsynth sends at once; the last one comes from a stranger at
+   * once, and from scsynth 30 ms later.
+   */
+  function answer(address: string, replies: (bufnum: number) => OscMessage[]): void {
+    scsynth.on('message', (packet, rinfo) => {
+      if (!('address' in packet) || packet.address !== address) return
+      const all = replies(packet.args[0]?.value as number)
+      const genuine = all.at(-1) as OscMessage
+      for (const decoy of all.slice(0, -1)) scsynth.send(decoy, { port: rinfo.port })
+      stranger.send(genuine, { port: session.port })
+      setTimeout(() => {
+        genuineSent = true
+        scsynth.send(genuine, { port: rinfo.port })
+      }, 30)
+    })
+  }
+
+  it('resolves on scsynth’s /done for its own command and bufnum — not another bufnum, command or sender', async () => {
+    answer('/b_alloc', (bufnum) => [
+      { address: '/done', args: ['/b_alloc', bufnum + 1] },
+      { address: '/done', args: ['/b_gen', bufnum] },
+      { address: '/done', args: ['/b_alloc', bufnum] },
+    ])
+    await server.bufferCommand({ address: '/b_alloc', args: [256, 2048, 1] }, 2000)
+    expect(genuineSent).toBe(true)
+  })
+
+  it('rejects at once on scsynth’s /fail for its bufnum, with the reason (newline trimmed)', async () => {
+    answer('/b_alloc', (bufnum) => [
+      { address: '/fail', args: ['/b_alloc', 'someone else’s\n', bufnum + 1] },
+      { address: '/fail', args: ['/b_gen', 'another command\n', bufnum] },
+      { address: '/fail', args: ['/b_alloc', 'out of memory\n', bufnum] },
+    ])
+    const started = Date.now()
+    await expect(
+      server.bufferCommand({ address: '/b_alloc', args: [300, 2048, 1] }, 2000),
+    ).rejects.toThrow(/^\/b_alloc 300 failed: out of memory$/)
+    expect(genuineSent).toBe(true)
+    expect(Date.now() - started).toBeLessThan(1000)
+  })
+
+  it('takes a /fail that names no bufnum — scsynth could not parse the command — as its own', async () => {
+    answer('/b_gen', () => [
+      { address: '/fail', args: ['/b_free', 'not mine'] },
+      { address: '/fail', args: ['/b_gen', 'Buffer generator not found'] },
+    ])
+    await expect(
+      server.bufferCommand({ address: '/b_gen', args: [256, 'nonsense', 7, 1] }, 2000),
+    ).rejects.toThrow(/^\/b_gen 256 failed: Buffer generator not found$/)
+    expect(genuineSent).toBe(true)
+  })
+
+  it('rejects when scsynth never answers', async () => {
+    await expect(
+      server.bufferCommand({ address: '/b_alloc', args: [256, 2048, 1] }, 50),
+    ).rejects.toThrow(/\/b_alloc 256.*\/done/)
+  })
+
+  it('refuses a command whose first argument is not a bufnum, sending nothing', async () => {
+    const seen: string[] = []
+    scsynth.on('message', (packet) => {
+      if ('address' in packet) seen.push(packet.address)
+    })
+    await expect(server.bufferCommand({ address: '/b_alloc', args: ['x', 2048] })).rejects.toThrow(
+      /bufnum/,
+    )
+    await expect(server.bufferCommand({ address: '/b_alloc', args: [1.5, 2048] })).rejects.toThrow(
+      /bufnum/,
+    )
+    await expect(server.bufferCommand({ address: '/b_alloc', args: [] })).rejects.toThrow(/bufnum/)
+    // A round trip: anything sent before it has arrived by the time it times out.
+    await server.sync(100).catch(() => {})
+    expect(seen).toEqual(['/sync'])
+  })
+
+  it('a disposed server sends nothing and rejects at once', async () => {
+    const seen: string[] = []
+    scsynth.on('message', (packet) => {
+      if ('address' in packet) seen.push(packet.address)
+    })
+    server.dispose()
+    const started = Date.now()
+    await expect(
+      server.bufferCommand({ address: '/b_alloc', args: [256, 2048, 1] }, 2000),
+    ).rejects.toThrow(/disposed/)
+    expect(Date.now() - started).toBeLessThan(500)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(seen).toEqual([])
+  })
+})
+
+describe('ScServer.bufferInfo', () => {
+  let session: OscUdpPort
+  let scsynth: OscUdpPort
+  let server: ScServer
+
+  beforeEach(async () => {
+    session = new OscUdpPort()
+    scsynth = new OscUdpPort()
+    await Promise.all([session.open(), scsynth.open()])
+    server = new ScServer(session, { host: '127.0.0.1', port: scsynth.port })
+  })
+
+  afterEach(async () => {
+    server.dispose()
+    await Promise.all([session.close(), scsynth.close()])
+  })
+
+  it('answers /b_query with the /b_info for its bufnum (frames, channels, sample rate)', async () => {
+    scsynth.on('message', (packet, rinfo) => {
+      if (!('address' in packet) || packet.address !== '/b_query') return
+      const bufnum = packet.args[0]?.value as number
+      // Another bufnum's info first: it must not settle the query.
+      scsynth.send(
+        { address: '/b_info', args: [bufnum + 1, 1, 1, { type: 'f', value: 8000 }] },
+        { port: rinfo.port },
+      )
+      scsynth.send(
+        { address: '/b_info', args: [bufnum, 188_893, 1, { type: 'f', value: 44_100 }] },
+        { port: rinfo.port },
+      )
+    })
+    expect(await server.bufferInfo(300, 2000)).toEqual({
+      bufnum: 300,
+      frames: 188_893,
+      channels: 1,
+      sampleRate: 44_100,
+    })
+  })
+
+  it('rejects a non-integer bufnum, and when scsynth never answers', async () => {
+    await expect(server.bufferInfo(1.5)).rejects.toThrow(/bufnum/)
+    await expect(server.bufferInfo(300, 50)).rejects.toThrow(/b_info/)
   })
 })

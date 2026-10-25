@@ -1,0 +1,147 @@
+import { z } from 'zod'
+import { ENGINE_IDS, type EngineId, getEngine } from './catalog.js'
+
+/**
+ * The engine command schema — every engine op the renderer (IPC `sc:engine`),
+ * the MCP client (WS `engine`) and headless MCP (`Backend.engine()`) can send,
+ * as one zod discriminated union on `op`. Validation is structural: whether a
+ * param id exists on the engine, and clamping its value, is the rack's job
+ * against the catalog. Objects are strict so a misspelt optional field
+ * (`captrue`) fails loudly instead of being silently dropped.
+ */
+
+export const MAX_PLAY_NOTES = 128
+export const MAX_PLAY_SECONDS = 30
+export const MAX_PRESET_NAME = 64
+
+export const engineIdSchema = z.enum(ENGINE_IDS)
+
+const midiNote = z.number().int().min(0).max(127)
+/** 1–127: a MIDI note-on at velocity 0 is a note-off and must arrive as one. */
+const velocity = z.number().int().min(1).max(127)
+/** Who holds the note (`typing`, `midi:<port>`, `mcp`…), so one input can be released alone. */
+const source = z.string().min(1).max(64)
+/** A bare param id — the `engine.param` namespacing is resolved before a command is built. */
+const paramId = z.string().regex(/^[a-z][A-Za-z0-9]*$/)
+const presetName = z.string().trim().min(1).max(MAX_PRESET_NAME)
+
+/** Only engines that read a loaded sample accept one. */
+const sampleEngine = engineIdSchema.refine((id) => getEngine(id).needs.includes('sample'), {
+  message: 'engine does not play samples',
+})
+
+const playedNote = z
+  .strictObject({
+    note: midiNote,
+    velocity: velocity.default(100),
+    /** Seconds from the start of the phrase. */
+    start: z.number().min(0),
+    duration: z.number().positive(),
+  })
+  .refine((n) => n.start + n.duration <= MAX_PLAY_SECONDS, {
+    message: `notes must end within ${MAX_PLAY_SECONDS} s`,
+  })
+
+/** User presets; the engine defaults to the active one. Factory names are read-only (store). */
+const presetsCommand = z.discriminatedUnion('action', [
+  z.strictObject({
+    op: z.literal('presets'),
+    action: z.literal('list'),
+    engine: engineIdSchema.optional(),
+  }),
+  z.strictObject({
+    op: z.literal('presets'),
+    action: z.literal('load'),
+    engine: engineIdSchema.optional(),
+    name: presetName,
+  }),
+  /** Init: every param back to its default, and no current preset. */
+  z.strictObject({
+    op: z.literal('presets'),
+    action: z.literal('init'),
+    engine: engineIdSchema.optional(),
+  }),
+  z.strictObject({
+    op: z.literal('presets'),
+    action: z.literal('save'),
+    engine: engineIdSchema.optional(),
+    name: presetName,
+  }),
+  z.strictObject({
+    op: z.literal('presets'),
+    action: z.literal('delete'),
+    engine: engineIdSchema.optional(),
+    name: presetName,
+  }),
+])
+
+export const engineCommandSchema = z.discriminatedUnion('op', [
+  z.strictObject({ op: z.literal('list') }),
+  z.strictObject({ op: z.literal('select'), engine: engineIdSchema }),
+  /** Params of `engine` (default: the active engine); stored even while SC is off. */
+  z.strictObject({
+    op: z.literal('setParams'),
+    engine: engineIdSchema.optional(),
+    params: z.record(paramId, z.number()),
+  }),
+  z.strictObject({ op: z.literal('noteOn'), note: midiNote, velocity, source }),
+  /** Routed to whichever engine owns the note, so held notes ring out across a switch. */
+  z.strictObject({ op: z.literal('noteOff'), note: midiNote, source }),
+  z.strictObject({ op: z.literal('releaseSource'), source }),
+  /**
+   * `source`'s pedal (#29): a note-off sustains while any source's pedal is
+   * down. Without a source it is the one default pedal.
+   */
+  z.strictObject({ op: z.literal('sustain'), on: z.boolean(), source: source.optional() }),
+  /** Normalized wheel position; the engine's `bendRange` turns it into semitones. */
+  z.strictObject({ op: z.literal('bend'), value: z.number().min(-1).max(1) }),
+  z.strictObject({ op: z.literal('mod'), value: z.number().min(0).max(1) }),
+  z.strictObject({ op: z.literal('allNotesOff') }),
+  /** A timed phrase on the active engine; `capture` records it and returns the analysis. */
+  z.strictObject({
+    op: z.literal('playNotes'),
+    notes: z.array(playedNote).min(1).max(MAX_PLAY_NOTES),
+    capture: z.boolean().optional(),
+  }),
+  /** An absolute path, or null: back to SuperCollider's bundled default sample (works with SC off). */
+  z.strictObject({
+    op: z.literal('loadSample'),
+    engine: sampleEngine.optional(),
+    path: z.string().min(1).max(4096).nullable(),
+  }),
+  presetsCommand,
+])
+
+/** `<engine>.<param>`: an engine id, then one param id. */
+const NAMESPACED_PARAM = /^([a-z]+)\.([a-z][A-Za-z0-9]*)$/
+
+/**
+ * Resolve namespaced param keys (`fm.index`, D7) into per-engine `setParams`
+ * batches of bare param ids. Every key is checked against the catalog first,
+ * and one bad key rejects the whole set — so a caller that validates before it
+ * applies never applies half of a change.
+ */
+export function splitEngineParams(
+  values: Readonly<Record<string, number>>,
+): Partial<Record<EngineId, Record<string, number>>> {
+  const byEngine: Partial<Record<EngineId, Record<string, number>>> = {}
+  for (const [key, value] of Object.entries(values)) {
+    if (!NAMESPACED_PARAM.test(key)) {
+      throw new Error(`unknown param '${key}' (engine params are <engine>.<param>, e.g. fm.index)`)
+    }
+    const [engineId = '', paramId = ''] = key.split('.')
+    const engine = engineIdSchema.safeParse(engineId)
+    if (!engine.success) throw new Error(`unknown param '${key}': no engine '${engineId}'`)
+    if (!getEngine(engine.data).params.some((param) => param.id === paramId)) {
+      throw new Error(`unknown param '${key}': engine '${engine.data}' has no param '${paramId}'`)
+    }
+    if (!Number.isFinite(value)) throw new Error(`param '${key}' must be a finite number`)
+    byEngine[engine.data] = { ...byEngine[engine.data], [paramId]: value }
+  }
+  return byEngine
+}
+
+export type EngineCommand = z.infer<typeof engineCommandSchema>
+/** What a sender may write (defaults such as a played note's velocity still optional). */
+export type EngineCommandInput = z.input<typeof engineCommandSchema>
+export type EngineOp = EngineCommand['op']

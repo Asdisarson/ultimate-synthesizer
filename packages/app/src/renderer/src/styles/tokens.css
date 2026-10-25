@@ -1,0 +1,118 @@
+/*
+ * Design tokens — the one source of colour, type, spacing and shape for the
+ * instrument UI. A refined standard dark theme: neutral graphite surfaces, one
+ * restrained accent, system fonts. Components use these names only; the old
+ * names at the bottom stay as aliases for anything not yet moved over.
+ */
+:root {
+  color-scheme: dark;
+
+  /* Surfaces, darkest (wells) to lightest (pressed controls). */
+  --surface-inset: #141518;
+  --surface-0: #18191c; /* window background, workspace */
+  --surface-1: #1f2024; /* chrome: header, rail, keyboard strip, modules */
+  --surface-2: #26282c; /* raised: popover, drawer, inputs */
+  --surface-3: #2e3035; /* controls: buttons, knob body */
+  --surface-4: #383b41; /* hover / pressed */
+
+  /* Lines. */
+  --border-subtle: #2a2c31;
+  --border-default: #363940;
+  --border-strong: #4a4e56;
+
+  /* Text — tertiary still clears 4.5:1 on --surface-1. */
+  --text-primary: #ececef;
+  --text-secondary: #b3b6bd;
+  --text-tertiary: #8d919a;
+  --text-disabled: #5f636b;
+
+  /* The one accent: value arcs, active engine, lit keys, focus. */
+  --accent: #5b9dff;
+  --accent-hover: #78afff;
+  --accent-soft: rgb(91 157 255 / 0.16);
+  --accent-line: rgb(91 157 255 / 0.45);
+  --accent-ink: #0c1626; /* text on an accent fill */
+
+  /* Status. */
+  --ok: #46c281;
+  --ok-soft: rgb(70 194 129 / 0.14);
+  --warn: #e6a740;
+  --warn-soft: rgb(230 167 64 / 0.14);
+  --danger: #f06464; /* dots, fills, the meter's red zone */
+  --danger-soft: rgb(240 100 100 / 0.14);
+  --danger-text: #f58383; /* danger as text or icon: ≥ 5.1:1 on surface-3 and on danger-soft */
+
+  /* Secondary graphics, lifted so they read against surface-1. The state itself rides
+     on the pointer, the switch thumb and the meter fill. */
+  --control-outline: #6b7079; /* an off switch's border: 3.3:1 */
+  --meter-empty: #3a3d44; /* an idle meter's track */
+
+  /* Knobs. The track is 1.95:1 on surface-1; the accent arc still clears 3:1 against it. */
+  --knob-track: #4a4e56;
+  --knob-body: #2b2d32;
+  --knob-body-edge: #43464e;
+  --knob-pointer: #f2f3f5;
+
+  /* Keyboard strip keys. Labels: --key-label on unlit keys (4.6:1 on white, 7.9:1 on
+     black), --accent-ink on held ones, --text-primary on sustained ones. */
+  --key-white: #3a3d44;
+  --key-white-edge: #2c2e33;
+  --key-black: #121316;
+  --key-label: #a5a9b1;
+
+  /* Type. */
+  --font-ui:
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  --text-2xs: 10px;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 13px;
+  --text-lg: 15px;
+  --text-xl: 20px;
+  --leading-tight: 1.25;
+  --leading-normal: 1.45;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+
+  /* Spacing — a 4 px scale. */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* Radii — small things get small corners. */
+  --radius-xs: 3px; /* meters, keys */
+  --radius-sm: 6px; /* buttons, inputs, pills' inner parts */
+  --radius-md: 10px; /* modules */
+  --radius-lg: 14px; /* popover, drawer */
+  --radius-pill: 999px;
+
+  /* Elevation — only floating layers cast a shadow. */
+  --shadow-float: 0 18px 48px rgb(0 0 0 / 0.5), 0 2px 8px rgb(0 0 0 / 0.35);
+  /* Dims what a sheet covers (the panel behind the Code drawer). */
+  --scrim: rgb(0 0 0 / 0.3);
+
+  /* Layout of the window. The engine panel sizes itself from its own height
+     (see .engine-panel in controls.css); only the keys follow the window. */
+  --header-height: 52px;
+  --rail-width: clamp(188px, 14vw, 224px);
+  --keys-height: clamp(72px, calc(72px + (100vh - 800px) * 0.2), 120px);
+  /* The inset traffic lights end ~80 px in (trafficLightPosition x 20); 16 px clear of
+     them, the round logo mark no longer reads as a fourth light. */
+  --traffic-light-inset: 96px;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  /* Old names (pre-prototype), kept as aliases. */
+  --bg: var(--surface-0);
+  --panel: var(--surface-1);
+  --border: var(--border-default);
+  --text: var(--text-primary);
+  --muted: var(--text-tertiary);
+  --mono: var(--font-mono);
+}

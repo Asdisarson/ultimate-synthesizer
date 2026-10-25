@@ -12,6 +12,14 @@
     "./protocol": {
       "types": "./dist/protocol/control.d.ts",
       "default": "./dist/protocol/control.js"
+    },
+    "./engines": {
+      "types": "./dist/engines/index.d.ts",
+      "default": "./dist/engines/index.js"
+    },
+    "./dsp": {
+      "types": "./dist/dsp.d.ts",
+      "default": "./dist/dsp.js"
     }
   },
   "files": [

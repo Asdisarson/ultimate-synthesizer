@@ -1,0 +1,813 @@
+/* The engine panel and the instrument controls: modules, knobs, envelope, sample, macro, keys, fader. */
+
+/* ---------- Engine panel ---------- */
+
+/*
+ * The panel sizes itself from the height .panel-area (a size container) gives
+ * it, so a light engine fills the room it has at every window size instead of
+ * stopping at a size calibrated for granular. Every engine has the same rows —
+ * the sound over its shape — plus a sample module for sampler and granular, so
+ * the height at minimum scale is known per variant:
+ *
+ *   --floor  content height with every size at its minimum (measured, rounded up)
+ *   --grow   how much taller the content gets with every size at its maximum —
+ *            the sum of the ranges below times how often each one stacks up:
+ *            knobs 2×24, gaps 3×16, module padding 2×16, label gap 2×5,
+ *            panel padding 12+8, macro row 12 = 170 (sample variant below)
+ *
+ * Whatever height there is past the floor (--fit) is shared out across the
+ * sizes below in proportion to their range, so the content tracks the panel's
+ * height exactly until each size meets its cap — and it can never outgrow the
+ * panel, because a size only grows by its share of real spare room. Knobs cap
+ * at 72 px; past every cap the content stays top-aligned.
+ */
+.engine-panel {
+  --floor: 470px;
+  --grow: 170;
+  --fit: max(0px, 100cqh - var(--floor));
+
+  /* Knobs grow with the height, but never past what the busiest row's width allows. */
+  --content-width: calc(100cqw - 2 * var(--panel-pad-x));
+  --row-width: calc(var(--content-width) - var(--row-fixed, 92px));
+  --knob-by-width: calc(var(--row-width) / var(--row-cells, 9) - 30px);
+  --knob-by-height: calc(48px + var(--fit) * 24 / var(--grow));
+  --knob-size: clamp(48px, min(var(--knob-by-height), var(--knob-by-width)), 72px);
+  --knob-cell: calc(var(--knob-size) + 30px);
+  --module-chrome-x: calc(2 * var(--module-pad-x) + 2px);
+  --sound-chrome: calc(var(--sound-modules, 2) * var(--module-chrome-x));
+  --sound-gaps: calc((var(--sound-modules, 2) - 1) * var(--panel-gap));
+  --sound-row-width: calc(var(--content-width) - var(--sound-chrome) - var(--sound-gaps));
+  /* The sound row's column pitch: its knobs share it, and the Amp module takes one. */
+  --sound-pitch: calc(var(--sound-row-width) / var(--sound-cells, 9));
+  --panel-gap: min(28px, 12px + var(--fit) * 16 / var(--grow));
+  --module-pad-x: 16px;
+  --module-pad-top: min(20px, 12px + var(--fit) * 8 / var(--grow));
+  --module-pad-bottom: min(24px, 16px + var(--fit) * 8 / var(--grow));
+  --label-gap: min(12px, 7px + var(--fit) * 5 / var(--grow));
+  --panel-pad-x: 24px;
+  --panel-pad-top: min(32px, 20px + var(--fit) * 12 / var(--grow));
+  --panel-pad-bottom: min(32px, 24px + var(--fit) * 8 / var(--grow));
+  --macro-height: min(56px, 44px + var(--fit) * 12 / var(--grow));
+  --wave-height: 104px;
+
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--panel-gap);
+  padding: var(--panel-pad-top) var(--panel-pad-x) var(--panel-pad-bottom);
+}
+
+/* A sample module adds a gap, a module's padding and a waveform that grows from
+   104 to 140 px: 170 + 16 + 16 + 36 = 238. */
+.engine-panel[data-sample="true"] {
+  --floor: 645px;
+  --grow: 238;
+  --wave-height: min(140px, 104px + var(--fit) * 36 / var(--grow));
+}
+
+.engine-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-4);
+  margin-bottom: var(--space-1);
+}
+
+.engine-heading h2 {
+  font-size: var(--text-xl);
+  letter-spacing: -0.015em;
+  line-height: var(--leading-tight);
+}
+
+/* Gives way to the preset bar (its name field and messages widen it): one line, never a wrap that adds height. */
+.engine-heading {
+  flex: 1;
+  min-width: 0;
+}
+
+.engine-heading p {
+  margin-top: 3px;
+  overflow: hidden;
+  color: var(--text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preset-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.preset-naming,
+.preset-confirm {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* The dirty dot: the knobs moved off the current preset (or off Init's defaults). */
+.preset-dirty {
+  width: 6px;
+  height: 6px;
+  margin: 0 var(--space-1) 0 calc(-1 * var(--space-1));
+  border-radius: 50%;
+  background: transparent;
+}
+
+.preset-dirty[data-dirty="true"] {
+  background: var(--accent);
+}
+
+.preset-name {
+  width: 180px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-md);
+}
+
+.preset-name[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.preset-message {
+  max-width: 260px;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preset-message[role="alert"] {
+  color: var(--danger-text);
+}
+
+.module {
+  min-width: 0;
+  padding: var(--module-pad-top) var(--module-pad-x) var(--module-pad-bottom);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+}
+
+.module-title {
+  margin-bottom: var(--space-3);
+  color: var(--text-primary);
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+  line-height: 16px;
+}
+
+/* Two fixed rows (the sound, then its shape). Within a row each group grows by
+   its knob cells, so every knob in the row sits on the same column pitch. */
+.group-row {
+  display: flex;
+  gap: var(--panel-gap);
+}
+
+.group {
+  flex: var(--group-cells) 1 calc(var(--group-cells) * var(--knob-cell) + var(--module-chrome-x));
+}
+
+/* One column of the sound row, so Level sits exactly under that row's last knob. */
+.group[data-group="amp"] {
+  flex: none;
+  width: calc(var(--sound-pitch) + var(--module-chrome-x));
+}
+
+.group-body {
+  display: flex;
+  align-items: flex-start;
+}
+
+/* ---------- One parameter ---------- */
+
+.param {
+  display: flex;
+  flex: var(--cells) 1 calc(var(--cells) * var(--knob-cell));
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+}
+
+.param-control {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--knob-size);
+  margin-bottom: var(--label-gap);
+}
+
+.param-label,
+.param-value {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: var(--text-sm);
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.param-label {
+  color: var(--text-secondary);
+}
+
+.param-value {
+  margin-top: 1px;
+  color: var(--text-primary);
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Knob face ---------- */
+
+/* The slider box is exactly the face, so the focus ring is a circle around it. */
+.knob {
+  width: var(--knob-size);
+  height: var(--knob-size);
+  border-radius: 50%;
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.knob-face {
+  display: block;
+  width: var(--knob-size);
+  height: var(--knob-size);
+  overflow: visible;
+}
+
+.knob-track,
+.knob-value {
+  stroke-width: 3.5;
+  stroke-linecap: round;
+}
+
+.knob-track {
+  stroke: var(--knob-track);
+}
+
+.knob-value {
+  stroke: var(--accent);
+}
+
+.knob-body {
+  fill: var(--knob-body);
+  stroke: var(--knob-body-edge);
+  stroke-width: 1;
+}
+
+.knob-sheen {
+  stroke: rgb(255 255 255 / 0.07);
+  stroke-width: 1.25;
+  stroke-linecap: round;
+}
+
+.knob-pointer {
+  stroke: var(--knob-pointer);
+  stroke-width: 2.25;
+  stroke-linecap: round;
+}
+
+/* The mod wheel's ring sits clear of the value arc (a 3-unit gap) and differs
+   from it in shape, not hue: a hairline for its reach, a dot for where it is. */
+.knob-mod-reach {
+  stroke: var(--text-secondary);
+  stroke-width: 1;
+  stroke-linecap: round;
+  opacity: 0.55;
+}
+
+.knob-mod-now {
+  fill: var(--text-primary);
+  stroke: var(--surface-1);
+  stroke-width: 1;
+}
+
+/* ---------- Envelope view ---------- */
+
+.envelope-view {
+  position: relative;
+  flex: var(--envelope-cells) 1 calc(var(--envelope-cells) * var(--knob-cell) - var(--space-3));
+  height: calc(var(--knob-size) + var(--label-gap) + 33px);
+  margin-right: var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-inset);
+}
+
+.envelope-view svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.envelope-area {
+  fill: var(--accent-soft);
+}
+
+.envelope-line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.75;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.envelope-guide {
+  stroke: var(--border-default);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+  vector-effect: non-scaling-stroke;
+}
+
+.envelope-node {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  margin: -3.5px 0 0 -3.5px;
+  border: 1.5px solid var(--accent);
+  border-radius: 50%;
+  background: var(--surface-inset);
+}
+
+/* ---------- Sample ---------- */
+
+.sample-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-5);
+}
+
+.sample-wave {
+  position: relative;
+  height: var(--wave-height);
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-inset);
+}
+
+.sample-wave svg {
+  position: absolute;
+  top: 8px;
+  left: 0;
+  width: 100%;
+  height: calc(100% - 16px);
+}
+
+.sample-axis {
+  stroke: var(--border-default);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+/* Before the start / position marker the clip is dimmed: it won't play. */
+.sample-shape-before {
+  stop-color: var(--text-disabled);
+}
+
+.sample-shape-after {
+  stop-color: var(--text-secondary);
+}
+
+.sample-marker {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: 1.5px solid var(--accent);
+}
+
+/* A flag on the marker line, so it reads over any part of the waveform. */
+.sample-marker-label {
+  position: absolute;
+  top: 0;
+  left: -1.5px;
+  padding: 3px 6px 3px 5px;
+  border-radius: 0 0 var(--radius-xs) 0;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  line-height: 1;
+}
+
+.sample-info {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 260px;
+}
+
+.sample-name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.sample-file {
+  overflow: hidden;
+  font-weight: var(--weight-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sample-facts {
+  display: flex;
+  gap: var(--space-5);
+}
+
+.sample-facts div {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.sample-facts dt {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.sample-facts dd {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+}
+
+.sample-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+/* The whole module takes a dropped file: an outline while one is over it (no
+   border-width change, so nothing moves). */
+.sample-area[data-drag-over="true"] {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.sample-drop-cue {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--scrim);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  pointer-events: none;
+}
+
+/* One line over the overview's foot: what is loading, why nothing plays, or
+   why the last load failed — inside the box, so it never grows the panel. */
+.sample-message {
+  position: absolute;
+  right: var(--space-2);
+  bottom: var(--space-2);
+  left: var(--space-2);
+  overflow: hidden;
+  width: fit-content;
+  max-width: calc(100% - 2 * var(--space-2));
+  padding: 3px var(--space-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xs);
+  background: var(--surface-2);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sample-message[data-kind="error"] {
+  border-color: var(--danger);
+  background: var(--surface-3);
+  color: var(--danger-text);
+}
+
+/* ---------- Live display slot (#38) ---------- */
+
+/*
+ * Whatever height the panel leaves under itself (it never grows past its caps;
+ * see .engine-panel). The slot takes exactly that — basis 0, no padding or
+ * margin of its own, so where there is no room it is 0 px tall and adds no
+ * scroll — and its module sits inside it absolutely. Under SLOT_MIN_HEIGHT_PX
+ * (scope-canvas.ts measures it) the module is hidden and nothing is watched.
+ */
+.scope-slot {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+/* The panel's own bottom padding is the gap above; the panel's side padding on the sides. */
+.scope-module {
+  position: absolute;
+  inset: -4px 24px 24px;
+  display: flex;
+  flex-direction: column;
+  padding: 12px 16px 16px;
+}
+
+.scope-slot[data-shown="false"] .scope-module {
+  display: none;
+}
+
+.scope-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  margin-bottom: var(--space-2);
+}
+
+.scope-head .module-title {
+  margin-bottom: 0;
+}
+
+.scope-head .segment {
+  padding: 3px 10px;
+}
+
+.scope-screen {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-inset);
+}
+
+.scope-screen canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.scope-idle {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.scope-slot[data-live="true"] .scope-idle {
+  display: none;
+}
+
+/* ---------- Mod-wheel macro ---------- */
+
+/* One group on the left: what the wheel is, what it moves, and where it is. */
+.macro-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  height: var(--macro-height);
+  padding: 0 var(--module-pad-x);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+}
+
+.macro-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-primary);
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+}
+
+.macro-name .icon {
+  color: var(--text-secondary);
+}
+
+.macro-target {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.macro-target .icon {
+  color: var(--text-secondary);
+}
+
+.macro-meter {
+  position: relative;
+  flex: 0 1 180px;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--surface-inset);
+  box-shadow: inset 0 0 0 1px var(--border-default);
+}
+
+.macro-fill {
+  position: absolute;
+  inset: 0;
+  background: var(--accent);
+  transform-origin: left;
+}
+
+.macro-value {
+  margin-left: calc(-1 * var(--space-2));
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Keyboard keys ---------- */
+
+.kb-keys {
+  position: relative;
+  height: var(--keys-height);
+  min-width: 0;
+}
+
+.kb-range {
+  position: absolute;
+  top: 0;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--accent-line);
+}
+
+.kb-bed {
+  position: absolute;
+  inset: 8px 0 0;
+}
+
+.key {
+  position: absolute;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 1px;
+  padding-bottom: 5px;
+  line-height: 1;
+}
+
+.key-white {
+  bottom: 0;
+  border-right: 1px solid var(--surface-1);
+  border-radius: 0 0 var(--radius-xs) var(--radius-xs);
+  background: linear-gradient(180deg, var(--key-white-edge), var(--key-white) 14px);
+}
+
+.key-black {
+  z-index: 1;
+  height: 60%;
+  padding-bottom: 4px;
+  border-radius: 0 0 2px 2px;
+  background: var(--key-black);
+  box-shadow:
+    inset 0 -2px 0 rgb(255 255 255 / 0.06),
+    0 2px 3px rgb(0 0 0 / 0.4);
+}
+
+/* States differ by shape, not by shades of blue: a held key is filled with the
+   accent; a sustained one (still ringing on the pedal) keeps its own colour
+   inside an accent outline. Keys are display-only — no hover or press styling. */
+.key-white[data-state="held"],
+.key-black[data-state="held"] {
+  background: var(--accent);
+}
+
+.key-white[data-state="sustained"] {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.key-black[data-state="sustained"] {
+  box-shadow:
+    inset 0 0 0 2px var(--accent),
+    inset 0 -2px 0 rgb(255 255 255 / 0.06),
+    0 2px 3px rgb(0 0 0 / 0.4);
+}
+
+/* Labels grow with the keys; floors keep them legible at the minimum window. */
+.key-letter {
+  color: var(--key-label);
+  font-size: clamp(11px, calc(var(--keys-height) * 0.115), 13px);
+  font-weight: var(--weight-semibold);
+}
+
+.key-black .key-letter {
+  font-size: clamp(10px, calc(var(--keys-height) * 0.1), 12px);
+}
+
+.key-octave {
+  color: var(--key-label);
+  font-size: clamp(10px, calc(var(--keys-height) * 0.1), 12px);
+  font-weight: var(--weight-medium);
+}
+
+.key[data-state="held"] .key-letter,
+.key[data-state="held"] .key-octave {
+  color: var(--accent-ink);
+}
+
+.key[data-state="sustained"] .key-letter,
+.key[data-state="sustained"] .key-octave {
+  color: var(--text-primary);
+}
+
+/* A lit note past either end of the strip: an arrow in the gap beside that end,
+   filled for a held note, outlined for a sustained one — as its key would be. */
+.kb-edge {
+  position: absolute;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: calc(100% - 8px);
+  border-radius: var(--radius-xs);
+  color: var(--accent);
+  font-size: 10px;
+  line-height: 1;
+}
+
+.kb-edge-below {
+  left: -20px;
+}
+
+.kb-edge-above {
+  right: -20px;
+}
+
+.kb-edge[data-state="held"] {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.kb-edge[data-state="sustained"] {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+/* ---------- Header fader ---------- */
+
+.fader {
+  width: clamp(96px, 9vw, 150px);
+  height: 16px;
+  margin: 0;
+  background: transparent;
+  appearance: none;
+}
+
+.fader::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(
+    90deg,
+    var(--text-secondary) 0 var(--fill),
+    var(--surface-4) var(--fill) 100%
+  );
+}
+
+.fader::-webkit-slider-thumb {
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--text-primary);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.5);
+  appearance: none;
+}
+
+.fader:disabled::-webkit-slider-runnable-track {
+  background: linear-gradient(
+    90deg,
+    var(--text-disabled) 0 var(--fill),
+    var(--surface-3) var(--fill) 100%
+  );
+}
+
+.fader:disabled::-webkit-slider-thumb {
+  background: var(--text-disabled);
+  box-shadow: none;
+}

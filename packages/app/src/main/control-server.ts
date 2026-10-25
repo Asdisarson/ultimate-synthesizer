@@ -1,7 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { type EvalResult, type RecordingResult, removeLockfile, writeLockfile } from '@usyn/sc-core'
+import {
+  type EngineResult,
+  type EvalResult,
+  type RecordingResult,
+  removeLockfile,
+  writeLockfile,
+} from '@usyn/sc-core'
+import { type EngineId, splitEngineParams } from '@usyn/sc-core/engines'
 import {
   DEFAULT_CONTROL_PORT,
   evalParamsSchema,
@@ -14,7 +21,8 @@ import {
   setVolumeParamsSchema,
 } from '@usyn/sc-core/protocol'
 import { type WebSocket, WebSocketServer } from 'ws'
-import type { AppUiState, IpcEvent } from '../shared/ipc-contract.js'
+import { ZodError } from 'zod'
+import type { AppUiState, CommandOrigin, IpcEvent } from '../shared/ipc-contract.js'
 
 /** The narrow surface the control server needs — InstrumentHost satisfies it,
  * and tests drive the server with a fake. */
@@ -27,8 +35,23 @@ export interface ControlHost {
   setVolume(db: number): void
   record(seconds: number, name?: string): Promise<RecordingResult>
   postLog(lines: number): string[]
+  /** One engine command, untrusted — the host's rack validates it. Ours are all `mcp`. */
+  engine(cmd: unknown, origin: CommandOrigin): Promise<EngineResult>
   on(event: 'event', listener: (event: IpcEvent) => void): unknown
 }
+
+/**
+ * The host events WS clients receive. An allowlist, not a denylist: the 20 Hz
+ * meter stream stays in the app (it would flood the MCP), and so does any kind
+ * added later until it is listed here.
+ */
+const BROADCAST_KINDS: ReadonlySet<IpcEvent['kind']> = new Set([
+  'post',
+  'status',
+  'state',
+  'engine',
+  'voices',
+])
 
 /**
  * The WS server the MCP connects to — how Claude and the user end up holding
@@ -50,35 +73,45 @@ export class ControlServer {
     this.#runDir = runDir
   }
 
-  static async start(host: ControlHost, runDir: string): Promise<ControlServer> {
+  /**
+   * `port` is the one to try first: the user's instance tries the well-known
+   * DEFAULT_CONTROL_PORT and falls back to an ephemeral one; 0 (a hermetic
+   * instance) listens ephemeral-only, leaving the well-known port to the user.
+   */
+  static async start(
+    host: ControlHost,
+    runDir: string,
+    port: number = DEFAULT_CONTROL_PORT,
+  ): Promise<ControlServer> {
     const token = randomUUID()
     const verifyClient = (info: { origin?: string; req: IncomingMessage }): boolean => {
       if (info.origin) return false
       return info.req.headers['x-usyn-token'] === token
     }
 
-    const listen = (port: number): Promise<WebSocketServer> =>
+    const listen = (listenPort: number): Promise<WebSocketServer> =>
       new Promise((resolve, reject) => {
-        const wss = new WebSocketServer({ host: '127.0.0.1', port, verifyClient })
+        const wss = new WebSocketServer({ host: '127.0.0.1', port: listenPort, verifyClient })
         wss.once('listening', () => resolve(wss))
         wss.once('error', reject)
       })
 
     let wss: WebSocketServer
     try {
-      wss = await listen(DEFAULT_CONTROL_PORT)
-    } catch {
+      wss = await listen(port)
+    } catch (err) {
+      if (port === 0) throw err
       wss = await listen(0) // the lockfile is the source of truth, not the well-known port
     }
-    const port = (wss.address() as AddressInfo).port
+    const bound = (wss.address() as AddressInfo).port
 
-    const server = new ControlServer(wss, token, port, runDir)
+    const server = new ControlServer(wss, token, bound, runDir)
     wss.on('connection', (ws) => server.#onConnection(ws, host))
     host.on('event', (event) => server.#broadcast(event))
 
     await writeLockfile(runDir, {
       pid: process.pid,
-      port,
+      port: bound,
       token,
       startedAt: new Date().toISOString(),
       version: PROTOCOL_VERSION,
@@ -93,7 +126,11 @@ export class ControlServer {
   }
 
   #onConnection(ws: WebSocket, host: ControlHost): void {
+    // Set by a bad hello. The socket is closing, but frames already on the wire
+    // still arrive — none of them may run.
+    let rejected = false
     ws.on('message', async (raw) => {
+      if (rejected) return
       let frame: unknown
       try {
         frame = JSON.parse(String(raw))
@@ -104,6 +141,7 @@ export class ControlServer {
         // hello — token auth already happened at the upgrade; enforce protocol version here
         const hello = helloSchema.safeParse(frame)
         if (!hello.success || hello.data.version !== PROTOCOL_VERSION) {
+          rejected = true
           ws.close(1002, `protocol version mismatch (server speaks v${PROTOCOL_VERSION})`)
         }
         return
@@ -130,12 +168,12 @@ export class ControlServer {
         const result = await this.#dispatch(host, method, params)
         ws.send(JSON.stringify({ id, result }))
       } catch (err) {
-        ws.send(
-          JSON.stringify({
-            id,
-            error: { code: 'EFAILED', message: err instanceof Error ? err.message : String(err) },
-          }),
-        )
+        // Bad params on a known method are a bad request too, named like a malformed frame's.
+        const error =
+          err instanceof ZodError
+            ? { code: 'EBADREQUEST', message: err.issues[0]?.message ?? 'malformed request' }
+            : { code: 'EFAILED', message: err instanceof Error ? err.message : String(err) }
+        ws.send(JSON.stringify({ id, error }))
       }
     })
   }
@@ -170,21 +208,46 @@ export class ControlServer {
         return host.getState()
       case 'setParams': {
         const { params: values } = setParamsParamsSchema.parse(params)
-        for (const [key, value] of Object.entries(values)) {
-          if (key === 'masterVolumeDb') {
-            host.setVolume(value)
-          } else {
-            throw new Error(`unknown param '${key}' (Phase 1 params: masterVolumeDb)`)
-          }
-        }
-        return { applied: values }
+        return this.#setParams(host, values)
       }
+      case 'engine':
+        return host.engine(withMcpPedal(params), 'mcp')
       default:
         throw new Error(`unknown method ${method}`)
     }
   }
 
+  /**
+   * `masterVolumeDb` plus namespaced engine params (`fm.index`, D7). Every key
+   * is validated before anything is applied — one bad key changes nothing —
+   * and engine params go through the engine command, so the UI mirrors them
+   * exactly as it mirrors its own knobs. Answers with what was stored (clamped).
+   */
+  async #setParams(
+    host: ControlHost,
+    values: Record<string, number>,
+  ): Promise<{ applied: Record<string, number> }> {
+    const { masterVolumeDb, ...engineValues } = values
+    const byEngine = splitEngineParams(engineValues)
+    const applied: Record<string, number> = {}
+    if (masterVolumeDb !== undefined) {
+      host.setVolume(masterVolumeDb)
+      applied.masterVolumeDb = host.getState().masterVolumeDb
+    }
+    for (const [engine, engineParams] of Object.entries(byEngine) as [
+      EngineId,
+      Record<string, number>,
+    ][]) {
+      const { state } = await host.engine({ op: 'setParams', engine, params: engineParams }, 'mcp')
+      for (const [id, value] of Object.entries(engineParams)) {
+        applied[`${engine}.${id}`] = state.params[engine][id] ?? value
+      }
+    }
+    return { applied }
+  }
+
   #broadcast(event: IpcEvent): void {
+    if (!BROADCAST_KINDS.has(event.kind)) return
     const frame = JSON.stringify({
       event: event.kind === 'state' ? 'stateChanged' : event.kind,
       data: event,
@@ -193,4 +256,16 @@ export class ControlServer {
       if (client.readyState === client.OPEN) client.send(frame)
     }
   }
+}
+
+/**
+ * A WS client's `sustain` that names no source works the `mcp` pedal (#29):
+ * else it would share the default pedal, which a MIDI pedal-up could lift.
+ * Anything else goes to the rack as sent; the rack validates it.
+ */
+function withMcpPedal(params: unknown): unknown {
+  if (typeof params !== 'object' || params === null) return params
+  const cmd = params as { op?: unknown; source?: unknown }
+  if (cmd.op !== 'sustain' || cmd.source !== undefined) return params
+  return { ...cmd, source: 'mcp' }
 }

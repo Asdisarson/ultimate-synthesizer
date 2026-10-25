@@ -9,18 +9,55 @@ export interface SclangSpawnOptions {
   /** UDP port sclang listens on — all control reaches it as OSC, never stdin. */
   readonly langPort: number
   readonly cwd: string
+  /**
+   * sclang's (and so scsynth's) HOME. It decides where sclang finds the user's
+   * startup.scd and archive.sctxar, which it runs at every boot, and the user
+   * Extensions dir, once the XDG variables that win over it are removed
+   * (SC_PATH_VARIABLES).
+   */
+  readonly home: string
+}
+
+/**
+ * The variables SuperCollider reads to find files it loads at boot, other than
+ * HOME: every `getenv` in its sources and class library (tag Version-3.14.1)
+ * but the JACK port names, which only Linux reads. Set, XDG_CONFIG_HOME
+ * (startup.scd) and XDG_DATA_HOME (archive.sctxar, the user Extensions dir —
+ * sclang classes and scsynth UGen plugins — and scsynth's synthdefs dir) win
+ * over HOME (`SC_Filesystem_macos.cpp`); SC_PLUGIN_PATH adds dirs of UGen
+ * plugins, native code scsynth loads; SC_SYNTHDEF_PATH replaces the synthdefs
+ * dir. sclang starts with none of them, and scsynth inherits sclang's
+ * environment. Removed, not emptied: SuperCollider takes an empty XDG value as
+ * a relative path.
+ */
+const SC_PATH_VARIABLES = [
+  'XDG_CONFIG_HOME',
+  'XDG_DATA_HOME',
+  'SC_PLUGIN_PATH',
+  'SC_SYNTHDEF_PATH',
+] as const
+
+/** `base` with HOME = `home` and none of SC_PATH_VARIABLES. */
+function sclangEnv(base: NodeJS.ProcessEnv, home: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...base, HOME: home }
+  for (const name of SC_PATH_VARIABLES) delete env[name]
+  return env
 }
 
 interface SclangProcessEvents {
   line: (line: string, stream: 'stdout' | 'stderr') => void
-  exit: (code: number | null) => void
+  /** `startError` is set when the process never started (e.g. EACCES: not executable). */
+  exit: (code: number | null, startError?: Error) => void
 }
 
 /**
  * Owns the sclang child process: spawn with explicit ports/config, line-split
  * stdout/stderr into the post stream. Spawned detached into its own process
- * group so a group-kill also reaps anything it started. -D skips the user's
- * startup.scd (their personal config can't fight the workstation's).
+ * group so a group-kill also reaps anything it started. -D is sclang's daemon
+ * mode. It does NOT skip the user's startup.scd: sclang 3.14.1 still runs it on
+ * every boot (verified with a marker file), so sclang gets a HOME of its own
+ * (`home`) and none of the variables that would point it past that HOME
+ * (SC_PATH_VARIABLES; README, Security notes).
  */
 export class SclangProcess extends TypedEmitter<SclangProcessEvents> {
   #child: ChildProcess
@@ -38,6 +75,7 @@ export class SclangProcess extends TypedEmitter<SclangProcessEvents> {
       ['-D', '-u', String(opts.langPort), '-l', opts.confPath, opts.bootstrapPath],
       {
         cwd: opts.cwd,
+        env: sclangEnv(process.env, opts.home),
         stdio: ['ignore', 'pipe', 'pipe'],
         detached: true,
       },
@@ -50,10 +88,11 @@ export class SclangProcess extends TypedEmitter<SclangProcessEvents> {
       proc.#exited = true
       proc.emit('exit', code)
     })
-    child.on('error', () => {
+    // A failed spawn emits only 'error', never 'exit' — and leaves no pid.
+    child.on('error', (err) => {
       if (!proc.#exited) {
         proc.#exited = true
-        proc.emit('exit', null)
+        proc.emit('exit', null, child.pid === undefined ? err : undefined)
       }
     })
     return proc
@@ -65,6 +104,16 @@ export class SclangProcess extends TypedEmitter<SclangProcessEvents> {
 
   get exited(): boolean {
     return this.#exited
+  }
+
+  /**
+   * SIGKILL sclang itself and nothing else — no group signal: for a sclang
+   * whose boot failed before it started anything that lives on. Never signals
+   * once it has exited (Node signals only a child it has not reaped yet).
+   */
+  killAlone(): void {
+    if (this.#exited) return
+    this.#child.kill('SIGKILL')
   }
 
   /** SIGTERM the whole process group, SIGKILL after grace. */

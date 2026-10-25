@@ -1,0 +1,536 @@
+import { EventEmitter } from 'node:events'
+import { TypedEmitter } from '@usyn/sc-core'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  IPC_CHANNELS,
+  IPC_EVENT_CHANNEL,
+  type IpcEvent,
+  SNAPSHOT_POST_LINES,
+  type UiSnapshot,
+} from '../shared/ipc-contract.js'
+
+/** ipcMain.handle, recorded: channel → handler. */
+const handlers = vi.hoisted(
+  () => new Map<string, (event: unknown, ...args: unknown[]) => unknown>(),
+)
+vi.mock('electron', () => ({
+  ipcMain: {
+    handle: (channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => {
+      if (handlers.has(channel)) throw new Error(`second handler for ${channel}`)
+      handlers.set(channel, handler)
+    },
+  },
+}))
+
+const { registerIpc, recoverWhenRendererGone, rendererBackLine } = await import('./ipc.js')
+type IpcHost = Parameters<typeof registerIpc>[0]
+
+class FakeHost extends TypedEmitter<{ event: (event: IpcEvent) => void }> {
+  boot = vi.fn(async () => ({}) as never)
+  quit = vi.fn(async () => ({}) as never)
+  eval = vi.fn(async () => ({}) as never)
+  stopAll = vi.fn(async () => {})
+  setVolume = vi.fn()
+  record = vi.fn(async () => ({}) as never)
+  getState = vi.fn(() => ({}) as never)
+  postLog = vi.fn(() => [])
+  engine = vi.fn(async (cmd: unknown, _origin: string) => ({ ran: cmd }) as never)
+  watchScope = vi.fn((_on: boolean) => {})
+  /** Read at one instant, like the host's: the post log is what has been posted so far. */
+  posted: string[] = []
+  snapshot = vi.fn((postLines: number) => ({
+    state: { sessionState: 'off' } as never,
+    engine: { activeEngine: 'fm' } as never,
+    voices: [],
+    status: null,
+    postLog: this.posted.slice(-postLines),
+    storage: null,
+  }))
+
+  trigger(event: IpcEvent): void {
+    this.emit('event', event)
+  }
+}
+
+const settings = { get: vi.fn(() => ({}) as never), update: vi.fn(() => ({}) as never) }
+const RENDERER = { sender: 'renderer' }
+
+let host: FakeHost
+let send: ReturnType<typeof vi.fn>
+let window: { webContents: { send: typeof send } } | null
+let rendererNotes: ReturnType<typeof registerIpc>
+let pickSampleFile: ReturnType<typeof vi.fn<() => Promise<string | null>>>
+
+beforeEach(() => {
+  handlers.clear()
+  host = new FakeHost()
+  send = vi.fn()
+  window = { webContents: { send } }
+  pickSampleFile = vi.fn(async (): Promise<string | null> => '/Users/someone/kick.wav')
+  rendererNotes = registerIpc(
+    host satisfies IpcHost,
+    settings,
+    () => window as never,
+    pickSampleFile,
+  )
+})
+
+/** An engine command from the renderer, through the real sc:engine handler. */
+function fromRenderer(cmd: Record<string, unknown>, origin?: string): Promise<unknown> {
+  return Promise.resolve(handlers.get('sc:engine')?.(RENDERER, cmd, origin))
+}
+
+/** The releaseSource commands the host was sent (from call `from` on), in order. */
+function releasedSources(from = 0): unknown[] {
+  return host.engine.mock.calls
+    .slice(from)
+    .map(([cmd]) => cmd as { op?: string; source?: string })
+    .filter((cmd) => cmd.op === 'releaseSource')
+    .map((cmd) => cmd.source)
+}
+
+describe('registerIpc', () => {
+  it('handles exactly the channels the preload allows — none unhandled, none unreachable', () => {
+    expect([...handlers.keys()].sort()).toEqual([...IPC_CHANNELS].sort())
+  })
+
+  it('sc:engine hands the (untrusted) command to the host as sent, from the ui, and returns its result', async () => {
+    const cmd = { op: 'select', engine: 'fm' }
+    await expect(handlers.get('sc:engine')?.(RENDERER, cmd)).resolves.toEqual({ ran: cmd })
+    expect(host.engine).toHaveBeenCalledExactlyOnceWith(cmd, 'ui')
+  })
+
+  it('sc:engine takes midi as the origin the window names, and anything else as ui', async () => {
+    const cmd = { op: 'setParams', params: { cutoff: 900 } }
+    for (const named of ['midi', 'ui', 'mcp', 'preset', undefined, 7]) {
+      await handlers.get('sc:engine')?.(RENDERER, cmd, named)
+    }
+    expect(host.engine.mock.calls.map(([, origin]) => origin)).toEqual([
+      'midi',
+      'ui',
+      'ui',
+      'ui',
+      'ui',
+      'ui',
+    ])
+  })
+
+  it('sc:pickSample opens main’s own file dialog and loads what it picked into that engine', async () => {
+    const result = await handlers.get('sc:pickSample')?.(RENDERER, 'granular')
+    expect(pickSampleFile).toHaveBeenCalledOnce()
+    const cmd = { op: 'loadSample', engine: 'granular', path: '/Users/someone/kick.wav' }
+    expect(host.engine).toHaveBeenCalledExactlyOnceWith(cmd, 'ui')
+    expect(result).toEqual({ ran: cmd })
+  })
+
+  it('sc:pickSample resolves null and loads nothing when the dialog is cancelled', async () => {
+    pickSampleFile.mockResolvedValueOnce(null)
+    await expect(handlers.get('sc:pickSample')?.(RENDERER, 'sampler')).resolves.toBeNull()
+    expect(host.engine).not.toHaveBeenCalled()
+  })
+
+  it('sc:pickSample refuses an engine that plays no samples (or none at all) before any dialog', async () => {
+    for (const engine of ['fm', 'nope', undefined, { toString: () => 'sampler' }]) {
+      await expect(
+        Promise.resolve(handlers.get('sc:pickSample')?.(RENDERER, engine)),
+      ).rejects.toThrow(/does not play samples/)
+    }
+    expect(pickSampleFile).not.toHaveBeenCalled()
+    expect(host.engine).not.toHaveBeenCalled()
+  })
+
+  it('sc:eval, sc:setVolume, sc:record and sc:postLog check their (untrusted) args with the WS schemas before the host runs — nothing boots on a bad one', async () => {
+    const bad: [string, unknown][] = [
+      ['sc:eval', ''],
+      ['sc:eval', 42],
+      ['sc:setVolume', Number.NaN],
+      ['sc:setVolume', 12],
+      ['sc:setVolume', '-6'],
+      ['sc:record', Number.NaN],
+      ['sc:record', 600],
+      ['sc:postLog', 1.5],
+      ['sc:postLog', 5000],
+    ]
+    for (const [channel, arg] of bad) {
+      await expect(
+        Promise.resolve().then(() => handlers.get(channel)?.(RENDERER, arg)),
+        `${channel}(${String(arg)})`,
+      ).rejects.toThrow()
+    }
+    expect(host.eval).not.toHaveBeenCalled()
+    expect(host.setVolume).not.toHaveBeenCalled()
+    expect(host.record).not.toHaveBeenCalled()
+    expect(host.postLog).not.toHaveBeenCalled()
+  })
+
+  it('sc:eval, sc:setVolume, sc:record and sc:postLog hand a valid arg to the host as sent', async () => {
+    await handlers.get('sc:eval')?.(RENDERER, '1 + 1')
+    await handlers.get('sc:setVolume')?.(RENDERER, -90)
+    await handlers.get('sc:record')?.(RENDERER, 2)
+    await handlers.get('sc:postLog')?.(RENDERER, 200)
+    expect(host.eval).toHaveBeenCalledExactlyOnceWith('1 + 1')
+    expect(host.setVolume).toHaveBeenCalledExactlyOnceWith(-90)
+    expect(host.record).toHaveBeenCalledExactlyOnceWith(2)
+    expect(host.postLog).toHaveBeenCalledExactlyOnceWith(200)
+  })
+
+  it('pushes host events — engine and voices included — to the window', () => {
+    const events: IpcEvent[] = [
+      { kind: 'engine', state: { activeEngine: 'fm' } as never },
+      { kind: 'voices', voices: [] },
+      { kind: 'post', line: 'x' },
+    ]
+    for (const event of events) host.trigger(event)
+    expect(send.mock.calls).toEqual([
+      [IPC_EVENT_CHANNEL, { kind: 'engine', state: { activeEngine: 'fm' }, seq: 1 }],
+      [IPC_EVENT_CHANNEL, { kind: 'voices', voices: [], seq: 2 }],
+      [IPC_EVENT_CHANNEL, { kind: 'post', line: 'x', seq: 3 }],
+    ])
+  })
+
+  it('numbers events in the order the host emitted them — those sent while no window was open too', () => {
+    host.trigger({ kind: 'post', line: 'a' })
+    window = null
+    host.trigger({ kind: 'post', line: 'b' })
+    window = { webContents: { send } }
+    host.trigger({ kind: 'post', line: 'c' })
+    expect(send.mock.calls.map(([, event]) => (event as { seq: number }).seq)).toEqual([1, 3])
+  })
+
+  it('sc:getSnapshot answers the host snapshot with the seq of the last event sent before it', async () => {
+    host.posted.push('first')
+    host.trigger({ kind: 'post', line: 'first' })
+    host.trigger({ kind: 'voices', voices: [] })
+    const snapshot = (await handlers.get('sc:getSnapshot')?.(RENDERER)) as UiSnapshot
+    host.posted.push('second')
+    host.trigger({ kind: 'post', line: 'second' })
+
+    expect(snapshot.seq).toBe(2)
+    expect(snapshot.postLog).toEqual(['first'])
+    expect(snapshot.engine).toEqual({ activeEngine: 'fm' })
+    expect(host.snapshot).toHaveBeenCalledExactlyOnceWith(SNAPSHOT_POST_LINES)
+    // The one line posted after it comes as an event the snapshot doesn't hold.
+    expect(send.mock.calls.at(-1)?.[1]).toEqual({ kind: 'post', line: 'second', seq: 3 })
+  })
+
+  it('sc:getSnapshot answers seq 0 before any event', async () => {
+    const snapshot = (await handlers.get('sc:getSnapshot')?.(RENDERER)) as UiSnapshot
+    expect(snapshot.seq).toBe(0)
+  })
+
+  it('drops events while there is no window', () => {
+    window = null
+    expect(() => host.trigger({ kind: 'voices', voices: [] })).not.toThrow()
+    expect(send).not.toHaveBeenCalled()
+  })
+})
+
+describe('renderer notes (stuck-note safety when the renderer dies)', () => {
+  it('releases every source the renderer played notes on — and only those', async () => {
+    await fromRenderer({ op: 'noteOn', note: 60, velocity: 100, source: 'typing' })
+    await fromRenderer({ op: 'noteOn', note: 64, velocity: 90, source: 'midi:IAC Bus 1' })
+    await fromRenderer({ op: 'noteOn', note: 62, velocity: 100, source: 'typing' })
+    await fromRenderer({ op: 'noteOff', note: 60, source: 'typing' })
+    await fromRenderer({ op: 'select', engine: 'fm' })
+    // An MCP client's notes reach the host over the WS, never this channel: not released.
+    await rendererNotes.releaseAll()
+    expect(releasedSources()).toEqual(['typing', 'midi:IAC Bus 1'])
+  })
+
+  it('a source is the renderer’s from the moment its noteOn is sent, not once the host answers', async () => {
+    // A crash while the host is still on the command must not leave its note behind.
+    let answer = (_value: never) => {}
+    host.engine.mockImplementationOnce(
+      () =>
+        new Promise<never>((resolve) => {
+          answer = resolve
+        }),
+    )
+    const pending = fromRenderer({ op: 'noteOn', note: 60, velocity: 100, source: 'typing' })
+    await rendererNotes.releaseAll()
+    expect(releasedSources()).toEqual(['typing'])
+    answer({} as never)
+    await pending
+  })
+
+  it('a noteOff alone (no noteOn from the renderer) names no source', async () => {
+    await fromRenderer({ op: 'noteOff', note: 60, source: 'mcp' })
+    await fromRenderer({ op: 'releaseSource', source: 'midi:a' })
+    const sent = host.engine.mock.calls.length
+    await rendererNotes.releaseAll()
+    expect(releasedSources(sent)).toEqual([])
+  })
+
+  it('a note command the host refused names no source', async () => {
+    host.engine.mockImplementationOnce(async () => {
+      throw new Error('invalid command')
+    })
+    await expect(
+      fromRenderer({ op: 'noteOn', note: 600, velocity: 100, source: 'typing' }),
+    ).rejects.toThrow('invalid command')
+    await rendererNotes.releaseAll()
+    expect(releasedSources()).toEqual([])
+  })
+
+  it('one release that fails does not stop the others', async () => {
+    await fromRenderer({ op: 'noteOn', note: 60, velocity: 100, source: 'typing' })
+    await fromRenderer({ op: 'noteOn', note: 64, velocity: 90, source: 'midi:a' })
+    host.engine.mockImplementationOnce(async () => {
+      throw new Error('the instrument is disposed')
+    })
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await expect(rendererNotes.releaseAll()).resolves.toBeUndefined()
+    expect(releasedSources()).toEqual(['typing', 'midi:a'])
+    expect(errors).toHaveBeenCalledWith(expect.stringContaining('the instrument is disposed'))
+    errors.mockRestore()
+  })
+
+  it('releases each source once: a second call has nothing left to release', async () => {
+    await fromRenderer({ op: 'noteOn', note: 60, velocity: 100, source: 'typing' })
+    await rendererNotes.releaseAll()
+    await rendererNotes.releaseAll()
+    expect(releasedSources()).toEqual(['typing'])
+  })
+
+  /** The pedal and wheel commands the host was sent (from call `from` on), in order. */
+  const controls = (from = 0) =>
+    host.engine.mock.calls
+      .slice(from)
+      .map(([cmd]) => cmd as { op?: string })
+      .filter((cmd) => cmd.op === 'sustain' || cmd.op === 'bend')
+
+  it('lifts the pedal the renderer left down — after its notes are released (#29)', async () => {
+    await fromRenderer({ op: 'noteOn', note: 60, velocity: 100, source: 'midi:1' })
+    await fromRenderer({ op: 'sustain', on: true }, 'midi')
+    const sent = host.engine.mock.calls.length
+    await rendererNotes.releaseAll()
+    const after = host.engine.mock.calls.slice(sent).map(([cmd]) => cmd)
+    expect(after).toEqual([
+      { op: 'releaseSource', source: 'midi:1' },
+      { op: 'sustain', on: false },
+    ])
+  })
+
+  it('lifts the same pedal the renderer put down: its MIDI pedal is `midi` (#33 review, M1)', async () => {
+    await fromRenderer({ op: 'sustain', on: true, source: 'midi' }, 'midi')
+    const sent = host.engine.mock.calls.length
+    await rendererNotes.releaseAll()
+    expect(controls(sent)).toEqual([{ op: 'sustain', on: false, source: 'midi' }])
+  })
+
+  it('lifts each pedal the renderer left down, and none it lifted itself', async () => {
+    await fromRenderer({ op: 'sustain', on: true, source: 'midi' }, 'midi')
+    await fromRenderer({ op: 'sustain', on: true })
+    await fromRenderer({ op: 'sustain', on: true, source: 'other' })
+    await fromRenderer({ op: 'sustain', on: false, source: 'other' })
+    const sent = host.engine.mock.calls.length
+    await rendererNotes.releaseAll()
+    expect(controls(sent)).toEqual([
+      { op: 'sustain', on: false, source: 'midi' },
+      { op: 'sustain', on: false },
+    ])
+  })
+
+  it('centres a bend the renderer left off-centre', async () => {
+    await fromRenderer({ op: 'bend', value: -0.5 }, 'midi')
+    const sent = host.engine.mock.calls.length
+    await rendererNotes.releaseAll()
+    expect(controls(sent)).toEqual([{ op: 'bend', value: 0 }])
+  })
+
+  it('leaves the pedal and the wheel alone when the renderer let them go itself', async () => {
+    await fromRenderer({ op: 'sustain', on: true }, 'midi')
+    await fromRenderer({ op: 'sustain', on: false }, 'midi')
+    await fromRenderer({ op: 'bend', value: 1 }, 'midi')
+    await fromRenderer({ op: 'bend', value: 0 }, 'midi')
+    const sent = host.engine.mock.calls.length
+    await rendererNotes.releaseAll()
+    expect(controls(sent)).toEqual([])
+  })
+
+  it('an invalid pedal or wheel command leaves nothing to reset', async () => {
+    await fromRenderer({ op: 'sustain', on: 'yes' })
+    await fromRenderer({ op: 'bend', value: 7 })
+    const sent = host.engine.mock.calls.length
+    await rendererNotes.releaseAll()
+    expect(controls(sent)).toEqual([])
+  })
+
+  it('resets the pedal and the bend once: a second call has nothing left to reset', async () => {
+    await fromRenderer({ op: 'sustain', on: true }, 'midi')
+    await fromRenderer({ op: 'bend', value: 0.25 }, 'midi')
+    await rendererNotes.releaseAll()
+    const sent = host.engine.mock.calls.length
+    await rendererNotes.releaseAll()
+    expect(controls(sent)).toEqual([])
+  })
+
+  it('recoverWhenRendererGone releases them on render-process-gone, and on nothing else', () => {
+    const { contents, link } = recovering()
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    contents.emit('did-finish-load')
+    contents.emit('destroyed')
+    expect(link.releaseAll).not.toHaveBeenCalled()
+    contents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 11 })
+    expect(link.releaseAll).toHaveBeenCalledTimes(1)
+    expect(errors).toHaveBeenCalledWith(expect.stringContaining('crashed'))
+    errors.mockRestore()
+  })
+
+  it('recoverWhenRendererGone also releases on a reload or navigation of the main frame', () => {
+    // A reload (Cmd+R) with a note or the pedal down: the page's own hidden/
+    // unload releases may not reach main before teardown, and the new page
+    // starts believing the pedal is up — so main resets on the navigation.
+    const { contents, link } = recovering()
+    contents.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false })
+    contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true })
+    expect(link.releaseAll).not.toHaveBeenCalled()
+    contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+    expect(link.releaseAll).toHaveBeenCalledTimes(1)
+  })
+})
+
+/** A window's contents (an EventEmitter that can reload) under recoverWhenRendererGone. */
+function recovering(opts: { quitting?: () => boolean; destroyed?: boolean } = {}) {
+  const contents = Object.assign(new EventEmitter(), {
+    reload: vi.fn(),
+    isDestroyed: () => opts.destroyed ?? false,
+  })
+  const link = {
+    releaseAll: vi.fn(async () => {}),
+    rendererGone: vi.fn(),
+    rendererBack: vi.fn(),
+  }
+  let now = 0
+  const onGiveUp = vi.fn()
+  recoverWhenRendererGone(contents, link, {
+    quitting: opts.quitting ?? (() => false),
+    now: () => now,
+    onGiveUp,
+  })
+  const crash = (reason = 'crashed') =>
+    contents.emit('render-process-gone', {}, { reason, exitCode: 11 })
+  return {
+    contents,
+    link,
+    onGiveUp,
+    crash,
+    advance: (ms: number) => {
+      now += ms
+    },
+  }
+}
+
+describe('renderer-crash recovery (#23, #33)', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('a crashed renderer is sent nothing until its page loads again — events keep their seq', async () => {
+    host.trigger({ kind: 'post', line: 'before' })
+    rendererNotes.rendererGone()
+    host.trigger({ kind: 'post', line: 'to the dead frame' })
+    host.trigger({ kind: 'voices', voices: [] })
+    expect(send).toHaveBeenCalledTimes(1)
+    // The reloaded page's snapshot holds what it missed: seq 3.
+    const snapshot = (await handlers.get('sc:getSnapshot')?.(RENDERER)) as UiSnapshot
+    expect(snapshot.seq).toBe(3)
+    rendererNotes.rendererBack()
+    host.trigger({ kind: 'post', line: 'after' })
+    expect(send.mock.calls.map(([, event]) => (event as { seq: number }).seq)).toEqual([1, 4])
+  })
+
+  it('when the page is back, main logs what it held back from the dead frame and that it sent it nothing', () => {
+    const errors = vi.mocked(console.error)
+    rendererNotes.rendererGone()
+    host.trigger({ kind: 'post', line: 'to the dead frame' })
+    host.trigger({ kind: 'voices', voices: [] })
+    expect(send).not.toHaveBeenCalled()
+    rendererNotes.rendererBack()
+    expect(errors).toHaveBeenCalledWith(rendererBackLine({ heldBack: 2, sent: 0 }))
+    expect(rendererBackLine({ heldBack: 2, sent: 0 })).toBe(
+      "[usyn] the window's page is back: 2 events held back while its renderer was gone, 0 sent to it",
+    )
+    // A navigation with no crash before it logs nothing.
+    errors.mockClear()
+    rendererNotes.rendererBack()
+    expect(errors).not.toHaveBeenCalled()
+  })
+
+  it('on a crash: stops sending, releases its notes and reloads the window', () => {
+    const { contents, link, crash } = recovering()
+    crash()
+    expect(link.rendererGone).toHaveBeenCalledOnce()
+    expect(link.releaseAll).toHaveBeenCalledOnce()
+    expect(contents.reload).toHaveBeenCalledOnce()
+  })
+
+  it('sending resumes when the new page starts loading', () => {
+    const { contents, link, crash } = recovering()
+    crash()
+    expect(link.rendererBack).not.toHaveBeenCalled()
+    contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+    expect(link.rendererBack).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['a clean exit', { reason: 'clean-exit' }],
+    ['a quit in progress', { quitting: () => true }],
+    ['a destroyed window', { destroyed: true }],
+  ])('does not reload on %s', (_what, opts) => {
+    const { reason, ...rest } = opts as { reason?: string; quitting?: () => boolean }
+    const { contents, link, crash, onGiveUp } = recovering(rest as never)
+    crash(reason)
+    expect(link.releaseAll).toHaveBeenCalledOnce()
+    expect(contents.reload).not.toHaveBeenCalled()
+    expect(onGiveUp).not.toHaveBeenCalled()
+  })
+
+  it('a renderer that keeps crashing is not reloaded in a loop: past the limit it gives up and asks', () => {
+    const { contents, crash, onGiveUp, advance } = recovering()
+    crash()
+    advance(1_000)
+    crash()
+    advance(1_000)
+    crash()
+    expect(contents.reload).toHaveBeenCalledTimes(2)
+    expect(onGiveUp).toHaveBeenCalledOnce()
+    // A minute on, a crash is reloaded again.
+    advance(60_000)
+    crash()
+    expect(contents.reload).toHaveBeenCalledTimes(3)
+  })
+})
+
+describe("the display slot's scope (#38)", () => {
+  it('sc:scope watches only on a literal true; anything else unwatches', async () => {
+    const scope = handlers.get('sc:scope')
+    expect(scope).toBeDefined()
+    for (const [arg, on] of [
+      [true, true],
+      [false, false],
+      ['true', false],
+      [1, false],
+      [undefined, false],
+      [{ on: true }, false],
+    ] as const) {
+      host.watchScope.mockClear()
+      await scope?.(RENDERER, arg)
+      expect(host.watchScope).toHaveBeenCalledWith(on)
+    }
+  })
+
+  it('pushes scope frames to the window, sequenced like every event', () => {
+    const frame = { samples: new Float32Array([0.5, -0.5]), sampleRate: 48_000 }
+    host.trigger({ kind: 'scope', frame })
+    expect(send).toHaveBeenCalledWith(IPC_EVENT_CHANNEL, { kind: 'scope', frame, seq: 1 })
+  })
+
+  it('a gone renderer stops the scope it watched', async () => {
+    await rendererNotes.releaseAll()
+    expect(host.watchScope).toHaveBeenCalledWith(false)
+  })
+})

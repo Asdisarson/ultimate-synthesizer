@@ -5,7 +5,7 @@ import {
   numericArgs,
   type OscMessage,
 } from '../osc/types.js'
-import type { OscUdpPort } from '../osc/udp.js'
+import type { OscSender, OscUdpPort } from '../osc/udp.js'
 import { TypedEmitter } from '../util/typed-emitter.js'
 
 export interface ServerStatus {
@@ -17,6 +17,14 @@ export interface ServerStatus {
   readonly peakCpu: number
   readonly sampleRate: number
   readonly actualSampleRate: number
+}
+
+/** scsynth's `/b_info` for one buffer; an unallocated or freed buffer reports 0 frames. */
+export interface BufferInfo {
+  readonly bufnum: number
+  readonly frames: number
+  readonly channels: number
+  readonly sampleRate: number
 }
 
 export interface MeterFrame {
@@ -55,45 +63,78 @@ export function parseMeter(msg: DecodedMessage): MeterFrame {
 
 export const ADD_TO_HEAD = 0
 export const ADD_TO_TAIL = 1
+/** `/s_new` add action: right after the target node, in its group. */
+export const ADD_AFTER = 3
 /** The default group sclang creates inside the root node; sources belong here. */
 export const DEFAULT_GROUP = 1
 
 interface ScServerEvents {
   status: (status: ServerStatus) => void
   meter: (meter: MeterFrame) => void
+  /** `/n_end`: a node ended and was freed (needs `/notify 1`). After CmdPeriod its parent is −1. */
+  nodeEnd: (nodeId: number) => void
+  /** `/n_go`: a node was created and started (needs `/notify 1`); a `/s_new` that failed sends none. */
+  nodeGo: (nodeId: number) => void
 }
 
 /**
  * The direct-OSC fast path to scsynth: no interpreter in the loop, so a knob
  * twist is a single UDP datagram. Structural/compositional work goes through
  * sclang eval instead (see ScSession.eval).
+ *
+ * The session socket is reachable by any local process, so every listener here
+ * takes a packet only from the scsynth address it targets: a stranger's own
+ * socket can't pose as scsynth for status, meters (SendPeakRMS replies come
+ * from scsynth, not sclang), node notifications or request replies. That
+ * authenticates the sender, not the content — scsynth takes commands from any
+ * local process, so a stranger can make the real scsynth send meters or a
+ * /status.reply of its own numbers (a SendReply synth; README, Security notes).
+ * Once scsynth dies its port is anyone's: the session disposes this object on
+ * sclang's /usyn/serverdied, which also fails every request still in flight.
  */
 export class ScServer extends TypedEmitter<ScServerEvents> {
   #pollTimer: NodeJS.Timeout | null = null
   #lastStatus: ServerStatus | null = null
-  #meterListener: (packet: DecodedPacket) => void
+  #nextSyncId = 1
+  #notificationListener: (packet: DecodedPacket, from: OscSender) => void
+  /** Fails a request in flight; dispose() calls every one. */
+  #inFlight = new Set<(err: Error) => void>()
+  #disposed = false
 
   constructor(
     private readonly udp: OscUdpPort,
     private readonly target: { host: string; port: number },
   ) {
     super()
-    this.#meterListener = (packet) => {
-      if (isDecodedBundle(packet)) return
-      if (packet.address === '/usyn/meter') this.emit('meter', parseMeter(packet))
+    this.#notificationListener = (packet, from) => {
+      if (isDecodedBundle(packet) || !this.#fromServer(from)) return
+      if (packet.address === '/usyn/meter') {
+        this.emit('meter', parseMeter(packet))
+      } else if (packet.address === '/n_end' || packet.address === '/n_go') {
+        const nodeId = packet.args[0]?.value
+        if (typeof nodeId !== 'number') return
+        this.emit(packet.address === '/n_end' ? 'nodeEnd' : 'nodeGo', nodeId)
+      }
     }
-    udp.on('message', this.#meterListener)
+    udp.on('message', this.#notificationListener)
   }
 
-  /** Unsubscribe from the shared socket and stop polling — MUST be called when a
-   * server generation dies, or reboots stack duplicate listeners per crash. */
+  /** Unsubscribe from the shared socket, stop polling, fail every request in
+   * flight and send nothing more — MUST be called when a server generation
+   * dies, or reboots stack duplicate listeners per crash and a dead scsynth's
+   * port stays trusted. Handles captured earlier (SynthHandle, ParamCoalescer)
+   * keep this object; after dispose their datagrams are dropped here. */
   dispose(): void {
+    this.#disposed = true
     this.stopPolling()
-    this.udp.off('message', this.#meterListener)
+    this.udp.off('message', this.#notificationListener)
+    for (const fail of [...this.#inFlight]) fail(new Error('scsynth connection disposed'))
     this.removeAllListeners()
   }
 
+  /** Fire-and-forget; dropped once disposed (the old port may be anyone's). */
   send(msg: OscMessage): void {
+    if (this.#disposed) return
     this.udp.send(msg, this.target)
   }
 
@@ -104,22 +145,116 @@ export class ScServer extends TypedEmitter<ScServerEvents> {
     timeoutMs = 3000,
     match?: (reply: DecodedMessage) => boolean,
   ): Promise<DecodedMessage> {
-    return new Promise((resolve, reject) => {
-      const onMessage = (packet: DecodedPacket) => {
-        if (isDecodedBundle(packet)) return
-        if (packet.address !== replyAddress) return
-        if (match && !match(packet)) return
-        cleanup()
-        resolve(packet)
+    return this.#exchange(
+      msg,
+      timeoutMs,
+      `no ${replyAddress} reply within ${timeoutMs}ms`,
+      (reply) => (reply.address === replyAddress && (!match || match(reply)) ? { reply } : null),
+    )
+  }
+
+  /**
+   * An asynchronous buffer command, bufnum first (`/b_alloc`, `/b_gen`,
+   * `/b_free`, …): resolves on scsynth's `/done [address, bufnum]`, and
+   * rejects at once on its `/fail [address, reason, bufnum]` — or on a `/fail`
+   * for `address` that names no bufnum, which is how scsynth refuses a command
+   * it can't parse (e.g. an unknown `/b_gen` generator). `/done` and `/fail`
+   * go only to the sender, so only this socket's commands can match.
+   */
+  async bufferCommand(msg: OscMessage, timeoutMs = 10_000): Promise<void> {
+    const bufnum = msg.args[0]
+    if (typeof bufnum !== 'number' || !Number.isInteger(bufnum)) {
+      throw new Error(`${msg.address}: the first argument must be a bufnum`)
+    }
+    const command = `${msg.address} ${bufnum}`
+    await this.#exchange(msg, timeoutMs, `${command}: no /done within ${timeoutMs}ms`, (reply) => {
+      const [address, second, third] = reply.args.map((arg) => arg.value)
+      if (address !== msg.address) return null
+      if (reply.address === '/done' && second === bufnum) return { reply }
+      if (reply.address === '/fail' && (third === undefined || third === bufnum)) {
+        return { error: new Error(`${command} failed: ${String(second ?? '').trimEnd()}`) }
       }
-      const timer = setTimeout(() => {
+      return null
+    })
+  }
+
+  /** `/b_query` one buffer: scsynth's `/b_info [bufnum, frames, channels, sampleRate]` for it. */
+  async bufferInfo(bufnum: number, timeoutMs = 3000): Promise<BufferInfo> {
+    if (!Number.isInteger(bufnum)) throw new Error(`/b_query: ${bufnum} is not a bufnum`)
+    const reply = await this.request(
+      { address: '/b_query', args: [bufnum] },
+      '/b_info',
+      timeoutMs,
+      (r) => r.args[0]?.value === bufnum,
+    )
+    const [, frames = 0, channels = 0, sampleRate = 0] = numericArgs(reply)
+    return { bufnum, frames, channels, sampleRate }
+  }
+
+  /**
+   * `/b_getn` one range of a buffer: scsynth answers `/b_setn [bufnum, start,
+   * count, samples…]` between two blocks, so the range is read at one instant.
+   * scsynth sends it in one datagram (4096 floats measured fine on macOS).
+   */
+  async bufferGetn(
+    bufnum: number,
+    start: number,
+    count: number,
+    timeoutMs = 3000,
+  ): Promise<Float32Array> {
+    if (![bufnum, start, count].every(Number.isInteger) || count < 1) {
+      throw new Error(`/b_getn: bad range ${bufnum} ${start} ${count}`)
+    }
+    const reply = await this.request(
+      { address: '/b_getn', args: [bufnum, start, count] },
+      '/b_setn',
+      timeoutMs,
+      (r) => r.args[0]?.value === bufnum && r.args[1]?.value === start,
+    )
+    const args = reply.args
+    const got = args[2]?.value
+    if (got !== count || args.length !== count + 3) {
+      throw new Error(`/b_getn ${bufnum}: asked for ${count} samples, got ${String(got)}`)
+    }
+    const samples = new Float32Array(count)
+    for (let i = 0; i < count; i++) {
+      const value = args[i + 3]?.value
+      samples[i] = typeof value === 'number' ? value : Number.NaN
+    }
+    return samples
+  }
+
+  /**
+   * Send `msg` and settle on the first packet from scsynth that `settle` maps
+   * to a reply or an error (null = not ours, keep listening).
+   */
+  #exchange(
+    msg: OscMessage,
+    timeoutMs: number,
+    timeoutMessage: string,
+    settle: (packet: DecodedMessage) => { reply: DecodedMessage } | { error: Error } | null,
+  ): Promise<DecodedMessage> {
+    if (this.#disposed) return Promise.reject(new Error('scsynth connection disposed'))
+    return new Promise((resolve, reject) => {
+      const onMessage = (packet: DecodedPacket, from: OscSender) => {
+        if (isDecodedBundle(packet) || !this.#fromServer(from)) return
+        const outcome = settle(packet)
+        if (!outcome) return
         cleanup()
-        reject(new Error(`no ${replyAddress} reply within ${timeoutMs}ms`))
-      }, timeoutMs)
+        if ('error' in outcome) reject(outcome.error)
+        else resolve(outcome.reply)
+      }
+      const fail = (err: Error) => {
+        cleanup()
+        reject(err)
+      }
+      const timer = setTimeout(() => fail(new Error(timeoutMessage)), timeoutMs)
       const cleanup = () => {
         clearTimeout(timer)
         this.udp.off('message', onMessage)
+        this.#inFlight.delete(fail)
       }
+      this.#inFlight.add(fail)
       this.udp.on('message', onMessage)
       this.send(msg)
     })
@@ -132,6 +267,21 @@ export class ScServer extends TypedEmitter<ScServerEvents> {
       '/done',
       3000,
       (reply) => reply.args[0]?.value === '/notify',
+    )
+  }
+
+  /**
+   * `/sync` → `/synced`: resolves once scsynth has completed every asynchronous
+   * command it received before this one — from any client, including a
+   * `/d_recv` sclang sent before an eval reply (sc-reply-facts fact 3).
+   */
+  async sync(timeoutMs = 5000): Promise<void> {
+    const id = this.#nextSyncId++
+    await this.request(
+      { address: '/sync', args: [id] },
+      '/synced',
+      timeoutMs,
+      (reply) => reply.args[0]?.value === id,
     )
   }
 
@@ -173,7 +323,7 @@ export class ScServer extends TypedEmitter<ScServerEvents> {
   }
 
   startPolling(intervalMs = 500): void {
-    if (this.#pollTimer) return
+    if (this.#pollTimer || this.#disposed) return
     this.#pollTimer = setInterval(() => {
       this.status(intervalMs).then(
         (status) => this.emit('status', status),
@@ -190,5 +340,9 @@ export class ScServer extends TypedEmitter<ScServerEvents> {
       clearInterval(this.#pollTimer)
       this.#pollTimer = null
     }
+  }
+
+  #fromServer(from: OscSender): boolean {
+    return from.address === this.target.host && from.port === this.target.port
   }
 }

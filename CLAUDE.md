@@ -5,6 +5,17 @@ SuperCollider workstation: Electron app + MCP server sharing one live instrument
 `packages/sc-core`. sclang eval = universal path (100% of SC); direct OSC to scsynth =
 knob fast path. Full architecture rationale in README.md.
 
+Where things are:
+- Engines: `packages/sc-core/src/engines/`. `catalog.ts` holds the seven engines' params,
+  macros and 21 factory presets (README, Engines); `defs/*.ts` are the SynthDef bodies;
+  `rack.ts` plays them; `voice-manager.ts` does polyphony and stealing; `store.ts` writes
+  `state.json` / `presets.json`.
+- Node tree and ids: `sc-core/src/server/layout.ts` (groups) and `server/allocators.ts`
+  (node ids, bufnums). The tree is built by `~usynSpawnTree` in `sc-core/src/lang/bootstrap.ts`.
+- Musical typing and Web MIDI: `packages/app/src/renderer/src/input/` (README, Playing).
+- MCP tools: `packages/mcp/src/tools.ts` (`sc_*`, `app_*`) and `synth-tools.ts` (`synth_*`);
+  app mode vs headless is decided per call in `backend-manager.ts`.
+
 ## Hard rules
 - **No `console.log` in `packages/mcp`** — stdout is the MCP transport; log to stderr
   (`console.error`). Biome enforces this.
@@ -18,23 +29,109 @@ knob fast path. Full architecture rationale in README.md.
   protocol replies travel over OSC (see `sc-core/src/lang/bootstrap.ts` header).
 - Reply-driven handshakes only (`/status.reply`, `/done`, `/usyn/ready`) — never
   `setTimeout`-guessed readiness.
+  - The one sanctioned exception: the bootstrap polls `lsof`, the kernel's socket table,
+    until our own scsynth holds its port (`bootstrap.ts`, `~usynWatchOwnPort`, #40).
+    No OSC reply can say which process answers on a port, so nothing is sent there
+    before that. Readiness itself still waits on `/status.reply`. Don't copy the
+    pattern anywhere else.
+  - Not a readiness guess: the sample bank's 3 s `VOICE_START_TIMEOUT_MS`
+    (`engines/sample-bank.ts`). It waits for nothing; it only bounds how long a voice whose
+    `/n_go` never came keeps a replaced buffer from being freed. Started is still `/n_go`.
+- **Node's bufnums are 256–1023, from `BufnumAllocator` only** (`server/allocators.ts`,
+  `BUFNUM_BASE`). sclang is scsynth's client 0 of `maxLogins` 4, so its own allocator owns
+  0–255 (`Buffer.alloc`/`read` in eval'd code, `Server.record`). Never hard-code a bufnum.
+  The session keeps one set per scsynth (`ScSession.bufnums`, required on `RackPort`), and
+  each rack generation allocates in its own `view()` of it: never give a rack an allocator of
+  its own. Buffers survive CmdPeriod: a new set only for a new scsynth. Give a bufnum back
+  only after scsynth's `/done` for its `/b_free`. A rack that detaches from a running scsynth
+  frees every block it holds. README, Architecture notes.
+- **Engine nodes go in the constant groups of `server/layout.ts`** (ENGINES 999_990_000, one
+  child per engine), with ids from `allocators.ts`. Voice ids are never reused.
+- **Sustain is per source** (`engines/voice-manager.ts`, #29): a note-off sustains while
+  any source's pedal is down. MIDI's CC64 is the `midi` pedal, a WS `sustain` without a source
+  is `mcp` (`main/control-server.ts`), any other call without one is the default pedal. A new
+  input sends `sustain` with its own `source`, or a pedal-up elsewhere can lift its pedal.
+- **A param id is the SynthDef control name.** Never name a param after a reserved rack
+  control (`freq gate amp bend mod out pan buf tableBase numTables`, `RESERVED_CONTROLS`).
+- **Never multiply GrainBuf's rate by `BufRateScale`**: GrainBuf already applies the
+  buffer's sample rate (the #2 table was wrong; `defs/granular.ts`). PlayBuf does need it.
+- **Musical typing owns the keyboard.** Nothing may take focus on its own (the Code drawer
+  opens without focus), and a new control that takes letters must be a text field or sit
+  inside `[data-typing-zone]` (`input/use-musical-typing.ts`).
+- **Electron grants `midi` only, never `midiSysex`** (`main/permissions.ts`). Main needs
+  `--disable-features=BlockMidiByDefault` for that: with the feature on, plain MIDI is
+  requested as `midiSysex`.
+- **scsynth's files live in the audio dir only** (`<support dir>/audio/`, scsynth `-P`):
+  any local user can write any bytes there through scsynth's open port, so never put code
+  or config in it, and copy a file in before scsynth reads it (samples, incl. SC's bundled
+  `a11wlk01.wav`). README, Security notes.
 
 ## SC environment (this machine)
 - sclang: `/Applications/SuperCollider.app/Contents/MacOS/sclang` (3.14.1)
 - scsynth: `/Applications/SuperCollider.app/Contents/Resources/scsynth`
-- sclang is spawned with `-D` (skip user startup) + a generated minimal conf; `-a` would
-  break the class library (verified — standalone mode excludes it).
+- sclang is spawned with `-D` (daemon mode — it does NOT skip startup files, so sclang
+  gets its own HOME, `run/sclang-home`, emptied every boot, and no `XDG_CONFIG_HOME`,
+  `XDG_DATA_HOME`, `SC_PLUGIN_PATH` or `SC_SYNTHDEF_PATH`: SC reads the XDG ones before
+  HOME) + a generated conf that compiles SCClassLibrary only (`excludeDefaultPaths`: no
+  Extensions dirs, so no sc3-plugins classes); `-a` would break the class library
+  (verified — standalone mode excludes it).
+- scsynth loads UGen plugins from the install's core plugins dir only
+  (`ServerOptions.ugenPluginsPath` → `-U`, exclusive; `Contents/Resources/plugins`): no
+  sc3-plugins, nothing from either Extensions dir or `SC_PLUGIN_PATH`. Engines use core
+  UGens only (D4).
 - OSCdefs must be `.permanent_(true)` or CmdPeriod silently kills the control channel
   (this bug cost an hour — see bootstrap.ts).
+- Never boot scsynth with `Server.boot`/`waitForBoot`: its ping `/quit`s any scsynth
+  already answering on the port (another session's) and boots again. The bootstrap boots
+  its own scsynth without it and reports `/usyn/bootfailed` if that one ends first; the
+  session leases its scsynth port (`server/port-lease.ts`) so sessions never share one (#39).
+- Port leases: `~/Library/Caches/ultimate-synthesizer/port-leases`, one dir for every
+  session of the user, never moved by `USYN_APP_SUPPORT_DIR`, `TMPDIR` or `HOME` (#40). Tests
+  get their own (`tests/setup/test-port-lease-dir.ts`).
+- Run dirs: the app's is `<support dir>/run` (`control.json`, `session.lock`, `pids.json`);
+  each headless MCP server has its own `<support dir>/run-mcp-<pid>`, and an MCP server
+  deletes those of dead MCP servers at startup (`packages/mcp/src/run-dirs.ts`, #40). Engine
+  state, presets and `settings.json` sit in the support dir itself (README, Where state lives).
 
 ## Commands
 - `npm test` — unit suite, CI-safe, no SC
 - `npm run test:integration` — REAL SC: boots, makes sound briefly, records. Run before
   claiming any audio-path change works.
 - `npm run smoke` — MCP e2e (build first: `npm run build`)
+- `npm run smoke:app` — app e2e over CDP (build first); driving the app by hand: the `run-app`
+  skill (`.claude/skills/run-app/SKILL.md`)
 - `npm run lint` / `npm run typecheck`
 
 ## MCP dogfooding
 `.mcp.json` registers the built server for sessions in this repo. After changing mcp or
 sc-core: `npm run build:libs` before relying on the tools. `sc_play_and_capture` is the
-hear-what-you-make loop.
+hear-what-you-make loop for sclang code; `synth_play_notes` with `capture: true` is the one
+for the engines. With the app running, every tool relays through it (app mode) and the UI
+mirrors the `synth_*` tools; otherwise the server boots its own headless SC when a tool
+needs it. Headless, only `sc_boot`, `sc_eval`, `sc_set_volume`, `sc_record`,
+`sc_play_and_capture`, `synth_play_notes` and `synth_load_sample` boot SC. In app mode,
+`sc_boot`, `sc_eval`, `sc_record` and `sc_play_and_capture` boot the app's SC, while
+`synth_play_notes` and a `synth_load_sample` with a path fail while it is off. The server
+ends on stdin end/close, SIGINT/SIGTERM or a stdout EPIPE/ERR_STREAM_DESTROYED (exit 0), or
+on a crash (exit 1): either way it flushes the store and disposes SC first, under one 15 s
+deadline (`packages/mcp/src/process-exit.ts`), logging to stderr only. README, MCP.
+
+## Agent skills
+
+### Issue tracker
+
+Issues and wayfinder maps live in this repo's GitHub Issues (`gh` CLI). Multi-session work
+runs through a wayfinder map (label `wayfinder:map`) — orient to it before starting. Maps
+whose Notes say they "carry execution" hold build tickets with a per-ticket branch + gate
+lifecycle. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default five-role vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`,
+`ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `CONTEXT.md` + `docs/adr/` at the root, created lazily. Glossary so far:
+**engine** = one synthesis type (SynthDef(s) + param schema + presets); **instrument** = the
+whole live SC session. See `docs/agents/domain.md`.

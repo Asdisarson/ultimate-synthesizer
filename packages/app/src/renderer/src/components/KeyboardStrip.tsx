@@ -1,0 +1,166 @@
+/**
+ * The display-only keyboard strip (D3, #28): five octaves, lit notes from
+ * every source (held ones filled, sustained ones outlined), the computer key
+ * that plays each note in musical typing — labelled as the user's keyboard
+ * layout types it — a bar over the typing range, the typing octave, edge
+ * arrows for lit notes past either end, and the MIDI input. Keys are not
+ * clickable — playing happens on the computer keyboard or a MIDI controller.
+ */
+import { useMemo } from 'react'
+import { QWERTY_OCTAVE_MAX, QWERTY_OCTAVE_MIN } from '../../../shared/ipc-contract.js'
+import {
+  type EdgeNotes,
+  edgeNotes,
+  isBlackKey,
+  keyLabel,
+  litNotes,
+  pianoKeys,
+  typingLabels,
+} from '../lib/keyboard.js'
+import { noteName } from '../lib/param-display.js'
+import { layoutStore, midiHeldStore, typingHeldStore, useInstrument } from '../state/app-stores.js'
+import { keyboardNotesSelector } from '../state/instrument.js'
+import { useStore } from '../state/store.js'
+import { MidiIndicator } from './MidiIndicator.js'
+
+/** C2–C7: the 61 keys of a common controller. */
+const LOW = 36
+const HIGH = 96
+const KEYS = pianoKeys(LOW, HIGH)
+const WHITE_COUNT = KEYS.filter((key) => !key.black).length
+const BLACK_WIDTH = 0.62 // in white-key widths
+
+function whiteIndexOf(midi: number): number {
+  return KEYS.find((key) => key.midi === midi)?.x ?? 0
+}
+
+/** The window has one strip: one memoized selector for it. */
+const selectNotes = keyboardNotesSelector()
+const itself = <T,>(value: T): T => value
+
+/**
+ * The lit notes: the voices main reports — typing, MIDI, Claude — plus the
+ * keys typing and MIDI hold right now, so a key lights the moment it goes down.
+ */
+export function KeyboardStrip({
+  octave,
+  onOctave,
+}: {
+  octave: number
+  onOctave: (octave: number) => void
+}) {
+  const voiceNotes = useInstrument(selectNotes)
+  const typingHeld = useStore(typingHeldStore, itself)
+  const midiHeld = useStore(midiHeldStore, itself)
+  const layout = useStore(layoutStore, itself)
+  const { held, sustained } = useMemo(
+    () => litNotes(voiceNotes, [...new Set([...typingHeld, ...midiHeld])]),
+    [voiceNotes, typingHeld, midiHeld],
+  )
+  const edges = useMemo(() => edgeNotes({ held, sustained }, LOW, HIGH), [held, sustained])
+  const labels = useMemo(() => typingLabels(octave, layout), [octave, layout])
+  const downKey = keyLabel('KeyZ', layout)
+  const upKey = keyLabel('KeyX', layout)
+  const typingLow = (octave + 1) * 12
+  const typingHigh = typingLow + 16
+  // The typing range as a bar over the keys, clipped to the drawn range.
+  const rangeFrom = whiteIndexOf(Math.max(LOW, typingLow))
+  const rangeTo = whiteIndexOf(Math.min(HIGH, isBlackKey(typingHigh) ? typingHigh - 1 : typingHigh))
+  const showRange = typingHigh >= LOW && typingLow <= HIGH
+
+  return (
+    <section className="keyboard-strip" aria-label="Keyboard">
+      <div className="kb-side">
+        <span className="kb-caption">Octave</span>
+        <div className="stepper">
+          <button
+            type="button"
+            className="stepper-button"
+            aria-label={`Octave down (${downKey})`}
+            disabled={octave <= QWERTY_OCTAVE_MIN}
+            onClick={() => onOctave(octave - 1)}
+          >
+            −
+          </button>
+          <span
+            className="stepper-value"
+            title={`The ${keyLabel('KeyA', layout)} key plays this note`}
+          >
+            {noteName(typingLow)}
+          </span>
+          <button
+            type="button"
+            className="stepper-button"
+            aria-label={`Octave up (${upKey})`}
+            disabled={octave >= QWERTY_OCTAVE_MAX}
+            onClick={() => onOctave(octave + 1)}
+          >
+            +
+          </button>
+        </div>
+      </div>
+
+      <div className="kb-keys" aria-hidden="true">
+        {showRange && (
+          <span
+            className="kb-range"
+            style={{
+              left: `${(rangeFrom / WHITE_COUNT) * 100}%`,
+              width: `${((rangeTo - rangeFrom + 1) / WHITE_COUNT) * 100}%`,
+            }}
+          />
+        )}
+        <EdgeArrow side="below" edge={edges.below} />
+        <div className="kb-bed">
+          {KEYS.map((key) => {
+            const state = held.includes(key.midi)
+              ? 'held'
+              : sustained.includes(key.midi)
+                ? 'sustained'
+                : undefined
+            const left = key.black ? key.x - BLACK_WIDTH / 2 : key.x
+            const label = labels.get(key.midi)
+            const isC = key.midi % 12 === 0
+            return (
+              <span
+                key={key.midi}
+                className={key.black ? 'key key-black' : 'key key-white'}
+                data-midi={key.midi}
+                data-state={state}
+                style={{
+                  left: `${(left / WHITE_COUNT) * 100}%`,
+                  width: `${((key.black ? BLACK_WIDTH : 1) / WHITE_COUNT) * 100}%`,
+                }}
+              >
+                {label && <span className="key-letter">{label}</span>}
+                {isC && <span className="key-octave">{noteName(key.midi)}</span>}
+              </span>
+            )
+          })}
+        </div>
+        <EdgeArrow side="above" edge={edges.above} />
+      </div>
+
+      <div className="kb-side kb-side-end">
+        <span className="kb-caption">MIDI</span>
+        <MidiIndicator />
+      </div>
+    </section>
+  )
+}
+
+/** A lit note past one end of the strip: an arrow beside that end, styled like its key would be. */
+function EdgeArrow({ side, edge }: { side: 'below' | 'above'; edge: EdgeNotes | null }) {
+  if (!edge) return null
+  const names = edge.notes.map(noteName).join(', ')
+  return (
+    <span
+      className={`kb-edge kb-edge-${side}`}
+      data-state={edge.state}
+      data-notes={edge.notes.join(' ')}
+      title={side === 'below' ? `Below C2: ${names}` : `Above C7: ${names}`}
+    >
+      {side === 'below' ? '◀' : '▶'}
+    </span>
+  )
+}

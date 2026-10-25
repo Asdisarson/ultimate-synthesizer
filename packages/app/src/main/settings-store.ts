@@ -1,0 +1,111 @@
+import { join } from 'node:path'
+import { type DebouncedJsonWriter, type JsonLoadOutcome, openJsonFile } from '@usyn/sc-core'
+import { z } from 'zod'
+import {
+  type AppSettings,
+  QWERTY_OCTAVE_DEFAULT,
+  QWERTY_OCTAVE_MAX,
+  QWERTY_OCTAVE_MIN,
+} from '../shared/ipc-contract.js'
+import { resolveAppEnv } from './app-paths.js'
+
+const fields = {
+  autoBoot: z.boolean(),
+  midiInput: z.string().min(1).nullable(),
+  qwertyOctave: z.number().int().min(QWERTY_OCTAVE_MIN).max(QWERTY_OCTAVE_MAX),
+}
+
+/** On disk: a field an older file lacks takes its default; a wrong value sets the file aside. */
+const settingsSchema: z.ZodType<AppSettings> = z.object({
+  version: z.literal(1),
+  autoBoot: fields.autoBoot.default(true),
+  midiInput: fields.midiInput.default(null),
+  qwertyOctave: fields.qwertyOctave.default(QWERTY_OCTAVE_DEFAULT),
+})
+
+/**
+ * Over IPC the renderer is untrusted: only known fields, each absent or fully valid.
+ * Not `.partial()` — that admits a key present as `undefined` (structured clone keeps
+ * it), and merging one would blank the field in memory and drop it from disk.
+ */
+const patchSchema = z.strictObject({
+  autoBoot: fields.autoBoot.exactOptional(),
+  midiInput: fields.midiInput.exactOptional(),
+  qwertyOctave: fields.qwertyOctave.exactOptional(),
+})
+
+function defaultSettings(): AppSettings {
+  return { version: 1, autoBoot: true, midiInput: null, qwertyOctave: QWERTY_OCTAVE_DEFAULT }
+}
+
+/**
+ * `settings.json` in the instance's support dir — `USYN_APP_SUPPORT_DIR` moves it
+ * (hermetic runs). app-paths.ts is the one parser of that variable.
+ */
+export function settingsPath(env: NodeJS.ProcessEnv = process.env): string {
+  return join(resolveAppEnv(env).supportDir, 'settings.json')
+}
+
+/**
+ * Boot SC at launch? The setting, unless `USYN_NO_AUTOBOOT=1|true` keeps a scripted
+ * run silent — the veto is app-paths.ts's `autoBoot`, so there is one parser of it.
+ */
+export function autoBootEnabled(
+  settings: AppSettings,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return settings.autoBoot && resolveAppEnv(env).autoBoot
+}
+
+/**
+ * The app's persisted preferences, owned by main. Reads are synchronous from
+ * memory; updates are validated, applied at once and written debounced and
+ * atomically — `flush()` on quit makes the last change durable, or rejects.
+ * A settings file the load could not read (or could not set aside) is never
+ * overwritten: the store is then read-only for the session (see openJsonFile).
+ */
+export class SettingsStore {
+  /** What loading found — main reports a set-aside or unreadable file. */
+  readonly loadOutcome: JsonLoadOutcome
+  #settings: AppSettings
+  readonly #writer: DebouncedJsonWriter
+
+  private constructor(
+    settings: AppSettings,
+    loadOutcome: JsonLoadOutcome,
+    writer: DebouncedJsonWriter,
+  ) {
+    this.#settings = settings
+    this.loadOutcome = loadOutcome
+    this.#writer = writer
+  }
+
+  static async open(path: string): Promise<SettingsStore> {
+    const { value, outcome, writer } = await openJsonFile(path, settingsSchema, defaultSettings)
+    return new SettingsStore(value, outcome, writer)
+  }
+
+  /** True when changes apply in memory but are never written (the file was left unread). */
+  get readOnly(): boolean {
+    return this.#writer.readOnly
+  }
+
+  get(): AppSettings {
+    return this.#settings
+  }
+
+  /**
+   * Apply a partial change; throws (changing nothing) unless every field present is
+   * valid — a field sent as `undefined` is invalid, not "unchanged".
+   */
+  update(patch: unknown): AppSettings {
+    const changes = patchSchema.parse(patch)
+    this.#settings = { ...this.#settings, ...changes }
+    this.#writer.save(this.#settings)
+    return this.#settings
+  }
+
+  flush(): Promise<void> {
+    return this.#writer.flush()
+  }
+}

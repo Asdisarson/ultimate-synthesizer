@@ -1,5 +1,30 @@
-export { analyzeWavData, analyzeWavFile, type WavAnalysis } from './audio/analyze.js'
-export { decodeWav, type WavData } from './audio/wav.js'
+export {
+  type AnalyzeOptions,
+  analyzeWavData,
+  analyzeWavFile,
+  type WavAnalysis,
+} from './audio/analyze.js'
+export {
+  type FrameSpectrum,
+  frameRms,
+  frameSpectrum,
+  peakFrequency,
+  SCOPE_FRAMES,
+  type ScopeFrame,
+  SPECTRUM_FLOOR_DB,
+  unrollRing,
+} from './audio/scope-dsp.js'
+export {
+  type ByteSource,
+  bytesSource,
+  MAX_SAMPLE_SECONDS,
+  probeSoundFile,
+  type SoundFileFormat,
+  type SoundFileInfo,
+  SoundFileProbeError,
+} from './audio/sound-file.js'
+export { analyzeSpectrum, type SpectralSummary, type SpectrumOptions } from './audio/spectrum.js'
+export { decodeWav, encodeWav16, sineWav, type WavData } from './audio/wav.js'
 export {
   type ControlLockfile,
   lockfilePath,
@@ -9,6 +34,76 @@ export {
   removeLockfile,
   writeLockfile,
 } from './discovery/lockfile.js'
+export {
+  CAPTURE_MARGIN_SECONDS,
+  CAPTURE_TAIL_MAX_SECONDS,
+  type PhraseNote,
+} from './engines/capture.js'
+export { KNOB_WINDOW_MS, ParamCoalescer } from './engines/param-coalescer.js'
+export {
+  type EngineInstaller,
+  EngineRack,
+  type EngineRackEvents,
+  type EngineRackOptions,
+  type EngineResult,
+  type InstallContext,
+  isPreparing,
+  MAX_VOICE_AMP,
+  midiToFreq,
+  type PlayedPhrase,
+  RACK_EVENT_WINDOW_MS,
+  type RackPort,
+  type RackSnapshot,
+  type RackState,
+  type RackVoice,
+  type StoredSample,
+  velocityToAmp,
+} from './engines/rack.js'
+export {
+  type LoadedSample,
+  SAMPLE_LOAD_TIMEOUT_MS,
+  SampleBank,
+  type SampleBankOptions,
+  type SamplePort,
+} from './engines/sample-bank.js'
+export {
+  DEFAULT_SAMPLE_PATH,
+  defaultSamplePath,
+  type ImportedSample,
+  importSample,
+  MAX_SAMPLE_BYTES,
+  probeFile,
+  REAP_GRACE_MS,
+  reapSamples,
+  SAMPLES_DIR,
+} from './engines/samples.js'
+export {
+  EngineStore,
+  type EngineStoreLoadOutcome,
+  type EngineStoreOptions,
+  MAX_SAMPLE_PATH,
+  PRESETS_FILE,
+  STATE_FILE,
+} from './engines/store.js'
+export type { SynthDefFailure } from './engines/synthdefs.js'
+export {
+  type NodeIdSource,
+  RELEASE_GATE,
+  STEAL_GATE,
+  type VoiceInfo,
+  type VoiceIntent,
+  VoiceManager,
+  type VoiceManagerOptions,
+  VoiceRouter,
+  type VoiceRouterOptions,
+  type VoiceState,
+} from './engines/voice-manager.js'
+export {
+  WAVETABLE_FRAMES,
+  WAVETABLES,
+  type Wavetable,
+  wavetableInstaller,
+} from './engines/wavetables.js'
 export { findSclang } from './find-sc.js'
 export { type EvalResult, escapeScString } from './lang/eval-protocol.js'
 export { PostBuffer } from './lang/post-buffer.js'
@@ -37,11 +132,24 @@ export {
   type TaggedOscArg,
   TIMETAG_IMMEDIATE,
 } from './osc/types.js'
-export { OscUdpPort } from './osc/udp.js'
-export { BlockAllocator, createNodeIdAllocator, NODE_ID_BASE } from './server/allocators.js'
+export { OscDecodeError, OscUdpPort } from './osc/udp.js'
 export {
+  BlockAllocator,
+  BUFNUM_BASE,
+  BUFNUM_MAX,
+  BufnumAllocator,
+  createNodeIdAllocator,
+  createVoiceNodeIdAllocator,
+  MonotonicAllocator,
+  NODE_ID_BASE,
+  VOICE_NODE_ID_BASE,
+} from './server/allocators.js'
+export { ENGINES_GROUP, engineGroupId, engineGroupIds, SCOPE_TAP_NODE } from './server/layout.js'
+export {
+  ADD_AFTER,
   ADD_TO_HEAD,
   ADD_TO_TAIL,
+  type BufferInfo,
   DEFAULT_GROUP,
   type MeterFrame,
   parseMeter,
@@ -50,13 +158,36 @@ export {
   type ServerStatus,
 } from './server/sc-server.js'
 export {
+  SCOPE_POLL_MS,
+  SCOPE_REPLY_TIMEOUT_MS,
+  SCOPE_TAP_DEF,
+  type ScopeClock,
+  ScopeTap,
+  type ScopeTapEvents,
+  type ScopeTapOptions,
+} from './server/scope-tap.js'
+export {
   defaultAppSupportDir,
+  defaultStateDir,
   isPidAlive,
+  processStartMs,
   type RecordingResult,
+  type RecordOptions,
+  reapRunDir,
   ScSession,
   type ScSessionEvents,
   type ScSessionOptions,
   type SessionState,
   type SynthHandle,
 } from './session.js'
+export {
+  DebouncedJsonWriter,
+  type DebouncedJsonWriterOptions,
+  type JsonFileHandle,
+  type JsonLoadOutcome,
+  type JsonLoadResult,
+  openJsonFile,
+  readJsonFile,
+  writeJsonFileAtomic,
+} from './util/json-file.js'
 export { TypedEmitter } from './util/typed-emitter.js'

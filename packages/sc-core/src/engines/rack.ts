@@ -1,0 +1,1053 @@
+import { basename } from 'node:path'
+import type { OscMessage } from '../osc/types.js'
+import { BufnumAllocator } from '../server/allocators.js'
+import { engineGroupId } from '../server/layout.js'
+import { ADD_TO_TAIL, type BufferInfo } from '../server/sc-server.js'
+import type { RecordingResult, RecordOptions, ScSessionEvents, SessionState } from '../session.js'
+import { TypedEmitter } from '../util/typed-emitter.js'
+import {
+  captureSeconds,
+  type PhraseNote,
+  type PhrasePlayback,
+  phraseEvents,
+  phraseSeconds,
+  playPhrase,
+} from './capture.js'
+import {
+  clampParam,
+  ENGINE_IDS,
+  ENGINES,
+  type EngineDef,
+  type EngineId,
+  getEngine,
+  synthDefFor,
+  synthDefNames,
+} from './catalog.js'
+import { type EngineCommand, type EngineCommandInput, engineCommandSchema } from './commands.js'
+import { ParamCoalescer } from './param-coalescer.js'
+import type { PresetListing, PresetStatus } from './presets.js'
+import { type LoadedSample, SampleBank, type SampleBankOptions } from './sample-bank.js'
+import { DEFAULT_SAMPLE_PATH } from './samples.js'
+import { EngineStore } from './store.js'
+import { engineSynthDefs, type SynthDefFailure } from './synthdefs.js'
+import {
+  type NodeIdSource,
+  type VoiceInfo,
+  type VoiceIntent,
+  VoiceRouter,
+} from './voice-manager.js'
+import { wavetableInstaller } from './wavetables.js'
+
+/** A `playNotes` command as a sender writes it (velocity optional, default 100). */
+type PlayNotesCommand = Extract<EngineCommandInput, { op: 'playNotes' }>
+
+/** Full velocity (127) plays at this amp — headroom so a chord stays out of the master limiter. */
+export const MAX_VOICE_AMP = 0.3
+/** `state` / `voices` events go out at most 30 times a second (leading edge, then trailing). */
+export const RACK_EVENT_WINDOW_MS = Math.ceil(1000 / 30)
+
+/**
+ * Whether an engine's `unavailable` reason is one that clears by itself: the
+ * live generation is still building what the engine needs (`installing
+ * wavetables…`, `loading its sample…` — every such reason ends in `…`). A
+ * failure, or SC being off, is not preparing.
+ */
+export function isPreparing(reason: string | null | undefined): boolean {
+  return typeof reason === 'string' && reason.endsWith('…')
+}
+
+/** MIDI velocity 1–127 → the voice's `amp`, linear up to MAX_VOICE_AMP. */
+export function velocityToAmp(velocity: number): number {
+  return (MAX_VOICE_AMP * velocity) / 127
+}
+
+/** Equal temperament, A4 (69) = 440 Hz. */
+export function midiToFreq(note: number): number {
+  return 440 * 2 ** ((note - 69) / 12)
+}
+
+/**
+ * The slice of ScSession the rack drives (ScSession satisfies it; unit tests
+ * use a FakePort). Sends go over the direct OSC fast path to scsynth.
+ */
+export interface RackPort {
+  readonly state: SessionState
+  /** SynthDefs this boot could not install. */
+  readonly synthDefFailures: readonly SynthDefFailure[]
+  on<K extends keyof ScSessionEvents & string>(event: K, listener: ScSessionEvents[K]): unknown
+  off<K extends keyof ScSessionEvents & string>(event: K, listener: ScSessionEvents[K]): unknown
+  sNew(
+    def: string,
+    nodeId: number,
+    addAction: number,
+    targetId: number,
+    params?: Record<string, number>,
+  ): void
+  nSet(nodeId: number, params: Record<string, number>): void
+  nFree(nodeId: number): void
+  /** The node tree's `usyn-master`; null until the session knows it. */
+  readonly masterNodeId: number | null
+  record(opts: RecordOptions): Promise<RecordingResult>
+  /** An async buffer command (bufnum first): resolves on scsynth's `/done`, rejects on its `/fail`. */
+  bufferCommand(msg: OscMessage, timeoutMs?: number): Promise<void>
+  /** `/b_query` one buffer (0 frames: unallocated or freed). */
+  bufferInfo(bufnum: number, timeoutMs?: number): Promise<BufferInfo>
+  /** `/b_getn` one range of a buffer: its samples, from scsynth's `/b_setn`. */
+  bufferGetn(
+    bufnum: number,
+    start: number,
+    count: number,
+    timeoutMs?: number,
+  ): Promise<Float32Array>
+  /** scsynth's only file dir (`-P`): samples are copied in here before scsynth reads them. */
+  readonly audioDir: string
+  /** SuperCollider's resource dir (the default sample's home), known once the session is ready. */
+  readonly resourceDir: string | null
+  /**
+   * The bufnums of the scsynth running now, kept by the session (one set per
+   * scsynth): each rack generation allocates in a view of it, so a rack that
+   * attaches after another left can't take a buffer still occupied. Required
+   * (#33 review, L5): a port without them would leave the rack its own set.
+   */
+  readonly bufnums: BufnumAllocator
+}
+
+export interface InstallContext {
+  /** The generation's session (an installer that only builds buffers needs `bufferCommand` alone). */
+  readonly port: RackPort
+  /**
+   * This generation's bufnums (256–1023), fresh for every new scsynth; a view
+   * of the session's set, so what is still held when the rack leaves a
+   * running scsynth can be freed (detach).
+   */
+  readonly bufnums: BufnumAllocator
+  /**
+   * Aborted when this generation ends (a new scsynth, or the rack leaving the
+   * session): the installer must stop sending, since the same session may
+   * already be running the next generation's install on the same bufnums.
+   */
+  readonly signal: AbortSignal
+}
+
+/**
+ * Per-generation setup an engine needs before it can sound — e.g. the
+ * wavetable set, which lives in server buffers: a new scsynth has none, while
+ * CmdPeriod keeps them. Runs once per scsynth generation, after the session is
+ * ready; its engines stay unplayable until it resolves.
+ */
+export interface EngineInstaller {
+  readonly name: string
+  readonly engines: readonly EngineId[]
+  /** Resolves with reserved controls (e.g. `tableBase`) every new voice of `engines` gets. */
+  install(ctx: InstallContext): Promise<Readonly<Record<string, number>> | undefined>
+}
+
+export interface EngineRackOptions {
+  /** Per-generation setup. Default: the wavetable set (wavetables.ts). */
+  readonly installers?: readonly EngineInstaller[]
+  /** SynthDefs the session installs at boot. Default: every def with a body (synthdefs.ts). */
+  readonly synthDefs?: readonly string[]
+  readonly nodeIds?: NodeIdSource
+  /**
+   * Where the active engine, each engine's params and the user presets
+   * persist. The rack starts from it and writes every change through, so only
+   * the rack may change it (one store per rack). Other processes may have
+   * stores open on the same dir; the store merges each write into theirs
+   * (see store.ts). The rack never disposes it: the owner disposes the rack,
+   * then `await store.dispose()` (which flushes).
+   * Default: an in-memory store (nothing persists).
+   */
+  readonly store?: EngineStore
+  /** Sample loading (sample-bank.ts). */
+  readonly samples?: SampleBankOptions
+}
+
+/** Everything the rack holds except its voices — what a UI mirrors. */
+export interface RackState {
+  readonly activeEngine: EngineId
+  readonly params: Readonly<Record<EngineId, Readonly<Record<string, number>>>>
+  /** Pitch wheel, normalized −1..1 (× the engine's `bendRange` semitones). */
+  readonly bend: number
+  /** Mod wheel 0..1, applied inside each SynthDef to its macro target. */
+  readonly mod: number
+  /** Whether any source's sustain pedal is down (#29). */
+  readonly sustain: boolean
+  /** Why each engine that can't sound right now can't; an engine absent here is playable. */
+  readonly unavailable: Readonly<Partial<Record<EngineId, string>>>
+  /** Each engine's current preset and whether its knobs have moved off it. */
+  readonly presets: Readonly<Record<EngineId, PresetStatus>>
+  /**
+   * Each engine's user preset names, in the order first saved — as the store
+   * last read them, so a save or delete from anywhere (UI, MCP) shows.
+   */
+  readonly userPresets: Readonly<Record<EngineId, readonly string[]>>
+  /** The sample each sample engine plays in the live scsynth generation (none while SC is off). */
+  readonly samples: Readonly<Partial<Record<EngineId, LoadedSample>>>
+  /**
+   * The sample each sample engine remembers — what the next boot loads — with
+   * SC off too, so a UI can name it before anything plays.
+   */
+  readonly storedSamples: Readonly<Partial<Record<EngineId, StoredSample>>>
+}
+
+/** A sample engine's remembered sample. */
+export interface StoredSample {
+  /** The file the user picked; null = SuperCollider's bundled default. */
+  readonly path: string | null
+  /** Its file name, for display. */
+  readonly name: string
+}
+
+const DEFAULT_SAMPLE_NAME = DEFAULT_SAMPLE_PATH[DEFAULT_SAMPLE_PATH.length - 1] as string
+const SAMPLE_ENGINES = ENGINES.filter((engine) => engine.needs.includes('sample')).map(
+  (engine) => engine.id,
+)
+
+export interface RackVoice extends VoiceInfo {
+  readonly engine: EngineId
+}
+
+export interface RackSnapshot extends RackState {
+  readonly voices: readonly RackVoice[]
+}
+
+export interface PlayedPhrase {
+  readonly engine: EngineId
+  readonly notes: number
+  /** From the phrase start to its last note-off. */
+  readonly seconds: number
+  /** With `capture`: the recording of the phrase and its release tail, analyzed. */
+  readonly recording?: RecordingResult
+}
+
+export interface EngineResult {
+  readonly state: RackSnapshot
+  /** `list`: the engine catalog. */
+  readonly engines?: readonly EngineDef[]
+  /** `playNotes`: what was played (and heard). */
+  readonly played?: PlayedPhrase
+  /** `presets`: the engine's presets after the action. */
+  readonly presets?: PresetListing
+  /** `loadSample`: the sample the engine now plays (none for a back-to-default with SC off). */
+  readonly sample?: LoadedSample
+}
+
+export interface EngineRackEvents {
+  state: (state: RackState) => void
+  /** The full current voice set (self-healing: a missed event loses nothing). */
+  voices: (voices: readonly RackVoice[]) => void
+}
+
+/** Leading edge at once, then at most one trailing call per window. */
+class Throttle {
+  #timer: NodeJS.Timeout | null = null
+  #dirty = false
+
+  constructor(
+    private readonly fire: () => void,
+    private readonly windowMs: number,
+  ) {}
+
+  request(): void {
+    if (this.#timer !== null) {
+      this.#dirty = true
+      return
+    }
+    this.fire()
+    this.#open()
+  }
+
+  dispose(): void {
+    if (this.#timer !== null) clearTimeout(this.#timer)
+    this.#timer = null
+    this.#dirty = false
+  }
+
+  #open(): void {
+    this.#timer = setTimeout(() => this.#close(), this.windowMs)
+    this.#timer.unref()
+  }
+
+  #close(): void {
+    this.#timer = null
+    if (!this.#dirty) return
+    this.#dirty = false
+    this.fire()
+    this.#open()
+  }
+}
+
+type InstallerStatus =
+  | { readonly kind: 'running' }
+  | { readonly kind: 'failed'; readonly error: string }
+
+/**
+ * The instrument's engine state and voices — the one place note and knob
+ * commands become voices on the server.
+ *
+ * The rack outlives sessions: its owner (InstrumentHost in the app, the
+ * headless session holder in MCP) keeps one rack and `attach`es each session
+ * it boots. Knobs, engine choice, wheels and the pedal work while SC is off;
+ * notes need a ready session. Every new scsynth generation, and every
+ * CmdPeriod (Panic), starts with all the pedals up; so does a source let go
+ * (`releaseSource`) with its own. Engine groups hold no state, so nothing is
+ * pushed at boot: every voice spawns with the rack's full current params, and
+ * a knob `/n_set`s its engine group to retune the voices already sounding.
+ *
+ * Engine choice and knobs persist through the rack's EngineStore (`state.json`,
+ * with user presets in `presets.json`): a new rack starts where the last one
+ * left off, and the `presets` op lists, loads, saves and deletes presets.
+ * The wheels and the pedal are performance gestures and never persist.
+ *
+ * Voices end only by `/n_end` (Panic/CmdPeriod included). Releases go out the
+ * moment they happen, however soon after the spawn: a note-off in the same
+ * tick as its note-on (a tap, a 1 ms `playNotes` note) reaches scsynth before
+ * the synth's first block, and every engine SynthDef's gate latch
+ * (synthdefs.ts, GATE_LATCH) still opens and then releases its envelope, so
+ * that voice frees and sends its `/n_end` like any other. A new scsynth
+ * generation — the session leaving `ready`, as on a crash-reboot — sends no
+ * `/n_end` for the old nodes, so the rack forgets them itself, and runs the
+ * per-generation installers again once the session is back. Leaving a session
+ * that is still ready (`detach`, `dispose`, or `attach` to another) releases
+ * its held and sustained voices first, then forgets them.
+ *
+ * Sample engines (needs `sample`) play a buffer the rack's SampleBank loads
+ * each generation: the sample the store remembers, else SuperCollider's
+ * bundled a11wlk01.wav, always from a copy in the session's audio dir
+ * (samples.ts). `loadSample` swaps it: new voices read the new buffer, the old
+ * one is freed when the last voice reading it ends; a refused or failed load
+ * leaves the current sample playing. The engine is unavailable until its
+ * first sample of the generation has loaded.
+ *
+ * Known limit: a note started in the instant between CmdPeriod freeing the
+ * tree and ServerTree rebuilding it targets a missing group; scsynth `/fail`s
+ * the `/s_new` (with no node id), so that voice is tracked until the next
+ * generation without ever sounding.
+ */
+export class EngineRack extends TypedEmitter<EngineRackEvents> {
+  #port: RackPort | null = null
+  /** A ready scsynth generation the rack is playing on. */
+  #live = false
+  /** Bumped whenever a generation starts or ends — async work from an older one is dropped. */
+  #generation = 0
+  #disposed = false
+
+  #active: EngineId = 'subtractive'
+  #params: Record<EngineId, Record<string, number>>
+  #bend = 0
+  #mod = 0
+
+  readonly #store: EngineStore
+  readonly #router: VoiceRouter
+  readonly #installers: readonly EngineInstaller[]
+  readonly #installedDefs: ReadonlySet<string>
+  readonly #samples: SampleBank
+  /**
+   * Per engine, bumped by every user or preset sample load before it queues. A
+   * fallback or revert decided earlier must not overwrite (or forget) a sample
+   * picked since — loads run one by one, so the newer one is already in line.
+   */
+  readonly #sampleIntent = new Map<EngineId, number>()
+  #defFailures = new Map<string, string>()
+  #installerStatus = new Map<EngineInstaller, InstallerStatus>()
+  #voiceControls = new Map<EngineId, Readonly<Record<string, number>>>()
+  #bufnums = new BufnumAllocator()
+  /** The live generation's installs; aborted the moment it ends. */
+  #installs = new AbortController()
+  #coalescers = new Map<EngineId, ParamCoalescer>()
+  #phrases = new Set<PhrasePlayback>()
+  #phraseCount = 0
+  readonly #stateEvents: Throttle
+  readonly #voiceEvents: Throttle
+
+  constructor(opts: EngineRackOptions = {}) {
+    super()
+    this.#store = opts.store ?? EngineStore.inMemory()
+    this.#active = this.#store.activeEngine
+    this.#params = Object.fromEntries(
+      ENGINES.map((engine) => [engine.id, this.#store.params(engine.id)]),
+    ) as Record<EngineId, Record<string, number>>
+    this.#router = new VoiceRouter({
+      maxVoices: Object.fromEntries(ENGINES.map((engine) => [engine.id, engine.voiceCap])),
+      nodeIds: opts.nodeIds,
+    })
+    this.#installers = opts.installers ?? [wavetableInstaller]
+    this.#installedDefs = new Set(opts.synthDefs ?? engineSynthDefs().map((def) => def.name))
+    // Every sample engine whose SynthDefs are installed gets a sample each generation.
+    const installed = this.#installedDefs
+    this.#samples = new SampleBank(
+      ENGINES.filter(
+        (engine) =>
+          engine.needs.includes('sample') &&
+          synthDefNames(engine).every((name) => installed.has(name)),
+      ).map((engine) => engine.id),
+      () => this.#stateEvents.request(),
+      opts.samples,
+    )
+    this.#stateEvents = new Throttle(() => this.emit('state', this.#state()), RACK_EVENT_WINDOW_MS)
+    this.#voiceEvents = new Throttle(
+      () => this.emit('voices', this.#voices()),
+      RACK_EVENT_WINDOW_MS,
+    )
+  }
+
+  /** Play on `port` from its next (or current) ready generation on; detaches any previous one. */
+  attach(port: RackPort): void {
+    if (this.#disposed) throw new Error('the engine rack is disposed')
+    if (this.#port === port) return
+    this.detach()
+    this.#port = port
+    port.on('state', this.#onState)
+    port.on('nodeEnd', this.#onNodeEnd)
+    port.on('nodeGo', this.#onNodeGo)
+    port.on('master', this.#onMaster)
+    if (port.state === 'ready') this.#startGeneration()
+  }
+
+  /**
+   * Stop playing on the attached session; the knobs stay. If its scsynth is
+   * still running, every held and pedal-sustained voice is released there
+   * first (stuck-note safety): once detached, the rack hears none of that
+   * session's `/n_end` and forgets its voices, so a gate left open would ring
+   * forever. Every buffer the generation holds there (samples, wavetables,
+   * the scope ring) is then `/b_free`d, its bufnums going back to the
+   * session's set on scsynth's `/done` (#19) — so the release tails of
+   * sample and wavetable voices just let go are cut short.
+   */
+  detach(): void {
+    const port = this.#port
+    if (!port) return
+    port.off('state', this.#onState)
+    port.off('nodeEnd', this.#onNodeEnd)
+    port.off('nodeGo', this.#onNodeGo)
+    port.off('master', this.#onMaster)
+    // Before #endGeneration: #readyPort() needs the generation still live.
+    const running = this.#readyPort()
+    if (running) this.#apply(this.#router.releaseAll())
+    const bufnums = this.#bufnums
+    this.#endGeneration()
+    this.#port = null
+    if (running) freeBuffers(running, bufnums)
+  }
+
+  dispose(): void {
+    if (this.#disposed) return
+    this.detach()
+    this.#disposed = true
+    this.#stateEvents.dispose()
+    this.#voiceEvents.dispose()
+    this.removeAllListeners()
+  }
+
+  snapshot(): RackSnapshot {
+    return { ...this.#state(), voices: this.#voices() }
+  }
+
+  /** The engine new notes play on — `snapshot().activeEngine` without building the snapshot. */
+  get activeEngine(): EngineId {
+    return this.#active
+  }
+
+  /**
+   * Validate an engine command (the shared zod union, `EngineCommandInput`)
+   * and run it. Note commands while SC is off are dropped, like the fast paths
+   * (`state.unavailable` says why); `playNotes` and `loadSample` reject
+   * instead. `presets` works with SC off.
+   */
+  async execute(input: unknown): Promise<EngineResult> {
+    const cmd = engineCommandSchema.parse(input)
+    switch (cmd.op) {
+      case 'list':
+        return { state: this.snapshot(), engines: ENGINES }
+      case 'select':
+        this.select(cmd.engine)
+        break
+      case 'setParams':
+        this.setParams(cmd.params, cmd.engine)
+        break
+      case 'noteOn':
+        this.noteOn(cmd.note, cmd.velocity, cmd.source)
+        break
+      case 'noteOff':
+        this.noteOff(cmd.note, cmd.source)
+        break
+      case 'releaseSource':
+        this.releaseSource(cmd.source)
+        break
+      case 'sustain':
+        this.sustain(cmd.on, cmd.source)
+        break
+      case 'bend':
+        this.bend(cmd.value)
+        break
+      case 'mod':
+        this.mod(cmd.value)
+        break
+      case 'allNotesOff':
+        this.allNotesOff()
+        break
+      case 'playNotes': {
+        const played = await this.#playNotes(cmd.notes, cmd.capture === true)
+        return { state: this.snapshot(), played }
+      }
+      case 'presets': {
+        const presets = await this.#presets(cmd)
+        return { state: this.snapshot(), presets }
+      }
+      case 'loadSample': {
+        const sample = await this.loadSample(cmd.path, cmd.engine)
+        return { state: this.snapshot(), ...(sample ? { sample } : {}) }
+      }
+    }
+    return { state: this.snapshot() }
+  }
+
+  select(engine: EngineId): void {
+    getEngine(engine)
+    this.#store.setActiveEngine(engine)
+    this.#active = engine
+    this.#stateEvents.request()
+  }
+
+  /**
+   * Set params of `engine` (default: the active one). Every id must be one of
+   * the engine's params; values are clamped (and rounded for int/choice).
+   * Returns what was stored. Live-scope params retune the sounding voices.
+   */
+  setParams(
+    params: Readonly<Record<string, number>>,
+    engine: EngineId = this.#active,
+  ): Record<string, number> {
+    const def = getEngine(engine)
+    const applied: Record<string, number> = {}
+    const live: Record<string, number> = {}
+    for (const [id, value] of Object.entries(params)) {
+      const param = def.params.find((candidate) => candidate.id === id)
+      if (!param) throw new Error(`engine '${engine}' has no param '${id}'`)
+      if (!Number.isFinite(value)) {
+        throw new Error(`param '${engine}.${id}' must be a finite number`)
+      }
+      applied[id] = clampParam(param, value)
+      if (param.scope === 'live') live[id] = applied[id]
+    }
+    this.#store.setParams(engine, applied)
+    Object.assign(this.#params[engine], applied)
+    this.#retune(engine, live)
+    this.#stateEvents.request()
+    return applied
+  }
+
+  /**
+   * The `presets` op on `cmd.engine` (default: the active engine). It first
+   * re-reads the presets other processes sharing the store's dir saved or
+   * deleted. A load replaces the engine's whole param set; its live params
+   * retune the sounding voices, the rest wait for the next note.
+   */
+  async #presets(cmd: Extract<EngineCommand, { op: 'presets' }>): Promise<PresetListing> {
+    const engine = cmd.engine ?? this.#active
+    if (cmd.action === 'init') {
+      // Init never waits on another process's lock on presets.json: one try at
+      // reading what others saved, so the list it returns is fresh (#41); a
+      // held lock or a failed read leaves it as last read, and Init goes ahead.
+      // (It still queues behind this process's own presets write in flight.)
+      await this.#store.reloadPresets({ timeoutMs: 0 }).catch(() => null)
+    } else {
+      await this.#store.reloadPresets()
+    }
+    switch (cmd.action) {
+      case 'list':
+        return this.#store.presets(engine)
+      case 'load': {
+        const previousSample = this.#store.samplePath(engine)
+        this.#store.loadPreset(engine, cmd.name)
+        this.#takeStoredParams(engine)
+        await this.#loadPresetSample(engine, previousSample, cmd.name)
+        break
+      }
+      case 'init':
+        this.#store.loadInit(engine)
+        this.#takeStoredParams(engine)
+        break
+      case 'save':
+        this.#store.savePreset(engine, cmd.name)
+        break
+      case 'delete':
+        this.#store.deletePreset(engine, cmd.name)
+        break
+    }
+    this.#stateEvents.request()
+    return this.#store.presets(engine)
+  }
+
+  /** The engine's whole param set replaced from the store (a preset load, Init): live params retune now. */
+  #takeStoredParams(engine: EngineId): void {
+    const params = this.#store.params(engine)
+    this.#params[engine] = params
+    const live = getEngine(engine).params.filter((param) => param.scope === 'live')
+    this.#retune(
+      engine,
+      Object.fromEntries(live.map((param) => [param.id, params[param.id] as number])),
+    )
+  }
+
+  /**
+   * Load the sample at `path` (absolute; null = SuperCollider's bundled
+   * default) for `engine` (default: the active one), which must play
+   * samples: new notes play it; voices already sounding keep the old buffer
+   * until they end, and then it is freed. Remembered in the store once it
+   * plays. Rejects — the current sample still playing — if the file is
+   * refused (not WAV/RF64/AIFF/AIFC/FLAC, over 10 min or the size cap) or
+   * scsynth can't load it, and while SC is off.
+   *
+   * Back to the default (null) works with SC off too: the store forgets the
+   * picked sample and the next boot plays the default; resolves null then.
+   */
+  async loadSample(
+    path: string | null,
+    engine: EngineId = this.#active,
+  ): Promise<LoadedSample | null> {
+    if (!getEngine(engine).needs.includes('sample')) {
+      throw new Error(`engine '${engine}' does not play samples`)
+    }
+    if (!this.#readyPort()) {
+      if (path !== null) throw new Error('SuperCollider is not running')
+      this.#bumpSampleIntent(engine)
+      this.#store.setSamplePath(engine, null)
+      this.#stateEvents.request()
+      return null
+    }
+    if (!this.#samples.plays(engine)) {
+      throw new Error(`engine '${engine}' can't play: ${this.#unavailableReason(engine)}`)
+    }
+    const generation = this.#generation
+    this.#bumpSampleIntent(engine)
+    const sample = await this.#samples.load(engine, path)
+    if (generation === this.#generation) this.#store.setSamplePath(engine, path)
+    this.#stateEvents.request()
+    return sample
+  }
+
+  /**
+   * A user preset can carry a sample: once its params are in, load that sample
+   * if the engine plays something else. If the load fails, the preset's
+   * params stay, the engine keeps playing (and remembering) its sample, and
+   * the op rejects — the preset then shows as changed.
+   */
+  async #loadPresetSample(
+    engine: EngineId,
+    previous: string | null,
+    preset: string,
+  ): Promise<void> {
+    const wanted = this.#store.samplePath(engine)
+    if (wanted === previous || !this.#samples.plays(engine) || !this.#readyPort()) return
+    const current = this.#samples.current(engine)
+    if (current && (current.isDefault ? null : current.path) === wanted) return
+    const generation = this.#generation
+    const intent = this.#bumpSampleIntent(engine)
+    try {
+      await this.#samples.load(engine, wanted)
+    } catch (err) {
+      // Revert only if nothing picked a sample for this engine since.
+      if (generation === this.#generation && this.#sampleIntent.get(engine) === intent) {
+        this.#store.setSamplePath(engine, previous)
+      }
+      this.#stateEvents.request()
+      throw new Error(`preset '${preset}' loaded, but not its sample: ${errorText(err)}`)
+    }
+  }
+
+  /** Pitch wheel, normalized −1..1 (clamped); retunes the active engine's voices. */
+  bend(value: number): void {
+    this.#bend = clampFinite('bend', value, -1, 1)
+    this.#retune(this.#active, { bend: this.#bend })
+    this.#stateEvents.request()
+  }
+
+  /** Mod wheel 0..1 (clamped); the active engine's SynthDef applies it to its macro target. */
+  mod(value: number): void {
+    this.#mod = clampFinite('mod', value, 0, 1)
+    this.#retune(this.#active, { mod: this.#mod })
+    this.#stateEvents.request()
+  }
+
+  /** `source`'s pedal (default: the one default pedal); notes sustain while any pedal is down (#29). */
+  sustain(on: boolean, source?: string): void {
+    this.#apply(this.#router.sustain(on, source))
+    this.#stateEvents.request()
+  }
+
+  /** Start a note on the active engine. Returns the voice's node id, or null if nothing sounded. */
+  noteOn(note: number, velocity: number, source: string): number | null {
+    return this.#noteOn(this.#active, note, velocity, source)
+  }
+
+  /** Release `source`'s note in whichever engine holds it (held notes outlive a switch). */
+  noteOff(note: number, source: string): void {
+    this.#apply(this.#router.noteOff(source, note))
+  }
+
+  /** Release every note `source` holds, pedal or not (stuck-note safety), and lift its pedal. */
+  releaseSource(source: string): void {
+    const pedalDown = this.#router.sustained
+    this.#apply(this.#router.releaseSource(source))
+    if (pedalDown !== this.#router.sustained) this.#stateEvents.request()
+  }
+
+  /**
+   * Release every held and sustained voice in every engine, and lift every
+   * pedal: a source gone with its pedal down would sustain every later note.
+   */
+  allNotesOff(): void {
+    const pedalDown = this.#router.sustained
+    this.#router.liftPedals()
+    this.#apply(this.#router.releaseAll())
+    if (pedalDown) this.#stateEvents.request()
+  }
+
+  /**
+   * Play a timed phrase on the engine active now (switching mid-phrase doesn't
+   * move it). With `capture`, the phrase starts once the recorder runs, and the
+   * recording (phrase + release tail) comes back analyzed.
+   */
+  async playNotes(
+    notes: PlayNotesCommand['notes'],
+    opts: { readonly capture?: boolean } = {},
+  ): Promise<PlayedPhrase> {
+    const { played } = await this.execute({ op: 'playNotes', notes, capture: opts.capture })
+    if (!played) throw new Error('playNotes played nothing')
+    return played
+  }
+
+  async #playNotes(notes: readonly PhraseNote[], capture: boolean): Promise<PlayedPhrase> {
+    const engine = this.#active
+    const port = this.#readyPort()
+    if (!port) throw new Error('SuperCollider is not running')
+    const reason = this.#unavailableReason(engine)
+    if (reason) throw new Error(`engine '${engine}' can't play: ${reason}`)
+
+    const source = `play:${++this.#phraseCount}`
+    const events = phraseEvents(notes)
+    const phrase: { playback: PhrasePlayback | null } = { playback: null }
+    const start = () => {
+      phrase.playback = playPhrase(events, (event) => {
+        if (event.kind === 'on') this.#noteOn(engine, event.note, event.velocity, source)
+        else this.noteOff(event.note, source)
+      })
+      this.#phrases.add(phrase.playback)
+    }
+    const played = { engine, notes: notes.length, seconds: phraseSeconds(notes) }
+    try {
+      if (!capture) {
+        start()
+        await phrase.playback?.done
+        return played
+      }
+      const recording = await port.record({
+        seconds: captureSeconds(notes, this.#params[engine].release ?? 0),
+        name: `play-${engine}-${Date.now()}`,
+        onStarted: start,
+      })
+      if (!phrase.playback) throw new Error('the recorder never started; nothing was played')
+      await phrase.playback.done
+      return { ...played, recording }
+    } finally {
+      if (phrase.playback) {
+        phrase.playback.cancel(new Error('playNotes ended'))
+        this.#phrases.delete(phrase.playback)
+      }
+      this.releaseSource(source)
+    }
+  }
+
+  #noteOn(engine: EngineId, note: number, velocity: number, source: string): number | null {
+    if (!Number.isInteger(note) || note < 0 || note > 127) {
+      throw new RangeError(`note ${note} is outside MIDI 0–127`)
+    }
+    if (!Number.isInteger(velocity) || velocity < 1 || velocity > 127) {
+      throw new RangeError(`velocity ${velocity} is outside 1–127`)
+    }
+    if (!this.#readyPort() || this.#unavailableReason(engine)) return null
+    const intents = this.#router.noteOn(engine, source, note, velocity)
+    this.#apply(intents)
+    return intents.find((intent) => intent.type === 'spawn')?.nodeId ?? null
+  }
+
+  /**
+   * Turn voice intents into `/s_new` / `/n_set gate` on the server, and report
+   * the voices — even with no intents, since a pedal-held note-off still turns
+   * a held voice into a sustained one.
+   */
+  #apply(intents: readonly VoiceIntent[]): void {
+    const port = this.#readyPort()
+    if (port) {
+      for (const intent of intents) {
+        if (intent.type === 'release') {
+          port.nSet(intent.nodeId, { gate: intent.gate })
+          continue
+        }
+        const engine = intent.engine as EngineId
+        const params = this.#params[engine]
+        port.sNew(
+          synthDefFor(getEngine(engine), params),
+          intent.nodeId,
+          ADD_TO_TAIL,
+          engineGroupId(engine),
+          {
+            ...params,
+            ...this.#voiceControls.get(engine),
+            ...this.#samples.controls(engine),
+            freq: midiToFreq(intent.note),
+            amp: velocityToAmp(intent.velocity),
+            bend: this.#bend,
+            mod: this.#mod,
+          },
+        )
+        this.#samples.voiceSpawned(engine, intent.nodeId)
+      }
+    }
+    this.#voiceEvents.request()
+  }
+
+  /** `/n_set` the engine group (coalesced to ≤ 60 Hz) — every voice in it retunes. */
+  #retune(engine: EngineId, params: Record<string, number>): void {
+    if (!this.#live || Object.keys(params).length === 0) return
+    let coalescer = this.#coalescers.get(engine)
+    if (!coalescer) {
+      const group = engineGroupId(engine)
+      coalescer = new ParamCoalescer((merged) => this.#readyPort()?.nSet(group, merged))
+      this.#coalescers.set(engine, coalescer)
+    }
+    coalescer.set(params)
+  }
+
+  #readyPort(): RackPort | null {
+    const port = this.#port
+    return port && this.#live && port.state === 'ready' ? port : null
+  }
+
+  #onState = (state: SessionState): void => {
+    if (state === 'ready') {
+      if (!this.#live) this.#startGeneration()
+    } else if (this.#live) {
+      this.#endGeneration()
+    }
+  }
+
+  #onNodeEnd = (nodeId: number): void => {
+    this.#samples.nodeEnded(nodeId)
+    if (this.#router.nodeEnded(nodeId) !== null) this.#voiceEvents.request()
+  }
+
+  #onNodeGo = (nodeId: number): void => {
+    this.#samples.nodeStarted(nodeId)
+  }
+
+  /**
+   * The node tree was (re)built: at boot, and after every CmdPeriod — Panic
+   * (the app's button, `sc_stop`) and any `CmdPeriod.run` an eval sends. CmdPeriod
+   * freed every voice, so the pedals come up with nothing to release: a pedal
+   * left down would sustain every note after the Panic (#33 review, M1).
+   */
+  #onMaster = (): void => {
+    if (!this.#router.sustained) return
+    this.#router.liftPedals()
+    this.#stateEvents.request()
+  }
+
+  #startGeneration(): void {
+    const port = this.#port
+    if (!port) return
+    this.#live = true
+    const generation = ++this.#generation
+    this.#router.reset()
+    // A fresh view, not a reset: an install still running from the old
+    // generation keeps its own. The view is of the session's set for this
+    // scsynth, so bufnums another rack left occupied (frees unconfirmed) stay taken.
+    this.#bufnums = port.bufnums.view()
+    this.#installs = new AbortController()
+    this.#voiceControls.clear()
+    this.#defFailures = new Map(port.synthDefFailures.map(({ def, error }) => [def, error]))
+    this.#installerStatus = new Map(
+      this.#installers.map((installer) => [installer, { kind: 'running' }]),
+    )
+    this.#stateEvents.request()
+    this.#voiceEvents.request()
+    // Installers first: they take their bufnum blocks before any sample load awaits.
+    void this.#runInstallers(port, generation, this.#installs.signal)
+    this.#samples.startGeneration({ port, bufnums: this.#bufnums, signal: this.#installs.signal })
+    void this.#loadInitialSamples(generation)
+  }
+
+  /**
+   * Each sample engine's sample for a new generation: the one the store
+   * remembers, or the default. A remembered sample that no longer loads (moved,
+   * deleted, now refused) gives way to the default, which the store then
+   * remembers instead — the notice on the loaded sample says what happened.
+   */
+  async #loadInitialSamples(generation: number): Promise<void> {
+    for (const engine of this.#samples.engines) {
+      const remembered = this.#store.samplePath(engine)
+      const intent = this.#sampleIntent.get(engine) ?? 0
+      try {
+        await this.#samples.load(engine, remembered)
+      } catch (err) {
+        if (generation !== this.#generation) return
+        // A sample picked while the remembered one was failing has already
+        // loaded (or failed on its own): the default must not replace it. If
+        // that pick fails too, the engine must end failed, not 'loading' for
+        // the whole generation (which would also hold off every reap):
+        // failInitial is a no-op once a load has taken.
+        if ((this.#sampleIntent.get(engine) ?? 0) !== intent) {
+          const reason = errorText(err)
+          void this.#samples.idle().then(() => {
+            if (generation === this.#generation) this.#samples.failInitial(engine, reason)
+          })
+          continue
+        }
+        if (remembered === null) {
+          this.#samples.failInitial(engine, errorText(err))
+          continue
+        }
+        const notice = `couldn't load the remembered sample (${errorText(err)}); playing the default`
+        try {
+          await this.#samples.load(engine, null, notice)
+          if (generation === this.#generation) this.#store.setSamplePath(engine, null)
+        } catch (fallback) {
+          if (generation !== this.#generation) return
+          this.#samples.failInitial(engine, errorText(fallback))
+        }
+      }
+    }
+  }
+
+  #endGeneration(): void {
+    const wasLive = this.#live
+    this.#live = false
+    this.#generation += 1
+    this.#installs.abort()
+    this.#router.reset()
+    for (const coalescer of this.#coalescers.values()) coalescer.dispose()
+    this.#coalescers.clear()
+    for (const phrase of this.#phrases) {
+      phrase.cancel(new Error('SuperCollider stopped during playNotes'))
+    }
+    this.#phrases.clear()
+    this.#voiceControls.clear()
+    this.#installerStatus.clear()
+    this.#samples.endGeneration()
+    if (wasLive) {
+      this.#stateEvents.request()
+      this.#voiceEvents.request()
+    }
+  }
+
+  async #runInstallers(port: RackPort, generation: number, signal: AbortSignal): Promise<void> {
+    const bufnums = this.#bufnums
+    for (const installer of this.#installers) {
+      let status: InstallerStatus | null = null
+      let controls: Readonly<Record<string, number>> | undefined
+      try {
+        controls = await installer.install({ port, bufnums, signal })
+      } catch (err) {
+        status = { kind: 'failed', error: errorText(err) }
+      }
+      if (generation !== this.#generation) return
+      if (status) {
+        this.#installerStatus.set(installer, status)
+      } else {
+        this.#installerStatus.delete(installer)
+        for (const engine of installer.engines) {
+          this.#voiceControls.set(engine, { ...this.#voiceControls.get(engine), ...controls })
+        }
+      }
+      this.#stateEvents.request()
+    }
+  }
+
+  #bumpSampleIntent(engine: EngineId): number {
+    const next = (this.#sampleIntent.get(engine) ?? 0) + 1
+    this.#sampleIntent.set(engine, next)
+    return next
+  }
+
+  /** Why `engine` can't sound now (null: it can). A reason that will clear ends in `…` (isPreparing). */
+  #unavailableReason(engine: EngineId): string | null {
+    if (!this.#live) return 'SuperCollider is not running'
+    const def = synthDefFor(getEngine(engine), this.#params[engine])
+    const failure = this.#defFailures.get(def)
+    if (failure !== undefined) return `SynthDef ${def} failed to install: ${failure}`
+    if (!this.#installedDefs.has(def)) return `SynthDef ${def} is not installed`
+    for (const [installer, status] of this.#installerStatus) {
+      if (!installer.engines.includes(engine)) continue
+      return status.kind === 'running'
+        ? `installing ${installer.name}…`
+        : `${installer.name} failed: ${status.error}`
+    }
+    return this.#samples.unavailableReason(engine)
+  }
+
+  #state(): RackState {
+    const unavailable: Partial<Record<EngineId, string>> = {}
+    for (const engine of ENGINE_IDS) {
+      const reason = this.#unavailableReason(engine)
+      if (reason) unavailable[engine] = reason
+    }
+    return {
+      activeEngine: this.#active,
+      params: Object.fromEntries(
+        ENGINE_IDS.map((engine) => [engine, { ...this.#params[engine] }]),
+      ) as Record<EngineId, Record<string, number>>,
+      bend: this.#bend,
+      mod: this.#mod,
+      sustain: this.#router.sustained,
+      unavailable,
+      presets: Object.fromEntries(
+        ENGINE_IDS.map((engine) => [engine, this.#store.status(engine)]),
+      ) as Record<EngineId, PresetStatus>,
+      userPresets: Object.fromEntries(
+        ENGINE_IDS.map((engine) => [engine, this.#store.userPresetNames(engine)]),
+      ) as Record<EngineId, string[]>,
+      samples: this.#samples.samples(),
+      storedSamples: Object.fromEntries(
+        SAMPLE_ENGINES.map((engine) => {
+          const path = this.#store.samplePath(engine)
+          return [engine, { path, name: path === null ? DEFAULT_SAMPLE_NAME : basename(path) }]
+        }),
+      ),
+    }
+  }
+
+  #voices(): RackVoice[] {
+    return ENGINE_IDS.flatMap((engine) =>
+      this.#router.voices(engine).map((voice) => ({ engine, ...voice })),
+    )
+  }
+}
+
+const FREE_TIMEOUT_MS = 10_000
+
+/**
+ * `/b_free` every block `bufnums` holds on a scsynth still running, each
+ * block going back to the allocator once scsynth has freed all of it; one
+ * not confirmed stays reserved for that scsynth. Never rejects.
+ */
+function freeBuffers(port: RackPort, bufnums: BufnumAllocator): void {
+  for (const { base, count } of bufnums.blocks()) {
+    const frees = Array.from({ length: count }, async (_, k) =>
+      port.bufferCommand({ address: '/b_free', args: [base + k] }, FREE_TIMEOUT_MS),
+    )
+    Promise.all(frees).then(
+      () => bufnums.free(base),
+      () => {},
+    )
+  }
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
+function clampFinite(name: string, value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) throw new Error(`${name} must be a finite number`)
+  return Math.min(max, Math.max(min, value))
+}

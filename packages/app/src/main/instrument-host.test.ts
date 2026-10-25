@@ -1,0 +1,1163 @@
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  BufnumAllocator,
+  EngineStore,
+  engineGroupId,
+  type OscMessage,
+  RACK_EVENT_WINDOW_MS,
+  type RackPort,
+  RELEASE_GATE,
+  SCOPE_FRAMES,
+  SCOPE_TAP_DEF,
+  SCOPE_TAP_NODE,
+  ScSession,
+  type ScSessionEvents,
+  type SessionState,
+  type SynthDefFailure,
+  sineWav,
+  TypedEmitter,
+} from '@usyn/sc-core'
+import { defaultParams, getEngine, presetParams } from '@usyn/sc-core/engines'
+import { appStateSchema } from '@usyn/sc-core/protocol'
+import { describe, expect, it, vi } from 'vitest'
+import type { IpcEvent } from '../shared/ipc-contract.js'
+import { type HostSession, InstrumentHost } from './instrument-host.js'
+
+/** Stands in for ScSession: same events, same lifecycle (a failed boot disposes before rejecting). */
+/**
+ * #33 review, L5 (checked by `npm run typecheck`, which covers the app's tests):
+ * every port must hand the rack its scsynth's bufnums. An optional field let a
+ * port fall back to a per-rack allocator, which can take a buffer another rack
+ * left occupied on the same scsynth.
+ */
+type BufnumsRequired = Omit<RackPort, 'bufnums'> extends RackPort ? 'optional' : 'required'
+const bufnumsRequired: BufnumsRequired = 'required'
+void bufnumsRequired
+
+class FakeSession extends TypedEmitter<ScSessionEvents> implements HostSession {
+  state: SessionState = 'idle'
+  scsynthPort = 57117
+  lastStatus = () => null
+  eval = vi.fn(async () => ({ ok: true as const, result: '', durationMs: 0 }))
+  stopAll = vi.fn(async () => {})
+  setMasterVolume = vi.fn()
+  record = vi.fn(async () => ({ path: '/tmp/r.wav', seconds: 1, analysis: {} }) as never)
+  dispose = vi.fn(async () => this.setState('disposed'))
+  synthDefFailures: readonly SynthDefFailure[] = []
+  /** This session's scsynth bufnums (one session, one scsynth). */
+  readonly bufnums = new BufnumAllocator()
+  /**
+   * The rack's fast path to scsynth; like ScSession, it throws unless ready.
+   * scsynth answers each `/s_new` with its `/n_go` (the scope tap polls from then).
+   */
+  sNew = vi.fn(
+    (_def: string, id: number, _action: number, _target: number, _p?: Record<string, number>) => {
+      this.#assertReady()
+      queueMicrotask(() => this.emit('nodeGo', id))
+    },
+  )
+  nSet = vi.fn((_nodeId: number, _params: Record<string, number>) => this.#assertReady())
+  nFree = vi.fn((_nodeId: number) => this.#assertReady())
+  masterNodeId: number | null = 4242
+  /** The scope tap's ring reads: answered at once with this ring (newest index last). */
+  ring: Float32Array | null = null
+  bufferGetn = vi.fn(async (_bufnum: number, _start: number, count: number) => {
+    this.#assertReady()
+    if (!this.ring || this.ring.length !== count) throw new Error('no /b_setn')
+    return this.ring
+  })
+  /** Every buffer command the rack sent (the wavetable install), in order. */
+  readonly buffers: OscMessage[] = []
+  /** Like ScSession: settles as on an instant `/done`, and rejects unless ready. */
+  bufferCommand = vi.fn(async (msg: OscMessage, _timeoutMs?: number) => {
+    this.#assertReady()
+    this.buffers.push(msg)
+  })
+  /** Where the sampler copies samples, and the default sample's home (none: no sampler). */
+  audioDir = '/nonexistent/usyn-audio'
+  resourceDir: string | null = null
+  /** Frames every loaded buffer reports. */
+  loadedFrames = 0
+  bufferInfo = vi.fn(async (bufnum: number) => {
+    this.#assertReady()
+    return { bufnum, frames: this.loadedFrames, channels: 1, sampleRate: 44_100 }
+  })
+
+  #assertReady(): void {
+    if (this.state !== 'ready') throw new Error(`session is ${this.state}, not ready`)
+  }
+
+  post(line: string): void {
+    this.emit('post', line)
+  }
+
+  setState(state: SessionState): void {
+    this.state = state
+    this.emit('state', state)
+  }
+}
+
+/** A createSession factory whose boot the test finishes by hand. */
+function controlledBoot() {
+  const session = new FakeSession()
+  let finish!: (outcome: Error | null) => void
+  let attached!: () => void
+  const wasAttached = new Promise<void>((resolve) => {
+    attached = resolve
+  })
+  const createSession = (attach: (session: HostSession) => void) => {
+    attach(session)
+    attached()
+    session.setState('booting')
+    return new Promise<HostSession>((resolve, reject) => {
+      finish = (err) => {
+        if (err) {
+          void session.dispose().then(() => reject(err))
+        } else {
+          session.setState('ready')
+          resolve(session)
+        }
+      }
+    })
+  }
+  return {
+    session,
+    createSession,
+    attached: wasAttached,
+    succeed: () => finish(null),
+    fail: (err: Error) => finish(err),
+  }
+}
+
+/** A createSession factory whose boot never settles — SC stalled, as up to bootTimeoutMs (90 s). */
+function hangingBoot() {
+  const session = new FakeSession()
+  let attached!: () => void
+  const wasAttached = new Promise<void>((resolve) => {
+    attached = resolve
+  })
+  const createSession = (attach: (session: HostSession) => void) => {
+    attach(session)
+    attached()
+    session.setState('booting')
+    return new Promise<HostSession>(() => {})
+  }
+  return { session, createSession, attached: wasAttached }
+}
+
+/** 'settled' if `promise` settles within `ms`, else 'stalled' — so a hang fails as a hang. */
+function settlesWithin(promise: Promise<unknown>, ms = 1_000): Promise<'settled' | 'stalled'> {
+  return Promise.race([
+    promise.then(
+      () => 'settled' as const,
+      () => 'settled' as const,
+    ),
+    new Promise<'stalled'>((resolve) => setTimeout(() => resolve('stalled'), ms)),
+  ])
+}
+
+function recordEvents(host: InstrumentHost): IpcEvent[] {
+  const events: IpcEvent[] = []
+  host.on('event', (event) => events.push(event))
+  return events
+}
+
+function lastSessionState(events: IpcEvent[]): string | undefined {
+  return events.filter((e) => e.kind === 'state').at(-1)?.state.sessionState
+}
+
+describe('InstrumentHost boot output', () => {
+  it('forwards posts emitted before the boot resolves, while reporting booting', async () => {
+    const boot = controlledBoot()
+    const host = new InstrumentHost({ createSession: boot.createSession })
+    const events = recordEvents(host)
+
+    const booted = host.boot()
+    await boot.attached
+    boot.session.post('compiling class library...')
+
+    expect(events).toContainEqual({ kind: 'post', line: 'compiling class library...' })
+    expect(host.postLog(10)).toEqual(['compiling class library...'])
+    expect(host.getState().sessionState).toBe('booting')
+    expect(lastSessionState(events)).toBe('booting')
+
+    boot.succeed()
+    expect((await booted).sessionState).toBe('ready')
+    expect(lastSessionState(events)).toBe('ready')
+  })
+
+  it('keeps a failed boot visible: its output, the failure line, and state back to off', async () => {
+    const boot = controlledBoot()
+    const host = new InstrumentHost({ createSession: boot.createSession })
+    const events = recordEvents(host)
+
+    const booted = host.boot()
+    await boot.attached
+    boot.session.post('ERROR: Primitive failed')
+    boot.fail(new Error('sclang exited (code 1) during boot.\nRecent output:\nERROR: Primitive'))
+
+    await expect(booted).rejects.toThrow('sclang exited (code 1) during boot')
+    const log = host.postLog(10)
+    expect(log[0]).toBe('ERROR: Primitive failed')
+    expect(log.at(-1)).toMatch(/boot failed: sclang exited \(code 1\) during boot/)
+    expect(events).toContainEqual({ kind: 'post', line: log.at(-1) })
+    expect(host.getState().sessionState).toBe('off')
+    expect(lastSessionState(events)).toBe('off')
+  })
+
+  it('reports booting, then the failure line and off, when the factory throws before attach', async () => {
+    // e.g. findSclang throwing inside ScSession.create: no session ever exists to emit state
+    const host = new InstrumentHost({
+      createSession: async () => {
+        throw new Error('sclang not found. Tried: /nowhere/sclang.\nInstall SuperCollider')
+      },
+    })
+    const events = recordEvents(host)
+
+    await expect(host.boot()).rejects.toThrow('sclang not found')
+    const states = events.flatMap((e) => (e.kind === 'state' ? [e.state.sessionState] : []))
+    expect(states[0]).toBe('booting')
+    expect(states.at(-1)).toBe('off')
+    expect(host.postLog(10)).toEqual([
+      '[usyn] boot failed: sclang not found. Tried: /nowhere/sclang.',
+    ])
+    expect(host.getState().sessionState).toBe('off')
+  })
+
+  it("keeps a failed boot's output when the next boot starts posting", async () => {
+    const first = controlledBoot()
+    const second = controlledBoot()
+    const createSession = vi
+      .fn()
+      .mockImplementationOnce(first.createSession)
+      .mockImplementationOnce(second.createSession)
+    const host = new InstrumentHost({ createSession })
+
+    const failed = host.boot()
+    await first.attached
+    first.session.post('first attempt')
+    first.fail(new Error('boom'))
+    await expect(failed).rejects.toThrow('boom')
+
+    const retried = host.boot()
+    await second.attached
+    second.session.post('second attempt')
+    second.succeed()
+    await retried
+
+    const log = host.postLog(10)
+    expect(log[0]).toBe('first attempt')
+    expect(log.at(-1)).toBe('second attempt')
+  })
+
+  it('keeps a real failed boot (a non-sclang executable, as with a bad USYN_SCLANG) visible', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'usyn-host-'))
+    try {
+      // Exists, so findSclang takes it — a missing path would fall through to the real sclang.
+      const fakeSclang = join(dir, 'not-sclang')
+      await writeFile(fakeSclang, '#!/bin/sh\necho "not-sclang: hello"\nexit 3\n', 'utf8')
+      await chmod(fakeSclang, 0o755)
+      const host = new InstrumentHost({
+        createSession: (attach) =>
+          ScSession.create(
+            {
+              sclangPath: fakeSclang,
+              runDir: join(dir, 'run'),
+              audioDir: join(dir, 'audio'),
+              bootTimeoutMs: 10_000,
+            },
+            attach,
+          ),
+      })
+
+      await expect(host.boot()).rejects.toThrow(/sclang exited \(code 3\) during boot/)
+      expect(host.postLog(10)).toEqual([
+        'not-sclang: hello',
+        '[usyn] boot failed: sclang exited (code 3) during boot.',
+      ])
+      expect(host.getState().sessionState).toBe('off')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('names why a non-executable USYN_SCLANG could not start, not "code null"', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'usyn-host-'))
+    try {
+      // Exists, so findSclang takes it — a missing path would fall through to the real sclang.
+      const notExecutable = join(dir, 'sclang')
+      await writeFile(notExecutable, '#!/bin/sh\nexit 0\n', 'utf8')
+      await chmod(notExecutable, 0o644)
+      vi.stubEnv('USYN_SCLANG', notExecutable)
+      const host = new InstrumentHost({
+        createSession: (attach) =>
+          ScSession.create(
+            {
+              runDir: join(dir, 'run'),
+              audioDir: join(dir, 'audio'),
+              bootTimeoutMs: 10_000,
+            },
+            attach,
+          ),
+      })
+
+      await expect(host.boot()).rejects.toThrow(`could not start sclang at ${notExecutable}`)
+      expect(host.postLog(10)).toEqual([
+        `[usyn] boot failed: could not start sclang at ${notExecutable}: permission denied (EACCES).`,
+      ])
+      expect(host.getState().sessionState).toBe('off')
+    } finally {
+      vi.unstubAllEnvs()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('InstrumentHost quit during boot', () => {
+  it('dispose() aborts a boot that never finishes instead of waiting for it', async () => {
+    const boot = hangingBoot()
+    const host = new InstrumentHost({ createSession: boot.createSession })
+    const booted = host.boot()
+    await boot.attached
+
+    expect(await settlesWithin(host.dispose())).toBe('settled')
+    expect(boot.session.dispose).toHaveBeenCalledOnce()
+    // The boot's own caller is released too, with nothing running.
+    expect(await settlesWithin(booted)).toBe('settled')
+    expect(host.getState().sessionState).toBe('off')
+  })
+
+  it('quit() aborts a boot in flight: off at once, no failure reported, and a new boot starts fresh', async () => {
+    const stalled = hangingBoot()
+    const fresh = controlledBoot()
+    const createSession = vi
+      .fn()
+      .mockImplementationOnce(stalled.createSession)
+      .mockImplementationOnce(fresh.createSession)
+    const host = new InstrumentHost({ createSession })
+    const events = recordEvents(host)
+    const booted = host.boot()
+    await stalled.attached
+
+    const quit = host.quit()
+    expect(await settlesWithin(quit)).toBe('settled')
+    expect((await quit).sessionState).toBe('off')
+    expect(lastSessionState(events)).toBe('off')
+    expect(stalled.session.dispose).toHaveBeenCalledOnce()
+    expect((await booted).sessionState).toBe('off')
+    expect(host.postLog(10).some((line) => line.includes('boot failed'))).toBe(false)
+
+    const rebooted = host.boot()
+    await fresh.attached
+    fresh.succeed()
+    expect((await rebooted).sessionState).toBe('ready')
+    expect(createSession).toHaveBeenCalledTimes(2)
+  })
+
+  it('disposes a session whose boot completes after quit() instead of installing it', async () => {
+    const boot = controlledBoot()
+    // Like a boot that reached ready just as the quit landed: disposing it doesn't fail the boot.
+    boot.session.dispose.mockImplementation(async () => {})
+    const host = new InstrumentHost({ createSession: boot.createSession })
+    const booted = host.boot()
+    await boot.attached
+
+    await host.quit()
+    boot.succeed()
+    await booted
+
+    expect(host.getState().sessionState).toBe('off')
+    await vi.waitFor(() => expect(boot.session.dispose).toHaveBeenCalledTimes(2))
+  })
+
+  it('disposes a session that attaches only after the host was disposed', async () => {
+    const late = new FakeSession()
+    let attachLate!: () => void
+    const host = new InstrumentHost({
+      createSession: (attach) =>
+        new Promise<HostSession>(() => {
+          attachLate = () => attach(late)
+        }),
+    })
+    void host.boot()
+
+    await host.dispose()
+    attachLate()
+
+    expect(late.dispose).toHaveBeenCalledOnce()
+    expect(host.getState().sessionState).toBe('off')
+  })
+})
+
+describe('InstrumentHost session dirs', () => {
+  it('boots its default session in the dirs it was given (a shared run dir would reap the other instance’s SC pids)', async () => {
+    const boot = controlledBoot()
+    const create = vi
+      .spyOn(ScSession, 'create')
+      .mockImplementation((_opts, attach) => boot.createSession(attach as never) as never)
+    try {
+      const host = new InstrumentHost({ runDir: '/tmp/h/run', audioDir: '/tmp/h/audio' })
+
+      const booted = host.boot()
+      await boot.attached
+      boot.succeed()
+      await booted
+
+      expect(create).toHaveBeenCalledWith(
+        { runDir: '/tmp/h/run', audioDir: '/tmp/h/audio' },
+        expect.any(Function),
+      )
+      await host.dispose()
+    } finally {
+      create.mockRestore()
+    }
+  })
+})
+
+describe('InstrumentHost engine store', () => {
+  it('the snapshot carries the storage notice it was given — the window shows it (#41)', async () => {
+    const storage = { kind: 'readOnly', detail: 'presets.json could not be read' } as const
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession, storage })
+    expect(host.snapshot(0).storage).toEqual(storage)
+    await host.dispose()
+    const saving = new InstrumentHost({ createSession: hangingBoot().createSession })
+    expect(saving.snapshot(0).storage).toBeNull()
+    await saving.dispose()
+  })
+
+  it('a save that fails after launch goes out as a storage event, once, and stays in the snapshot (#41)', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events: unknown[] = []
+    host.on('event', (event) => events.push(event))
+    const notice = { kind: 'unsaved', detail: 'A save failed (EACCES)' } as const
+    host.storageFailed(notice)
+    host.storageFailed({ kind: 'unsaved', detail: 'a later one' })
+    expect(events).toEqual([{ kind: 'storage', storage: notice }])
+    expect(host.snapshot(0).storage).toEqual(notice)
+    await host.dispose()
+  })
+
+  it('a save that lands after a failure takes the notice down: a storage event with none (#41 review)', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events: unknown[] = []
+    host.on('event', (event) => events.push(event))
+    host.storageSaved() // nothing failed: nothing to say
+    host.storageFailed({ kind: 'unsaved', detail: 'A save failed' })
+    host.storageSaved()
+    host.storageSaved()
+    expect(events).toEqual([
+      { kind: 'storage', storage: { kind: 'unsaved', detail: 'A save failed' } },
+      { kind: 'storage', storage: null },
+    ])
+    expect(host.snapshot(0).storage).toBeNull()
+    await host.dispose()
+  })
+
+  it('a file set aside at launch: a failed save shows over it, and once one lands the set-aside notice is back (#41 review)', async () => {
+    const storage = { kind: 'setAside', detail: 'presets.json was corrupt' } as const
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession, storage })
+    const events: unknown[] = []
+    host.on('event', (event) => events.push(event))
+    const failed = { kind: 'unsaved', detail: 'A save failed' } as const
+    host.storageFailed(failed)
+    expect(host.snapshot(0).storage).toEqual(failed)
+    host.storageSaved()
+    expect(events).toEqual([
+      { kind: 'storage', storage: failed },
+      { kind: 'storage', storage },
+    ])
+    expect(host.snapshot(0).storage).toEqual(storage)
+    await host.dispose()
+  })
+
+  it('a failed save never replaces the reason the window already shows (in memory, read-only)', async () => {
+    const storage = { kind: 'memory', detail: 'could not open' } as const
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession, storage })
+    const events: unknown[] = []
+    host.on('event', (event) => events.push(event))
+    host.storageFailed({ kind: 'unsaved', detail: 'A save failed' })
+    expect(events).toEqual([])
+    expect(host.snapshot(0).storage).toEqual(storage)
+    await host.dispose()
+  })
+
+  it('a flush that fails at dispose is not tried again: the quit waits on the disk once, not twice (#41 review)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'usyn-host-flush-'))
+    try {
+      const store = await EngineStore.open(dir, { debounceMs: 60_000, onError: () => {} })
+      const host = new InstrumentHost({ createSession: hangingBoot().createSession, store })
+      await host.engine({ op: 'setParams', engine: 'fm', params: { index: 3 } }, 'ui')
+      await chmod(dir, 0o555) // nothing can be written there now
+      const flush = vi.spyOn(store, 'flush')
+      await expect(host.dispose()).rejects.toThrow(/EACCES|permission/i)
+      expect(flush).toHaveBeenCalledTimes(1)
+    } finally {
+      await chmod(dir, 0o755)
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('plays from the store it was given and, on dispose, flushes it: a save and the last knobs survive a new host', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'usyn-host-store-'))
+    try {
+      // A minute's debounce: only dispose's flush can have written the files.
+      const opts = { debounceMs: 60_000, onError: () => {} }
+      const first = new InstrumentHost({
+        createSession: hangingBoot().createSession,
+        store: await EngineStore.open(dir, opts),
+      })
+      await first.engine({ op: 'select', engine: 'fm' }, 'ui')
+      await first.engine({ op: 'setParams', params: { index: 4 } }, 'ui')
+      await first.engine({ op: 'presets', action: 'save', name: 'Mine' }, 'ui')
+      await first.engine({ op: 'setParams', params: { index: 6 } }, 'ui')
+      await first.dispose()
+
+      const second = new InstrumentHost({
+        createSession: hangingBoot().createSession,
+        store: await EngineStore.open(dir, opts),
+      })
+      const { engine } = second.snapshot(0)
+      expect(engine.activeEngine).toBe('fm')
+      expect(engine.params.fm.index).toBe(6)
+      expect(engine.userPresets.fm).toEqual(['Mine'])
+      expect(engine.presets.fm).toEqual({ name: 'Mine', factory: false, dirty: true })
+      await second.dispose()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('flushes the store even when stopping SC fails, so a quit never loses the last edits', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'usyn-host-store-'))
+    try {
+      const opts = { debounceMs: 60_000, onError: () => {} }
+      const boot = hangingBoot()
+      const first = new InstrumentHost({
+        createSession: boot.createSession,
+        store: await EngineStore.open(dir, opts),
+      })
+      void first.boot().catch(() => {})
+      await boot.attached
+      // The session's teardown fails (a socket close, a pids write, a lease release).
+      boot.session.dispose.mockRejectedValue(new Error('udp close failed'))
+      await first.engine({ op: 'select', engine: 'fm' }, 'ui')
+      await first.engine({ op: 'setParams', params: { index: 6 } }, 'ui')
+      await first.dispose().catch(() => {})
+
+      const second = new InstrumentHost({
+        createSession: hangingBoot().createSession,
+        store: await EngineStore.open(dir, opts),
+      })
+      const { engine } = second.snapshot(0)
+      expect(engine.activeEngine).toBe('fm')
+      expect(engine.params.fm.index).toBe(6)
+      await second.dispose()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('without a store it keeps engine state in memory (nothing on disk)', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    await host.engine({ op: 'presets', action: 'save', name: 'Ephemeral' }, 'ui')
+    expect(host.snapshot(0).engine.userPresets.subtractive).toEqual(['Ephemeral'])
+    await host.dispose()
+  })
+})
+
+/** A host booted onto a ready FakeSession. */
+async function readyHost() {
+  const boot = controlledBoot()
+  const host = new InstrumentHost({ createSession: boot.createSession })
+  const booted = host.boot()
+  await boot.attached
+  boot.succeed()
+  await booted
+  return { host, session: boot.session }
+}
+
+const engineEvents = (events: IpcEvent[]) =>
+  events.flatMap((e) => (e.kind === 'engine' ? [e.state] : []))
+const voiceEvents = (events: IpcEvent[]) =>
+  events.flatMap((e) => (e.kind === 'voices' ? [e.voices] : []))
+const activeEngines = (events: IpcEvent[]) =>
+  events.flatMap((e) => (e.kind === 'state' ? [e.state.activeEngine] : []))
+
+describe('InstrumentHost engine commands', () => {
+  it('reports the active engine in its state, in exactly the WS protocol shape', () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const state = host.getState()
+    expect(state.activeEngine).toBe('subtractive')
+    // strict(): a field the host adds that the protocol lacks fails too — no drift either way.
+    expect(appStateSchema.strict().parse(state)).toEqual(state)
+  })
+
+  it('runs a command on the rack and mirrors it: an engine event and the new active engine', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+
+    const result = await host.engine({ op: 'select', engine: 'fm' }, 'ui')
+
+    expect(result.state.activeEngine).toBe('fm')
+    expect(host.getState().activeEngine).toBe('fm')
+    expect(engineEvents(events).at(-1)?.activeEngine).toBe('fm')
+    expect(activeEngines(events).at(-1)).toBe('fm')
+    expect(appStateSchema.strict().parse(host.getState())).toEqual(host.getState())
+    await host.dispose()
+  })
+
+  it('emits a state event only when the active engine changes, not for every knob', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+
+    await host.engine({ op: 'setParams', params: { cutoff: 500 } }, 'ui')
+    await host.engine({ op: 'setParams', params: { cutoff: 600 } }, 'ui')
+    await vi.waitFor(() => expect(engineEvents(events).at(-1)?.params.subtractive.cutoff).toBe(600))
+
+    expect(activeEngines(events)).toEqual([])
+    await host.dispose()
+  })
+
+  it('rejects a malformed command and changes nothing', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    await expect(host.engine({ op: 'select', engine: 'theremin' }, 'ui')).rejects.toThrow()
+    await expect(host.engine({ op: 'panic' }, 'ui')).rejects.toThrow()
+    await expect(host.engine({ op: 'setParams', params: { wobble: 1 } }, 'ui')).rejects.toThrow(
+      /wobble/,
+    )
+    expect(host.getState().activeEngine).toBe('subtractive')
+    await host.dispose()
+  })
+
+  it('keeps knobs turned while SC is off: the first note after the boot plays with them', async () => {
+    const boot = controlledBoot()
+    const host = new InstrumentHost({ createSession: boot.createSession })
+    await host.engine({ op: 'setParams', params: { cutoff: 500 } }, 'ui')
+
+    const booted = host.boot()
+    await boot.attached
+    boot.succeed()
+    await booted
+    await host.engine({ op: 'noteOn', note: 60, velocity: 80, source: 'typing' }, 'ui')
+
+    expect(boot.session.sNew).toHaveBeenCalledOnce()
+    const [def, , , target, params] = boot.session.sNew.mock.calls[0] ?? []
+    expect(def).toBe('usyn-subtractive')
+    expect(target).toBe(engineGroupId('subtractive'))
+    expect(params).toMatchObject({ cutoff: 500 })
+    await host.dispose()
+  })
+
+  it('gives every new session the master volume it reports — the header fader never shows one level while SC plays another', async () => {
+    const first = controlledBoot()
+    let next = first
+    const host = new InstrumentHost({ createSession: (attach) => next.createSession(attach) })
+    host.setVolume(-30)
+    const booted = host.boot()
+    await first.attached
+    expect(first.session.setMasterVolume).toHaveBeenCalledWith(-30)
+    first.succeed()
+    await booted
+
+    host.setVolume(-90)
+    await host.quit()
+    next = controlledBoot()
+    const again = host.boot()
+    await next.attached
+    expect(next.session.setMasterVolume).toHaveBeenCalledWith(-90)
+    next.succeed()
+    await again
+    expect(host.getState().masterVolumeDb).toBe(-90)
+    await host.dispose()
+  })
+
+  it('gives a booting session a fader move made between attach and ready — it ends at the latest level', async () => {
+    const boot = controlledBoot()
+    const host = new InstrumentHost({ createSession: boot.createSession })
+    const booted = host.boot()
+    await boot.attached
+    expect(boot.session.setMasterVolume).toHaveBeenLastCalledWith(0)
+
+    // The fader moves while SC is still booting (no ready session yet).
+    host.setVolume(-40)
+    expect(boot.session.setMasterVolume).toHaveBeenLastCalledWith(-40)
+    boot.succeed()
+    await booted
+
+    expect(boot.session.setMasterVolume).toHaveBeenLastCalledWith(-40)
+    expect(host.getState().masterVolumeDb).toBe(-40)
+    await host.dispose()
+  })
+
+  it('reports every voice change as a voices event (the UI, MCP and MIDI paths alike)', async () => {
+    const { host } = await readyHost()
+    const events = recordEvents(host)
+
+    await host.engine({ op: 'noteOn', note: 60, velocity: 80, source: 'typing' }, 'ui')
+    await vi.waitFor(() =>
+      expect(voiceEvents(events).at(-1)).toEqual([
+        expect.objectContaining({ engine: 'subtractive', note: 60, state: 'held' }),
+      ]),
+    )
+    await host.dispose()
+  })
+
+  it('quit releases a held note on the live scsynth before disposing it — no stuck note', async () => {
+    const { host, session } = await readyHost()
+    await host.engine({ op: 'noteOn', note: 60, velocity: 80, source: 'typing' }, 'ui')
+    const nodeId = session.sNew.mock.calls[0]?.[1]
+
+    await host.quit()
+
+    expect(session.nSet).toHaveBeenCalledWith(nodeId, { gate: RELEASE_GATE })
+    const released = session.nSet.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY
+    expect(released).toBeLessThan(session.dispose.mock.invocationCallOrder[0] ?? 0)
+    expect(host.getState().activeEngine).toBe('subtractive')
+  })
+
+  it('dispose releases a held note before disposing the session, then refuses commands', async () => {
+    const { host, session } = await readyHost()
+    await host.engine({ op: 'noteOn', note: 64, velocity: 80, source: 'mcp' }, 'ui')
+    const nodeId = session.sNew.mock.calls[0]?.[1]
+
+    await host.dispose()
+
+    expect(session.nSet).toHaveBeenCalledWith(nodeId, { gate: RELEASE_GATE })
+    const released = session.nSet.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY
+    expect(released).toBeLessThan(session.dispose.mock.invocationCallOrder[0] ?? 0)
+    await expect(host.engine({ op: 'select', engine: 'fm' }, 'ui')).rejects.toThrow(/disposed/)
+  })
+
+  it('emits nothing after dispose — not even a rack event that was still throttled', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+    // The first change goes out at once; the second waits for the rack's 30 Hz window.
+    await host.engine({ op: 'setParams', params: { cutoff: 500 } }, 'ui')
+    await host.engine({ op: 'setParams', params: { cutoff: 600 } }, 'ui')
+    await host.dispose()
+    const atDispose = events.length
+
+    await new Promise((resolve) => setTimeout(resolve, RACK_EVENT_WINDOW_MS * 3))
+    expect(events.slice(atDispose)).toEqual([])
+    expect(engineEvents(events).at(-1)?.params.subtractive.cutoff).toBe(500)
+  })
+
+  it('plays on the new session after a crash-reboot, never on the crashed one', async () => {
+    const first = controlledBoot()
+    const second = controlledBoot()
+    const createSession = vi
+      .fn()
+      .mockImplementationOnce(first.createSession)
+      .mockImplementationOnce(second.createSession)
+    const host = new InstrumentHost({ createSession })
+    const booted = host.boot()
+    await first.attached
+    first.succeed()
+    await booted
+
+    first.session.setState('crashed')
+    const rebooted = host.boot()
+    await second.attached
+    second.succeed()
+    await rebooted
+    await host.engine({ op: 'noteOn', note: 60, velocity: 80, source: 'typing' }, 'ui')
+
+    expect(first.session.sNew).not.toHaveBeenCalled()
+    expect(second.session.sNew).toHaveBeenCalledOnce()
+    await host.dispose()
+  })
+
+  it('builds the wavetables on every ready session through its bufferCommand, so the wavetable engine plays in the app', async () => {
+    // The tables live in scsynth's buffers: each new session (a crash-reboot's
+    // too) needs its own eight, sent over the session's buffer-command path.
+    const tableCommands = Array.from({ length: 8 }, (_, i) => 256 + i).flatMap((bufnum) => [
+      `/b_alloc ${bufnum}`,
+      `/b_gen ${bufnum}`,
+    ])
+    const sent = (session: FakeSession) => session.buffers.map((m) => `${m.address} ${m.args[0]}`)
+    const first = controlledBoot()
+    const second = controlledBoot()
+    const createSession = vi
+      .fn()
+      .mockImplementationOnce(first.createSession)
+      .mockImplementationOnce(second.createSession)
+    const host = new InstrumentHost({ createSession })
+    const booted = host.boot()
+    await first.attached
+    first.succeed()
+    await booted
+
+    await vi.waitFor(() => expect(sent(first.session)).toEqual(tableCommands))
+    const { state } = await host.engine({ op: 'select', engine: 'wavetable' }, 'ui')
+    expect(state.unavailable.wavetable).toBeUndefined()
+    await host.engine({ op: 'noteOn', note: 57, velocity: 80, source: 'typing' }, 'ui')
+    const [def, , , target, params] = first.session.sNew.mock.calls.at(-1) ?? []
+    expect(def).toBe('usyn-wavetable')
+    expect(target).toBe(engineGroupId('wavetable'))
+    expect(params).toMatchObject({ tableBase: 256, numTables: 8 })
+
+    first.session.setState('crashed')
+    const rebooted = host.boot()
+    await second.attached
+    second.succeed()
+    await rebooted
+    await vi.waitFor(() => expect(sent(second.session)).toEqual(tableCommands))
+    expect(sent(first.session)).toEqual(tableCommands)
+    await host.dispose()
+  })
+
+  it('loads the default sample into each ready session’s audio dir, so the sampler plays in the app', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'usyn-host-sampler-'))
+    try {
+      const resourceDir = join(dir, 'Resources')
+      await mkdir(join(resourceDir, 'sounds'), { recursive: true })
+      await writeFile(
+        join(resourceDir, 'sounds', 'a11wlk01.wav'),
+        sineWav({ freq: 220, seconds: 0.1 }),
+      )
+      const boot = controlledBoot()
+      boot.session.resourceDir = resourceDir
+      boot.session.audioDir = join(dir, 'audio')
+      boot.session.loadedFrames = 4410
+      const host = new InstrumentHost({ createSession: boot.createSession })
+      const booted = host.boot()
+      await boot.attached
+      boot.succeed()
+      await booted
+
+      const { state } = await host.engine({ op: 'select', engine: 'sampler' }, 'ui')
+      await vi.waitFor(async () => {
+        const { state: now } = await host.engine({ op: 'list' }, 'ui')
+        expect(now.unavailable.sampler).toBeUndefined()
+      })
+      expect(state.activeEngine).toBe('sampler')
+      const load = boot.session.buffers.find((m) => m.address === '/b_allocReadChannel')
+      const copy = load?.args[1] as string
+      expect(copy.startsWith(join(dir, 'audio', 'samples'))).toBe(true)
+      await host.engine({ op: 'noteOn', note: 60, velocity: 80, source: 'typing' }, 'ui')
+      const [def, , , target, params] = boot.session.sNew.mock.calls.at(-1) ?? []
+      expect(def).toBe('usyn-sampler')
+      expect(target).toBe(engineGroupId('sampler'))
+      expect(params).toMatchObject({ buf: load?.args[0] })
+      await host.dispose()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('drops a note while SC is off instead of booting it (knob-only, like Panic)', async () => {
+    const boot = controlledBoot()
+    const createSession = vi.fn(boot.createSession)
+    const host = new InstrumentHost({ createSession })
+    const result = await host.engine(
+      { op: 'noteOn', note: 60, velocity: 80, source: 'typing' },
+      'ui',
+    )
+    expect(result.state.voices).toEqual([])
+    expect(createSession).not.toHaveBeenCalled()
+    await host.dispose()
+  })
+})
+
+const paramEvents = (events: IpcEvent[]) => events.filter((e) => e.kind === 'params')
+
+describe('InstrumentHost param events', () => {
+  it('reports a setParams at once as a params event: the stored (clamped) values and who sent it', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+
+    await host.engine({ op: 'setParams', params: { cutoff: 99_000, res: 0.5 } }, 'ui')
+    await host.engine({ op: 'setParams', engine: 'fm', params: { index: 7.5 } }, 'mcp')
+
+    expect(paramEvents(events)).toEqual([
+      { kind: 'params', engine: 'subtractive', params: { cutoff: 18_000, res: 0.5 }, origin: 'ui' },
+      { kind: 'params', engine: 'fm', params: { index: 7.5 }, origin: 'mcp' },
+    ])
+    await host.dispose()
+  })
+
+  it('names the engine a setParams changed even when the command left it to the active one', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+    await host.engine({ op: 'select', engine: 'fm' }, 'ui')
+
+    await host.engine({ op: 'setParams', params: { index: 3 } }, 'midi')
+
+    expect(paramEvents(events)).toEqual([
+      { kind: 'params', engine: 'fm', params: { index: 3 }, origin: 'midi' },
+    ])
+    await host.dispose()
+  })
+
+  it('reports a preset load as a params event from the preset: every param of its engine', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+    const fm = getEngine('fm')
+    const bell = fm.presets.find((preset) => preset.name === 'Bell')
+    if (!bell) throw new Error('the catalog has no fm Bell preset')
+
+    await host.engine({ op: 'presets', action: 'load', engine: 'fm', name: 'Bell' }, 'ui')
+
+    expect(paramEvents(events)).toEqual([
+      { kind: 'params', engine: 'fm', params: presetParams(fm, bell), origin: 'preset' },
+    ])
+    await host.dispose()
+  })
+
+  it('reports Init as a params event from the preset: every param of its engine at its default', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    await host.engine({ op: 'presets', action: 'load', engine: 'fm', name: 'Bell' }, 'ui')
+    const events = recordEvents(host)
+
+    await host.engine({ op: 'presets', action: 'init', engine: 'fm' }, 'ui')
+
+    expect(paramEvents(events)).toEqual([
+      { kind: 'params', engine: 'fm', params: defaultParams(getEngine('fm')), origin: 'preset' },
+    ])
+    expect(host.snapshot(0).engine.presets.fm).toEqual({ name: null, factory: false, dirty: false })
+    await host.dispose()
+  })
+
+  it('sends no params event for a command that changed no param', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+
+    await host.engine({ op: 'select', engine: 'fm' }, 'ui')
+    await host.engine({ op: 'noteOn', note: 60, velocity: 80, source: 'typing' }, 'ui')
+    await host.engine({ op: 'presets', action: 'list' }, 'ui')
+    await expect(
+      host.engine({ op: 'setParams', params: { index: 1, wobble: 1 } }, 'ui'),
+    ).rejects.toThrow(/wobble/)
+
+    expect(paramEvents(events)).toEqual([])
+    await host.dispose()
+  })
+})
+
+describe('InstrumentHost state events follow the active engine', () => {
+  it('reports a switch in a state event before the command answers, even inside the rack’s 30 Hz window', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+    // Opens the rack's event window: the switch's own engine event now waits for it.
+    await host.engine({ op: 'setParams', params: { cutoff: 500 } }, 'ui')
+
+    await host.engine({ op: 'select', engine: 'fm' }, 'ui')
+
+    expect(activeEngines(events)).toEqual(['fm'])
+    await host.dispose()
+  })
+
+  it('reports each engine switch once, back to the default too, and no knob in between', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+    await host.engine({ op: 'select', engine: 'fm' }, 'ui')
+    await vi.waitFor(() => expect(engineEvents(events).at(-1)?.activeEngine).toBe('fm'))
+    const statesAfterSwitch = activeEngines(events).length
+    await host.engine({ op: 'setParams', params: { index: 4 } }, 'ui')
+    await vi.waitFor(() => expect(engineEvents(events).at(-1)?.params.fm.index).toBe(4))
+    expect(activeEngines(events).length).toBe(statesAfterSwitch)
+    await host.engine({ op: 'select', engine: 'subtractive' }, 'ui')
+    await vi.waitFor(() => expect(engineEvents(events).at(-1)?.activeEngine).toBe('subtractive'))
+    expect(activeEngines(events)).toEqual(['fm', 'subtractive'])
+    await host.dispose()
+  })
+
+  it('never leaves the last state event on an engine the rack has left (#21 note 4)', async () => {
+    vi.useFakeTimers()
+    try {
+      const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+      const events = recordEvents(host)
+      await host.engine({ op: 'setParams', params: { cutoff: 500 } }, 'ui')
+      await host.engine({ op: 'select', engine: 'fm' }, 'ui')
+      host.setVolume(-6)
+      await host.engine({ op: 'select', engine: 'subtractive' }, 'ui')
+      await vi.advanceTimersByTimeAsync(RACK_EVENT_WINDOW_MS * 2)
+
+      expect(activeEngines(events).at(-1)).toBe('subtractive')
+      expect(host.getState().activeEngine).toBe('subtractive')
+      await host.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('InstrumentHost eval failures (the Code button badge, #33)', () => {
+  async function bootedHost() {
+    const boot = controlledBoot()
+    const host = new InstrumentHost({ createSession: boot.createSession })
+    const booted = host.boot()
+    await boot.attached
+    boot.succeed()
+    await booted
+    return { host, session: boot.session, events: recordEvents(host) }
+  }
+  const posts = (events: IpcEvent[]) =>
+    events.flatMap((event) => (event.kind === 'post' ? [event.line] : []))
+
+  it('posts a failed eval — a runtime error sclang reports only over OSC — as an error line', async () => {
+    const { host, session, events } = await bootedHost()
+    session.eval.mockResolvedValueOnce({
+      ok: false,
+      error: "Message 'foo' not understood.\nRECEIVER: 1",
+      durationMs: 1,
+    } as never)
+    const result = await host.eval('1.foo')
+    expect(result.ok).toBe(false)
+    expect(posts(events)).toEqual(["[usyn] eval failed: Message 'foo' not understood."])
+    expect(host.postLog(1)).toEqual(["[usyn] eval failed: Message 'foo' not understood."])
+  })
+
+  it('posts nothing for a syntax error (sclang posts its own ERROR lines) or a good eval', async () => {
+    const { host, session, events } = await bootedHost()
+    session.eval.mockResolvedValueOnce({
+      ok: false,
+      syntaxError: true,
+      error: 'any reason at all',
+      durationMs: 1,
+    } as never)
+    await host.eval('{')
+    await host.eval('1 + 1')
+    expect(posts(events)).toEqual([])
+  })
+
+  it('a runtime error is posted even when its text reads like the syntax-error reply — the host checks syntaxError, not the text', async () => {
+    const { host, session, events } = await bootedHost()
+    session.eval.mockResolvedValueOnce({
+      ok: false,
+      error: 'syntax error — see the post log, said the user code',
+      durationMs: 1,
+    } as never)
+    await host.eval('Error("syntax error — see the post log, said the user code").throw')
+    expect(posts(events)).toEqual([
+      '[usyn] eval failed: syntax error — see the post log, said the user code',
+    ])
+  })
+
+  it('posts an eval that never answered, and still rejects', async () => {
+    const { host, session, events } = await bootedHost()
+    session.eval.mockRejectedValueOnce(new Error('eval timed out after 30000 ms'))
+    await expect(host.eval('inf.wait')).rejects.toThrow('timed out')
+    expect(posts(events)).toEqual(['[usyn] eval failed: eval timed out after 30000 ms'])
+  })
+})
+
+describe('InstrumentHost snapshot', () => {
+  it('holds everything a new window needs at one instant: app state, rack, voices, status, post log', async () => {
+    const { host, session } = await readyHost()
+    session.post('line 1')
+    session.post('line 2')
+    session.post('line 3')
+    session.lastStatus = () => ({ numSynths: 3 }) as never
+    await host.engine({ op: 'setParams', engine: 'fm', params: { index: 9 } }, 'ui')
+    await host.engine({ op: 'noteOn', note: 60, velocity: 80, source: 'typing' }, 'ui')
+    host.setVolume(-12)
+
+    const snapshot = host.snapshot(2)
+
+    expect(snapshot.state).toEqual(host.getState())
+    expect(snapshot.state.masterVolumeDb).toBe(-12)
+    expect(snapshot.engine.params.fm.index).toBe(9)
+    expect(snapshot.engine).not.toHaveProperty('voices')
+    expect(snapshot.voices).toEqual([
+      expect.objectContaining({ engine: 'subtractive', note: 60, state: 'held' }),
+    ])
+    expect(snapshot.status).toEqual({ numSynths: 3 })
+    expect(snapshot.postLog).toEqual(['line 2', 'line 3'])
+    await host.dispose()
+  })
+
+  it('has no status while SC is off — not even the last one a crashed session still holds', async () => {
+    const off = new InstrumentHost({ createSession: hangingBoot().createSession })
+    expect(off.snapshot(10).status).toBeNull()
+
+    const { host, session } = await readyHost()
+    session.lastStatus = () => ({ numSynths: 3 }) as never
+    session.setState('crashed')
+    expect(host.snapshot(10).status).toBeNull()
+    await host.dispose()
+  })
+})
+
+describe('InstrumentHost scope (the live display, #38)', () => {
+  const ring = () => {
+    const raw = new Float32Array(SCOPE_FRAMES + 1)
+    for (let k = 0; k < SCOPE_FRAMES; k++) raw[k] = k / SCOPE_FRAMES
+    raw[SCOPE_FRAMES] = SCOPE_FRAMES - 1
+    return raw
+  }
+  const scopeFrames = (events: IpcEvent[]) =>
+    events.flatMap((e) => (e.kind === 'scope' ? [e.frame] : []))
+  const tapNodes = (session: FakeSession) =>
+    session.sNew.mock.calls.filter(([def]) => def === SCOPE_TAP_DEF)
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+  it('taps and polls nothing while nobody watches', async () => {
+    const { host, session } = await readyHost()
+    session.ring = ring()
+    const events = recordEvents(host)
+    await wait(100)
+    expect(scopeFrames(events)).toEqual([])
+    expect(session.bufferGetn).not.toHaveBeenCalled()
+    expect(tapNodes(session)).toEqual([])
+    await host.dispose()
+  })
+
+  it('watched: places the tap after the master and sends its frames as scope events, at most ~30 a second', async () => {
+    const { host, session } = await readyHost()
+    session.ring = ring()
+    const events = recordEvents(host)
+    host.watchScope(true)
+    await vi.waitFor(() => expect(scopeFrames(events).length).toBeGreaterThan(0))
+    expect(tapNodes(session)).toEqual([
+      [SCOPE_TAP_DEF, SCOPE_TAP_NODE, 3, 4242, { buf: expect.any(Number) }],
+    ])
+    const [frame] = scopeFrames(events)
+    expect(frame?.sampleRate).toBe(44_100)
+    expect(frame?.samples).toBeInstanceOf(Float32Array)
+    expect(frame?.samples.length).toBe(SCOPE_FRAMES)
+    const before = scopeFrames(events).length
+    await wait(300)
+    expect(scopeFrames(events).length - before).toBeLessThanOrEqual(Math.ceil(300 / 33) + 1)
+    await host.dispose()
+  })
+
+  it('unwatched or quit: the tap goes and the frames stop', async () => {
+    const { host, session } = await readyHost()
+    session.ring = ring()
+    const events = recordEvents(host)
+    host.watchScope(true)
+    await vi.waitFor(() => expect(scopeFrames(events).length).toBeGreaterThan(0))
+    host.watchScope(false)
+    expect(session.nFree).toHaveBeenCalledWith(SCOPE_TAP_NODE)
+    await wait(60)
+    const stopped = scopeFrames(events).length
+    await wait(150)
+    expect(scopeFrames(events).length).toBe(stopped)
+
+    host.watchScope(true)
+    await vi.waitFor(() => expect(scopeFrames(events).length).toBeGreaterThan(stopped))
+    await host.quit()
+    await wait(60)
+    const quit = scopeFrames(events).length
+    await wait(150)
+    expect(scopeFrames(events).length).toBe(quit)
+    await host.dispose()
+  })
+
+  it('a watch set while SC is off starts with the next boot', async () => {
+    const boot = controlledBoot()
+    const host = new InstrumentHost({ createSession: boot.createSession })
+    const events = recordEvents(host)
+    host.watchScope(true)
+    const booted = host.boot()
+    await boot.attached
+    boot.session.ring = ring()
+    boot.succeed()
+    await booted
+    await vi.waitFor(() => expect(scopeFrames(events).length).toBeGreaterThan(0))
+    await host.dispose()
+  })
+})

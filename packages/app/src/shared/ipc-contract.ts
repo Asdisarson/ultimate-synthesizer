@@ -1,4 +1,17 @@
-import type { EvalResult, MeterFrame, RecordingResult, ServerStatus } from '@usyn/sc-core'
+// Type-only imports: this module is bundled into the preload and the renderer,
+// where sc-core's main entry (node:dgram, child_process…) must never load.
+import type {
+  EngineResult,
+  EvalResult,
+  MeterFrame,
+  RackState,
+  RackVoice,
+  RecordingResult,
+  ScopeFrame,
+  ServerStatus,
+} from '@usyn/sc-core'
+import type { EngineCommandInput, EngineId } from '@usyn/sc-core/engines'
+import type { AppState } from '@usyn/sc-core/protocol'
 
 /**
  * The typed contract between main, preload, and renderer — one module imported
@@ -8,11 +21,88 @@ import type { EvalResult, MeterFrame, RecordingResult, ServerStatus } from '@usy
  */
 export const IPC_EVENT_CHANNEL = 'usyn:event'
 
-export interface AppUiState {
-  readonly sessionState: string
-  readonly booted: boolean
-  readonly masterVolumeDb: number
-  readonly lastEval: string | null
+/** The app state main reports — the WS protocol's `appStateSchema`, so the two can't drift. */
+export type AppUiState = Readonly<AppState>
+
+/**
+ * Musical typing's octave range: the A key plays C of the octave (C4 = MIDI 60), so
+ * octave −1 starts at MIDI 0 and octave 8's top key (+16) is MIDI 124. Main validates
+ * `qwertyOctave` against it; the renderer clamps Z / X and the strip's −/+ to it.
+ */
+export const QWERTY_OCTAVE_MIN = -1
+export const QWERTY_OCTAVE_MAX = 8
+export const QWERTY_OCTAVE_DEFAULT = 4
+
+/** App-level preferences persisted by main (`settings.json` in the app-support dir). */
+export interface AppSettings {
+  readonly version: 1
+  /** Boot SuperCollider when the app launches (D12). */
+  readonly autoBoot: boolean
+  /** The Web MIDI input to play from; null = all inputs. */
+  readonly midiInput: string | null
+  /** Musical typing: the octave the A key plays C in (C4 = MIDI 60). */
+  readonly qwertyOctave: number
+}
+
+/**
+ * A partial settings change; main validates it before applying. Omit a field to leave
+ * it unchanged — one sent as `undefined` is rejected (the type can't forbid it).
+ */
+export type AppSettingsPatch = Partial<Omit<AppSettings, 'version'>>
+
+/**
+ * Who sent an engine command, as main tells it from the channel it arrived on:
+ * the window's own controls (`ui`), its MIDI input (`midi`, which the renderer
+ * names when it sends), or Claude over the control server (`mcp`). Never read
+ * from the command itself: the command schema is shared with the MCP.
+ */
+export type CommandOrigin = 'ui' | 'midi' | 'mcp'
+
+/** Where a param change came from — a command's origin, or a preset load (`preset`). */
+export type ParamOrigin = CommandOrigin | 'preset'
+
+/** How many post-log lines a snapshot carries — the renderer's log ring holds as many. */
+export const SNAPSHOT_POST_LINES = 1000
+
+/**
+ * Everything a window mirrors, read in main at one instant. `seq` is the seq of
+ * the last event sent before it was read: the renderer subscribes first, then
+ * applies the snapshot, then only events with a higher seq.
+ */
+export interface UiSnapshot {
+  readonly seq: number
+  readonly state: AppUiState
+  /** The rack's state: active engine, every engine's params, wheels, pedal. */
+  readonly engine: RackState
+  readonly voices: readonly RackVoice[]
+  /** The last server status; null while SC is not running. */
+  readonly status: ServerStatus | null
+  /** The post log's last SNAPSHOT_POST_LINES lines, oldest first. */
+  readonly postLog: readonly string[]
+  /** Engine state and presets aren't reaching the disk this session; null when they are. */
+  readonly storage: StorageNotice | null
+}
+
+/**
+ * Why the engine store (state.json, presets.json) isn't saving this session,
+ * or what it did to a file at launch (#41) — what main found opening it comes
+ * in the snapshot.
+ * - `memory`: the store could not open; nothing is saved, and Save and Save
+ *   as… last until the app quits.
+ * - `readOnly`: a file the load could not read (or set aside) is left as it
+ *   is, and changes to it are kept in memory only.
+ * - `setAside`: a file was bad and the load moved it aside (#41 review) —
+ *   saving works, onto a fresh file, but what the bad one held (the user's
+ *   presets) is only in the copy the detail names.
+ * - `unsaved`: a save failed after launch (a dir that can't be written, a
+ *   full disk) — sent as a `storage` event. The store retries on the next
+ *   change and at quit; a save that lands sends the notice main shows
+ *   without it (null, or the launch's).
+ */
+export interface StorageNotice {
+  readonly kind: 'memory' | 'readOnly' | 'setAside' | 'unsaved'
+  /** What failed, and where — the notice's tooltip. */
+  readonly detail: string
 }
 
 export interface IpcCommands {
@@ -24,20 +114,106 @@ export interface IpcCommands {
   'sc:record': (seconds: number) => Promise<RecordingResult>
   'sc:getState': () => Promise<AppUiState>
   'sc:postLog': (lines: number) => Promise<string[]>
+  'sc:getSettings': () => Promise<AppSettings>
+  /** Rejects (changing nothing) unless every field in the patch is valid. */
+  'sc:setSettings': (patch: AppSettingsPatch) => Promise<AppSettings>
+  /**
+   * One engine command (`engineCommandSchema`) — the same union the MCP sends
+   * as the WS `engine` method; main validates it. Never boots SC. `origin` says
+   * which of the window's inputs sent it (default `ui`); anything else counts as `ui`.
+   */
+  'sc:engine': (cmd: EngineCommandInput, origin?: 'ui' | 'midi') => Promise<EngineResult>
+  /** The state to mirror, read at one instant, and the seq of the last event sent before it. */
+  'sc:getSnapshot': () => Promise<UiSnapshot>
+  /**
+   * Load sample… (#31): main opens its own file dialog (wav / aif / aiff /
+   * flac) and loads the picked file into `engine` (sampler or granular) — the
+   * path never comes from the renderer. Resolves null if the dialog is
+   * cancelled; rejects like `loadSample` (the current sample keeps playing).
+   */
+  'sc:pickSample': (engine: EngineId) => Promise<EngineResult | null>
+  /**
+   * The display slot is watching (true: shown, in a visible window) or not:
+   * `scope` frames flow only while it is and SC is ready. Anything but `true` is off.
+   */
+  'sc:scope': (on: boolean) => Promise<void>
 }
 
 export type IpcChannel = keyof IpcCommands
 
+/**
+ * The invoke channels the preload lets the renderer reach — every one, and
+ * only those: `satisfies` fails the typecheck if a command is added to
+ * IpcCommands without being listed here, or listed without existing.
+ */
+const IPC_CHANNEL_ALLOWLIST = {
+  'sc:boot': true,
+  'sc:quit': true,
+  'sc:eval': true,
+  'sc:stopAll': true,
+  'sc:setVolume': true,
+  'sc:record': true,
+  'sc:getState': true,
+  'sc:postLog': true,
+  'sc:getSettings': true,
+  'sc:setSettings': true,
+  'sc:engine': true,
+  'sc:getSnapshot': true,
+  'sc:pickSample': true,
+  'sc:scope': true,
+} as const satisfies Record<IpcChannel, true>
+
+export const IPC_CHANNELS = Object.keys(IPC_CHANNEL_ALLOWLIST) as readonly IpcChannel[]
+
+/** An own key of the allowlist — so `constructor`, `toString` or `__proto__` never pass. */
+export function isIpcChannel(channel: unknown): channel is IpcChannel {
+  return typeof channel === 'string' && Object.hasOwn(IPC_CHANNEL_ALLOWLIST, channel)
+}
+
+/** What the host emits — the control server broadcasts these too (an allowlist of kinds). */
 export type IpcEvent =
   | { kind: 'post'; line: string }
   | { kind: 'status'; status: ServerStatus }
   | { kind: 'meter'; meter: MeterFrame }
+  /**
+   * One frame of the post-master signal for the display slot (≤ 30 Hz, only
+   * while it watches). The window's alone: never broadcast to WS (MCP) clients.
+   */
+  | { kind: 'scope'; frame: ScopeFrame }
   | { kind: 'state'; state: AppUiState }
+  /**
+   * The storage notice changed since the snapshot: a save failed after launch
+   * (#41), or a later one landed and the failure is cleared (null: saving works).
+   */
+  | { kind: 'storage'; storage: StorageNotice | null }
+  /** The engine rack's state: active engine, every engine's params, wheels, pedal. */
+  | { kind: 'engine'; state: RackState }
+  /** The full current voice set (self-healing: a missed event loses nothing). */
+  | { kind: 'voices'; voices: readonly RackVoice[] }
+  /**
+   * Params one command changed, sent at once (the `engine` event follows at
+   * ≤ 30 Hz): the values the rack stored (clamped) and who changed them. The
+   * window tells its own knob echoes (`ui`) from Claude's or a preset's.
+   */
+  | {
+      kind: 'params'
+      engine: EngineId
+      params: Readonly<Record<string, number>>
+      origin: ParamOrigin
+    }
+
+/**
+ * An event as the window receives it: numbered in the order main sent it, so
+ * the window can drop what its snapshot already holds (`seq` ≤ the snapshot's).
+ */
+export type SequencedEvent = IpcEvent & { readonly seq: number }
 
 export interface UsynBridge {
   invoke<C extends IpcChannel>(
     channel: C,
     ...args: Parameters<IpcCommands[C]>
   ): ReturnType<IpcCommands[C]>
-  onEvent(callback: (event: IpcEvent) => void): () => void
+  onEvent(callback: (event: SequencedEvent) => void): () => void
+  /** The path of a dropped or picked file (`webUtils.getPathForFile`; `File.path` is gone). */
+  pathForFile(file: File): string
 }

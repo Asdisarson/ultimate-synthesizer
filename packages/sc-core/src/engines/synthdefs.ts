@@ -1,0 +1,213 @@
+import {
+  ENGINES,
+  type EngineDef,
+  type EngineId,
+  RESERVED_CONTROLS,
+  synthDefNames,
+} from './catalog.js'
+import { ADDITIVE_BODY } from './defs/additive.js'
+import { FM_BODY } from './defs/fm.js'
+import { GRANULAR_BODY } from './defs/granular.js'
+import { BAR_BODY, STRING_BODY, TUBE_BODY } from './defs/physical.js'
+import { SAMPLER_BODY } from './defs/sampler.js'
+import { SUBTRACTIVE_BODY } from './defs/subtractive.js'
+import { WAVETABLE_BODY } from './defs/wavetable.js'
+
+/**
+ * Engine SynthDefs as sclang source, and the eval that installs them.
+ *
+ * A def is a generated control preamble plus a hand-written body
+ * (`defs/<engine>.ts`). The preamble declares one NamedControl per catalog
+ * param (`var cutoff = \cutoff.kr(2000);`), so a param id IS the control name
+ * and the two cannot drift; the body only ever reads those vars.
+ *
+ * The session installs every def once per boot, after `/usyn/ready`, in ONE
+ * eval that `.add`s synchronously, then sends `/sync` from Node: a Node `/sync`
+ * is a barrier only for `/d_recv`s sclang sent before the eval reply, never for
+ * a fork/defer (docs/research/sc-reply-facts.md, fact 3). Each def builds in its
+ * own `try`, so a broken def is reported by name instead of stalling the boot.
+ */
+
+export interface SynthDefSource {
+  /** The SynthDef name `/s_new` uses. */
+  readonly name: string
+  readonly engine: EngineId
+  /** An sclang expression that builds the def: `SynthDef("name", { … })` (no `.add`). */
+  readonly code: string
+}
+
+export interface SynthDefFailure {
+  readonly def: string
+  readonly error: string
+}
+
+/**
+ * Defs at or above this size go out as `/d_load` of a file sclang writes into
+ * the user's SuperCollider synthdefs directory (SynthDef.sc `doSend`:
+ * `65535 div: 4`) — the installer refuses them instead.
+ */
+export const MAX_SYNTHDEF_BYTES = 16_383
+
+/** The install eval's answer starts with this; the failures (if any) follow it. */
+export const INSTALL_REPLY_PREFIX = 'usyn-defs:'
+
+/** Hand-written bodies by SynthDef name; an engine without one is not installed yet. */
+const BODIES: Readonly<Record<string, string>> = {
+  'usyn-subtractive': SUBTRACTIVE_BODY,
+  'usyn-fm': FM_BODY,
+  'usyn-wavetable': WAVETABLE_BODY,
+  'usyn-additive': ADDITIVE_BODY,
+  'usyn-sampler': SAMPLER_BODY,
+  'usyn-granular': GRANULAR_BODY,
+  'usyn-phys-string': STRING_BODY,
+  'usyn-phys-bar': BAR_BODY,
+  'usyn-phys-tube': TUBE_BODY,
+}
+
+/** Default values of the reserved controls the rack sets on every voice. */
+const RESERVED_DEFAULTS: Readonly<Record<(typeof RESERVED_CONTROLS)[number], number>> = {
+  freq: 440,
+  gate: 1,
+  amp: 0.1,
+  bend: 0,
+  mod: 0,
+  out: 0,
+  pan: 0,
+  buf: 0,
+  tableBase: 0,
+  numTables: 8,
+}
+
+const IDENTIFIER = /^[a-z][A-Za-z0-9]*$/
+/** Lowercase words the sclang lexer reserves, so they can't name a var. */
+const SCLANG_RESERVED = new Set(['var', 'arg', 'classvar', 'const', 'nil', 'true', 'false'])
+const SCLANG_LITERALS = new Set(['inf', 'pi', 'this', 'super'])
+
+function assertControlName(engine: EngineDef, id: string, reserved: ReadonlySet<string>): void {
+  if (!IDENTIFIER.test(id) || SCLANG_RESERVED.has(id) || SCLANG_LITERALS.has(id)) {
+    throw new Error(`engine '${engine.id}': '${id}' is not a usable sclang control name`)
+  }
+  if (reserved.has(id)) {
+    throw new Error(`engine '${engine.id}': param '${id}' shadows a reserved control`)
+  }
+}
+
+function scNumber(value: number): string {
+  if (!Number.isFinite(value)) throw new Error(`control default ${value} is not finite`)
+  return String(value)
+}
+
+/** The reserved controls an engine's voices take: the always-on set plus its buffers. */
+function reservedFor(engine: EngineDef): string[] {
+  const controls = ['freq', 'gate', 'amp', 'bend', 'mod', 'out', 'pan']
+  if (engine.needs.includes('sample')) controls.push('buf')
+  if (engine.needs.includes('wavetables')) controls.push('tableBase', 'numTables')
+  return controls
+}
+
+/**
+ * Added to the `gate` control for the synth's first control block only
+ * (`Impulse.kr(0)` fires once, at the start) — the gate latch.
+ *
+ * A release can reach scsynth in the same command batch as the voice's
+ * `/s_new` (a quick tap, a 1 ms `playNotes` note, a steal of a voice that just
+ * spawned), so the control is already ≤ 0 when the synth first runs. EnvGen
+ * starts only on a gate rising above 0: it would never open, never reach its
+ * end and never free the voice (doneAction 2) — a silent synth the rack tracks
+ * as 'released' for good. With the latch the first block always sees the gate
+ * one higher: 0 opens the envelope and releases it on the next block, a held
+ * note's 1 is just 2 for a block. Added, never `max`ed: from the second block
+ * the gate is the control itself, so a negative gate — STEAL_GATE's forced
+ * release, which ends even an envelope that never opened — still reaches
+ * EnvGen (a `max` would clamp it to 0 and turn every steal into a full release).
+ * Bodies use `gate` only as an envelope gate or trigger, never as a level.
+ */
+export const GATE_LATCH = 'Impulse.kr(0)'
+
+/** A reserved control's declaration — `gate` with its latch. */
+function reservedDeclaration(id: string): string {
+  const value = RESERVED_DEFAULTS[id as keyof typeof RESERVED_DEFAULTS]
+  const control = `\\${id}.kr(${scNumber(value)})`
+  return id === 'gate' ? `var gate = ${control} + ${GATE_LATCH};` : `var ${id} = ${control};`
+}
+
+/**
+ * One `var <id> = \<id>.kr(<default>);` per reserved control (the gate latched,
+ * see GATE_LATCH) and catalog param, then the catalog's bend range as a
+ * constant. Declarations only — sclang wants every `var` before the first
+ * statement, so the body may still add its own.
+ */
+export function controlPreamble(engine: EngineDef): string {
+  const reservedSet = new Set<string>(RESERVED_CONTROLS)
+  const lines = reservedFor(engine).map(reservedDeclaration)
+  for (const param of engine.params) {
+    assertControlName(engine, param.id, reservedSet)
+    lines.push(`var ${param.id} = \\${param.id}.kr(${scNumber(param.default)});`)
+  }
+  lines.push(`var bendRange = ${scNumber(engine.bendRange)};`)
+  return lines.join('\n')
+}
+
+function synthDefCode(engine: EngineDef, name: string, body: string): string {
+  return `SynthDef("${name}", {\n${controlPreamble(engine)}\n${body}\n})`
+}
+
+/** Every engine SynthDef that has a hand-written body, in engine-rail order. */
+export function engineSynthDefs(): SynthDefSource[] {
+  return ENGINES.flatMap((engine) =>
+    synthDefNames(engine).flatMap((name) => {
+      const body = BODIES[name]
+      return body === undefined
+        ? []
+        : [{ name, engine: engine.id, code: synthDefCode(engine, name, body) }]
+    }),
+  )
+}
+
+/**
+ * The install eval: build each def in its own `try`, refuse an oversized one,
+ * `.add` the rest synchronously, and answer `INSTALL_REPLY_PREFIX` followed by
+ * one `name<TAB>message` line per failure (none = everything installed).
+ */
+export function buildInstallCode(defs: readonly SynthDefSource[]): string {
+  const installs = defs.map((def) => `install.("${def.name}", { ${def.code} });`).join('\n')
+  return String.raw`var failures = List.new;
+var install = { |name, build|
+  var def, size, msg;
+  try {
+    def = build.value;
+    size = def.asBytes.size;
+    if(size >= ${MAX_SYNTHDEF_BYTES}) {
+      failures.add(name ++ "\t" ++ "SynthDef is " ++ size ++ " bytes; .add would write it into the synthdefs directory (limit ${MAX_SYNTHDEF_BYTES})");
+    } {
+      def.add;
+    };
+  } { |err|
+    msg = if(err.respondsTo(\errorString)) { err.errorString } { err.asString };
+    failures.add(name ++ "\t" ++ msg.asString.replace("\n", " ").replace("\t", " "));
+  };
+};
+${installs}
+"${INSTALL_REPLY_PREFIX}" ++ failures.join("\n")
+`
+}
+
+/** The failures an install eval reported; a reply without the prefix fails every def. */
+export function parseInstallReply(text: string, defNames: readonly string[]): SynthDefFailure[] {
+  if (!text.startsWith(INSTALL_REPLY_PREFIX)) {
+    return defNames.map((def) => ({
+      def,
+      error: `unexpected install reply: ${text.slice(0, 200)}`,
+    }))
+  }
+  return text
+    .slice(INSTALL_REPLY_PREFIX.length)
+    .split('\n')
+    .filter((line) => line.length > 0)
+    .map((line) => {
+      const tab = line.indexOf('\t')
+      return tab === -1
+        ? { def: line, error: 'install failed' }
+        : { def: line.slice(0, tab), error: line.slice(tab + 1) }
+    })
+}

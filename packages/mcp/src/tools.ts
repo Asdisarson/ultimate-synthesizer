@@ -3,22 +3,10 @@ import { analyzeWavFile } from '@usyn/sc-core'
 import { z } from 'zod'
 import { AppOnlyError } from './backend.js'
 import type { BackendManager } from './backend-manager.js'
+import { registerSynthTools } from './synth-tools.js'
+import { fail, ok } from './tool-result.js'
 
-type ToolResult = {
-  content: { type: 'text'; text: string }[]
-  isError?: boolean
-}
-
-function ok(payload: unknown): ToolResult {
-  return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] }
-}
-
-function fail(err: unknown): ToolResult {
-  const message = err instanceof Error ? err.message : String(err)
-  return { content: [{ type: 'text', text: JSON.stringify({ error: message }) }], isError: true }
-}
-
-/** Register every Phase 1 tool against the backend manager. */
+/** Register every tool — `sc_*`, `app_*` and `synth_*` — against the backend manager. */
 export function registerTools(server: McpServer, manager: BackendManager): void {
   server.registerTool(
     'sc_status',
@@ -161,7 +149,7 @@ export function registerTools(server: McpServer, manager: BackendManager): void 
     {
       title: 'Record output to WAV',
       description:
-        "Record the master output for N seconds (0.1–60) and return the file path plus analysis (peak/RMS dB, duration, clipping, silence, rough pitch) — how you 'hear' what you made.",
+        "Record the master output for N seconds (0.1–60) and return the file path plus analysis (peak/RMS dB, duration, clipping, silence, rough pitch, spectral summary) — how you 'hear' what you made.",
       inputSchema: {
         seconds: z.number().min(0.1).max(60),
         name: z.string().max(120).optional().describe('file name (default rec-<timestamp>.wav)'),
@@ -211,12 +199,20 @@ export function registerTools(server: McpServer, manager: BackendManager): void 
     {
       title: 'Analyze a WAV file',
       description:
-        'Peak/RMS dB, duration, channels, clipping/silence flags, and a rough pitch estimate for any WAV on disk. Pure analysis — SC not required.',
-      inputSchema: { path: z.string().min(1) },
+        'Peak/RMS dB, duration, channels, clipping/silence flags, a rough pitch estimate, and a spectral summary (centroid, spread, rolloff, flatness, onset, decay dB/s, envelope modulation, silent share) for any WAV on disk. Pass the known note f0Hz to also get harmonicity and even/odd harmonic balance. Pure analysis — SC not required.',
+      inputSchema: {
+        path: z.string().min(1),
+        f0Hz: z
+          .number()
+          .positive()
+          .max(24_000)
+          .optional()
+          .describe('known note fundamental in Hz — enables harmonicity + evenOddRatio'),
+      },
     },
-    async ({ path }) => {
+    async ({ path, f0Hz }) => {
       try {
-        return ok(await analyzeWavFile(path))
+        return ok(await analyzeWavFile(path, { f0Hz }))
       } catch (err) {
         return fail(err)
       }
@@ -268,7 +264,7 @@ export function registerTools(server: McpServer, manager: BackendManager): void 
     {
       title: 'Set app params',
       description:
-        'Set named instrument params on the running app — the same knobs the user sees move live (Phase 1: masterVolumeDb). App mode only.',
+        "Set named instrument params on the running app — the same knobs the user sees move live: 'masterVolumeDb' and '<engine>.<param>' keys (e.g. 'fm.index', 'subtractive.cutoff'). Every key is checked before any applies; the reply gives the stored, clamped values. App mode only — synth_set_params also works headless.",
       inputSchema: { params: z.record(z.string(), z.number()) },
     },
     async ({ params }) => {
@@ -277,11 +273,12 @@ export function registerTools(server: McpServer, manager: BackendManager): void 
         if (backend?.mode !== 'app' || !backend.setParams) {
           throw new AppOnlyError('app_set_params')
         }
-        await backend.setParams(params)
-        return ok({ mode: 'app', applied: params })
+        return ok({ mode: 'app', applied: await backend.setParams(params) })
       } catch (err) {
         return fail(err)
       }
     },
   )
+
+  registerSynthTools(server, manager)
 }

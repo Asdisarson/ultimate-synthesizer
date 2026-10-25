@@ -1,0 +1,473 @@
+/**
+ * The app smoke's Web MIDI clauses (#29). No controller is needed: after the
+ * real permission checks, a fake Web MIDI is put in the page through the
+ * driver's CDP session (Page.addScriptToEvaluateOnNewDocument + a reload) —
+ * the app has no test hook of its own. The fake's inputs are plugged,
+ * unplugged and played from here (`window.__fakeMidi`); every check reads
+ * the page (key states, the MIDI indicator) and what main or a WS (MCP-style)
+ * client holds.
+ *
+ *   driveMidiPermissions(app)    drive phase, real Web MIDI, SC off:
+ *     grant       requestMIDIAccess({ sysex: false }) resolves; the indicator
+ *                 reads ready (not "MIDI unavailable")
+ *     no sysex    requestMIDIAccess({ sysex: true }) is refused, and the
+ *                 permission reads denied (midi itself granted)
+ *
+ *   driveMidiLive(app, client)   auto-boot, SC up (master at −90 dB):
+ *     fake MIDI, notes, pedal, wheels, CC123, unplug mid-note (with the
+ *     pedal down, typing must still release), blur, choosing one input,
+ *     the LED re-rendering nothing. Leaves one fake input plugged
+ *     (`smoke-keys`), every note released and the pedal up.
+ *
+ *   holdPedalForCrash(app) / pedalAfterCrash(client)   for the renderer-crash clause.
+ *
+ * Each drive* returns one { label, ok, detail } per check.
+ */
+import { pickWithMouse, until, waitFor } from './app-smoke-panel.mjs'
+
+const TIMEOUT_MS = 10_000
+/** Long enough for many 30 Hz voices frames — proving a note did NOT start. */
+const NO_VOICE_SETTLE_MS = 500
+const STRIP = '.keyboard-strip'
+const PICKER = `document.querySelector('${STRIP} .midi-picker')`
+const MIDI_SELECT = `document.querySelector('${STRIP} .midi-picker select')`
+const LED = `document.querySelector('${STRIP} .midi-dot')`
+const STATE_OF = (note) =>
+  `(document.querySelector('${STRIP} .key[data-midi="${note}"]')?.dataset.state ?? null)`
+const PRIMARY = 'smoke-keys'
+const SECOND = 'smoke-pads'
+
+/**
+ * Runs IN THE PAGE before its scripts (serialized): a Web MIDI the smoke
+ * drives. `navigator.requestMIDIAccess` resolves a fake MIDIAccess whose
+ * inputs `window.__fakeMidi` plugs (`plug(id, name)`), unplugs (`unplug(id)`)
+ * and plays (`send(id, bytes)`); `requests` keeps every options object the app asked with.
+ */
+function installFakeMidi() {
+  const access = new EventTarget()
+  const ports = new Map()
+  access.inputs = ports
+  access.outputs = new Map()
+  access.sysexEnabled = false
+  const requests = []
+  const changed = (port) => {
+    const event = new Event('statechange')
+    Object.defineProperty(event, 'port', { value: port })
+    access.dispatchEvent(event)
+  }
+  Object.defineProperty(navigator, 'requestMIDIAccess', {
+    configurable: true,
+    value: (options) => {
+      requests.push(options ?? null)
+      return Promise.resolve(access)
+    },
+  })
+  window.__fakeMidi = {
+    requests,
+    plug(id, name) {
+      const port = ports.get(id) ?? Object.assign(new EventTarget(), { id, name, type: 'input' })
+      port.state = 'connected'
+      ports.set(id, port)
+      changed(port)
+    },
+    unplug(id) {
+      const port = ports.get(id)
+      if (!port) return
+      port.state = 'disconnected'
+      changed(port)
+    },
+    send(id, bytes) {
+      const port = ports.get(id)
+      if (port?.state !== 'connected') return false
+      const event = new Event('midimessage')
+      Object.defineProperty(event, 'data', { value: Uint8Array.from(bytes) })
+      port.dispatchEvent(event)
+      return true
+    },
+  }
+}
+
+/** What the real Web MIDI permission gives this page (before any fake is installed). */
+function probePermissions() {
+  const settle = (promise, ms) =>
+    Promise.race([
+      promise.then(
+        (value) => ({ ok: true, value }),
+        (err) => ({ ok: false, error: `${err?.name}: ${err?.message}` }),
+      ),
+      new Promise((resolve) => setTimeout(() => resolve({ ok: false, error: 'timeout' }), ms)),
+    ])
+  return (async () => {
+    const plain = await settle(navigator.requestMIDIAccess({ sysex: false }), 5000)
+    const sysex = await settle(navigator.requestMIDIAccess({ sysex: true }), 5000)
+    const query = async (descriptor) =>
+      (await settle(navigator.permissions.query(descriptor), 2000)).value?.state ?? null
+    return {
+      plain: plain.ok
+        ? { inputs: plain.value.inputs.size, sysexEnabled: plain.value.sysexEnabled }
+        : plain,
+      sysex: sysex.ok ? 'GRANTED' : sysex.error,
+      midiState: await query({ name: 'midi', sysex: false }),
+      sysexState: await query({ name: 'midi', sysex: true }),
+    }
+  })()
+}
+
+/** Drive phase, SC off: the real Web MIDI permission, as main's handlers decide it. */
+export async function driveMidiPermissions(app) {
+  const checks = []
+  const check = (label, ok, detail) => checks.push({ label, ok: Boolean(ok), detail })
+  const indicator = await waitFor(
+    app,
+    `${PICKER}?.dataset.status === 'ready' && ${PICKER}.dataset.status`,
+    TIMEOUT_MS,
+  )
+  const probe = await app.eval(`(${probePermissions.toString()})()`)
+  check(
+    'drive: Web MIDI is granted to the app page without SysEx — requestMIDIAccess({ sysex: false }) resolves with sysexEnabled false, the MIDI indicator reads ready, the midi permission reads granted (#29)',
+    indicator === 'ready' &&
+      typeof probe?.plain?.inputs === 'number' &&
+      probe.plain.sysexEnabled === false &&
+      probe.midiState === 'granted',
+    JSON.stringify({ indicator, probe }),
+  )
+  check(
+    'drive: SysEx is never granted — requestMIDIAccess({ sysex: true }) is refused and its permission reads denied (#29, D13)',
+    typeof probe?.sysex === 'string' && probe.sysex !== 'GRANTED' && probe.sysexState === 'denied',
+    JSON.stringify(probe),
+  )
+  return checks
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** Voices a frame holds for sources matching `match`, as engine:note:state. */
+function voicesOf(frame, match) {
+  return frame.data.voices
+    .filter((voice) => match(voice.source))
+    .map((voice) => `${voice.engine}:${voice.note}:${voice.state}`)
+}
+const isMidi = (source) => source.startsWith('midi:')
+
+/** Auto-boot, SC up: the fake controller plays the instrument. */
+export async function driveMidiLive(app, client) {
+  const checks = []
+  const check = (label, ok, detail) => checks.push({ label, ok: Boolean(ok), detail })
+  const fake = (call) => app.eval(`window.__fakeMidi.${call}`)
+  const play = (id, ...bytes) => fake(`send(${JSON.stringify(id)}, ${JSON.stringify(bytes)})`)
+  const voiceFrames = () => client.eventsOf('voices')
+  /** The latest voices frame, as engine:note:state for MIDI sources (null before any). */
+  const lastMidi = () => {
+    const frame = voiceFrames().at(-1)
+    return frame ? voicesOf(frame, isMidi) : null
+  }
+  const lastTyping = () => {
+    const frame = voiceFrames().at(-1)
+    return frame ? voicesOf(frame, (source) => source === 'typing') : null
+  }
+  const has = (list, entry) => Array.isArray(list) && list.includes(entry)
+  const rack = async () => (await client.request('engine', { op: 'list' })).result?.state
+
+  await client.request('engine', { op: 'select', engine: 'subtractive' })
+
+  // Fake MIDI from here on: a reload brings the page up on it.
+  await app.addScriptOnNewDocument(`(${installFakeMidi.toString()})()`)
+  await app.reload()
+  const ready = await waitFor(
+    app,
+    `window.__fakeMidi && ${PICKER}?.dataset.status === 'ready' && document.querySelectorAll('.rail-item').length === 7`,
+    TIMEOUT_MS,
+  )
+  await fake(`plug('${PRIMARY}', 'Smoke Keys')`)
+  const listed = await waitFor(
+    app,
+    `(() => {
+      const select = ${MIDI_SELECT}
+      const names = [...(select?.options ?? [])].map((option) => option.textContent)
+      return select && select.value === '' && !select.disabled && names.includes('Smoke Keys') && ${LED}?.dataset.live === 'true' && names
+    })()`,
+    TIMEOUT_MS,
+  )
+  const requests = await fake('requests')
+  check(
+    'auto-boot: a plugged MIDI input is listed in the MIDI indicator, "All inputs" chosen, its dot live; the app asked for access with sysex: false only (#29)',
+    ready && listed && JSON.stringify(requests) === '[{"sysex":false}]',
+    JSON.stringify({ ready, listed, requests }),
+  )
+
+  // Notes: a note-on is a held midi voice and lights its key; the note-off ends it.
+  let from = voiceFrames().length
+  await play(PRIMARY, 0x90, 60, 100)
+  const heldVoice = await until(() => has(lastMidi(), 'subtractive:60:held'), TIMEOUT_MS)
+  const heldKey = await waitFor(app, `${STATE_OF(60)} === 'held'`, TIMEOUT_MS)
+  const led = await app.eval(`${LED}?.dataset.active ?? null`)
+  await play(PRIMARY, 0x80, 60, 64)
+  const ended = await until(
+    () => voiceFrames().length > from && !lastMidi()?.some((v) => v.endsWith(':held')),
+    TIMEOUT_MS,
+  )
+  const cleared = await waitFor(app, `${STATE_OF(60)} === null`, TIMEOUT_MS)
+  check(
+    'auto-boot: a MIDI note-on is a held voice on a midi:* source in main (seen by a WS client) and lights its key, the activity LED blinks; the note-off (release velocity dropped) ends it and clears the key (#29)',
+    heldVoice && heldKey && led === 'true' && ended && cleared,
+    JSON.stringify({ heldVoice, heldKey, led, ended, cleared, last: lastMidi() }),
+  )
+
+  // Velocity 0 is a note-off.
+  await play(PRIMARY, 0x90, 62, 90)
+  const v0held = await until(() => has(lastMidi(), 'subtractive:62:held'), TIMEOUT_MS)
+  await play(PRIMARY, 0x90, 62, 0)
+  const v0ended = await until(() => !has(lastMidi(), 'subtractive:62:held'), TIMEOUT_MS)
+  check(
+    'auto-boot: a MIDI note-on at velocity 0 ends the note (#29)',
+    v0held && v0ended,
+    JSON.stringify({ v0held, v0ended }),
+  )
+
+  // Sustain pedal (CC64): a note let go under it is sustained (outlined) until it lifts.
+  await play(PRIMARY, 0x90, 64, 100)
+  await until(() => has(lastMidi(), 'subtractive:64:held'), TIMEOUT_MS)
+  await play(PRIMARY, 0xb0, 64, 127)
+  await play(PRIMARY, 0x80, 64, 0)
+  const sustainedVoice = await until(() => has(lastMidi(), 'subtractive:64:sustained'), TIMEOUT_MS)
+  const sustainedKey = await waitFor(app, `${STATE_OF(64)} === 'sustained'`, TIMEOUT_MS)
+  const pedalDown = (await rack())?.sustain
+  await play(PRIMARY, 0xb0, 64, 0)
+  const pedalReleased = await until(() => !has(lastMidi(), 'subtractive:64:sustained'), TIMEOUT_MS)
+  const pedalCleared = await waitFor(app, `${STATE_OF(64)} === null`, TIMEOUT_MS)
+  const pedalUp = (await rack())?.sustain
+  check(
+    'auto-boot: CC64 ≥ 64 holds a released MIDI note sustained (outlined on the strip, sustain on in main); CC64 < 64 ends it (#29)',
+    sustainedVoice &&
+      sustainedKey &&
+      pedalDown === true &&
+      pedalReleased &&
+      pedalCleared &&
+      pedalUp === false,
+    JSON.stringify({
+      sustainedVoice,
+      sustainedKey,
+      pedalDown,
+      pedalReleased,
+      pedalCleared,
+      pedalUp,
+    }),
+  )
+
+  // Wheels: pitch bend (14-bit) → −1..1 and CC1 → 0..1 reach the rack; centred again.
+  await play(PRIMARY, 0xe0, 0x7f, 0x7f)
+  await play(PRIMARY, 0xb0, 1, 127)
+  const wheels = await until(async () => {
+    const state = await rack()
+    return state?.bend === 1 && state.mod === 1
+  }, TIMEOUT_MS)
+  await play(PRIMARY, 0xe0, 0x00, 0x40)
+  await play(PRIMARY, 0xb0, 1, 0)
+  const centred = await until(async () => {
+    const state = await rack()
+    return state?.bend === 0 && state.mod === 0
+  }, TIMEOUT_MS)
+  check(
+    'auto-boot: pitch bend full up reaches main as bend 1 and the mod wheel as mod 1; centred, both read 0 (#29)',
+    wheels && centred,
+    JSON.stringify({ wheels, centred, state: await rack() }),
+  )
+
+  // CC123: this input's notes end; an MCP note playing beside them does not.
+  const mcpPhrase = client.request('engine', {
+    op: 'playNotes',
+    notes: [{ note: 72, velocity: 64, start: 0, duration: 2 }],
+  })
+  await play(PRIMARY, 0x90, 48, 100)
+  await play(PRIMARY, 0x90, 52, 100)
+  const both = await until(() => {
+    const frame = voiceFrames().at(-1)
+    return (
+      frame &&
+      has(voicesOf(frame, isMidi), 'subtractive:48:held') &&
+      has(voicesOf(frame, isMidi), 'subtractive:52:held') &&
+      has(
+        voicesOf(frame, (source) => source.startsWith('play:')),
+        'subtractive:72:held',
+      )
+    )
+  }, TIMEOUT_MS)
+  await play(PRIMARY, 0xb0, 123, 0)
+  const allOff = await until(() => {
+    const frame = voiceFrames().at(-1)
+    return (
+      frame &&
+      !voicesOf(frame, isMidi).some((voice) => voice.endsWith(':held')) &&
+      has(
+        voicesOf(frame, (source) => source.startsWith('play:')),
+        'subtractive:72:held',
+      )
+    )
+  }, TIMEOUT_MS)
+  const phrase = await mcpPhrase
+  check(
+    'auto-boot: CC123 (all notes off) ends that input’s held notes while a WS (MCP) playNotes note plays on (#29)',
+    both && allOff && phrase.result?.played?.notes === 1,
+    JSON.stringify({ both, allOff, played: phrase.result?.played ?? phrase.error }),
+  )
+
+  // Unplugged mid-note: its note ends (no note-off will ever come) and it leaves the list.
+  await play(PRIMARY, 0x90, 55, 100)
+  const unplugHeld = await until(() => has(lastMidi(), 'subtractive:55:held'), TIMEOUT_MS)
+  await fake(`unplug('${PRIMARY}')`)
+  const unplugEnded = await until(() => !has(lastMidi(), 'subtractive:55:held'), TIMEOUT_MS)
+  const unplugCleared = await waitFor(app, `${STATE_OF(55)} === null`, TIMEOUT_MS)
+  const unlisted = await waitFor(
+    app,
+    `![...(${MIDI_SELECT}?.options ?? [])].some((option) => option.textContent === 'Smoke Keys') && ${LED}?.dataset.live !== 'true'`,
+    TIMEOUT_MS,
+  )
+  check(
+    'auto-boot: unplugging a MIDI input mid-note ends its note, clears its key and drops it from the indicator (#29, D13)',
+    unplugHeld && unplugEnded && unplugCleared && unlisted,
+    JSON.stringify({ unplugHeld, unplugEnded, unplugCleared, unlisted }),
+  )
+
+  // The Wave-0 bug, end to end: unplugged with the pedal down, the pedal must lift — or
+  // every later note-off, musical typing's included, would be deferred forever.
+  await fake(`plug('${PRIMARY}', 'Smoke Keys')`)
+  await waitFor(app, `${LED}?.dataset.live === 'true'`, TIMEOUT_MS)
+  await play(PRIMARY, 0xb0, 64, 127)
+  await until(async () => (await rack())?.sustain === true, TIMEOUT_MS)
+  await app.key('KeyA', 'down')
+  await until(() => has(lastTyping(), 'subtractive:60:held'), TIMEOUT_MS)
+  await app.key('KeyA', 'up')
+  const typedSustained = await until(
+    () => has(lastTyping(), 'subtractive:60:sustained'),
+    TIMEOUT_MS,
+  )
+  await fake(`unplug('${PRIMARY}')`)
+  const typedReleased = await until(
+    () => !has(lastTyping(), 'subtractive:60:sustained'),
+    TIMEOUT_MS,
+  )
+  const pedalLifted = (await rack())?.sustain
+  from = voiceFrames().length
+  await app.key('KeyS', 'down')
+  await until(() => has(lastTyping(), 'subtractive:62:held'), TIMEOUT_MS)
+  await app.key('KeyS', 'up')
+  const afterEnded = await until(
+    () => voiceFrames().length > from && !lastTyping()?.some((voice) => voice.includes(':62:held')),
+    TIMEOUT_MS,
+  )
+  const neverSustained = !voiceFrames()
+    .slice(from)
+    .some((frame) =>
+      voicesOf(frame, (source) => source === 'typing').includes('subtractive:62:sustained'),
+    )
+  check(
+    'auto-boot: a typed note let go under a MIDI pedal is sustained; unplugging that input lifts the pedal (main: sustain off), ending it — and the next typed note releases at once, never sustained (#29 Wave-0 note, #23 review)',
+    typedSustained && typedReleased && pedalLifted === false && afterEnded && neverSustained,
+    JSON.stringify({ typedSustained, typedReleased, pedalLifted, afterEnded, neverSustained }),
+  )
+
+  // Window blur: MIDI notes and the pedal are released too.
+  await fake(`plug('${PRIMARY}', 'Smoke Keys')`)
+  await waitFor(app, `${LED}?.dataset.live === 'true'`, TIMEOUT_MS)
+  await play(PRIMARY, 0x90, 57, 100)
+  await play(PRIMARY, 0xb0, 64, 127)
+  const blurHeld = await until(() => has(lastMidi(), 'subtractive:57:held'), TIMEOUT_MS)
+  await app.eval(`window.dispatchEvent(new Event('blur'))`)
+  const blurEnded = await until(
+    () => !lastMidi()?.some((voice) => voice.includes(':57:')),
+    TIMEOUT_MS,
+  )
+  const blurPedal = (await rack())?.sustain
+  await play(PRIMARY, 0xb0, 64, 0)
+  check(
+    'auto-boot: a window blur releases a held MIDI note and lifts its pedal (stuck-note safety, D13)',
+    blurHeld && blurEnded && blurPedal === false,
+    JSON.stringify({ blurHeld, blurEnded, blurPedal }),
+  )
+
+  // One input: picked in the indicator (saved in settings), only it plays.
+  await fake(`plug('${SECOND}', 'Smoke Pads')`)
+  const twoListed = await waitFor(
+    app,
+    `[...(${MIDI_SELECT}?.options ?? [])].some((option) => option.value === '${SECOND}')`,
+    TIMEOUT_MS,
+  )
+  await pickWithMouse(app, MIDI_SELECT, SECOND)
+  const saved = await until(
+    async () => (await app.eval(`window.usyn.invoke('sc:getSettings')`))?.midiInput === SECOND,
+    TIMEOUT_MS,
+  )
+  const blurred = await app.eval(`document.activeElement !== ${MIDI_SELECT}`)
+  from = voiceFrames().length
+  await play(PRIMARY, 0x90, 59, 100)
+  await sleep(NO_VOICE_SETTLE_MS)
+  const otherSilent = !voiceFrames()
+    .slice(from)
+    .some((frame) => voicesOf(frame, isMidi).some((voice) => voice.includes(':59:')))
+  await play(SECOND, 0x90, 61, 100)
+  const chosenPlays = await until(() => has(lastMidi(), 'subtractive:61:held'), TIMEOUT_MS)
+  await play(SECOND, 0x80, 61, 0)
+  await play(PRIMARY, 0x80, 59, 0)
+  await until(() => !lastMidi()?.some((voice) => voice.endsWith(':held')), TIMEOUT_MS)
+  await pickWithMouse(app, MIDI_SELECT, '')
+  const backToAll = await until(
+    async () => (await app.eval(`window.usyn.invoke('sc:getSettings')`))?.midiInput === null,
+    TIMEOUT_MS,
+  )
+  check(
+    'auto-boot: one MIDI input chosen in the indicator is saved (settings midiInput) and plays alone — the other input starts no voice; the select lets go of focus; "All inputs" is saved back as null (#29)',
+    twoListed && saved && blurred && otherSilent && chosenPlays && backToAll,
+    JSON.stringify({ twoListed, saved, blurred, otherSilent, chosenPlays, backToAll }),
+  )
+  await fake(`unplug('${SECOND}')`)
+
+  // The LED blinks in the DOM: a burst of messages re-renders nothing.
+  const renders = () => app.eval('({ ...window.__usynRenders })')
+  const before = await renders()
+  const burst = await app.eval(`(() => {
+    let lit = 0
+    for (let i = 0; i < 200; i++) {
+      window.__fakeMidi.send('${PRIMARY}', [0xb0, 7, i % 128])
+      if (${LED}?.dataset.active === 'true') lit++
+    }
+    return lit
+  })()`)
+  await sleep(200)
+  const after = await renders()
+  const same = ['app', 'header', 'panel', 'midi-indicator'].every(
+    (name) => before[name] === after[name] && typeof after[name] === 'number',
+  )
+  check(
+    'auto-boot: 200 MIDI messages blink the activity LED without re-rendering App, the Header, the engine panel or the MIDI indicator',
+    burst === 200 && same,
+    JSON.stringify({ burst, before, after }),
+  )
+
+  const errors = await app.errors()
+  check(
+    'auto-boot: no renderer errors after the MIDI clauses',
+    errors?.length === 0,
+    JSON.stringify(errors),
+  )
+  return checks
+}
+
+/** Before the renderer crash: the plugged input holds the pedal down and the bend off-centre. */
+export async function holdPedalForCrash(app, client) {
+  await app.eval(`window.__fakeMidi.send('${PRIMARY}', [0xb0, 64, 127])`)
+  await app.eval(`window.__fakeMidi.send('${PRIMARY}', [0xe0, 0x00, 0x00])`)
+  return until(async () => {
+    const state = (await client.request('engine', { op: 'list' })).result?.state
+    return state?.sustain === true && state.bend === -1
+  }, TIMEOUT_MS)
+}
+
+/** After it: main lifted the pedal and centred the bend the dead renderer left (#29). */
+export async function pedalResetAfterCrash(client) {
+  let state = null
+  const reset = await until(async () => {
+    state = (await client.request('engine', { op: 'list' })).result?.state
+    return state?.sustain === false && state.bend === 0
+  }, TIMEOUT_MS)
+  return { reset, sustain: state?.sustain, bend: state?.bend }
+}
