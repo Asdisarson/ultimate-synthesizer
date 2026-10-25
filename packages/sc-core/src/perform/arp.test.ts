@@ -230,19 +230,68 @@ describe('Arpeggiator: stepping on the clock (46.4, 46.6)', () => {
     expect(times(player).map((t) => t - T0)).toEqual([0, 187.5, 250, 437.5, 500])
   })
 
-  it('a tempo change takes effect at the next unscheduled step', () => {
+  it('a tempo change takes effect at the next unscheduled step, on the grid it keeps (#61)', () => {
     const { arp, player, time, clock } = setup()
     holdTriad(arp)
     time.advanceTo(T0 + STEP - LOOKAHEAD_MS) // step 1 is now scheduled
+    clock.set({ bpm: 240 })
+    time.advanceTo(T0 + 1_000)
+    const [first, second, third, fourth] = times(player) as number[]
+    expect(first).toBe(T0)
+    expect(second).toBe(T0 + STEP)
+    // The grid keeps its phase (beat 0.5 falls 87.5 ms after the change at
+    // beat 0.15), and from there a 1/16 is 62.5 ms.
+    expect(third).toBeCloseTo(T0 + 162.5, 9)
+    expect((fourth as number) - (third as number)).toBeCloseTo(62.5, 9)
+  })
+
+  it('slowing down never plays a grid step twice: the next step is the one after the scheduled one (#61)', () => {
+    const { arp, player, time, clock } = setup()
+    holdTriad(arp)
+    time.advanceTo(T0 + STEP - LOOKAHEAD_MS) // step 1 (beat 0.25) is now scheduled
     clock.set({ bpm: 60 })
     time.advanceTo(T0 + 1_000)
     const [first, second, third, fourth] = times(player) as number[]
     expect(first).toBe(T0)
     expect(second).toBe(T0 + STEP)
-    // The grid keeps its phase (beat 0.25 falls 100 ms after the change at beat
-    // 0.15), and from there a 1/16 is 250 ms.
-    expect(third).toBeCloseTo(T0 + 175, 9)
+    // Beat 0.25 is played already, so the next step is beat 0.5: 350 ms after
+    // the change at beat 0.15 — not beat 0.25 again on the slower line.
+    expect(third).toBeCloseTo(T0 + 75 + 350, 9)
     expect((fourth as number) - (third as number)).toBeCloseTo(250, 9)
+    // The step before the change ends by its gate on the grid it was played on.
+    expect(player.calls.find((c) => c.op === 'off' && c.key === 2)).toMatchObject({
+      at: T0 + STEP + STEP / 2,
+    })
+  })
+
+  it('slowing down with two steps in flight still plays each grid step once (#61)', () => {
+    const { arp, player, time, clock } = setup()
+    player.set('subtractive', { division: '1/32' }) // 62.5 ms: two steps fit the lookahead
+    holdTriad(arp)
+    time.advanceTo(T0 + 25) // steps 0 and 1 played or scheduled, step 2 not yet
+    expect(times(player)).toEqual([T0, T0 + 62.5])
+    clock.set({ bpm: 30 })
+    time.advanceTo(T0 + 2_000)
+    const played = times(player)
+    // After the change (beat 0.05 at T0 + 25) a 1/32 is 250 ms: beat 0.25 is next.
+    expect(played[2]).toBeCloseTo(T0 + 25 + 0.2 * 2_000, 9)
+    expect(new Set(played).size).toBe(played.length)
+  })
+
+  it('speeding up skips a step the new tempo puts at or before the one already scheduled (#61)', () => {
+    const { arp, player, time, clock } = setup()
+    clock.set({ bpm: 60 })
+    player.set('subtractive', { division: '1/32' }) // 125 ms at 60 BPM
+    holdTriad(arp)
+    time.advanceTo(T0 + 75) // step 1 (beat 0.125, T0 + 125) is now scheduled
+    expect(times(player)).toEqual([T0, T0 + 125])
+    clock.set({ bpm: 300 })
+    time.advanceTo(T0 + 200)
+    // On the new line beat 0.25 would fall at T0 + 110, before step 1: skipped.
+    // Beat 0.375 is next, 60 ms after the change at beat 0.075, then 25 ms steps.
+    const [, , third, fourth] = times(player) as number[]
+    expect(third).toBeCloseTo(T0 + 135, 9)
+    expect(fourth).toBeCloseTo(T0 + 160, 9)
   })
 
   it('MIDI clock: new notes quantise to the next step of its grid, and nothing steps while it waits', () => {

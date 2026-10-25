@@ -9,7 +9,11 @@
  * LOOKAHEAD_MS, so at most one or two are in flight, and a tempo, division or
  * engine change takes effect at the next unscheduled step. A step's release
  * waits the same way, so a stop, latch-off or Panic can still release it
- * early. The first note after silence starts a step ARP_START_LEAD_MS ahead
+ * early. A tempo change keeps the grid's phase (the clock's beat runs on
+ * unbroken) and never replays a grid step: the next step is the grid step
+ * after the last one scheduled, on the new tempo — unless the new tempo puts
+ * it at or before that one (a big speed-up), and then the first grid step
+ * after it plays (#61). The first note after silence starts a step ARP_START_LEAD_MS ahead
  * and, on the internal clock, re-anchors beat 0 there (46.4); on MIDI clock it
  * quantises to the next step of Logic's grid. Every time is on the clock's
  * time base, which is the scheduler's (one time base, `Clock.now`).
@@ -33,11 +37,13 @@ import {
   type ArpNote,
   type ArpSettings,
   arpStep,
+  type Division,
   divisionBeats,
   msPerBeat,
+  stepBeat,
   type VoiceMode,
 } from '../engines/index.js'
-import type { Clock, ClockTimers } from './clock.js'
+import type { Clock, ClockStep, ClockTimers } from './clock.js'
 import { LOOKAHEAD_MS } from './scheduler.js'
 
 /**
@@ -94,6 +100,13 @@ interface PendingOff {
   readonly at: number
 }
 
+/** The grid step last scheduled: which one, on which grid. */
+interface LastStep {
+  readonly index: number
+  readonly division: Division
+  readonly swing: number
+}
+
 const heldKey = (source: string, key: number) => `${key}|${source}`
 
 export class Arpeggiator {
@@ -112,6 +125,8 @@ export class Arpeggiator {
   #firstAt: number | null = null
   /** The last step scheduled (null after silence or a pause): where the next one is looked for. */
   #lastStepAt: number | null = null
+  /** Which grid step that was (null with it, or for the anchored first step before it plays). */
+  #lastStep: LastStep | null = null
   /** Steps played since the set was started or replaced: the generator's index. */
   #position = 0
   #keySeq = 0
@@ -214,6 +229,7 @@ export class Arpeggiator {
     this.#running = true
     this.#position = 0
     this.#lastStepAt = null
+    this.#lastStep = null
     this.#firstAt = null
     if (this.#clock.source === 'internal' && this.#clock.running) {
       const at = this.#clock.now() + ARP_START_LEAD_MS
@@ -228,6 +244,7 @@ export class Arpeggiator {
     this.#running = false
     this.#firstAt = null
     this.#lastStepAt = null
+    this.#lastStep = null
     this.#offs = []
     this.#legato = null
     this.#clearTimer()
@@ -240,6 +257,7 @@ export class Arpeggiator {
     this.#offs = []
     this.#legato = null
     this.#lastStepAt = null
+    this.#lastStep = null
     this.#firstAt = null
     this.#player.releaseSteps()
   }
@@ -253,11 +271,11 @@ export class Arpeggiator {
       for (;;) {
         this.#sendOffs(horizon)
         if (!this.#running) break
-        const step = this.#nextStepAt(now)
-        if (step === null || step > horizon) break
+        const step = this.#nextStep(now)
+        if (step === null || step.timeMs > horizon) break
         // A step must move on from the last one: should the clock ever hand
         // back a time already played, stop here rather than play it forever.
-        if (this.#lastStepAt !== null && step <= this.#lastStepAt) break
+        if (this.#lastStepAt !== null && step.timeMs <= this.#lastStepAt) break
         this.#play(step)
       }
       this.#sendOffs(horizon)
@@ -274,23 +292,48 @@ export class Arpeggiator {
     }
   }
 
-  /** When the next step falls, or null while the clock is not running. */
-  #nextStepAt(now: number): number | null {
-    if (this.#firstAt !== null) return this.#firstAt
+  /** The next step, or null while the clock is not running. */
+  #nextStep(now: number): ClockStep | null {
+    // The anchored first step after silence is beat 0, step 0 (46.4).
+    if (this.#firstAt !== null) return { index: 0, beat: 0, timeMs: this.#firstAt }
     if (!this.#clock.running) return null
     const { division, swing } = this.#player.settings(this.#player.engine())
     // After a pause or on MIDI clock's first step: the next step after now.
     // Running: the one after the last, unless the loop fell behind by more
     // than the lookahead (a stalled event loop) — those steps are skipped.
     const after = this.#lastStepAt === null ? now : Math.max(this.#lastStepAt, now - LOOKAHEAD_MS)
-    return this.#clock.nextStep(division, swing, after)?.timeMs ?? null
+    return this.#stepAfter(after, division, swing)
   }
 
-  #play(at: number): void {
+  /**
+   * The first step of `division` after `afterMs`, but never the grid step last
+   * scheduled again: after a slow-down that step's beat falls later on the new
+   * tempo line than the time it was played at, and the clock would hand it back.
+   */
+  #stepAfter(afterMs: number, division: Division, swing: number): ClockStep | null {
+    const step = this.#clock.nextStep(division, swing, afterMs)
+    const last = this.#lastStep
+    if (
+      step === null ||
+      last === null ||
+      last.division !== division ||
+      last.swing !== swing ||
+      step.index > last.index
+    ) {
+      return step
+    }
+    const index = last.index + 1
+    const beat = stepBeat(index, division, swing)
+    return { index, beat, timeMs: this.#clock.timeAt(beat) }
+  }
+
+  #play(gridStep: ClockStep): void {
+    const at = gridStep.timeMs
     this.#firstAt = null
     this.#lastStepAt = at
     const engine = this.#player.engine()
     const settings = this.#player.settings(engine)
+    this.#lastStep = { index: gridStep.index, division: settings.division, swing: settings.swing }
     const held = [...this.#set.values()].flatMap((entry) => entry.notes)
     if (held.length === 0) {
       // The set is empty at a step: the arp stops; a legato line ends here.
@@ -307,7 +350,7 @@ export class Arpeggiator {
     const step = arpStep(held, settings.mode, settings.octaves, this.#position++, this.#random)
     const notes = mode === 'poly' ? step : step.slice(-1)
     if (mode !== 'legato') this.#endLegato(at)
-    const next = this.#clock.nextStep(settings.division, settings.swing, at)?.timeMs
+    const next = this.#stepAfter(at, settings.division, settings.swing)?.timeMs
     const length = next ?? at + divisionBeats(settings.division) * msPerBeat(this.#clock.bpm)
     const offAt = at + settings.gate * (length - at)
     for (const { note, velocity } of notes) {
