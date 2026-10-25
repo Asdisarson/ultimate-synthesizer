@@ -42,7 +42,12 @@ import {
   scaleChordSettingsPatchSchema,
   transposeSchema,
 } from './perform/pipeline.js'
-import type { PerformanceBlock } from './perform/schema.js'
+import {
+  applyPerformancePatch,
+  type PerformanceBlock,
+  type PerformancePatch,
+  performancePatchSchema,
+} from './perform/schema.js'
 import {
   type VoiceModeSettings,
   type VoiceModeSettingsPatch,
@@ -859,6 +864,27 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#store.setPerformance(engine, { ...before, arp: applyArpPatch(before.arp, change) })
     this.#performanceChanged(engine, before)
     return this.arpSettings(engine)
+  }
+
+  /** `engine`'s (default: the active one's) whole performance block, as its preset stores it. */
+  performance(engine: EngineId = this.#active): PerformanceBlock {
+    getEngine(engine)
+    return this.#store.performance(engine)
+  }
+
+  /**
+   * Patch `engine`'s (default: the active one's) whole performance block at
+   * once (#58: the MCP's `synth_perform`, 50.7): every slice the patch names,
+   * as one change. The patch is checked whole first, so one bad field changes
+   * nothing; works while SC is off. Returns the block now in force.
+   */
+  setPerformance(patch: PerformancePatch, engine: EngineId = this.#active): PerformanceBlock {
+    getEngine(engine)
+    const change = performancePatchSchema.parse(patch)
+    const before = this.#store.performance(engine)
+    this.#store.setPerformance(engine, applyPerformancePatch(before, change))
+    this.#performanceChanged(engine, before)
+    return this.performance(engine)
   }
 
   /**

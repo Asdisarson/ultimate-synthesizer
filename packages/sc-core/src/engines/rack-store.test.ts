@@ -707,3 +707,77 @@ describe('the clock’s settings are store-backed (#57, 50.5)', () => {
     clock.dispose()
   })
 })
+
+describe('the whole performance block, read and patched at once (#58, 50.7)', () => {
+  it('reads an engine’s block (default: the active one’s)', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    await rack.execute({ op: 'presets', action: 'load', name: 'Acid Bass' })
+    expect(rack.performance()).toEqual(store.performance('subtractive'))
+    expect(rack.performance().arp.on).toBe(true)
+    expect(rack.performance('fm')).toEqual(DEFAULT_PERFORMANCE)
+  })
+
+  it('applies a partial patch across every slice in one change, and marks the preset dirty', async () => {
+    const store = await openStore()
+    const { rack, port } = playing({ store })
+    await rack.execute({ op: 'presets', action: 'load', name: 'Warm Pad' })
+    const block = rack.setPerformance({
+      voiceMode: 'mono',
+      glide: 0.25,
+      scale: { root: 2, name: 'dorian' },
+      chord: { spread: 1 },
+      arp: { on: true, division: '1/8t' },
+    })
+    expect(block).toEqual({
+      voiceMode: 'mono',
+      glide: 0.25,
+      scale: { root: 2, name: 'dorian' },
+      chord: { ...DEFAULT_PERFORMANCE.chord, spread: 1 },
+      arp: { ...DEFAULT_PERFORMANCE.arp, on: true, division: '1/8t' },
+    })
+    expect(store.performance('subtractive')).toEqual(block)
+    expect(store.status('subtractive').dirty).toBe(true)
+    // The voice manager took the voice mode and glide: a note spawns gliding, in mono.
+    rack.setPerformance({ arp: { on: false } })
+    rack.noteOn(62, 100, 'kbd')
+    rack.noteOn(65, 100, 'kbd')
+    expect(port.spawns().map((spawn) => spawn.params.glide)).toEqual([0.25, 0.25])
+    expect(voiceReleases(port)).toBe(1)
+  })
+
+  it('patches a named engine, leaving the active one be', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    rack.setPerformance({ arp: { gate: 0.3 } }, 'fm')
+    expect(store.performance('fm').arp.gate).toBe(0.3)
+    expect(rack.performance()).toEqual(DEFAULT_PERFORMANCE)
+  })
+
+  it('a patch the schema refuses changes nothing, not even its valid fields', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    expect(() =>
+      rack.setPerformance({ voiceMode: 'legato', arp: { octaves: 9 } } as never),
+    ).toThrow()
+    expect(() => rack.setPerformance({ tempo: 120 } as never)).toThrow()
+    expect(store.performance('subtractive')).toEqual(DEFAULT_PERFORMANCE)
+  })
+
+  it('an arp turned off by a patch stops a latched arp', async () => {
+    vi.useFakeTimers()
+    const store = await openStore()
+    const { rack } = playing({ store })
+    rack.setPerformance({ arp: { on: true, latch: true } })
+    rack.noteOn(60, 100, 'kbd')
+    rack.noteOff(60, 'kbd')
+    await vi.advanceTimersByTimeAsync(500)
+    rack.setPerformance({ arp: { on: false } })
+    const spawned = rack.snapshot().voices.length
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(rack.snapshot().voices.length).toBeLessThanOrEqual(spawned)
+    expect(
+      rack.snapshot().voices.filter((voice) => voice.state === 'held' || voice.state === 'pending'),
+    ).toEqual([])
+  })
+})
