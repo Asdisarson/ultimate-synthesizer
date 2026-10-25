@@ -9,6 +9,7 @@ import type { EngineCommandInput } from '@usyn/sc-core/engines'
 import { useEffect } from 'react'
 import type { FrameScheduler } from '../state/frame-coalescer.js'
 import { usyn } from '../usyn-client.js'
+import { attachMidiClock, type MidiClockOptions } from './midi-clock.js'
 import { attachWebMidi, type MidiAccessLike, type MidiDevice } from './web-midi.js'
 
 /** pending: access asked for · ready: playing · unavailable: no Web MIDI, or it was refused. */
@@ -31,6 +32,11 @@ export interface WebMidiLifecycle {
   readonly onDevices?: (devices: readonly MidiDevice[]) => void
   readonly onActivity?: () => void
   readonly onHeld?: (notes: readonly number[]) => void
+  /**
+   * MIDI clock in (#55): main's clock source and where the follower sends.
+   * It reads the same input choice as the notes, and only while the source is `midi`.
+   */
+  readonly clock?: Pick<MidiClockOptions, 'source' | 'send'>
 }
 
 /** Start Web MIDI; returns `detach`, which releases everything and removes every listener. */
@@ -49,6 +55,10 @@ export function connectWebMidi(opts: WebMidiLifecycle): () => void {
       onActivity: opts.onActivity,
       onHeld: opts.onHeld,
     })
+    // Its own listeners on the inputs: the note path above never sees clock bytes.
+    const clock = opts.clock
+      ? attachMidiClock({ access, selection: opts.selection, ...opts.clock })
+      : null
     const follow = () => {
       const input = opts.selection.get()
       if (input !== undefined) midi.select(input)
@@ -66,6 +76,7 @@ export function connectWebMidi(opts: WebMidiLifecycle): () => void {
       unsubscribe()
       opts.target.removeEventListener('blur', onBlur)
       opts.target.removeEventListener('visibilitychange', onVisibility)
+      clock?.detach()
       midi.detach()
     }
   }
@@ -93,8 +104,21 @@ function sendToMain(cmd: EngineCommandInput): void {
   })
 }
 
+/** MIDI clock in sends main the follower's state, never ticks (#55); a failure is logged. */
+const CLOCK_TO_MAIN: MidiClockOptions['send'] = {
+  handshake: (page) => usyn.clockHandshake(page),
+  follow: (update) => {
+    usyn.clockFollow(update).catch((err: unknown) => {
+      const reason = err instanceof Error ? err.message : String(err)
+      console.error(`[usyn] MIDI clock: the follower update failed: ${reason}`)
+    })
+  },
+}
+
 export interface WebMidiSinks {
   readonly selection: WebMidiLifecycle['selection']
+  /** Main's clock source, as the mirror holds it: MIDI clock is read only while it is `midi`. */
+  readonly clockSource: MidiClockOptions['source']
   readonly onStatus: NonNullable<WebMidiLifecycle['onStatus']>
   readonly onDevices: NonNullable<WebMidiLifecycle['onDevices']>
   readonly onActivity: NonNullable<WebMidiLifecycle['onActivity']>
@@ -111,12 +135,14 @@ export function useWebMidi(sinks: WebMidiSinks): void {
       ? (options: { sysex: boolean }) =>
           nav.requestMIDIAccess?.call(navigator, options) as Promise<MidiAccessLike>
       : undefined
+    const { clockSource, ...rest } = sinks
     return connectWebMidi({
       request,
       target: window,
       isHidden: () => document.visibilityState === 'hidden',
       send: sendToMain,
-      ...sinks,
+      clock: { source: clockSource, send: CLOCK_TO_MAIN },
+      ...rest,
     })
   }, [sinks])
 }

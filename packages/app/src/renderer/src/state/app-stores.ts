@@ -77,6 +77,11 @@ export const midiSinks: WebMidiSinks = {
     get: () => selectMidiInput(inputStore.getState()),
     subscribe: (listener) => inputStore.subscribe(listener),
   },
+  // The mirror's clock: unknown (undefined) until main's snapshot is in.
+  clockSource: {
+    get: () => mirror.clock.getState()?.source,
+    subscribe: (listener) => mirror.clock.subscribe(listener),
+  },
   onStatus: (status, reason) => {
     const state = midiStore.getState()
     if (state.status !== status || state.reason !== reason) {

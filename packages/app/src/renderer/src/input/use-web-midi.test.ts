@@ -165,3 +165,52 @@ describe('connectWebMidi', () => {
     expect(statuses).toEqual([['pending', null]])
   })
 })
+
+describe('connectWebMidi: MIDI clock in (#55)', () => {
+  function clockSetup(source: 'internal' | 'midi') {
+    const handshake = vi.fn(async (_page: unknown) => {})
+    const follow = vi.fn((_update: unknown) => {})
+    let current: 'internal' | 'midi' = source
+    const listeners = new Set<() => void>()
+    const ctx = setup({
+      clock: {
+        source: {
+          get: () => current,
+          subscribe: (listener) => {
+            listeners.add(listener)
+            return () => listeners.delete(listener)
+          },
+        },
+        send: { handshake, follow },
+      },
+    })
+    const setSource = (next: 'internal' | 'midi') => {
+      current = next
+      for (const listener of [...listeners]) listener()
+    }
+    return { ...ctx, handshake, follow, setSource, sourceListeners: listeners }
+  }
+
+  it('sends no clock IPC while the source is internal; the notes play as ever', async () => {
+    const ctx = clockSetup('internal')
+    await settle()
+    for (let i = 0; i < 30; i += 1) ctx.midi.play(0xf8)
+    ctx.midi.play(0xfa)
+    ctx.midi.play(0x90, 60, 100)
+    await settle()
+    expect(ctx.handshake).not.toHaveBeenCalled()
+    expect(ctx.follow).not.toHaveBeenCalled()
+    expect(ctx.sent).toEqual([{ op: 'noteOn', note: 60, velocity: 100, source: 'midi:1' }])
+  })
+
+  it('on midi it handshakes and follows the input’s clock, and stops on detach', async () => {
+    const ctx = clockSetup('midi')
+    await settle()
+    expect(ctx.handshake).toHaveBeenCalled()
+    for (let i = 0; i < 30; i += 1) ctx.midi.play(0xf8)
+    expect(ctx.follow).toHaveBeenCalled()
+    ctx.detach()
+    expect(ctx.sourceListeners.size).toBe(0)
+    expect(ctx.midi.listeners.size).toBe(0)
+  })
+})
