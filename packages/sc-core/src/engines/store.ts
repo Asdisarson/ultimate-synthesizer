@@ -19,8 +19,23 @@ import {
   getEngine,
   type PresetDef,
   presetParams,
+  presetPerformance,
 } from './catalog.js'
 import { MAX_PRESET_NAME } from './commands.js'
+import {
+  CLOCK_SOURCES,
+  type ClockSettings,
+  DEFAULT_CLOCK_SETTINGS,
+} from './perform/clock-schema.js'
+import { TRANSPOSE_MAX } from './perform/pipeline.js'
+import {
+  DEFAULT_PERFORMANCE,
+  isDefaultPerformance,
+  normalizePerformance,
+  type PerformanceBlock,
+  samePerformance,
+} from './perform/schema.js'
+import { normalizeBpm } from './perform/tempo.js'
 import {
   factoryLookalike,
   factoryPreset,
@@ -38,11 +53,18 @@ import {
  * Engine state and user presets on disk — what makes a sound survive a
  * restart, in sc-core so the app and headless MCP share it.
  *
- * - `state.json` `{version, activeEngine, engines: {id: {params, preset, samplePath?}}}`:
- *   the active engine and each engine's last settings. Never the wheels or the
- *   pedal — those are performance gestures, not settings.
- * - `presets.json` `{version, user: {engineId: [{name, params, samplePath?, updatedAt}]}}`:
- *   the user's presets. Factory presets live in the catalog, never on disk.
+ * - `state.json` `{version, activeEngine, engines: {id: {params, preset, samplePath?,
+ *   performance?}}, clock?: {bpm, source}, transpose?}`: the active engine and each
+ *   engine's last settings, and the global tempo, clock source and transpose (#50,
+ *   50.5). Never the wheels or the pedal — those are performance gestures, not settings.
+ * - `presets.json` `{version, user: {engineId: [{name, params, samplePath?, performance?,
+ *   updatedAt}]}}`: the user's presets. Factory presets live in the catalog, never on disk.
+ *
+ * The performance layer is additive (#50, 50.1): both files stay version 1. A
+ * `performance` block (perform/schema.ts) is written only where it differs from
+ * the defaults, `clock` and `transpose` only once set off theirs; absent = the
+ * defaults, so a file from before the layer loads as it was and is not
+ * rewritten until something changes.
  *
  * Loading is tolerant of the catalog drifting under a saved file: unknown
  * engines and params are dropped, values clamped into today's ranges, missing
@@ -122,12 +144,14 @@ interface EngineSlot {
   params: Record<string, number>
   preset: string | null
   samplePath: string | null
+  performance: PerformanceBlock
 }
 
 interface UserPreset {
   readonly name: string
   readonly params: Readonly<Record<string, number>>
   readonly samplePath?: string
+  readonly performance: PerformanceBlock
   readonly updatedAt: string
 }
 
@@ -155,6 +179,8 @@ const stateFileSchema = z.object({
   version: z.literal(1).optional(),
   activeEngine: z.unknown().optional(),
   engines: z.unknown().optional(),
+  clock: z.unknown().optional(),
+  transpose: z.unknown().optional(),
 })
 const presetsFileSchema = z.object({
   version: z.literal(1).optional(),
@@ -171,6 +197,7 @@ const storedEngineSchema = z.object({
   params: looseRecord.catch({}),
   preset: z.string().nullable().catch(null),
   samplePath: samplePathSchema.optional().catch(undefined),
+  performance: z.unknown().optional(),
 })
 
 /** One user preset in presets.json; a preset without a usable name is dropped. */
@@ -178,6 +205,7 @@ const storedPresetSchema = z.object({
   name: z.string(),
   params: looseRecord.catch({}),
   samplePath: samplePathSchema.optional().catch(undefined),
+  performance: z.unknown().optional(),
   updatedAt: z.iso.datetime().catch(EPOCH),
 })
 
@@ -202,6 +230,11 @@ export class EngineStore {
   readonly #changedEngines = new Map<EngineId, number>()
   /** The latest change of the active engine since the last state write; 0 = none. */
   #activeChange = 0
+  /** The global clock settings and transpose (50.5), each with its latest unwritten change (0 = none). */
+  #clock: ClockSettings
+  #clockChange = 0
+  #transpose: number
+  #transposeChange = 0
   #disposing: Promise<void> | null = null
   /** Each file's fingerprint (fileFingerprint) as this store last read or wrote it. */
   readonly #seen = { state: 'missing', presets: 'missing' }
@@ -229,6 +262,8 @@ export class EngineStore {
     this.#base = presets
     this.#user = this.#base
     this.#active = isEngineId(init.state.activeEngine) ? init.state.activeEngine : DEFAULT_ENGINE
+    this.#clock = normalizeClock(init.state.clock)
+    this.#transpose = normalizeTranspose(init.state.transpose)
     // Presets that could not be read are no proof a reference is stale (#41):
     // a slot keeps naming its user preset, and the next state write keeps it.
     // Nor are presets in a bad file the load set aside: they are in its copy.
@@ -331,6 +366,42 @@ export class EngineStore {
     return this.#slot(engine).samplePath
   }
 
+  /** The engine's performance block (50.2): its voice mode, glide, scale, chord and arp. */
+  performance(engine: EngineId): PerformanceBlock {
+    return this.#slot(engine).performance
+  }
+
+  /** Replace the engine's performance block (normalized as a load would). */
+  setPerformance(engine: EngineId, block: PerformanceBlock): void {
+    this.#assertOpen()
+    this.#slot(engine).performance = normalizePerformance(block)
+    this.#saveState(engine)
+  }
+
+  /** The global tempo and clock source (50.5). */
+  clock(): ClockSettings {
+    return this.#clock
+  }
+
+  setClock(settings: ClockSettings): void {
+    this.#assertOpen()
+    this.#clock = normalizeClock(settings)
+    this.#clockChange = ++this.#changes
+    this.#stateWriter?.save(null)
+  }
+
+  /** The global transpose in semitones (48.6, 50.5). */
+  get transpose(): number {
+    return this.#transpose
+  }
+
+  setTranspose(semitones: number): void {
+    this.#assertOpen()
+    this.#transpose = normalizeTranspose(semitones)
+    this.#transposeChange = ++this.#changes
+    this.#stateWriter?.save(null)
+  }
+
   setActiveEngine(engine: EngineId): void {
     this.#assertOpen()
     getEngine(engine)
@@ -365,7 +436,10 @@ export class EngineStore {
     return {
       name: entry.name,
       factory: entry.factory,
-      dirty: sampleMoved || !sameParams(def, slot.params, entry.params),
+      dirty:
+        sampleMoved ||
+        !sameParams(def, slot.params, entry.params) ||
+        !samePerformance(slot.performance, entry.performance),
     }
   }
 
@@ -463,6 +537,7 @@ export class EngineStore {
     if (!entry) throw new Error(`engine '${engine}' has no preset '${name.trim()}'`)
     const slot = this.#slot(engine)
     slot.params = { ...entry.params }
+    slot.performance = entry.performance
     if (entry.samplePath !== undefined) slot.samplePath = entry.samplePath
     slot.preset = entry.name
     this.#saveState(engine)
@@ -480,6 +555,7 @@ export class EngineStore {
     this.#assertOpen()
     const slot = this.#slot(engine)
     slot.params = normalizeParams(getEngine(engine), {})
+    slot.performance = DEFAULT_PERFORMANCE
     slot.preset = null
     this.#saveState(engine)
   }
@@ -519,6 +595,7 @@ export class EngineStore {
       name: clean,
       params: { ...slot.params },
       ...(playsSamples(def) && slot.samplePath !== null ? { samplePath: slot.samplePath } : {}),
+      performance: slot.performance,
       // Never older than the preset it replaces, so the merge keeps this save over it.
       updatedAt: latest(this.#now().toISOString(), replaced?.updatedAt),
     }
@@ -645,6 +722,8 @@ export class EngineStore {
   async #writeState(path: string): Promise<void> {
     let changed = new Map<EngineId, number>()
     let activeChange = 0
+    let clockChange = 0
+    let transposeChange = 0
     await mergeJsonFile(
       path,
       stateFileSchema,
@@ -655,13 +734,23 @@ export class EngineStore {
         if ((await fileFingerprint(path)) !== this.#seen.state) this.#stateForeign = true
         changed = new Map(this.#changedEngines)
         activeChange = this.#activeChange
+        clockChange = this.#clockChange
+        transposeChange = this.#transposeChange
         const onDisk = storedSlots(current.engines)
         const active =
           activeChange === 0 && isEngineId(current.activeEngine)
             ? current.activeEngine
             : this.#active
-        return stateFileValue(active, (engine) =>
-          changed.has(engine) ? this.#slot(engine) : (onDisk[engine] ?? this.#slot(engine)),
+        // The globals too: only what this store changed replaces the file's (50.5).
+        const clock = clockChange === 0 ? normalizeClock(current.clock) : this.#clock
+        const transpose =
+          transposeChange === 0 ? normalizeTranspose(current.transpose) : this.#transpose
+        return stateFileValue(
+          active,
+          (engine) =>
+            changed.has(engine) ? this.#slot(engine) : (onDisk[engine] ?? this.#slot(engine)),
+          clock,
+          transpose,
         )
       },
       async () => {
@@ -670,6 +759,8 @@ export class EngineStore {
           if (this.#changedEngines.get(engine) === change) this.#changedEngines.delete(engine)
         }
         if (this.#activeChange === activeChange) this.#activeChange = 0
+        if (this.#clockChange === clockChange) this.#clockChange = 0
+        if (this.#transposeChange === transposeChange) this.#transposeChange = 0
         this.#seen.state = await fileFingerprint(path)
       },
     )
@@ -689,6 +780,7 @@ function factoryEntry(engine: EngineDef, preset: PresetDef): PresetEntry {
     name: preset.name,
     factory: true,
     params: normalizeParams(engine, presetParams(engine, preset)),
+    performance: presetPerformance(preset),
   }
 }
 
@@ -697,25 +789,67 @@ function userEntry(preset: UserPreset): PresetEntry {
     name: preset.name,
     factory: false,
     params: { ...preset.params },
+    performance: preset.performance,
     ...(preset.samplePath !== undefined ? { samplePath: preset.samplePath } : {}),
     updatedAt: preset.updatedAt,
   }
 }
 
-function stateFileValue(active: EngineId, slotOf: (engine: EngineId) => EngineSlot): StateFile {
+function stateFileValue(
+  active: EngineId,
+  slotOf: (engine: EngineId) => EngineSlot,
+  clock: ClockSettings,
+  transpose: number,
+): StateFile {
+  const isDefaultClock =
+    clock.bpm === DEFAULT_CLOCK_SETTINGS.bpm && clock.source === DEFAULT_CLOCK_SETTINGS.source
   return {
     version: 1,
     activeEngine: active,
     engines: Object.fromEntries(
       ENGINE_IDS.map((engine) => {
-        const { params, preset, samplePath } = slotOf(engine)
+        const { params, preset, samplePath, performance } = slotOf(engine)
         return [
           engine,
-          { params: { ...params }, preset, ...(samplePath !== null ? { samplePath } : {}) },
+          {
+            params: { ...params },
+            preset,
+            ...(samplePath !== null ? { samplePath } : {}),
+            ...performanceField(performance),
+          },
         ]
       }),
     ),
+    ...(isDefaultClock ? {} : { clock: { bpm: clock.bpm, source: clock.source } }),
+    ...(transpose === 0 ? {} : { transpose }),
   }
+}
+
+/** The block as a file stores it: only where it differs from the defaults (absent = the defaults). */
+function performanceField(block: PerformanceBlock): { performance?: PerformanceBlock } {
+  return isDefaultPerformance(block) ? {} : { performance: block }
+}
+
+/** state.json's `clock`, tolerantly: each field on its own, the tempo clamped into 20-300. */
+function normalizeClock(raw: unknown): ClockSettings {
+  const clock =
+    typeof raw === 'object' && raw !== null && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {}
+  const bpm =
+    typeof clock.bpm === 'number' && Number.isFinite(clock.bpm)
+      ? normalizeBpm(clock.bpm)
+      : DEFAULT_CLOCK_SETTINGS.bpm
+  const source = (CLOCK_SOURCES as readonly unknown[]).includes(clock.source)
+    ? (clock.source as ClockSettings['source'])
+    : DEFAULT_CLOCK_SETTINGS.source
+  return { bpm, source }
+}
+
+/** state.json's `transpose`: whole semitones clamped into ±24; anything else is 0. */
+function normalizeTranspose(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0
+  return Math.min(TRANSPOSE_MAX, Math.max(-TRANSPOSE_MAX, Math.round(raw)))
 }
 
 function presetsFileValue(user: Readonly<UserPresets>): PresetsFile {
@@ -724,7 +858,11 @@ function presetsFileValue(user: Readonly<UserPresets>): PresetsFile {
     user: Object.fromEntries(
       ENGINE_IDS.filter((engine) => user[engine].length > 0).map((engine) => [
         engine,
-        user[engine].map((preset) => ({ ...preset, params: { ...preset.params } })),
+        user[engine].map(({ performance, ...preset }) => ({
+          ...preset,
+          params: { ...preset.params },
+          ...performanceField(performance),
+        })),
       ]),
     ),
   }
@@ -768,6 +906,7 @@ function storedSlots(raw: unknown): Partial<Record<EngineId, EngineSlot>> {
       params: normalizeParams(engine, entry.data.params),
       preset: entry.data.preset,
       samplePath: playsSamples(engine) ? (entry.data.samplePath ?? null) : null,
+      performance: normalizePerformance(entry.data.performance),
     }
   }
   return slots
@@ -797,6 +936,7 @@ function normalizeSlots(
         knownPreset(engine, name, user[engine.id], renames[engine.id]) ??
         (opts.presetsUnread ? name : null),
       samplePath: slot?.samplePath ?? null,
+      performance: slot?.performance ?? DEFAULT_PERFORMANCE,
     }
   }
   return slots
@@ -894,6 +1034,7 @@ function normalizeUserPresets(raw: unknown): NormalizedUserPresets {
           name,
           params: normalizeParams(engine, parsed.data.params),
           ...(playsSamples(engine) && samplePath !== undefined ? { samplePath } : {}),
+          performance: normalizePerformance(parsed.data.performance),
           updatedAt,
         },
       }

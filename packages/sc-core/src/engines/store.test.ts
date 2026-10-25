@@ -13,6 +13,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DEFAULT_PERFORMANCE } from './perform/schema.js'
 import { EngineStore, type EngineStoreOptions, PRESETS_FILE, STATE_FILE } from './store.js'
 
 /**
@@ -178,6 +179,7 @@ describe('EngineStore.open', () => {
         name: 'Dark Saw',
         factory: false,
         params: { ...SUBTRACTIVE_DEFAULTS, cutoff: 900 },
+        performance: DEFAULT_PERFORMANCE,
         updatedAt: NOW.toISOString(),
       },
     ])
@@ -467,6 +469,7 @@ describe('catalog drift', () => {
         name: 'Old',
         factory: false,
         params: { ...SUBTRACTIVE_DEFAULTS, cutoff: 18_000 },
+        performance: DEFAULT_PERFORMANCE,
         updatedAt: NOW.toISOString(),
       },
     ])
@@ -565,7 +568,15 @@ describe('presets', () => {
       'Acid Bass',
       'Bright Lead',
     ])
-    expect(listing.factory[1]).toEqual({ name: 'Acid Bass', factory: true, params: ACID_BASS })
+    expect(listing.factory[1]).toEqual({
+      name: 'Acid Bass',
+      factory: true,
+      params: ACID_BASS,
+      performance: {
+        ...DEFAULT_PERFORMANCE,
+        arp: { ...DEFAULT_PERFORMANCE.arp, on: true, mode: 'up', division: '1/16' },
+      },
+    })
     expect(listing.user.map((preset) => preset.name)).toEqual(['Mine'])
     expect(listing.current).toEqual({ name: 'Mine', factory: false, dirty: false })
   })
