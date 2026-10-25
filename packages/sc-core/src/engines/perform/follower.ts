@@ -97,17 +97,30 @@ export interface FollowerOptions {
   readonly minLockTicks?: number
 }
 
+/** The line with slope `msPerTick` through `interceptMs` (the time of tick index 0). */
+function lineOf(msPerTick: number, interceptMs: number): TickFit {
+  return {
+    bpm: 60_000 / (msPerTick * TICKS_PER_BEAT),
+    msPerTick,
+    timeAt: (index) => interceptMs + index * msPerTick,
+    indexAt: (timeMs) => (timeMs - interceptMs) / msPerTick,
+  }
+}
+
 export class MidiClockFollower {
   readonly #window: number
   readonly #minLockTicks: number
   #samples: TickSample[] = []
   #sync: ClockSync = 'waiting'
-  /** The line reported: the last fit while locked, held through a loss. */
+  /** The last fit over a lock's worth of ticks: held through a loss, a pause or a gap. */
   #line: TickFit | null = null
   #nextIndex = 0
   #zeroIndex = 0
+  #zeroEpoch = 0
   /** The next tick is beat 0: the first tick heard, or the first after Start / Continue. */
   #zeroOnNextTick = true
+  /** Start / Continue came: the transport runs from the next tick (MIDI's own rule). */
+  #startPending = false
   #transport: 'unknown' | 'running' | 'stopped' = 'unknown'
 
   constructor(opts: FollowerOptions = {}) {
@@ -115,8 +128,17 @@ export class MidiClockFollower {
     this.#minLockTicks = Math.min(this.#window, Math.max(2, opts.minLockTicks ?? MIN_LOCK_TICKS))
   }
 
+  /**
+   * How many times beat 0 has moved (a Start or Continue taking effect on its
+   * tick). A sender tells a moved grid from a refined one by it: `phaseAtMs`
+   * alone can't, as it is extrapolated back to beat 0 and moves with every fit.
+   */
+  get zeroEpoch(): number {
+    return this.#zeroEpoch
+  }
+
   state(): FollowerState {
-    const line = this.#sync === 'waiting' ? null : this.#line
+    const line = this.#reportedLine()
     return {
       sync: this.#sync,
       bpm: line ? line.bpm : null,
@@ -131,17 +153,24 @@ export class MidiClockFollower {
     const last = this.#samples.at(-1)
     const tempo = this.#line ?? fitTicks(this.#samples)
     if (last && tempo && timeMs - last.timeMs >= lossTimeoutMs(tempo.bpm)) {
-      // A gap no expire() caught: whatever came before can't share a fit with this.
-      this.#lose()
+      // A gap no expire() caught: whatever came before can't share a fit with
+      // this. After a Stop it is a pause (46.2), not a loss: the tempo is held.
+      if (this.#transport === 'stopped') this.#samples = []
+      else this.#lose()
     }
     let index = this.#nextIndex
-    if (this.#sync === 'lost' && this.#samples.length === 0 && this.#line) {
-      // Back from a loss: carry on the grid that was held, ticks missed and all.
+    if (this.#samples.length === 0 && this.#line && this.#sync !== 'waiting') {
+      // After a gap: carry on the grid that was held, ticks missed and all.
       index = Math.max(index, Math.round(this.#line.indexAt(timeMs)))
+    }
+    if (this.#startPending) {
+      this.#startPending = false
+      this.#transport = 'running'
     }
     if (this.#zeroOnNextTick) {
       this.#zeroOnNextTick = false
       this.#zeroIndex = index
+      this.#zeroEpoch += 1
     }
     this.#nextIndex = index + 1
     this.#samples.push({ index, timeMs })
@@ -155,10 +184,10 @@ export class MidiClockFollower {
     }
   }
 
-  /** Start (FA): beat 0 on the next tick, running. */
+  /** Start (FA): beat 0 on the next tick, which also starts it running. */
   start(_timeMs: number): void {
     this.#zeroOnNextTick = true
-    this.#transport = 'running'
+    this.#startPending = true
   }
 
   /** Continue (FB): with no song position read, the same as Start (46.4). */
@@ -166,15 +195,18 @@ export class MidiClockFollower {
     this.start(timeMs)
   }
 
-  /** Stop (FC): not running; the tempo is still followed while ticks flow. */
+  /** Stop (FC): not running — a pause, never a loss; the tempo is still followed while ticks flow. */
   stop(_timeMs: number): void {
     this.#transport = 'stopped'
+    this.#startPending = false
   }
 
-  /** When the clock is lost if no tick comes first; null unless locked. */
+  /** When the clock is lost if no tick comes first; null unless locked and not stopped. */
   lossDeadline(): number | null {
     const last = this.#samples.at(-1)
-    if (this.#sync !== 'locked' || !last || !this.#line) return null
+    if (this.#sync !== 'locked' || this.#transport === 'stopped' || !last || !this.#line) {
+      return null
+    }
     return last.timeMs + lossTimeoutMs(this.#line.bpm)
   }
 
@@ -184,6 +216,23 @@ export class MidiClockFollower {
     if (deadline === null || nowMs < deadline) return false
     this.#lose()
     return true
+  }
+
+  /**
+   * The line reported: the fit, once a lock's worth of ticks is in; between a
+   * gap and that, the held tempo through the ticks since (their mean), so beat 0
+   * sits on the ticks actually heard — a Start after a pause runs at once.
+   */
+  #reportedLine(): TickFit | null {
+    const held = this.#line
+    const count = this.#samples.length
+    if (this.#sync === 'waiting' || !held) return null
+    if (count === 0 || count >= this.#minLockTicks) return held
+    let intercept = 0
+    for (const sample of this.#samples) {
+      intercept += (sample.timeMs - sample.index * held.msPerTick) / count
+    }
+    return lineOf(held.msPerTick, intercept)
   }
 
   #lose(): void {

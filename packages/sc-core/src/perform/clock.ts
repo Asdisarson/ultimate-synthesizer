@@ -61,6 +61,12 @@ export interface Clock {
   timeAt(beat: number): number
   /** The first step of `division` strictly after `afterMs`, swung; null while not running. */
   nextStep(division: Division, swing: number, afterMs: number): ClockStep | null
+  /**
+   * The first note after silence (46.4): the internal grid restarts at beat 0
+   * there; MIDI clock ignores it. Beyond 46.8's list: the arp and the P3
+   * sequencer need it through the seam.
+   */
+  anchor(timeMs: number): void
   onBeat(listener: (state: ClockState) => void): () => void
   onChange(listener: (state: ClockState) => void): () => void
 }

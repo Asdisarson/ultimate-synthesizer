@@ -207,28 +207,57 @@ describe('attachMidiClock', () => {
     expect(ctx.follows.slice(before).find((u) => u.sync === 'locked')?.bpm).toBeCloseTo(100, 6)
   })
 
-  it('sends Start, Stop and Continue at once — never held back by the rate limit', async () => {
+  it('sends Stop at once, and Start / Continue on their tick — never held back by the rate limit', async () => {
+    const ctx = setup({ source: 'midi' })
+    await settle()
+    const last = playTicks(ctx, 120, 24, 5_010)
+    const step = tickMs(120)
+    ctx.time.advanceTo(last + 1)
+    ctx.ports[0]?.send([0xfc], last + 1)
+    expect(ctx.follows.at(-1)?.running).toBe(false)
+    ctx.ports[0]?.send([0xfa], last + 2)
+    ctx.ports[0]?.send([0xf8], last + step)
+    expect(ctx.follows.at(-1)).toMatchObject({ running: true })
+    expect(ctx.follows.at(-1)?.phaseAtMs).toBeCloseTo(last + step, 6)
+    ctx.ports[0]?.send([0xfc], last + step + 1)
+    ctx.ports[0]?.send([0xfb], last + step + 2)
+    ctx.ports[0]?.send([0xf8], last + 2 * step)
+    expect(ctx.follows.slice(-2).map((u) => u.running)).toEqual([false, true])
+    expect(ctx.follows.at(-1)?.phaseAtMs).toBeCloseTo(last + 2 * step, 6)
+  })
+
+  it('Start: the update that says running already carries beat 0 on its tick, with no time passing', async () => {
     const ctx = setup({ source: 'midi' })
     await settle()
     const last = playTicks(ctx, 120, 24, 5_010)
     ctx.ports[0]?.send([0xfc], last + 1)
-    expect(ctx.follows.at(-1)?.running).toBe(false)
-    ctx.ports[0]?.send([0xfa], last + 2)
-    expect(ctx.follows.at(-1)?.running).toBe(true)
-    ctx.ports[0]?.send([0xfc], last + 3)
-    ctx.ports[0]?.send([0xfb], last + 4)
-    expect(ctx.follows.slice(-2).map((u) => u.running)).toEqual([false, true])
-  })
-
-  it('Start puts beat 0 on the next tick', async () => {
-    const ctx = setup({ source: 'midi' })
-    await settle()
-    const last = playTicks(ctx, 120, 24, 5_010)
+    const before = ctx.follows.length
     ctx.ports[0]?.send([0xfa], last + 5)
     const next = last + tickMs(120)
-    playTicks(ctx, 120, 4, next)
-    ctx.time.advanceTo(next + 500)
-    expect(ctx.follows.at(-1)?.phaseAtMs).toBeCloseTo(next, 6)
+    ctx.ports[0]?.send([0xf8], next)
+    const since = ctx.follows.slice(before)
+    // Nothing ever said running on the old grid.
+    for (const update of since.filter((u) => u.running)) {
+      expect(update.phaseAtMs).toBeCloseTo(next, 6)
+    }
+    expect(since.at(-1)).toMatchObject({ running: true })
+  })
+
+  it('a Start while running moves beat 0 at once on its tick, not after the rate limit', async () => {
+    const ctx = setup({ source: 'midi' })
+    await settle()
+    // A ramp: every tick refines the fit, so a refinement has just gone out.
+    let last = 5_010
+    for (let i = 0; i < 40; i += 1) {
+      last += tickMs(120 + i * 0.2)
+      ctx.time.advanceTo(last)
+      ctx.ports[0]?.send([0xf8], last)
+    }
+    ctx.ports[0]?.send([0xfa], last + 3)
+    const next = last + tickMs(128)
+    ctx.ports[0]?.send([0xf8], next)
+    // On the fitted line through a ramp: within a few ms of the tick, not the old beat 0.
+    expect(Math.abs((ctx.follows.at(-1)?.phaseAtMs as number) - next)).toBeLessThan(5)
   })
 
   it('rate-limits tempo and phase refinements to one per CLOCK_SEND_INTERVAL_MS (about 10 Hz)', async () => {

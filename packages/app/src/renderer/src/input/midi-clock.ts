@@ -8,7 +8,8 @@
  * on `event.timeStamp`, CoreMIDI's receive time on this page's
  * `performance.now()` base. Main gets the follower's state, not ticks:
  * transport and lock changes at once, tempo and phase refinements at most once
- * per CLOCK_SEND_INTERVAL_MS. Loss of clock is timed here, where the ticks are.
+ * per CLOCK_SEND_INTERVAL_MS (beat 0 moving by a Start or Continue is a
+ * transport change). Loss of clock is timed here, where the ticks are.
  *
  * Separate from note input (web-midi.ts), which never sees these bytes:
  * `parseMidi` drops every status byte from 0xF0 up. Nothing here lights the
@@ -88,6 +89,8 @@ interface Spell {
   /** The input whose clock is followed when any input may send it; null until one ticks. */
   latched: string | null
   lastSent: FollowerState | null
+  /** The follower's zero epoch at the last send: beat 0 moving is never rate-limited. */
+  lastEpoch: number
   lastSentAt: number
   trailing: unknown
   lossTimer: unknown
@@ -108,6 +111,7 @@ export function attachMidiClock(opts: MidiClockOptions): MidiClock {
     clearTimer(current.trailing)
     current.trailing = null
     current.lastSent = state
+    current.lastEpoch = current.follower.zeroEpoch
     current.lastSentAt = now()
     opts.send.follow({ ...state })
   }
@@ -116,7 +120,11 @@ export function attachMidiClock(opts: MidiClockOptions): MidiClock {
   const publish = (current: Spell) => {
     const state = current.follower.state()
     const last = current.lastSent
-    const structural = !last || last.sync !== state.sync || last.running !== state.running
+    const structural =
+      !last ||
+      last.sync !== state.sync ||
+      last.running !== state.running ||
+      current.lastEpoch !== current.follower.zeroEpoch
     if (structural) {
       send(current, state)
       return
@@ -213,6 +221,7 @@ export function attachMidiClock(opts: MidiClockOptions): MidiClock {
       ports: new Map(),
       latched: null,
       lastSent: null,
+      lastEpoch: 0,
       lastSentAt: Number.NEGATIVE_INFINITY,
       trailing: null,
       lossTimer: null,

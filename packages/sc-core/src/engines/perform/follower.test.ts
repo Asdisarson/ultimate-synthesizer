@@ -166,8 +166,8 @@ describe('MidiClockFollower', () => {
     follower.stop(stamps[19] as number)
     expect(follower.state().running).toBe(false)
     follower.start((stamps[19] as number) + 5)
-    expect(follower.state().running).toBe(true)
     feed(follower, stamps.slice(20))
+    expect(follower.state().running).toBe(true)
     expect(follower.state().phaseAtMs).toBeCloseTo(stamps[20] as number, 6)
   })
 
@@ -191,13 +191,52 @@ describe('MidiClockFollower', () => {
     expect(follower.state()).toMatchObject({ running: false, sync: 'locked' })
   })
 
-  it('a Start before any lock runs once it locks', () => {
+  it('a Start before any lock runs from its first tick, and locks after enough', () => {
     const follower = new MidiClockFollower()
     follower.start(990)
-    expect(follower.state()).toMatchObject({ sync: 'waiting', running: true })
+    expect(follower.state()).toMatchObject({ sync: 'waiting', running: false })
     feed(follower, ticks(120, MIN_LOCK_TICKS))
     expect(follower.state()).toMatchObject({ sync: 'locked', running: true })
     expect(follower.state().phaseAtMs).toBeCloseTo(1000, 6)
+  })
+
+  it('Start runs only from the next tick, and that state already carries the new beat 0', () => {
+    const follower = new MidiClockFollower()
+    const stamps = ticks(120, 40)
+    feed(follower, stamps.slice(0, 24))
+    follower.stop(stamps[23] as number)
+    const epoch = follower.zeroEpoch
+    follower.start((stamps[23] as number) + 5)
+    // Not running on the old grid in between: nothing to step on until the tick.
+    expect(follower.state().running).toBe(false)
+    follower.tick(stamps[24] as number)
+    expect(follower.state().running).toBe(true)
+    expect(follower.state().phaseAtMs).toBeCloseTo(stamps[24] as number, 6)
+    expect(follower.zeroEpoch).toBe(epoch + 1)
+  })
+
+  it('a Stop between a Start and its tick wins: it stays stopped', () => {
+    const follower = new MidiClockFollower()
+    const stamps = ticks(120, 30)
+    feed(follower, stamps.slice(0, 24))
+    follower.stop(stamps[23] as number)
+    follower.start((stamps[23] as number) + 2)
+    follower.stop((stamps[23] as number) + 4)
+    follower.tick(stamps[24] as number)
+    expect(follower.state().running).toBe(false)
+  })
+
+  it('a Start while running moves beat 0 on the next tick (a new zero epoch)', () => {
+    const follower = new MidiClockFollower()
+    const stamps = ticks(120, 40)
+    feed(follower, stamps.slice(0, 30))
+    const epoch = follower.zeroEpoch
+    follower.start((stamps[29] as number) + 3)
+    expect(follower.zeroEpoch).toBe(epoch)
+    follower.tick(stamps[30] as number)
+    expect(follower.zeroEpoch).toBe(epoch + 1)
+    expect(follower.state()).toMatchObject({ running: true })
+    expect(follower.state().phaseAtMs).toBeCloseTo(stamps[30] as number, 6)
   })
 
   describe('loss of clock', () => {
@@ -226,13 +265,48 @@ describe('MidiClockFollower', () => {
       expect(follower.expire(last + 2.5 * tickMs(30))).toBe(true)
     })
 
-    it('a stopped clock is lost too when its ticks stop', () => {
+    it('Stop then silence is a pause, not a loss (46.2: loss is tick loss without FC)', () => {
       const follower = new MidiClockFollower()
       const stamps = ticks(120, 24)
       feed(follower, stamps)
       follower.stop(stamps.at(-1) as number)
-      expect(follower.expire((stamps.at(-1) as number) + 150)).toBe(true)
-      expect(follower.state()).toMatchObject({ sync: 'lost', running: false })
+      expect(follower.lossDeadline()).toBeNull()
+      expect(follower.expire((stamps.at(-1) as number) + 10_000)).toBe(false)
+      expect(follower.state()).toMatchObject({ sync: 'locked', running: false })
+      expect(follower.state().bpm).toBeCloseTo(120, 9)
+    })
+
+    it('Stop, a long silence, then Start: runs at once at the held tempo, beat 0 on the first tick', () => {
+      const follower = new MidiClockFollower()
+      const stamps = ticks(120, 24)
+      feed(follower, stamps)
+      follower.stop(stamps.at(-1) as number)
+      const resumeAt = (stamps.at(-1) as number) + 5_007
+      follower.start(resumeAt - 3)
+      const after = ticks(120, MIN_LOCK_TICKS, resumeAt)
+      follower.tick(after[0] as number)
+      expect(follower.state()).toMatchObject({ sync: 'locked', running: true })
+      expect(follower.state().bpm).toBeCloseTo(120, 9)
+      expect(follower.state().phaseAtMs).toBeCloseTo(resumeAt, 6)
+      // The old ticks, 5 s back, are out of the fit: once enough new ones are in, it fits them alone.
+      feed(follower, after.slice(1))
+      expect(follower.state().phaseAtMs).toBeCloseTo(resumeAt, 6)
+      expect(follower.lossDeadline()).toBeCloseTo((after.at(-1) as number) + 100, 6)
+    })
+
+    it('Stop, silence, and Start at another tempo: the held tempo until it re-fits', () => {
+      const follower = new MidiClockFollower()
+      const stamps = ticks(120, 24)
+      feed(follower, stamps)
+      follower.stop(stamps.at(-1) as number)
+      const resumeAt = (stamps.at(-1) as number) + 2_000
+      follower.start(resumeAt - 1)
+      const after = ticks(150, MIN_LOCK_TICKS, resumeAt)
+      feed(follower, after.slice(0, -1))
+      expect(follower.state().bpm).toBeCloseTo(120, 9)
+      follower.tick(after.at(-1) as number)
+      expect(follower.state().bpm).toBeCloseTo(150, 9)
+      expect(follower.state().phaseAtMs).toBeCloseTo(resumeAt, 6)
     })
 
     it('has no deadline before it locks', () => {
