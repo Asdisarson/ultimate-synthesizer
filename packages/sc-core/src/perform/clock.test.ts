@@ -167,6 +167,30 @@ describe('PerformanceClock.nextStep', () => {
     }
     expect(indices).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9])
   })
+
+  it('moves on from the step it returned at epoch-ms times and non-integer ms-per-beat tempos (#56 review)', () => {
+    // Around 1.8e12 ms one ulp is ~2.4e-4 ms: timeAt -> beatAt is off by ~1e-7
+    // beats, far more than a fixed beat slack. The step just returned must
+    // still count as passed, or a caller walking the grid sticks on it.
+    for (const bpm of [90, 110, 133, 140, 174, 100, 120]) {
+      for (const division of ['1/16', '1/8', '1/8t'] as const) {
+        const { clock } = setup(1.79e12)
+        clock.set({ bpm })
+        let at = 1.79e12
+        let index = -1
+        for (let i = 0; i < 200; i += 1) {
+          const step = clock.nextStep(division, 0.5, at)
+          if (!step) throw new Error('no step')
+          expect(step.timeMs, `${bpm} BPM ${division} step ${i}`).toBeGreaterThan(at)
+          expect(step.index, `${bpm} BPM ${division} step ${i}`).toBe(
+            index === -1 ? step.index : index + 1,
+          )
+          index = step.index
+          at = step.timeMs
+        }
+      }
+    }
+  })
 })
 
 describe('PerformanceClock events', () => {

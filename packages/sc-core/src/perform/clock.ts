@@ -172,7 +172,17 @@ export class PerformanceClock implements Clock {
 
   nextStep(division: Division, swing: number, afterMs: number): ClockStep | null {
     if (!this.#running) return null
-    const index = stepIndexAfter(this.beatAt(afterMs), division, swing)
+    // The beat is only a first guess: at epoch-ms times the timeAt/beatAt
+    // round trip is off by ~1e-7 beats at a tempo whose ms per beat is not an
+    // integer, so a step time handed back in may read as just before its own
+    // step. Settle it in time, the same timeAt that made the step's time, so
+    // the step returned is always strictly after `afterMs` and never the one
+    // before it was passed back (#56 review).
+    const stepAt = (index: number) => this.timeAt(stepBeat(index, division, swing))
+    let index = stepIndexAfter(this.beatAt(afterMs), division, swing)
+    // The guess is off by at most the one step either side of `afterMs`.
+    if (stepAt(index) <= afterMs) index += 1
+    else if (stepAt(index - 1) > afterMs) index -= 1
     const beat = stepBeat(index, division, swing)
     return { index, beat, timeMs: this.timeAt(beat) }
   }
