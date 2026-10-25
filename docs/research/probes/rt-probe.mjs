@@ -29,10 +29,13 @@ try {
   if (run('lead')) {
     // E1/E2: /n_go arrival minus timetag at several lead times, plus stdout "late" lines.
     const res = {}
-    for (const lead of [-100, -20, 0, 2, 5, 10, 15, 20, 30, 50, 100, 300]) {
+    for (const lead of [-100, 0, 5, 10, 15, 20, 25, 30, 40, 50, 100, 300]) {
       const trials = []
       const logMark = sc.log.length
-      for (let k = 0; k < 25; k++) {
+      const lateOscBefore = events.filter((e) => e.address === '/late').length
+      for (let k = 0; k < 60; k++) {
+        // random phase against the ~10.7 ms audio callback grid (a fixed cadence samples one phase only)
+        await sleep(Math.random() * 11)
         const id = newId()
         const T = wallMs() + lead
         const sentAt = wallMs()
@@ -40,7 +43,7 @@ try {
         await sc.send(bundle(ntp(T), sNew(id)))
         const { t } = await w
         trials.push({ goMinusT: t - T, goMinusSent: t - sentAt })
-        await sleep(60)
+        await sleep(30)
       }
       await sc.send(msg('/g_freeAll', 0))
       await sleep(150)
@@ -49,6 +52,7 @@ try {
         arrivalMinusTimetag_ms: stats(trials.map((x) => x.goMinusT)),
         arrivalMinusSend_ms: stats(trials.map((x) => x.goMinusSent)),
         lateLines: late.length,
+        lateOscMessages: events.filter((e) => e.address === '/late').length - lateOscBefore,
         firstLate: late.slice(0, 3),
       }
     }

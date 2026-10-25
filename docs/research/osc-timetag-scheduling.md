@@ -68,7 +68,7 @@ Node clocks, measured (probe:node-clock-probe, 120 s, `results/node-clock.json`)
 
 - No measurable drift between the three on one Mac in 2 minutes. `performance.timeOrigin` is fixed at process start, so it will not follow a later wall-clock step (NTP slew/manual change);
   `Date.now()` does. (Node's `performance.timeOrigin` semantics are documented at https://nodejs.org/api/perf_hooks.html#performancetimeorigin; the "does not follow later steps" consequence is by construction and not separately tested here.)
-- **Node vs scsynth, same Mac** (probe:rt-probe `drift`, 75 bundles, one per second, lead 100 ms, `results/rt-size2-drift.json`): reply-minus-timetag was identically distributed in 0-25 s,
+- **Node vs scsynth, same Mac** (probe:rt-probe `drift`, 75 bundles, one per second, lead 100 ms, `results/rt-size2-drift.json`; this probe times `/synced`, the reply of an *asynchronous* command (S-cmd), which takes an extra trip through scsynth's non-realtime thread, so its absolute offset differs from the `/n_go` offsets in 3; compare the buckets with each other, not with 3): reply-minus-timetag was identically distributed in 0-25 s,
   25-50 s, 50-75 s (p50 -6.86 / -6.57 / -6.91 ms; min about -11.6, max about -1 ms in every bucket). No drift, and no step at the 20 s re-syncs the run spans.
   The spread (about 10 ms wide) is the 10.7 ms callback granularity (512 / 48 kHz), not clock error.
 - Recommendation: take "now" as `performance.timeOrigin + performance.now()` (sub-ms), pass it float to `ntpTimetag`. Re-anchoring (re-reading `Date.now()`) every ~20 s is optional hygiene;
@@ -81,31 +81,32 @@ Node clocks, measured (probe:node-clock-probe, 120 s, `results/node-clock.json`)
 
 - Source: if `time < mOSCbuftime` and `mVerbosity >= 0`, scsynth prints `late %.9f` (seconds late); the `ReportLateness` reply is commented out (`SC_CoreAudio.cpp:259-265`).
   The event is then scheduled anyway (l.272-273) and, being in the past, runs in the next block with sample offset clamped to 0 (l.1388-1397). S-cmd documents `/late` as "not yet implemented"; probe: **no `/late` OSC message ever arrived**.
-- Probe:rt-probe `lead` (25 bundles per lead time, `/s_new` bundle, reply `/n_go`; times are ms; `results/rt-lead-clearsched-queue-size.json`):
+- Probe:rt-probe `lead` (60 bundles per lead time, each sent at a random phase against the 10.7 ms callback grid, `/s_new` bundle, reply `/n_go`; ms; `results/rt-lead.json`).
+  An earlier run that sent on a fixed 60 ms cadence sampled one callback phase only (spreads of ~2 ms) and understated the floor by ~5 ms; the file `results/rt-lead-clearsched-queue-size.json` keeps that superseded `lead` section.
 
-| lead (timetag - send time) | `/n_go` arrival minus timetag, p50 (min..max) | `late` stdout lines / 25 | all notes played? |
-|---|---|---|---|
-| -100 ms (past) | +102.9 (102.5..110.7) | 25 | yes, at receipt (~2.9 ms after send) |
-| -20 | +23.0 | 25 | yes |
-| 0 | +2.8 | 25 | yes |
-| 2 | +1.0 | 25 | yes |
-| 5 | -2.1 | 25 | yes |
-| 10 | -7.0 | 25 | yes |
-| 15 | -12.1 (-12.9..-3.9) | **6** | yes |
-| 20 | -17.0 (-17.5..-15.7) | **0** | yes |
-| 30 | -16.4 | 0 | yes |
-| 50 | -15.1 | 0 | yes |
-| 100 | -21.9 | 0 | yes |
-| 300 | -19.7 | 0 | yes |
+| lead (timetag - send time) | `/n_go` arrival minus timetag, p50 (min..max) | `late` stdout lines / 60 | `/late` OSC replies | all notes played? |
+|---|---|---|---|---|
+| -100 ms (past) | +106.9 (100.8..111.9) | 60 | 0 | yes, at receipt |
+| 0 | +6.6 (0.6..11.4) | 60 | 0 | yes |
+| 5 | +1.9 (-4.5..6.6) | 60 | 0 | yes |
+| 10 | -3.2 (-8.5..1.6) | 60 | 0 | yes |
+| 15 | -8.8 (-14.5..-3.5) | **47** | 0 | yes |
+| 20 | -13.0 (-19.2..-8.4) | **17** | 0 | yes |
+| 25 | -18.0 (-22.6..-12.1) | 0 | 0 | yes |
+| 30 | -18.2 (-22.5..-12.1) | 0 | 0 | yes |
+| 40 | -18.1 (-22.2..-11.9) | 0 | 0 | yes |
+| 50 | -17.5 (-21.9..-10.9) | 0 | 0 | yes |
+| 100 / 300 | -16.2 / -16.6 (-21.6..-11.5) | 0 | 0 | yes |
 
-- Reading: the "lateness line" fires when `lead` < the time between receipt and the DAC time of the block being computed. Here that is **about 15-20 ms**
-  (one 10.7 ms hardware buffer plus CoreAudio safety offset and the loopback hop of ~3 ms). With enough lead, the callback executes the bundle in the block *before* the timetag, so `/n_go` arrives 15-22 ms early.
-  The floor therefore depends on the **hardware buffer size the user's device runs** (the app does not set one; `lang/bootstrap.ts` leaves `hardwareBufferSize` default), and is not a constant.
+- Reading: the `late` line fires when the lead is shorter than the gap between receipt and the DAC time of the block being computed. That gap is not a constant: it moves across a window one hardware buffer wide (10.7 ms) with the phase of the send inside the callback.
+  Measured here: always late at <= 10 ms, late in 47/60 at 15 ms and 17/60 at 20 ms, **never late at >= 25 ms (0 of 60 at each of 25..300 ms)**. So the worst-phase floor on this device (512 frames, 48 kHz, loopback hop ~3 ms) is **about 22-25 ms**, and a bundle
+  executes between **11 and 23 ms before its timetag** (min..max over all leads >= 25), because the callback that runs it is the one whose buffer ends after the timetag. The floor depends on the hardware buffer size of the user's device (the app sets none; `lang/bootstrap.ts` leaves `hardwareBufferSize` default), not on a constant.
+  No `/late` OSC message ever arrived (0 in every row), as S-cmd says.
 - Node jitter (a lower bound; Electron's main process was **not** measured): `setTimeout(10)` lateness idle p50 0.88 / p95 1.14 / max 1.63 ms;
   with a simulated busy main thread (3-15 ms blocks, 15 % of 7 ms ticks) p95 7.1, **max 16.3 ms** (probe:node-clock-probe).
-- Engineering conclusion (judgment from the numbers, not a measurement of perception): schedule each step at least `hardware latency (~20 ms measured here, take 25) + Node jitter (up to ~16 ms under load)` ahead, i.e. **40-50 ms** of lookahead for clock-driven arp steps;
+- Engineering conclusion (judgment from the numbers, not a measurement of perception): schedule each step at least `worst-phase floor (~25 ms measured here) + Node jitter (up to ~16 ms under load)` ahead, i.e. about 41 ms, so plan **50 ms** (45 is the least I would take) of lookahead for clock-driven arp steps;
   a lateness of one 10.7 ms block is audible as a timing smear but never as a missing note. Perceived-latency cost: the arp's *steady state* costs nothing (the next steps are scheduled ahead of the audible one);
-  only an event that cannot be predicted (the first step after a key press, a latch change) pays it. For that case send with a short lead (20-25 ms) or `timetag = 1` (immediate, ~3 ms, up to one block of jitter); sclang's own guidance is "live input should specify no latency; sequencing should use latency",
+  only an event that cannot be predicted (the first step after a key press, a latch change) pays it. For that case send with a lead at the floor (25 ms, accepting the odd late block) or `timetag = 1` (immediate: executes at the next block, 0.6-11.4 ms after the send in the lead-0 row); sclang's own guidance is "live input should specify no latency; sequencing should use latency",
   with `Server.latency = 0.2` by default (S-timing l.84-90; `Server.sc:359`).
 - Not measured: Electron main-process jitter, other devices/buffer sizes (e.g. an aggregate or 64-frame interface), and the `-Z` hardware-buffer option.
 
@@ -113,9 +114,9 @@ Node clocks, measured (probe:node-clock-probe, 120 s, `results/node-clock.json`)
 
 Probe:rt-probe `lifecycle` (`results/rt-lifecycle-chord.json`): `/s_new` in a bundle at T1 (400 ms ahead), `/n_set id gate 0` in a second bundle at T2 = T1+500 ms, test voice with a 100 ms `Linen` release and `doneAction 2`.
 
-- **Two bundles with different timetags work.** `/n_go` arrived at **T1 - 15.7 ms** (the scheduled time minus the output latency; not at receipt, which was ~400 ms earlier). `/n_end` arrived at **T2 + 81.9 ms** (= T2 + 100 ms release - ~18 ms).
+- **Two bundles with different timetags work.** `/n_go` arrived at **T1 - 15.7 ms** (the scheduled time minus the output latency, one sample of a window that is 11-23 ms wide, see 3; not at receipt, which was ~400 ms earlier). `/n_end` arrived at **T2 + 81.9 ms** (= T2 + 100 ms release - ~18 ms).
 - `/n_go` / `/n_end` args: `[nodeId, parentGroup, prev, next, isGroup]` = `[10000, 0, -1, -1, 0]` for both; the notifications carry no timestamp, so Node can only use its own receipt clock. A node freed by a scheduled release looks like any other `/n_end` (S-cmd "/n_end"). It is only reported to clients that sent `/notify 1`.
-- **Notifications are early by the output latency**: if the voice manager wants "this note has started at T", `/n_go` means "was started in the block ending at the DAC time of ~T", i.e. 15-22 ms before the sound is audible. Use the timetag, not the arrival, for audible time.
+- **Notifications are early by the output latency**: if the voice manager wants "this note has started at T", `/n_go` means "was started in the block ending at the DAC time of ~T", i.e. 11-23 ms before the sound is audible (phase-dependent). Use the timetag, not the arrival, for audible time.
 - **Release before the node exists fails.** An immediate `/n_set id gate 0` sent while `/s_new id` is still queued got `/fail "/n_set" "Node 10001 not found"` (also posted on stdout as `FAILURE IN SERVER /n_set Node 10001 not found`); the scheduled `/s_new` then still played, no `/n_end`: a stuck note.
   So a release (or a steal) of a not-yet-started voice must be a scheduled bundle with timetag >= the `/s_new`'s, or travel in the same bundle.
 - **Ordering at equal timetag is FIFO**: the queue key is `(time, stabilityCount)` with a counter taken at `Add` (`SC_CoreAudio.h:85-111`, `PriorityQueue.h:35-41`). Probe: `/s_new` in one bundle and `/n_set` in a later bundle with the same timetag gave no `/fail`;
@@ -131,7 +132,7 @@ Current model: `VoiceManager.noteOn` allocates the node id from the monotonic al
 What changes when a voice starts in the future, derived from 3, 4 and the code:
 
 1. **Node ids**: allocate at *schedule* time, as today. Ids stay unique and monotonic; scsynth does not care that id N starts after id N+1 (nodes are independent). No change.
-2. **State "pending"**: today `held` means "on the server". A scheduled voice exists only in scsynth's queue. It needs a `pending` state (startAt timetag) that becomes `held` on `/n_go` (or by the clock reaching the start), with `/n_go` arriving 15-22 ms before the audible time.
+2. **State "pending"**: today `held` means "on the server". A scheduled voice exists only in scsynth's queue. It needs a `pending` state (startAt timetag) that becomes `held` on `/n_go` (or by the clock reaching the start), with `/n_go` arriving 11-23 ms before the audible time.
 3. **Release of a pending voice**: `noteOff`/`release` produce an immediate `/n_set gate 0` today; for a pending voice that is the "Node not found" case in 4. The release intent needs `at` >= the voice's start (same bundle or later timetag). Also true for sustain-pedal release and `releaseSource`/`releaseAll`.
 4. **Stealing a pending voice**: `#stealVictim` chooses by state/age; at the cap the steal goes out as `gate -1.02` immediately. If the victim is still pending that fails the same way, and the later `/s_new` plays on top of the cap (and is never owned again: stuck for the cap's purposes until its own release). Rules: either do not steal pending voices
    (prefer already-sounding ones) or issue the steal with timetag >= the victim's start. Because scheduling is ahead, `liveCount` at schedule time should count voices *at the new voice's start time*, which needs the timeline of scheduled starts/releases (an event list), not a counter.
@@ -162,7 +163,7 @@ Probe:nrt-probe (`scsynth -N`, 48 kHz, mono WAV, `results/nrt.json`; NRT uses th
 - **A scheduled `/n_set` is applied at the timetag, at block granularity**: with `freq` 440 -> 880 set at exactly 0.5 s, the last cycle at the old frequency ended at 0.5000 s and the first at the new frequency at 0.50114 s - the change lands in the 64-sample block (1.33 ms) at the timetag.
   Controls change per block; `mSampleOffset` is used only by `/s_new` (`SC_Graph.cpp:369`, read by `OffsetOut`, `IOUGens.cpp:1320`).
 - **`Lag.kr(freq, 0.2)` behaves across a scheduled set**: after `/n_set freq 880` at 1.5 s the frequency went 440 -> 520.5 Hz (5 ms) -> 665.5 (20 ms) -> 802.7 (50 ms) -> 866.1 (100 ms) -> 879.4 (190 ms): an exponential with a time constant of about 29 ms (`lagTime` is the 60 dB time, 0.2 s).
-  A second set at 1.7 s *during* the glide (875.2 Hz at that instant) continued smoothly from the current value toward 660 (842.7 at +5 ms, 769.4 at +20 ms, 698.5 at +50 ms, 660.2 at +200 ms): no restart from the old target, no click. `Lag` keeps its state across sets; a def-level `Lag` therefore implements glide for legato, and the gliding is independent of the OSC delivery time
+  A second set at 1.7 s *during* the glide (875.2 Hz at that instant) continued smoothly from the current value toward 660 (842.7 at +5 ms, 769.4 at +20 ms, 698.5 at +50 ms, 660.2 at +200 ms): no restart from the old target (the frequency track is continuous; amplitude clicks were not examined). `Lag` keeps its state across sets; a def-level `Lag` therefore implements glide for legato, and the gliding is independent of the OSC delivery time
   (the set only moves the target at its timetag).
 - **Onset accuracy (answers "sample-accurate?")**: ten `/s_new` at timetags landing at sample offsets 0, 7, 14, ... 63 within a block:
   - `Out.ar` voices start at the **block start** - early by 0 to 62 samples (`Out_delta_samples` = +1, -6, -13, ..., -62), i.e. up to **1.29 ms at 48 kHz**; the timetag offset is lost.
@@ -175,18 +176,19 @@ Probe:nrt-probe (`scsynth -N`, 48 kHz, mono WAV, `results/nrt.json`; NRT uses th
 
 1. **No encoder work; add a send path.** Add `ScServer.sendBundle(timetag, messages)` and a `{ at }` option on `sNew`/`nSet`; keep `encodeBundle`. Fix `MAX_UDP_PACKET` to 9216 on macOS (8 x 2 chord = 2.7 KB fits; a bundle should never need more).
 2. **Clock source: wall time, sub-ms, float.** `performance.timeOrigin + performance.now()` into `ntpTimetag`. `Date.now()` costs up to 48 samples. No drift against scsynth in 75 s; scsynth re-syncs to wall time every 20 s, so it follows OS time steps and Node's `timeOrigin` does not (re-anchor if you care).
-3. **Lookahead is a function of the device, not a constant.** Measured here (512-frame buffer @48 kHz): bundles with <15 ms lead are late (reported only on stdout, still played at once), >=20 ms is clean. Plan **40-50 ms** of lookahead for arp steps (hardware ~20 + Node jitter up to ~16 ms under load + margin),
-   and allow a short first-note lead (20-25 ms) or an immediate (timetag 1) send for a live key press. The grill should decide the scheduling window (how far ahead the clock tick queues steps; e.g. a 10-25 ms timer queueing ~50-75 ms ahead) and whether lateness is observable (it is not over OSC; only stdout, which the repo forbids as a correctness signal, so treat late as unobservable and keep margin).
+3. **Lookahead is a function of the device, not a constant.** Measured here (512-frame buffer @48 kHz, random send phase): bundles with <=10 ms lead are always late (reported only on stdout, still played at once), 15-20 ms are late some of the time, **>=25 ms was never late in 60 tries**. Plan **~50 ms** of lookahead for arp steps (worst-phase floor ~25 ms + Node jitter up to ~16 ms under load + margin),
+   and allow a short first-note lead (25 ms) or an immediate (timetag 1) send for a live key press. The grill should decide the scheduling window (how far ahead the clock tick queues steps; e.g. a 10-25 ms timer queueing ~50-75 ms ahead) and whether lateness is observable (it is not over OSC; only stdout, which the repo forbids as a correctness signal, so treat late as unobservable and keep margin).
 4. **Sample-accuracy decision**: timetags alone give only block-accurate onsets (up to 63 samples early). Either accept ~1.3 ms, or switch engine defs to `OffsetOut` (exact sample, measured). Decide in the grill; it affects every def and the capture/spectral tests.
-5. **MIDI clock in is separate from this.** scsynth's timeline is wall time, so an external clock (Logic) must be mapped to wall-clock timetags in Node; the 40-50 ms lookahead is the jitter budget that mapping has to fit in (tempo changes mean re-planning the queued steps, which can only be done by `/clearSched` (global, kills everything) or by scheduling only a short window ahead). **Keep the scheduled window short so tempo changes and transport stop cost little**: there is no per-bundle cancel in scsynth.
+5. **MIDI clock in is separate from this.** scsynth's timeline is wall time, so an external clock (Logic) must be mapped to wall-clock timetags in Node; the ~50 ms lookahead is the jitter budget that mapping has to fit in (tempo changes mean re-planning the queued steps, which can only be done by `/clearSched` (global, kills everything) or by scheduling only a short window ahead). **Keep the scheduled window short so tempo changes and transport stop cost little**: there is no per-bundle cancel in scsynth.
 6. **Voice manager** (5): add a `pending` voice state with a start time; schedule releases and steals with a timetag >= the start (never an immediate `/n_set` for a pending id); count voices against the cap at the future start time; reset the manager and the arp timers on every CmdPeriod era (pending voices get no `/n_end` after `/clearSched`).
-7. **Hygiene**: cap pending bundles well under 2048 and count them in Node (overflow is silent); do not use `/clearSched` for anything except Panic (it also clears sclang's own bundles); treat `/n_go` as 15-22 ms early relative to audible time.
+7. **Hygiene**: cap pending bundles well under 2048 and count them in Node (overflow is silent); do not use `/clearSched` for anything except Panic (it also clears sclang's own bundles); treat `/n_go` as 11-23 ms early relative to audible time.
 8. **Open items the grill may want measured next** (not done here): Electron main-process timer jitter under a real renderer load; a smaller hardware buffer (64-256 frames) to see the lookahead floor fall; system sleep/wake and wall-clock steps; the gate latch with a scheduled release inside the repo's real defs.
 
 ## Not verified
 
 - Electron main-process jitter (only plain Node, idle and with simulated 3-15 ms blocks).
 - Other output devices / buffer sizes; one device (512-frame, 48 kHz) was measured.
+- Biome lint was not run on the probe `.mjs` files (the worktree has no `node_modules`).
 - Behaviour after sleep/wake or a stepped system clock.
 - The repo's real SynthDefs (gate latch) with scheduled releases; the probes use hand-built SCgf defs (Linen, silent).
 - Sample accuracy in *realtime* was inferred from the NRT run plus the identical source loops; the realtime probes cannot see sample positions without recording audio.
@@ -197,6 +199,6 @@ Probe:nrt-probe (`scsynth -N`, 48 kHz, mono WAV, `results/nrt.json`; NRT uses th
 | Script | What it does | Output |
 |---|---|---|
 | `probes/osc-lib.mjs` | OSC encode/decode, NTP, SCgf writer, scsynth launcher (port scan from 57117) | - |
-| `probes/rt-probe.mjs [lead lifecycle clearsched queue size size2 drift chord]` | realtime scsynth experiments, silent | `results/rt-*.json` |
+| `probes/rt-probe.mjs [lead lifecycle clearsched queue size size2 drift chord]` | realtime scsynth experiments, silent | `results/rt-*.json` (`rt-lead.json` is the valid lead sweep) |
 | `probes/nrt-probe.mjs` | `scsynth -N` renders: onset quantization, `/n_set freq`, Lag | `results/nrt.json` |
 | `probes/node-clock-probe.mjs [seconds]` | Node clock resolution/drift and timer jitter | `results/node-clock.json` |

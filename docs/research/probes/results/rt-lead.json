@@ -1,0 +1,296 @@
+{
+  "boot": {
+    "port": 57117,
+    "args": "-u 57117 -B 127.0.0.1 -U /Applications/SuperCollider.app/Contents/Resources/plugins -D 0 -R 0 -l 4 -i 0 -o 2 -n 4096",
+    "status": [
+      1,
+      0,
+      0,
+      1,
+      0,
+      0.04328613728284836,
+      0.3652312457561493,
+      48000,
+      47999.999997025676
+    ],
+    "stdout": [
+      "Number of Devices: 4",
+      "   0 : \"Egill’s iPhone Micropho\"",
+      "   1 : \"BlackHole 16ch\"",
+      "   2 : \"MacBook Pro Microphone\"",
+      "   3 : \"MacBook Pro Speakers\"",
+      "\"MacBook Pro Microphone\" Input Device",
+      "   Streams: 1",
+      "      0  channels 1",
+      "\"MacBook Pro Speakers\" Output Device",
+      "   Streams: 1",
+      "      0  channels 2",
+      "SC_AudioDriver: sample rate = 48000.000000, driver's block size = 512",
+      "SuperCollider 3 server ready."
+    ]
+  },
+  "lead": {
+    "lead-100ms": {
+      "arrivalMinusTimetag_ms": {
+        "n": 60,
+        "min": 100.82,
+        "p50": 106.88,
+        "p95": 111.42,
+        "max": 111.86
+      },
+      "arrivalMinusSend_ms": {
+        "n": 60,
+        "min": 0.82,
+        "p50": 6.88,
+        "p95": 11.42,
+        "max": 11.85
+      },
+      "lateLines": 60,
+      "lateOscMessages": 0,
+      "firstLate": [
+        "late 0.121420667",
+        "late 0.120614333",
+        "late 0.117850000"
+      ]
+    },
+    "lead0ms": {
+      "arrivalMinusTimetag_ms": {
+        "n": 60,
+        "min": 0.57,
+        "p50": 6.57,
+        "p95": 10.72,
+        "max": 11.35
+      },
+      "arrivalMinusSend_ms": {
+        "n": 60,
+        "min": 0.57,
+        "p50": 6.57,
+        "p95": 10.72,
+        "max": 11.35
+      },
+      "lateLines": 60,
+      "lateOscMessages": 0,
+      "firstLate": [
+        "late 0.013515917",
+        "late 0.022018500",
+        "late 0.015265042"
+      ]
+    },
+    "lead5ms": {
+      "arrivalMinusTimetag_ms": {
+        "n": 60,
+        "min": -4.48,
+        "p50": 1.88,
+        "p95": 6.26,
+        "max": 6.56
+      },
+      "arrivalMinusSend_ms": {
+        "n": 60,
+        "min": 0.52,
+        "p50": 6.88,
+        "p95": 11.26,
+        "max": 11.55
+      },
+      "lateLines": 60,
+      "lateOscMessages": 0,
+      "firstLate": [
+        "late 0.014374917",
+        "late 0.011124208",
+        "late 0.012470958"
+      ]
+    },
+    "lead10ms": {
+      "arrivalMinusTimetag_ms": {
+        "n": 60,
+        "min": -8.51,
+        "p50": -3.17,
+        "p95": 0.98,
+        "max": 1.63
+      },
+      "arrivalMinusSend_ms": {
+        "n": 60,
+        "min": 1.48,
+        "p50": 6.83,
+        "p95": 10.98,
+        "max": 11.63
+      },
+      "lateLines": 60,
+      "lateOscMessages": 0,
+      "firstLate": [
+        "late 0.010559750",
+        "late 0.005569542",
+        "late 0.006779292"
+      ]
+    },
+    "lead15ms": {
+      "arrivalMinusTimetag_ms": {
+        "n": 60,
+        "min": -14.49,
+        "p50": -8.77,
+        "p95": -3.84,
+        "max": -3.49
+      },
+      "arrivalMinusSend_ms": {
+        "n": 60,
+        "min": 0.51,
+        "p50": 6.22,
+        "p95": 11.16,
+        "max": 11.51
+      },
+      "lateLines": 47,
+      "lateOscMessages": 0,
+      "firstLate": [
+        "late 0.005652708",
+        "late 0.006639417",
+        "late 0.007173125"
+      ]
+    },
+    "lead20ms": {
+      "arrivalMinusTimetag_ms": {
+        "n": 60,
+        "min": -19.23,
+        "p50": -12.99,
+        "p95": -8.77,
+        "max": -8.41
+      },
+      "arrivalMinusSend_ms": {
+        "n": 60,
+        "min": 0.76,
+        "p50": 7.01,
+        "p95": 11.23,
+        "max": 11.58
+      },
+      "lateLines": 17,
+      "lateOscMessages": 0,
+      "firstLate": [
+        "late 0.001285833",
+        "late 0.002446833",
+        "late 0.002416250"
+      ]
+    },
+    "lead25ms": {
+      "arrivalMinusTimetag_ms": {
+        "n": 60,
+        "min": -22.59,
+        "p50": -18,
+        "p95": -12.46,
+        "max": -12.05
+      },
+      "arrivalMinusSend_ms": {
+        "n": 60,
+        "min": 2.41,
+        "p50": 7,
+        "p95": 12.54,
+        "max": 12.95
+      },
+      "lateLines": 0,
+      "lateOscMessages": 0,
+      "firstLate": []
+    },
+    "lead30ms": {
+      "arrivalMinusTimetag_ms": {
+        "n": 60,
+        "min": -22.54,
+        "p50": -18.24,
+        "p95": -12.23,
+        "max": -12.07
+      },
+      "arrivalMinusSend_ms": {
+        "n": 60,
+        "min": 7.46,
+        "p50": 11.76,
+        "p95": 17.77,
+        "max": 17.92
+      },
+      "lateLines": 0,
+      "lateOscMessages": 0,
+      "firstLate": []
+    },
+    "lead40ms": {
+      "arrivalMinusTimetag_ms": {
+        "n": 60,
+        "min": -22.24,
+        "p50": -18.12,
+        "p95": -12.59,
+        "max": -11.85
+      },
+      "arrivalMinusSend_ms": {
+        "n": 60,
+        "min": 17.76,
+        "p50": 21.81,
+        "p95": 27.4,
+        "max": 28.14
+      },
+      "lateLines": 0,
+      "lateOscMessages": 0,
+      "firstLate": []
+    },
+    "lead50ms": {
+      "arrivalMinusTimetag_ms": {
+        "n": 60,
+        "min": -21.89,
+        "p50": -17.54,
+        "p95": -12,
+        "max": -10.92
+      },
+      "arrivalMinusSend_ms": {
+        "n": 60,
+        "min": 28.1,
+        "p50": 32.46,
+        "p95": 37.99,
+        "max": 39.08
+      },
+      "lateLines": 0,
+      "lateOscMessages": 0,
+      "firstLate": []
+    },
+    "lead100ms": {
+      "arrivalMinusTimetag_ms": {
+        "n": 60,
+        "min": -21.57,
+        "p50": -16.2,
+        "p95": -11.99,
+        "max": -11.54
+      },
+      "arrivalMinusSend_ms": {
+        "n": 60,
+        "min": 78.43,
+        "p50": 83.79,
+        "p95": 88.01,
+        "max": 88.45
+      },
+      "lateLines": 0,
+      "lateOscMessages": 0,
+      "firstLate": []
+    },
+    "lead300ms": {
+      "arrivalMinusTimetag_ms": {
+        "n": 60,
+        "min": -22,
+        "p50": -16.55,
+        "p95": -11.94,
+        "max": -11.86
+      },
+      "arrivalMinusSend_ms": {
+        "n": 60,
+        "min": 278,
+        "p50": 283.45,
+        "p95": 288.06,
+        "max": 288.14
+      },
+      "lateLines": 0,
+      "lateOscMessages": 0,
+      "firstLate": []
+    }
+  },
+  "stdoutTail": [
+    "late 0.002402958",
+    "late 0.001992208",
+    "late 0.002888958",
+    "late 0.001031875",
+    "late 0.002328375",
+    "late 0.003261167",
+    "late 0.000227333",
+    "late 0.002095458"
+  ]
+}
