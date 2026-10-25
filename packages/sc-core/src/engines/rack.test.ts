@@ -13,6 +13,7 @@ import {
   type InstallContext,
   isPreparing,
   MAX_VOICE_AMP,
+  midiToFreq,
   RACK_EVENT_WINDOW_MS,
   type RackPort,
   type RackState,
@@ -266,6 +267,7 @@ describe('EngineRack: attach', () => {
           sub: 0,
           freq: 220,
           amp: MAX_VOICE_AMP,
+          glide: 0,
           bend: 0,
           mod: 0,
         },
@@ -1371,5 +1373,118 @@ describe('EngineRack: scheduled notes (#54)', () => {
       /finite/,
     )
     expect(() => rack.scheduleNoteOn('theremin' as EngineId, 60, 100, 'arp', T)).toThrow(/theremin/)
+  })
+})
+
+describe('EngineRack: voice modes and glide (#53)', () => {
+  const T = 1_700_000_000_000.5
+  const C4 = 60
+  const E4 = 64
+
+  it('every engine starts poly with no glide, and every voice spawns with its glide control', () => {
+    const { rack, port } = playing()
+    for (const engine of ENGINE_IDS) {
+      expect(rack.voiceModeSettings(engine)).toEqual({ voiceMode: 'poly', glide: 0 })
+    }
+    rack.noteOn(C4, 100, 'kbd')
+    expect(port.spawns()[0]?.params).toMatchObject({ glide: 0 })
+  })
+
+  it('settings are per engine (default: the active one); a glide change retunes the engine group', () => {
+    vi.useFakeTimers()
+    const { rack, port } = playing()
+    expect(rack.setVoiceModeSettings({ glide: 0.5 })).toEqual({ voiceMode: 'poly', glide: 0.5 })
+    expect(rack.setVoiceModeSettings({ voiceMode: 'legato' }, 'fm')).toEqual({
+      voiceMode: 'legato',
+      glide: 0,
+    })
+    expect(rack.voiceModeSettings()).toEqual({ voiceMode: 'poly', glide: 0.5 })
+    expect(port.sets()).toEqual([
+      { op: '/n_set', nodeId: GROUP.subtractive, params: { glide: 0.5 } },
+    ])
+    rack.noteOn(C4, 100, 'kbd')
+    expect(port.spawns()[0]?.params).toMatchObject({ glide: 0.5 })
+  })
+
+  it('works while SC is off, and refuses a bad patch without changing anything', () => {
+    const rack = makeRack()
+    rack.setVoiceModeSettings({ voiceMode: 'mono', glide: 2 })
+    for (const bad of [{ glide: 2.5 }, { glide: -1 }, { voiceMode: 'unison' }, { extra: 1 }]) {
+      expect(() => rack.setVoiceModeSettings(bad as never)).toThrow()
+    }
+    expect(rack.voiceModeSettings()).toEqual({ voiceMode: 'mono', glide: 2 })
+  })
+
+  it('legato: a second key retunes the sounding voice by node, at once — no new voice', () => {
+    const { rack, port } = playing()
+    rack.setVoiceModeSettings({ voiceMode: 'legato' })
+    expect(rack.noteOn(C4, 100, 'kbd')).toBe(1000)
+    expect(rack.noteOn(E4, 100, 'midi')).toBe(1000)
+    expect(port.spawns()).toHaveLength(1)
+    expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1000, params: { freq: midiToFreq(E4) } }])
+    expect(rack.snapshot().voices).toEqual([
+      { engine: 'subtractive', nodeId: 1000, source: 'midi', note: E4, state: 'held' },
+    ])
+  })
+
+  it('mono: a second key force-releases the voice and spawns the new note', () => {
+    const { rack, port } = playing()
+    rack.setVoiceModeSettings({ voiceMode: 'mono' })
+    rack.noteOn(C4, 100, 'kbd')
+    expect(rack.noteOn(E4, 100, 'kbd')).toBe(1001)
+    expect(
+      port.sent.map((sent) => [sent.op, sent.nodeId, sent.params.freq ?? sent.params.gate]),
+    ).toEqual([
+      ['/s_new', 1000, midiToFreq(C4)],
+      ['/n_set', 1000, STEAL.gate],
+      ['/s_new', 1001, midiToFreq(E4)],
+    ])
+  })
+
+  it('with glide on, a new voice starts at the last note’s pitch and is set to its own at once', () => {
+    const { rack, port } = playing()
+    rack.setVoiceModeSettings({ glide: 0.3 })
+    rack.noteOn(C4, 100, 'kbd')
+    rack.noteOn(E4, 100, 'kbd')
+    const sent = port.sent.slice(-2)
+    expect(sent[0]).toMatchObject({ op: '/s_new', nodeId: 1001 })
+    expect(sent[0]?.params.freq).toBe(midiToFreq(C4))
+    expect(sent[1]).toEqual({ op: '/n_set', nodeId: 1001, params: { freq: midiToFreq(E4) } })
+  })
+
+  it('scheduled: a legato retune and a gliding spawn go out in the bundle at their time', () => {
+    const { rack, port } = playing()
+    rack.setVoiceModeSettings({ voiceMode: 'legato', glide: 0.1 })
+    rack.scheduleNoteOn('subtractive', C4, 100, 'arp', T)
+    expect(rack.scheduleNoteOn('subtractive', E4, 100, 'arp', T + 100)).toBe(1000)
+    expect(port.bundles[1]).toEqual({
+      timetag: ntpTimetag(T + 100),
+      messages: [nSetMessage(1000, { freq: midiToFreq(E4) })],
+    })
+
+    rack.setVoiceModeSettings({ voiceMode: 'poly' })
+    rack.scheduleNoteOn('subtractive', C4, 100, 'arp', T + 200)
+    const last = port.bundles.at(-1)
+    expect(last?.timetag).toBe(ntpTimetag(T + 200))
+    expect(last?.messages.map((message) => message.address)).toEqual(['/s_new', '/n_set'])
+    expect(last?.messages[1]).toEqual(nSetMessage(1001, { freq: midiToFreq(C4) }))
+    // Immediate: only the glide knob on the group. The mode change's release of
+    // the pending voice is scheduled at its start, like any send to it.
+    expect(port.sent).toEqual([{ op: '/n_set', nodeId: GROUP.subtractive, params: { glide: 0.1 } }])
+    expect(port.bundles[2]).toEqual({
+      timetag: ntpTimetag(T),
+      messages: [nSetMessage(1000, RELEASE)],
+    })
+  })
+
+  it('a mode change releases the engine’s held voices', () => {
+    const { rack, port } = playing()
+    rack.noteOn(C4, 100, 'kbd')
+    rack.noteOn(E4, 100, 'kbd')
+    rack.setVoiceModeSettings({ voiceMode: 'mono' })
+    expect(port.sets()).toEqual([
+      { op: '/n_set', nodeId: 1000, params: RELEASE },
+      { op: '/n_set', nodeId: 1001, params: RELEASE },
+    ])
   })
 })

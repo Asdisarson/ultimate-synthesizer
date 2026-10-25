@@ -1,4 +1,5 @@
 import { createVoiceNodeIdAllocator } from '../server/allocators.js'
+import type { VoiceMode } from './perform/voice-mode.js'
 
 /**
  * `/n_set gate 0`: the envelope's own release — even one sent before the
@@ -21,7 +22,9 @@ export type VoiceState = 'pending' | 'held' | 'sustained' | 'released' | 'stolen
 
 /**
  * What the owner should send: `spawn` → `/s_new`, `release` → `/n_set nodeId
- * gate <gate>`. With `at` (wall-clock ms, perform/scheduler.ts) it goes out in
+ * gate <gate>`, `retune` → `/n_set nodeId freq <note's Hz>` (legato, #49). A
+ * spawn with `glideFrom` starts at that note's pitch and glides to its own
+ * (`/s_new` at `glideFrom`, then `/n_set freq` to `note`). With `at` (wall-clock ms, perform/scheduler.ts) it goes out in
  * a bundle scsynth runs then; without, at once. Intents at the same `at` keep
  * their order (scsynth runs equal timetags in arrival order).
  */
@@ -32,6 +35,15 @@ export type VoiceIntent =
       readonly nodeId: number
       readonly note: number
       readonly velocity: number
+      /** The engine's last played note, when glide is on and it differs (49.4). */
+      readonly glideFrom?: number
+      readonly at?: number
+    }
+  | {
+      readonly type: 'retune'
+      readonly engine: string
+      readonly nodeId: number
+      readonly note: number
       readonly at?: number
     }
   | {
@@ -65,8 +77,9 @@ export interface VoiceManagerOptions {
 
 interface Voice {
   readonly nodeId: number
-  readonly source: string
-  readonly note: number
+  /** The key the voice plays: a legato retune moves it to the new key. */
+  source: string
+  note: number
   state: VoiceState
   /** Event-order stamps: "oldest" without a clock. */
   readonly startedAt: number
@@ -77,6 +90,13 @@ interface Voice {
    * then the node does not exist on the server.
    */
   startAt: number | null
+}
+
+/** A key physically held down, for mono and legato's return stack. */
+interface HeldKey {
+  readonly source: string
+  readonly note: number
+  readonly velocity: number
 }
 
 /**
@@ -105,6 +125,18 @@ interface Voice {
  * down — so a MIDI pedal-up never lifts a pedal the MCP put down. Sustained
  * voices are released when the last pedal comes up. A `sustain` without a
  * source works the one default pedal (DEFAULT_PEDAL_SOURCE).
+ *
+ * Voice modes (#49): `poly` is all of the above. `mono` and `legato` play one
+ * voice per engine from a stack of the keys physically held, across every
+ * source, in press order: the last key pressed sounds, and releasing it
+ * returns to the last key still held (49.1). Mono restarts the voice on every
+ * pitch change (forced release + `/s_new`); legato retunes the sounding voice
+ * — held or kept by the pedal — and spawns only from silence (49.2). The cap
+ * and stealing do not apply. The pedal keeps the voice after its key is
+ * released, but a pedalled key never returns (49.5). `/n_end` of the voice
+ * clears what sounds, not the held keys (49.8). A mode change releases every
+ * keyed voice of the engine and forgets the held keys. With glide on, every
+ * spawn glides from the engine's last played note (49.4).
  */
 export class VoiceManager {
   readonly engine: string
@@ -117,6 +149,15 @@ export class VoiceManager {
   /** The sources whose pedal is down. */
   #pedals = new Set<string>()
   #clock = 0
+  #mode: VoiceMode = 'poly'
+  /** Seconds; only whether it is on matters here (the rack sends the control). */
+  #glide = 0
+  /** The note the engine last started or retuned to: where the next spawn glides from. */
+  #lastNote: number | null = null
+  /** Mono/legato: the keys held, in press order (the last one sounds). */
+  #keys: HeldKey[] = []
+  /** Mono/legato: the one voice sounding, held or pedal-sustained. */
+  #sounding: Voice | null = null
 
   constructor(opts: VoiceManagerOptions) {
     if (!Number.isInteger(opts.maxVoices) || opts.maxVoices < 1) {
@@ -134,7 +175,11 @@ export class VoiceManager {
    * too. Ids are allocated now, monotonic whatever the start order.
    */
   noteOn(source: string, note: number, velocity: number, at?: number): VoiceIntent[] {
-    const nodeId = this.#nodeIds.alloc()
+    if (this.#mode !== 'poly') {
+      this.#keys = this.#keys.filter((key) => !isKey(key, source, note))
+      this.#keys.push({ source, note, velocity })
+      return this.#play(source, note, velocity, at)
+    }
     const intents: VoiceIntent[] = []
     const sounding = this.#owned.get(ownerKey(source, note))
     if (sounding) intents.push(this.#release(sounding, at))
@@ -145,19 +190,35 @@ export class VoiceManager {
       this.#steal(victim, intents, at)
     }
 
-    const voice: Voice = {
-      nodeId,
-      source,
-      note,
-      state: at === undefined ? 'held' : 'pending',
-      startedAt: ++this.#clock,
-      releasedAt: 0,
-      startAt: at ?? null,
-    }
-    this.#voices.set(nodeId, voice)
+    const voice = this.#spawn(source, note, velocity, intents, at)
     this.#owned.set(ownerKey(source, note), voice)
-    intents.push(timed({ type: 'spawn', engine: this.engine, nodeId, note, velocity }, at))
     return intents
+  }
+
+  get voiceMode(): VoiceMode {
+    return this.#mode
+  }
+
+  /**
+   * Switch voice mode. A change releases every held and pedal-sustained voice
+   * of the engine at once and forgets the held keys, so no voice is left that
+   * the new mode would not end.
+   */
+  setVoiceMode(mode: VoiceMode): VoiceIntent[] {
+    if (mode === this.#mode) return []
+    this.#mode = mode
+    const intents = this.#releaseWhere(isKeyed)
+    this.#keys = []
+    this.#sounding = null
+    return intents
+  }
+
+  /** The glide time in seconds (0 = off): with it on, spawns carry `glideFrom` (49.4). */
+  setGlide(seconds: number): void {
+    if (!Number.isFinite(seconds) || seconds < 0) {
+      throw new RangeError(`glide ${seconds} must be a finite number of seconds ≥ 0`)
+    }
+    this.#glide = seconds
   }
 
   /**
@@ -166,6 +227,13 @@ export class VoiceManager {
    * own start.
    */
   noteOff(source: string, note: number, at?: number): VoiceIntent[] {
+    if (this.#mode !== 'poly') {
+      const index = this.#keys.findIndex((key) => isKey(key, source, note))
+      if (index === -1) return []
+      const wasTop = index === this.#keys.length - 1
+      this.#keys.splice(index, 1)
+      return wasTop ? this.#returnToHeld(at) : []
+    }
     const voice = this.#owned.get(ownerKey(source, note))
     if (voice?.state !== 'held' && voice?.state !== 'pending') return []
     if (this.#pedals.size > 0) {
@@ -202,12 +270,19 @@ export class VoiceManager {
    * voice is released too, as on any last pedal-up.
    */
   releaseSource(source: string): VoiceIntent[] {
+    if (this.#mode !== 'poly') {
+      this.#keys = this.#keys.filter((key) => key.source !== source)
+      const sounding = this.#sounding
+      const returned = sounding?.source === source ? this.#returnToHeld(undefined, true) : []
+      return [...returned, ...this.sustain(false, source)]
+    }
     const released = this.#releaseWhere((voice) => voice.source === source && isKeyed(voice))
     return [...released, ...this.sustain(false, source)]
   }
 
   /** Release every held or sustained voice of every source now, pedal or not (all notes off). */
   releaseAll(): VoiceIntent[] {
+    this.#keys = []
     return this.#releaseWhere(isKeyed)
   }
 
@@ -236,8 +311,7 @@ export class VoiceManager {
     let dropped = false
     for (const voice of [...this.#voices.values()]) {
       if (voice.startAt === null) continue
-      this.#voices.delete(voice.nodeId)
-      this.#disown(voice)
+      this.#forget(voice)
       dropped = true
     }
     return dropped
@@ -247,16 +321,21 @@ export class VoiceManager {
   nodeEnded(nodeId: number): boolean {
     const voice = this.#voices.get(nodeId)
     if (!voice) return false
-    this.#voices.delete(nodeId)
-    this.#disown(voice)
+    this.#forget(voice)
     return true
   }
 
-  /** Forget every voice and lift every pedal — a new scsynth generation has none (and sends no `/n_end`). */
+  /**
+   * Forget every voice, held key and the last note, and lift every pedal — a
+   * new scsynth generation has none (and sends no `/n_end`).
+   */
   reset(): void {
     this.#voices.clear()
     this.#owned.clear()
     this.#pedals.clear()
+    this.#keys = []
+    this.#sounding = null
+    this.#lastNote = null
   }
 
   voices(): VoiceInfo[] {
@@ -266,6 +345,81 @@ export class VoiceManager {
       note,
       state,
     }))
+  }
+
+  /**
+   * Mono/legato: sound `note` — legato retunes the sounding voice, mono
+   * force-releases it and spawns; with nothing sounding, both spawn.
+   */
+  #play(source: string, note: number, velocity: number, at?: number): VoiceIntent[] {
+    const sounding = this.#sounding
+    if (this.#mode === 'legato' && sounding) return [this.#retune(sounding, source, note, at)]
+    const intents: VoiceIntent[] = []
+    if (sounding) this.#steal(sounding, intents, at)
+    this.#sounding = this.#spawn(source, note, velocity, intents, at)
+    return intents
+  }
+
+  /**
+   * Mono/legato, the sounding key gone: return to the last key still held;
+   * with none, the voice is kept by the pedal (unless `force`) or released.
+   */
+  #returnToHeld(at?: number, force = false): VoiceIntent[] {
+    const top = this.#keys.at(-1)
+    if (top) return this.#play(top.source, top.note, top.velocity, at)
+    const sounding = this.#sounding
+    if (!sounding || !isKeyed(sounding)) return []
+    if (!force && this.#pedals.size > 0) {
+      sounding.state = 'sustained'
+      return []
+    }
+    return [this.#release(sounding, at)]
+  }
+
+  /** A new voice on a fresh id, its spawn appended to `intents`. */
+  #spawn(
+    source: string,
+    note: number,
+    velocity: number,
+    intents: VoiceIntent[],
+    at?: number,
+  ): Voice {
+    const nodeId = this.#nodeIds.alloc()
+    const voice: Voice = {
+      nodeId,
+      source,
+      note,
+      state: at === undefined ? 'held' : 'pending',
+      startedAt: ++this.#clock,
+      releasedAt: 0,
+      startAt: at ?? null,
+    }
+    this.#voices.set(nodeId, voice)
+    const from = this.#lastNote
+    const glideFrom = this.#glide > 0 && from !== null && from !== note ? { glideFrom: from } : {}
+    this.#lastNote = note
+    intents.push(
+      timed({ type: 'spawn', engine: this.engine, nodeId, note, velocity, ...glideFrom }, at),
+    )
+    return voice
+  }
+
+  /** Legato: move `voice` to the key (source, note) — never before its own start. */
+  #retune(voice: Voice, source: string, note: number, at?: number): VoiceIntent {
+    voice.source = source
+    voice.note = note
+    if (voice.state === 'sustained') voice.state = voice.startAt === null ? 'held' : 'pending'
+    this.#lastNote = note
+    return timed(
+      { type: 'retune', engine: this.engine, nodeId: voice.nodeId, note },
+      notBefore(voice, at),
+    )
+  }
+
+  /** The voice left the server (or never will reach it): drop it everywhere. */
+  #forget(voice: Voice): void {
+    this.#voices.delete(voice.nodeId)
+    this.#disown(voice)
   }
 
   #release(voice: Voice, at?: number): VoiceIntent {
@@ -315,10 +469,16 @@ export class VoiceManager {
     return count
   }
 
+  /** No key or pedal owns `voice` any more: it is no longer the poly owner nor the mono voice. */
   #disown(voice: Voice): void {
     const key = ownerKey(voice.source, voice.note)
     if (this.#owned.get(key) === voice) this.#owned.delete(key)
+    if (this.#sounding === voice) this.#sounding = null
   }
+}
+
+function isKey(key: HeldKey, source: string, note: number): boolean {
+  return key.source === source && key.note === note
 }
 
 function ownerKey(source: string, note: number): string {
@@ -413,6 +573,19 @@ export class VoiceRouter {
 
   sustain(on: boolean, source: string = DEFAULT_PEDAL_SOURCE): VoiceIntent[] {
     return this.#everyEngine((manager) => manager.sustain(on, source))
+  }
+
+  voiceMode(engine: string): VoiceMode {
+    return this.#manager(engine).voiceMode
+  }
+
+  /** `engine`'s voice mode; a change releases that engine's keyed voices (VoiceManager.setVoiceMode). */
+  setVoiceMode(engine: string, mode: VoiceMode): VoiceIntent[] {
+    return this.#manager(engine).setVoiceMode(mode)
+  }
+
+  setGlide(engine: string, seconds: number): void {
+    this.#manager(engine).setGlide(seconds)
   }
 
   /** Whether any source's pedal is down (every engine sees the same pedals). */

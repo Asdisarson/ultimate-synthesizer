@@ -26,6 +26,12 @@ import {
 } from './catalog.js'
 import { type EngineCommand, type EngineCommandInput, engineCommandSchema } from './commands.js'
 import { ParamCoalescer } from './param-coalescer.js'
+import {
+  DEFAULT_VOICE_MODE_SETTINGS,
+  type VoiceModeSettings,
+  type VoiceModeSettingsPatch,
+  voiceModeSettingsPatchSchema,
+} from './perform/voice-mode.js'
 import type { PresetListing, PresetStatus } from './presets.js'
 import { type LoadedSample, SampleBank, type SampleBankOptions } from './sample-bank.js'
 import { DEFAULT_SAMPLE_PATH } from './samples.js'
@@ -353,6 +359,10 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   #params: Record<EngineId, Record<string, number>>
   #bend = 0
   #mod = 0
+  /** Each engine's voice mode and glide (#53), in memory: the store ticket (#57) persists them. */
+  #voiceModes = Object.fromEntries(
+    ENGINES.map((engine) => [engine.id, DEFAULT_VOICE_MODE_SETTINGS]),
+  ) as Record<EngineId, VoiceModeSettings>
 
   readonly #store: EngineStore
   readonly #router: VoiceRouter
@@ -675,6 +685,34 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     }
   }
 
+  /** `engine`'s (default: the active one's) voice mode and glide. */
+  voiceModeSettings(engine: EngineId = this.#active): VoiceModeSettings {
+    getEngine(engine)
+    return this.#voiceModes[engine]
+  }
+
+  /**
+   * Change `engine`'s (default: the active one's) voice mode and glide (#49);
+   * works while SC is off. A patch the schema refuses throws and changes
+   * nothing. A mode change releases the engine's held and sustained voices; a
+   * glide change retunes the voices sounding (the `glide` control, on the
+   * engine group). Returns the settings now in force.
+   */
+  setVoiceModeSettings(
+    patch: VoiceModeSettingsPatch,
+    engine: EngineId = this.#active,
+  ): VoiceModeSettings {
+    getEngine(engine)
+    const change = voiceModeSettingsPatchSchema.parse(patch)
+    const before = this.#voiceModes[engine]
+    const after: VoiceModeSettings = { ...before, ...change }
+    this.#voiceModes[engine] = after
+    this.#router.setGlide(engine, after.glide)
+    if (after.glide !== before.glide) this.#retune(engine, { glide: after.glide })
+    this.#apply(this.#router.setVoiceMode(engine, after.voiceMode))
+    return after
+  }
+
   /** Pitch wheel, normalized −1..1 (clamped); retunes the active engine's voices. */
   bend(value: number): void {
     this.#bend = clampFinite('bend', value, -1, 1)
@@ -822,32 +860,48 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     if (!this.#readyPort() || this.#unavailableReason(engine)) return null
     const intents = this.#router.noteOn(engine, source, note, velocity, atMs)
     this.#apply(intents)
-    return intents.find((intent) => intent.type === 'spawn')?.nodeId ?? null
+    return intents.find((intent) => intent.type !== 'release')?.nodeId ?? null
   }
 
   /**
-   * Turn voice intents into `/s_new` / `/n_set gate` on the server, and report
-   * the voices — even with no intents, since a pedal-held note-off still turns
-   * a held voice into a sustained one. Intents without a time go out at once;
+   * Turn voice intents into `/s_new` / `/n_set` on the server, and report the
+   * voices — even with no intents, since a pedal-held note-off still turns a
+   * held voice into a sustained one. Intents without a time go out at once;
    * timed ones go out now as one bundle per time, in intent order.
+   *
+   * A retune (legato) is a `/n_set freq` on its own node, never the coalesced
+   * group path: it is a note, not a knob. A spawn with `glideFrom` starts at
+   * that note's pitch and is set to its own right after, in the same bundle
+   * when timed: the SynthDef's lag starts from the `/s_new` value and glides
+   * from there (synthdefs.ts, glide).
    */
   #apply(intents: readonly VoiceIntent[]): void {
     const port = this.#readyPort()
     const scheduler = this.#scheduler
     if (port && scheduler) {
       const bundles = new Map<number, OscMessage[]>()
+      const nSet = (at: number | undefined, nodeId: number, params: Record<string, number>) => {
+        if (at === undefined) port.nSet(nodeId, params)
+        else queue(bundles, at, nSetMessage(nodeId, params))
+      }
       for (const intent of intents) {
         if (intent.type === 'release') {
-          if (intent.at === undefined) port.nSet(intent.nodeId, { gate: intent.gate })
-          else queue(bundles, intent.at, nSetMessage(intent.nodeId, { gate: intent.gate }))
+          nSet(intent.at, intent.nodeId, { gate: intent.gate })
+          continue
+        }
+        if (intent.type === 'retune') {
+          nSet(intent.at, intent.nodeId, { freq: midiToFreq(intent.note) })
           continue
         }
         const engine = intent.engine as EngineId
         const def = synthDefFor(getEngine(engine), this.#params[engine])
         const group = engineGroupId(engine)
-        const params = this.#spawnParams(engine, intent.note, intent.velocity)
+        const params = this.#spawnParams(engine, intent.glideFrom ?? intent.note, intent.velocity)
         if (intent.at === undefined) port.sNew(def, intent.nodeId, ADD_TO_TAIL, group, params)
         else queue(bundles, intent.at, sNewMessage(def, intent.nodeId, ADD_TO_TAIL, group, params))
+        if (intent.glideFrom !== undefined) {
+          nSet(intent.at, intent.nodeId, { freq: midiToFreq(intent.note) })
+        }
         this.#samples.voiceSpawned(engine, intent.nodeId)
       }
       for (const [at, messages] of bundles) scheduler.at(at, messages)
@@ -855,7 +909,10 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#voiceEvents.request()
   }
 
-  /** A new voice's controls: the engine's current params, its voice controls, pitch, amp and the wheels. */
+  /**
+   * A new voice's controls: the engine's current params, its voice controls,
+   * pitch, amp, glide and the wheels.
+   */
   #spawnParams(engine: EngineId, note: number, velocity: number): Record<string, number> {
     return {
       ...this.#params[engine],
@@ -863,6 +920,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       ...this.#samples.controls(engine),
       freq: midiToFreq(note),
       amp: velocityToAmp(velocity),
+      glide: this.#voiceModes[engine].glide,
       bend: this.#bend,
       mod: this.#mod,
     }

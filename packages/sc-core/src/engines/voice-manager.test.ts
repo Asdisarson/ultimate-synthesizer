@@ -646,3 +646,360 @@ describe('VoiceRouter', () => {
     expect(r.voices('subtractive')).toHaveLength(1)
   })
 })
+
+describe('VoiceManager: voice modes and glide (#49, #53)', () => {
+  const retune = (nodeId: number, note: number, engine = 'fm') => ({
+    type: 'retune',
+    engine,
+    nodeId,
+    note,
+  })
+  const glideSpawn = (nodeId: number, note: number, glideFrom: number, velocity = 0.5) => ({
+    ...spawn(nodeId, note, velocity),
+    glideFrom,
+  })
+  function inMode(mode: 'poly' | 'mono' | 'legato', maxVoices = 4): VoiceManager {
+    const vm = fm(maxVoices)
+    expect(vm.setVoiceMode(mode)).toEqual([])
+    return vm
+  }
+  const notes = (vm: VoiceManager) =>
+    vm.voices().map((voice) => [voice.nodeId, voice.note, voice.source, voice.state])
+
+  it('starts in poly; setting the mode it is already in sends nothing', () => {
+    const vm = fm()
+    expect(vm.voiceMode).toBe('poly')
+    vm.noteOn('kbd', 60, 0.5)
+    expect(vm.setVoiceMode('poly')).toEqual([])
+    expect(states(vm)).toEqual([[1000, 'held']])
+  })
+
+  describe('mono: one voice, retriggered on every pitch change (49.2)', () => {
+    it('a second key force-releases the sounding voice and spawns the new note', () => {
+      const vm = inMode('mono')
+      expect(vm.noteOn('kbd', 60, 0.5)).toEqual([spawn(1000, 60)])
+      expect(vm.noteOn('kbd', 64, 0.7)).toEqual([steal(1000), spawn(1001, 64, 0.7)])
+      expect(notes(vm)).toEqual([
+        [1000, 60, 'kbd', 'stolen'],
+        [1001, 64, 'kbd', 'held'],
+      ])
+    })
+
+    it('releasing the top key returns to the last key still held, retriggered at its own velocity', () => {
+      const vm = inMode('mono')
+      vm.noteOn('kbd', 60, 0.3)
+      vm.noteOn('kbd', 64, 0.7)
+      vm.noteOn('kbd', 67, 0.9)
+      expect(vm.noteOff('kbd', 67)).toEqual([steal(1002), spawn(1003, 64, 0.7)])
+      expect(vm.noteOff('kbd', 64)).toEqual([steal(1003), spawn(1004, 60, 0.3)])
+      expect(vm.noteOff('kbd', 60)).toEqual([release(1004)])
+    })
+
+    it('releasing a key that is not sounding changes nothing; it no longer returns', () => {
+      const vm = inMode('mono')
+      vm.noteOn('kbd', 60, 0.5)
+      vm.noteOn('kbd', 64, 0.5)
+      expect(vm.noteOff('kbd', 60)).toEqual([])
+      expect(vm.noteOff('kbd', 64)).toEqual([release(1001)])
+    })
+
+    it('ignores a note-off for a key nobody holds', () => {
+      const vm = inMode('mono')
+      vm.noteOn('kbd', 60, 0.5)
+      expect(vm.noteOff('kbd', 61)).toEqual([])
+      expect(vm.noteOff('midi', 60)).toEqual([])
+      expect(states(vm)).toEqual([[1000, 'held']])
+    })
+
+    it('one stack across sources, by press time (49.1)', () => {
+      const vm = inMode('mono')
+      vm.noteOn('kbd', 60, 0.5)
+      expect(vm.noteOn('midi', 64, 0.5)).toEqual([steal(1000), spawn(1001, 64)])
+      expect(vm.noteOn('mcp', 67, 0.5)).toEqual([steal(1001), spawn(1002, 67)])
+      // The MIDI key goes first: the MCP note keeps sounding.
+      expect(vm.noteOff('midi', 64)).toEqual([])
+      expect(vm.noteOff('mcp', 67)).toEqual([steal(1002), spawn(1003, 60)])
+      expect(notes(vm).at(-1)).toEqual([1003, 60, 'kbd', 'held'])
+    })
+
+    it('pressing a key already held moves it to the top of the stack', () => {
+      const vm = inMode('mono')
+      vm.noteOn('kbd', 60, 0.5)
+      vm.noteOn('kbd', 64, 0.5)
+      expect(vm.noteOn('kbd', 60, 0.5)).toEqual([steal(1001), spawn(1002, 60)])
+      expect(vm.noteOff('kbd', 60)).toEqual([steal(1002), spawn(1003, 64)])
+    })
+
+    it('never steals by the cap: there is only one voice', () => {
+      const vm = inMode('mono', 1)
+      vm.noteOn('kbd', 60, 0.5)
+      vm.noteOff('kbd', 60) // released, still on the server until /n_end
+      expect(vm.noteOn('kbd', 62, 0.5)).toEqual([spawn(1001, 62)])
+      expect(states(vm)).toEqual([
+        [1000, 'released'],
+        [1001, 'held'],
+      ])
+    })
+  })
+
+  describe('legato: retune while a key is held, retrigger only from silence (49.2)', () => {
+    it('a second key retunes the sounding voice; the voice now plays the new note', () => {
+      const vm = inMode('legato')
+      expect(vm.noteOn('kbd', 60, 0.5)).toEqual([spawn(1000, 60)])
+      expect(vm.noteOn('midi', 64, 0.9)).toEqual([retune(1000, 64)])
+      expect(notes(vm)).toEqual([[1000, 64, 'midi', 'held']])
+    })
+
+    it('releasing the top key retunes back to the last key still held; the last key up releases', () => {
+      const vm = inMode('legato')
+      vm.noteOn('kbd', 60, 0.5)
+      vm.noteOn('kbd', 64, 0.5)
+      expect(vm.noteOff('kbd', 64)).toEqual([retune(1000, 60)])
+      expect(notes(vm)).toEqual([[1000, 60, 'kbd', 'held']])
+      expect(vm.noteOff('kbd', 60)).toEqual([release(1000)])
+    })
+
+    it('from silence it spawns, even while the last voice is still releasing', () => {
+      const vm = inMode('legato')
+      vm.noteOn('kbd', 60, 0.5)
+      vm.noteOff('kbd', 60)
+      expect(vm.noteOn('kbd', 64, 0.5)).toEqual([spawn(1001, 64)])
+    })
+
+    it('a voice the pedal keeps sounding is retuned, not retriggered', () => {
+      const vm = inMode('legato')
+      vm.sustain(true, 'midi')
+      vm.noteOn('kbd', 60, 0.5)
+      expect(vm.noteOff('kbd', 60)).toEqual([])
+      expect(states(vm)).toEqual([[1000, 'sustained']])
+      expect(vm.noteOn('kbd', 64, 0.5)).toEqual([retune(1000, 64)])
+      expect(notes(vm)).toEqual([[1000, 64, 'kbd', 'held']])
+    })
+  })
+
+  describe('the sustain pedal (49.5)', () => {
+    it('keeps the voice sounding after its key is released; pedal-up releases it', () => {
+      const vm = inMode('mono')
+      vm.sustain(true)
+      vm.noteOn('kbd', 60, 0.5)
+      expect(vm.noteOff('kbd', 60)).toEqual([])
+      expect(states(vm)).toEqual([[1000, 'sustained']])
+      expect(vm.sustain(false)).toEqual([release(1000)])
+    })
+
+    it('a pedalled note never returns: only keys still held do', () => {
+      const vm = inMode('mono')
+      vm.sustain(true)
+      vm.noteOn('kbd', 60, 0.5)
+      vm.noteOff('kbd', 60) // pedalled: sounding, but no longer a held key
+      expect(vm.noteOn('kbd', 64, 0.5)).toEqual([steal(1000), spawn(1001, 64)])
+      // 64 up with nothing held: the pedal keeps 64; 60 does not come back.
+      expect(vm.noteOff('kbd', 64)).toEqual([])
+      expect(notes(vm).at(-1)).toEqual([1001, 64, 'kbd', 'sustained'])
+      expect(vm.sustain(false)).toEqual([release(1001)])
+    })
+
+    it('with the pedal down, releasing the top key still returns to a key held', () => {
+      const vm = inMode('legato')
+      vm.noteOn('kbd', 60, 0.5)
+      vm.noteOn('kbd', 64, 0.5)
+      vm.sustain(true)
+      expect(vm.noteOff('kbd', 64)).toEqual([retune(1000, 60)])
+      expect(vm.noteOff('kbd', 60)).toEqual([])
+      expect(states(vm)).toEqual([[1000, 'sustained']])
+    })
+
+    it('pedal-up with a key held keeps the voice', () => {
+      const vm = inMode('mono')
+      vm.sustain(true)
+      vm.noteOn('kbd', 60, 0.5)
+      expect(vm.sustain(false)).toEqual([])
+      expect(states(vm)).toEqual([[1000, 'held']])
+    })
+  })
+
+  describe('bookkeeping', () => {
+    it('/n_end of the mono voice clears what sounds but keeps the held keys (49.8)', () => {
+      const vm = inMode('legato')
+      vm.noteOn('kbd', 60, 0.5)
+      vm.noteOn('kbd', 64, 0.5)
+      expect(vm.nodeEnded(1000)).toBe(true)
+      expect(vm.voices()).toEqual([])
+      // 64 up: 60 is still held, and nothing sounds, so it starts from silence.
+      expect(vm.noteOff('kbd', 64)).toEqual([spawn(1001, 60)])
+      expect(vm.noteOff('kbd', 60)).toEqual([release(1001)])
+    })
+
+    it('a late /n_end of a stolen mono voice leaves the new one alone', () => {
+      const vm = inMode('mono')
+      vm.noteOn('kbd', 60, 0.5)
+      vm.noteOn('kbd', 64, 0.5)
+      vm.noteOff('kbd', 60)
+      vm.nodeEnded(1000)
+      expect(vm.noteOff('kbd', 64)).toEqual([release(1001)])
+    })
+
+    it("releaseSource drops that source's keys: the voice returns to another source's key, or releases", () => {
+      const vm = inMode('mono')
+      vm.noteOn('kbd', 60, 0.5)
+      vm.noteOn('midi', 64, 0.5)
+      vm.noteOn('midi', 67, 0.5)
+      expect(vm.releaseSource('midi')).toEqual([steal(1002), spawn(1003, 60)])
+      expect(vm.releaseSource('kbd')).toEqual([release(1003)])
+      expect(vm.noteOff('midi', 64)).toEqual([])
+    })
+
+    it('releaseSource of a source whose key is not sounding only forgets its keys', () => {
+      const vm = inMode('mono')
+      vm.noteOn('midi', 64, 0.5)
+      vm.noteOn('kbd', 60, 0.5)
+      expect(vm.releaseSource('midi')).toEqual([])
+      expect(vm.noteOff('kbd', 60)).toEqual([release(1001)])
+    })
+
+    it('releaseAll forgets every held key; the next note starts from silence', () => {
+      const vm = inMode('legato')
+      vm.noteOn('kbd', 60, 0.5)
+      vm.noteOn('kbd', 64, 0.5)
+      expect(vm.releaseAll()).toEqual([release(1000)])
+      expect(vm.noteOff('kbd', 64)).toEqual([])
+      expect(vm.noteOn('kbd', 67, 0.5)).toEqual([spawn(1001, 67)])
+    })
+
+    it('reset forgets the held keys too', () => {
+      const vm = inMode('mono')
+      vm.noteOn('kbd', 60, 0.5)
+      vm.noteOn('kbd', 64, 0.5)
+      vm.reset()
+      expect(vm.noteOff('kbd', 64)).toEqual([])
+      expect(vm.noteOn('kbd', 67, 0.5)).toEqual([spawn(1002, 67)])
+    })
+
+    it('dropUnstarted of the pending mono voice clears what sounds', () => {
+      const vm = inMode('legato')
+      vm.noteOn('arp', 60, 0.5, 5000)
+      expect(vm.dropUnstarted()).toBe(true)
+      expect(vm.noteOn('arp', 64, 0.5)).toEqual([spawn(1001, 64)])
+    })
+
+    it('a mode change releases that engine’s keyed voices and forgets its keys', () => {
+      const poly = fm()
+      poly.noteOn('kbd', 60, 0.5)
+      poly.noteOn('kbd', 64, 0.5)
+      expect(poly.setVoiceMode('legato')).toEqual([release(1000), release(1001)])
+      expect(poly.noteOff('kbd', 60)).toEqual([])
+      expect(poly.noteOn('kbd', 67, 0.5)).toEqual([spawn(1002, 67)])
+
+      const vm = inMode('mono')
+      vm.noteOn('kbd', 60, 0.5)
+      vm.noteOn('kbd', 64, 0.5)
+      expect(vm.setVoiceMode('poly')).toEqual([release(1001)])
+      expect(vm.noteOff('kbd', 64)).toEqual([])
+      expect(vm.noteOn('kbd', 60, 0.5)).toEqual([spawn(1002, 60)])
+      expect(vm.noteOn('kbd', 62, 0.5)).toEqual([spawn(1003, 62)])
+    })
+  })
+
+  describe('scheduled notes (#54) in mono and legato', () => {
+    it('a mono retrigger of a pending voice steals it at or after its start', () => {
+      const vm = inMode('mono')
+      vm.noteOn('arp', 60, 0.5, 5000)
+      expect(vm.noteOn('arp', 64, 0.5, 4000)).toEqual([
+        { ...steal(1000), at: 5000 },
+        { ...spawn(1001, 64), at: 4000 },
+      ])
+    })
+
+    it('a legato retune of a pending voice goes out at or after its start, never before', () => {
+      const vm = inMode('legato')
+      vm.noteOn('arp', 60, 0.5, 5000)
+      expect(vm.noteOn('arp', 64, 0.5, 5100)).toEqual([{ ...retune(1000, 64), at: 5100 }])
+      expect(vm.noteOn('kbd', 67, 0.5)).toEqual([{ ...retune(1000, 67), at: 5000 }])
+      vm.nodeStarted(1000)
+      expect(vm.noteOn('kbd', 69, 0.5)).toEqual([retune(1000, 69)])
+    })
+  })
+
+  describe('glide (49.3, 49.4)', () => {
+    it('with glide on, each new poly voice glides from the last note played on the engine', () => {
+      const vm = fm()
+      vm.setGlide(0.5)
+      expect(vm.noteOn('kbd', 60, 0.5)).toEqual([spawn(1000, 60)])
+      expect(vm.noteOn('kbd', 64, 0.5)).toEqual([glideSpawn(1001, 64, 60)])
+      vm.noteOff('kbd', 60)
+      vm.noteOff('kbd', 64)
+      expect(vm.noteOn('midi', 67, 0.5)).toEqual([glideSpawn(1002, 67, 64)])
+    })
+
+    it('with glide off, spawns carry no starting note', () => {
+      const vm = fm()
+      vm.setGlide(0)
+      vm.noteOn('kbd', 60, 0.5)
+      expect(vm.noteOn('kbd', 64, 0.5)).toEqual([spawn(1001, 64)])
+      const intents = vm.noteOn('kbd', 67, 0.5)
+      expect(intents[0]).not.toHaveProperty('glideFrom')
+    })
+
+    it('a mono retrigger glides from the note it replaces; a retune counts as the last note', () => {
+      const vm = inMode('mono')
+      vm.setGlide(0.2)
+      vm.noteOn('kbd', 60, 0.5)
+      expect(vm.noteOn('kbd', 64, 0.5)).toEqual([steal(1000), glideSpawn(1001, 64, 60)])
+
+      const legato = inMode('legato')
+      legato.setGlide(0.2)
+      legato.noteOn('kbd', 60, 0.5)
+      legato.noteOn('kbd', 67, 0.5) // retune: 67 is the last note played
+      legato.releaseAll()
+      expect(legato.noteOn('kbd', 62, 0.5)).toEqual([{ ...spawn(1001, 62), glideFrom: 67 }])
+    })
+
+    it('the same note again does not glide', () => {
+      const vm = fm()
+      vm.setGlide(0.5)
+      vm.noteOn('kbd', 60, 0.5)
+      vm.noteOff('kbd', 60)
+      expect(vm.noteOn('kbd', 60, 0.5)).toEqual([spawn(1001, 60)])
+    })
+
+    it('a new scsynth generation forgets the last note', () => {
+      const vm = fm()
+      vm.setGlide(0.5)
+      vm.noteOn('kbd', 60, 0.5)
+      vm.reset()
+      expect(vm.noteOn('kbd', 64, 0.5)).toEqual([spawn(1001, 64)])
+    })
+
+    it('refuses a glide time that is not finite or below zero', () => {
+      const vm = fm()
+      expect(() => vm.setGlide(-0.1)).toThrow(/glide/)
+      expect(() => vm.setGlide(Number.NaN)).toThrow(/glide/)
+    })
+  })
+})
+
+describe('VoiceRouter: voice modes', () => {
+  const router = () =>
+    new VoiceRouter({
+      maxVoices: { fm: 4, sub: 4 },
+      nodeIds: new MonotonicAllocator(1000, 9999),
+    })
+
+  it('sets the mode and glide per engine; each engine keeps its own stack', () => {
+    const r = router()
+    expect(r.setVoiceMode('fm', 'mono')).toEqual([])
+    r.setGlide('fm', 0.3)
+    expect(r.voiceMode('fm')).toBe('mono')
+    expect(r.voiceMode('sub')).toBe('poly')
+    r.noteOn('fm', 'kbd', 60, 0.5)
+    // An engine switch: the new engine is poly and starts its own voice.
+    expect(r.noteOn('sub', 'kbd', 64, 0.5)).toEqual([spawn(1001, 64, 0.5, 'sub')])
+    // The fm key still ends in fm, and only there.
+    expect(r.noteOff('kbd', 60)).toEqual([release(1000)])
+    expect(r.noteOn('fm', 'kbd', 62, 0.5)).toEqual([{ ...spawn(1002, 62), glideFrom: 60 }])
+  })
+
+  it('rejects an engine it does not know', () => {
+    expect(() => router().setVoiceMode('nope', 'mono')).toThrow(/unknown engine/)
+  })
+})
