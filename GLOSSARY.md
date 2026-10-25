@@ -26,6 +26,10 @@ _Avoid_: Sequence, pattern, live note
 
 ### The performance layer
 
+**Performance block**:
+One engine's performance settings as its preset stores them: voice mode, glide, scale lock, chord mode and arp. Tempo, clock source and transpose are global, never in a preset.
+_Avoid_: Perform settings, performance preset
+
 **Note pipeline**:
 The ordered stages a live note passes through between the engine command channel and the voice manager.
 _Avoid_: Chain, effects chain, processor
