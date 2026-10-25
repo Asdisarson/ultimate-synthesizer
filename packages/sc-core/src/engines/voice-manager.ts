@@ -352,6 +352,24 @@ export class VoiceManager {
     return dropped
   }
 
+  /**
+   * The `/s_new` of this voice never left Node (its bundle could not be
+   * scheduled): forget it, as if it had never been. Returns false for ids
+   * this manager does not hold.
+   */
+  abandon(nodeId: number): boolean {
+    const voice = this.#voices.get(nodeId)
+    if (!voice) return false
+    this.#forget(voice)
+    return true
+  }
+
+  /** Whether the voice is on the server: spawned at once, or past its `/n_go`. */
+  started(nodeId: number): boolean {
+    const voice = this.#voices.get(nodeId)
+    return voice !== undefined && voice.startAt === null
+  }
+
   /** `/n_end` arrived. Returns false for ids this manager never created. */
   nodeEnded(nodeId: number): boolean {
     const voice = this.#voices.get(nodeId)
@@ -680,6 +698,20 @@ export class VoiceRouter {
       if (manager.nodeStarted(nodeId)) return manager.engine
     }
     return null
+  }
+
+  /** A spawn that never left Node: the engine that held it, or null. */
+  abandon(nodeId: number): string | null {
+    for (const manager of this.#managers.values()) {
+      if (manager.abandon(nodeId)) return manager.engine
+    }
+    return null
+  }
+
+  /** Whether the node is a voice on the server (any engine). */
+  started(nodeId: number): boolean {
+    for (const manager of this.#managers.values()) if (manager.started(nodeId)) return true
+    return false
   }
 
   /** CmdPeriod: forget every voice whose scheduled `/s_new` never started, in every engine. */

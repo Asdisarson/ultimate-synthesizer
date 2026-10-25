@@ -505,6 +505,41 @@ describe('VoiceManager: scheduled voices (#54)', () => {
     })
   })
 
+  describe('a spawn that never went out (#54 review)', () => {
+    it('abandon forgets the voice everywhere: not counted, not owned, not the mono voice', () => {
+      const vm = fm(1)
+      vm.noteOn('arp', 60, 0.5, 1_000)
+      expect(vm.abandon(1000)).toBe(true)
+      expect(vm.voices()).toEqual([])
+      expect(vm.noteOff('arp', 60)).toEqual([])
+      expect(vm.noteOn('arp', 62, 0.5, 1_000)).toEqual([at(spawn(1001, 62), 1_000)])
+      expect(vm.abandon(4242)).toBe(false)
+    })
+
+    it('started says whether a voice is on the server: immediate, or after its /n_go', () => {
+      const vm = fm()
+      vm.noteOn('kbd', 48, 0.5)
+      vm.noteOn('arp', 60, 0.5, 1_000)
+      expect(vm.started(1000)).toBe(true)
+      expect(vm.started(1001)).toBe(false)
+      vm.nodeStarted(1001)
+      expect(vm.started(1001)).toBe(true)
+      expect(vm.started(4242)).toBe(false)
+    })
+
+    it('the router abandons in the owning engine', () => {
+      const r = new VoiceRouter({
+        maxVoices: { fm: 2, granular: 2 },
+        nodeIds: new MonotonicAllocator(1000, 9999),
+      })
+      r.noteOn('granular', 'arp', 60, 0.5, 1_000)
+      expect(r.started(1000)).toBe(false)
+      expect(r.abandon(1000)).toBe('granular')
+      expect(r.abandon(1000)).toBeNull()
+      expect(r.voices('granular')).toEqual([])
+    })
+  })
+
   describe('CmdPeriod mid-flight', () => {
     it('dropUnstarted forgets voices /clearSched took (no /n_go, no /n_end ever) and keeps started ones', () => {
       const vm = fm(2)

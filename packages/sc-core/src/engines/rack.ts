@@ -963,32 +963,72 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   #apply(intents: readonly VoiceIntent[]): void {
     const port = this.#readyPort()
     const scheduler = this.#scheduler
-    if (port && scheduler) {
-      const bundles = new Map<number, OscMessage[]>()
-      const nSet = (at: number | undefined, nodeId: number, params: Record<string, number>) => {
-        if (at === undefined) port.nSet(nodeId, params)
-        else queue(bundles, at, nSetMessage(nodeId, params))
-      }
-      for (const intent of intents) {
-        if (intent.type === 'release') {
-          nSet(intent.at, intent.nodeId, { gate: intent.gate })
-          continue
-        }
-        if (intent.type === 'retune') {
-          nSet(intent.at, intent.nodeId, { freq: midiToFreq(intent.note) })
-          continue
-        }
-        const engine = intent.engine as EngineId
-        const def = synthDefFor(getEngine(engine), this.#params[engine])
-        const group = engineGroupId(engine)
-        const params = this.#spawnParams(engine, intent.note, intent.velocity, intent.glideFrom)
-        if (intent.at === undefined) port.sNew(def, intent.nodeId, ADD_TO_TAIL, group, params)
-        else queue(bundles, intent.at, sNewMessage(def, intent.nodeId, ADD_TO_TAIL, group, params))
-        this.#samples.voiceSpawned(engine, intent.nodeId)
-      }
-      for (const [at, messages] of bundles) scheduler.at(at, messages)
+    try {
+      if (port && scheduler) this.#send(port, scheduler, intents)
+    } finally {
+      this.#voiceEvents.request()
     }
-    this.#voiceEvents.request()
+  }
+
+  /**
+   * #apply's sends. A bundle that cannot be scheduled (scsynth's queue full,
+   * MAX_SCHEDULED_BUNDLES; or a packet over the UDP ceiling — it is encoded
+   * whole before anything goes out) is rolled back (#54 review): its spawns
+   * are forgotten, as if never played; what it carried for voices already on
+   * the server (a release, a steal, a retune) goes out at once rather than
+   * never; what it carried for a voice still pending stays unsent (that voice
+   * is in scsynth's queue, which is full). The other bundles still go out;
+   * then the first error is thrown.
+   */
+  #send(port: RackPort, scheduler: Scheduler, intents: readonly VoiceIntent[]): void {
+    const bundles = new Map<number, { messages: OscMessage[]; intents: VoiceIntent[] }>()
+    const message = (
+      intent: Exclude<VoiceIntent, { type: 'spawn' }>,
+    ): [number, Record<string, number>] =>
+      intent.type === 'release'
+        ? [intent.nodeId, { gate: intent.gate }]
+        : [intent.nodeId, { freq: midiToFreq(intent.note) }]
+    for (const intent of intents) {
+      if (intent.type !== 'spawn') {
+        const [nodeId, params] = message(intent)
+        if (intent.at === undefined) port.nSet(nodeId, params)
+        else queue(bundles, intent.at, intent, nSetMessage(nodeId, params))
+        continue
+      }
+      const engine = intent.engine as EngineId
+      const def = synthDefFor(getEngine(engine), this.#params[engine])
+      const group = engineGroupId(engine)
+      const params = this.#spawnParams(engine, intent.note, intent.velocity, intent.glideFrom)
+      if (intent.at === undefined) {
+        port.sNew(def, intent.nodeId, ADD_TO_TAIL, group, params)
+        this.#samples.voiceSpawned(engine, intent.nodeId)
+      } else {
+        queue(
+          bundles,
+          intent.at,
+          intent,
+          sNewMessage(def, intent.nodeId, ADD_TO_TAIL, group, params),
+        )
+      }
+    }
+    let failure: unknown = null
+    for (const [at, bundle] of bundles) {
+      try {
+        scheduler.at(at, bundle.messages)
+      } catch (err) {
+        failure ??= err
+        for (const intent of bundle.intents) {
+          if (intent.type === 'spawn') this.#router.abandon(intent.nodeId)
+          else if (this.#router.started(intent.nodeId)) port.nSet(...message(intent))
+        }
+        continue
+      }
+      for (const intent of bundle.intents) {
+        if (intent.type === 'spawn')
+          this.#samples.voiceSpawned(intent.engine as EngineId, intent.nodeId)
+      }
+    }
+    if (failure !== null) throw failure
   }
 
   /**
@@ -1258,11 +1298,18 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
-/** Add `message` to the bundle at `at`, keeping intent order. */
-function queue(bundles: Map<number, OscMessage[]>, at: number, message: OscMessage): void {
-  const messages = bundles.get(at)
-  if (messages) messages.push(message)
-  else bundles.set(at, [message])
+/** Add `message` (for `intent`) to the bundle at `at`, keeping intent order. */
+function queue(
+  bundles: Map<number, { messages: OscMessage[]; intents: VoiceIntent[] }>,
+  at: number,
+  intent: VoiceIntent,
+  message: OscMessage,
+): void {
+  const bundle = bundles.get(at)
+  if (bundle) {
+    bundle.messages.push(message)
+    bundle.intents.push(intent)
+  } else bundles.set(at, { messages: [message], intents: [intent] })
 }
 
 function assertTime(atMs: number): void {

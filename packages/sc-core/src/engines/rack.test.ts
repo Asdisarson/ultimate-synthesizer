@@ -66,8 +66,12 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   /** Every bundle sent, in order (one datagram each). */
   readonly bundles: { timetag: bigint; messages: readonly OscMessage[] }[] = []
 
+  /** Set: the next sendBundle throws it (scsynth's queue full, a packet over the UDP ceiling). */
+  bundleError: Error | null = null
+
   sendBundle(timetag: bigint, messages: readonly OscMessage[]): number {
     this.#assertReady()
+    if (this.bundleError) throw this.bundleError
     this.bundles.push({ timetag, messages })
     return 1
   }
@@ -1378,6 +1382,50 @@ describe('EngineRack: scheduled notes (#54)', () => {
     now = T + 11
     expect(() => rack.scheduleNoteOn('subtractive', 61, 100, 'arp', T + 20)).not.toThrow()
     clock.dispose()
+  })
+
+  it('a bundle that cannot go out rolls its spawns back, still reports the voices, and throws (#54 review)', () => {
+    vi.useFakeTimers()
+    const { rack, port } = playing()
+    rack.noteOn(48, 100, 'kbd')
+    const reports: number[] = []
+    rack.on('voices', (voices) => reports.push(voices.length))
+    port.bundleError = new Error('scsynth queue full')
+    expect(() => rack.scheduleNoteOn('subtractive', 60, 100, 'arp', T)).toThrow(/queue full/)
+    expect(voiceStates(rack)).toEqual([['subtractive', 1000, 'held']])
+    vi.advanceTimersByTime(RACK_EVENT_WINDOW_MS)
+    expect(reports).toEqual([1])
+    // The id is gone for good (never reused), and the next note schedules as usual.
+    port.bundleError = null
+    expect(rack.scheduleNoteOn('subtractive', 60, 100, 'arp', T)).toBe(1002)
+    expect(voiceStates(rack)).toEqual([
+      ['subtractive', 1000, 'held'],
+      ['subtractive', 1002, 'pending'],
+    ])
+  })
+
+  it('a steal in a bundle that cannot go out still goes out at once: the cap holds, nothing is left unowned', () => {
+    const { rack, port } = playing()
+    const cap = getEngine('fm').voiceCap
+    rack.select('fm')
+    for (let i = 0; i < cap; i++) rack.noteOn(40 + i, 100, 'kbd')
+    port.bundleError = new Error('scsynth queue full')
+    expect(() => rack.scheduleNoteOn('fm', 100, 100, 'arp', T)).toThrow(/queue full/)
+    expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1000, params: STEAL }])
+    expect(rack.snapshot().voices.map((v) => v.state)).toEqual([
+      'stolen',
+      ...Array.from({ length: cap - 1 }, () => 'held'),
+    ])
+  })
+
+  it('a timed release of a started voice that cannot be scheduled goes out at once rather than never', () => {
+    const { rack, port } = playing()
+    rack.scheduleNoteOn('subtractive', 60, 100, 'arp', T)
+    port.startNode(1000)
+    port.bundleError = new Error('scsynth queue full')
+    expect(() => rack.scheduleNoteOff('subtractive', 60, 'arp', T + 40)).toThrow(/queue full/)
+    expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1000, params: RELEASE }])
+    expect(voiceStates(rack)).toEqual([['subtractive', 1000, 'released']])
   })
 
   it('drops a scheduled note while SC is off or the engine cannot play, like a live one', () => {
