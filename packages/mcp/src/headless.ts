@@ -3,10 +3,19 @@ import {
   type EngineResult,
   EngineStore,
   type EvalResult,
+  PerformanceClock,
   type RecordingResult,
   ScSession,
 } from '@usyn/sc-core'
 import type { EngineCommandInput } from '@usyn/sc-core/engines'
+import {
+  type ClockParams,
+  type ClockStatus,
+  clockParamsSchema,
+  clockStatus,
+  type PerformParams,
+  type PerformState,
+} from '@usyn/sc-core/protocol'
 import type { Backend, EngineBackend } from './backend.js'
 import type { McpPaths } from './paths.js'
 import { rackStateSource, untilPlayable } from './playable.js'
@@ -59,6 +68,14 @@ export class HeadlessBackend implements Backend {
 
   engine(cmd: EngineCommandInput): Promise<EngineResult> {
     return this.manager.engine(cmd)
+  }
+
+  perform(params: PerformParams): Promise<PerformState> {
+    return this.manager.perform(params)
+  }
+
+  clock(params: ClockParams): Promise<ClockStatus> {
+    return this.manager.clock(params)
   }
 }
 
@@ -160,6 +177,40 @@ export class HeadlessManager implements EngineBackend {
     const { rack, dropped } = await this.#currentEngines()
     await untilPlayable(cmd, rackStateSource(rack, dropped.signal))
     return rack.execute(cmd)
+  }
+
+  /** The perform request on the headless rack (untrusted: the rack checks it whole). */
+  async perform(params: PerformParams): Promise<PerformState> {
+    const { rack } = await this.#currentEngines()
+    return rack.perform(params)
+  }
+
+  /**
+   * The clock request on the headless rack's own clock, which starts at the
+   * stored tempo and source and writes changes back (#57). MIDI clock is
+   * refused: headless has no MIDI input (50.8), so an arp would wait for
+   * ticks forever. A MIDI source the app stored is left as it is.
+   */
+  async clock(params: ClockParams): Promise<ClockStatus> {
+    const request = clockParamsSchema.parse(params)
+    const { rack } = await this.#currentEngines()
+    const clock = rack.clock
+    if (!(clock instanceof PerformanceClock)) throw new Error('the headless clock is not settable')
+    switch (request.action) {
+      case 'get':
+        return clockStatus(clock.state())
+      case 'tap':
+        return clockStatus(clock.tap())
+      case 'set': {
+        if (request.source === 'midi') {
+          throw new Error(
+            'headless mode has no MIDI input, so it runs on the internal clock only — start the app to follow MIDI clock',
+          )
+        }
+        const { action: _set, ...patch } = request
+        return clockStatus(clock.set(patch))
+      }
+    }
   }
 
   /**

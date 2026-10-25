@@ -2,17 +2,38 @@ import { isAbsolute } from 'node:path'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { EngineResult, RackSnapshot } from '@usyn/sc-core'
 import {
+  ARP_GATE_MAX,
+  ARP_GATE_MIN,
+  ARP_MODES,
+  ARP_OCTAVES_MAX,
+  BPM_MAX,
+  BPM_MIN,
+  CHORD_SHAPES,
+  CHROMATIC_MASK,
+  CLOCK_SOURCES,
+  DIVISIONS,
+  type Division,
   ENGINE_IDS,
   type EngineCommandInput,
   type EngineDef,
   type EngineId,
   engineCommandSchema,
+  GLIDE_MAX_SECONDS,
   getEngine,
   MAX_PLAY_NOTES,
   MAX_PLAY_SECONDS,
   MAX_PRESET_NAME,
+  SCALE_NAMES,
+  SPREAD_MAX,
+  SWING_MAX,
+  SWING_MIN,
   splitEngineParams,
+  TRANSPOSE_MAX,
+  USER_OFFSET_MAX,
+  USER_SHAPE_MAX,
+  VOICE_MODES,
 } from '@usyn/sc-core/engines'
+import { clockParamsSchema, performParamsSchema } from '@usyn/sc-core/protocol'
 import { z } from 'zod'
 import type { EngineBackend } from './backend.js'
 import type { BackendManager } from './backend-manager.js'
@@ -169,6 +190,84 @@ function presetsCommand(
   if (name === undefined) throw new Error(`presets ${action} needs a name`)
   return { op: 'presets', action, engine, name }
 }
+
+const noteInput = z
+  .union([z.string().min(1).max(8), z.number().int().min(0).max(127)])
+  .describe('a note name (C4 = middle C = MIDI 60; C#3, Db3, Bb2) or a MIDI note number 0–127')
+
+/** The most notes one `synth_note` call presses or lets go. */
+export const MAX_LIVE_NOTES = 16
+
+/**
+ * `synth_perform`'s `performance`: the preset's performance block (50.2) as a
+ * partial patch, field by field, so the tool's schema names every field and
+ * range. The rack checks it again (strictly) before anything changes.
+ */
+const performanceInput = z
+  .strictObject({
+    voiceMode: z
+      .enum(VOICE_MODES)
+      .optional()
+      .describe('poly: a voice per note; mono: one voice, retriggered; legato: one voice, retuned'),
+    glide: z
+      .number()
+      .min(0)
+      .max(GLIDE_MAX_SECONDS)
+      .optional()
+      .describe(`seconds, 0–${GLIDE_MAX_SECONDS} (0 = off)`),
+    scale: z
+      .strictObject({
+        root: z.int().min(0).max(11).describe('the key: 0 = C … 11 = B'),
+        name: z.enum(SCALE_NAMES).optional().describe('a named scale; chromatic = scale lock off'),
+        mask: z
+          .int()
+          .min(1)
+          .max(CHROMATIC_MASK)
+          .optional()
+          .describe('a user scale instead of a name: bit i set = i semitones above the root'),
+      })
+      .optional()
+      .describe('scale lock, replaced whole: root and either name or mask'),
+    chord: z
+      .strictObject({
+        shape: z.enum([...CHORD_SHAPES, 'user']).optional(),
+        spread: z
+          .int()
+          .min(0)
+          .max(SPREAD_MAX)
+          .optional()
+          .describe('octaves alternate notes move up'),
+        user: z
+          .array(z.int().min(-USER_OFFSET_MAX).max(USER_OFFSET_MAX))
+          .min(1)
+          .max(USER_SHAPE_MAX)
+          .optional()
+          .describe('the user shape: offsets from the pressed note (scale degrees under a scale)'),
+      })
+      .optional()
+      .describe('chord mode, field by field (poly only)'),
+    arp: z
+      .strictObject({
+        on: z.boolean().optional(),
+        mode: z.enum(ARP_MODES).optional(),
+        octaves: z.int().min(1).max(ARP_OCTAVES_MAX).optional(),
+        division: z
+          .enum(DIVISIONS as [Division, ...Division[]])
+          .optional()
+          .describe('the step: 1/1 to 1/32, t = triplet, d = dotted'),
+        gate: z
+          .number()
+          .min(ARP_GATE_MIN)
+          .max(ARP_GATE_MAX)
+          .optional()
+          .describe('fraction of the step a note sounds'),
+        swing: z.number().min(SWING_MIN).max(SWING_MAX).optional(),
+        latch: z.boolean().optional().describe('keep running after the keys are released'),
+      })
+      .optional()
+      .describe('the arpeggiator, field by field; it steps on the clock (synth_clock)'),
+  })
+  .describe('a partial performance block, as the preset stores it; omit a field to keep it')
 
 /** The `synth_*` tools (D7): the instrument's engines, in app mode (the UI mirrors them) and headless. */
 export function registerSynthTools(server: McpServer, manager: BackendManager): void {
@@ -355,4 +454,109 @@ export function registerSynthTools(server: McpServer, manager: BackendManager): 
       }
     },
   )
+
+  server.registerTool(
+    'synth_perform',
+    {
+      title: 'Performance settings',
+      description:
+        "An engine's performance block (default: the active engine) and the global transpose: voice mode and glide, scale lock, chord mode and the arpeggiator. get: the block. set: change part of it — the fields of the preset's `performance` block, omit one to keep it — and/or the transpose (whole semitones, ±24, every engine). It is part of the preset (a change marks it dirty; synth_presets save keeps it). Live notes (the keyboard, MIDI, synth_note) pass transpose → scale lock → chord → arp → voice mode; synth_play_notes phrases play as written. Every field is checked first, so a bad one changes nothing. In app mode the window follows. Works with SC off; never boots it.",
+      inputSchema: z.strictObject({
+        action: z.enum(['get', 'set']),
+        engine: engineId.optional(),
+        performance: performanceInput.optional(),
+        transpose: z
+          .int()
+          .min(-TRANSPOSE_MAX)
+          .max(TRANSPOSE_MAX)
+          .optional()
+          .describe('global, semitones; live notes only'),
+      }),
+    },
+    async (args) => {
+      try {
+        // Checked whole, strictly, before anything changes (the backend checks it again).
+        const request = performParamsSchema.parse(withoutUndefined(args))
+        const backend = await engineSide(manager, false)
+        const state = await backend.perform(request)
+        const active =
+          request.engine === undefined || state.engine === (await activeEngine(backend))
+        return ok({ mode: backend.mode, ...state, active })
+      } catch (err) {
+        return fail(err)
+      }
+    },
+  )
+
+  server.registerTool(
+    'synth_clock',
+    {
+      title: 'The clock',
+      description: `The clock the arp steps on (global, not per preset). get: tempo, source (internal or midi), locked (following ticks), running, sync (internal, waiting, locked, lost). set: the internal tempo (${BPM_MIN}–${BPM_MAX} BPM, 0.1 steps) and/or the source — midi follows MIDI clock in on the app's MIDI input (app mode only: headless has no MIDI input). tap: one tap of tap tempo (four taps set it). Works with SC off; never boots it.`,
+      inputSchema: z.strictObject({
+        action: z.enum(['get', 'set', 'tap']),
+        bpm: z.number().min(BPM_MIN).max(BPM_MAX).optional(),
+        source: z.enum(CLOCK_SOURCES).optional(),
+      }),
+    },
+    async (args) => {
+      try {
+        const request = clockParamsSchema.parse(withoutUndefined(args))
+        const backend = await engineSide(manager, false)
+        return ok({ mode: backend.mode, ...(await backend.clock(request)) })
+      } catch (err) {
+        return fail(err)
+      }
+    },
+  )
+
+  server.registerTool(
+    'synth_note',
+    {
+      title: 'Hold or release live notes',
+      description: `Live notes on the active engine, as a key on a keyboard (source mcp): on presses notes and holds them, off lets them go, release lets go of every note held this way. Unlike synth_play_notes (a timed phrase that plays as written), a live note passes the note pipeline — transpose, scale lock, chord mode, the arp and the voice mode (synth_perform) — so holding a chord with the arp on plays an arpeggio on the clock until it is released (or, latched, until the arp is turned off). Up to ${MAX_LIVE_NOTES} notes a call. on boots SC if needed; off and release never do. In app mode the keyboard strip lights up.`,
+      inputSchema: z.strictObject({
+        action: z.enum(['on', 'off', 'release']),
+        notes: z.array(noteInput).min(1).max(MAX_LIVE_NOTES).optional(),
+        velocity: z
+          .number()
+          .int()
+          .min(1)
+          .max(127)
+          .optional()
+          .describe(`1–127, for on (default ${DEFAULT_VELOCITY})`),
+      }),
+    },
+    async ({ action, notes, velocity }) => {
+      try {
+        if (action === 'release') {
+          const backend = await engineSide(manager, false)
+          await backend.engine({ op: 'releaseSource', source: LIVE_SOURCE })
+          return ok({ mode: backend.mode, action })
+        }
+        if (!notes) throw new Error(`synth_note ${action} needs notes`)
+        // Every name read before anything boots: a bad one changes nothing.
+        const numbers = notes.map(noteNumber)
+        const backend = await engineSide(manager, action === 'on')
+        for (const note of numbers) {
+          await backend.engine(
+            action === 'on'
+              ? { op: 'noteOn', note, velocity: velocity ?? DEFAULT_VELOCITY, source: LIVE_SOURCE }
+              : { op: 'noteOff', note, source: LIVE_SOURCE },
+          )
+        }
+        return ok({ mode: backend.mode, action, notes: numbers })
+      } catch (err) {
+        return fail(err)
+      }
+    },
+  )
+}
+
+/** The source the MCP's live notes come from: a WS `sustain` without one is this pedal too (#29). */
+const LIVE_SOURCE = 'mcp'
+
+/** `args` without the keys the SDK left undefined: the protocol's schemas refuse an undefined field. */
+function withoutUndefined(args: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(args).filter(([, value]) => value !== undefined))
 }

@@ -1,5 +1,6 @@
 import type { EngineResult, EvalResult, RecordingResult } from '@usyn/sc-core'
 import type { EngineCommandInput } from '@usyn/sc-core/engines'
+import type { ClockParams, ClockStatus, PerformParams, PerformState } from '@usyn/sc-core/protocol'
 
 /**
  * One interface, two implementations: AppBackend relays over WS to the running
@@ -24,6 +25,16 @@ export interface Backend {
    * events, bounded) for an engine that is still preparing after a boot.
    */
   engine(cmd: EngineCommandInput): Promise<EngineResult>
+  /**
+   * The perform request (50.7, `performParamsSchema`): an engine's performance
+   * block and the global transpose, read or patched. Never boots SC.
+   */
+  perform(params: PerformParams): Promise<PerformState>
+  /**
+   * The clock request (50.7, `clockParamsSchema`): its status, a new tempo or
+   * source, or a tap. Never boots SC. Headless has the internal clock only (50.8).
+   */
+  clock(params: ClockParams): Promise<ClockStatus>
   /** App mode only — UI state snapshot. */
   getState?(): Promise<Record<string, unknown>>
   /**
@@ -34,7 +45,7 @@ export interface Backend {
 }
 
 /** What the `synth_*` tools drive: the engine side of a backend. */
-export type EngineBackend = Pick<Backend, 'mode' | 'boot' | 'engine'>
+export type EngineBackend = Pick<Backend, 'mode' | 'boot' | 'engine' | 'perform' | 'clock'>
 
 export class AppOnlyError extends Error {
   constructor(tool: string) {

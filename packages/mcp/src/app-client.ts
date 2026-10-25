@@ -8,6 +8,10 @@ import type {
 import type { EngineCommandInput } from '@usyn/sc-core/engines'
 import {
   appStateSchema,
+  type ClockParams,
+  type ClockStatus,
+  type PerformParams,
+  type PerformState,
   PROTOCOL_VERSION,
   responseSchema,
   serverFrameSchema,
@@ -188,6 +192,16 @@ export class AppClient implements Backend {
       cmd,
       engineRequestTimeoutMs(cmd, REQUEST_TIMEOUT_MS),
     )) as EngineResult
+  }
+
+  /** The perform request, relayed: the app's host checks it and runs it on its rack; the window follows. */
+  async perform(params: PerformParams): Promise<PerformState> {
+    return (await this.request('perform', params)) as PerformState
+  }
+
+  /** The clock request, relayed to the app's clock (MIDI clock in included). */
+  async clock(params: ClockParams): Promise<ClockStatus> {
+    return (await this.request('clock', params)) as ClockStatus
   }
 
   #closedMessage(): string {
