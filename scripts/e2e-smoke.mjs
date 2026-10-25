@@ -30,6 +30,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { defaultAppSupportDir, sineWav } from '@usyn/sc-core'
 import { defaultParams, getEngine, presetParams } from '@usyn/sc-core/engines'
+// Not on a package entry: the smoke reads the built defs straight from dist.
+import { engineSynthDefs, MAX_SYNTHDEF_BYTES } from '../packages/sc-core/dist/engines/synthdefs.js'
 
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)))
 let failures = 0
@@ -220,6 +222,8 @@ try {
   const bad = await call('sc_eval', { code: '1 +' })
   check('sc_eval surfaces syntax errors', bad.ok === false, JSON.stringify(bad).slice(0, 120))
 
+  await synthDefSizes()
+
   const capture = await call('sc_play_and_capture', {
     code: '{ SinOsc.ar(440, 0, 0.3) ! 2 }.play',
     seconds: 2,
@@ -266,6 +270,25 @@ try {
 
 console.log(failures === 0 ? '[smoke] ALL GREEN' : `[smoke] ${failures} FAILURE(S)`)
 process.exit(failures === 0 ? 0 : 1)
+
+/**
+ * Every engine SynthDef's compiled size, printed: at MAX_SYNTHDEF_BYTES or
+ * over, the session's installer refuses the def (synthdefs.ts). Additive sits
+ * closest to the limit, and the glide preamble (#53) grows every def.
+ */
+async function synthDefSizes() {
+  for (const def of engineSynthDefs()) {
+    const size = await call('sc_eval', { code: `(${def.code}).asBytes.size` })
+    const bytes = Number(size.result)
+    check(
+      `SynthDef ${def.name} is ${bytes} bytes (limit ${MAX_SYNTHDEF_BYTES})`,
+      size.ok === true && Number.isInteger(bytes) && bytes < MAX_SYNTHDEF_BYTES,
+      size.ok === true
+        ? `${MAX_SYNTHDEF_BYTES - bytes} to spare`
+        : JSON.stringify(size).slice(0, 120),
+    )
+  }
+}
 
 /** Engine choice, knobs and presets need no SC — and must not boot it. */
 async function synthWithScOff() {
