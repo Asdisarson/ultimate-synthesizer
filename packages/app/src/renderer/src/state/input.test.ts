@@ -101,9 +101,13 @@ describe('input store', () => {
     await actions.setAutoBoot(false)
     expect(store.getState().settings?.autoBoot).toBe(false)
 
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
     main.setSettings.mockRejectedValueOnce(new Error('invalid patch'))
     await actions.setAutoBoot(true)
     expect(store.getState().settings?.autoBoot).toBe(false)
     expect(main.getSettings).toHaveBeenCalledTimes(2)
+    // Reported like the octave and the MIDI input, not swallowed.
+    expect(errors).toHaveBeenCalledWith(expect.stringContaining('invalid patch'))
+    errors.mockRestore()
   })
 })

@@ -77,7 +77,13 @@ export function createInputActions(store: Store<InputState>, main: SettingsSourc
     },
     async setAutoBoot(autoBoot) {
       // A refused patch changes nothing in main — show what main actually holds.
-      show(await main.setSettings({ autoBoot }).catch(() => main.getSettings()))
+      show(
+        await main.setSettings({ autoBoot }).catch((err: unknown) => {
+          const reason = err instanceof Error ? err.message : String(err)
+          console.error(`[usyn] could not save auto-boot: ${reason}`)
+          return main.getSettings()
+        }),
+      )
     },
   }
 }
