@@ -1911,11 +1911,8 @@ describe('InstrumentHost audio output: System default follows macOS live (65.3, 
     await t.host.dispose()
   })
 
-  it('a followed default whose reboot fails: SC off and the disconnected notice, as for a stall (#65 ship)', async () => {
-    const t = deviceHost({
-      pin: null,
-      outcomes: [null, new ScDeviceError(null, 'startFailed', 'could not start it')],
-    })
+  it('a followed default whose reboot fails on a non-device error: SC off and the disconnected notice, as for a stall (#65 ship)', async () => {
+    const t = deviceHost({ pin: null, outcomes: [null, new Error('sclang not found')] })
     await t.host.boot()
     await t.clock.advance(3_000)
     t.outputs.set(switched)
@@ -1924,6 +1921,23 @@ describe('InstrumentHost audio output: System default follows macOS live (65.3, 
     expect(t.host.getState().sessionState).toBe('off')
     expect(t.notices().at(-1)).toEqual({ kind: 'disconnected', device: null })
     expect(t.host.postLog(20).join('\n')).toMatch(/system default output disconnected/)
+    await t.host.dispose()
+  })
+
+  it('a followed default whose reboot fails on the device: SC off, and the boot’s startFailed notice stands (#65 ship, C1)', async () => {
+    const t = deviceHost({
+      pin: null,
+      outcomes: [null, new ScDeviceError(null, 'startFailed', 'could not start it')],
+    })
+    await t.host.boot()
+    await t.clock.advance(3_000)
+    t.outputs.set(switched)
+    await t.clock.advance(5_000)
+    await flush()
+    expect(t.boots.devices).toEqual([null, null])
+    expect(t.host.getState().sessionState).toBe('off')
+    expect(t.notices().at(-1)).toEqual({ kind: 'startFailed', device: null })
+    expect(t.notices()).not.toContainEqual({ kind: 'disconnected', device: null })
     await t.host.dispose()
   })
 
@@ -2020,7 +2034,17 @@ describe('InstrumentHost audio output: System default follows macOS live (65.3, 
     await t.host.dispose()
   })
 
-  it('a stall in default mode whose follow-reboot fails: the disconnected notice', async () => {
+  it('a stall in default mode whose follow-reboot fails on a non-device error: the disconnected notice', async () => {
+    const t = deviceHost({ pin: null, outcomes: [null, new Error('sclang not found')] })
+    await t.host.boot()
+    t.boots.sessions[0]?.audioDevice({ kind: 'stalled', nominal: 48_000, actual: 0 })
+    await flush()
+    expect(t.host.getState().sessionState).toBe('off')
+    expect(t.notices().at(-1)).toEqual({ kind: 'disconnected', device: null })
+    await t.host.dispose()
+  })
+
+  it('a stall in default mode whose follow-reboot fails on the device: SC off, and the boot’s startFailed notice stands (C1)', async () => {
     const t = deviceHost({
       pin: null,
       outcomes: [null, new ScDeviceError(null, 'startFailed', 'could not start it')],
@@ -2029,7 +2053,9 @@ describe('InstrumentHost audio output: System default follows macOS live (65.3, 
     t.boots.sessions[0]?.audioDevice({ kind: 'stalled', nominal: 48_000, actual: 0 })
     await flush()
     expect(t.host.getState().sessionState).toBe('off')
-    expect(t.notices().at(-1)).toEqual({ kind: 'disconnected', device: null })
+    expect(t.notices().at(-1)).toEqual({ kind: 'startFailed', device: null })
+    expect(t.notices()).not.toContainEqual({ kind: 'disconnected', device: null })
+    expect(t.host.postLog(20).join('\n')).toMatch(/\[usyn\].*SuperCollider stopped/)
     await t.host.dispose()
   })
 })

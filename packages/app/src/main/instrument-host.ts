@@ -785,10 +785,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     }
     this.#stallRebootAt = now
     this.#post('[usyn] the system default audio output stalled; rebooting SC onto it')
-    const epoch = this.#epoch
-    const ready = await this.#followReboot(null)
-    // A user Quit or boot since: theirs stands, with no notice for it.
-    if (!ready && epoch === this.#epoch) await this.#lose(null)
+    await this.#followDefault()
   }
 
   /** The output went away: stop SC (no auto-switch, 65.2) and raise `disconnected`. */
@@ -801,6 +798,23 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     // A Quit or Reboot during the teardown: the notice would be stale.
     if (epoch !== this.#epoch) return
     this.#setDeviceNotice({ kind: 'disconnected', device })
+  }
+
+  /**
+   * Follow-reboot onto the system default (a stall, a default change). One
+   * that fails stops SC: under the failed boot's own device notice when it
+   * raised one (startFailed, missingAtBoot), else with `disconnected`. A user
+   * Quit or boot since: theirs stands, with no notice for it.
+   */
+  async #followDefault(): Promise<void> {
+    const epoch = this.#epoch
+    const ready = await this.#followReboot(null)
+    if (ready || epoch !== this.#epoch) return
+    const kind = this.#deviceNotice?.kind
+    if (kind !== 'startFailed' && kind !== 'missingAtBoot') return this.#lose(null)
+    this.#post('[usyn] the follow-reboot failed on the audio device; SuperCollider stopped')
+    await this.#stop().catch(() => {})
+    this.#emitState()
   }
 
   /** A follow-reboot may start: none in the last FOLLOW_REBOOT_GAP_MS, and no boot in flight. */
@@ -895,11 +909,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
       this.#post(
         `[usyn] the system default output changed: ${JSON.stringify(old)} → ${JSON.stringify(name)}; rebooting SuperCollider onto it`,
       )
-      const epoch = this.#epoch
-      const ready = await this.#followReboot(null)
-      // As #onStall: a reboot that failed stops SC with the notice, unless a
-      // user Quit or boot came in since (theirs stands, with no notice for it).
-      if (!ready && epoch === this.#epoch) await this.#lose(null)
+      await this.#followDefault()
       return
     }
     this.#schedule(watch, DEVICE_POLL_MS, () => this.#poll(watch))
