@@ -9,8 +9,8 @@ import { fail } from './tool-result.js'
 
 /**
  * Headless SC and the audio output (65.6): the system default, never a pin.
- * Test runs only (65.7): the smokes set USYN_TEST_AUDIO_DEVICE, and then it
- * boots on that (BlackHole 16ch).
+ * Test runs only (65.7): the smokes set USYN_TEST_AUDIO_DEVICE in a hermetic
+ * run (USYN_APP_SUPPORT_DIR), and then it boots on that (BlackHole 16ch).
  */
 let dir: string
 let manager: HeadlessManager
@@ -39,7 +39,19 @@ describe('headless SC on the system default output (#65, 65.6)', () => {
     expect(create.mock.calls[0]?.[0]).toMatchObject({ outputDevice: null })
   })
 
-  it('boots on USYN_TEST_AUDIO_DEVICE when a test run sets it (65.7: the smokes, BlackHole 16ch)', async () => {
+  it('ignores USYN_TEST_AUDIO_DEVICE outside a hermetic run: no USYN_APP_SUPPORT_DIR, the system default (#65 ship)', async () => {
+    vi.stubEnv('USYN_APP_SUPPORT_DIR', '')
+    vi.stubEnv(TEST_AUDIO_DEVICE_ENV, 'BlackHole 16ch')
+    const error = new ScDeviceError(null, 'startFailed', 'scsynth could not start it, 3 times')
+    const create = vi.spyOn(ScSession, 'create').mockRejectedValue(error)
+
+    await expect(manager.boot()).rejects.toBe(error)
+
+    expect(create.mock.calls[0]?.[0]).toMatchObject({ outputDevice: null })
+  })
+
+  it('boots on USYN_TEST_AUDIO_DEVICE when a hermetic test run sets it (65.7: the smokes, BlackHole 16ch)', async () => {
+    vi.stubEnv('USYN_APP_SUPPORT_DIR', dir)
     vi.stubEnv(TEST_AUDIO_DEVICE_ENV, 'BlackHole 16ch')
     const error = new ScDeviceError('BlackHole 16ch', 'missing', 'no such output')
     const create = vi.spyOn(ScSession, 'create').mockRejectedValue(error)

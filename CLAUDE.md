@@ -152,7 +152,7 @@ Where things are:
 - `USYN_TEST_AUDIO_DEVICE` is **test-only, never set in production** (the user's `.mcp.json`
   doesn't set it): the integration setup sets it for sessions given no `outputDevice`; the smokes
   give it to the headless MCP server (`packages/mcp/src/headless.ts`, which then pins it instead
-  of the default output) and to hermetic app instances (`app-paths.ts`, honoured only with
+  of the default output; honoured only with `USYN_APP_SUPPORT_DIR`, `paths.ts` `testAudioDeviceFrom`) and to hermetic app instances (`app-paths.ts`, honoured only with
   `USYN_APP_SUPPORT_DIR`: a default-mode boot goes to it). `scripts/lib/test-audio-device.mjs`
   holds the smokes' BlackHole check, the `settings.json` pin every `app-instance.mjs` launch
   writes, and the device guard (every scsynth under the run's dir has `-H BlackHole 16ch`).

@@ -6,7 +6,6 @@ import {
   PerformanceClock,
   type RecordingResult,
   ScSession,
-  TEST_AUDIO_DEVICE_ENV,
 } from '@usyn/sc-core'
 import type { EngineCommandInput } from '@usyn/sc-core/engines'
 import {
@@ -19,7 +18,7 @@ import {
   performParamsSchema,
 } from '@usyn/sc-core/protocol'
 import type { Backend, EngineBackend } from './backend.js'
-import type { McpPaths } from './paths.js'
+import { type McpPaths, testAudioDeviceFrom } from './paths.js'
 import { rackStateSource, untilPlayable } from './playable.js'
 
 /** Wraps a private ScSession when no app is running. Own run dir — the app's
@@ -155,16 +154,16 @@ export class HeadlessManager implements EngineBackend {
       const { headlessRunDir, audioDir, stateDir } = this.paths
       // 65.6: macOS's default output (scsynth follows it by HAL id, its input
       // side a device without inputs, never the mic). Headless never reads
-      // settings or follows changes. TEST RUNS ONLY (65.7): the smokes set
-      // USYN_TEST_AUDIO_DEVICE (BlackHole 16ch) and headless pins it; it is
-      // never set in production (the user's .mcp.json doesn't). Unset or
-      // empty: null, explicitly. A device that won't start rejects with
+      // settings or follows changes. TEST RUNS ONLY (65.7): a hermetic run
+      // (USYN_APP_SUPPORT_DIR) given USYN_TEST_AUDIO_DEVICE (BlackHole 16ch)
+      // pins it; production sets neither (testAudioDeviceFrom). Otherwise:
+      // null, explicitly. A device that won't start rejects with
       // ScDeviceError, which the tools return through fail().
       this.#creating = ScSession.create({
         runDir: headlessRunDir,
         audioDir,
         stateDir,
-        outputDevice: process.env[TEST_AUDIO_DEVICE_ENV] || null,
+        outputDevice: testAudioDeviceFrom(process.env),
       })
         .then((session) => {
           this.#session = session

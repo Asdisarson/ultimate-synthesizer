@@ -1,5 +1,5 @@
 import { join, resolve } from 'node:path'
-import { defaultAppSupportDir } from '@usyn/sc-core'
+import { defaultAppSupportDir, TEST_AUDIO_DEVICE_ENV } from '@usyn/sc-core'
 
 /** Every dir the MCP server reads or writes, resolved once from the environment. */
 export interface McpPaths {
@@ -43,4 +43,15 @@ export function mcpPathsUnder(supportDir: string, pid = process.pid): McpPaths {
 /** The headless run dir of the MCP server with `pid`. */
 export function headlessRunDirName(pid: number): string {
   return `run-mcp-${pid}`
+}
+
+/**
+ * The output a headless boot pins instead of macOS's default, from
+ * `USYN_TEST_AUDIO_DEVICE` — honoured in a hermetic run only (a non-empty
+ * `USYN_APP_SUPPORT_DIR`, as the e2e smoke starts it), like the app's
+ * `resolveAppEnv` (#65 ship). Test runs only: the smokes set it, production
+ * never does. Null: the system default output.
+ */
+export function testAudioDeviceFrom(env: NodeJS.ProcessEnv = process.env): string | null {
+  return (env.USYN_APP_SUPPORT_DIR && env[TEST_AUDIO_DEVICE_ENV]) || null
 }
