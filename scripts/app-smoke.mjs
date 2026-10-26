@@ -53,7 +53,11 @@
  *                  time, and Esc closes it with focus back on the pill; a
  *                  press outside closes one; KeyA still plays with a panel
  *                  open; with the strip, every engine panel fits 1280×800 and
- *                  1600×1000 without scrolling.
+ *                  1600×1000 without scrolling. Scale shading on the keyboard
+ *                  strip (app-smoke-strip.mjs, #64): D major set through
+ *                  sc:perform shades exactly the out-of-scale keys and marks
+ *                  every D; held C4 (shaded) and D4 fill alike; a user mask
+ *                  moves both; chromatic clears them.
  *   post-window   USYN_NO_AUTOBOOT=1, USYN_SCLANG = a fake sclang (a shell
  *                  script in its own temp dir) that prints in batches and
  *                  exits 3 (app-smoke-post.mjs, #6/#33): with the Code drawer
@@ -176,7 +180,7 @@ import {
 } from './app-smoke-presets.mjs'
 import { driveSampleDropLive, driveSampleDropOff } from './app-smoke-samples.mjs'
 import { driveScopeLive, driveScopeOff } from './app-smoke-scope.mjs'
-import { driveStripLive, driveStripOff } from './app-smoke-strip.mjs'
+import { driveStripLive, driveStripOff, driveStripScale } from './app-smoke-strip.mjs'
 import { besideUserInstance, pidAlive, snapshotInstance } from './user-instance.mjs'
 
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -854,6 +858,11 @@ async function drive(instance) {
   // opens and Esc closes it, typing still plays, and every engine fits with it (app-smoke-perform.mjs).
   phase = 'drive: performance strip'
   for (const { label, ok, detail } of await drivePerformOff(app)) driveCheck(label, ok, detail)
+
+  // Scale shading on the keyboard strip (48.8, #64), SC off: main's scale shades the
+  // out-of-scale keys and marks the root; lit keys still read; chromatic clears it (app-smoke-strip.mjs).
+  phase = 'drive: strip scale shading'
+  for (const { label, ok, detail } of await driveStripScale(app)) driveCheck(label, ok, detail)
 
   // The Cutoff knob under real keys, wheel and mouse (app-smoke-knob.mjs).
   phase = 'drive: knob'

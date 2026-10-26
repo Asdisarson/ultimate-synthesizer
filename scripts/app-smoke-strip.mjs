@@ -18,6 +18,17 @@
  *                 arrow at the right end, gone on keyup
  *     stuck keys  a window blur with A held clears its key
  *
+ *   driveStripScale(app)         drive phase, SC off (48.8, #64):
+ *     shading     main's `sc:perform` set to D major marks exactly the
+ *                 out-of-scale keys `data-scale="out"` (C D♯ F G♯ A♯, and
+ *                 C7) and the Ds `data-root` with a root bar; a user mask
+ *                 (E G B on E) moves both
+ *     lit         keys A and S down (C4 out of scale, D4 the root) both
+ *                 show `held` with the same accent fill — the shading does
+ *                 not hide a lit key — and up clears them: typing plays as
+ *                 it did
+ *     off         chromatic leaves no key shaded or marked
+ *
  *   driveStripLive(app, client, supportDir)  auto-boot, SC up:
  *     acceptance  the MCP tool synth_play_notes — the built MCP server,
  *                 spawned for the hermetic instance (app-smoke-mcp.mjs), in
@@ -28,7 +39,8 @@
  *                 (`sustained`), and clears when the pedal lifts
  *
  * Each returns one { label, ok, detail } per check, and leaves the typing
- * octave at 4 and no note held.
+ * octave at 4 and no note held; driveStripScale puts back the scale it found
+ * (a perform change marks the preset dirty: 50.3).
  */
 import { mcpFor, relaysToApp } from './app-smoke-mcp.mjs'
 import { click, until, waitFor } from './app-smoke-panel.mjs'
@@ -45,6 +57,9 @@ const LABEL_OF = (note) =>
 const STEPPER = `document.querySelector('${STRIP} .stepper-value')?.textContent`
 const LIT = `[...document.querySelectorAll('${STRIP} .key[data-state]')].map((el) => el.dataset.midi + ':' + el.dataset.state)`
 const EDGES = `[...document.querySelectorAll('${STRIP} .kb-edge')].map((el) => el.className.split(' ').at(-1) + ':' + el.dataset.state + ':' + el.dataset.notes)`
+/** The midi numbers of the strip's keys matching `selector` (e.g. `[data-root]`). */
+const KEYS_WITH = (selector) =>
+  `[...document.querySelectorAll('${STRIP} .key${selector}')].map((el) => Number(el.dataset.midi))`
 const OCTAVE_BUTTON = (dir) =>
   `document.querySelector('${STRIP} .stepper-button[aria-label^="Octave ${dir}"]')`
 
@@ -291,5 +306,110 @@ export async function driveStripLive(app, client, supportDir) {
     JSON.stringify({ held, sustained, gone }),
   )
 
+  return checks
+}
+
+/** Scale shading and the root mark (48.8, #64), SC off: main's perform state drives the strip. */
+export async function driveStripScale(app) {
+  const checks = []
+  const check = (label, ok, detail) => checks.push({ label, ok: Boolean(ok), detail })
+  const perform = (params) =>
+    app.eval(`window.usyn.invoke('sc:perform', ${JSON.stringify(params)})`)
+  const setScale = (scale) => perform({ action: 'set', performance: { scale } })
+  const marked = async () => ({
+    out: await app.eval(KEYS_WITH('[data-scale="out"]')),
+    roots: await app.eval(KEYS_WITH('[data-root]')),
+    bars: await app.eval(KEYS_WITH(':has(> .key-root-mark)')),
+  })
+  // C D♯ F G♯ A♯ in each octave of C2–C7, then C7 itself.
+  const D_MAJOR_OUT = [36, 48, 60, 72, 84]
+    .flatMap((c) => [c, c + 3, c + 5, c + 8, c + 10])
+    .concat(96)
+  const D_ROOTS = [38, 50, 62, 74, 86]
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+
+  const before = (await perform({ action: 'get' }))?.performance?.scale
+  try {
+    // Shading: D major from main shades its out-of-scale keys and marks every D.
+    const set = await setScale({ root: 2, name: 'major' })
+    const shaded = await waitFor(
+      app,
+      `JSON.stringify(${KEYS_WITH('[data-root]')}) === ${JSON.stringify(JSON.stringify(D_ROOTS))}`,
+      TIMEOUT_MS,
+    )
+    const dMajor = await marked()
+    check(
+      'drive: sc:perform sets D major → the strip shades exactly its out-of-scale keys (C D♯ F G♯ A♯, C7) and marks every D as the root (48.8, #64)',
+      set?.performance?.scale?.name === 'major' &&
+        shaded &&
+        same(dMajor.out, D_MAJOR_OUT) &&
+        same(dMajor.roots, D_ROOTS) &&
+        same(dMajor.bars, D_ROOTS),
+      JSON.stringify({ set: set?.performance?.scale ?? set, dMajor }),
+    )
+
+    // Lit on a shaded key: C4 (out of scale) and D4 (the root) held together read alike.
+    await app.key('KeyA', 'down')
+    await app.key('KeyS', 'down')
+    const lit = await waitFor(
+      app,
+      `${STATE_OF(60)} === 'held' && ${STATE_OF(62)} === 'held'`,
+      TIMEOUT_MS,
+    )
+    const fills = await app.eval(`[60, 62].map((note) => {
+      const el = document.querySelector('${STRIP} .key[data-midi="' + note + '"]')
+      const style = el && getComputedStyle(el)
+      return { scale: el?.dataset.scale ?? null, color: style?.backgroundColor, image: style?.backgroundImage }
+    })`)
+    await app.key('KeyA', 'up')
+    await app.key('KeyS', 'up')
+    const cleared = await waitFor(app, `${LIT}.length === 0`, TIMEOUT_MS)
+    check(
+      'drive: keys A and S down light C4 (shaded, out of scale) and D4 (the root) as held with the same accent fill, and up clears them — typing is unaffected (48.8, #64)',
+      lit &&
+        fills?.[0]?.scale === 'out' &&
+        fills?.[1]?.scale === null &&
+        fills[0].color === fills[1].color &&
+        fills[0].image === fills[1].image &&
+        fills[0].image === 'none' &&
+        cleared,
+      JSON.stringify({ lit, fills, cleared }),
+    )
+
+    // A user mask: E G B above E moves the shading and the root.
+    await setScale({ root: 4, mask: 0b1000_1001 })
+    const E_ROOTS = [40, 52, 64, 76, 88]
+    const moved = await waitFor(
+      app,
+      `JSON.stringify(${KEYS_WITH('[data-root]')}) === ${JSON.stringify(JSON.stringify(E_ROOTS))}`,
+      TIMEOUT_MS,
+    )
+    const user = await marked()
+    const inOctave = [60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71].filter(
+      (note) => Array.isArray(user.out) && !user.out.includes(note),
+    )
+    check(
+      'drive: a user mask (E G B on E) shades every other key and marks every E (48.8, #64)',
+      moved &&
+        same(inOctave, [64, 67, 71]) &&
+        user.out?.length === 61 - 15 &&
+        same(user.bars, E_ROOTS),
+      JSON.stringify({ moved, inOctave, user }),
+    )
+  } finally {
+    // Off: chromatic, then the scale the strip found.
+    await setScale({ root: 0, name: 'chromatic' })
+    const off = await waitFor(
+      app,
+      `${KEYS_WITH('[data-scale]')}.length === 0 && ${KEYS_WITH('[data-root]')}.length === 0 && document.querySelectorAll('${STRIP} .key-root-mark').length === 0`,
+      TIMEOUT_MS,
+    )
+    check(
+      'drive: chromatic (scale lock off) leaves no key shaded or marked — the strip as it was (48.8, #64)',
+      off,
+      JSON.stringify({ off }),
+    )
+    if (before) await setScale(before)
+  }
   return checks
 }
