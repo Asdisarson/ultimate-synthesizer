@@ -5,6 +5,7 @@ import { EnginePanel } from './components/EnginePanel.js'
 import { EngineRail } from './components/EngineRail.js'
 import { Header } from './components/Header.js'
 import { KeyboardStrip } from './components/KeyboardStrip.js'
+import { PerformStrip } from './components/PerformStrip.js'
 import { ScopeSlot } from './components/ScopeSlot.js'
 import { handBackFocus, useDismissLayer } from './components/use-dismiss-layer.js'
 import { useMusicalTyping } from './input/use-musical-typing.js'
@@ -23,10 +24,11 @@ import { useRenderCount } from './use-render-count.js'
 import { usyn } from './usyn-client.js'
 
 /**
- * The instrument-first shell (D1): header, engine rail, engine panel, keyboard
- * strip, and the Code drawer — the live instrument — plus, on a big window,
- * the live display slot under the panel. Engines, params and
- * presets come from the real catalog; the knobs, the ringing dots, the mod
+ * The instrument-first shell (D1): header, engine rail, engine panel,
+ * performance strip, keyboard strip, and the Code drawer — the live
+ * instrument — plus, on a big window, the live display slot under the panel.
+ * Engines, params and presets come from the real catalog; the knobs, the
+ * ringing dots, the mod
  * wheel, the lit keys and the loaded samples from main's mirror. The
  * computer keyboard plays the rail's engine (musical typing), and so does a
  * MIDI controller (Web MIDI).
@@ -114,6 +116,8 @@ export function App() {
           onLeaveEditor={() => codeButton.current?.focus()}
         />
       </div>
+      {/* The performance layer (#60): voice, scale, chord, arp, transpose, clock. */}
+      <PerformStrip />
       <KeyboardStrip octave={typingOctave} onOctave={inputActions.setOctave} />
     </div>
   )

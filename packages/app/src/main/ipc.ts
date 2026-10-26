@@ -1,4 +1,8 @@
 import {
+  arpSettingsPatchSchema,
+  clockFollowSchema,
+  clockHandshakeSchema,
+  clockSettingsPatchSchema,
   type EngineCommand,
   type EngineCommandInput,
   engineCommandSchema,
@@ -7,6 +11,7 @@ import {
 } from '@usyn/sc-core/engines'
 import {
   evalParamsSchema,
+  performParamsSchema,
   postLogParamsSchema,
   recordParamsSchema,
   setVolumeParamsSchema,
@@ -24,6 +29,12 @@ import {
 import type { InstrumentHost } from './instrument-host.js'
 import type { SettingsStore } from './settings-store.js'
 
+/** A clock set must change something, as the WS and MCP `clock` set (clockParamsSchema). */
+const clockSetPatchSchema = clockSettingsPatchSchema.refine(
+  (patch) => patch.bpm !== undefined || patch.source !== undefined,
+  'a clock set needs bpm or source',
+)
+
 /** The slice of InstrumentHost the IPC handlers drive (tests pass a fake). */
 export interface IpcHost
   extends Pick<
@@ -39,6 +50,15 @@ export interface IpcHost
     | 'engine'
     | 'snapshot'
     | 'watchScope'
+    | 'setClock'
+    | 'clockHandshake'
+    | 'clockFollow'
+    | 'clockPageGone'
+    | 'setArp'
+    | 'stopArp'
+    | 'perform'
+    | 'setPerform'
+    | 'tapClock'
   > {
   on(event: 'event', listener: (event: IpcEvent) => void): unknown
 }
@@ -51,12 +71,14 @@ export interface RendererNotes {
    * centre the pitch bend if the renderer (its MIDI input) left them so. Never
    * rejects: a failed release is logged. The scope its display slot watched
    * stops too: a gone page never sends the unwatch (a new page watches anew).
+   * So does the MIDI clock it followed: lost, its last tempo held (#55).
    */
   releaseAll(): Promise<void>
   /**
    * The window's renderer is gone (crashed or killed): send it nothing until
    * `rendererBack`. Events still count their seq, so the reloaded page's
-   * snapshot holds everything it missed (#33).
+   * snapshot holds everything it missed (#33). The arp stops and its latched
+   * set is cleared: the UI that controls it is gone (47.6).
    */
   rendererGone(): void
   /** A new page is loading in the window: events flow to it again. */
@@ -166,6 +188,29 @@ export function registerIpc(
   // The display slot: only a literal `true` watches.
   ipcMain.handle('sc:scope', (_event, on: unknown) => host.watchScope(on === true))
 
+  // The clock (#55): untrusted too, each parsed (strict, finite numbers) before the host runs.
+  ipcMain.handle('sc:setClock', (_event, patch: unknown) =>
+    host.setClock(clockSetPatchSchema.parse(patch)),
+  )
+  ipcMain.handle('sc:clockHandshake', (_event, page: unknown) => {
+    host.clockHandshake(clockHandshakeSchema.parse(page))
+  })
+  ipcMain.handle('sc:clockFollow', (_event, update: unknown) => {
+    host.clockFollow(clockFollowSchema.parse(update))
+  })
+  // The arp (#56): parsed (strict) before the host runs; the rack parses it again.
+  ipcMain.handle('sc:setArp', (_event, patch: unknown) =>
+    host.setArp(arpSettingsPatchSchema.parse(patch)),
+  )
+  // The performance block and transpose (#58): the WS `perform` method's schema, checked whole.
+  ipcMain.handle('sc:perform', (_event, params: unknown) => {
+    const request = performParamsSchema.parse(params)
+    if (request.action === 'get') return host.perform(request.engine)
+    const { action: _set, ...set } = request
+    return host.setPerform(set)
+  })
+  ipcMain.handle('sc:tapClock', () => host.tapClock())
+
   let seq = 0
   /** False from a renderer crash until its page loads again: nothing is sent to a dead frame. */
   let rendererLive = true
@@ -196,6 +241,9 @@ export function registerIpc(
 
   return {
     rendererGone() {
+      // 47.6: the UI that controls the arp is gone, so a latched set is too.
+      // (A reload or navigation is the page's own doing, and keeps it.)
+      host.stopArp()
       rendererLive = false
       whileGone ??= { heldBack: 0, sent: 0 }
     },
@@ -208,6 +256,8 @@ export function registerIpc(
     },
     async releaseAll() {
       host.watchScope(false)
+      // Its MIDI clock follower is gone with it: nothing will report a loss now (46.2).
+      host.clockPageGone()
       const sources = [...rendererSources]
       rendererSources.clear()
       const run = (cmd: EngineCommandInput, what: string) =>

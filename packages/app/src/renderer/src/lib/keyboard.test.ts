@@ -1,5 +1,14 @@
+import { SCALE_NAMES, type Scale, type ScaleName } from '@usyn/sc-core/engines'
 import { describe, expect, it } from 'vitest'
-import { edgeNotes, isBlackKey, keyLabel, litNotes, pianoKeys, typingLabels } from './keyboard.js'
+import {
+  edgeNotes,
+  isBlackKey,
+  keyLabel,
+  litNotes,
+  pianoKeys,
+  scaleKeyMark,
+  typingLabels,
+} from './keyboard.js'
 
 describe('isBlackKey', () => {
   it('knows the five black keys of an octave', () => {
@@ -121,5 +130,93 @@ describe('edgeNotes', () => {
       below: { state: 'sustained', notes: [35] },
       above: { state: 'sustained', notes: [97] },
     })
+  })
+})
+
+describe('scaleKeyMark (48.8)', () => {
+  /** The strip's range, C2–C7. */
+  const STRIP = Array.from({ length: 61 }, (_, i) => 36 + i)
+  const outOf = (scale: Scale) =>
+    STRIP.filter((midi) => scaleKeyMark(midi, scale)?.inScale === false)
+  const rootsOf = (scale: Scale) => STRIP.filter((midi) => scaleKeyMark(midi, scale)?.root)
+
+  it('marks nothing under chromatic, named or as a full user mask: the strip looks as it does today', () => {
+    for (let root = 0; root < 12; root++) {
+      for (const midi of STRIP) {
+        expect(scaleKeyMark(midi, { root, name: 'chromatic' })).toBeNull()
+        expect(scaleKeyMark(midi, { root, mask: 0xfff })).toBeNull()
+      }
+    }
+  })
+
+  it('shades the out-of-scale keys of D major and marks every D', () => {
+    const scale: Scale = { root: 2, name: 'major' }
+    // C, D♯, F, G♯, A♯ in each octave, and the top C7.
+    expect(outOf(scale)).toEqual([
+      36, 39, 41, 44, 46, 48, 51, 53, 56, 58, 60, 63, 65, 68, 70, 72, 75, 77, 80, 82, 84, 87, 89,
+      92, 94, 96,
+    ])
+    expect(rootsOf(scale)).toEqual([38, 50, 62, 74, 86])
+    expect(scaleKeyMark(62, scale)).toEqual({ inScale: true, root: true })
+    expect(scaleKeyMark(61, scale)).toEqual({ inScale: true, root: false }) // C♯
+    expect(scaleKeyMark(60, scale)).toEqual({ inScale: false, root: false }) // C
+  })
+
+  // In-scale pitch classes above C for every named scale, written out (not derived from the mask).
+  const IN_SCALE: Readonly<Record<Exclude<ScaleName, 'chromatic'>, readonly number[]>> = {
+    major: [0, 2, 4, 5, 7, 9, 11],
+    naturalMinor: [0, 2, 3, 5, 7, 8, 10],
+    harmonicMinor: [0, 2, 3, 5, 7, 8, 11],
+    melodicMinor: [0, 2, 3, 5, 7, 9, 11],
+    dorian: [0, 2, 3, 5, 7, 9, 10],
+    phrygian: [0, 1, 3, 5, 7, 8, 10],
+    lydian: [0, 2, 4, 6, 7, 9, 11],
+    mixolydian: [0, 2, 4, 5, 7, 9, 10],
+    locrian: [0, 1, 3, 5, 6, 8, 10],
+    majorPentatonic: [0, 2, 4, 7, 9],
+    minorPentatonic: [0, 3, 5, 7, 10],
+    blues: [0, 3, 5, 6, 7, 10],
+    wholeTone: [0, 2, 4, 6, 8, 10],
+    diminished: [0, 1, 3, 4, 6, 7, 9, 10],
+  }
+
+  it('covers every named scale', () => {
+    expect([...Object.keys(IN_SCALE), 'chromatic'].sort()).toEqual([...SCALE_NAMES].sort())
+  })
+
+  it.each(Object.entries(IN_SCALE))(
+    '%s: in scale exactly on its notes above the root, root marked once per octave, at every root',
+    (name, semitones) => {
+      for (let root = 0; root < 12; root++) {
+        const scale = { root, name } as Scale
+        for (const midi of STRIP) {
+          const fromRoot = (((midi - root) % 12) + 12) % 12
+          expect(scaleKeyMark(midi, scale)).toEqual({
+            inScale: semitones.includes(fromRoot),
+            root: fromRoot === 0,
+          })
+        }
+        const roots = rootsOf(scale)
+        expect(roots.length).toBeGreaterThanOrEqual(5)
+        expect(roots.every((midi) => (midi - root) % 12 === 0)).toBe(true)
+      }
+    },
+  )
+
+  it('reads a user mask from its root: bit i is the semitone i above it', () => {
+    // E with the 0, 3, 7 bits (an E minor triad's notes): E, G, B.
+    const scale: Scale = { root: 4, mask: 0b0000_1000_1001 }
+    const inOctave = Array.from({ length: 12 }, (_, i) => 60 + i).filter(
+      (midi) => scaleKeyMark(midi, scale)?.inScale,
+    )
+    expect(inOctave).toEqual([64, 67, 71])
+    expect(rootsOf(scale)).toEqual([40, 52, 64, 76, 88])
+  })
+
+  it('still marks the root of a mask that leaves it out, shaded as out of scale', () => {
+    const scale: Scale = { root: 0, mask: 0b0000_1000_0100 } // D and G only
+    expect(scaleKeyMark(60, scale)).toEqual({ inScale: false, root: true })
+    expect(scaleKeyMark(62, scale)).toEqual({ inScale: true, root: false })
+    expect(rootsOf(scale)).toEqual([36, 48, 60, 72, 84, 96])
   })
 })

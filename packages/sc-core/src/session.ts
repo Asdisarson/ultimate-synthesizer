@@ -137,6 +137,12 @@ export interface ScSessionEvents {
    */
   master: (nodeId: number) => void
   /**
+   * A CmdPeriod began (`/usyn/cmdperiod`), just before its `/clearSched`
+   * drops every bundle queued in scsynth; `era` is the one its tree rebuild
+   * (`master`) will report.
+   */
+  cmdPeriod: (era: number) => void
+  /**
    * scsynth freed a node (`/n_end`) — every node, including each one CmdPeriod
    * frees (with parent −1, so attribute it by id alone). A new scsynth
    * generation sends none for the old one's nodes.
@@ -437,6 +443,16 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
   /** `/n_set` over the direct OSC fast path — on a group, it sets every node inside. */
   nSet(nodeId: number, params: Record<string, number>): void {
     this.#readyServer().nSet(nodeId, params)
+  }
+
+  /**
+   * An OSC bundle scsynth runs at `timetag` (NTP), over the direct OSC fast
+   * path — split into several datagrams at the same timetag past the UDP
+   * ceiling. Returns the datagrams sent. The scheduler (perform/scheduler.ts)
+   * is the caller; a bundle cannot be recalled.
+   */
+  sendBundle(timetag: bigint, messages: readonly OscMessage[]): number {
+    return this.#readyServer().sendBundle(timetag, messages)
   }
 
   /**
@@ -1010,6 +1026,11 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
             if (this.#treeEra >= waiter.era) waiter.resolve()
           }
         }
+        break
+      }
+      case '/usyn/cmdperiod': {
+        const era = args[0]?.value
+        if (typeof era === 'number') this.emit('cmdPeriod', era)
         break
       }
       case '/usyn/recstarted': {

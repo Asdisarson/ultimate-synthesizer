@@ -1,4 +1,5 @@
 import { EngineRack, type RackState, type RackVoice } from '@usyn/sc-core'
+import { type ClockState, DEFAULT_PERFORMANCE } from '@usyn/sc-core/engines'
 import { describe, expect, it } from 'vitest'
 import type {
   AppUiState,
@@ -9,6 +10,7 @@ import type {
 import {
   applyEvent,
   applySnapshot,
+  arpStepSelector,
   editParam,
   engineParamsSelector,
   INITIAL_INSTRUMENT_STATE,
@@ -23,8 +25,21 @@ import {
   selectApp,
   selectMod,
   selectParam,
+  selectPerform,
   selectStorage,
 } from './instrument.js'
+
+/** The clock as a fresh main reports it (#55). */
+const CLOCK: ClockState = {
+  bpm: 120,
+  source: 'internal',
+  locked: true,
+  running: true,
+  sync: 'internal',
+  beat: 0,
+  beatAtMs: 0,
+  beatsPerBar: 4,
+}
 
 /** The rack state main sends, from a real rack (every engine, every param), as a structured clone. */
 function rackState(change?: (state: RackState) => void): RackState {
@@ -42,6 +57,8 @@ const APP: AppUiState = {
   masterVolumeDb: 0,
   lastEval: null,
   activeEngine: 'subtractive',
+  perform: { engine: 'subtractive', performance: DEFAULT_PERFORMANCE, transpose: 0 },
+  clock: { bpm: 120, source: 'internal', locked: true, running: true, sync: 'internal' },
 }
 
 const STATUS = {
@@ -72,6 +89,7 @@ function snapshot(seq: number, overrides: Partial<UiSnapshot> = {}): UiSnapshot 
     status: STATUS,
     postLog: [],
     storage: null,
+    clock: CLOCK,
     ...overrides,
   }
 }
@@ -477,5 +495,74 @@ describe('live panel selectors (#27)', () => {
       ;(s as { mod: number }).mod = 0.4
     })
     expect(selectMod(synced(10, { engine: moved }))).toBe(0.4)
+  })
+})
+
+describe('the perform event (#58, 50.9)', () => {
+  it('replaces the app state’s perform; the rest of the app state keeps its reference', () => {
+    const state = applySnapshot(INITIAL_INSTRUMENT_STATE, {
+      seq: 1,
+      state: APP,
+      engine: rackState(),
+      voices: [],
+      status: null,
+      postLog: [],
+      storage: null,
+      clock: CLOCK,
+    })
+    const perform = {
+      engine: 'subtractive' as const,
+      performance: { ...DEFAULT_PERFORMANCE, arp: { ...DEFAULT_PERFORMANCE.arp, on: true } },
+      transpose: 3,
+    }
+    const next = applyEvent(state, { kind: 'perform', perform, seq: 2 })
+    expect(selectApp(next).perform).toEqual(perform)
+    expect(selectApp(next).clock).toBe(selectApp(state).clock)
+    expect(next.seq).toBe(2)
+    // Already applied (the snapshot held it): dropped.
+    expect(applyEvent(next, { kind: 'perform', perform: APP.perform, seq: 2 })).toBe(next)
+  })
+
+  it('starts from the defaults before the snapshot', () => {
+    expect(selectApp(INITIAL_INSTRUMENT_STATE).perform).toEqual({
+      engine: 'subtractive',
+      performance: DEFAULT_PERFORMANCE,
+      transpose: 0,
+    })
+  })
+})
+
+describe('performance strip selectors (#60)', () => {
+  const arpVoice = (nodeId: number, note: number, engine: RackVoice['engine'] = 'subtractive') =>
+    ({ engine, nodeId, source: 'arp', note, state: 'held' }) satisfies RackVoice
+
+  it("selectPerform: the active engine's block and the transpose, as the perform event leaves them", () => {
+    const state = synced(10)
+    expect(selectPerform(state)).toBe(state.app.perform)
+    const arpOn = {
+      engine: 'subtractive' as const,
+      performance: { ...DEFAULT_PERFORMANCE, arp: { ...DEFAULT_PERFORMANCE.arp, on: true } },
+      transpose: -12,
+    }
+    const after = applyEvent(state, at(11, { kind: 'perform', perform: arpOn }))
+    expect(selectPerform(after)).toEqual(arpOn)
+  })
+
+  it('arpStepSelector: one dot on per new arp step of the active engine, stable in between', () => {
+    const steps = arpStepSelector()
+    let state = synced(10)
+    expect(steps(state).step).toBeNull()
+    state = applyEvent(state, at(11, { kind: 'voices', voices: [arpVoice(1, 60)] }))
+    const first = steps(state)
+    expect(first.step).toBe(0)
+    // Read again, or after a knob event: the same object.
+    expect(steps(state)).toBe(first)
+    state = applyEvent(state, at(12, cutoffIs(500)))
+    expect(steps(state)).toBe(first)
+    state = applyEvent(state, at(13, { kind: 'voices', voices: [arpVoice(2, 64)] }))
+    expect(steps(state).step).toBe(1)
+    // Another engine's arp voice is not this engine's step.
+    state = applyEvent(state, at(14, { kind: 'voices', voices: [arpVoice(3, 67, 'fm')] }))
+    expect(steps(state).step).toBeNull()
   })
 })

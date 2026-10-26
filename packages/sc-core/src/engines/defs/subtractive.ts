@@ -19,4 +19,4 @@ var src = ((osc.(spread) + osc.(spread.reciprocal)) * 0.5) + (Pulse.ar(pitch * 0
 var key = (pitch / 261.6256) ** keyTrack;
 var fc = (cutoff * key * (2 ** ((env * envAmt * 5) + (mod * 4)))).clip(20, SampleRate.ir * 0.45);
 var sig = RLPF.ar(src, fc, 1 - (0.95 * res)) * env * amp * level.dbamp;
-Out.ar(out, Pan2.ar(sig, pan));`
+OffsetOut.ar(out, Pan2.ar(sig, pan));`

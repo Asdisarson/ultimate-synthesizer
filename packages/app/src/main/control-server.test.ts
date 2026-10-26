@@ -2,7 +2,8 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type EngineResult, readLockfile, TypedEmitter } from '@usyn/sc-core'
-import { PROTOCOL_VERSION, serverFrameSchema } from '@usyn/sc-core/protocol'
+import { DEFAULT_PERFORMANCE } from '@usyn/sc-core/engines'
+import { type PerformState, PROTOCOL_VERSION, serverFrameSchema } from '@usyn/sc-core/protocol'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import WebSocket from 'ws'
 import type { AppUiState, IpcEvent } from '../shared/ipc-contract.js'
@@ -28,8 +29,23 @@ class FakeHost extends TypedEmitter<{ event: (event: IpcEvent) => void }> implem
     masterVolumeDb: 0,
     lastEval: null,
     activeEngine: 'subtractive',
+    perform: { engine: 'subtractive', performance: DEFAULT_PERFORMANCE, transpose: 0 },
+    clock: { bpm: 120, source: 'internal', locked: true, running: true, sync: 'internal' },
   }
   getState = () => this.state
+  perform = vi.fn(
+    (engine = 'subtractive'): PerformState => ({ ...this.state.perform, engine: engine as never }),
+  )
+  setPerform = vi.fn(
+    (set: { engine?: string; transpose?: number }): PerformState => ({
+      ...this.state.perform,
+      engine: (set.engine ?? 'subtractive') as never,
+      transpose: set.transpose ?? 0,
+    }),
+  )
+  clockStatus = vi.fn(() => this.state.clock)
+  setClock = vi.fn((patch: { bpm?: number }) => ({ ...this.state.clock, ...patch }) as never)
+  tapClock = vi.fn(() => this.state.clock as never)
   serverStatus = () => ({ numSynths: 1 })
   boot = vi.fn(async () => this.state)
   eval = vi.fn(async (code: string) => ({
@@ -442,5 +458,200 @@ describe('ControlServer broadcast', () => {
     host.trigger({ kind: 'post', line: 'after the params' })
     expect((await received).map((frame) => frame.event)).toEqual(['post'])
     ws.close()
+  })
+
+  it('keeps clock events (one a beat) in the app — not on the MCP broadcast (46.7)', async () => {
+    const ws = await connect({ token: server.token })
+    const received = nextEvents(ws, 1)
+    const clock = { bpm: 120, source: 'internal', beat: 4 } as never
+    host.trigger({ kind: 'clock', clock })
+    host.trigger({ kind: 'clock', clock })
+    host.trigger({ kind: 'post', line: 'after the clock' })
+    expect((await received).map((frame) => frame.event)).toEqual(['post'])
+    ws.close()
+  })
+})
+
+describe('ControlServer perform and clock methods (#58, 50.7)', () => {
+  it('perform get answers the active engine’s state, or a named engine’s', async () => {
+    const ws = await connect({ token: server.token })
+    const active = await request(ws, 'perform', { action: 'get' })
+    expect(active.result).toEqual(host.state.perform)
+    const fm = await request(ws, 'perform', { action: 'get', engine: 'fm' })
+    expect((fm.result as PerformState).engine).toBe('fm')
+    expect(host.perform).toHaveBeenLastCalledWith('fm')
+    ws.close()
+  })
+
+  it('perform set hands the host the patch and transpose, without the action', async () => {
+    const ws = await connect({ token: server.token })
+    const set = { engine: 'fm', performance: { arp: { on: true } }, transpose: -5 }
+    const reply = await request(ws, 'perform', { action: 'set', ...set })
+    expect(host.setPerform).toHaveBeenCalledWith(set)
+    expect((reply.result as PerformState).transpose).toBe(-5)
+    ws.close()
+  })
+
+  it.each([
+    ['no action', {}],
+    ['a set that changes nothing', { action: 'set' }],
+    ['an arp field out of range', { action: 'set', performance: { arp: { octaves: 9 } } }],
+    ['a transpose past ±24', { action: 'set', transpose: 30 }],
+  ])('answers a perform with %s as EBADREQUEST, running nothing', async (_what, params) => {
+    const ws = await connect({ token: server.token })
+    const reply = await request(ws, 'perform', params)
+    expect((reply.error as Record<string, unknown>).code).toBe('EBADREQUEST')
+    expect(host.setPerform).not.toHaveBeenCalled()
+    ws.close()
+  })
+
+  it('clock get, set and tap reach the host; set and tap answer with the status', async () => {
+    const ws = await connect({ token: server.token })
+    expect((await request(ws, 'clock', { action: 'get' })).result).toEqual(host.state.clock)
+    const set = await request(ws, 'clock', { action: 'set', bpm: 98 })
+    expect(host.setClock).toHaveBeenCalledWith({ bpm: 98 })
+    expect(set.result).toEqual({ ...host.state.clock, bpm: 98 })
+    await request(ws, 'clock', { action: 'tap' })
+    expect(host.tapClock).toHaveBeenCalledOnce()
+    ws.close()
+  })
+
+  it.each([
+    ['a tempo out of range', { action: 'set', bpm: 400 }],
+    ['an unknown action', { action: 'start' }],
+  ])('answers a clock with %s as EBADREQUEST', async (_what, params) => {
+    const ws = await connect({ token: server.token })
+    const reply = await request(ws, 'clock', params)
+    expect((reply.error as Record<string, unknown>).code).toBe('EBADREQUEST')
+    expect(host.setClock).not.toHaveBeenCalled()
+    ws.close()
+  })
+
+  it('broadcasts perform events to the MCP, in frames it accepts (50.9)', async () => {
+    const ws = await connect({ token: server.token })
+    const received = nextEvents(ws, 1)
+    const perform: IpcEvent = { kind: 'perform', perform: host.state.perform }
+    host.trigger(perform)
+    const frames = await received
+    expect(frames).toEqual([{ event: 'perform', data: perform }])
+    expect(serverFrameSchema.safeParse(frames[0]).success).toBe(true)
+    ws.close()
+  })
+})
+
+describe('ControlServer stuck-note safety for live notes (#58)', () => {
+  /** A connected client past its hello. */
+  async function client(): Promise<WebSocket> {
+    const ws = await connect({ token: server.token })
+    ws.send(JSON.stringify({ type: 'hello', token: server.token, version: PROTOCOL_VERSION }))
+    return ws
+  }
+  const noteOn = (note: number, source = 'mcp') => ({ op: 'noteOn', note, velocity: 90, source })
+
+  it('a client that goes away releases the notes it pressed and still holds — one note-off each', async () => {
+    const ws = await client()
+    await request(ws, 'engine', noteOn(60))
+    await request(ws, 'engine', noteOn(64))
+    await request(ws, 'engine', noteOn(64))
+    await request(ws, 'engine', { op: 'select', engine: 'fm' })
+    host.engine.mockClear()
+    ws.close()
+    await vi.waitFor(() => expect(host.engine).toHaveBeenCalledTimes(2))
+    expect(host.engine.mock.calls).toEqual([
+      [{ op: 'noteOff', note: 60, source: 'mcp' }, 'mcp'],
+      [{ op: 'noteOff', note: 64, source: 'mcp' }, 'mcp'],
+    ])
+  })
+
+  it("never releases a whole source on close: another client's notes on the same source ring on (#62)", async () => {
+    const a = await client()
+    const b = await client()
+    await request(a, 'engine', noteOn(60))
+    await request(b, 'engine', noteOn(64))
+    // The user's own typing, which a client may also name.
+    await request(b, 'engine', noteOn(72, 'typing'))
+    host.engine.mockClear()
+    a.close()
+    await vi.waitFor(() => expect(host.engine).toHaveBeenCalledTimes(1))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(host.engine.mock.calls).toEqual([[{ op: 'noteOff', note: 60, source: 'mcp' }, 'mcp']])
+    host.engine.mockClear()
+    b.close()
+    await vi.waitFor(() => expect(host.engine).toHaveBeenCalledTimes(2))
+    expect(host.engine.mock.calls).toEqual([
+      [{ op: 'noteOff', note: 64, source: 'mcp' }, 'mcp'],
+      [{ op: 'noteOff', note: 72, source: 'typing' }, 'mcp'],
+    ])
+  })
+
+  it('a note the client released itself, or a source it released, is not released again (#62)', async () => {
+    const ws = await client()
+    await request(ws, 'engine', noteOn(60))
+    await request(ws, 'engine', noteOn(64))
+    await request(ws, 'engine', { op: 'noteOff', note: 64, source: 'mcp' })
+    await request(ws, 'engine', noteOn(50, 'mcp:b'))
+    await request(ws, 'engine', { op: 'releaseSource', source: 'mcp:b' })
+    host.engine.mockClear()
+    ws.close()
+    await vi.waitFor(() => expect(host.engine).toHaveBeenCalledTimes(1))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(host.engine.mock.calls).toEqual([[{ op: 'noteOff', note: 60, source: 'mcp' }, 'mcp']])
+  })
+
+  it('a note-on the host refused left nothing to release (#62)', async () => {
+    const ws = await client()
+    host.engine.mockRejectedValueOnce(new Error('SC is not running'))
+    const reply = await request(ws, 'engine', noteOn(60))
+    expect((reply.error as Record<string, unknown>).code).toBe('EFAILED')
+    host.engine.mockClear()
+    ws.close()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(host.engine).not.toHaveBeenCalled()
+  })
+
+  it('a pedal the client left down goes up after its notes are released; one it lifted stays alone (#62)', async () => {
+    const ws = await client()
+    await request(ws, 'engine', { op: 'sustain', on: true })
+    await request(ws, 'engine', noteOn(60))
+    await request(ws, 'engine', { op: 'sustain', on: true, source: 'mcp:b' })
+    await request(ws, 'engine', { op: 'sustain', on: false, source: 'mcp:b' })
+    host.engine.mockClear()
+    ws.close()
+    await vi.waitFor(() => expect(host.engine).toHaveBeenCalledTimes(2))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(host.engine.mock.calls).toEqual([
+      [{ op: 'noteOff', note: 60, source: 'mcp' }, 'mcp'],
+      [{ op: 'sustain', on: false, source: 'mcp' }, 'mcp'],
+    ])
+  })
+
+  it('a close while a note-on is still running releases that note too', async () => {
+    const ws = await client()
+    let finish = (): void => {}
+    host.engine.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ state: { activeEngine: 'fm', params: {} } } as never)
+        }),
+    )
+    ws.send(JSON.stringify({ id: 1, method: 'engine', params: noteOn(60) }))
+    await vi.waitFor(() => expect(host.engine).toHaveBeenCalledTimes(1))
+    ws.close()
+    await vi.waitFor(() =>
+      expect(host.engine).toHaveBeenLastCalledWith(
+        { op: 'noteOff', note: 60, source: 'mcp' },
+        'mcp',
+      ),
+    )
+    finish()
+  })
+
+  it('a client that pressed no note releases nothing when it goes', async () => {
+    const ws = await connect({ token: server.token })
+    await request(ws, 'engine', { op: 'select', engine: 'fm' })
+    host.engine.mockClear()
+    ws.close()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(host.engine).not.toHaveBeenCalled()
   })
 })

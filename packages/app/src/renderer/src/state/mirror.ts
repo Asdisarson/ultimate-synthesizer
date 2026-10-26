@@ -5,6 +5,8 @@
  *               the meter bars and nothing else (the knob tree never hears of it)
  *   scope       the display slot's frames (≤ 30 Hz, only while it watches): read
  *               outside React by its canvas, so a frame re-renders nothing
+ *   clock       the clock (#55): tempo, source, lock, transport, the last beat —
+ *               an event every beat, kept off the instrument store
  *   log         the post window's last LOG_LINES lines, oldest dropped first
  *   errors      how many error lines were posted since the window loaded (the
  *               Code button's unread badge counts from it; the snapshot's are
@@ -12,6 +14,7 @@
  *               and is replaced whole by a snapshot
  */
 import type { MeterFrame, ScopeFrame } from '@usyn/sc-core'
+import type { ClockState } from '@usyn/sc-core/engines'
 import { SNAPSHOT_POST_LINES } from '../../../shared/ipc-contract.js'
 import { isErrorLine } from '../post-log.js'
 import {
@@ -30,6 +33,8 @@ export interface MirrorStores {
   readonly instrument: Store<InstrumentState>
   readonly meter: Store<MeterFrame | null>
   readonly scope: Store<ScopeFrame | null>
+  /** Null until the snapshot is in. */
+  readonly clock: Store<ClockState | null>
   readonly log: Store<readonly string[]>
   readonly errors: Store<number>
 }
@@ -39,6 +44,7 @@ export function createMirrorStores(): MirrorStores {
     instrument: createStore(INITIAL_INSTRUMENT_STATE),
     meter: createStore<MeterFrame | null>(null),
     scope: createStore<ScopeFrame | null>(null),
+    clock: createStore<ClockState | null>(null),
     log: createStore<readonly string[]>([]),
     errors: createStore(0),
   }
@@ -50,6 +56,7 @@ export function storesTarget(stores: MirrorStores): SyncTarget {
     snapshot(snapshot) {
       stores.instrument.update((state) => applySnapshot(state, snapshot))
       stores.log.set(snapshot.postLog.slice(-LOG_LINES))
+      stores.clock.set(snapshot.clock)
       // The errors store is left be: the snapshot's error lines were posted
       // before this window loaded, so they count as seen — a reload must not
       // badge them again. (The sync applies one snapshot, before any event.)
@@ -65,6 +72,9 @@ export function storesTarget(stores: MirrorStores): SyncTarget {
           return
         case 'scope':
           stores.scope.set(event.frame)
+          return
+        case 'clock':
+          stores.clock.set(event.clock)
           return
         case 'post':
           stores.log.update((lines) => [...lines.slice(1 - LOG_LINES), event.line])

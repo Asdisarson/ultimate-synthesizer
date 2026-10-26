@@ -1,12 +1,27 @@
 import { z } from 'zod'
+import type { EngineId } from '../engines/catalog.js'
 import { engineIdSchema } from '../engines/commands.js'
+import {
+  CLOCK_SOURCES,
+  type ClockSource,
+  type ClockState,
+  clockSettingsPatchSchema,
+} from '../engines/perform/clock-schema.js'
+import { transposeSchema } from '../engines/perform/pipeline.js'
+import {
+  type PerformanceBlock,
+  performancePatchSchema,
+  performanceSchema,
+} from '../engines/perform/schema.js'
 
 /**
  * The WS control protocol between the running Electron app and the MCP server
  * — one schema module consumed by both sides, so the "shared live instrument"
  * speaks one validated language.
+ *
+ * v3 (#58): the `perform` and `clock` methods and events, and both in the app state (50.9).
  */
-export const PROTOCOL_VERSION = 2
+export const PROTOCOL_VERSION = 3
 
 /** Well-known control port the app tries first; the lockfile is the source of truth. */
 export const DEFAULT_CONTROL_PORT = 47110
@@ -30,6 +45,10 @@ export const controlMethodSchema = z.enum([
   'setParams',
   /** One engine command (`engineCommandSchema`) — the same union IPC `sc:engine` carries. */
   'engine',
+  /** Get, or set part of, an engine's performance block and the global transpose (`performParamsSchema`). */
+  'perform',
+  /** Get the clock's status, set its tempo and source, or tap the tempo (`clockParamsSchema`). */
+  'clock',
 ])
 export type ControlMethod = z.infer<typeof controlMethodSchema>
 
@@ -53,8 +72,22 @@ export const responseSchema = z.object({
 export type ControlResponse = z.infer<typeof responseSchema>
 
 export const eventSchema = z.object({
-  /** `engine` = the rack's state (active engine, params, wheels, pedal); `voices` = its full voice set. */
-  event: z.enum(['post', 'meter', 'status', 'state', 'stateChanged', 'engine', 'voices']),
+  /**
+   * `engine` = the rack's state (active engine, params, wheels, pedal); `voices` = its full voice set;
+   * `perform` = the active engine's performance block and the transpose, on change; `clock` = the
+   * clock (46.7) — which the app keeps off its broadcast to the MCP (the MCP reads it through status).
+   */
+  event: z.enum([
+    'post',
+    'meter',
+    'status',
+    'state',
+    'stateChanged',
+    'engine',
+    'voices',
+    'perform',
+    'clock',
+  ]),
   data: z.unknown(),
 })
 export type ControlEvent = z.infer<typeof eventSchema>
@@ -62,12 +95,57 @@ export type ControlEvent = z.infer<typeof eventSchema>
 /** Anything the app may send over an established connection. */
 export const serverFrameSchema = z.union([responseSchema, eventSchema])
 
+/** One engine's performance block and the global transpose: what `perform` answers and sends (50.7, 50.9). */
+export interface PerformState {
+  readonly engine: EngineId
+  readonly performance: PerformanceBlock
+  /** Global (48.6): the same for every engine. */
+  readonly transpose: number
+}
+
+export const performStateSchema = z.object({
+  engine: engineIdSchema,
+  performance: performanceSchema,
+  transpose: transposeSchema,
+})
+
+/**
+ * The clock as the MCP reads it (50.7): the `clock` event without its beat
+ * and time base, which mean nothing a request later. `sync` tells waiting
+ * from lost (46.2), which `locked` alone can't.
+ */
+export interface ClockStatus {
+  readonly bpm: number
+  readonly source: ClockSource
+  readonly locked: boolean
+  readonly running: boolean
+  readonly sync: ClockState['sync']
+}
+
+export const clockStatusSchema = z.object({
+  bpm: z.number(),
+  source: z.enum(CLOCK_SOURCES),
+  locked: z.boolean(),
+  running: z.boolean(),
+  sync: z.enum(['internal', 'waiting', 'locked', 'lost']),
+})
+
+/** The status part of a `clock` event. */
+export function clockStatus(clock: ClockState): ClockStatus {
+  const { bpm, source, locked, running, sync } = clock
+  return { bpm, source, locked, running, sync }
+}
+
 export const appStateSchema = z.object({
   sessionState: z.string(),
   booted: z.boolean(),
   masterVolumeDb: z.number(),
   lastEval: z.string().nullable(),
   activeEngine: engineIdSchema,
+  /** The active engine's performance block and the transpose (50.9). */
+  perform: performStateSchema,
+  /** The clock's status when the state was read (50.9); the window follows the `clock` event. */
+  clock: clockStatusSchema,
 })
 export type AppState = z.infer<typeof appStateSchema>
 
@@ -92,3 +170,47 @@ export const setParamsParamsSchema = z.object({
 export const postLogParamsSchema = z.object({
   lines: z.number().int().min(1).max(2000).optional(),
 })
+
+/** A perform `set` (see performParamsSchema). */
+export const performSetSchema = z
+  .strictObject({
+    action: z.literal('set'),
+    engine: engineIdSchema.exactOptional(),
+    performance: performancePatchSchema.exactOptional(),
+    transpose: transposeSchema.exactOptional(),
+  })
+  .refine(
+    (set) =>
+      (set.performance !== undefined && Object.keys(set.performance).length > 0) ||
+      set.transpose !== undefined,
+    'a perform set must change something: a non-empty performance or a transpose',
+  )
+export type PerformSet = z.infer<typeof performSetSchema>
+
+/**
+ * The `perform` method (50.7): `get` an engine's block (default: the active
+ * engine's) with the transpose, or `set` part of it — the same partial patch
+ * a preset's block takes, plus the global transpose. A set is checked whole
+ * before anything changes, and must change something.
+ */
+export const performParamsSchema = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.literal('get'), engine: engineIdSchema.exactOptional() }),
+  performSetSchema,
+])
+export type PerformParams = z.infer<typeof performParamsSchema>
+
+/**
+ * The `clock` method (50.7): `get` its status, `set` the internal tempo
+ * (20-300) and the source, or `tap` the tempo (46.3). A set must change something.
+ */
+export const clockParamsSchema = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.literal('get') }),
+  z
+    .strictObject({ action: z.literal('set'), ...clockSettingsPatchSchema.shape })
+    .refine(
+      (set) => set.bpm !== undefined || set.source !== undefined,
+      'a clock set needs bpm or source',
+    ),
+  z.strictObject({ action: z.literal('tap') }),
+])
+export type ClockParams = z.infer<typeof clockParamsSchema>

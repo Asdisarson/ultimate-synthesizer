@@ -1,3 +1,4 @@
+import { splitBundle } from '../osc/encode.js'
 import {
   type DecodedMessage,
   type DecodedPacket,
@@ -59,6 +60,26 @@ export function parseMeter(msg: DecodedMessage): MeterFrame {
     rms.push(values[i + 1] as number)
   }
   return { peaks, rms }
+}
+
+/** `/s_new def nodeId addAction target [name value …]` — the one encoding, immediate or bundled. */
+export function sNewMessage(
+  def: string,
+  nodeId: number,
+  addAction: number,
+  targetId: number,
+  params: Readonly<Record<string, number>> = {},
+): OscMessage {
+  const args: (string | number)[] = [def, nodeId, addAction, targetId]
+  for (const [key, value] of Object.entries(params)) args.push(key, value)
+  return { address: '/s_new', args }
+}
+
+/** `/n_set nodeId [name value …]` — the one encoding, immediate or bundled. */
+export function nSetMessage(nodeId: number, params: Readonly<Record<string, number>>): OscMessage {
+  const args: (string | number)[] = [nodeId]
+  for (const [key, value] of Object.entries(params)) args.push(key, value)
+  return { address: '/n_set', args }
 }
 
 export const ADD_TO_HEAD = 0
@@ -136,6 +157,20 @@ export class ScServer extends TypedEmitter<ScServerEvents> {
   send(msg: OscMessage): void {
     if (this.#disposed) return
     this.udp.send(msg, this.target)
+  }
+
+  /**
+   * Send `messages` as an OSC bundle that scsynth runs at `timetag` (NTP; a
+   * past one runs at the next block). Over MAX_BUNDLE_DATAGRAM it goes out as
+   * several datagrams split at message boundaries, all at the same timetag —
+   * scsynth runs equal timetags in arrival order. Returns the datagrams sent
+   * (0 once disposed). Fire-and-forget: a scheduled bundle cannot be recalled.
+   */
+  sendBundle(timetag: bigint, messages: readonly OscMessage[]): number {
+    if (this.#disposed) return 0
+    const bundles = splitBundle(timetag, messages)
+    for (const bundle of bundles) this.udp.send(bundle, this.target)
+    return bundles.length
   }
 
   /** Send a message and await the reply at `replyAddress` (optionally filtered). */
@@ -303,19 +338,11 @@ export class ScServer extends TypedEmitter<ScServerEvents> {
     targetId: number,
     params: Record<string, number> = {},
   ): void {
-    const args: (string | number)[] = [def, nodeId, addAction, targetId]
-    for (const [key, value] of Object.entries(params)) {
-      args.push(key, value)
-    }
-    this.send({ address: '/s_new', args })
+    this.send(sNewMessage(def, nodeId, addAction, targetId, params))
   }
 
   nSet(nodeId: number, params: Record<string, number>): void {
-    const args: (string | number)[] = [nodeId]
-    for (const [key, value] of Object.entries(params)) {
-      args.push(key, value)
-    }
-    this.send({ address: '/n_set', args })
+    this.send(nSetMessage(nodeId, params))
   }
 
   nFree(nodeId: number): void {

@@ -23,7 +23,12 @@ export {
   type SoundFileInfo,
   SoundFileProbeError,
 } from './audio/sound-file.js'
-export { analyzeSpectrum, type SpectralSummary, type SpectrumOptions } from './audio/spectrum.js'
+export {
+  analyzeSpectrum,
+  envelopeOnsets,
+  type SpectralSummary,
+  type SpectrumOptions,
+} from './audio/spectrum.js'
 export { decodeWav, encodeWav16, sineWav, type WavData } from './audio/wav.js'
 export {
   type ControlLockfile,
@@ -41,6 +46,7 @@ export {
 } from './engines/capture.js'
 export { KNOB_WINDOW_MS, ParamCoalescer } from './engines/param-coalescer.js'
 export {
+  ARP_SOURCE,
   type EngineInstaller,
   EngineRack,
   type EngineRackEvents,
@@ -112,8 +118,10 @@ export {
   encodeBundle,
   encodeMessage,
   encodePacket,
+  MAX_BUNDLE_DATAGRAM,
   MAX_UDP_PACKET,
   OscSizeError,
+  splitBundle,
 } from './osc/encode.js'
 export { ntpTimetag, ntpToUnixMs } from './osc/timetag.js'
 export {
@@ -134,6 +142,30 @@ export {
 } from './osc/types.js'
 export { OscDecodeError, OscUdpPort } from './osc/udp.js'
 export {
+  ARP_START_LEAD_MS,
+  ARP_TICK_MS,
+  Arpeggiator,
+  type ArpeggiatorOptions,
+  type ArpPlayer,
+} from './perform/arp.js'
+export {
+  type Clock,
+  type ClockStep,
+  type ClockTimers,
+  mainClockNow,
+  PerformanceClock,
+  type PerformanceClockOptions,
+} from './perform/clock.js'
+export {
+  type BundlePort,
+  LOOKAHEAD_MS,
+  MAX_SCHEDULED_BUNDLES,
+  type ScheduledBundle,
+  Scheduler,
+  type SchedulerOptions,
+  wallClockMs,
+} from './perform/scheduler.js'
+export {
   BlockAllocator,
   BUFNUM_BASE,
   BUFNUM_MAX,
@@ -152,10 +184,12 @@ export {
   type BufferInfo,
   DEFAULT_GROUP,
   type MeterFrame,
+  nSetMessage,
   parseMeter,
   parseStatusReply,
   ScServer,
   type ServerStatus,
+  sNewMessage,
 } from './server/sc-server.js'
 export {
   SCOPE_POLL_MS,

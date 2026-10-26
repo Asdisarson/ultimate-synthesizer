@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { engineCommandSchema, splitEngineParams } from './commands.js'
+import { ARP_SOURCE, engineCommandSchema, splitEngineParams } from './commands.js'
 
 const note = (start: number, duration: number) => ({ note: 60, start, duration })
 
@@ -74,6 +74,30 @@ describe('engineCommandSchema', () => {
 
   it.each(invalid)('rejects %s', (_, command) => {
     expect(engineCommandSchema.safeParse(command).success).toBe(false)
+  })
+
+  describe(`the arp's own source (${ARP_SOURCE}) is reserved: no input sends notes or a pedal as it`, () => {
+    const spoofed: Array<[string, Record<string, unknown>]> = [
+      ['noteOn', { op: 'noteOn', note: 60, velocity: 100, source: ARP_SOURCE }],
+      ['noteOff', { op: 'noteOff', note: 60, source: ARP_SOURCE }],
+      ['releaseSource', { op: 'releaseSource', source: ARP_SOURCE }],
+      ['sustain', { op: 'sustain', on: true, source: ARP_SOURCE }],
+    ]
+
+    it.each(spoofed)('rejects a %s from it, saying why', (_, command) => {
+      const parsed = engineCommandSchema.safeParse(command)
+      expect(parsed.success).toBe(false)
+      expect(parsed.error?.issues[0]?.message).toMatch(/reserved for the arp/)
+    })
+
+    it.each(['midi:arp', 'arpeggio', 'ARP'])(
+      'still accepts a source that only looks like it (%s)',
+      (source) => {
+        expect(
+          engineCommandSchema.safeParse({ op: 'noteOn', note: 60, velocity: 100, source }).success,
+        ).toBe(true)
+      },
+    )
   })
 
   it('accepts 128 notes with the last ending at exactly 30 s', () => {

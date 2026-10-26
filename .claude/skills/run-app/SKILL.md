@@ -27,7 +27,10 @@ auto-boot also spawn the real, built MCP server over stdio, pointed at the insta
 relays in app mode (`scripts/app-smoke-mcp.mjs`, #25). With SC off, `synth_select_engine fm`
 moves the rail and the panel, `synth_set_params` `fm.index` shows on the Index knob, and
 `synth_presets list` answers from the app's store. With SC up, `synth_play_notes` holding C4
-lights its key while it plays and clears it after, and with `capture` it is heard. Every MCP
+lights its key while it plays and clears it after, and with `capture` it is heard; `synth_perform`
+turns the arp on (up, 1/8, 2 octaves) and the app's state carries the block, and `synth_note`
+holding C-E-G as live notes of the source `mcp` lights the arp's upper-octave C, E and G on the
+keyboard strip in turn, with nothing lit after `synth_note` `release` (#58). Every MCP
 clause first checks that `sc_status` says `mode: "app"`, and the MCP server must never make a
 headless run dir in the instance's dir:
 - **drive** (`USYN_NO_AUTOBOOT=1`): waits for the page, checks the instrument shell (7 rail
@@ -59,6 +62,14 @@ headless run dir in the instance's dir:
   The live display slot (`scripts/app-smoke-scope.mjs`, #38): at 1280×800 it is hidden and
   watches nothing on every engine; at 1600×1000 it shows (idle, "SuperCollider is off") on the
   engines without a sample and stays hidden on Sampler and Granular, with no panel scrolling.
+  The performance strip (`scripts/app-smoke-perform.mjs`, #60): a 32 px row over the keys, its
+  pills Voice, Scale, Chord, Arp, Transpose and Clock in that order; real clicks on the Arp label and its Latch tag toggle the arp and latch in main; a pill
+  opens its panel, one at a time, Esc closes it with focus back on the pill, and a press outside
+  closes one; `key KeyA` still plays with a panel open; with the strip, every engine panel fits
+  1280×800 and 1600×1000. In auto-boot, with the arp on (`sc:setArp`: up, 1/8, 2 octaves), typing
+  a C-E-G chord lights the upper octave's C, E and G on the keyboard strip in turn and nothing
+  once the keys are up (#56), and the strip's step dots move one on per arp step and go dark
+  after (#60).
   In auto-boot, a WS `playNotes` (the MCP's path) lights its keys and a pedal-held note shows
   outlined. Web MIDI (`scripts/app-smoke-midi.mjs`, #29): in drive, the real permission —
   `requestMIDIAccess({ sysex: false })` resolves, `{ sysex: true }` is refused and reads denied.
@@ -125,12 +136,24 @@ until the bar shows the button (Save as… exists only while the bar is idle) an
 not busy with the last action.
 
 So it needs SuperCollider installed. No sound is heard: auto-boot's notes play with the master
-at −90 dB. If the user's own app is running, the
+at −90 dB, except the MCP capture clause, which lifts it to −20 dB for its short recording. If the user's own app is running, the
 smoke checks that it still answers an authenticated `status` call and that its lockfile is
 untouched afterwards. A live pid alone doesn't count, because pids get reused. With no user app
 running, that clause is reported `NOT EXERCISED`; pass `-- --require-user-instance` to make that a
 failure. If anything hangs, the run fails at `USYN_SMOKE_DEADLINE_MS` (default 240 s) and is torn
 down.
+
+## MIDI clock probe
+
+`node scripts/midi-clock-probe.mjs [--seconds 60] [--input <name part>] [--follow] [--out <file.json>]`
+runs against a running, built app (launch a hermetic one with `app-instance.mjs`, best with
+`USYN_NO_AUTOBOOT=1`: it needs no SC) while a master, Logic Pro over an IAC bus (README, Playing),
+sends clock. Over CDP it listens beside the app on the page's own Web MIDI and logs every F8, FA,
+FB, FC and F2 with CoreMIDI's stamp: each second the tick rate, jitter and largest gap, at the end
+a JSON log (default `.run/midi-clock-probe-<time>.json`). `--follow` also switches the app's clock
+source to MIDI and records main's `clock` events, then sets the source back. It reads the fit
+from the built sc-core (`npm run build:libs`). Quit the app when done: its debug port is
+unauthenticated. #59 tunes the follower's constants with it.
 
 ## Interactive loop
 

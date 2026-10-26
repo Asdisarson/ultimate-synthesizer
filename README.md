@@ -16,7 +16,7 @@ the MCP boots its own headless SC session.
 |---|---|
 | `packages/sc-core` | The SC connection layer: sclang process supervision, OSC codec (hand-rolled), eval protocol, recording + WAV and spectral analysis, WS control protocol schemas. Also the engines (`src/engines/`): catalog, SynthDefs, the rack and its voice manager, sample import, and the store for engine state and presets |
 | `packages/mcp` | MCP server (stdio): the `sc_*`, `app_*` and `synth_*` tools (see MCP below) |
-| `packages/app` | Electron app, the instrument: a header (session and storage pills, Boot/Quit SC, Panic, master fader and meters, Code and Settings buttons), the engine rail, the engine panel (presets, knobs, envelope view, macro row), the display-only keyboard strip, a live scope slot on large windows, and the Code drawer (eval box and post window). The scope's label is the trace's true peak in whole dBFS, or "silent" once that rounds below −90 dBFS (`lib/scope-view.ts`, `scopeLabel`). A selected segment carries a 2 px accent underline, so its state doesn't rest on the fill's contrast alone (`styles/base.css`). Graphite dark with azure accents, system font, 1280×800 minimum. Main runs the WS control server the MCP connects to |
+| `packages/app` | Electron app, the instrument: a header (session and storage pills, Boot/Quit SC, Panic, master fader and meters, Code and Settings buttons), the engine rail, the engine panel (presets, knobs, envelope view, macro row), the performance strip, the display-only keyboard strip, a live scope slot on large windows, and the Code drawer (eval box and post window). The scope's label is the trace's true peak in whole dBFS, or "silent" once that rounds below −90 dBFS (`lib/scope-view.ts`, `scopeLabel`). A selected segment carries a 2 px accent underline, so its state doesn't rest on the fill's contrast alone (`styles/base.css`). Graphite dark with azure accents, system font, 1280×800 minimum. Main runs the WS control server the MCP connects to |
 
 ## Requirements
 
@@ -77,12 +77,23 @@ move.
 
 - **Voices.** At an engine's cap, a new note steals the oldest released voice first, then the
   oldest pedal-sustained one, then the oldest held one. The stolen voice gets a 20 ms forced
-  release (`engines/voice-manager.ts`). Knob changes reach scsynth as at most one merged
+  release (`engines/voice-manager.ts`). A chord (chord mode) spawns lowest note first; one wider
+  than the cap plays its lowest notes and never steals its own voices. Mono and legato play one
+  voice, so the cap and stealing don't apply. Knob changes reach scsynth as at most one merged
   `/n_set` per 16 ms (`engines/param-coalescer.ts`). Panic (`sc_stop_all`) is a CmdPeriod;
   voices leave the rack only on their `/n_end`. Every CmdPeriod (Panic, or a `CmdPeriod.run`
   in eval'd code) rebuilds the node tree, and on that rebuild (the session's `master` event)
   every sustain pedal comes up (`engines/rack.ts`). The `allNotesOff` command releases every
   voice and lifts every pedal too.
+- **Performance block.** Every preset, factory or user, carries the engine's performance
+  settings: voice mode, glide, scale lock, chord mode and arp (see Playing, The performance layer;
+  `engines/perform/schema.ts`). A preset load applies its block, Save writes it, Init resets it
+  to the defaults (poly, no glide, chromatic, no chord, arp off), and a change marks the preset
+  dirty like a knob. Each engine keeps the block it last had, so switching engines applies the
+  new engine's own. A preset without a block plays the defaults. Four factory presets carry one
+  (`catalog.ts`): Acid Bass (arp `up`, 1/16, 1 octave, gate 50 %), Digital Pluck (arp `upDown`,
+  1/16, 2 octaves), Shimmer Choir (triad, spread 1) and Stutter (arp `random`, 1/32, 1 octave).
+  Tempo, clock source and transpose are global and never in a preset.
 - **Wavetables.** Node builds 8 single-cycle tables in server buffers (`/b_gen sine1`) once
   per scsynth: sine, triangle, sine+2nd, saw8, square32, saw32, formant, equal24. That is
   their order by brightness (spectral centroid), so brightness rises with `position`
@@ -146,6 +157,14 @@ labels each key with what your layout types there.
 - **The keyboard strip is display-only**, C2–C7. It lights the notes from every source (held
   notes filled, pedal-sustained ones outlined), shows arrows for lit notes past either end,
   and shows the MIDI input. Clicking or dragging on it plays nothing.
+- **The performance strip** sits over the keyboard strip (#60): one row of pills that read the
+  active engine's performance block (Voice, Scale, Chord, Arp), the transpose and the clock.
+  A pill opens its controls in a panel above the row, one panel at a time; Esc or a click
+  outside closes it. The Arp pill is split: its label turns the arp on and off and its Latch tag
+  toggles latch in one click, while the value opens the panel. Its dots light one per arp step,
+  and the Clock pill's dot flashes on each beat (frozen, in amber, when MIDI clock is lost).
+  Nothing on it takes letters, so the keys keep playing with a panel open. Every change goes
+  through main, like `synth_perform` and `synth_clock`, so the strip and the MCP mirror each other.
 
 ### Web MIDI
 
@@ -166,6 +185,88 @@ in `settings.json`. Inputs can be plugged in and out while the app runs.
   `requestMIDIAccess` call, `{ sysex: false }` included, reaches the permission handler as
   `midiSysex`, so MIDI could only be granted together with SysEx.
 
+### The performance layer
+
+Every live note, a typed key, a MIDI note or an MCP `synth_note`, passes the note pipeline on
+its way to the active engine's voices: transpose → scale lock → chord mode → arp → voice mode
+and glide (`rack.ts` `noteOn`; the pure stages are in `packages/sc-core/src/engines/perform/`,
+the arp and the clock at run time in `packages/sc-core/src/perform/`). A phrase
+(`synth_play_notes`) plays as written and passes none of it. Everything but transpose and the
+clock belongs to the active engine's preset, its performance block (see Engines). The
+performance strip and `synth_perform` change it, and the clock pill and `synth_clock` change the
+clock.
+
+| Stage | Does |
+|---|---|
+| Transpose | shifts every live note by whole semitones, ±24, in every engine. Global (`state.json`), never in a preset; the typing octave is a separate, typing-only offset (`engines/perform/pipeline.ts`) |
+| Scale lock | a root (C–B) and a scale: major, natural, harmonic and melodic minor, dorian, phrygian, lydian, mixolydian, locrian, major and minor pentatonic, blues, whole tone, diminished, or a user scale of twelve toggles; chromatic is scale lock off. Every scale is a 12-bit mask from the root underneath. An out-of-scale note snaps **down** to the nearest scale note (`engines/perform/scale.ts`) |
+| Chord mode | one key sounds a voicing: none, octave, fifth, triad, seventh, ninth, sus2, sus4, add9, stacked fourths, or a user shape of up to six offsets (±24; the pressed note sounds only if 0 is one of them). With a scale set, shapes count scale degrees (a triad on D in C major is D F A, on B it is diminished); under chromatic they are fixed semitones. Spread (0–3) lifts every other note (the 2nd, 4th…) that many octaves. Every chord note takes the key's velocity, the chord spawns lowest note first, and one key-up releases all of it. Poly only: in mono and legato the key plays alone (`engines/perform/chord.ts`) |
+| Arp | turns the held keys into steps on the clock (below) |
+| Voice mode, glide | poly, mono or legato, and a glide time of 0–2 s (below) |
+
+A key the pipeline moves outside MIDI 0–127 sounds nothing, and a chord note out there is
+dropped.
+
+- **Voice modes** (`engines/voice-manager.ts`). Poly is a voice per note up to the engine's
+  cap (see Engines, Voices). Mono and legato play one voice per engine, last-note priority over
+  the keys held on every source at once: releasing the sounding key returns to the last key
+  still held. Mono restarts the envelope on every pitch change, returns included. Legato retunes
+  the sounding voice and restarts only from silence. The sustain pedal keeps the voice after its
+  key is released, but a pedalled key is never returned to. Changing the mode releases the
+  engine's keyed voices.
+- **Glide** is constant time, linear in semitones, and bend is never lagged (`GLIDE_LAG` in
+  `engines/synthdefs.ts`). In poly each new voice glides from the engine's last note; in legato
+  the sounding voice glides to the new one. Every engine glides, the physical models included.
+- **Arp** (`perform/arp.ts`; the step generator is `engines/perform/arp.ts`). One arp steps
+  over the held set: the keys every source holds, after chord expansion, in press order. Modes:
+  `up`, `down`, `upDown` and `downUp` (the turnaround notes don't repeat), `asPlayed`, `random`
+  (any held note each step) and `chord` (every held note each step). Octaves 1–4 shift the whole
+  set up an octave per pass; notes above MIDI 127 are dropped. The rate is one of 18 divisions,
+  1/1 to 1/32, each straight, triplet (`t`) or dotted (`d`). Gate is 5–100 % of a step, never
+  more, and swing (50–75 %) delays every second step. Each step plays at the velocity of the key
+  it came from. Steps are voices of their own source, `arp`, so a key-up never cuts a sounding
+  step: it ends by its gate. Mono restarts a voice per step (a chord step sounds its top note);
+  legato retunes one voice per step with glide and ignores the gate. An engine switch keeps the
+  set: the arp plays the new engine from its next step, and the old engine's step ends by its
+  gate.
+- **Latch.** With latch on, letting go of every key keeps the set stepping. A new key replaces
+  the set when no key is held and joins it when one is. The sustain pedal never keeps a key in
+  the set; it sustains each step's note-off instead. A latched set survives a window blur, a
+  hidden page and a MIDI unplug. Latch off releases the keys no longer held at once; turning the
+  arp off, `allNotesOff`, Panic and a renderer crash clear the set and stop the arp.
+- **Clock** (`perform/clock.ts`, `engines/perform/tempo.ts`, `engines/perform/follower.ts`). The
+  one tempo the arp steps on, global and saved in `state.json`. **Internal**: 20–300 BPM at
+  0.1, and Tap (the average of the last 4 taps; a 2 s pause starts over). The internal clock
+  always runs: the first note after silence starts a step at once and puts beat 0 there, and
+  later keys join on that grid. **MIDI in** follows a MIDI clock master: timing clock (F8, 24 a
+  beat), Start (FA), Continue (FB) and Stop (FC); Song Position (F2) is ignored
+  (`input/midi-clock.ts`). It listens on the input the strip's MIDI indicator picked, or, with
+  none picked, the first input that ticks, until that one is lost. The Clock pill's tag reads
+  MIDI waiting until ticks arrive, then MIDI locked, and the tempo is the master's. Start and Continue put beat 0 at their first tick, and new notes start on the
+  next step of the master's grid. Stop pauses the arp until Start or Continue. No tick for
+  max(100 ms, 2.5 ticks) is a lost clock: it holds the last tempo and keeps running, the tag reads
+  MIDI lost and the beat dot freezes in amber, and it locks again when ticks come back. It never falls
+  back to internal by itself. The source is never picked automatically: a controller that sends
+  clock can't take over the tempo. Headless, the MCP has the internal clock only.
+
+#### MIDI clock from Logic Pro over IAC
+
+1. Audio MIDI Setup → Window → Show MIDI Studio → IAC Driver: tick "Device is online" (one bus
+   is enough).
+2. Logic Pro → Project Settings → Synchronization → MIDI: turn on Clock for that IAC bus.
+3. In the app, open the Clock pill and pick **MIDI in**; pick the IAC bus in the strip's MIDI
+   indicator if other inputs send clock too. The tag reads MIDI waiting.
+4. Play in Logic: the tag follows Logic's tempo and the arp steps on Logic's grid; Stop pauses
+   the arp.
+
+The page follows the ticks itself, where CoreMIDI's timestamps are: a least-squares fit of tick
+time over the last 24 ticks (`FIT_WINDOW`), sent to main as tempo, phase and transport at most
+about ten times a second (`CLOCK_SEND_INTERVAL_MS`), never tick by tick. Main maps the page's
+time onto its own with a clock-offset handshake each time the source becomes MIDI. The fit
+window and the loss timeout are provisional until the Logic-over-IAC probe (#59) tunes them;
+`scripts/midi-clock-probe.mjs` logs what a master puts on the wire against a running, built app
+(see the `run-app` skill).
+
 ## Where state lives
 
 Everything is under `~/Library/Application Support/ultimate-synthesizer/`, or under
@@ -175,8 +276,8 @@ ephemeral control port (`packages/app/src/main/app-paths.ts`, `packages/mcp/src/
 
 | Path | What |
 |---|---|
-| `state.json` | the active engine, and each engine's last params, preset and sample. Shared by the app and headless MCP (`packages/sc-core/src/engines/store.ts`) |
-| `presets.json` | user presets. Factory presets live in the catalog, never on disk |
+| `state.json` | the active engine, each engine's last params, preset, sample and performance block, and the global clock (`bpm`, `source`) and `transpose`. Shared by the app and headless MCP (`packages/sc-core/src/engines/store.ts`) |
+| `presets.json` | user presets, each with its performance block. Factory presets live in the catalog, never on disk |
 | `settings.json` | app only: `autoBoot`, `midiInput`, `qwertyOctave` (`packages/app/src/main/settings-store.ts`) |
 | `run/` | the app's run dir: `control.json` (the lockfile, with the WS port and token), `session.lock`, `pids.json`, `bootstrap.scd`, `eval.scd`, `sclang_conf.yaml`, `sclang-home/` |
 | `run-mcp-<pid>/` | each headless MCP server's own run dir (#40). At startup an MCP server deletes the run dirs of MCP servers that are gone, after stopping the SC each one left running (`packages/mcp/src/run-dirs.ts`) |
@@ -184,6 +285,10 @@ ephemeral control port (`packages/app/src/main/app-paths.ts`, `packages/mcp/src/
 
 The port leases live outside that tree, in `~/Library/Caches/ultimate-synthesizer/port-leases`
 (see Architecture notes); `USYN_APP_SUPPORT_DIR` doesn't move them.
+
+A performance block is written only where it differs from the defaults, and `clock` and
+`transpose` only once they are set off theirs (120 BPM, internal, 0). Both files stay version
+1: a file from before the performance layer loads as it was.
 
 The stores write atomically, after a debounce, and flush on quit. A file that isn't JSON, or
 is of another version, is set aside as `<file>.corrupt-<ts>` (`util/json-file.ts`). When the
@@ -250,13 +355,31 @@ returns the analysis (peak/RMS dB, pitch, spectral summary). Claude hears what i
 | `synth_play_notes` | a timed phrase (note names, C4 = MIDI 60, or numbers; up to 128 notes within 30 s), optionally on `engine`; `capture: true` records and analyzes it | yes |
 | `synth_load_sample` | load a sound file into sampler or granular by absolute path; `null` goes back to `a11wlk01.wav` | yes |
 | `synth_presets` | `list`, `load`, `save`, `delete`, `init`; shared with the app's preset bar | never |
+| `synth_perform` | `get`, or `set` part of an engine's performance block (voice mode, glide, scale lock, chord, arp; the active engine or `engine`) and the global `transpose`; one bad field changes nothing | never |
+| `synth_clock` | `get` the clock (bpm, source, locked, running, sync), `set` the tempo (20–300) and source, `tap` | never |
+| `synth_note` | `on` / `off` live notes of the source `mcp` (names or numbers, up to 16), `release` every one the MCP holds | `on` does |
 
 The last column is headless mode. In app mode the app's SC is used: `sc_boot`, `sc_eval`,
 `sc_record` and `sc_play_and_capture` boot it if it is off (`InstrumentHost` in
 `packages/app/src/main/instrument-host.ts`). `synth_play_notes`, and `synth_load_sample` with a
 path, fail with "SuperCollider is not running" instead, and `sc_set_volume` sets the level the
 app applies at its next boot. The tools marked never work with SC off in both modes: engine
-choice, knobs and presets need no SC. Headless mode keeps engine state and user presets in the same `state.json` /
+choice, knobs and presets need no SC. `synth_note` `on` boots as `synth_play_notes` does.
+
+**The performance layer over the MCP** (#58). `synth_perform` reads and patches the preset's
+`performance` block field by field, the names the preset file uses; it marks the preset dirty,
+and in app mode the window follows it (the WS `perform` event). `synth_clock` is global, never
+in a preset. A phrase (`synth_play_notes`) plays as written; a live note (`synth_note`, like a
+key or MIDI) passes the note pipeline, so `synth_perform` with the arp on and a chord held with
+`synth_note` plays an arpeggio on the clock until `synth_note` `release` (or, latched, until the
+arp is turned off). Headless runs the same pipeline on the internal clock only: it has no MIDI
+input, so `synth_clock` refuses `source: 'midi'` there. In app mode a WS client that goes away
+releases the live notes it held, one note-off each, and lifts a pedal it left down; another
+client's notes on the same source ring on. The WS protocol is v3: `perform` and `clock` methods, the
+`perform` event, and `perform` and `clock` in the app state; the clock's per-beat event stays
+in the app.
+
+Headless mode keeps engine state and user presets in the same `state.json` /
 `presets.json` as the app; writes merge under the store's lock. `USYN_APP_SUPPORT_DIR` moves
 every dir the MCP server touches, as it does the app's. `npm run smoke` drives the headless
 side, every engine included (`scripts/e2e-smoke.mjs`). `npm run smoke:app` drives the app side
@@ -268,15 +391,18 @@ with the real, built MCP server (`scripts/app-smoke-mcp.mjs`).
    click **Boot SC**) and the session pill reads Ready.
 2. Play `A S D F` on the computer keyboard: the strip lights the keys and the meters move.
    `X` moves up an octave. Click another engine in the rail and play again.
-3. Open **Code**, click into the editor, type `{ SinOsc.ar(440, 0, 0.2) ! 2 }.play`, press
+3. Click the Arp pill's label on the performance strip and hold `A D G` (C, E, G): the notes
+   step up in turn on the clock, the Arp pill's dots follow, and the Clock pill's dot flashes on
+   each beat. Let go and the arp stops; click the label again to turn it off.
+4. Open **Code**, click into the editor, type `{ SinOsc.ar(440, 0, 0.2) ! 2 }.play`, press
    ⌘↩ and hear the tone. Esc, then play the keys again; Panic stops everything.
-4. With the app still running, open Claude Code in this repo and ask Claude to check
+5. With the app still running, open Claude Code in this repo and ask Claude to check
    `sc_status` (expect `mode: "app"`), select the FM engine, set `fm.index`, and play a
    chord with `synth_play_notes`. The rail, the Index knob and the strip follow, and the
    post window shows Claude's evals.
-5. Quit the app; `sc_status` now reports headless; `sc_play_and_capture` and
+6. Quit the app; `sc_status` now reports headless; `sc_play_and_capture` and
    `synth_play_notes` still work.
-6. After quitting everything: `pgrep -fl "sclang|scsynth"` shows nothing of yours.
+7. After quitting everything: `pgrep -fl "sclang|scsynth"` shows nothing of yours.
 
 ## Architecture notes
 
@@ -337,10 +463,50 @@ with the real, built MCP server (`scripts/app-smoke-mcp.mjs`).
   the first free block of 9 (8 tables and one guard bufnum that `VOsc` must never read;
   256–264 when nothing else has allocated yet), each sample load takes a fresh bufnum, and the
   scope ring takes one.
+- **Scheduled notes** (`sc-core/src/perform/scheduler.ts`, #54). Live notes go out the moment
+  they come, as plain messages, and so do phrases, which a Node-timer player runs
+  (`engines/capture.ts`). Clock-driven notes, the arp's steps (and later the P3 sequencer's), go
+  out as NTP-timetagged OSC bundles that scsynth plays at their timetag, `LOOKAHEAD_MS` (50 ms)
+  ahead: the measured 25 ms floor plus Node's jitter. The time base is wall time in ms,
+  `performance.timeOrigin + performance.now()` (`wallClockMs`, which the clock's `mainClockNow`
+  is), because scsynth's clock is wall time and `Date.now()` would quantize a timetag by up to
+  1 ms. A bundle can't be recalled, and a late one plays at once with nothing but a stdout `late`
+  line, so nothing is scheduled further ahead than the lookahead: a step or two in flight, and a
+  tempo change or stop takes effect at the next step not yet sent. A bundle over macOS's
+  9216-byte UDP ceiling (`MAX_UDP_PACKET`, `osc/encode.ts`) goes out as several at the same
+  timetag, and the scheduler keeps at most `MAX_SCHEDULED_BUNDLES` (1024) datagrams queued, under
+  scsynth's 2048. Timing is proven by onset-spacing tests on real SC
+  (`perform/scheduler.integration.test.ts`, `perform/arp.integration.test.ts`), never by watching
+  stdout.
+- **Pending voices** (`engines/voice-manager.ts`). A scheduled voice is `pending` from its
+  `/s_new` until its `/n_go`. A message to a node scsynth hasn't made yet fails ("Node not
+  found") and leaves the note stuck, so a release or steal of a pending voice is itself scheduled,
+  at or after its start. A scheduled note-on counts the cap at its start time. Every engine def
+  writes its bus with `OffsetOut.ar`, so a scheduled onset lands on its exact sample (`Out.ar` is
+  only block-accurate, up to 63 samples early).
+- **CmdPeriod and scheduled notes.** CmdPeriod's `/clearSched` drops every queued bundle, and a
+  voice whose `/s_new` it dropped never sends `/n_go` or `/n_end`. So sclang tells Node first: a
+  `CmdPeriod.add` sends `/usyn/cmdperiod [token, era]` before the `/clearSched`
+  (`lang/bootstrap.ts`), the session emits `cmdPeriod`, and the rack stops the arp without
+  sending anything and marks the voices spawned so far (`VoiceManager.cmdPeriod`). On the rebuilt
+  tree it forgets the marked ones that never started (`dropUnstarted`); one spawned after the mark
+  still plays. Panic in the app stops the arp before its CmdPeriod, so no step lands between the
+  `/clearSched` and the rebuild (`packages/app/src/main/instrument-host.ts`).
+- **The clock** (`sc-core/src/perform/clock.ts`, #55). In the app, main owns one clock
+  (`InstrumentHost`), the rack's arp steps on it, and its step times are on the scheduler's time
+  base, so nothing is converted. The renderer only follows MIDI clock and sends main the fit
+  (see Playing). Main sends the window a `clock` event at each beat and on any change; it stays
+  off the MCP broadcast, and the MCP reads the clock with `synth_clock`. `Clock` and `Scheduler`
+  are the seam the P3 sequencer will step on too.
 - **Engine SynthDefs** are a generated NamedControl preamble (one control per catalog
   param) plus a hand-written body; the session installs them in one eval after
   `/usyn/ready`, then `/sync`s from Node before it reports ready. Failures are listed by
-  name (`session.synthDefFailures`), not a boot timeout.
+  name (`session.synthDefFailures`), not a boot timeout. The preamble declares `glide` and
+  `glideFrom` before `freq` and hands the body `freq` already lagged (`GLIDE_LAG`): a `VarLag`
+  on the note number that starts at `glideFrom` when the rack sets one, the engine's last note.
+  It has to be a control, since a new synth reads its lag's start once, at its first block, after
+  every message of its bundle. A def must compile under 16 383 bytes (`MAX_SYNTHDEF_BYTES`;
+  `npm run smoke` prints each one's size).
 - **Ports:** scsynth scans from 57117 (57110 left for a user-launched SC IDE); sclang gets
   an explicit port from 57200+; local UDP is always ephemeral (never 57120 — that's
   sclang's own default port); the WS control server tries 47110 (a hermetic
@@ -623,13 +789,17 @@ carries only the linker's ad-hoc signature, scsynth ran that plugin's `load`.
 
 ## Roadmap
 
-**P2**, the seven engines and the instrument-first UI described above, is built on the
-integration branch `feat/seven-engines` (wayfinder map
-[#1](https://github.com/Asdisarson/ultimate-synthesizer/issues/1)). Its last ticket,
-[#33](https://github.com/Asdisarson/ultimate-synthesizer/issues/33), runs the consolidated
-`/ship` and opens the PR to `main`.
+**P2**, the seven engines and the instrument-first UI described above, is on `main` (wayfinder
+map [#1](https://github.com/Asdisarson/ultimate-synthesizer/issues/1), PR
+[#42](https://github.com/Asdisarson/ultimate-synthesizer/pull/42)). The **performance layer**
+(transpose, scale lock, chord mode, the arp, voice modes and glide, the clock, the performance
+strip and the MCP mirror) is built on the integration branch `feat/performance-layer` (wayfinder
+map [#43](https://github.com/Asdisarson/ultimate-synthesizer/issues/43)); a consolidated `/ship`
+and a PR to `main` end it, and the Logic-over-IAC probe
+([#59](https://github.com/Asdisarson/ultimate-synthesizer/issues/59)) tunes the MIDI clock
+follower.
 
-Next: **P3** step sequencer/groovebox (NTP-timetag scheduling) → **P4** modular patch editor
+Next: **P3** step sequencer/groovebox, on the same `Clock` and `Scheduler` the arp steps on → **P4** modular patch editor
 → **P5** live-code pane (CodeMirror; the Code drawer's editor is a plain text area today),
 plus workstation views (server dashboard, node tree, buffer manager) along the way. A live
 spectrum/scope landed in #38. It shows only when the window leaves room beside the panel

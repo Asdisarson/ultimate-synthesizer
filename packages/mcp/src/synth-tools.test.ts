@@ -1,8 +1,9 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
-import { EngineRack, type EngineResult } from '@usyn/sc-core'
-import type { EngineCommandInput } from '@usyn/sc-core/engines'
+import { EngineRack, type EngineResult, type PerformanceClock } from '@usyn/sc-core'
+import { DEFAULT_PERFORMANCE, type EngineCommandInput } from '@usyn/sc-core/engines'
+import { type ClockParams, clockStatus, type PerformParams } from '@usyn/sc-core/protocol'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Backend, EngineBackend } from './backend.js'
 import type { BackendManager } from './backend-manager.js'
@@ -15,7 +16,12 @@ import { registerTools } from './tools.js'
  * which need SC, answer from a stub instead.
  */
 let rack: EngineRack
-let backend: EngineBackend & { engine: ReturnType<typeof vi.fn>; boot: ReturnType<typeof vi.fn> }
+let backend: EngineBackend & {
+  engine: ReturnType<typeof vi.fn>
+  boot: ReturnType<typeof vi.fn>
+  perform: ReturnType<typeof vi.fn>
+  clock: ReturnType<typeof vi.fn>
+}
 let manager: {
   engineBackend: ReturnType<typeof vi.fn>
   resolve: ReturnType<typeof vi.fn>
@@ -43,6 +49,16 @@ beforeEach(async () => {
         }
       }
       return rack.execute(cmd)
+    }),
+    perform: vi.fn(async (params: PerformParams) => rack.perform(params)),
+    clock: vi.fn(async (params: ClockParams) => {
+      const clock = rack.clock as PerformanceClock
+      if (params.action === 'tap') return clockStatus(clock.tap())
+      if (params.action === 'set') {
+        const { action: _set, ...patch } = params
+        return clockStatus(clock.set(patch))
+      }
+      return clockStatus(clock.state())
     }),
   }
   appBackend = null
@@ -90,8 +106,11 @@ describe('the tool list', () => {
         'sc_set_volume',
         'sc_status',
         'sc_stop_all',
+        'synth_clock',
         'synth_list_engines',
         'synth_load_sample',
+        'synth_note',
+        'synth_perform',
         'synth_play_notes',
         'synth_presets',
         'synth_select_engine',
@@ -386,5 +405,174 @@ describe('paramBatches', () => {
       fm: { index: 1 },
       subtractive: { res: 0.5 },
     })
+  })
+})
+
+describe('synth_perform (#58, 50.7)', () => {
+  it('get: the active engine’s performance block and the transpose; never boots', async () => {
+    const { payload, isError } = await call('synth_perform', { action: 'get' })
+    expect(isError).toBe(false)
+    expect(payload).toEqual({
+      mode: 'headless',
+      engine: 'subtractive',
+      active: true,
+      performance: DEFAULT_PERFORMANCE,
+      transpose: 0,
+    })
+    expect(manager.engineBackend).toHaveBeenCalledWith({ ensure: false })
+    expect(backend.boot).not.toHaveBeenCalled()
+  })
+
+  it('set: a partial block on a named engine and the transpose, as the preset block names them', async () => {
+    const { payload } = await call('synth_perform', {
+      action: 'set',
+      engine: 'fm',
+      performance: {
+        arp: { on: true, mode: 'upDown', octaves: 2, division: '1/16t' },
+        scale: { root: 9, name: 'naturalMinor' },
+      },
+      transpose: -12,
+    })
+    expect(payload).toMatchObject({ mode: 'headless', engine: 'fm', active: false, transpose: -12 })
+    expect(payload.performance.arp).toMatchObject({ on: true, mode: 'upDown', octaves: 2 })
+    expect(rack.performance('fm').scale).toEqual({ root: 9, name: 'naturalMinor' })
+    expect(rack.transpose).toBe(-12)
+    expect(backend.perform).toHaveBeenCalledWith({
+      action: 'set',
+      engine: 'fm',
+      performance: {
+        arp: { on: true, mode: 'upDown', octaves: 2, division: '1/16t' },
+        scale: { root: 9, name: 'naturalMinor' },
+      },
+      transpose: -12,
+    })
+  })
+
+  it('a user scale by its mask, a user chord shape', async () => {
+    const { payload } = await call('synth_perform', {
+      action: 'set',
+      performance: {
+        scale: { root: 0, mask: 0b101010110101 },
+        chord: { shape: 'user', user: [0, 3, 7] },
+      },
+    })
+    expect(payload.performance.scale).toEqual({ root: 0, mask: 0b101010110101 })
+    expect(payload.performance.chord).toMatchObject({ shape: 'user', user: [0, 3, 7] })
+  })
+
+  it.each([
+    ['a set that changes nothing', { action: 'set' }],
+    ['an arp gate over 100 %', { action: 'set', performance: { arp: { gate: 1.5 } } }],
+    ['a division the clock lacks', { action: 'set', performance: { arp: { division: '1/64' } } }],
+    ['a transpose past ±24', { action: 'set', transpose: 36 }],
+  ])('refuses %s and changes nothing', async (_what, args) => {
+    const { isError } = await call('synth_perform', args)
+    expect(isError).toBe(true)
+    expect(rack.performance()).toEqual(DEFAULT_PERFORMANCE)
+    expect(rack.transpose).toBe(0)
+  })
+})
+
+describe('synth_clock (#58, 50.7)', () => {
+  it('get: tempo, source, lock and transport; never boots', async () => {
+    const { payload } = await call('synth_clock', { action: 'get' })
+    expect(payload).toEqual({
+      mode: 'headless',
+      bpm: 120,
+      source: 'internal',
+      locked: true,
+      running: true,
+      sync: 'internal',
+    })
+    expect(backend.boot).not.toHaveBeenCalled()
+  })
+
+  it('set: a tempo; tap: one tap of tap tempo', async () => {
+    expect((await call('synth_clock', { action: 'set', bpm: 132.5 })).payload.bpm).toBe(132.5)
+    await call('synth_clock', { action: 'tap' })
+    expect(backend.clock).toHaveBeenLastCalledWith({ action: 'tap' })
+  })
+
+  it.each([
+    ['a set that changes nothing', { action: 'set' }],
+    ['a tempo under 20 BPM', { action: 'set', bpm: 5 }],
+  ])('refuses %s', async (_what, args) => {
+    expect((await call('synth_clock', args)).isError).toBe(true)
+  })
+})
+
+describe('synth_note: live notes of the source mcp, through the note pipeline (#58, 50.8)', () => {
+  it('on: boots SC, then presses each note (names or numbers) as a live note', async () => {
+    const { payload } = await call('synth_note', {
+      action: 'on',
+      notes: ['C4', 'E4', 67],
+      velocity: 70,
+    })
+    expect(payload).toEqual({ mode: 'headless', action: 'on', notes: [60, 64, 67] })
+    expect(manager.engineBackend).toHaveBeenCalledWith({ ensure: true })
+    expect(backend.boot).toHaveBeenCalled()
+    expect(commands().filter((cmd) => cmd.op === 'noteOn')).toEqual([
+      { op: 'noteOn', note: 60, velocity: 70, source: 'mcp' },
+      { op: 'noteOn', note: 64, velocity: 70, source: 'mcp' },
+      { op: 'noteOn', note: 67, velocity: 70, source: 'mcp' },
+    ])
+  })
+
+  it('off: releases those notes, without booting', async () => {
+    await call('synth_note', { action: 'off', notes: ['C4'] })
+    expect(commands()).toEqual([{ op: 'noteOff', note: 60, source: 'mcp' }])
+    expect(manager.engineBackend).toHaveBeenCalledWith({ ensure: false })
+    expect(backend.boot).not.toHaveBeenCalled()
+  })
+
+  it('release: every note the MCP holds, without naming them', async () => {
+    await call('synth_note', { action: 'release' })
+    expect(commands()).toEqual([{ op: 'releaseSource', source: 'mcp' }])
+  })
+
+  it('on: a note refused mid-call lets go of the notes this call already pressed, and fails', async () => {
+    const real = backend.engine.getMockImplementation() as (cmd: EngineCommandInput) => unknown
+    backend.engine.mockImplementation(async (cmd: EngineCommandInput) => {
+      if (cmd.op === 'noteOn' && cmd.note === 64) throw new Error('engine refused 64')
+      return real(cmd)
+    })
+    const { isError, payload } = await call('synth_note', { action: 'on', notes: [60, 62, 64, 67] })
+    expect(isError).toBe(true)
+    expect(payload.error).toMatch(/engine refused 64/)
+    expect(payload.error).toMatch(/60, 62/)
+    expect(commands()).toEqual([
+      { op: 'noteOn', note: 60, velocity: 100, source: 'mcp' },
+      { op: 'noteOn', note: 62, velocity: 100, source: 'mcp' },
+      { op: 'noteOn', note: 64, velocity: 100, source: 'mcp' },
+      { op: 'noteOff', note: 60, source: 'mcp' },
+      { op: 'noteOff', note: 62, source: 'mcp' },
+    ])
+  })
+
+  it('off: a note refused mid-call still lets go of the rest, and names the ones that failed', async () => {
+    const real = backend.engine.getMockImplementation() as (cmd: EngineCommandInput) => unknown
+    backend.engine.mockImplementation(async (cmd: EngineCommandInput) => {
+      if (cmd.op === 'noteOff' && cmd.note === 62) throw new Error('engine refused 62')
+      return real(cmd)
+    })
+    const { isError, payload } = await call('synth_note', { action: 'off', notes: [60, 62, 64] })
+    expect(isError).toBe(true)
+    expect(payload.error).toMatch(/62/)
+    expect(payload.error).toMatch(/engine refused 62/)
+    expect(commands()).toEqual([
+      { op: 'noteOff', note: 60, source: 'mcp' },
+      { op: 'noteOff', note: 62, source: 'mcp' },
+      { op: 'noteOff', note: 64, source: 'mcp' },
+    ])
+  })
+
+  it.each([
+    ['on without notes', { action: 'on' }],
+    ['a note name it can’t read', { action: 'on', notes: ['H9'] }],
+    ['a velocity over 127', { action: 'on', notes: [60], velocity: 128 }],
+  ])('refuses %s before booting', async (_what, args) => {
+    expect((await call('synth_note', args)).isError).toBe(true)
+    expect(backend.boot).not.toHaveBeenCalled()
+    expect(commands()).toEqual([])
   })
 })

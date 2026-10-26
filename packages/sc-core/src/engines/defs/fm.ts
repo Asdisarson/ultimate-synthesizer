@@ -44,4 +44,4 @@ var indexShape = EnvGen.kr(Env.perc(0.001, modDecay));
 var depth = (index + (mod * 8)) * ((1 - indexEnv) + (indexEnv * indexShape));
 var modulator = SinOscFB.ar(pitch * ratio, feedback * 0.95);
 var carrier = LeakDC.ar(SinOsc.ar(pitch, (modulator * depth).wrap(-pi, pi)), 0.999);
-Out.ar(out, Pan2.ar(carrier * env * amp * level.dbamp, pan));`
+OffsetOut.ar(out, Pan2.ar(carrier * env * amp * level.dbamp, pan));`

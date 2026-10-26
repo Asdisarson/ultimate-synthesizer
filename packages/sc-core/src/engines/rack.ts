@@ -1,8 +1,12 @@
 import { basename } from 'node:path'
 import type { OscMessage } from '../osc/types.js'
+import { Arpeggiator } from '../perform/arp.js'
+import { type Clock, type ClockTimers, PerformanceClock } from '../perform/clock.js'
+import { Scheduler } from '../perform/scheduler.js'
+import { type PerformState, performParamsSchema } from '../protocol/control.js'
 import { BufnumAllocator } from '../server/allocators.js'
 import { engineGroupId } from '../server/layout.js'
-import { ADD_TO_TAIL, type BufferInfo } from '../server/sc-server.js'
+import { ADD_TO_TAIL, type BufferInfo, nSetMessage, sNewMessage } from '../server/sc-server.js'
 import type { RecordingResult, RecordOptions, ScSessionEvents, SessionState } from '../session.js'
 import { TypedEmitter } from '../util/typed-emitter.js'
 import {
@@ -23,8 +27,39 @@ import {
   synthDefFor,
   synthDefNames,
 } from './catalog.js'
-import { type EngineCommand, type EngineCommandInput, engineCommandSchema } from './commands.js'
+import {
+  ARP_SOURCE,
+  type EngineCommand,
+  type EngineCommandInput,
+  engineCommandSchema,
+} from './commands.js'
+
 import { ParamCoalescer } from './param-coalescer.js'
+import {
+  type ArpSettings,
+  type ArpSettingsPatch,
+  applyArpPatch,
+  arpSettingsPatchSchema,
+} from './perform/arp.js'
+import {
+  applyScaleChordPatch,
+  liveNotes,
+  type ScaleChordSettings,
+  type ScaleChordSettingsPatch,
+  scaleChordSettingsPatchSchema,
+  transposeSchema,
+} from './perform/pipeline.js'
+import {
+  applyPerformancePatch,
+  type PerformanceBlock,
+  type PerformancePatch,
+  performancePatchSchema,
+} from './perform/schema.js'
+import {
+  type VoiceModeSettings,
+  type VoiceModeSettingsPatch,
+  voiceModeSettingsPatchSchema,
+} from './perform/voice-mode.js'
 import type { PresetListing, PresetStatus } from './presets.js'
 import { type LoadedSample, SampleBank, type SampleBankOptions } from './sample-bank.js'
 import { DEFAULT_SAMPLE_PATH } from './samples.js'
@@ -37,6 +72,9 @@ import {
   VoiceRouter,
 } from './voice-manager.js'
 import { wavetableInstaller } from './wavetables.js'
+
+/** The synthetic source that owns the arp's step voices (47.5); see commands.ts. */
+export { ARP_SOURCE }
 
 /** A `playNotes` command as a sender writes it (velocity optional, default 100). */
 type PlayNotesCommand = Extract<EngineCommandInput, { op: 'playNotes' }>
@@ -85,6 +123,12 @@ export interface RackPort {
   ): void
   nSet(nodeId: number, params: Record<string, number>): void
   nFree(nodeId: number): void
+  /**
+   * An OSC bundle scsynth runs at `timetag` (NTP), split at the UDP ceiling
+   * into datagrams at the same timetag; returns how many went out. Scheduled
+   * notes (`scheduleNoteOn`) go this way, through perform/scheduler.ts.
+   */
+  sendBundle(timetag: bigint, messages: readonly OscMessage[]): number
   /** The node tree's `usyn-master`; null until the session knows it. */
   readonly masterNodeId: number | null
   record(opts: RecordOptions): Promise<RecordingResult>
@@ -160,6 +204,14 @@ export interface EngineRackOptions {
   readonly store?: EngineStore
   /** Sample loading (sample-bank.ts). */
   readonly samples?: SampleBankOptions
+  /**
+   * The clock the arp steps on, and whose time base the scheduler uses (#56):
+   * the owner's (the app's host clock, #55), which stays the owner's to
+   * dispose. Default: an internal clock of the rack's own, at 120 BPM.
+   */
+  readonly clock?: Clock
+  /** The arp's timers and `random` mode's draws (tests). */
+  readonly arp?: { readonly timers?: ClockTimers; readonly random?: () => number }
 }
 
 /** Everything the rack holds except its voices — what a UI mirrors. */
@@ -299,6 +351,20 @@ type InstallerStatus =
  * left off, and the `presets` op lists, loads, saves and deletes presets.
  * The wheels and the pedal are performance gestures and never persist.
  *
+ * The arp (#56): with the active engine's arp on, a live note passes the
+ * pipeline into the arp's held set (perform/arp.ts) instead of sounding, and
+ * the arp plays its steps as scheduled voices of the source `arp` on the
+ * active engine. A key-up, `releaseSource`, `allNotesOff`, a CmdPeriod and a
+ * generation's end reach it like any voice; `stopArp` clears a latched set.
+ *
+ * Scheduled notes (#54): `scheduleNoteOn`/`scheduleNoteOff` (the arp's, and
+ * later the sequencer's) go out as NTP-timetagged bundles that scsynth plays
+ * at their time (perform/scheduler.ts); live notes keep the immediate path. A
+ * scheduled voice is `pending` until its `/n_go`, and anything sent to it
+ * before then is scheduled at or after its start (voice-manager.ts). CmdPeriod
+ * clears scsynth's queue, so every `master` event forgets the voices that
+ * never started.
+ *
  * Voices end only by `/n_end` (Panic/CmdPeriod included). Releases go out the
  * moment they happen, however soon after the spawn: a note-off in the same
  * tick as its note-on (a tap, a 1 ms `playNotes` note) reaches scsynth before
@@ -326,6 +392,11 @@ type InstallerStatus =
  */
 export class EngineRack extends TypedEmitter<EngineRackEvents> {
   #port: RackPort | null = null
+  /** Scheduled notes' bundles to the attached session, on the clock's time base. */
+  #scheduler: Scheduler | null = null
+  readonly #clock: Clock
+  /** The clock the rack made for itself (no `clock` option): the rack disposes it. */
+  readonly #ownClock: PerformanceClock | null
   /** A ready scsynth generation the rack is playing on. */
   #live = false
   /** Bumped whenever a generation starts or ends — async work from an older one is dropped. */
@@ -336,6 +407,13 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   #params: Record<EngineId, Record<string, number>>
   #bend = 0
   #mod = 0
+  // Each engine's performance block (voice mode and glide, scale lock and
+  // chord, arp) and the global transpose live in the store (#57): it is the
+  // one copy, read on every note and step, written by every change.
+  /** Stops writing the clock's settings through to the store. */
+  #unsubscribeClock: () => void = () => {}
+  /** The one arp, over every source's keys, stepping the active engine (47.5, 47.6). */
+  readonly #arp: Arpeggiator
 
   readonly #store: EngineStore
   readonly #router: VoiceRouter
@@ -363,6 +441,9 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   constructor(opts: EngineRackOptions = {}) {
     super()
     this.#store = opts.store ?? EngineStore.inMemory()
+    // The rack's own clock (headless) starts at the stored tempo and source (50.5).
+    this.#ownClock = opts.clock ? null : new PerformanceClock({ settings: this.#store.clock() })
+    this.#clock = opts.clock ?? (this.#ownClock as PerformanceClock)
     this.#active = this.#store.activeEngine
     this.#params = Object.fromEntries(
       ENGINES.map((engine) => [engine.id, this.#store.params(engine.id)]),
@@ -371,6 +452,13 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       maxVoices: Object.fromEntries(ENGINES.map((engine) => [engine.id, engine.voiceCap])),
       nodeIds: opts.nodeIds,
     })
+    // Each engine's stored voice mode and glide, in the voice manager from the
+    // first note (no voices yet, so nothing to release). Nothing is written.
+    for (const engine of ENGINE_IDS) {
+      const { voiceMode, glide } = this.#store.performance(engine)
+      this.#router.setGlide(engine, glide)
+      this.#router.setVoiceMode(engine, voiceMode)
+    }
     this.#installers = opts.installers ?? [wavetableInstaller]
     this.#installedDefs = new Set(opts.synthDefs ?? engineSynthDefs().map((def) => def.name))
     // Every sample engine whose SynthDefs are installed gets a sample each generation.
@@ -389,6 +477,38 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       () => this.emit('voices', this.#voices()),
       RACK_EVENT_WINDOW_MS,
     )
+    this.#arp = new Arpeggiator({
+      clock: this.#clock,
+      ...opts.arp,
+      player: {
+        engine: () => this.#active,
+        settings: (engine) => this.#store.performance(engine as EngineId).arp,
+        voiceMode: (engine) => this.#store.performance(engine as EngineId).voiceMode,
+        stepOn: (engine, key, note, velocity, atMs) => {
+          const id = engine as EngineId
+          if (!this.#readyPort() || this.#unavailableReason(id)) return
+          this.#apply(this.#router.chordOn(id, ARP_SOURCE, key, [note], velocity, atMs))
+        },
+        stepOff: (engine, key, atMs) => {
+          this.#apply(this.#router.noteOff(ARP_SOURCE, key, engine, atMs))
+        },
+        releaseSteps: () => {
+          this.#apply(this.#router.releaseSource(ARP_SOURCE))
+        },
+      },
+    })
+    // A clock whose settings are ours to keep (the rack's own, or the app
+    // host's): every tempo or source change — set, tapped — lands in the store.
+    const clock = this.#clock
+    if (clock instanceof PerformanceClock) {
+      this.#unsubscribeClock = clock.onChange(() => {
+        const settings = clock.settings
+        const stored = this.#store.clock()
+        if (settings.bpm !== stored.bpm || settings.source !== stored.source) {
+          this.#store.setClock(settings)
+        }
+      })
+    }
   }
 
   /** Play on `port` from its next (or current) ready generation on; detaches any previous one. */
@@ -397,10 +517,14 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     if (this.#port === port) return
     this.detach()
     this.#port = port
+    // One time base (#55 follow-up): step times come from the clock, so the
+    // scheduler reads the clock's now, never a clock of its own.
+    this.#scheduler = new Scheduler(port, { now: () => this.#clock.now() })
     port.on('state', this.#onState)
     port.on('nodeEnd', this.#onNodeEnd)
     port.on('nodeGo', this.#onNodeGo)
     port.on('master', this.#onMaster)
+    port.on('cmdPeriod', this.#onCmdPeriod)
     if (port.state === 'ready') this.#startGeneration()
   }
 
@@ -421,12 +545,16 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     port.off('nodeEnd', this.#onNodeEnd)
     port.off('nodeGo', this.#onNodeGo)
     port.off('master', this.#onMaster)
+    port.off('cmdPeriod', this.#onCmdPeriod)
     // Before #endGeneration: #readyPort() needs the generation still live.
     const running = this.#readyPort()
+    // Its step voices are released with the rest, just below.
+    this.#arp.clear({ release: false })
     if (running) this.#apply(this.#router.releaseAll())
     const bufnums = this.#bufnums
     this.#endGeneration()
     this.#port = null
+    this.#scheduler = null
     if (running) freeBuffers(running, bufnums)
   }
 
@@ -434,6 +562,9 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     if (this.#disposed) return
     this.detach()
     this.#disposed = true
+    this.#unsubscribeClock()
+    this.#arp.dispose()
+    this.#ownClock?.dispose()
     this.#stateEvents.dispose()
     this.#voiceEvents.dispose()
     this.removeAllListeners()
@@ -441,6 +572,11 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
 
   snapshot(): RackSnapshot {
     return { ...this.#state(), voices: this.#voices() }
+  }
+
+  /** The clock the arp steps on (the owner's, or the rack's own). */
+  get clock(): Clock {
+    return this.#clock
   }
 
   /** The engine new notes play on — `snapshot().activeEngine` without building the snapshot. */
@@ -506,6 +642,9 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     getEngine(engine)
     this.#store.setActiveEngine(engine)
     this.#active = engine
+    // The arp plays the new engine from its next step (47.6), with its settings;
+    // the old engine's sounding step ends by its gate (#62).
+    this.#arp.engineSwitched()
     this.#stateEvents.request()
   }
 
@@ -559,15 +698,20 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         return this.#store.presets(engine)
       case 'load': {
         const previousSample = this.#store.samplePath(engine)
+        const before = this.#store.performance(engine)
         this.#store.loadPreset(engine, cmd.name)
         this.#takeStoredParams(engine)
+        this.#performanceChanged(engine, before)
         await this.#loadPresetSample(engine, previousSample, cmd.name)
         break
       }
-      case 'init':
+      case 'init': {
+        const before = this.#store.performance(engine)
         this.#store.loadInit(engine)
         this.#takeStoredParams(engine)
+        this.#performanceChanged(engine, before)
         break
+      }
       case 'save':
         this.#store.savePreset(engine, cmd.name)
         break
@@ -656,6 +800,164 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     }
   }
 
+  /** `engine`'s (default: the active one's) voice mode and glide. */
+  voiceModeSettings(engine: EngineId = this.#active): VoiceModeSettings {
+    getEngine(engine)
+    const { voiceMode, glide } = this.#store.performance(engine)
+    return { voiceMode, glide }
+  }
+
+  /**
+   * Change `engine`'s (default: the active one's) voice mode and glide (#49);
+   * works while SC is off. A patch the schema refuses throws and changes
+   * nothing. A mode change releases the engine's held and sustained voices; a
+   * glide change retunes the voices sounding (the `glide` control, on the
+   * engine group). Returns the settings now in force.
+   */
+  setVoiceModeSettings(
+    patch: VoiceModeSettingsPatch,
+    engine: EngineId = this.#active,
+  ): VoiceModeSettings {
+    getEngine(engine)
+    const change = voiceModeSettingsPatchSchema.parse(patch)
+    const before = this.#store.performance(engine)
+    this.#store.setPerformance(engine, { ...before, ...change })
+    this.#performanceChanged(engine, before)
+    return this.voiceModeSettings(engine)
+  }
+
+  /** `engine`'s (default: the active one's) scale lock and chord mode. */
+  scaleChordSettings(engine: EngineId = this.#active): ScaleChordSettings {
+    getEngine(engine)
+    const { scale, chord } = this.#store.performance(engine)
+    return { scale, chord }
+  }
+
+  /**
+   * Change `engine`'s (default: the active one's) scale lock and chord mode
+   * (#48); works while SC is off. A patch the schema refuses throws and
+   * changes nothing. Keys already held keep what they sound until their
+   * key-up, which still releases them (voices are owned by the pressed note).
+   * Returns the settings now in force.
+   */
+  setScaleChordSettings(
+    patch: ScaleChordSettingsPatch,
+    engine: EngineId = this.#active,
+  ): ScaleChordSettings {
+    getEngine(engine)
+    const change = scaleChordSettingsPatchSchema.parse(patch)
+    const before = this.#store.performance(engine)
+    this.#store.setPerformance(engine, { ...before, ...applyScaleChordPatch(before, change) })
+    this.#performanceChanged(engine, before)
+    return this.scaleChordSettings(engine)
+  }
+
+  /** `engine`'s (default: the active one's) arp settings. */
+  arpSettings(engine: EngineId = this.#active): ArpSettings {
+    getEngine(engine)
+    return this.#store.performance(engine).arp
+  }
+
+  /**
+   * Change `engine`'s (default: the active one's) arp settings (#56); works
+   * while SC is off. A patch the schema refuses throws and changes nothing.
+   * For the active engine: turning the arp off clears its set and releases
+   * its steps; latch off releases what no key holds (47.4); the rest takes
+   * effect at the next step. Returns the settings now in force.
+   */
+  setArpSettings(patch: ArpSettingsPatch, engine: EngineId = this.#active): ArpSettings {
+    getEngine(engine)
+    const change = arpSettingsPatchSchema.parse(patch)
+    const before = this.#store.performance(engine)
+    this.#store.setPerformance(engine, { ...before, arp: applyArpPatch(before.arp, change) })
+    this.#performanceChanged(engine, before)
+    return this.arpSettings(engine)
+  }
+
+  /** `engine`'s (default: the active one's) whole performance block, as its preset stores it. */
+  performance(engine: EngineId = this.#active): PerformanceBlock {
+    getEngine(engine)
+    return this.#store.performance(engine)
+  }
+
+  /**
+   * Patch `engine`'s (default: the active one's) whole performance block at
+   * once (#58: the MCP's `synth_perform`, 50.7): every slice the patch names,
+   * as one change. The patch is checked whole first, so one bad field changes
+   * nothing; works while SC is off. Returns the block now in force.
+   */
+  setPerformance(patch: PerformancePatch, engine: EngineId = this.#active): PerformanceBlock {
+    getEngine(engine)
+    const change = performancePatchSchema.parse(patch)
+    const before = this.#store.performance(engine)
+    this.#store.setPerformance(engine, applyPerformancePatch(before, change))
+    this.#performanceChanged(engine, before)
+    return this.performance(engine)
+  }
+
+  /**
+   * The perform request (50.7: the MCP's `synth_perform`, the WS and IPC
+   * `perform`), untrusted: `get` an engine's block (default: the active
+   * one's) with the global transpose, or `set` part of the block and the
+   * transpose. A set is checked whole first, so a bad field changes nothing.
+   * Answers with the engine's state after.
+   */
+  perform(params: unknown): PerformState {
+    const request = performParamsSchema.parse(params)
+    const engine = request.engine ?? this.#active
+    if (request.action === 'set') {
+      // The transpose first: the state event the block's change sends then carries both.
+      if (request.transpose !== undefined) this.setTranspose(request.transpose)
+      if (request.performance) this.setPerformance(request.performance, engine)
+    }
+    return { engine, performance: this.performance(engine), transpose: this.transpose }
+  }
+
+  /**
+   * `engine`'s performance block changed from `before` to what the store now
+   * holds (a setter, a preset load, Init): the voice manager takes the voice
+   * mode and glide (a mode change releases the engine's keyed voices, a glide
+   * change retunes the voices sounding); for the active engine, an arp turned
+   * off clears its set and releases its steps, any other change takes effect
+   * at the next step (latch off releases what no key holds, 47.4). The preset
+   * bar hears of it: the change may make the preset dirty (50.3).
+   */
+  #performanceChanged(engine: EngineId, before: PerformanceBlock): void {
+    const after = this.#store.performance(engine)
+    this.#router.setGlide(engine, after.glide)
+    if (after.glide !== before.glide) this.#retune(engine, { glide: after.glide })
+    this.#apply(this.#router.setVoiceMode(engine, after.voiceMode))
+    if (engine === this.#active) {
+      if (before.arp.on && !after.arp.on) this.#arp.clear()
+      else this.#arp.refresh()
+    }
+    this.#stateEvents.request()
+  }
+
+  /**
+   * Clear the arp's set, latched keys too, and stop it (47.6: the renderer
+   * that controls it is gone). Its step voices are released, unless `release`
+   * is false (a Panic about to free every node).
+   */
+  stopArp(opts: { readonly release?: boolean } = {}): void {
+    this.#arp.clear(opts)
+  }
+
+  /** The global transpose, in semitones. */
+  get transpose(): number {
+    return this.#store.transpose
+  }
+
+  /**
+   * Set the global transpose: whole semitones, ±24, the first stage of every
+   * live note in every engine (48.6); phrases play as written. A value out of
+   * range throws and changes nothing. Returns it.
+   */
+  setTranspose(semitones: number): number {
+    this.#store.setTranspose(transposeSchema.parse(semitones))
+    return this.#store.transpose
+  }
+
   /** Pitch wheel, normalized −1..1 (clamped); retunes the active engine's voices. */
   bend(value: number): void {
     this.#bend = clampFinite('bend', value, -1, 1)
@@ -676,18 +978,73 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#stateEvents.request()
   }
 
-  /** Start a note on the active engine. Returns the voice's node id, or null if nothing sounded. */
+  /**
+   * A live note (D3): `source` pressed key `note` on the active engine. It
+   * passes the note pipeline first — transpose, scale lock, then chord mode in
+   * poly (D4; mono and legato play the one note, 49.6) — and the key owns
+   * every voice it sounds. Returns the lowest voice's node id, or null if
+   * nothing sounded (SC off, or a key the pipeline moved out of MIDI 0–127).
+   */
   noteOn(note: number, velocity: number, source: string): number | null {
-    return this.#noteOn(this.#active, note, velocity, source)
+    const engine = this.#active
+    const performance = this.#store.performance(engine)
+    const notes = liveNotes(note, this.#store.transpose, performance, {
+      chord: performance.voiceMode === 'poly',
+    })
+    if (!performance.arp.on) return this.#noteOn(engine, note, velocity, source, undefined, notes)
+    // The arp (D4: after chord expansion): the key joins the held set; its
+    // steps are voices of their own (source `arp`), so nothing sounds now.
+    assertNote(note, velocity)
+    if (this.#readyPort() && !this.#unavailableReason(engine)) {
+      this.#arp.keyDown(
+        source,
+        note,
+        notes.map((sounding) => ({ note: sounding, velocity })),
+      )
+    }
+    return null
   }
 
-  /** Release `source`'s note in whichever engine holds it (held notes outlive a switch). */
+  /**
+   * Start a note on `engine` at `atMs` (wall-clock ms, `wallClockMs()`; schedule
+   * within LOOKAHEAD_MS of now): its `/s_new` goes out now in a bundle scsynth
+   * plays then, sample-exact. For the arp and other clock-driven players; live
+   * notes use `noteOn`. Returns the voice's node id, or null if nothing will sound.
+   */
+  scheduleNoteOn(
+    engine: EngineId,
+    note: number,
+    velocity: number,
+    source: string,
+    atMs: number,
+  ): number | null {
+    getEngine(engine)
+    assertTime(atMs)
+    return this.#noteOn(engine, note, velocity, source, atMs)
+  }
+
+  /**
+   * Release `source`'s note in `engine` at `atMs` (wall-clock ms) — at its
+   * start, if that is later and the voice has not started yet.
+   */
+  scheduleNoteOff(engine: EngineId, note: number, source: string, atMs: number): void {
+    getEngine(engine)
+    assertTime(atMs)
+    this.#apply(this.#router.noteOff(source, note, engine, atMs))
+  }
+
+  /**
+   * Release `source`'s note in whichever engine holds it (held notes outlive a
+   * switch), and take its key out of the arp's set — pedal or not (47.4).
+   */
   noteOff(note: number, source: string): void {
+    this.#arp.keyUp(source, note)
     this.#apply(this.#router.noteOff(source, note))
   }
 
   /** Release every note `source` holds, pedal or not (stuck-note safety), and lift its pedal. */
   releaseSource(source: string): void {
+    this.#arp.releaseSource(source)
     const pedalDown = this.#router.sustained
     this.#apply(this.#router.releaseSource(source))
     if (pedalDown !== this.#router.sustained) this.#stateEvents.request()
@@ -698,6 +1055,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
    * pedal: a source gone with its pedal down would sustain every later note.
    */
   allNotesOff(): void {
+    // The latched set too, and the arp stops (47.4).
+    this.#arp.clear()
     const pedalDown = this.#router.sustained
     this.#router.liftPedals()
     this.#apply(this.#router.releaseAll())
@@ -759,53 +1118,125 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     }
   }
 
-  #noteOn(engine: EngineId, note: number, velocity: number, source: string): number | null {
-    if (!Number.isInteger(note) || note < 0 || note > 127) {
-      throw new RangeError(`note ${note} is outside MIDI 0–127`)
-    }
-    if (!Number.isInteger(velocity) || velocity < 1 || velocity > 127) {
-      throw new RangeError(`velocity ${velocity} is outside 1–127`)
-    }
+  /** `notes`: what the key sounds (default: the key itself) — phrases and scheduled notes play as written. */
+  #noteOn(
+    engine: EngineId,
+    note: number,
+    velocity: number,
+    source: string,
+    atMs?: number,
+    notes: readonly number[] = [note],
+  ): number | null {
+    assertNote(note, velocity)
     if (!this.#readyPort() || this.#unavailableReason(engine)) return null
-    const intents = this.#router.noteOn(engine, source, note, velocity)
+    const intents = this.#router.chordOn(engine, source, note, notes, velocity, atMs)
     this.#apply(intents)
-    return intents.find((intent) => intent.type === 'spawn')?.nodeId ?? null
+    return intents.find((intent) => intent.type !== 'release')?.nodeId ?? null
   }
 
   /**
-   * Turn voice intents into `/s_new` / `/n_set gate` on the server, and report
-   * the voices — even with no intents, since a pedal-held note-off still turns
-   * a held voice into a sustained one.
+   * Turn voice intents into `/s_new` / `/n_set` on the server, and report the
+   * voices — even with no intents, since a pedal-held note-off still turns a
+   * held voice into a sustained one. Intents without a time go out at once;
+   * timed ones go out now as one bundle per time, in intent order.
+   *
+   * A retune (legato) is a `/n_set freq` on its own node, never the coalesced
+   * group path: it is a note, not a knob. A spawn with `glideFrom` sends that
+   * note's pitch as the `glideFrom` control, where the voice's glide starts
+   * (synthdefs.ts, GLIDE_LAG).
    */
   #apply(intents: readonly VoiceIntent[]): void {
     const port = this.#readyPort()
-    if (port) {
-      for (const intent of intents) {
-        if (intent.type === 'release') {
-          port.nSet(intent.nodeId, { gate: intent.gate })
-          continue
-        }
-        const engine = intent.engine as EngineId
-        const params = this.#params[engine]
-        port.sNew(
-          synthDefFor(getEngine(engine), params),
-          intent.nodeId,
-          ADD_TO_TAIL,
-          engineGroupId(engine),
-          {
-            ...params,
-            ...this.#voiceControls.get(engine),
-            ...this.#samples.controls(engine),
-            freq: midiToFreq(intent.note),
-            amp: velocityToAmp(intent.velocity),
-            bend: this.#bend,
-            mod: this.#mod,
-          },
-        )
+    const scheduler = this.#scheduler
+    try {
+      if (port && scheduler) this.#send(port, scheduler, intents)
+    } finally {
+      this.#voiceEvents.request()
+    }
+  }
+
+  /**
+   * #apply's sends. A bundle that cannot be scheduled (scsynth's queue full,
+   * MAX_SCHEDULED_BUNDLES; or a packet over the UDP ceiling — it is encoded
+   * whole before anything goes out) is rolled back (#54 review): its spawns
+   * are forgotten, as if never played; what it carried for voices already on
+   * the server (a release, a steal, a retune) goes out at once rather than
+   * never; what it carried for a voice still pending stays unsent (that voice
+   * is in scsynth's queue, which is full). The other bundles still go out;
+   * then the first error is thrown.
+   */
+  #send(port: RackPort, scheduler: Scheduler, intents: readonly VoiceIntent[]): void {
+    const bundles = new Map<number, { messages: OscMessage[]; intents: VoiceIntent[] }>()
+    const message = (
+      intent: Exclude<VoiceIntent, { type: 'spawn' }>,
+    ): [number, Record<string, number>] =>
+      intent.type === 'release'
+        ? [intent.nodeId, { gate: intent.gate }]
+        : [intent.nodeId, { freq: midiToFreq(intent.note) }]
+    for (const intent of intents) {
+      if (intent.type !== 'spawn') {
+        const [nodeId, params] = message(intent)
+        if (intent.at === undefined) port.nSet(nodeId, params)
+        else queue(bundles, intent.at, intent, nSetMessage(nodeId, params))
+        continue
+      }
+      const engine = intent.engine as EngineId
+      const def = synthDefFor(getEngine(engine), this.#params[engine])
+      const group = engineGroupId(engine)
+      const params = this.#spawnParams(engine, intent.note, intent.velocity, intent.glideFrom)
+      if (intent.at === undefined) {
+        port.sNew(def, intent.nodeId, ADD_TO_TAIL, group, params)
         this.#samples.voiceSpawned(engine, intent.nodeId)
+      } else {
+        queue(
+          bundles,
+          intent.at,
+          intent,
+          sNewMessage(def, intent.nodeId, ADD_TO_TAIL, group, params),
+        )
       }
     }
-    this.#voiceEvents.request()
+    let failure: unknown = null
+    for (const [at, bundle] of bundles) {
+      try {
+        scheduler.at(at, bundle.messages)
+      } catch (err) {
+        failure ??= err
+        for (const intent of bundle.intents) {
+          if (intent.type === 'spawn') this.#router.abandon(intent.nodeId)
+          else if (this.#router.started(intent.nodeId)) port.nSet(...message(intent))
+        }
+        continue
+      }
+      for (const intent of bundle.intents) {
+        if (intent.type === 'spawn')
+          this.#samples.voiceSpawned(intent.engine as EngineId, intent.nodeId)
+      }
+    }
+    if (failure !== null) throw failure
+  }
+
+  /**
+   * A new voice's controls: the engine's current params, its voice controls,
+   * pitch, amp, glide (from `glideFrom`'s pitch; 0 = from its own) and the wheels.
+   */
+  #spawnParams(
+    engine: EngineId,
+    note: number,
+    velocity: number,
+    glideFrom?: number,
+  ): Record<string, number> {
+    return {
+      ...this.#params[engine],
+      ...this.#voiceControls.get(engine),
+      ...this.#samples.controls(engine),
+      freq: midiToFreq(note),
+      amp: velocityToAmp(velocity),
+      glide: this.#store.performance(engine).glide,
+      glideFrom: glideFrom === undefined ? 0 : midiToFreq(glideFrom),
+      bend: this.#bend,
+      mod: this.#mod,
+    }
   }
 
   /** `/n_set` the engine group (coalesced to ≤ 60 Hz) — every voice in it retunes. */
@@ -840,15 +1271,42 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
 
   #onNodeGo = (nodeId: number): void => {
     this.#samples.nodeStarted(nodeId)
+    if (this.#router.nodeStarted(nodeId) !== null) {
+      this.#voiceEvents.request()
+      return
+    }
+    // A voice the last tree rebuild dropped started after all: end it (VoiceManager.reclaim).
+    const reclaimed = this.#router.reclaim(nodeId)
+    if (reclaimed.length > 0) this.#apply(reclaimed)
+  }
+
+  /** A CmdPeriod began: the voices scheduled so far are the ones its `/clearSched` drops (#54 review). */
+  #onCmdPeriod = (): void => {
+    // Panic stops the arp (47.4), sending nothing: CmdPeriod frees every node.
+    const arpHeld = this.#arp.holding
+    this.#arp.clear({ release: false })
+    this.#router.cmdPeriod()
+    if (arpHeld) console.error('[usyn] CmdPeriod: cleared the arp')
   }
 
   /**
    * The node tree was (re)built: at boot, and after every CmdPeriod — Panic
    * (the app's button, `sc_stop`) and any `CmdPeriod.run` an eval sends. CmdPeriod
    * freed every voice, so the pedals come up with nothing to release: a pedal
-   * left down would sustain every note after the Panic (#33 review, M1).
+   * left down would sustain every note after the Panic (#33 review, M1). Its
+   * `/clearSched` dropped every scheduled `/s_new` queued when it began, so
+   * those voices that never started are forgotten (no `/n_go` or `/n_end` will
+   * come for them) — but not one scheduled after it began (`cmdPeriod`), which
+   * still plays; the started ones leave on their `/n_end` as before (#54).
    */
   #onMaster = (): void => {
+    if (this.#router.dropUnstarted()) {
+      this.#voiceEvents.request()
+      const dropped = this.#router.droppedCount
+      console.error(
+        `[usyn] CmdPeriod: dropped ${dropped} unstarted voice${dropped === 1 ? '' : 's'}`,
+      )
+    }
     if (!this.#router.sustained) return
     this.#router.liftPedals()
     this.#stateEvents.request()
@@ -921,6 +1379,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   }
 
   #endGeneration(): void {
+    this.#arp.clear({ release: false })
     const wasLive = this.#live
     this.#live = false
     this.#generation += 1
@@ -1045,6 +1504,33 @@ function freeBuffers(port: RackPort, bufnums: BufnumAllocator): void {
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
+}
+
+/** Add `message` (for `intent`) to the bundle at `at`, keeping intent order. */
+function queue(
+  bundles: Map<number, { messages: OscMessage[]; intents: VoiceIntent[] }>,
+  at: number,
+  intent: VoiceIntent,
+  message: OscMessage,
+): void {
+  const bundle = bundles.get(at)
+  if (bundle) {
+    bundle.messages.push(message)
+    bundle.intents.push(intent)
+  } else bundles.set(at, { messages: [message], intents: [intent] })
+}
+
+function assertNote(note: number, velocity: number): void {
+  if (!Number.isInteger(note) || note < 0 || note > 127) {
+    throw new RangeError(`note ${note} is outside MIDI 0–127`)
+  }
+  if (!Number.isInteger(velocity) || velocity < 1 || velocity > 127) {
+    throw new RangeError(`velocity ${velocity} is outside 1–127`)
+  }
+}
+
+function assertTime(atMs: number): void {
+  if (!Number.isFinite(atMs)) throw new RangeError(`note time ${atMs} must be a finite number`)
 }
 
 function clampFinite(name: string, value: number, min: number, max: number): number {

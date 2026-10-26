@@ -4,12 +4,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OscMessage } from '../osc/types.js'
+import { PerformanceClock } from '../perform/clock.js'
 import { BufnumAllocator, MonotonicAllocator } from '../server/allocators.js'
 import { ENGINES_GROUP } from '../server/layout.js'
 import type { BufferInfo } from '../server/sc-server.js'
 import type { RecordingResult, ScSessionEvents, SessionState } from '../session.js'
 import { TypedEmitter } from '../util/typed-emitter.js'
 import { ENGINE_IDS, type EngineId } from './catalog.js'
+import { DEFAULT_PERFORMANCE, type PerformanceBlock } from './perform/schema.js'
 import { EngineRack, type EngineRackOptions, type RackPort, type RackState } from './rack.js'
 import { EngineStore, PRESETS_FILE, STATE_FILE } from './store.js'
 
@@ -36,6 +38,10 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
 
   nSet(nodeId: number, params: Record<string, number>): void {
     this.sent.push({ op: '/n_set', nodeId, params: { ...params } })
+  }
+
+  sendBundle(): number {
+    return 1
   }
 
   record(): Promise<RecordingResult> {
@@ -260,6 +266,8 @@ describe('EngineRack.execute presets', () => {
     vi.advanceTimersByTime(100)
     const retuned = Object.assign({}, ...port.groupSets('subtractive').map((s) => s.params))
     expect(retuned).toEqual(ACID_BASS)
+    // Acid Bass arpeggiates since #57 (50.4): with its arp off, the key sounds at once.
+    rack.setArpSettings({ on: false })
     rack.noteOn(45, 64, 'kbd')
     expect(port.spawns().at(-1)?.params).toMatchObject(ACID_BASS)
   })
@@ -475,5 +483,344 @@ describe('EngineRack state lists the user presets', () => {
     await first.dispose()
     const rack = makeRack({ store: await openStore() })
     expect(rack.snapshot().userPresets.fm).toEqual(['Kept'])
+  })
+})
+
+/** A stored block off every default the rack plays: mono with glide, D dorian, a triad, an arp. */
+const STORED: PerformanceBlock = {
+  voiceMode: 'mono',
+  glide: 0.3,
+  scale: { root: 2, name: 'dorian' },
+  chord: { shape: 'triad', spread: 0, user: [0] },
+  arp: { ...DEFAULT_PERFORMANCE.arp, on: true, mode: 'upDown', octaves: 2 },
+}
+
+/** Releases sent to single voices (a gate on a node that is not an engine group). */
+function voiceReleases(port: FakePort): number {
+  const groups = new Set(ENGINE_IDS.map((_, index) => ENGINES_GROUP + 1 + index))
+  return port.sent.filter((s) => s.op === '/n_set' && !groups.has(s.nodeId) && 'gate' in s.params)
+    .length
+}
+
+describe('the performance block is store-backed (#57, 50.3, 50.6)', () => {
+  it('the rack starts from the stored block and transpose, and opening it writes nothing', async () => {
+    const state = JSON.stringify({
+      version: 1,
+      activeEngine: 'subtractive',
+      engines: { subtractive: { params: {}, preset: null, performance: STORED } },
+      transpose: 5,
+    })
+    await writeFile(join(dir, STATE_FILE), state, 'utf8')
+    const store = await openStore()
+    const rack = makeRack({ store })
+    expect(rack.voiceModeSettings()).toEqual({ voiceMode: 'mono', glide: 0.3 })
+    expect(rack.scaleChordSettings()).toEqual({ scale: STORED.scale, chord: STORED.chord })
+    expect(rack.arpSettings()).toEqual(STORED.arp)
+    expect(rack.arpSettings('fm')).toEqual(DEFAULT_PERFORMANCE.arp)
+    expect(rack.transpose).toBe(5)
+    rack.dispose()
+    await store.dispose()
+    expect(await readFile(join(dir, STATE_FILE), 'utf8')).toBe(state)
+  })
+
+  it('a stored mono engine with glide plays mono, gliding, from the first note', async () => {
+    await writeFile(
+      join(dir, STATE_FILE),
+      JSON.stringify({
+        version: 1,
+        engines: {
+          subtractive: {
+            params: {},
+            preset: null,
+            performance: { ...DEFAULT_PERFORMANCE, voiceMode: 'mono', glide: 0.3 },
+          },
+        },
+      }),
+      'utf8',
+    )
+    const { rack, port } = playing({ store: await openStore() })
+    rack.noteOn(60, 100, 'kbd')
+    rack.noteOn(64, 100, 'kbd')
+    expect(port.spawns().map((spawn) => spawn.params.glide)).toEqual([0.3, 0.3])
+    // Mono: the second key force-releases the first voice.
+    expect(voiceReleases(port)).toBe(1)
+  })
+
+  it('every setter writes through to the store, and a change marks the preset dirty', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    await rack.execute({ op: 'presets', action: 'load', name: 'Warm Pad' })
+    expect(store.status('subtractive').dirty).toBe(false)
+    rack.setArpSettings({ on: true, division: '1/8' })
+    expect(store.performance('subtractive').arp).toMatchObject({ on: true, division: '1/8' })
+    expect(store.status('subtractive').dirty).toBe(true)
+    expect(rack.snapshot().presets.subtractive.dirty).toBe(true)
+    rack.setVoiceModeSettings({ voiceMode: 'legato', glide: 1 })
+    rack.setScaleChordSettings({
+      scale: { root: 9, name: 'naturalMinor' },
+      chord: { shape: 'fifth' },
+    })
+    expect(store.performance('subtractive')).toMatchObject({
+      voiceMode: 'legato',
+      glide: 1,
+      scale: { root: 9, name: 'naturalMinor' },
+      chord: { shape: 'fifth', spread: 0, user: [0] },
+    })
+    rack.setArpSettings({ gate: 0.3 }, 'fm')
+    expect(store.performance('fm').arp.gate).toBe(0.3)
+    rack.setTranspose(-12)
+    expect(store.transpose).toBe(-12)
+    await store.flush()
+    const disk = JSON.parse(await readFile(join(dir, STATE_FILE), 'utf8'))
+    expect(disk.transpose).toBe(-12)
+    expect(disk.engines.subtractive.performance.voiceMode).toBe('legato')
+  })
+
+  it('a refused patch changes nothing in the store', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    expect(() => rack.setArpSettings({ gate: 3 })).toThrow()
+    expect(() => rack.setTranspose(30)).toThrow()
+    expect(store.performance('subtractive')).toEqual(DEFAULT_PERFORMANCE)
+    expect(store.transpose).toBe(0)
+  })
+
+  it('an arp change sends a state event with the preset dirty', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    await rack.execute({ op: 'presets', action: 'load', name: 'Warm Pad' })
+    const next = new Promise<RackState>((resolve) => rack.once('state', resolve))
+    rack.setArpSettings({ on: true })
+    expect((await next).presets.subtractive.dirty).toBe(true)
+  })
+
+  it('saving writes the block into the preset and clears dirty; loading it brings the block back', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    rack.setVoiceModeSettings({ voiceMode: 'legato' })
+    rack.setArpSettings({ on: true, mode: 'random' })
+    await rack.execute({ op: 'presets', action: 'save', name: 'Wander' })
+    expect(store.status('subtractive')).toEqual({ name: 'Wander', factory: false, dirty: false })
+    rack.setArpSettings({ on: false })
+    rack.setVoiceModeSettings({ voiceMode: 'poly' })
+    await rack.execute({ op: 'presets', action: 'load', name: 'Wander' })
+    expect(rack.voiceModeSettings().voiceMode).toBe('legato')
+    expect(rack.arpSettings()).toMatchObject({ on: true, mode: 'random' })
+    await store.flush()
+    const disk = JSON.parse(await readFile(join(dir, PRESETS_FILE), 'utf8'))
+    expect(disk.user.subtractive[0].performance.arp).toMatchObject({ on: true, mode: 'random' })
+  })
+
+  it('loading a preset applies its block — voice mode and all; Init resets it to the defaults', async () => {
+    const store = await openStore()
+    const { rack, port } = playing({ store })
+    rack.setVoiceModeSettings({ voiceMode: 'mono', glide: 0.5 })
+    await rack.execute({ op: 'presets', action: 'load', name: 'Acid Bass' })
+    expect(rack.arpSettings()).toMatchObject({ on: true, mode: 'up', division: '1/16', octaves: 1 })
+    expect(rack.voiceModeSettings()).toEqual({ voiceMode: 'poly', glide: 0 })
+    await rack.execute({ op: 'presets', action: 'init' })
+    expect(rack.arpSettings()).toEqual(DEFAULT_PERFORMANCE.arp)
+    rack.setVoiceModeSettings({ voiceMode: 'mono' })
+    await rack.execute({ op: 'presets', action: 'init' })
+    expect(rack.voiceModeSettings().voiceMode).toBe('poly')
+    // Poly again in the voice manager too: two keys, no voice force-released.
+    const before = voiceReleases(port)
+    rack.noteOn(60, 100, 'kbd')
+    rack.noteOn(64, 100, 'kbd')
+    expect(voiceReleases(port)).toBe(before)
+  })
+
+  it('switching engines plays the new engine’s block (50.6)', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    await rack.execute({ op: 'presets', action: 'load', name: 'Acid Bass' })
+    await rack.execute({ op: 'presets', action: 'load', engine: 'additive', name: 'Shimmer Choir' })
+    rack.select('additive')
+    expect(rack.arpSettings().on).toBe(false)
+    expect(rack.scaleChordSettings().chord).toMatchObject({ shape: 'triad', spread: 1 })
+    rack.select('subtractive')
+    expect(rack.arpSettings().on).toBe(true)
+    expect(rack.scaleChordSettings().chord.shape).toBe('none')
+  })
+})
+
+describe('no stuck note when a preset load or an engine switch flips the arp (#57)', () => {
+  it('a key held through a load that turns the arp on is released at its key-up', async () => {
+    const store = await openStore()
+    const { rack } = playing({ store })
+    await rack.execute({ op: 'presets', action: 'load', name: 'Warm Pad' })
+    rack.noteOn(60, 100, 'kbd')
+    expect(
+      rack.snapshot().voices.filter((voice) => voice.state === 'held' || voice.state === 'pending'),
+    ).toHaveLength(1)
+    await rack.execute({ op: 'presets', action: 'load', name: 'Acid Bass' })
+    rack.noteOff(60, 'kbd')
+    expect(
+      rack.snapshot().voices.filter((voice) => voice.state === 'held' || voice.state === 'pending'),
+    ).toEqual([])
+  })
+
+  it('a key held into the arp, then a switch to an engine whose arp is off: its key-up leaves nothing held or stepping', async () => {
+    vi.useFakeTimers()
+    const store = await openStore()
+    const { rack } = playing({ store })
+    rack.setArpSettings({ on: true })
+    rack.noteOn(60, 100, 'kbd')
+    rack.select('fm')
+    rack.noteOff(60, 'kbd')
+    const spawned = rack.snapshot().voices.length
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(
+      rack.snapshot().voices.filter((voice) => voice.state === 'held' || voice.state === 'pending'),
+    ).toEqual([])
+    // Nothing steps on: no voice spawned after the key-up.
+    expect(rack.snapshot().voices.length).toBeLessThanOrEqual(spawned)
+  })
+})
+
+describe('the clock’s settings are store-backed (#57, 50.5)', () => {
+  it('the rack’s own clock starts at the stored tempo and source', async () => {
+    await writeFile(
+      join(dir, STATE_FILE),
+      JSON.stringify({ version: 1, clock: { bpm: 96.5, source: 'midi' } }),
+      'utf8',
+    )
+    const rack = makeRack({ store: await openStore() })
+    expect((rack.clock as PerformanceClock).settings).toEqual({ bpm: 96.5, source: 'midi' })
+  })
+
+  it('a tempo or source change, set or tapped, lands in the store', async () => {
+    const store = await openStore()
+    let now = 1000
+    const clock = new PerformanceClock({ now: () => now })
+    makeRack({ store, clock })
+    clock.set({ bpm: 133.3, source: 'internal' })
+    expect(store.clock()).toEqual({ bpm: 133.3, source: 'internal' })
+    clock.set({ source: 'midi' })
+    expect(store.clock()).toEqual({ bpm: 133.3, source: 'midi' })
+    clock.set({ source: 'internal' })
+    for (let tap = 0; tap < 4; tap++) {
+      clock.tap(now)
+      now += 400
+    }
+    expect(store.clock()).toEqual({ bpm: 150, source: 'internal' })
+    clock.dispose()
+  })
+})
+
+describe('the whole performance block, read and patched at once (#58, 50.7)', () => {
+  it('reads an engine’s block (default: the active one’s)', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    await rack.execute({ op: 'presets', action: 'load', name: 'Acid Bass' })
+    expect(rack.performance()).toEqual(store.performance('subtractive'))
+    expect(rack.performance().arp.on).toBe(true)
+    expect(rack.performance('fm')).toEqual(DEFAULT_PERFORMANCE)
+  })
+
+  it('applies a partial patch across every slice in one change, and marks the preset dirty', async () => {
+    const store = await openStore()
+    const { rack, port } = playing({ store })
+    await rack.execute({ op: 'presets', action: 'load', name: 'Warm Pad' })
+    const block = rack.setPerformance({
+      voiceMode: 'mono',
+      glide: 0.25,
+      scale: { root: 2, name: 'dorian' },
+      chord: { spread: 1 },
+      arp: { on: true, division: '1/8t' },
+    })
+    expect(block).toEqual({
+      voiceMode: 'mono',
+      glide: 0.25,
+      scale: { root: 2, name: 'dorian' },
+      chord: { ...DEFAULT_PERFORMANCE.chord, spread: 1 },
+      arp: { ...DEFAULT_PERFORMANCE.arp, on: true, division: '1/8t' },
+    })
+    expect(store.performance('subtractive')).toEqual(block)
+    expect(store.status('subtractive').dirty).toBe(true)
+    // The voice manager took the voice mode and glide: a note spawns gliding, in mono.
+    rack.setPerformance({ arp: { on: false } })
+    rack.noteOn(62, 100, 'kbd')
+    rack.noteOn(65, 100, 'kbd')
+    expect(port.spawns().map((spawn) => spawn.params.glide)).toEqual([0.25, 0.25])
+    expect(voiceReleases(port)).toBe(1)
+  })
+
+  it('patches a named engine, leaving the active one be', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    rack.setPerformance({ arp: { gate: 0.3 } }, 'fm')
+    expect(store.performance('fm').arp.gate).toBe(0.3)
+    expect(rack.performance()).toEqual(DEFAULT_PERFORMANCE)
+  })
+
+  it('a patch the schema refuses changes nothing, not even its valid fields', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    expect(() =>
+      rack.setPerformance({ voiceMode: 'legato', arp: { octaves: 9 } } as never),
+    ).toThrow()
+    expect(() => rack.setPerformance({ tempo: 120 } as never)).toThrow()
+    expect(store.performance('subtractive')).toEqual(DEFAULT_PERFORMANCE)
+  })
+
+  it('an arp turned off by a patch stops a latched arp', async () => {
+    vi.useFakeTimers()
+    const store = await openStore()
+    const { rack } = playing({ store })
+    rack.setPerformance({ arp: { on: true, latch: true } })
+    rack.noteOn(60, 100, 'kbd')
+    rack.noteOff(60, 'kbd')
+    await vi.advanceTimersByTimeAsync(500)
+    rack.setPerformance({ arp: { on: false } })
+    const spawned = rack.snapshot().voices.length
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(rack.snapshot().voices.length).toBeLessThanOrEqual(spawned)
+    expect(
+      rack.snapshot().voices.filter((voice) => voice.state === 'held' || voice.state === 'pending'),
+    ).toEqual([])
+  })
+})
+
+describe('EngineRack.perform: the perform request, as the app and headless MCP run it (#58, 50.7)', () => {
+  it('get answers the active engine’s block and the transpose, or a named engine’s', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    rack.setTranspose(4)
+    rack.setPerformance({ glide: 1 }, 'fm')
+    expect(rack.perform({ action: 'get' })).toEqual({
+      engine: 'subtractive',
+      performance: DEFAULT_PERFORMANCE,
+      transpose: 4,
+    })
+    expect(rack.perform({ action: 'get', engine: 'fm' }).performance.glide).toBe(1)
+  })
+
+  it('set applies the patch and the transpose and answers with the engine’s state after', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    const after = rack.perform({
+      action: 'set',
+      engine: 'fm',
+      performance: { arp: { on: true, mode: 'chord' } },
+      transpose: -24,
+    })
+    expect(after.engine).toBe('fm')
+    expect(after.performance.arp).toMatchObject({ on: true, mode: 'chord' })
+    expect(after.transpose).toBe(-24)
+    expect(store.performance('fm').arp.mode).toBe('chord')
+    expect(store.transpose).toBe(-24)
+  })
+
+  it('refuses a bad request whole: a good transpose beside a bad block changes nothing', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    expect(() =>
+      rack.perform({ action: 'set', transpose: 5, performance: { arp: { gate: 0 } } }),
+    ).toThrow()
+    expect(() => rack.perform({ action: 'set' })).toThrow()
+    expect(() => rack.perform({ action: 'get', engine: 'theremin' })).toThrow()
+    expect(store.transpose).toBe(0)
+    expect(store.performance('subtractive')).toEqual(DEFAULT_PERFORMANCE)
   })
 })

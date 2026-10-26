@@ -21,12 +21,14 @@ export {
   type ParamUnit,
   type PresetDef,
   presetParams,
+  presetPerformance,
   RESERVED_CONTROLS,
   type SynthDefSelector,
   synthDefFor,
   synthDefNames,
 } from './catalog.js'
 export {
+  ARP_SOURCE,
   type EngineCommand,
   type EngineCommandInput,
   type EngineOp,
@@ -37,6 +39,7 @@ export {
   MAX_PRESET_NAME,
   splitEngineParams,
 } from './commands.js'
+export * from './perform/index.js'
 export {
   factoryLookalike,
   factoryPreset,

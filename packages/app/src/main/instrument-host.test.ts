@@ -2,10 +2,14 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  ARP_START_LEAD_MS,
   BufnumAllocator,
+  type ClockTimers,
   EngineStore,
   engineGroupId,
+  ntpTimetag,
   type OscMessage,
+  PerformanceClock,
   RACK_EVENT_WINDOW_MS,
   type RackPort,
   RELEASE_GATE,
@@ -19,7 +23,7 @@ import {
   sineWav,
   TypedEmitter,
 } from '@usyn/sc-core'
-import { defaultParams, getEngine, presetParams } from '@usyn/sc-core/engines'
+import { DEFAULT_PERFORMANCE, defaultParams, getEngine, presetParams } from '@usyn/sc-core/engines'
 import { appStateSchema } from '@usyn/sc-core/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import type { IpcEvent } from '../shared/ipc-contract.js'
@@ -60,6 +64,10 @@ class FakeSession extends TypedEmitter<ScSessionEvents> implements HostSession {
   )
   nSet = vi.fn((_nodeId: number, _params: Record<string, number>) => this.#assertReady())
   nFree = vi.fn((_nodeId: number) => this.#assertReady())
+  sendBundle = vi.fn((_timetag: bigint, _messages: readonly OscMessage[]) => {
+    this.#assertReady()
+    return 1
+  })
   masterNodeId: number | null = 4242
   /** The scope tap's ring reads: answered at once with this ring (newest index last). */
   ring: Float32Array | null = null
@@ -158,9 +166,16 @@ function settlesWithin(promise: Promise<unknown>, ms = 1_000): Promise<'settled'
   ])
 }
 
+/**
+ * The host's events, but the clock's: its beat events tick on real time (every
+ * 500 ms at 120 BPM), and these tests count everything else. The clock's own
+ * events are checked in 'InstrumentHost clock', on a hand-driven clock.
+ */
 function recordEvents(host: InstrumentHost): IpcEvent[] {
   const events: IpcEvent[] = []
-  host.on('event', (event) => events.push(event))
+  host.on('event', (event) => {
+    if (event.kind !== 'clock') events.push(event)
+  })
   return events
 }
 
@@ -584,6 +599,32 @@ const voiceEvents = (events: IpcEvent[]) =>
   events.flatMap((e) => (e.kind === 'voices' ? [e.voices] : []))
 const activeEngines = (events: IpcEvent[]) =>
   events.flatMap((e) => (e.kind === 'state' ? [e.state.activeEngine] : []))
+
+describe('InstrumentHost performance state in the store (#57)', () => {
+  it('the tempo, clock source and arp survive a new host; the clock starts at the stored tempo', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'usyn-host-perform-'))
+    try {
+      const opts = { debounceMs: 60_000, onError: () => {} }
+      const first = new InstrumentHost({
+        createSession: hangingBoot().createSession,
+        store: await EngineStore.open(dir, opts),
+      })
+      first.setClock({ bpm: 87.5, source: 'midi' })
+      first.setArp({ on: true, mode: 'downUp' })
+      await first.dispose()
+
+      const second = new InstrumentHost({
+        createSession: hangingBoot().createSession,
+        store: await EngineStore.open(dir, opts),
+      })
+      expect(second.snapshot(0).clock).toMatchObject({ bpm: 87.5, source: 'midi' })
+      expect(second.setArp({})).toMatchObject({ on: true, mode: 'downUp' })
+      await second.dispose()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+})
 
 describe('InstrumentHost engine commands', () => {
   it('reports the active engine in its state, in exactly the WS protocol shape', () => {
@@ -1158,6 +1199,283 @@ describe('InstrumentHost scope (the live display, #38)', () => {
     boot.succeed()
     await booted
     await vi.waitFor(() => expect(scopeFrames(events).length).toBeGreaterThan(0))
+    await host.dispose()
+  })
+})
+
+describe('InstrumentHost clock (#55)', () => {
+  /** A clock on a hand-driven time base and timer queue. */
+  function handClock() {
+    let now = 100_000
+    let id = 0
+    const timers = new Map<number, { at: number; fn: () => void }>()
+    const api: ClockTimers = {
+      setTimeout: (fn, ms) => {
+        id += 1
+        timers.set(id, { at: now + ms, fn })
+        return id
+      },
+      clearTimeout: (handle) => {
+        timers.delete(handle as number)
+      },
+    }
+    const clock = new PerformanceClock({ now: () => now, timers: api })
+    return {
+      clock,
+      pending: () => timers.size,
+      advanceTo(to: number) {
+        for (;;) {
+          const due = [...timers.entries()]
+            .filter(([, timer]) => timer.at <= to)
+            .sort((a, b) => a[1].at - b[1].at)[0]
+          if (!due) break
+          timers.delete(due[0])
+          now = due[1].at
+          due[1].fn()
+        }
+        now = to
+      },
+    }
+  }
+
+  function clockEvents(host: InstrumentHost) {
+    const events: Extract<IpcEvent, { kind: 'clock' }>['clock'][] = []
+    host.on('event', (event) => {
+      if (event.kind === 'clock') events.push(event.clock)
+    })
+    return events
+  }
+
+  it("the arp steps on the host's clock: its first step is on that clock's time base (#56)", async () => {
+    const time = handClock()
+    const boot = controlledBoot()
+    const host = new InstrumentHost({ createSession: boot.createSession, clock: time.clock })
+    const booted = host.boot()
+    await boot.attached
+    boot.succeed()
+    await booted
+    expect(host.setArp({ on: true, octaves: 2 })).toMatchObject({ on: true, octaves: 2 })
+    await host.engine({ op: 'noteOn', note: 60, velocity: 100, source: 'kbd' }, 'ui')
+    expect(boot.session.sendBundle).toHaveBeenCalledOnce()
+    expect(boot.session.sendBundle.mock.calls[0]?.[0]).toBe(ntpTimetag(100_000 + ARP_START_LEAD_MS))
+    // The renderer gone: the latched set is cleared and the arp stops.
+    host.setArp({ latch: true })
+    host.stopArp()
+    expect(host.snapshot(0).voices.map((v) => v.state)).toEqual(['released'])
+    await host.dispose()
+  })
+
+  it('Panic stops the arp before it sends the CmdPeriod: no step is scheduled into the /clearSched', async () => {
+    const time = handClock()
+    const boot = controlledBoot()
+    const host = new InstrumentHost({ createSession: boot.createSession, clock: time.clock })
+    const booted = host.boot()
+    await boot.attached
+    boot.succeed()
+    await booted
+    host.setArp({ on: true, latch: true })
+    await host.engine({ op: 'noteOn', note: 60, velocity: 100, source: 'kbd' }, 'ui')
+    let bundlesAtPanic = -1
+    boot.session.stopAll.mockImplementation(async () => {
+      bundlesAtPanic = boot.session.sendBundle.mock.calls.length
+    })
+    await host.stopAll()
+    expect(bundlesAtPanic).toBe(1)
+    // Stopped, sending nothing (CmdPeriod frees every node), and the latch is gone.
+    time.advanceTo(101_000)
+    expect(boot.session.sendBundle).toHaveBeenCalledOnce()
+    expect(boot.session.nSet).not.toHaveBeenCalled()
+    await host.dispose()
+  })
+
+  it('setArp refuses a bad patch and changes nothing', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    expect(() => host.setArp({ gate: 2 } as never)).toThrow()
+    expect(host.setArp({})).toMatchObject({ on: false, gate: 0.5 })
+    await host.dispose()
+  })
+
+  it('owns a clock for life: internal, 120 BPM, in the snapshot', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    expect(host.clock.source).toBe('internal')
+    expect(host.snapshot(0).clock).toMatchObject({
+      bpm: 120,
+      source: 'internal',
+      locked: true,
+      running: true,
+      beatsPerBar: 4,
+    })
+    await host.dispose()
+  })
+
+  it('sends a clock event at each beat and on a change, as the window sees it', async () => {
+    const time = handClock()
+    const host = new InstrumentHost({
+      createSession: hangingBoot().createSession,
+      clock: time.clock,
+    })
+    const events = clockEvents(host)
+    time.advanceTo(101_100)
+    expect(events.map((state) => state.beat)).toEqual([1, 2])
+    expect(host.setClock({ bpm: 90 })).toMatchObject({ bpm: 90 })
+    expect(events.at(-1)).toMatchObject({ bpm: 90, source: 'internal' })
+    expect(host.snapshot(0).clock.bpm).toBe(90)
+    await host.dispose()
+  })
+
+  it('follows MIDI clock after the page’s handshake, and loses it when the page goes', async () => {
+    const time = handClock()
+    const host = new InstrumentHost({
+      createSession: hangingBoot().createSession,
+      clock: time.clock,
+    })
+    const events = clockEvents(host)
+    host.setClock({ source: 'midi' })
+    expect(events.at(-1)).toMatchObject({ source: 'midi', sync: 'waiting', running: false })
+    host.clockHandshake({ timeOrigin: 1.7e12, now: 1_000 })
+    host.clockFollow({ sync: 'locked', bpm: 140, phaseAtMs: 1_000, running: true })
+    expect(events.at(-1)).toMatchObject({ sync: 'locked', bpm: 140, running: true, locked: true })
+    expect(host.clock.beatAt(100_000)).toBeCloseTo(0, 9)
+    host.clockPageGone()
+    expect(events.at(-1)).toMatchObject({ sync: 'lost', running: true, locked: false })
+    await host.dispose()
+  })
+
+  it('stops the clock on dispose: no more beat events, no timer left', async () => {
+    const time = handClock()
+    const host = new InstrumentHost({
+      createSession: hangingBoot().createSession,
+      clock: time.clock,
+    })
+    const events = clockEvents(host)
+    await host.dispose()
+    expect(time.pending()).toBe(0)
+    time.advanceTo(110_000)
+    expect(events).toEqual([])
+  })
+})
+
+describe('InstrumentHost perform (#58, 50.7, 50.9)', () => {
+  const performEvents = (events: IpcEvent[]) =>
+    events.flatMap((e) => (e.kind === 'perform' ? [e.perform] : []))
+
+  it('reports the active engine’s block, the transpose and the clock in its state', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const state = host.getState()
+    expect(state.perform).toEqual({
+      engine: 'subtractive',
+      performance: DEFAULT_PERFORMANCE,
+      transpose: 0,
+    })
+    expect(state.clock).toEqual({
+      bpm: 120,
+      source: 'internal',
+      locked: true,
+      running: true,
+      sync: 'internal',
+    })
+    expect(appStateSchema.strict().parse(state)).toEqual(state)
+    await host.dispose()
+  })
+
+  it('reads a named engine’s block', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    await host.engine({ op: 'presets', action: 'load', engine: 'fm', name: 'Bell' }, 'ui')
+    expect(host.perform('fm')).toEqual({
+      engine: 'fm',
+      performance: DEFAULT_PERFORMANCE,
+      transpose: 0,
+    })
+    await host.dispose()
+  })
+
+  it('sets part of the block and the transpose, and sends one perform event with both', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+    const set = host.setPerform({
+      performance: { arp: { on: true, division: '1/8' }, voiceMode: 'legato' },
+      transpose: 7,
+    })
+    expect(set).toEqual({
+      engine: 'subtractive',
+      performance: {
+        ...DEFAULT_PERFORMANCE,
+        voiceMode: 'legato',
+        arp: { ...DEFAULT_PERFORMANCE.arp, on: true, division: '1/8' },
+      },
+      transpose: 7,
+    })
+    expect(performEvents(events)).toEqual([set])
+    expect(host.getState().perform).toEqual(set)
+    await host.dispose()
+  })
+
+  it('a set on another engine changes it, and sends no perform event (the window shows the active one)', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+    const set = host.setPerform({ engine: 'fm', performance: { glide: 0.5 } })
+    expect(set.engine).toBe('fm')
+    expect(set.performance.glide).toBe(0.5)
+    expect(host.perform().performance.glide).toBe(0)
+    expect(performEvents(events)).toEqual([])
+    // Switch to it: its block is the one the window now shows (50.6).
+    await host.engine({ op: 'select', engine: 'fm' }, 'ui')
+    await vi.waitFor(() => expect(performEvents(events).at(-1)).toEqual(set))
+    await host.dispose()
+  })
+
+  it('refuses a bad set whole: a valid block with a bad transpose changes neither', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+    expect(() => host.setPerform({ performance: { glide: 1 }, transpose: 40 } as never)).toThrow()
+    expect(() =>
+      host.setPerform({ performance: { arp: { gate: 2 } }, transpose: 3 } as never),
+    ).toThrow()
+    expect(host.perform()).toEqual({
+      engine: 'subtractive',
+      performance: DEFAULT_PERFORMANCE,
+      transpose: 0,
+    })
+    expect(performEvents(events)).toEqual([])
+    await host.dispose()
+  })
+
+  it('a preset load from the window that changes the block sends a perform event; a knob does not', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+    await host.engine({ op: 'setParams', params: { cutoff: 500 } }, 'ui')
+    await host.engine({ op: 'presets', action: 'load', name: 'Acid Bass' }, 'ui')
+    await vi.waitFor(() =>
+      expect(performEvents(events).at(-1)?.performance.arp).toMatchObject({ on: true }),
+    )
+    expect(performEvents(events)).toHaveLength(1)
+    await host.dispose()
+  })
+
+  it('setArp sends a perform event too', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+    host.setArp({ on: true })
+    expect(performEvents(events).at(-1)?.performance.arp.on).toBe(true)
+    await host.dispose()
+  })
+
+  it('taps the tempo: four taps 400 ms apart set 150 BPM', async () => {
+    let now = 50_000
+    const clock = new PerformanceClock({ now: () => now })
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession, clock })
+    host.setClock({ bpm: 90 })
+    for (let tap = 0; tap < 4; tap++) {
+      host.tapClock()
+      now += 400
+    }
+    expect(host.clockStatus()).toEqual({
+      bpm: 150,
+      source: 'internal',
+      locked: true,
+      running: true,
+      sync: 'internal',
+    })
     await host.dispose()
   })
 })

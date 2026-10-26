@@ -69,6 +69,11 @@ describe('@usyn/sc-core/engines subpath', () => {
         'src/engines/index.ts',
         'src/engines/catalog.ts',
         'src/engines/commands.ts',
+        // The performance layer's stage maths (#43) ride the same subpath.
+        'src/engines/perform/index.ts',
+        'src/engines/perform/arp.ts',
+        'src/engines/perform/follower.ts',
+        'src/engines/perform/clock-schema.ts',
       ]),
     )
     expect(imports.filter((edge) => isNodeBuiltin(edge.specifier))).toEqual([])

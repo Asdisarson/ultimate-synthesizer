@@ -776,3 +776,36 @@ describe('HeadlessManager: dispose racing the engines (M3)', () => {
     expect(ScSession.create).toHaveBeenCalledTimes(2)
   })
 })
+
+describe('BackendManager perform and clock in app mode (#58)', () => {
+  it('relays perform and clock requests to the app as sent, and answers with its result', async () => {
+    const received: { method: string; params: unknown }[] = []
+    const app = await startFakeApp({
+      perform: (frame) => {
+        received.push({ method: frame.method, params: frame.params })
+        return { engine: 'fm', performance: {}, transpose: 3 }
+      },
+      clock: (frame) => {
+        received.push({ method: frame.method, params: frame.params })
+        return { bpm: 99, source: 'internal', locked: true, running: true, sync: 'internal' }
+      },
+    })
+    try {
+      await writeLockfile(runDir, lockfileFor(app.port))
+      const manager = new BackendManager(paths)
+      const backend = await manager.engineBackend({ ensure: false })
+      expect(backend.mode).toBe('app')
+      const set = { action: 'set', engine: 'fm', transpose: 3 } as const
+      expect((await backend.perform(set)).transpose).toBe(3)
+      expect((await backend.clock({ action: 'tap' })).bpm).toBe(99)
+      expect(received).toEqual([
+        { method: 'perform', params: set },
+        { method: 'clock', params: { action: 'tap' } },
+      ])
+      expect(ScSession.create).not.toHaveBeenCalled()
+      await manager.dispose()
+    } finally {
+      app.close()
+    }
+  })
+})

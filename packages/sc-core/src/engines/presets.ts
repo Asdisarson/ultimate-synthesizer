@@ -1,5 +1,6 @@
 import { clampParam, type EngineDef, type EngineId, type PresetDef } from './catalog.js'
 import { MAX_PRESET_NAME } from './commands.js'
+import type { PerformanceBlock } from './perform/schema.js'
 
 /**
  * Preset rules and shapes shared by the engine store, the rack and the
@@ -25,6 +26,8 @@ export interface PresetEntry {
   readonly factory: boolean
   /** The full param set the preset loads (a factory preset's overrides on the defaults). */
   readonly params: Readonly<Record<string, number>>
+  /** The performance block the preset loads (50.2): the defaults where it stored none. */
+  readonly performance: PerformanceBlock
   /** User presets on sample engines: the sample that was loaded when it was saved. */
   readonly samplePath?: string
   /** User presets: when it was last saved (ISO 8601). */

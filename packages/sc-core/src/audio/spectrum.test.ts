@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { analyzeSpectrum, type SpectralSummary } from './spectrum.js'
+import { analyzeSpectrum, envelopeOnsets, type SpectralSummary } from './spectrum.js'
 import type { WavData } from './wav.js'
 
 const SR = 48_000
@@ -300,5 +300,50 @@ describe('analyzeSpectrum — edge cases', () => {
     )
     expectAllFinite(summary)
     expect(summary.decayDbPerSec as number).toBeLessThan(-40)
+  })
+})
+
+describe('envelopeOnsets', () => {
+  /** Silence with a 30 ms burst of `level` starting at each sample index. */
+  function bursts(starts: readonly number[], level = 0.05, seconds = 1): WavData {
+    const out = new Float32Array(Math.round(seconds * SR))
+    for (const start of starts) {
+      for (let i = start; i < Math.min(out.length, start + 0.03 * SR); i++) {
+        out[i] = level * Math.sin((2 * Math.PI * 440 * (i - start + 1)) / SR)
+      }
+    }
+    return mono(out)
+  }
+
+  it('finds every note after silence, to the sample (not the 10 ms envelope frame)', () => {
+    const starts = [4_817, 9_617, 14_418, 19_217, 24_019]
+    const onsets = envelopeOnsets(bursts(starts))
+    expect(onsets).toHaveLength(starts.length)
+    for (let k = 0; k < starts.length; k++) {
+      expect(Math.round((onsets[k] as number) * SR)).toBe(starts[k])
+    }
+  })
+
+  it('reads a stereo file through its mono mixdown', () => {
+    const left = bursts([4_817, 14_418]).samples
+    const stereo = new Float32Array(left.length * 2)
+    for (let i = 0; i < left.length; i++) {
+      stereo[2 * i] = left[i] as number
+      stereo[2 * i + 1] = left[i] as number
+    }
+    const onsets = envelopeOnsets({
+      sampleRate: SR,
+      channels: 2,
+      frames: left.length,
+      samples: stereo,
+    })
+    expect(onsets.map((s) => Math.round(s * SR))).toEqual([4_817, 14_418])
+  })
+
+  it('a note that has not gone silent for 20 ms is one note, and a sound under −60 dBFS is none', () => {
+    // 30 ms bursts 35 ms apart leave a 5 ms gap: inside one envelope frame.
+    expect(envelopeOnsets(bursts([4_800, 4_800 + 1_680]))).toHaveLength(1)
+    expect(envelopeOnsets(bursts([4_800], 0.0005))).toEqual([])
+    expect(envelopeOnsets(mono(new Float32Array(SR)))).toEqual([])
   })
 })

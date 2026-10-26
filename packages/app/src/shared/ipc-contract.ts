@@ -10,8 +10,17 @@ import type {
   ScopeFrame,
   ServerStatus,
 } from '@usyn/sc-core'
-import type { EngineCommandInput, EngineId } from '@usyn/sc-core/engines'
-import type { AppState } from '@usyn/sc-core/protocol'
+import type {
+  ArpSettings,
+  ArpSettingsPatch,
+  ClockFollowUpdate,
+  ClockHandshake,
+  ClockSettingsPatch,
+  ClockState,
+  EngineCommandInput,
+  EngineId,
+} from '@usyn/sc-core/engines'
+import type { AppState, PerformParams, PerformState } from '@usyn/sc-core/protocol'
 
 /**
  * The typed contract between main, preload, and renderer — one module imported
@@ -81,6 +90,8 @@ export interface UiSnapshot {
   readonly postLog: readonly string[]
   /** Engine state and presets aren't reaching the disk this session; null when they are. */
   readonly storage: StorageNotice | null
+  /** The clock (#55): tempo, source, lock, transport and the last beat. */
+  readonly clock: ClockState
 }
 
 /**
@@ -137,6 +148,36 @@ export interface IpcCommands {
    * `scope` frames flow only while it is and SC is ready. Anything but `true` is off.
    */
   'sc:scope': (on: boolean) => Promise<void>
+  /**
+   * Change the clock's settings (#55): the internal tempo (20-300) and the
+   * source. Rejects (changing nothing) unless the patch is valid.
+   */
+  'sc:setClock': (patch: ClockSettingsPatch) => Promise<ClockState>
+  /**
+   * The page's clock, for MIDI clock in (46.10): its `performance.timeOrigin`
+   * and its `performance.now()` at sending. Sent a few times when the source
+   * becomes `midi`, before any `sc:clockFollow`; main keeps the smallest offset.
+   */
+  'sc:clockHandshake': (page: ClockHandshake) => Promise<void>
+  /**
+   * The MIDI clock follower's state, on change (at most about 10 Hz, transport
+   * at once): main follows it while the source is `midi`, after a handshake.
+   */
+  'sc:clockFollow': (update: ClockFollowUpdate) => Promise<void>
+  /**
+   * Change the active engine's arp settings (#56): on, mode, octaves,
+   * division, gate, swing, latch. Rejects (changing nothing) unless the patch
+   * is valid. The change comes back as a `perform` event too.
+   */
+  'sc:setArp': (patch: ArpSettingsPatch) => Promise<ArpSettings>
+  /**
+   * The WS `perform` method's request (50.7): `get` an engine's block (default
+   * the active one's) and the transpose, or `set` part of the block and the
+   * transpose. Rejects (changing nothing) unless the whole request is valid.
+   */
+  'sc:perform': (params: PerformParams) => Promise<PerformState>
+  /** A tap of tap tempo (46.3); the clock's state after it. */
+  'sc:tapClock': () => Promise<ClockState>
 }
 
 export type IpcChannel = keyof IpcCommands
@@ -161,6 +202,12 @@ const IPC_CHANNEL_ALLOWLIST = {
   'sc:getSnapshot': true,
   'sc:pickSample': true,
   'sc:scope': true,
+  'sc:setClock': true,
+  'sc:clockHandshake': true,
+  'sc:clockFollow': true,
+  'sc:setArp': true,
+  'sc:perform': true,
+  'sc:tapClock': true,
 } as const satisfies Record<IpcChannel, true>
 
 export const IPC_CHANNELS = Object.keys(IPC_CHANNEL_ALLOWLIST) as readonly IpcChannel[]
@@ -188,8 +235,18 @@ export type IpcEvent =
   | { kind: 'storage'; storage: StorageNotice | null }
   /** The engine rack's state: active engine, every engine's params, wheels, pedal. */
   | { kind: 'engine'; state: RackState }
+  /**
+   * The clock (46.7): at each beat boundary and on any change. The window's
+   * alone: never broadcast to WS (MCP) clients, which read it through status.
+   */
+  | { kind: 'clock'; clock: ClockState }
   /** The full current voice set (self-healing: a missed event loses nothing). */
   | { kind: 'voices'; voices: readonly RackVoice[] }
+  /**
+   * The active engine's performance block and the global transpose (50.9),
+   * sent when either changed: a set from anywhere, a preset load, Init, an engine switch.
+   */
+  | { kind: 'perform'; perform: PerformState }
   /**
    * Params one command changed, sent at once (the `engine` event follows at
    * ≤ 30 Hz): the values the rack stored (clamped) and who changed them. The

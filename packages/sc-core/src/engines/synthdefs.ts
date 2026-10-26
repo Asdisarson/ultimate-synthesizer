@@ -76,6 +76,8 @@ const RESERVED_DEFAULTS: Readonly<Record<(typeof RESERVED_CONTROLS)[number], num
   buf: 0,
   tableBase: 0,
   numTables: 8,
+  glide: 0,
+  glideFrom: 0,
 }
 
 const IDENTIFIER = /^[a-z][A-Za-z0-9]*$/
@@ -97,9 +99,12 @@ function scNumber(value: number): string {
   return String(value)
 }
 
-/** The reserved controls an engine's voices take: the always-on set plus its buffers. */
+/**
+ * The reserved controls an engine's voices take: the always-on set plus its
+ * buffers. `glide` and `glideFrom` come first: the `freq` declaration reads them.
+ */
 function reservedFor(engine: EngineDef): string[] {
-  const controls = ['freq', 'gate', 'amp', 'bend', 'mod', 'out', 'pan']
+  const controls = ['glide', 'glideFrom', 'freq', 'gate', 'amp', 'bend', 'mod', 'out', 'pan']
   if (engine.needs.includes('sample')) controls.push('buf')
   if (engine.needs.includes('wavetables')) controls.push('tableBase', 'numTables')
   return controls
@@ -124,8 +129,25 @@ function reservedFor(engine: EngineDef): string[] {
  */
 export const GATE_LATCH = 'Impulse.kr(0)'
 
-/** A reserved control's declaration — `gate` with its latch. */
+/**
+ * The note's pitch as the body sees it (#49, 49.3): the `freq` control lagged
+ * by `glide` seconds — constant time, linear in semitones (a linear VarLag on
+ * the note number, then back to Hz). Bodies apply the bend on top, so the
+ * wheel is never lagged. `glide` 0 = no glide; a legato `/n_set freq` glides
+ * from wherever the pitch is, mid-glide too.
+ *
+ * A new voice starts at `glideFrom` (Hz) when the rack sets one — the
+ * engine's last note (49.4) — else at its own pitch. It has to be a control:
+ * VarLag reads its start once, when the synth first runs, and scsynth runs a
+ * new synth's units only at its first block, after every command of the
+ * bundle that made it — so a `/s_new` at the old pitch plus a `/n_set freq`
+ * to the new one starts at the new one (measured on scsynth 3.14.1).
+ */
+export const GLIDE_LAG = String.raw`VarLag.kr(\freq.kr(${RESERVED_DEFAULTS.freq}).cpsmidi, glide, 0, \lin, Select.kr(glideFrom > 0, [\freq.kr(${RESERVED_DEFAULTS.freq}).cpsmidi, glideFrom.cpsmidi])).midicps`
+
+/** A reserved control's declaration — `gate` with its latch, `freq` with its glide. */
 function reservedDeclaration(id: string): string {
+  if (id === 'freq') return `var freq = ${GLIDE_LAG};`
   const value = RESERVED_DEFAULTS[id as keyof typeof RESERVED_DEFAULTS]
   const control = `\\${id}.kr(${scNumber(value)})`
   return id === 'gate' ? `var gate = ${control} + ${GATE_LATCH};` : `var ${id} = ${control};`

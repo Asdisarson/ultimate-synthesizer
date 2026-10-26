@@ -13,6 +13,7 @@
  *   layout      what the user's keyboard layout types on each typing key (strip labels)
  */
 import type { MeterFrame } from '@usyn/sc-core'
+import type { ClockState } from '@usyn/sc-core/engines'
 import { type KeyboardLayout, readLayout } from '../input/keyboard-layout.js'
 import type { MidiStatus, WebMidiSinks } from '../input/use-web-midi.js'
 import type { MidiDevice } from '../input/web-midi.js'
@@ -77,6 +78,11 @@ export const midiSinks: WebMidiSinks = {
     get: () => selectMidiInput(inputStore.getState()),
     subscribe: (listener) => inputStore.subscribe(listener),
   },
+  // The mirror's clock: unknown (undefined) until main's snapshot is in.
+  clockSource: {
+    get: () => mirror.clock.getState()?.source,
+    subscribe: (listener) => mirror.clock.subscribe(listener),
+  },
   onStatus: (status, reason) => {
     const state = midiStore.getState()
     if (state.status !== status || state.reason !== reason) {
@@ -120,6 +126,11 @@ export function useInput<T>(selector: (state: InputState) => T): T {
 }
 
 const itself = <T>(value: T): T => value
+
+/** The clock as its last `clock` event had it (beat, lock, tempo); null before the snapshot. */
+export function useClock(): ClockState | null {
+  return useStore(mirror.clock, itself)
+}
 
 export function useMeterFrame(): MeterFrame | null {
   return useStore(mirror.meter, itself)

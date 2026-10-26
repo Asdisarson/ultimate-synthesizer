@@ -1,6 +1,19 @@
+import { type ClockState, DEFAULT_PERFORMANCE } from '@usyn/sc-core/engines'
 import { describe, expect, it, vi } from 'vitest'
 import type { AppUiState, SequencedEvent, UiSnapshot } from '../../../shared/ipc-contract.js'
 import { createMirrorStores, LOG_LINES, storesTarget } from './mirror.js'
+
+/** The clock as a fresh main reports it (#55). */
+const CLOCK: ClockState = {
+  bpm: 120,
+  source: 'internal',
+  locked: true,
+  running: true,
+  sync: 'internal',
+  beat: 0,
+  beatAtMs: 0,
+  beatsPerBar: 4,
+}
 
 const UP: AppUiState = {
   sessionState: 'ready',
@@ -8,6 +21,8 @@ const UP: AppUiState = {
   masterVolumeDb: 0,
   lastEval: null,
   activeEngine: 'subtractive',
+  perform: { engine: 'subtractive', performance: DEFAULT_PERFORMANCE, transpose: 0 },
+  clock: { bpm: 120, source: 'internal', locked: true, running: true, sync: 'internal' },
 }
 const FRAME = { peaks: [0.5, 0.4], rms: [0.2, 0.1] }
 
@@ -20,6 +35,7 @@ function snapshot(overrides: Partial<UiSnapshot> = {}): UiSnapshot {
     status: null,
     postLog: ['booting', 'ready'],
     storage: null,
+    clock: CLOCK,
     ...overrides,
   }
 }
@@ -68,6 +84,17 @@ describe('storesTarget', () => {
     expect(stores.instrument.getState()).toBe(before)
     expect(instrumentListener).not.toHaveBeenCalled()
     expect(meterListener).not.toHaveBeenCalled()
+  })
+
+  it('keeps the clock in its own store, from the snapshot and each clock event (#55)', () => {
+    const { stores, target } = setup()
+    expect(stores.clock.getState()).toEqual(CLOCK)
+    const instrumentListener = vi.fn()
+    stores.instrument.subscribe(instrumentListener)
+    const beat = { ...CLOCK, source: 'midi', sync: 'locked', beat: 7, beatAtMs: 3500 } as const
+    target.event({ kind: 'clock', clock: beat, seq: 4 })
+    expect(stores.clock.getState()).toEqual(beat)
+    expect(instrumentListener).not.toHaveBeenCalled()
   })
 
   it('drops the last scope frame when SC stops, from an event or a snapshot', () => {

@@ -28,8 +28,10 @@ import { fileURLToPath } from 'node:url'
  */
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
-import { defaultAppSupportDir, sineWav } from '@usyn/sc-core'
+import { decodeWav, defaultAppSupportDir, envelopeOnsets, sineWav } from '@usyn/sc-core'
 import { defaultParams, getEngine, presetParams } from '@usyn/sc-core/engines'
+// Not on a package entry: the smoke reads the built defs straight from dist.
+import { engineSynthDefs, MAX_SYNTHDEF_BYTES } from '../packages/sc-core/dist/engines/synthdefs.js'
 
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)))
 let failures = 0
@@ -47,8 +49,11 @@ const EXPECTED_TOOLS = [
   'sc_set_volume',
   'sc_status',
   'sc_stop_all',
+  'synth_clock',
   'synth_list_engines',
   'synth_load_sample',
+  'synth_note',
+  'synth_perform',
   'synth_play_notes',
   'synth_presets',
   'synth_select_engine',
@@ -189,8 +194,8 @@ try {
   const tools = await client.listTools()
   const names = tools.tools.map((tool) => tool.name).sort()
   check(
-    'tool list is the sc_*, app_* and synth_* surface (≥ 18: exactly these 18)',
-    names.length >= 18 && JSON.stringify(names) === JSON.stringify(EXPECTED_TOOLS),
+    `tool list is the sc_*, app_* and synth_* surface (exactly these ${EXPECTED_TOOLS.length})`,
+    JSON.stringify(names) === JSON.stringify(EXPECTED_TOOLS),
     `${names.length} tools: ${names.join(', ')}`,
   )
 
@@ -220,6 +225,8 @@ try {
   const bad = await call('sc_eval', { code: '1 +' })
   check('sc_eval surfaces syntax errors', bad.ok === false, JSON.stringify(bad).slice(0, 120))
 
+  await synthDefSizes()
+
   const capture = await call('sc_play_and_capture', {
     code: '{ SinOsc.ar(440, 0, 0.3) ! 2 }.play',
     seconds: 2,
@@ -234,6 +241,7 @@ try {
   check('analysis pitch ≈ 440 Hz', typeof f0 === 'number' && Math.abs(f0 - 440) < 5, `f0 ${f0}`)
 
   await synthWithSc()
+  await headlessArp()
 
   const log = await call('sc_post_log', { lines: 50 })
   check(
@@ -266,6 +274,25 @@ try {
 
 console.log(failures === 0 ? '[smoke] ALL GREEN' : `[smoke] ${failures} FAILURE(S)`)
 process.exit(failures === 0 ? 0 : 1)
+
+/**
+ * Every engine SynthDef's compiled size, printed: at MAX_SYNTHDEF_BYTES or
+ * over, the session's installer refuses the def (synthdefs.ts). Additive sits
+ * closest to the limit, and the glide preamble (#53) grows every def.
+ */
+async function synthDefSizes() {
+  for (const def of engineSynthDefs()) {
+    const size = await call('sc_eval', { code: `(${def.code}).asBytes.size` })
+    const bytes = Number(size.result)
+    check(
+      `SynthDef ${def.name} is ${bytes} bytes (limit ${MAX_SYNTHDEF_BYTES})`,
+      size.ok === true && Number.isInteger(bytes) && bytes < MAX_SYNTHDEF_BYTES,
+      size.ok === true
+        ? `${MAX_SYNTHDEF_BYTES - bytes} to spare`
+        : JSON.stringify(size).slice(0, 120),
+    )
+  }
+}
 
 /** Engine choice, knobs and presets need no SC — and must not boot it. */
 async function synthWithScOff() {
@@ -345,8 +372,110 @@ async function synthWithScOff() {
     notSampleEngine.error,
   )
 
+  // The performance layer (#58) needs no SC either.
+  const perform = await call('synth_perform', {
+    action: 'set',
+    engine: 'fm',
+    performance: { arp: { on: true, division: '1/8t' }, voiceMode: 'mono' },
+    transpose: 2,
+  })
+  const performGet = await call('synth_perform', { action: 'get', engine: 'fm' })
+  const badPerform = await call('synth_perform', {
+    action: 'set',
+    engine: 'fm',
+    performance: { arp: { octaves: 9 } },
+    transpose: 5,
+  })
+  const afterBad = await call('synth_perform', { action: 'get', engine: 'fm' })
+  check(
+    'synth_perform sets part of fm’s block and the transpose; a bad set changes nothing',
+    perform.engine === 'fm' &&
+      performGet.performance?.arp?.on === true &&
+      performGet.performance?.arp?.division === '1/8t' &&
+      performGet.performance?.voiceMode === 'mono' &&
+      performGet.transpose === 2 &&
+      // Refused by the tool's own schema (the SDK's plain-text error) or by the rack.
+      (typeof badPerform.error === 'string' || /error/i.test(badPerform.raw ?? '')) &&
+      afterBad.transpose === 2,
+    `${perform.error ?? JSON.stringify(performGet).slice(0, 160)}; bad: ${JSON.stringify(badPerform).slice(0, 120)}`,
+  )
+  await call('synth_perform', {
+    action: 'set',
+    engine: 'fm',
+    performance: { arp: { on: false, division: '1/16' }, voiceMode: 'poly' },
+    transpose: 0,
+  })
+  const clock = await call('synth_clock', { action: 'set', bpm: 96 })
+  const midi = await call('synth_clock', { action: 'set', source: 'midi' })
+  check(
+    'synth_clock sets the internal tempo; MIDI clock is refused headless (no MIDI input)',
+    clock.bpm === 96 && clock.source === 'internal' && /MIDI/.test(midi.error ?? ''),
+    `${JSON.stringify(clock)}; ${midi.error}`,
+  )
+
   const still = await call('sc_status')
   check('none of that booted SC', still.sessionState === 'off', JSON.stringify(still))
+}
+
+/**
+ * The arp headless (#58, 50.8): synth_perform turns it on, synth_note holds a
+ * C-E-G chord as live notes (they pass the note pipeline; a phrase would not),
+ * and a 2 s sc_record hears the steps on the internal clock — up, 1/16 at
+ * 120 BPM, 2 octaves: an onset every 125 ms. A plain saw pluck through a
+ * low-pass (arp.integration.test.ts) keeps every onset clean. Sound: short
+ * plucks at velocity 40 and −20 dB, about 2 s.
+ */
+async function headlessArp() {
+  const STEP_MS = 125
+  const PLUCK = {
+    shape: 0,
+    detune: 0,
+    sub: 0,
+    noise: 0,
+    cutoff: 1500,
+    res: 0.1,
+    envAmt: 0,
+    keyTrack: 0,
+    attack: 0.002,
+    decay: 0.02,
+    sustain: 1,
+    release: 0.01,
+    level: -20,
+  }
+  await call('synth_select_engine', { engine: 'subtractive' })
+  await call('synth_presets', { action: 'init' })
+  await call('synth_set_params', { engine: 'subtractive', params: PLUCK })
+  const clock = await call('synth_clock', { action: 'set', bpm: 120 })
+  const perform = await call('synth_perform', {
+    action: 'set',
+    performance: { arp: { on: true, mode: 'up', octaves: 2, division: '1/16', gate: 0.5 } },
+  })
+  try {
+    const held = await call('synth_note', { action: 'on', notes: ['C4', 'E4', 'G4'], velocity: 40 })
+    const recording = await call('sc_record', { seconds: 2, name: 'smoke-headless-arp' })
+    const released = await call('synth_note', { action: 'release' })
+    const wav = recording.path ? decodeWav(new Uint8Array(await readFile(recording.path))) : null
+    // The recording starts with a step already sounding: an onset in its first
+    // 20 ms is the clip's start, not a step's.
+    const onsets = wav ? envelopeOnsets(wav).filter((t) => t > 0.02) : []
+    const spacings = onsets.slice(1).map((t, k) => (t - onsets[k]) * 1000)
+    const worst = Math.max(...spacings.map((ms) => Math.abs(ms - STEP_MS)))
+    check(
+      'headless arp: synth_perform arp on (up, 1/16, 2 octaves) + synth_note C-E-G → onsets every 125 ms (±2 ms) on the internal clock',
+      clock.bpm === 120 &&
+        perform.performance?.arp?.on === true &&
+        held.notes?.join() === '60,64,67' &&
+        released.action === 'release' &&
+        onsets.length >= 12 &&
+        worst < 2,
+      recording.error ??
+        `${onsets.length} onsets, spacing (ms) ${spacings.map((ms) => ms.toFixed(2)).join(' ')}`,
+    )
+  } finally {
+    await call('synth_note', { action: 'release' })
+    await call('synth_perform', { action: 'set', performance: { arp: { on: false } } })
+    await call('synth_presets', { action: 'init' })
+  }
 }
 
 /**

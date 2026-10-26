@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { TypedEmitter } from '@usyn/sc-core'
+import { ARP_SOURCE, TypedEmitter } from '@usyn/sc-core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   IPC_CHANNELS,
@@ -36,6 +36,15 @@ class FakeHost extends TypedEmitter<{ event: (event: IpcEvent) => void }> {
   postLog = vi.fn(() => [])
   engine = vi.fn(async (cmd: unknown, _origin: string) => ({ ran: cmd }) as never)
   watchScope = vi.fn((_on: boolean) => {})
+  setClock = vi.fn((patch: unknown) => ({ set: patch }) as never)
+  clockHandshake = vi.fn((_page: unknown) => {})
+  clockFollow = vi.fn((_update: unknown) => {})
+  clockPageGone = vi.fn()
+  setArp = vi.fn((patch: unknown) => ({ arp: patch }) as never)
+  stopArp = vi.fn()
+  perform = vi.fn((engine?: string) => ({ got: engine ?? 'active' }) as never)
+  setPerform = vi.fn((set: unknown) => ({ set }) as never)
+  tapClock = vi.fn(() => ({ tapped: true }) as never)
   /** Read at one instant, like the host's: the post log is what has been posted so far. */
   posted: string[] = []
   snapshot = vi.fn((postLines: number) => ({
@@ -45,6 +54,7 @@ class FakeHost extends TypedEmitter<{ event: (event: IpcEvent) => void }> {
     status: null,
     postLog: this.posted.slice(-postLines),
     storage: null,
+    clock: { bpm: 120, source: 'internal' } as never,
   }))
 
   trigger(event: IpcEvent): void {
@@ -251,6 +261,17 @@ describe('renderer notes (stuck-note safety when the renderer dies)', () => {
     expect(releasedSources()).toEqual(['typing'])
     answer({} as never)
     await pending
+  })
+
+  it("a note or pedal sent as the arp's own source is not the renderer's: its death leaves the arp alone", async () => {
+    await fromRenderer({ op: 'noteOn', note: 60, velocity: 100, source: ARP_SOURCE })
+    await fromRenderer({ op: 'sustain', on: true, source: ARP_SOURCE })
+    const sent = host.engine.mock.calls.length
+    await rendererNotes.releaseAll()
+    expect(releasedSources(sent)).toEqual([])
+    expect(host.engine.mock.calls.slice(sent).map(([cmd]) => cmd)).not.toContainEqual(
+      expect.objectContaining({ source: ARP_SOURCE }),
+    )
   })
 
   it('a noteOff alone (no noteOn from the renderer) names no source', async () => {
@@ -532,5 +553,179 @@ describe("the display slot's scope (#38)", () => {
   it('a gone renderer stops the scope it watched', async () => {
     await rendererNotes.releaseAll()
     expect(host.watchScope).toHaveBeenCalledWith(false)
+  })
+})
+
+describe('the arp channel (#56)', () => {
+  const call = (channel: string, ...args: unknown[]) =>
+    Promise.resolve().then(() => handlers.get(channel)?.(RENDERER, ...args))
+
+  it('sc:setArp hands a valid patch to the host and returns the settings', async () => {
+    await expect(
+      call('sc:setArp', { on: true, mode: 'upDown', division: '1/8t' }),
+    ).resolves.toEqual({ arp: { on: true, mode: 'upDown', division: '1/8t' } })
+    expect(host.setArp).toHaveBeenCalledExactlyOnceWith({
+      on: true,
+      mode: 'upDown',
+      division: '1/8t',
+    })
+  })
+
+  it('sc:setArp rejects a bad patch before the host sees it', async () => {
+    for (const bad of [
+      undefined,
+      null,
+      'on',
+      { on: 'yes' },
+      { octaves: 5 },
+      { gate: 0 },
+      { division: '1/64' },
+      { mode: 'pingpong' },
+      { swing: 0.8 },
+      { on: true, tempo: 120 },
+      { latch: undefined },
+    ]) {
+      await expect(call('sc:setArp', bad), JSON.stringify(bad)).rejects.toThrow()
+    }
+    expect(host.setArp).not.toHaveBeenCalled()
+  })
+
+  it('a renderer crash clears the latched arp and stops it; a navigation does not', async () => {
+    rendererNotes.rendererGone()
+    expect(host.stopArp).toHaveBeenCalledOnce()
+    await rendererNotes.releaseAll()
+    expect(host.stopArp).toHaveBeenCalledOnce()
+  })
+})
+
+describe('the clock channels (#55)', () => {
+  const call = (channel: string, ...args: unknown[]) =>
+    Promise.resolve().then(() => handlers.get(channel)?.(RENDERER, ...args))
+
+  it('sc:setClock hands a valid patch to the host and returns the clock state', async () => {
+    await expect(call('sc:setClock', { bpm: 96.5, source: 'midi' })).resolves.toEqual({
+      set: { bpm: 96.5, source: 'midi' },
+    })
+    expect(host.setClock).toHaveBeenCalledExactlyOnceWith({ bpm: 96.5, source: 'midi' })
+  })
+
+  it('sc:setClock rejects a bad patch before the host sees it', async () => {
+    for (const bad of [
+      undefined,
+      null,
+      'midi',
+      { bpm: 19 },
+      { bpm: 301 },
+      { bpm: Number.NaN },
+      { bpm: '120' },
+      { source: 'link' },
+      { source: 'midi', tap: true },
+      { bpm: undefined },
+    ]) {
+      await expect(call('sc:setClock', bad), JSON.stringify(bad)).rejects.toThrow()
+    }
+    expect(host.setClock).not.toHaveBeenCalled()
+  })
+
+  it('sc:setClock refuses an empty patch, as the WS and MCP clock set do: it needs bpm or source', async () => {
+    await expect(call('sc:setClock', {})).rejects.toThrow(/bpm or source/)
+    expect(host.setClock).not.toHaveBeenCalled()
+  })
+
+  it('sc:clockHandshake hands a valid page clock to the host', async () => {
+    await expect(
+      call('sc:clockHandshake', { timeOrigin: 1.7e12, now: 4242.5 }),
+    ).resolves.toBeUndefined()
+    expect(host.clockHandshake).toHaveBeenCalledExactlyOnceWith({ timeOrigin: 1.7e12, now: 4242.5 })
+  })
+
+  it('sc:clockHandshake rejects a bad one before the host sees it', async () => {
+    for (const bad of [
+      undefined,
+      {},
+      { timeOrigin: 1.7e12 },
+      { timeOrigin: 0, now: 1 },
+      { timeOrigin: 1.7e12, now: -5 },
+      { timeOrigin: Number.POSITIVE_INFINITY, now: 1 },
+      { timeOrigin: 1.7e12, now: 1, extra: 1 },
+    ]) {
+      await expect(call('sc:clockHandshake', bad), JSON.stringify(bad)).rejects.toThrow()
+    }
+    expect(host.clockHandshake).not.toHaveBeenCalled()
+  })
+
+  it('sc:clockFollow hands a valid follower state to the host', async () => {
+    const update = { sync: 'locked', bpm: 121.7, phaseAtMs: 812.25, running: true }
+    await expect(call('sc:clockFollow', update)).resolves.toBeUndefined()
+    expect(host.clockFollow).toHaveBeenCalledExactlyOnceWith(update)
+  })
+
+  it('sc:clockFollow rejects a bad one before the host sees it', async () => {
+    const good = { sync: 'locked', bpm: 121.7, phaseAtMs: 812.25, running: true }
+    for (const bad of [
+      undefined,
+      [good],
+      { ...good, bpm: 0 },
+      { ...good, bpm: 2000 },
+      { ...good, bpm: null },
+      { ...good, phaseAtMs: Number.NaN },
+      { ...good, running: 1 },
+      { ...good, sync: 'synced' },
+      { ...good, extra: true },
+    ]) {
+      await expect(call('sc:clockFollow', bad), JSON.stringify(bad)).rejects.toThrow()
+    }
+    expect(host.clockFollow).not.toHaveBeenCalled()
+  })
+
+  it('pushes clock events to the window, sequenced like every event', () => {
+    const clock = { bpm: 120, beat: 3 } as never
+    host.trigger({ kind: 'clock', clock })
+    expect(send).toHaveBeenCalledWith(IPC_EVENT_CHANNEL, { kind: 'clock', clock, seq: 1 })
+  })
+
+  it('a gone renderer loses the MIDI clock it followed', async () => {
+    await rendererNotes.releaseAll()
+    expect(host.clockPageGone).toHaveBeenCalledOnce()
+  })
+})
+
+describe('the perform and tap channels (#58)', () => {
+  const call = (channel: string, ...args: unknown[]) =>
+    Promise.resolve().then(() => handlers.get(channel)?.(RENDERER, ...args))
+
+  it('sc:perform get reads the active engine’s state, or a named one’s', async () => {
+    await expect(call('sc:perform', { action: 'get' })).resolves.toEqual({ got: 'active' })
+    await expect(call('sc:perform', { action: 'get', engine: 'fm' })).resolves.toEqual({
+      got: 'fm',
+    })
+  })
+
+  it('sc:perform set hands the host a valid set without its action', async () => {
+    const set = { performance: { chord: { shape: 'triad' } }, transpose: 12 }
+    await expect(call('sc:perform', { action: 'set', ...set })).resolves.toEqual({ set })
+    expect(host.setPerform).toHaveBeenCalledExactlyOnceWith(set)
+  })
+
+  it('sc:perform rejects a bad request before the host sees it', async () => {
+    for (const bad of [
+      undefined,
+      null,
+      'set',
+      { action: 'set' },
+      { action: 'set', transpose: 25 },
+      { action: 'set', performance: { arp: { swing: 0.9 } } },
+      { action: 'set', performance: { voiceMode: 'duo' } },
+      { action: 'get', engine: 'theremin' },
+    ]) {
+      await expect(call('sc:perform', bad), JSON.stringify(bad)).rejects.toThrow()
+    }
+    expect(host.setPerform).not.toHaveBeenCalled()
+    expect(host.perform).not.toHaveBeenCalled()
+  })
+
+  it('sc:tapClock taps the host’s clock and returns its state', async () => {
+    await expect(call('sc:tapClock')).resolves.toEqual({ tapped: true })
+    expect(host.tapClock).toHaveBeenCalledOnce()
   })
 })

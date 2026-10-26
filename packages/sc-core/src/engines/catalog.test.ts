@@ -9,9 +9,11 @@ import {
   PARAM_GROUPS,
   type ParamDef,
   presetParams,
+  presetPerformance,
   synthDefFor,
   synthDefNames,
 } from './catalog.js'
+import { DEFAULT_PERFORMANCE, performanceSchema } from './perform/schema.js'
 
 /** Straight from the design: the rack owns these controls on every engine SynthDef. */
 const RESERVED = [
@@ -557,5 +559,57 @@ describe('clampParam', () => {
     expect(clampParam(paramOf('sampler', 'loop'), 0.4)).toBe(0)
     expect(clampParam(paramOf('physical', 'model'), 1.6)).toBe(2)
     expect(clampParam(paramOf('physical', 'model'), -1)).toBe(0)
+  })
+})
+
+describe('factory performance blocks (50.4)', () => {
+  const block = (engine: EngineId, name: string) => {
+    const preset = getEngine(engine).presets.find((candidate) => candidate.name === name)
+    if (!preset) throw new Error(`no factory preset ${engine}/${name}`)
+    return presetPerformance(preset)
+  }
+  const arp = DEFAULT_PERFORMANCE.arp
+
+  it('Acid Bass: arp up, 1/16, one octave, gate 50 %', () => {
+    expect(block('subtractive', 'Acid Bass')).toEqual({
+      ...DEFAULT_PERFORMANCE,
+      arp: { ...arp, on: true, mode: 'up', division: '1/16', octaves: 1, gate: 0.5 },
+    })
+  })
+
+  it('Digital Pluck: arp up-down, 1/16, two octaves', () => {
+    expect(block('wavetable', 'Digital Pluck')).toEqual({
+      ...DEFAULT_PERFORMANCE,
+      arp: { ...arp, on: true, mode: 'upDown', division: '1/16', octaves: 2 },
+    })
+  })
+
+  it('Shimmer Choir: a triad, spread one octave (50.4 says 0.5; spread is whole octaves since #52)', () => {
+    expect(block('additive', 'Shimmer Choir')).toEqual({
+      ...DEFAULT_PERFORMANCE,
+      chord: { ...DEFAULT_PERFORMANCE.chord, shape: 'triad', spread: 1 },
+    })
+  })
+
+  it('Stutter: arp random, 1/32, one octave', () => {
+    expect(block('granular', 'Stutter')).toEqual({
+      ...DEFAULT_PERFORMANCE,
+      arp: { ...arp, on: true, mode: 'random', division: '1/32', octaves: 1 },
+    })
+  })
+
+  it('the other 17 factory presets play the defaults, and every block passes the full schema', () => {
+    const special = new Set(['Acid Bass', 'Digital Pluck', 'Shimmer Choir', 'Stutter'])
+    let others = 0
+    for (const engine of ENGINES) {
+      for (const preset of engine.presets) {
+        const performance = presetPerformance(preset)
+        expect(performanceSchema.safeParse(performance).success).toBe(true)
+        if (special.has(preset.name)) continue
+        others += 1
+        expect(performance, `${engine.id}/${preset.name}`).toEqual(DEFAULT_PERFORMANCE)
+      }
+    }
+    expect(others).toBe(17)
   })
 })

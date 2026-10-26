@@ -490,6 +490,30 @@ describe('ScSession authenticates sclang→Node OSC', () => {
     expect(await stillRunning(victim)).toBe(true)
   })
 
+  it("emits cmdPeriod for sclang's genuine /usyn/cmdperiod only (#54 review)", async () => {
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    const { session, spawned, lang } = await bootReady(scsynth)
+    const outsider = await stranger()
+
+    const eras: number[] = []
+    const genuine = new Promise<void>((resolve) => {
+      session.on('cmdPeriod', (era) => {
+        eras.push(era)
+        if (era === 3) resolve()
+      })
+    })
+    outsider.send(
+      { address: '/usyn/cmdperiod', args: [spawned.token, 9] },
+      { port: spawned.nodePort },
+    )
+    await lang.send({ address: '/usyn/cmdperiod', args: [8] }, spawned.nodePort)
+    await beat()
+    await lang.send({ address: '/usyn/cmdperiod', args: [spawned.token, 3] }, spawned.nodePort)
+    await genuine
+    expect(eras).toEqual([3])
+  })
+
   it('ignores a forged /usyn/master and /status.reply from a stranger port', async () => {
     const scsynth = await new FakeScsynth().open()
     cleanups.push(() => scsynth.socket.close())

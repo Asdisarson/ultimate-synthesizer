@@ -1,7 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { DecodedMessage, OscMessage } from '../osc/types.js'
+import { MAX_BUNDLE_DATAGRAM } from '../osc/encode.js'
+import { ntpTimetag } from '../osc/timetag.js'
+import {
+  type DecodedBundle,
+  type DecodedMessage,
+  type DecodedPacket,
+  isDecodedBundle,
+  type OscMessage,
+} from '../osc/types.js'
 import { OscUdpPort } from '../osc/udp.js'
-import { type MeterFrame, parseMeter, parseStatusReply, ScServer } from './sc-server.js'
+import {
+  type MeterFrame,
+  nSetMessage,
+  parseMeter,
+  parseStatusReply,
+  ScServer,
+  sNewMessage,
+} from './sc-server.js'
 
 function msg(address: string, values: (number | string)[]): DecodedMessage {
   return {
@@ -403,5 +418,88 @@ describe('ScServer.bufferInfo', () => {
   it('rejects a non-integer bufnum, and when scsynth never answers', async () => {
     await expect(server.bufferInfo(1.5)).rejects.toThrow(/bufnum/)
     await expect(server.bufferInfo(300, 50)).rejects.toThrow(/b_info/)
+  })
+})
+
+describe('ScServer.sendBundle', () => {
+  let session: OscUdpPort
+  let scsynth: OscUdpPort
+  let server: ScServer
+  let received: DecodedPacket[]
+
+  beforeEach(async () => {
+    session = new OscUdpPort()
+    scsynth = new OscUdpPort()
+    await Promise.all([session.open(), scsynth.open()])
+    server = new ScServer(session, { host: '127.0.0.1', port: scsynth.port })
+    received = []
+    scsynth.on('message', (packet) => received.push(packet))
+  })
+
+  afterEach(async () => {
+    server.dispose()
+    await Promise.all([session.close(), scsynth.close()])
+  })
+
+  async function arrived(count: number): Promise<void> {
+    for (let i = 0; i < 100 && received.length < count; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+  }
+
+  it('sends the messages as one bundle at the timetag, in order', async () => {
+    const timetag = ntpTimetag(1_700_000_000_123.25)
+    const messages = [
+      sNewMessage('usyn-fm', 1001, 1, 7, { freq: 440 }),
+      nSetMessage(1001, { gate: 0 }),
+    ]
+    expect(server.sendBundle(timetag, messages)).toBe(1)
+    await arrived(1)
+    expect(received).toHaveLength(1)
+    const bundle = received[0] as DecodedBundle
+    expect(isDecodedBundle(bundle)).toBe(true)
+    expect(bundle.timetag).toBe(timetag)
+    expect(bundle.packets.map((p) => (p as DecodedMessage).address)).toEqual(['/s_new', '/n_set'])
+    const sNew = bundle.packets[0] as DecodedMessage
+    expect(sNew.args.map((a) => a.value)).toEqual(['usyn-fm', 1001, 1, 7, 'freq', 440])
+  })
+
+  it('splits a bundle over the 9216-byte ceiling into datagrams that all arrive, same timetag, same order', async () => {
+    const timetag = ntpTimetag(1_700_000_000_500)
+    const params = Object.fromEntries(Array.from({ length: 18 }, (_, i) => [`param${i}`, i + 0.5]))
+    const messages = Array.from({ length: 64 }, (_, i) =>
+      sNewMessage('usyn-additive', 2000 + i, 1, 7, params),
+    )
+    const datagrams = server.sendBundle(timetag, messages)
+    expect(datagrams).toBeGreaterThan(1)
+    await arrived(datagrams)
+    expect(received).toHaveLength(datagrams)
+    const bundles = received as DecodedBundle[]
+    expect(bundles.every((b) => isDecodedBundle(b) && b.timetag === timetag)).toBe(true)
+    const ids = bundles.flatMap((b) => b.packets.map((p) => (p as DecodedMessage).args[1]?.value))
+    expect(ids).toEqual(messages.map((_, i) => 2000 + i))
+    expect(MAX_BUNDLE_DATAGRAM).toBe(9216)
+  })
+
+  it('a disposed server sends no bundle', async () => {
+    server.dispose()
+    expect(server.sendBundle(ntpTimetag(Date.now() + 50), [nSetMessage(1, { gate: 0 })])).toBe(0)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(received).toEqual([])
+  })
+
+  it('sNew and nSet send the same messages the builders make', async () => {
+    server.sNew('usyn-fm', 1001, 1, 7, { freq: 440, amp: 0.5 })
+    server.nSet(1001, { gate: 0 })
+    await arrived(2)
+    const plain = (m: OscMessage) => ({ address: m.address, args: m.args })
+    const decoded = (received as DecodedMessage[]).map((m) => ({
+      address: m.address,
+      args: m.args.map((a) => a.value),
+    }))
+    expect(decoded).toEqual([
+      plain(sNewMessage('usyn-fm', 1001, 1, 7, { freq: 440, amp: 0.5 })),
+      plain(nSetMessage(1001, { gate: 0 })),
+    ])
   })
 })

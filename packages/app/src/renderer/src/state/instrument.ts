@@ -19,13 +19,19 @@
  * `ui` naming it, or a refusal); then main's value shows again.
  */
 import type { RackState, RackVoice, ServerStatus } from '@usyn/sc-core'
-import { ENGINE_IDS, type EngineId } from '@usyn/sc-core/engines'
+import {
+  DEFAULT_CLOCK_SETTINGS,
+  DEFAULT_PERFORMANCE,
+  ENGINE_IDS,
+  type EngineId,
+} from '@usyn/sc-core/engines'
 import type {
   AppUiState,
   SequencedEvent,
   StorageNotice,
   UiSnapshot,
 } from '../../../shared/ipc-contract.js'
+import { type ArpStep, INITIAL_ARP_STEP, nextArpStep } from '../lib/perform-strip.js'
 import { shareEqual } from './share.js'
 
 /** The window's own value for one param, over main's. */
@@ -65,6 +71,8 @@ export const INITIAL_INSTRUMENT_STATE: InstrumentState = {
     masterVolumeDb: 0,
     lastEval: null,
     activeEngine: 'subtractive',
+    perform: { engine: 'subtractive', performance: DEFAULT_PERFORMANCE, transpose: 0 },
+    clock: { ...DEFAULT_CLOCK_SETTINGS, locked: true, running: true, sync: 'internal' },
   },
   activeEngine: 'subtractive',
   rack: null,
@@ -113,6 +121,13 @@ export function applyEvent(state: InstrumentState, event: SequencedEvent): Instr
       return { ...state, seq, voices: shareEqual(state.voices, event.voices) }
     case 'storage':
       return { ...state, seq, storage: shareEqual(state.storage, event.storage) }
+    case 'perform':
+      // The active engine's block and the transpose (50.9): the app state carries them.
+      return {
+        ...state,
+        seq,
+        app: { ...state.app, perform: shareEqual(state.app.perform, event.perform) },
+      }
     case 'status':
       return { ...state, seq, status: shareEqual(state.status, event.status) }
     case 'params': {
@@ -206,6 +221,8 @@ export const selectActiveEngine = (state: InstrumentState): EngineId => state.ac
 export const selectStatus = (state: InstrumentState): ServerStatus | null => state.status
 export const selectVoices = (state: InstrumentState): readonly RackVoice[] => state.voices
 export const selectStorage = (state: InstrumentState): StorageNotice | null => state.storage
+/** The active engine's performance block and the global transpose (50.9), as main reports them. */
+export const selectPerform = (state: InstrumentState): AppUiState['perform'] => state.app.perform
 
 /** The mod wheel, 0..1, as main holds it (0 before the snapshot). */
 export const selectMod = (state: InstrumentState): number => state.rack?.mod ?? 0
@@ -289,5 +306,24 @@ export function engineParamsSelector(
     lastLocal = state.local
     lastMerged = shareEqual(lastMerged, merged)
     return lastMerged
+  }
+}
+
+/**
+ * The arp's step window on the performance strip (47.10): it moves one dot on
+ * per new arp voice of the active engine. Stateful across calls (it counts
+ * steps), but a re-read of the same voices hands back the same object.
+ */
+export function arpStepSelector(): (state: InstrumentState) => ArpStep {
+  let last = INITIAL_ARP_STEP
+  let lastVoices: readonly RackVoice[] | undefined
+  let lastEngine: EngineId | undefined
+  return (state) => {
+    if (state.voices !== lastVoices || state.activeEngine !== lastEngine) {
+      lastVoices = state.voices
+      lastEngine = state.activeEngine
+      last = nextArpStep(last, state.voices, state.activeEngine)
+    }
+    return last
   }
 }

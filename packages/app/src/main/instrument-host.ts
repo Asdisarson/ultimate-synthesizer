@@ -1,8 +1,10 @@
 import {
+  type Clock,
   EngineRack,
   type EngineResult,
   type EngineStore,
   type EvalResult,
+  PerformanceClock,
   PostBuffer,
   type RackPort,
   type RackState,
@@ -16,7 +18,22 @@ import {
   TypedEmitter,
   wavetableInstaller,
 } from '@usyn/sc-core'
-import type { EngineCommandInput, EngineId } from '@usyn/sc-core/engines'
+import type {
+  ArpSettings,
+  ArpSettingsPatch,
+  ClockFollowUpdate,
+  ClockHandshake,
+  ClockSettingsPatch,
+  ClockState,
+  EngineCommandInput,
+  EngineId,
+} from '@usyn/sc-core/engines'
+import {
+  type ClockStatus,
+  clockStatus,
+  type PerformSet,
+  type PerformState,
+} from '@usyn/sc-core/protocol'
 import type {
   AppUiState,
   CommandOrigin,
@@ -75,6 +92,13 @@ export interface InstrumentHostOptions {
    * the window shows it (#41). Default null: every change is saved.
    */
   readonly storage?: StorageNotice | null
+  /**
+   * The clock the host owns for life (#55): it is the host's from here on, and
+   * `dispose()` stops it. Default: on main's time base, at the store's tempo
+   * and source (internal, 120 BPM without one). Either way, the rack writes
+   * every tempo or source change through to the store (#57).
+   */
+  readonly clock?: PerformanceClock
 }
 
 /** One boot in flight. Quit and dispose abort it — they never wait for it to finish. */
@@ -122,22 +146,106 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   #saveFailure: StorageNotice | null = null
   /** The active engine the last `state` event reported. */
   #reportedEngine: EngineId
+  /** The tempo source the arp will step on (#55): outlives sessions, like the rack. */
+  readonly #clock: PerformanceClock
+  /** The perform state the last `perform` event reported (JSON): one is sent only on a change. */
+  #reportedPerform: string
 
   constructor(opts: InstrumentHostOptions = {}) {
     super()
     const { runDir, audioDir } = opts
     this.#store = opts.store ?? null
     this.#openNotice = opts.storage ?? null
+    // The tempo and clock source are global and kept in state.json (#57, 50.5):
+    // a clock the host makes starts there, and the rack writes changes back.
+    this.#clock =
+      opts.clock ?? new PerformanceClock(opts.store ? { settings: opts.store.clock() } : {})
+    // One clock: the rack's arp steps on the host's, and schedules on its time base (#56).
     this.#rack = new EngineRack({
       ...(opts.store ? { store: opts.store } : {}),
       installers: [wavetableInstaller, this.#scope.installer],
+      clock: this.#clock,
     })
     this.#reportedEngine = this.#rack.activeEngine
+    this.#reportedPerform = JSON.stringify(this.perform())
     this.#createSession =
       opts.createSession ?? ((attach) => ScSession.create({ runDir, audioDir }, attach))
     this.#rack.on('state', (state) => this.#onRackState(state))
     this.#rack.on('voices', (voices) => this.emit('event', { kind: 'voices', voices }))
     this.#scope.on('frame', (frame) => this.emit('event', { kind: 'scope', frame }))
+    // 46.7: one `clock` event at each beat boundary and on any change.
+    const emitClock = (clock: ClockState) => this.emit('event', { kind: 'clock', clock })
+    this.#clock.onBeat(emitClock)
+    this.#clock.onChange(emitClock)
+  }
+
+  /** The clock, for the stages that step on it (the arp, #56). */
+  get clock(): Clock {
+    return this.#clock
+  }
+
+  /** Change the clock's settings (validated by the caller: clockSettingsPatchSchema). */
+  setClock(patch: ClockSettingsPatch): ClockState {
+    return this.#clock.set(patch)
+  }
+
+  /** A tap of tap tempo (46.3): the internal tempo is set once a run of taps gives one. */
+  tapClock(): ClockState {
+    return this.#clock.tap()
+  }
+
+  /** The clock as the MCP reads it (50.7): tempo, source, lock and transport. */
+  clockStatus(): ClockStatus {
+    return clockStatus(this.#clock.state())
+  }
+
+  /**
+   * Change the active engine's arp settings (#56; validated again by the
+   * rack's schema). Kept in the preset's performance block (#57), and sent
+   * as a `perform` event (#58).
+   */
+  setArp(patch: ArpSettingsPatch): ArpSettings {
+    const arp = this.#rack.setArpSettings(patch)
+    this.#emitPerformIfChanged()
+    return arp
+  }
+
+  /** `engine`'s (default: the active one's) performance block and the global transpose (50.7). */
+  perform(engine?: EngineId): PerformState {
+    return this.#rack.perform({ action: 'get', ...(engine ? { engine } : {}) })
+  }
+
+  /**
+   * Patch `engine`'s (default: the active one's) performance block and set
+   * the global transpose (50.7: the MCP's `synth_perform`, the window's
+   * `sc:perform`). Untrusted: the rack checks it whole first, so one bad
+   * field changes nothing. The window hears of it as a `perform` event when
+   * the active engine's state changed. Returns `engine`'s state after.
+   */
+  setPerform(set: Omit<PerformSet, 'action'>): PerformState {
+    const after = this.#rack.perform({ ...set, action: 'set' })
+    this.#emitPerformIfChanged()
+    return after
+  }
+
+  /** Clear the arp's set, latched keys too, and stop it: the renderer that controls it is gone (47.6). */
+  stopArp(): void {
+    this.#rack.stopArp()
+  }
+
+  /** The window's page clock, for MIDI clock in (validated by the caller: clockHandshakeSchema). */
+  clockHandshake(page: ClockHandshake): void {
+    this.#clock.handshake(page)
+  }
+
+  /** The window's MIDI clock follower state (validated by the caller: clockFollowSchema). */
+  clockFollow(update: ClockFollowUpdate): void {
+    this.#clock.follow(update)
+  }
+
+  /** The page that followed MIDI clock is gone (crashed or navigated): the clock is lost. */
+  clockPageGone(): void {
+    this.#clock.externalGone()
   }
 
   getState(): AppUiState {
@@ -148,6 +256,8 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
       masterVolumeDb: this.#masterVolumeDb,
       lastEval: this.#lastEval,
       activeEngine: this.#rack.activeEngine,
+      perform: this.perform(),
+      clock: this.clockStatus(),
     }
   }
 
@@ -239,6 +349,9 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     // A panic button must never BOOT the stack as a side effect.
     const session = this.#session
     if (session?.state !== 'ready') return
+    // The arp first, sending nothing (CmdPeriod frees every node): no step may
+    // be scheduled between the CmdPeriod's /clearSched and its tree rebuild.
+    this.#rack.stopArp({ release: false })
     await session.stopAll()
   }
 
@@ -285,6 +398,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
       status: state.booted ? this.serverStatus() : null,
       postLog: this.postLog(postLines),
       storage: this.#storageNotice(),
+      clock: this.#clock.state(),
     }
   }
 
@@ -326,6 +440,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     )
     let failed: { readonly err: unknown } | null | undefined
     try {
+      this.#clock.dispose()
       this.#scope.dispose()
       await this.#stop()
       this.#rack.dispose()
@@ -461,6 +576,18 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   #onRackState(state: RackState): void {
     this.emit('event', { kind: 'engine', state })
     if (state.activeEngine !== this.#reportedEngine) this.#emitState()
+    // A preset load, Init or an engine switch can change the active block (50.6).
+    this.#emitPerformIfChanged()
+  }
+
+  /** A `perform` event (50.9) when the active engine's block or the transpose changed since the last. */
+  #emitPerformIfChanged(): void {
+    if (this.#disposed) return
+    const perform = this.perform()
+    const json = JSON.stringify(perform)
+    if (json === this.#reportedPerform) return
+    this.#reportedPerform = json
+    this.emit('event', { kind: 'perform', perform })
   }
 }
 
