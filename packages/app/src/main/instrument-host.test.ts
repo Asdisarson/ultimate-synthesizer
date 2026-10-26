@@ -1911,6 +1911,53 @@ describe('InstrumentHost audio output: System default follows macOS live (65.3, 
     await t.host.dispose()
   })
 
+  it('a followed default whose reboot fails: SC off and the disconnected notice, as for a stall (#65 ship)', async () => {
+    const t = deviceHost({
+      pin: null,
+      outcomes: [null, new ScDeviceError(null, 'startFailed', 'could not start it')],
+    })
+    await t.host.boot()
+    await t.clock.advance(3_000)
+    t.outputs.set(switched)
+    await t.clock.advance(5_000)
+    expect(t.boots.devices).toEqual([null, null])
+    expect(t.host.getState().sessionState).toBe('off')
+    expect(t.notices().at(-1)).toEqual({ kind: 'disconnected', device: null })
+    expect(t.host.postLog(20).join('\n')).toMatch(/system default output disconnected/)
+    await t.host.dispose()
+  })
+
+  it('a quit during a followed default’s reboot: no disconnected notice for a stop the user chose', async () => {
+    const devices: (string | null)[] = []
+    const createSession: CreateSession = async (attach, opts) => {
+      devices.push(opts.outputDevice)
+      const session = new FakeSession()
+      attach(session)
+      session.setState('booting')
+      if (devices.length > 1) return new Promise<HostSession>(() => {}) // the follow-reboot hangs
+      session.setState('ready')
+      return session
+    }
+    const outputs = handOutputs([output(SPEAKERS, true), output(BLACKHOLE)])
+    const clock = handTimers()
+    const host = new InstrumentHost({
+      createSession,
+      audioOutput: () => null,
+      audioDevices: { list: outputs.list, timers: clock.timers },
+    })
+    const events = recordEvents(host)
+    await host.boot()
+    await clock.advance(3_000)
+    outputs.set(switched)
+    await clock.advance(5_000)
+    expect(devices).toEqual([null, null])
+    await host.quit()
+    await flush()
+    expect(host.getState().sessionState).toBe('off')
+    expect(events.filter((e) => e.kind === 'deviceNotice')).toEqual([])
+    await host.dispose()
+  })
+
   it('the loop guard: no more than one follow-reboot in 10 s', async () => {
     const t = deviceHost({ pin: null })
     await t.host.boot()

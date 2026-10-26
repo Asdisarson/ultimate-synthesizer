@@ -880,7 +880,10 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     this.#schedule(watch, DEVICE_POLL_MS, () => this.#poll(watch))
   }
 
-  /** 65.4: the default changed 2 s ago; follow it if it still differs (and the loop guard allows). */
+  /**
+   * 65.4: the default changed 2 s ago; follow it if it still differs (and the
+   * loop guard allows). A follow-reboot that fails: `disconnected`.
+   */
   async #settle(watch: DeviceWatch): Promise<void> {
     const outputs = await this.#listSafely()
     if (this.#watch !== watch) return
@@ -891,7 +894,11 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
       this.#post(
         `[usyn] the system default output changed: ${JSON.stringify(old)} → ${JSON.stringify(name)}; rebooting SuperCollider onto it`,
       )
-      await this.#followReboot(null)
+      const epoch = this.#epoch
+      const ready = await this.#followReboot(null)
+      // As #onStall: a reboot that failed stops SC with the notice, unless a
+      // user Quit or boot came in since (theirs stands, with no notice for it).
+      if (!ready && epoch === this.#epoch) await this.#lose(null)
       return
     }
     this.#schedule(watch, DEVICE_POLL_MS, () => this.#poll(watch))
