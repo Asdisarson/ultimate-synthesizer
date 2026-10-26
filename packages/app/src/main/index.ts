@@ -134,6 +134,8 @@ if (!singleInstance) {
       // #65: the pinned output, read at each boot (null: the system default),
       // and the machine's outputs for the picker and the watch while booted.
       audioOutput: () => settings?.get().audioOutput ?? null,
+      // A hermetic smoke's default-mode boots go to its test device (BlackHole 16ch, 65.7).
+      testAudioDevice: appEnv.testAudioDevice,
       // A hermetic instance may list a file's outputs instead (the app smoke's seam).
       audioDevices: {
         list: appEnv.audioOutputsFile

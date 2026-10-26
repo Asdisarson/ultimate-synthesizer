@@ -82,10 +82,11 @@
  *                  an unlisted pin as "Saved: … (not connected)"; Boot SC on
  *                  that pin raises "<name> isn't connected" without taking
  *                  focus, "Change device…" opens Settings, "Use <default> this
- *                  time" boots (real SC) and keeps the pin; the machine's real
- *                  default output picked with the mouse reboots SC onto it; gone
- *                  from the file, SC stops with "<name> disconnected"; Reboot
- *                  boots it again. No renderer errors.
+ *                  time" boots (real SC, default mode, on the instance's test
+ *                  device BlackHole 16ch) and keeps the pin; BlackHole 16ch
+ *                  picked with the mouse reboots SC onto it; gone from the
+ *                  file, SC stops with "<name> disconnected"; Reboot boots it
+ *                  again. No renderer errors.
  *   auto-boot      USYN_NO_AUTOBOOT=0. SC boots on launch with no click and the
  *                  header's session pill reaches data-state "ready", reading
  *                  "Ready"; a note sent over sc:engine becomes a voice (held,
@@ -134,8 +135,14 @@
  * that line fails the scenario. Preset-bar clicks wait for the button to be
  * shown and enabled (clickBarButton, app-smoke-presets.mjs).
  *
- * The SC launches boot real SuperCollider. No sound is heard: auto-boot's
- * notes (velocity 64, amp ≈ 0.15) play with the master at −90 dB. SC processes
+ * The SC launches boot real SuperCollider, on BlackHole 16ch only (#65,
+ * 65.7): app-instance.mjs pins every instance's settings.json to it and gives
+ * the app USYN_TEST_AUDIO_DEVICE for its default-mode boots, the run fails
+ * fast without it (brew install blackhole-16ch), and after each SC boot the
+ * device guard (scripts/lib/test-audio-device.mjs) checks that every scsynth
+ * under the instance's dir was started with `-H BlackHole 16ch` alone. No
+ * sound reaches the speakers: auto-boot's notes (velocity 64, amp ≈ 0.15)
+ * play with the master at −90 dB. SC processes
  * are found by pid — from pids.json, or from the app's process tree while
  * booting — and polled until gone, never given a guessed number of seconds.
  *
@@ -193,6 +200,11 @@ import {
 import { driveSampleDropLive, driveSampleDropOff } from './app-smoke-samples.mjs'
 import { driveScopeLive, driveScopeOff } from './app-smoke-scope.mjs'
 import { driveStripLive, driveStripOff, driveStripScale } from './app-smoke-strip.mjs'
+import {
+  checkRunOnTestDevice,
+  requireTestAudioDevice,
+  TEST_AUDIO_DEVICE_NAME,
+} from './lib/test-audio-device.mjs'
 import { besideUserInstance, pidAlive, snapshotInstance } from './user-instance.mjs'
 
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -297,6 +309,16 @@ async function childPids(parentPid, name) {
 function recordScPid(instance, pid, role, learnedMs = Date.now()) {
   if (!Number.isInteger(pid) || pid <= 1 || instance.scPids.has(pid)) return
   instance.scPids.set(pid, { pid, role, learnedMs })
+}
+
+/** The device guard, after an SC boot: every scsynth under the instance's dir on BlackHole 16ch alone. */
+async function checkDevice(instance, when) {
+  const guard = await checkRunOnTestDevice(instance.supportDir)
+  driveCheck(
+    `${instance.label}: device guard (${when}): scsynth runs on -H ${TEST_AUDIO_DEVICE_NAME}`,
+    guard.ok,
+    guard.detail,
+  )
 }
 
 /**
@@ -434,6 +456,14 @@ async function controlClient(lockfile) {
 
 if (!existsSync(join(appDir, 'out/main/index.js'))) {
   console.error('[app-smoke] no app build — run `npm run build` first')
+  process.exit(1)
+}
+
+// Before anything boots: no BlackHole 16ch, no run (#65, 65.7).
+try {
+  requireTestAudioDevice(await listAudioOutputs())
+} catch (err) {
+  console.error(`[app-smoke] ${err instanceof Error ? err.message : String(err)}`)
   process.exit(1)
 }
 
@@ -1849,6 +1879,7 @@ async function driveLiveSession(instance) {
     const ready = await waitFor(app, `${SESSION_STATE} === 'ready'`, BOOT_DEADLINE_MS)
     await recordScTree(instance)
     await recordPidsFile(instance)
+    await checkDevice(instance, 'Boot SC from the header')
     const after = await app.eval(`(async () => ({
       knob: ${cutoff}.getAttribute('aria-valuenow'),
       main: (await window.usyn.invoke('sc:getSnapshot')).engine.params.subtractive.cutoff,
@@ -1927,6 +1958,7 @@ async function autoBoot(instance) {
   const state = await app.eval(`window.usyn.invoke('sc:getState')`)
   // Whatever SC exists is checked at teardown — even one that never got as far as pids.json.
   await recordScTree(instance)
+  await checkDevice(instance, 'auto-boot at ready')
   driveCheck(
     `auto-boot: SC boots on launch with no click — the session pill reads "${READY_LABEL}"`,
     pill === READY_LABEL && waited !== null && state?.sessionState === 'ready' && state.booted,
@@ -2155,18 +2187,18 @@ async function presetsRelaunch(instance) {
 
 /**
  * USYN_NO_AUTOBOOT=1 and stubbed outputs: the Output picker and the device
- * notice (#65, app-smoke-audio.mjs), on real SC. The machine's real default
- * output is the one a pin can boot on.
+ * notice (#65, app-smoke-audio.mjs), on real SC. BlackHole 16ch is the one
+ * real output a pin boots on (65.7), and default mode boots on it too.
  */
 function audioOutput(file) {
   return async (instance) => {
     phase = 'audio-output: picker, notice, reboot'
-    const real = await listAudioOutputs().catch(() => [])
-    const realDefault = real.find((output) => output.isDefault)?.name ?? null
+    // The real output a pin boots on: BlackHole 16ch (required up front), never the machine's default.
     const results = await driveAudioOutput(instance.app, {
       file,
-      realDefault,
+      realOutput: TEST_AUDIO_DEVICE_NAME,
       screenshot: deviceNoticeScreenshotPath,
+      onBooted: (when) => checkDevice(instance, `audio-output: ${when}`),
       onReady: async () => {
         await recordScTree(instance)
         return (await recordPidsFile(instance))?.scsynth ?? null
@@ -2204,6 +2236,7 @@ async function quitMidBoot(instance) {
   if (!sclang || !scsynth) {
     throw new Error(`sclang (${sclang}) and scsynth (${scsynth}) never both appeared`)
   }
+  await checkDevice(instance, 'quit-mid-boot, scsynth up')
 
   // Ready is judged by main's SESSION_READY_LINE, not pids.json: #40 writes that at sclang's
   // spawn and again for the pre-ready scsynth pid, so it exists long before ready.

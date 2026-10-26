@@ -444,6 +444,32 @@ describe('InstrumentHost session dirs', () => {
   })
 })
 
+describe('InstrumentHost test audio device (#65, 65.7: hermetic smokes only)', () => {
+  it('a default-mode boot goes to testAudioDevice; a pinned output is still the pin', async () => {
+    const devices: (string | null)[] = []
+    const create = vi.spyOn(ScSession, 'create').mockImplementation((opts) => {
+      devices.push(opts?.outputDevice ?? null)
+      return Promise.reject(new Error('no SC in a unit test'))
+    })
+    let pin: string | null = null
+    try {
+      const host = new InstrumentHost({
+        runDir: '/tmp/h/run',
+        audioDir: '/tmp/h/audio',
+        audioOutput: () => pin,
+        testAudioDevice: 'BlackHole 16ch',
+      })
+      await host.boot().catch(() => {})
+      pin = 'Usyn Smoke Speakers'
+      await host.boot().catch(() => {})
+      expect(devices).toEqual(['BlackHole 16ch', 'Usyn Smoke Speakers'])
+      await host.dispose()
+    } finally {
+      create.mockRestore()
+    }
+  })
+})
+
 describe('InstrumentHost engine store', () => {
   it('the snapshot carries the storage notice it was given — the window shows it (#41)', async () => {
     const storage = { kind: 'readOnly', detail: 'presets.json could not be read' } as const

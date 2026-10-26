@@ -234,6 +234,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  vi.unstubAllEnvs()
   await rm(dir, { recursive: true, force: true })
   vi.clearAllMocks()
 })
@@ -479,6 +480,7 @@ describe('BackendManager engine commands', () => {
   })
 
   it('with ensure: boots, and the rack plays on that session', async () => {
+    vi.stubEnv('USYN_TEST_AUDIO_DEVICE', '') // a smoke's test-only pin (65.7) is not this test's
     const manager = new BackendManager(paths)
     const backend = await manager.engineBackend({ ensure: true })
     expect(backend.mode).toBe('headless')
@@ -488,7 +490,7 @@ describe('BackendManager engine commands', () => {
       runDir: paths.headlessRunDir,
       audioDir: paths.audioDir,
       stateDir: paths.stateDir,
-      outputDevice: null, // 65.6: the system default, never a pin or the env
+      outputDevice: null, // 65.6: the system default, never a pin (the env pin is test-only)
     })
     expect(racks).toHaveLength(1)
     expect(racks[0]?.attached).toEqual([fake])

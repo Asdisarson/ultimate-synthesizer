@@ -5,9 +5,10 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import {
-  ALLOW_BT_DEFAULT_ENV,
-  bluetoothDefaultOutput,
+  ALLOW_DEFAULT_OUTPUT_ENV,
   chooseTestAudioDevice,
+  defaultOutputAllowed,
+  MISSING_DEVICE_PREFIX,
 } from '../../../tests/setup/test-audio-device.js'
 import { listAudioOutputs, ScDeviceError } from './audio/devices.js'
 import { escapeScString } from './lang/eval-protocol.js'
@@ -20,26 +21,30 @@ import { ScSession } from './session.js'
  * macOS's default. Pinned: that one device both ways. A name no output device
  * matches boots nothing. And the bootstrap's pick, run in real sclang on the
  * device lists of the machines that matter. Gated behind SC_INTEGRATION=1.
- * The pinned device: BlackHole 16ch when installed, else the built-in output
- * (tests/setup/test-audio-device.ts). Never a Bluetooth one: default mode
- * plays on the real macOS default, so it skips while that is a Bluetooth
- * output (65.7), unless USYN_ALLOW_BT_DEFAULT=1.
+ * Every boot here is pinned to BlackHole 16ch (tests/setup/test-audio-device.ts,
+ * 65.7), the sclang pick's cases included. Two boots can't be: the live
+ * default-mode boot (macOS's real default output) and the output-only pin
+ * (the built-in speakers' `Streams: 0`). They skip unless the run opts in
+ * with USYN_ALLOW_DEFAULT_OUTPUT=1; the device guard (tests/setup/audio-device.ts)
+ * fails them otherwise.
  */
 
 const execFileAsync = promisify(execFile)
 
+/** Why a boot that can't be pinned to BlackHole 16ch skips. */
+const OPT_IN =
+  `plays on a real output, not BlackHole 16ch (#65, 65.7): every test boots on BlackHole ` +
+  `unless the run opts in with ${ALLOW_DEFAULT_OUTPUT_ENV}=1`
+
 let device: string
 /** An output-only device (no input channels at all), when there is one: the built-in speakers. */
 let outputOnly: string | undefined
-/** The macOS default output when it is a Bluetooth one (default mode skips), else null. */
-let bluetoothDefault: string | null
 let root: string
 let sessions: ScSession[]
 
 beforeAll(async () => {
   const outputs = await listAudioOutputs()
   device = chooseTestAudioDevice(outputs)
-  bluetoothDefault = bluetoothDefaultOutput(outputs)
   outputOnly = outputs.find(
     (output) => output.transport === 'builtin' && output.inputChannels === 0,
   )?.name
@@ -102,11 +107,7 @@ async function evalString(session: ScSession, code: string): Promise<string> {
 
 describe('ScSession in default mode (#65)', () => {
   it('opens the donor for input, with no input streams, and the default output; never the mic', async (context) => {
-    context.skip(
-      bluetoothDefault !== null && process.env[ALLOW_BT_DEFAULT_ENV] !== '1',
-      `the macOS default output is Bluetooth (${bluetoothDefault}): the integration suite never ` +
-        `plays on Bluetooth (#65, 65.7). Switch the default, or set ${ALLOW_BT_DEFAULT_ENV}=1`,
-    )
+    context.skip(!defaultOutputAllowed(process.env), OPT_IN)
     const posts: string[] = []
     const session = await boot(null, posts)
     expect(session.state).toBe('ready')
@@ -262,7 +263,8 @@ describe('ScSession on a pinned output device (#65)', () => {
   })
 
   it('opens no input stream at all on an output-only device', async (context) => {
-    if (outputOnly === undefined) context.skip()
+    context.skip(!defaultOutputAllowed(process.env), OPT_IN)
+    if (outputOnly === undefined) context.skip('no output-only device on this machine')
     const name = outputOnly as string
     const posts: string[] = []
     await boot(name, posts)
@@ -274,7 +276,7 @@ describe('ScSession on a pinned output device (#65)', () => {
   })
 
   it('rejects a name no output device matches with ScDeviceError missing, booting nothing and leaving no process behind', async () => {
-    const bogus = `usyn bogus device ${process.pid}`
+    const bogus = `${MISSING_DEVICE_PREFIX} ${process.pid}`
     const posts: string[] = []
     const err = await boot(bogus, posts).catch((e: unknown) => e)
     expect(err).toBeInstanceOf(ScDeviceError)

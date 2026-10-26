@@ -6,6 +6,7 @@ import {
   PerformanceClock,
   type RecordingResult,
   ScSession,
+  TEST_AUDIO_DEVICE_ENV,
 } from '@usyn/sc-core'
 import type { EngineCommandInput } from '@usyn/sc-core/engines'
 import {
@@ -152,16 +153,18 @@ export class HeadlessManager implements EngineBackend {
     if (crashed) await crashed.dispose().catch(() => {})
     if (!this.#creating) {
       const { headlessRunDir, audioDir, stateDir } = this.paths
-      // 65.6: always macOS's default output (scsynth follows it by HAL id, its
-      // input side a device without inputs, never the mic). Null, not absent:
-      // headless never reads settings, follows changes, or boots on
-      // USYN_TEST_AUDIO_DEVICE. A device that won't start rejects with
+      // 65.6: macOS's default output (scsynth follows it by HAL id, its input
+      // side a device without inputs, never the mic). Headless never reads
+      // settings or follows changes. TEST RUNS ONLY (65.7): the smokes set
+      // USYN_TEST_AUDIO_DEVICE (BlackHole 16ch) and headless pins it; it is
+      // never set in production (the user's .mcp.json doesn't). Unset or
+      // empty: null, explicitly. A device that won't start rejects with
       // ScDeviceError, which the tools return through fail().
       this.#creating = ScSession.create({
         runDir: headlessRunDir,
         audioDir,
         stateDir,
-        outputDevice: null,
+        outputDevice: process.env[TEST_AUDIO_DEVICE_ENV] || null,
       })
         .then((session) => {
           this.#session = session

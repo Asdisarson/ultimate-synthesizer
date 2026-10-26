@@ -95,6 +95,10 @@ Where things are:
 - **Electron grants `midi` only, never `midiSysex`** (`main/permissions.ts`). Main needs
   `--disable-features=BlockMidiByDefault` for that: with the feature on, plain MIDI is
   requested as `midiSysex`.
+- **Every test and smoke that boots SC runs on BlackHole 16ch (pinned); a guard fails any
+  other device. Live default-output boots are opt-in via `USYN_ALLOW_DEFAULT_OUTPUT=1`.**
+  No fallback: without BlackHole 16ch (`brew install blackhole-16ch`) a run fails fast. A
+  scsynth a test starts by hand passes `-H BlackHole 16ch` itself (#65, 65.7; Commands).
 - **scsynth's files live in the audio dir only** (`<support dir>/audio/`, scsynth `-P`):
   any local user can write any bytes there through scsynth's open port, so never put code
   or config in it, and copy a file in before scsynth reads it (samples, incl. SC's bundled
@@ -139,12 +143,19 @@ Where things are:
 - `npm test` — unit suite, CI-safe, no SC
 - `npm run test:integration` — REAL SC: boots, makes sound briefly, records. Run before
   claiming any audio-path change works.
-  Its device (`tests/setup/audio-device.ts`, #65): sessions boot on BlackHole 16ch
-  (`brew install blackhole-16ch`), else the built-in output, else the run fails fast; never
-  the macOS default, never Bluetooth (`USYN_TEST_AUDIO_DEVICE` overrides; test runs only).
-  The rate guard there fails a test whose sessions report a `stalled` or `rateChanged`
-  `audioDevice` event ("audio device changed or stalled"); `degraded` doesn't. The
-  default-mode test skips while the macOS default is Bluetooth (`USYN_ALLOW_BT_DEFAULT=1`).
+  Its device (`tests/setup/audio-device.ts`, #65): every session boots on BlackHole 16ch
+  (`brew install blackhole-16ch`); without it the run fails fast, listing the outputs (no
+  fallback). The device guard there fails a test that creates a session on anything else, and
+  the rate guard fails one whose sessions report a `stalled` or `rateChanged` `audioDevice`
+  event ("audio device changed or stalled"); `degraded` doesn't. The live default-output boot
+  and the output-only pin (built-in speakers) skip unless `USYN_ALLOW_DEFAULT_OUTPUT=1`.
+- `USYN_TEST_AUDIO_DEVICE` is **test-only, never set in production** (the user's `.mcp.json`
+  doesn't set it): the integration setup sets it for sessions given no `outputDevice`; the smokes
+  give it to the headless MCP server (`packages/mcp/src/headless.ts`, which then pins it instead
+  of the default output) and to hermetic app instances (`app-paths.ts`, honoured only with
+  `USYN_APP_SUPPORT_DIR`: a default-mode boot goes to it). `scripts/lib/test-audio-device.mjs`
+  holds the smokes' BlackHole check, the `settings.json` pin every `app-instance.mjs` launch
+  writes, and the device guard (every scsynth under the run's dir has `-H BlackHole 16ch`).
 - `npm run smoke` — MCP e2e (build first: `npm run build`)
 - `npm run smoke:app` — app e2e over CDP (build first); driving the app by hand: the `run-app`
   skill (`.claude/skills/run-app/SKILL.md`)

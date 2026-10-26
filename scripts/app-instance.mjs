@@ -10,9 +10,12 @@
  * launch refuses a dir that already holds a live instance (its lockfile's app
  * answers, or Electron's SingletonLock names this app's live pid) before it
  * touches anything there; otherwise it clears the stale DevToolsActivePort,
- * starts the BUILT app detached with --remote-debugging-port=0 (and
- * USYN_NO_AUTOBOOT=1 unless the caller's env sets it), and returns once the
- * instance's own lockfile and debug port are up — or fails if it quits first.
+ * pins the instance's SC to BlackHole 16ch (#65, 65.7: settings.json's
+ * audioOutput, merged into what the dir holds, and USYN_TEST_AUDIO_DEVICE for
+ * its default-mode boots — scripts/lib/test-audio-device.mjs), starts the
+ * BUILT app detached with --remote-debugging-port=0 (and USYN_NO_AUTOBOOT=1
+ * unless the caller's env sets it), and returns once the instance's own
+ * lockfile and debug port are up — or fails if it quits first.
  *
  * teardown records every pid that belongs to the instance BEFORE quitting it
  * (a graceful quit deletes control.json and pids.json): the app, its process
@@ -46,6 +49,11 @@ import { createRequire } from 'node:module'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
+import {
+  seedTestAudioOutput,
+  TEST_AUDIO_DEVICE_ENV,
+  TEST_AUDIO_DEVICE_NAME,
+} from './lib/test-audio-device.mjs'
 import { pidAlive, snapshotInstance } from './user-instance.mjs'
 
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -121,11 +129,14 @@ export async function launchInstance({
   // Electron leaves this behind after a quit; the driver would chase a dead port.
   await rm(paths.portFile, { force: true })
   await mkdir(paths.supportDir, { recursive: true })
+  // Every boot of this instance's SC on BlackHole 16ch (#65, 65.7): its pin, and its default mode.
+  await seedTestAudioOutput(paths.supportDir)
 
   const childEnv = {
     ...env,
     USYN_APP_SUPPORT_DIR: paths.supportDir,
     USYN_NO_AUTOBOOT: env.USYN_NO_AUTOBOOT ?? '1',
+    [TEST_AUDIO_DEVICE_ENV]: TEST_AUDIO_DEVICE_NAME,
   }
   delete childEnv.ELECTRON_RENDERER_URL // always the built renderer
   delete childEnv.ELECTRON_RUN_AS_NODE

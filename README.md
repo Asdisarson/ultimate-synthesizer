@@ -23,13 +23,14 @@ the MCP boots its own headless SC session.
 - macOS with [SuperCollider](https://supercollider.github.io) installed at
   `/Applications/SuperCollider.app` (3.14+; override with `USYN_SCLANG`)
 - Node ≥ 22
-- For `npm run test:integration`: [BlackHole 16ch](https://github.com/ExistentialAudio/BlackHole)
-  (`brew install blackhole-16ch`). The suite plays on it, so a test's sound never depends on
-  (or reaches) your speakers or headphones. Without it the suite uses the built-in output, and
-  with neither it stops at once, listing your outputs. `USYN_TEST_AUDIO_DEVICE=<name>` picks
-  another output. A test fails if its audio device stalls or changes rate mid-test ("audio
-  device changed or stalled"). The one test of the system default output skips while that
-  is a Bluetooth device, unless `USYN_ALLOW_BT_DEFAULT=1`
+- For `npm run test:integration`, `npm run smoke` and `npm run smoke:app`:
+  [BlackHole 16ch](https://github.com/ExistentialAudio/BlackHole) (`brew install
+  blackhole-16ch`). Every test and smoke that boots SuperCollider plays on it, pinned, so a
+  test's sound never depends on (or reaches) your speakers or headphones. Without it a run stops
+  at once, listing your outputs; there is no fallback. A guard fails any boot on another device,
+  and a test fails if its audio device stalls or changes rate mid-test ("audio device changed or
+  stalled"). The two tests that must play on a real output (the system default output, and the
+  built-in speakers pinned) skip unless `USYN_ALLOW_DEFAULT_OUTPUT=1`
 
 ## Commands
 

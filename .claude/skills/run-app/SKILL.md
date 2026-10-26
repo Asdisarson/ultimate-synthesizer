@@ -12,7 +12,11 @@ gives the instance its own run dir, recordings, control lockfile, `state.json`, 
 ephemeral control port. Port leases are the one thing it shares with every other session: they
 stay in `~/Library/Caches/ultimate-synthesizer/port-leases`, so instances never share a scsynth
 port. It runs beside the
-user's app and never touches their files or their control port 47110.
+user's app and never touches their files or their control port 47110. Its SC plays on
+**BlackHole 16ch** only (#65, 65.7): every launch pins `settings.json`'s `audioOutput` to it
+(merged into what the dir holds) and gives the app `USYN_TEST_AUDIO_DEVICE` for default-mode
+boots (`scripts/lib/test-audio-device.mjs`). Without BlackHole (`brew install blackhole-16ch`)
+SC can't boot there.
 
 ## Quick check
 
@@ -97,10 +101,10 @@ headless run dir in the instance's dir:
   picker lists the file's outputs (a Bluetooth headset's twins once, marked) and keeps an
   unlisted pin as "Saved: … (not connected)". Boot SC on that pin (real sclang: no such device)
   raises "<name> isn't connected" beside the session pill without taking focus, and typing still
-  plays; "Change device…" opens Settings; "Use <default> this time" boots real SC and keeps the
-  pin. The machine's real default output (sc-core `listAudioOutputs`), picked with the mouse,
-  reboots SC onto it; dropped from the file, SC stops with "<name> disconnected"; Reboot boots
-  it again. Without a real default output those three clauses are NOT EXERCISED.
+  plays; "Change device…" opens Settings; "Use <default> this time" boots real SC (default mode,
+  which a hermetic instance given `USYN_TEST_AUDIO_DEVICE` boots on that device: BlackHole 16ch)
+  and keeps the pin. BlackHole 16ch, picked with the mouse, reboots SC onto it; dropped from the
+  file, SC stops with "<name> disconnected"; Reboot boots it again.
 - **auto-boot**: boots **real SC** on launch with no click until the header's session pill
   (`.session-pill[data-state="ready"]`) reads `Ready` (`.run/screens/app-smoke-ready.png`); one
   note sent over `sc:engine` is a voice (held, released, gone after `/n_end`) in the renderer and

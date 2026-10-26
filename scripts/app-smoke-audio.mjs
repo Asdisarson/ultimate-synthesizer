@@ -5,7 +5,12 @@
  * JSON file main reads on every listing, picker and device watch alike, so
  * this script makes a device appear or vanish by rewriting it. Boots are real
  * SC: sclang decides whether a pinned output exists, so the pin that goes
- * missing is a name no machine has. Every check reads what the page shows, plus main's own
+ * missing is a name no machine has. Every boot that reaches scsynth is on
+ * BlackHole 16ch (#65, 65.7): the stub's outputs are names no machine has
+ * (a pin on one boots nothing), the real output a pin boots on is BlackHole
+ * 16ch, and "Use <default> this time" — a default-mode boot — goes to the
+ * instance's USYN_TEST_AUDIO_DEVICE (app-paths.ts), BlackHole 16ch too, never
+ * macOS's default output. Every check reads what the page shows, plus main's own
  * record (`sc:getState`, `sc:getSettings`):
  *
  *   picker        Settings lists "System default (<the file's default>)" and
@@ -20,22 +25,24 @@
  *                 [Use <default> this time] [Change device…]; it takes no
  *                 focus, and typing still plays (KeyA lights C4)
  *   change        "Change device…" opens Settings; the button lets go of focus
- *   use default   "Use <default> this time" boots on the system default (Ready),
- *                 the notice comes down, and the pin stays saved
- *   pick          the machine's real default output, picked in the select with
- *                 the mouse: the select lets go of focus, main saves the pin
- *                 and reboots SC onto it (a new scsynth, Ready)
+ *   use default   "Use <default> this time" boots in default mode (Ready; on
+ *                 BlackHole 16ch, the hermetic test device), the notice comes
+ *                 down, and the pin stays saved
+ *   pick          BlackHole 16ch, picked in the select with the mouse: the
+ *                 select lets go of focus, main saves the pin and reboots SC
+ *                 onto it (a new scsynth, Ready)
  *   disconnected  that output gone from the file: within a poll or two SC
  *                 stops and the notice reads "<name> disconnected" with Reboot
  *   reboot        the output back, Reboot: Ready on it again, notice gone
  *
- * pick → reboot need the machine's real default output (sc-core's
- * listAudioOutputs); without one they are reported NOT EXERCISED.
+ * pick → reboot need a real output to pin (`realOutput`: BlackHole 16ch, which
+ * the smoke requires up front); without one they are reported NOT EXERCISED.
  *
  * driveAudioOutput(app, opts) returns one { label, ok, detail, skipped? } per
  * check. `opts.onReady()` records the SC processes of each session that got
  * ready (the scenario's teardown must see them gone) and resolves with the
- * scsynth pid pids.json names.
+ * scsynth pid pids.json names. `opts.onBooted(when)`, if given, runs once
+ * each boot is confirmed Ready on its new scsynth (the device guard).
  */
 import { writeFile } from 'node:fs/promises'
 import { click, pickWithMouse, waitFor } from './app-smoke-panel.mjs'
@@ -62,7 +69,7 @@ const output = (name, extra = {}) => ({
 
 /**
  * The stub's outputs: its default and headset, `MISSING` while `plugged`, and
- * the machine's real default output (listed, not as the default) when `real`.
+ * a real output (BlackHole 16ch; listed, not as the default) when `real`.
  */
 export function fakeOutputs({ real = null, plugged = false } = {}) {
   return [
@@ -70,7 +77,7 @@ export function fakeOutputs({ real = null, plugged = false } = {}) {
     output(FAKE_HEADSET, { transport: 'bluetooth', inputChannels: 1 }),
     output(FAKE_HEADSET, { transport: 'bluetooth', outputChannels: 1, inputChannels: 1 }),
     ...(plugged ? [output(MISSING, { transport: 'usb' })] : []),
-    ...(real ? [output(real)] : []),
+    ...(real ? [output(real, { transport: 'virtual' })] : []),
   ]
 }
 
@@ -119,16 +126,19 @@ async function closeSettings(app) {
 
 /**
  * @param {object} app the driver
- * @param {{ file: string, realDefault: string | null, onReady: () => Promise<number | null>, screenshot?: string }} opts
+ * @param {{ file: string, realOutput: string | null, onReady: () => Promise<number | null>, onBooted?: (when: string) => Promise<void>, screenshot?: string }} opts
  */
-export async function driveAudioOutput(app, { file, realDefault, onReady, screenshot }) {
+export async function driveAudioOutput(
+  app,
+  { file, realOutput, onReady, onBooted = async () => {}, screenshot },
+) {
   const results = []
   const check = (label, ok, detail) =>
     results.push({ label: `audio-output: ${label}`, ok: Boolean(ok), detail })
   const skip = (label, detail) =>
     results.push({ label: `audio-output: ${label}`, ok: true, detail, skipped: true })
 
-  await writeFakeOutputs(file, { real: realDefault, plugged: true })
+  await writeFakeOutputs(file, { real: realOutput, plugged: true })
 
   // picker: the stub's outputs, each once; opening takes no focus.
   const focusBefore = await app.eval(FOCUS)
@@ -138,7 +148,7 @@ export async function driveAudioOutput(app, { file, realDefault, onReady, screen
     FAKE_DEFAULT,
     `${FAKE_HEADSET} (Bluetooth)`,
     MISSING,
-    ...(realDefault ? [realDefault] : []),
+    ...(realOutput ? [realOutput] : []),
   ]
   const listed = await waitFor(
     app,
@@ -174,7 +184,7 @@ export async function driveAudioOutput(app, { file, realDefault, onReady, screen
   )
   await closeSettings(app)
   // Unplugged: the picker, opened again, keeps the pin.
-  await writeFakeOutputs(file, { real: realDefault })
+  await writeFakeOutputs(file, { real: realOutput })
   await openSettings(app)
   const savedShown = await waitFor(
     app,
@@ -235,6 +245,7 @@ export async function driveAudioOutput(app, { file, realDefault, onReady, screen
   const focusAfterUse = await app.eval(FOCUS_IN_NOTICE)
   const ready = await waitFor(app, PILL_READY, BOOT_MS)
   let scsynth = ready ? await onReady() : null
+  if (ready) await onBooted('use default, default mode')
   const pin = (await settings(app))?.audioOutput
   check(
     `"Use ${FAKE_DEFAULT} this time" boots SC (Ready), takes the notice down and keeps the pin`,
@@ -243,21 +254,21 @@ export async function driveAudioOutput(app, { file, realDefault, onReady, screen
   )
   if (!ready) return results
 
-  if (!realDefault) {
+  if (!realOutput) {
     for (const clause of ['pick', 'disconnected', 'reboot']) {
-      skip(clause, 'no real default output listed on this machine: nothing to boot a pin on')
+      skip(clause, 'no real output to pin (BlackHole 16ch): nothing to boot a pin on')
     }
     return results
   }
 
-  // pick: the real default output, picked with the mouse — saved, SC rebooted onto it.
+  // pick: the real output (BlackHole 16ch), picked with the mouse — saved, SC rebooted onto it.
   await openSettings(app)
-  await waitFor(app, `${OPTIONS}.includes(${JSON.stringify(realDefault)})`)
-  await pickWithMouse(app, SELECT, realDefault)
+  await waitFor(app, `${OPTIONS}.includes(${JSON.stringify(realOutput)})`)
+  await pickWithMouse(app, SELECT, realOutput)
   const selectLetGo = !(await app.eval(`document.activeElement === ${SELECT}`))
   const saved = await waitFor(
     app,
-    `window.usyn.invoke('sc:getSettings').then((s) => s.audioOutput === ${JSON.stringify(realDefault)})`,
+    `window.usyn.invoke('sc:getSettings').then((s) => s.audioOutput === ${JSON.stringify(realOutput)})`,
   )
   const before = scsynth
   let rebooted = false
@@ -275,9 +286,10 @@ export async function driveAudioOutput(app, { file, realDefault, onReady, screen
   }
   // pids.json names the new scsynth at its spawn, before ready: wait for the pill again.
   rebooted = rebooted && (await waitFor(app, PILL_READY, BOOT_MS)) !== null
+  if (rebooted) await onBooted('pick, pinned')
   await closeSettings(app)
   check(
-    `picking "${realDefault}" lets go of focus, saves the pin and reboots SC onto it (a new scsynth, Ready)`,
+    `picking "${realOutput}" lets go of focus, saves the pin and reboots SC onto it (a new scsynth, Ready)`,
     selectLetGo && saved && rebooted,
     `select ${selectLetGo ? 'blurred' : 'still focused'}, saved ${Boolean(saved)}, scsynth ${before} → ${scsynth}`,
   )
@@ -289,20 +301,21 @@ export async function driveAudioOutput(app, { file, realDefault, onReady, screen
   const lostNotice = await app.eval(NOTICE_STATE)
   const stopped = await waitFor(app, `window.usyn.invoke('sc:getState').then((s) => !s.booted)`)
   check(
-    `the pinned output vanishing stops SC: "${realDefault} disconnected" with [Reboot], no switch`,
+    `the pinned output vanishing stops SC: "${realOutput} disconnected" with [Reboot], no switch`,
     lost &&
       stopped &&
-      lostNotice?.text === `${realDefault} disconnected` &&
+      lostNotice?.text === `${realOutput} disconnected` &&
       JSON.stringify(lostNotice?.buttons) === '["Reboot"]',
     JSON.stringify(lostNotice),
   )
   if (!lost) return results
 
   // reboot: the output back, Reboot — Ready on it again.
-  await writeFakeOutputs(file, { real: realDefault })
+  await writeFakeOutputs(file, { real: realOutput })
   await click(app, NOTICE_BUTTON('Reboot'))
   const back = await waitFor(app, PILL_READY, BOOT_MS)
   const after = back ? await onReady() : null
+  if (back) await onBooted('Reboot, pinned')
   check(
     'Reboot boots SC on the pin again (Ready), takes the notice down and lets go of focus',
     back && (await app.eval(`${NOTICE} === null`)) && !(await app.eval(FOCUS_IN_NOTICE)),

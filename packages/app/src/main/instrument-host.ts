@@ -77,8 +77,9 @@ export interface HostSession extends RackPort {
 export interface SessionBootOptions {
   /**
    * The audio output to boot on (#65), or null for macOS's default output.
-   * Always one or the other: never left out, so the app never boots on
-   * `USYN_TEST_AUDIO_DEVICE`.
+   * Always one or the other: never left out, so ScSession's own env fallback
+   * never applies. A hermetic smoke's test device comes in through
+   * `InstrumentHostOptions.testAudioDevice` instead (65.7).
    */
   readonly outputDevice: string | null
 }
@@ -141,6 +142,13 @@ export interface InstrumentHostOptions {
   readonly runDir?: string
   readonly audioDir?: string
   readonly createSession?: CreateSession
+  /**
+   * TEST RUNS ONLY (#65, 65.7): the output the default session factory boots
+   * a default-mode boot (outputDevice null) on instead of macOS's default —
+   * app-paths.ts `testAudioDevice`, a hermetic smoke's BlackHole 16ch. The
+   * host's own view stays default mode (its watch, its notices). Default null.
+   */
+  readonly testAudioDevice?: string | null
   /**
    * Where engine state and user presets persist (sc-core EngineStore, opened
    * on the instance's support dir). The host's rack plays from it and writes
@@ -270,7 +278,11 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     this.#timers = opts.audioDevices?.timers ?? realTimers
     this.#createSession =
       opts.createSession ??
-      ((attach, { outputDevice }) => ScSession.create({ runDir, audioDir, outputDevice }, attach))
+      ((attach, { outputDevice }) =>
+        ScSession.create(
+          { runDir, audioDir, outputDevice: outputDevice ?? opts.testAudioDevice ?? null },
+          attach,
+        ))
     this.#rack.on('state', (state) => this.#onRackState(state))
     this.#rack.on('voices', (voices) => this.emit('event', { kind: 'voices', voices }))
     this.#scope.on('frame', (frame) => this.emit('event', { kind: 'scope', frame }))
