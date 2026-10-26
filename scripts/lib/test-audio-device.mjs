@@ -10,7 +10,7 @@
  *   refuses the user's real support dir and any dir that is not hermetic
  *   (requireHermeticSupportDir), and never overwrites a settings.json it can't
  *   read as a JSON object.
- * - assertRunOnTestDevice: the device guard. Run after each SC boot, while
+ * - checkRunOnTestDevice: the device guard. Run after each SC boot, while
  *   scsynth is up: every scsynth whose `-P` (its audio dir) lies under the
  *   run's hermetic dir must have been started with `-H BlackHole 16ch` and
  *   nothing after it — the one-device pin. Default mode (`-H "<donor>" ""`)
@@ -209,8 +209,8 @@ export async function scsynthUnder(dir) {
 }
 
 /**
- * The device guard: null when at least `min` scsynth run under `dir` and each is
- * pinned to BlackHole 16ch, else why not. Call it while SC is up (after a boot).
+ * The device guard: `ok` when at least `min` scsynth run under `dir` and each is
+ * pinned to BlackHole 16ch; `detail` says what was found or why not. Call it while SC is up (after a boot).
  */
 export async function checkRunOnTestDevice(dir, { min = 1 } = {}) {
   const found = await scsynthUnder(dir)

@@ -1,8 +1,9 @@
 /**
  * What's wrong with the audio output (#65), anchored to the session pill and
- * hanging under the header (no room in it at 1280 px): a pinned output missing at boot ("Use <default> this time" / "Change
- * device…"), an output gone mid-session or one that would not start (Reboot),
- * or a degraded boot (Dismiss). Main raises and clears it, in the snapshot
+ * hanging under the header (no room in it at 1280 px): a pinned output missing
+ * at boot ("Use <default> this time" / "Change device…"), an output gone
+ * mid-session or one that would not start (Reboot), or a degraded boot
+ * (Dismiss). Main raises and clears it, in the snapshot
  * and as `deviceNotice` events; the window only renders it and sends the
  * button's choice back.
  *
