@@ -2,6 +2,7 @@
  * Layout for the display-only keyboard strip: which keys are black, where each
  * key sits, and which computer key plays which note in musical typing.
  */
+import { isChromatic, noteDegree, type Scale, scaleMask } from '@usyn/sc-core/engines'
 import type { KeyboardLayout } from '../input/keyboard-layout.js'
 import { TYPING_KEYS } from '../input/qwerty.js'
 import type { KeyboardNotes } from '../state/instrument.js'
@@ -102,4 +103,24 @@ export function edgeNotes(
     return { state: held.length > 0 ? 'held' : 'sustained', notes }
   }
   return { below: side((note) => note < lo), above: side((note) => note > hi) }
+}
+
+/** How a strip key reads under a scale (48.8): shaded when out of it, marked when it is the root. */
+export interface ScaleKeyMark {
+  readonly inScale: boolean
+  readonly root: boolean
+}
+
+/**
+ * A key's place in the active scale, or null under chromatic (scale lock off,
+ * named or a full user mask), where the strip looks as it does without one.
+ * The root is marked even when a user mask leaves it out.
+ */
+export function scaleKeyMark(midi: number, scale: Scale): ScaleKeyMark | null {
+  const mask = scaleMask(scale)
+  if (isChromatic(mask)) return null
+  return {
+    inScale: noteDegree(midi, mask, scale.root) !== null,
+    root: (((midi - scale.root) % 12) + 12) % 12 === 0,
+  }
 }
