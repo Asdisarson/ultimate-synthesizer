@@ -5,6 +5,7 @@ import { app, BrowserWindow, dialog, session } from 'electron'
 import { claimInstance, resolveAppEnv } from './app-paths.js'
 import { ControlServer } from './control-server.js'
 import { openEngineStore, reportStorageTo } from './engine-store-open.js'
+import { fileAudioOutputs } from './fake-audio-outputs.js'
 import { InstrumentHost } from './instrument-host.js'
 import { type RendererNotes, recoverWhenRendererGone, registerIpc } from './ipc.js'
 import { installPermissionHandlers, MIDI_WITHOUT_SYSEX_SWITCH } from './permissions.js'
@@ -133,7 +134,12 @@ if (!singleInstance) {
       // #65: the pinned output, read at each boot (null: the system default),
       // and the machine's outputs for the picker and the watch while booted.
       audioOutput: () => settings?.get().audioOutput ?? null,
-      audioDevices: { list: () => listAudioOutputs() },
+      // A hermetic instance may list a file's outputs instead (the app smoke's seam).
+      audioDevices: {
+        list: appEnv.audioOutputsFile
+          ? fileAudioOutputs(appEnv.audioOutputsFile)
+          : () => listAudioOutputs(),
+      },
     })
     const pickSampleFile = samplePicker(
       {

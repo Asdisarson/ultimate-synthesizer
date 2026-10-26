@@ -1,5 +1,7 @@
-import { type Ref, type RefObject, useEffect } from 'react'
-import type { AppSettings } from '../usyn-client.js'
+import { type Ref, type RefObject, useEffect, useId, useState } from 'react'
+import { outputOptions, pickedOutput, selectedOutputValue } from '../lib/audio-output.js'
+import type { AppSettings, AudioOutputList } from '../usyn-client.js'
+import { ChevronIcon } from './icons.js'
 import { Switch } from './Switch.js'
 
 /**
@@ -13,6 +15,8 @@ export function SettingsPopover({
   id,
   settings,
   onAutoBoot,
+  onAudioOutput,
+  listOutputs,
   onClose,
   anchor,
 }: {
@@ -20,6 +24,10 @@ export function SettingsPopover({
   id: string
   settings: AppSettings | null
   onAutoBoot: (on: boolean) => void
+  /** Pin an output (null: System default); main saves it and moves SC onto it (#65). */
+  onAudioOutput: (output: string | null) => void
+  /** The machine's outputs — listed again each time the popover opens. */
+  listOutputs: () => Promise<AudioOutputList>
   onClose: () => void
   anchor: RefObject<HTMLElement | null>
 }) {
@@ -33,6 +41,22 @@ export function SettingsPopover({
     window.addEventListener('pointerdown', onPointer)
     return () => window.removeEventListener('pointerdown', onPointer)
   }, [id, onClose, anchor])
+
+  // The outputs as they are now: listed on every open (the popover mounts per open).
+  const [outputs, setOutputs] = useState<AudioOutputList | null>(null)
+  const [listFailed, setListFailed] = useState(false)
+  useEffect(() => {
+    let live = true
+    listOutputs().then(
+      (list) => live && setOutputs(list),
+      () => live && setListFailed(true),
+    )
+    return () => {
+      live = false
+    }
+  }, [listOutputs])
+  const outputId = useId()
+  const saved = settings?.audioOutput ?? null
 
   return (
     <div ref={ref} id={id} className="popover settings-popover">
@@ -48,6 +72,40 @@ export function SettingsPopover({
           disabled={settings === null}
           onChange={onAutoBoot}
         />
+      </div>
+      <div className="setting-row setting-row-stacked">
+        <div className="setting-text">
+          <label className="setting-name" htmlFor={outputId}>
+            Output
+          </label>
+          <span className="setting-hint">
+            {listFailed
+              ? 'Could not list the audio outputs.'
+              : 'A Bluetooth headset plays only while it is the macOS output.'}
+          </span>
+        </div>
+        <div className="setting-select">
+          <select
+            id={outputId}
+            className="output-select"
+            value={selectedOutputValue(saved)}
+            disabled={settings === null}
+            // Lets go of focus after a pick, as the MIDI and preset selects do:
+            // the keys typed next play notes, not the select's type-ahead.
+            onChange={(event) => {
+              const value = event.currentTarget.value
+              event.currentTarget.blur()
+              onAudioOutput(pickedOutput(value))
+            }}
+          >
+            {outputOptions(outputs, saved).map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+          <ChevronIcon />
+        </div>
       </div>
     </div>
   )

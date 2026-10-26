@@ -75,6 +75,17 @@
  *                  preset's name carries this run's tag; the user's own
  *                  state.json / presets.json must never hold it (and are
  *                  untouched, when the user's app didn't write them).
+ *   audio-output   USYN_NO_AUTOBOOT=1, USYN_FAKE_AUDIO_OUTPUTS = a JSON file of
+ *                  outputs main lists instead of system_profiler's, rewritten
+ *                  mid-run (app-smoke-audio.mjs, #65): the Settings Output
+ *                  picker lists them (Bluetooth marked, twins once) and keeps
+ *                  an unlisted pin as "Saved: … (not connected)"; Boot SC on
+ *                  that pin raises "<name> isn't connected" without taking
+ *                  focus, "Change device…" opens Settings, "Use <default> this
+ *                  time" boots (real SC) and keeps the pin; the machine's real
+ *                  default output picked with the mouse reboots SC onto it; gone
+ *                  from the file, SC stops with "<name> disconnected"; Reboot
+ *                  boots it again. No renderer errors.
  *   auto-boot      USYN_NO_AUTOBOOT=0. SC boots on launch with no click and the
  *                  header's session pill reaches data-state "ready", reading
  *                  "Ready"; a note sent over sc:engine becomes a voice (held,
@@ -134,7 +145,7 @@
  * With no live user instance that clause is reported NOT EXERCISED — never
  * "ok" — and --require-user-instance turns it into a failure.
  *
- * An overall deadline (USYN_SMOKE_DEADLINE_MS, default 240 s) bounds the run:
+ * An overall deadline (USYN_SMOKE_DEADLINE_MS, default 300 s) bounds the run:
  * if anything hangs, the smoke reports where, tears every instance (and its
  * SC) down and exits 1.
  *
@@ -148,7 +159,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
-import { defaultAppSupportDir } from '@usyn/sc-core'
+import { defaultAppSupportDir, listAudioOutputs } from '@usyn/sc-core'
 import { DEFAULT_CONTROL_PORT, PROTOCOL_VERSION } from '@usyn/sc-core/protocol'
 import { APP_TITLE, connectApp } from './app-driver.mjs'
 import {
@@ -158,6 +169,7 @@ import {
   launchInstance,
   teardownInstance,
 } from './app-instance.mjs'
+import { driveAudioOutput } from './app-smoke-audio.mjs'
 import { driveKnob } from './app-smoke-knob.mjs'
 import { driveMcpLive, driveMcpOff } from './app-smoke-mcp.mjs'
 import {
@@ -187,6 +199,7 @@ const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)))
 const appDir = join(repoRoot, 'packages/app')
 const screenshotPath = join(repoRoot, '.run/screens/app-smoke.png')
 const readyScreenshotPath = join(repoRoot, '.run/screens/app-smoke-ready.png')
+const deviceNoticeScreenshotPath = join(repoRoot, '.run/screens/app-smoke-device-notice.png')
 const LAUNCH_DEADLINE_MS = 30_000
 /**
  * Longer than the app's own quit deadline (quit-sequence.ts QUIT_DEADLINE_MS, 15 s): a quit
@@ -235,7 +248,8 @@ if (args.some((arg) => arg !== '--require-user-instance')) {
   process.exit(2)
 }
 const requireUserInstance = args.includes('--require-user-instance')
-const runDeadlineMs = Number(process.env.USYN_SMOKE_DEADLINE_MS || 240_000)
+// 300 s: the audio-output scenario (#65) adds up to four real SC boots.
+const runDeadlineMs = Number(process.env.USYN_SMOKE_DEADLINE_MS || 300_000)
 if (!Number.isInteger(runDeadlineMs) || runDeadlineMs <= 0) {
   console.error(
     `USYN_SMOKE_DEADLINE_MS must be a positive integer of ms, got '${process.env.USYN_SMOKE_DEADLINE_MS}'`,
@@ -2139,6 +2153,38 @@ async function presetsRelaunch(instance) {
   )
 }
 
+/**
+ * USYN_NO_AUTOBOOT=1 and stubbed outputs: the Output picker and the device
+ * notice (#65, app-smoke-audio.mjs), on real SC. The machine's real default
+ * output is the one a pin can boot on.
+ */
+function audioOutput(file) {
+  return async (instance) => {
+    phase = 'audio-output: picker, notice, reboot'
+    const real = await listAudioOutputs().catch(() => [])
+    const realDefault = real.find((output) => output.isDefault)?.name ?? null
+    const results = await driveAudioOutput(instance.app, {
+      file,
+      realDefault,
+      screenshot: deviceNoticeScreenshotPath,
+      onReady: async () => {
+        await recordScTree(instance)
+        return (await recordPidsFile(instance))?.scsynth ?? null
+      },
+    })
+    for (const { label, ok, detail, skipped: notRun } of results) {
+      if (notRun) skipped(label, detail)
+      else driveCheck(label, ok, detail)
+    }
+    const errors = await instance.app.errors()
+    driveCheck(
+      'audio-output: no renderer errors (a failed boot is the notice, not a rejection)',
+      Array.isArray(errors) && errors.length === 0,
+      JSON.stringify(errors),
+    )
+  }
+}
+
 /** Quit once sclang and scsynth exist but SC is not ready: the boot is aborted, nothing leaks. */
 async function quitMidBoot(instance) {
   const { app, child } = instance
@@ -2216,6 +2262,19 @@ await scenario(
   { autoBoot: false, storeDebounceMs: PRESETS_DEBOUNCE_MS },
   presetsRelaunch,
 )
+{
+  // Main's outputs come from a file this run rewrites (USYN_FAKE_AUDIO_OUTPUTS, app-smoke-audio.mjs).
+  const fakeDir = await mkdtemp(join(tmpdir(), 'usyn-app-smoke-fake-outputs-'))
+  try {
+    await scenario(
+      'audio-output',
+      { autoBoot: false, env: { USYN_FAKE_AUDIO_OUTPUTS: join(fakeDir, 'outputs.json') } },
+      audioOutput(join(fakeDir, 'outputs.json')),
+    )
+  } finally {
+    await rm(fakeDir, { recursive: true, force: true })
+  }
+}
 await scenario('auto-boot', { autoBoot: true }, autoBoot)
 await scenario('quit-mid-boot', { autoBoot: true }, quitMidBoot)
 await finish()

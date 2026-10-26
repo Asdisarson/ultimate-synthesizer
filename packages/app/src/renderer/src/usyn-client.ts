@@ -22,6 +22,9 @@ import type {
   AppSettings,
   AppSettingsPatch,
   AppUiState,
+  AudioOutputInfo,
+  AudioOutputList,
+  DeviceNotice,
   IpcEvent,
   SequencedEvent,
   StorageNotice,
@@ -77,6 +80,12 @@ export const usyn = {
     window.usyn.invoke('sc:perform', params),
   /** One tap of tap tempo (46.3); the clock's state after it. */
   tapClock: (): Promise<ClockState> => window.usyn.invoke('sc:tapClock'),
+  /** The machine's audio outputs and the macOS default's name (#65); rejects if they can't be listed. */
+  listAudioOutputs: (): Promise<AudioOutputList> => window.usyn.invoke('sc:listAudioOutputs'),
+  /** 65.5's "Use <default> this time": boot on the system default once; the pin stays saved. */
+  bootDefaultOnce: (): Promise<AppUiState> => window.usyn.invoke('sc:useDefaultOutputOnce'),
+  /** Take the device notice down (a degraded warning's Dismiss). */
+  dismissDeviceNotice: (): Promise<void> => window.usyn.invoke('sc:dismissDeviceNotice'),
   /** The path of a dropped file, for `loadSample` ('' for one that is not on disk). */
   pathForFile: (file: File): string => window.usyn.pathForFile(file),
   onEvent: (callback: (event: SequencedEvent) => void): (() => void) =>
@@ -87,6 +96,9 @@ export type {
   AppSettings,
   AppSettingsPatch,
   AppUiState,
+  AudioOutputInfo,
+  AudioOutputList,
+  DeviceNotice,
   EngineCommandInput,
   EngineResult,
   EvalResult,

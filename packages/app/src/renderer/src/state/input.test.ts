@@ -3,6 +3,7 @@ import type { AppSettings, AppSettingsPatch } from '../../../shared/ipc-contract
 import {
   createInputActions,
   INITIAL_INPUT_STATE,
+  selectAudioOutput,
   selectMidiInput,
   selectTypingOctave,
 } from './input.js'
@@ -115,5 +116,34 @@ describe('input store', () => {
     // Reported like the octave and the MIDI input, not swallowed.
     expect(errors).toHaveBeenCalledWith(expect.stringContaining('invalid patch'))
     errors.mockRestore()
+  })
+
+  it('shows the audio output main holds once it answers — the pick waits for main (#65)', async () => {
+    const { main, store, actions } = setup()
+    await actions.load()
+    const saving = actions.setAudioOutput('BlackHole 16ch')
+    // Not shown before main confirms: main reboots SC onto it.
+    expect(store.getState().settings?.audioOutput).toBeNull()
+    await saving
+    expect(main.setSettings).toHaveBeenCalledWith({ audioOutput: 'BlackHole 16ch' })
+    expect(selectAudioOutput(store.getState())).toBe('BlackHole 16ch')
+    await actions.setAudioOutput(null)
+    expect(selectAudioOutput(store.getState())).toBeNull()
+  })
+
+  it('a refused audio output shows what main still holds, and says why', async () => {
+    const { main, store, actions } = setup()
+    await actions.load()
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    main.setSettings.mockRejectedValueOnce(new Error('invalid patch'))
+    await actions.setAudioOutput('X')
+    expect(selectAudioOutput(store.getState())).toBeNull()
+    expect(errors).toHaveBeenCalledWith(expect.stringContaining('invalid patch'))
+    errors.mockRestore()
+  })
+
+  it('reads no audio output until the settings load', () => {
+    const { store } = setup()
+    expect(selectAudioOutput(store.getState())).toBeUndefined()
   })
 })

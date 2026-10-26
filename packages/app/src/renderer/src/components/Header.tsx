@@ -6,9 +6,11 @@
  */
 import { type RefObject, useCallback, useRef, useState } from 'react'
 import { useErrorCount, useInstrument } from '../state/app-stores.js'
-import { selectStatus, selectStorage } from '../state/instrument.js'
+import { runDeviceAction } from '../state/device-actions.js'
+import { selectDeviceNotice, selectStatus, selectStorage } from '../state/instrument.js'
 import { useRenderCount } from '../use-render-count.js'
-import type { AppSettings, AppUiState } from '../usyn-client.js'
+import { type AppSettings, type AppUiState, usyn } from '../usyn-client.js'
+import { DeviceNotice } from './DeviceNotice.js'
 import { CodeIcon, LogoMark, PowerIcon, SlidersIcon, StopIcon } from './icons.js'
 import { MasterSection } from './MasterSection.js'
 import { SettingsPopover } from './SettingsPopover.js'
@@ -41,6 +43,19 @@ function SessionPill({ state }: { state: string }) {
 /** Whether engine state and presets are saved this session (#41) — read here, so it re-renders nothing else. */
 function StorageStatus() {
   return <StoragePill storage={useInstrument(selectStorage)} />
+}
+
+/**
+ * What's wrong with the audio output (#65), with its buttons — read here, so
+ * it re-renders nothing else. "Change device…" opens Settings.
+ */
+function DeviceStatus({ openSettings }: { openSettings: () => void }) {
+  return (
+    <DeviceNotice
+      notice={useInstrument(selectDeviceNotice)}
+      onAction={(action) => void runDeviceAction(action, usyn, openSettings)}
+    />
+  )
 }
 
 /** SR and CPU from the server's status (2 Hz) — read here, so they re-render nothing else. */
@@ -118,6 +133,8 @@ export interface HeaderProps {
   onVolume: (db: number) => void
   onToggleCode: () => void
   onAutoBoot: (on: boolean) => void
+  /** Pin an audio output (null: System default), from the Settings picker (#65). */
+  onAudioOutput: (output: string | null) => void
 }
 
 export function Header(props: HeaderProps) {
@@ -132,6 +149,8 @@ export function Header(props: HeaderProps) {
     setSettingsOpen(false)
   }, [])
   useDismissLayer(settingsOpen, closeSettings)
+  // The device notice's "Change device…": Settings opens without taking focus.
+  const openSettings = useCallback(() => setSettingsOpen(true), [])
   // With SC off (or crashed), booting is the one action that matters: it gets the weight.
   const bootIsPrimary = !uiState.booted && uiState.sessionState !== 'booting'
 
@@ -154,6 +173,7 @@ export function Header(props: HeaderProps) {
             {uiState.booted ? 'Quit SC' : 'Boot SC'}
           </button>
           <StorageStatus />
+          <DeviceStatus openSettings={openSettings} />
         </div>
         <Readouts />
       </div>
@@ -200,6 +220,8 @@ export function Header(props: HeaderProps) {
                 id={SETTINGS_ID}
                 settings={props.settings}
                 onAutoBoot={props.onAutoBoot}
+                onAudioOutput={props.onAudioOutput}
+                listOutputs={usyn.listAudioOutputs}
                 onClose={closeSettings}
                 anchor={settingsButton}
               />

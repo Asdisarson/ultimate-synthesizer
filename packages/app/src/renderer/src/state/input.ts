@@ -1,7 +1,7 @@
 /**
- * The input store: how the window plays — the typing octave and the MIDI
- * input — held as the app settings main persists (`settings.json`), so
- * the octave the keys play and the one saved are one value. Settings have no
+ * The input store: how the window plays — the typing octave, the MIDI
+ * input and the audio output (#65) — held as the app settings main persists
+ * (`settings.json`), so the octave the keys play and the one saved are one value. Settings have no
  * event channel: the window reads them once at start and writes its changes.
  */
 import {
@@ -31,6 +31,10 @@ export const selectTypingOctave = (state: InputState): number =>
 export const selectMidiInput = (state: InputState): string | null | undefined =>
   state.settings === null ? undefined : state.settings.midiInput
 
+/** The pinned audio output (#65): a name, null for System default, undefined until the settings load. */
+export const selectAudioOutput = (state: InputState): string | null | undefined =>
+  state.settings === null ? undefined : state.settings.audioOutput
+
 /** The slice of the usyn client the actions use. */
 export interface SettingsSource {
   getSettings(): Promise<AppSettings>
@@ -49,10 +53,25 @@ export interface InputActions {
   setMidiInput(input: string | null): void
   /** Boot SC on launch or not — shown as main holds it once it answers. */
   setAutoBoot(on: boolean): Promise<void>
+  /**
+   * Pin an audio output (null: System default) — shown as main holds it once
+   * it answers. Main moves SC onto it (a reboot) without waiting (#65).
+   */
+  setAudioOutput(output: string | null): Promise<void>
 }
 
 export function createInputActions(store: Store<InputState>, main: SettingsSource): InputActions {
   const show = (settings: AppSettings) => store.set({ ...store.getState(), settings })
+  // A refused patch changes nothing in main — show what main actually holds.
+  const confirm = async (patch: AppSettingsPatch, what: string) => {
+    show(
+      await main.setSettings(patch).catch((err: unknown) => {
+        const reason = err instanceof Error ? err.message : String(err)
+        console.error(`[usyn] could not save ${what}: ${reason}`)
+        return main.getSettings()
+      }),
+    )
+  }
   return {
     async load() {
       show(await main.getSettings())
@@ -76,14 +95,10 @@ export function createInputActions(store: Store<InputState>, main: SettingsSourc
       })
     },
     async setAutoBoot(autoBoot) {
-      // A refused patch changes nothing in main — show what main actually holds.
-      show(
-        await main.setSettings({ autoBoot }).catch((err: unknown) => {
-          const reason = err instanceof Error ? err.message : String(err)
-          console.error(`[usyn] could not save auto-boot: ${reason}`)
-          return main.getSettings()
-        }),
-      )
+      await confirm({ autoBoot }, 'auto-boot')
+    },
+    async setAudioOutput(audioOutput) {
+      await confirm({ audioOutput }, 'the audio output')
     },
   }
 }
