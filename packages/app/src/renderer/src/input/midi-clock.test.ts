@@ -38,8 +38,11 @@ function fakePort(id: string) {
   }
 }
 
-/** The page's time base and timers, driven by hand. */
-function fakeTime(start = 5_000) {
+/**
+ * The page's time base and timers, driven by hand. `earlyMs`: every timer
+ * fires that much before its delay is up, as a real one may (clamped at 0).
+ */
+function fakeTime(start = 5_000, earlyMs = 0) {
   let now = start
   let nextId = 1
   const timers = new Map<number, { at: number; fn: () => void }>()
@@ -48,7 +51,7 @@ function fakeTime(start = 5_000) {
     timers: {
       setTimeout: (fn: () => void, ms: number) => {
         const id = nextId++
-        timers.set(id, { at: now + Math.max(0, ms), fn })
+        timers.set(id, { at: now + Math.max(0, ms - earlyMs), fn })
         return id
       },
       clearTimeout: (handle: unknown) => {
@@ -90,7 +93,9 @@ function watchable<T>(initial: T) {
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
 
-function setup(opts: { source?: ClockSource; selected?: string | null; ports?: string[] } = {}) {
+function setup(
+  opts: { source?: ClockSource; selected?: string | null; ports?: string[]; earlyMs?: number } = {},
+) {
   const ports = (opts.ports ?? ['iac']).map(fakePort)
   const stateListeners = new Set<(event: { readonly port: MidiPortLike | null }) => void>()
   const access: MidiAccessLike = {
@@ -98,7 +103,7 @@ function setup(opts: { source?: ClockSource; selected?: string | null; ports?: s
     addEventListener: (_type, listener) => stateListeners.add(listener),
     removeEventListener: (_type, listener) => stateListeners.delete(listener),
   }
-  const time = fakeTime()
+  const time = fakeTime(5_000, opts.earlyMs)
   const source = watchable<ClockSource | undefined>(opts.source ?? 'internal')
   const selection = watchable<string | null | undefined>(
     opts.selected === undefined ? null : opts.selected,
@@ -319,6 +324,18 @@ describe('attachMidiClock', () => {
     expect(ctx.follows.at(-1)?.bpm).toBeCloseTo(120, 6)
     playTicks(ctx, 120, MIN_LOCK_TICKS, last + 40 * tickMs(120))
     expect(ctx.follows.at(-1)?.sync).toBe('locked')
+  })
+
+  it('a loss timer that fires early waits out the rest of the deadline, then declares the clock lost', async () => {
+    const ctx = setup({ source: 'midi', earlyMs: 0.5 })
+    await settle()
+    const last = playTicks(ctx, 120, 24, 5_010)
+    // The 100 ms timer fires at last + 99.5: before the deadline, nothing is lost yet.
+    ctx.time.advanceTo(last + 99.75)
+    expect(ctx.follows.at(-1)?.sync).toBe('locked')
+    expect(ctx.time.pending()).toBeGreaterThan(0)
+    ctx.time.advanceTo(last + 101)
+    expect(ctx.follows.at(-1)).toMatchObject({ sync: 'lost', running: true })
   })
 
   it('stamps a tick with event.timeStamp, or now when the event has none', async () => {

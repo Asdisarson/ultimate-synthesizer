@@ -144,19 +144,31 @@ export function attachMidiClock(opts: MidiClockOptions): MidiClock {
     }
   }
 
-  /** Arm the loss timer for the follower's deadline (46.2). */
+  /**
+   * Arm the loss timer for the follower's deadline (46.2). A timer may fire a
+   * little early: then the deadline is still ahead and it is armed again for
+   * what is left (rounded up to whole ms, so it can never spin on 0 ms timers).
+   */
   const armLoss = (current: Spell) => {
     clearTimer(current.lossTimer)
     current.lossTimer = null
     const deadline = current.follower.lossDeadline()
     if (deadline === null) return
-    current.lossTimer = timers.setTimeout(() => {
-      current.lossTimer = null
-      if (!current.live || !current.follower.expire(now())) return
-      // Any input may take over a lost clock.
-      current.latched = null
-      publish(current)
-    }, deadline - now())
+    current.lossTimer = timers.setTimeout(
+      () => {
+        current.lossTimer = null
+        if (!current.live) return
+        if (!current.follower.expire(now())) {
+          // Early (or no longer locked, and then nothing is armed).
+          armLoss(current)
+          return
+        }
+        // Any input may take over a lost clock.
+        current.latched = null
+        publish(current)
+      },
+      Math.max(0, Math.ceil(deadline - now())),
+    )
   }
 
   const onMessage = (current: Spell, portId: string, event: ClockMessage) => {
