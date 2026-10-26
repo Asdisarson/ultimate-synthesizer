@@ -30,7 +30,7 @@ the MCP boots its own headless SC session.
   at once, listing your outputs; there is no fallback. A guard fails any boot on another device,
   and a test fails if its audio device stalls or changes rate mid-test ("audio device changed or
   stalled"). The two tests that must play on a real output (the system default output, and the
-  built-in speakers pinned) skip unless `USYN_ALLOW_DEFAULT_OUTPUT=1`
+  built-in speakers pinned) are skipped, with no opt-in
 
 ## Commands
 

@@ -16,22 +16,11 @@ export const TEST_AUDIO_DEVICE_NAME = 'BlackHole 16ch'
 const TEST_AUDIO_DEVICE_ENV = 'USYN_TEST_AUDIO_DEVICE'
 
 /**
- * `=1` opts a run in to the boots that can't be pinned to BlackHole: the live
- * default-output boot and a pin on another real device (the built-in speakers'
- * `Streams: 0`). Unset, those tests skip and the device guard fails any other boot.
- */
-export const ALLOW_DEFAULT_OUTPUT_ENV = 'USYN_ALLOW_DEFAULT_OUTPUT'
-
-/**
  * Pinned names that start with this match no device on any machine: sclang
  * refuses them before scsynth starts (ScDeviceError `missing`), so the device
  * guard lets a test create a session with one.
  */
 export const MISSING_DEVICE_PREFIX = 'usyn bogus device'
-
-export function defaultOutputAllowed(env: NodeJS.ProcessEnv): boolean {
-  return env[ALLOW_DEFAULT_OUTPUT_ENV] === '1'
-}
 
 /**
  * BlackHole 16ch when it is listed. Otherwise throws, naming every output that
@@ -68,8 +57,8 @@ export function resolveTestAudioDevice(
 /**
  * The device guard (integration side): the failure for a session created with
  * `outputDevice` (ScSessionOptions; undefined reads `USYN_TEST_AUDIO_DEVICE`
- * as session.ts does), or null when it is allowed: BlackHole 16ch, a reserved
- * missing name, or anything at all once `USYN_ALLOW_DEFAULT_OUTPUT=1`.
+ * as session.ts does), or null when it is allowed: BlackHole 16ch, or a
+ * reserved missing name. There is no opt-in for any other device (10-26).
  */
 export function describeDeviceViolation(
   outputDevice: string | null | undefined,
@@ -78,11 +67,10 @@ export function describeDeviceViolation(
   const resolved = outputDevice === undefined ? env[TEST_AUDIO_DEVICE_ENV] || null : outputDevice
   if (resolved === TEST_AUDIO_DEVICE_NAME) return null
   if (resolved?.startsWith(MISSING_DEVICE_PREFIX)) return null
-  if (defaultOutputAllowed(env)) return null
   const what = resolved === null ? "macOS's default output" : JSON.stringify(resolved)
   return (
     `a session was created on ${what}, not ${TEST_AUDIO_DEVICE_NAME}: every test that boots ` +
-    `SC runs on ${TEST_AUDIO_DEVICE_NAME} (#65). Pin it, or opt in with ${ALLOW_DEFAULT_OUTPUT_ENV}=1`
+    `SC runs on ${TEST_AUDIO_DEVICE_NAME} (#65). Pin it`
   )
 }
 

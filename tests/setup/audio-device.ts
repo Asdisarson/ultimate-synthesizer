@@ -21,8 +21,7 @@ import {
  *
  * 2. The device guard. A session created on anything but BlackHole 16ch —
  *    `outputDevice: null` (macOS's default) or another name — fails its test,
- *    unless the run opts in with `USYN_ALLOW_DEFAULT_OUTPUT=1`; a reserved
- *    missing name (`MISSING_DEVICE_PREFIX`) passes, sclang refusing it before
+ *    with no opt-in (10-26); a reserved missing name (`MISSING_DEVICE_PREFIX`) passes, sclang refusing it before
  *    scsynth starts. The create is refused before anything boots, and the
  *    test fails at its end even if it caught that.
  *

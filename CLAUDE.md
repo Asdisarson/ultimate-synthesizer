@@ -96,7 +96,7 @@ Where things are:
   `--disable-features=BlockMidiByDefault` for that: with the feature on, plain MIDI is
   requested as `midiSysex`.
 - **Every test and smoke that boots SC runs on BlackHole 16ch (pinned); a guard fails any
-  other device. Live default-output boots are opt-in via `USYN_ALLOW_DEFAULT_OUTPUT=1`.**
+  other device, with no opt-in.**
   No fallback: without BlackHole 16ch (`brew install blackhole-16ch`) a run fails fast. A
   scsynth a test starts by hand passes `-H BlackHole 16ch` itself (#65, 65.7; Commands).
 - **scsynth's files live in the audio dir only** (`<support dir>/audio/`, scsynth `-P`):
@@ -148,7 +148,7 @@ Where things are:
   fallback). The device guard there fails a test that creates a session on anything else, and
   the rate guard fails one whose sessions report a `stalled` or `rateChanged` `audioDevice`
   event ("audio device changed or stalled"); `degraded` doesn't. The live default-output boot
-  and the output-only pin (built-in speakers) skip unless `USYN_ALLOW_DEFAULT_OUTPUT=1`.
+  and the output-only pin (built-in speakers) are skipped: there is no opt-in (10-26).
 - `USYN_TEST_AUDIO_DEVICE` is **test-only, never set in production** (the user's `.mcp.json`
   doesn't set it): the integration setup sets it for sessions given no `outputDevice`; the smokes
   give it to the headless MCP server (`packages/mcp/src/headless.ts`, which then pins it instead

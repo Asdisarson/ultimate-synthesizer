@@ -3,7 +3,6 @@ import type { AudioOutput } from '../packages/sc-core/src/audio/devices.js'
 import { TEST_AUDIO_DEVICE_ENV } from '../packages/sc-core/src/session.js'
 import { TEST_AUDIO_DEVICE_NAME as SCRIPTS_DEVICE_NAME } from '../scripts/lib/test-audio-device.mjs'
 import {
-  ALLOW_DEFAULT_OUTPUT_ENV,
   chooseTestAudioDevice,
   describeAudioDeviceTrouble,
   describeDeviceViolation,
@@ -74,7 +73,7 @@ describe('describeDeviceViolation (the integration device guard)', () => {
 
   it('fails the default output (null, or undefined with no env) and any other device', () => {
     expect(describeDeviceViolation(null, pinnedEnv)).toMatch(
-      /macOS's default output, not BlackHole 16ch.*USYN_ALLOW_DEFAULT_OUTPUT=1/,
+      /macOS's default output, not BlackHole 16ch/,
     )
     expect(describeDeviceViolation(undefined, {})).toMatch(/macOS's default output/)
     expect(describeDeviceViolation('MacBook Pro Speakers', pinnedEnv)).toMatch(
@@ -86,11 +85,11 @@ describe('describeDeviceViolation (the integration device guard)', () => {
     expect(describeDeviceViolation(`${MISSING_DEVICE_PREFIX} 123`, {})).toBeNull()
   })
 
-  it('passes everything once the run opts in', () => {
-    const env = { [ALLOW_DEFAULT_OUTPUT_ENV]: '1' }
-    expect(describeDeviceViolation(null, env)).toBeNull()
-    expect(describeDeviceViolation('MacBook Pro Speakers', env)).toBeNull()
-    expect(describeDeviceViolation(null, { [ALLOW_DEFAULT_OUTPUT_ENV]: 'true' })).not.toBeNull()
+  it('has no opt-in: no environment variable lets another device through (10-26)', () => {
+    const env = { ...pinnedEnv, USYN_ALLOW_DEFAULT_OUTPUT: '1' }
+    expect(describeDeviceViolation(null, env)).toMatch(/macOS's default output/)
+    expect(describeDeviceViolation('MacBook Pro Speakers', env)).toMatch(/"MacBook Pro Speakers"/)
+    expect(describeDeviceViolation(null, env)).not.toMatch(/opt in|USYN_ALLOW/)
   })
 })
 

@@ -5,9 +5,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import {
-  ALLOW_DEFAULT_OUTPUT_ENV,
   chooseTestAudioDevice,
-  defaultOutputAllowed,
   MISSING_DEVICE_PREFIX,
 } from '../../../tests/setup/test-audio-device.js'
 import { listAudioOutputs, ScDeviceError } from './audio/devices.js'
@@ -24,17 +22,18 @@ import { ScSession } from './session.js'
  * Every boot here is pinned to BlackHole 16ch (tests/setup/test-audio-device.ts,
  * 65.7), the sclang pick's cases included. Two boots can't be: the live
  * default-mode boot (macOS's real default output) and the output-only pin
- * (the built-in speakers' `Streams: 0`). They skip unless the run opts in
- * with USYN_ALLOW_DEFAULT_OUTPUT=1; the device guard (tests/setup/audio-device.ts)
- * fails them otherwise.
+ * (the built-in speakers' `Streams: 0`). They are skipped, with no opt-in:
+ * the user's 10-26 decision is BlackHole 16ch only, and the device guard
+ * (tests/setup/audio-device.ts) would fail them. The donor pick they relied on
+ * is still covered by the sclang pick cases below, on known device lists.
  */
 
 const execFileAsync = promisify(execFile)
 
-/** Why a boot that can't be pinned to BlackHole 16ch skips. */
-const OPT_IN =
-  `plays on a real output, not BlackHole 16ch (#65, 65.7): every test boots on BlackHole ` +
-  `unless the run opts in with ${ALLOW_DEFAULT_OUTPUT_ENV}=1`
+/** Why a boot that can't be pinned to BlackHole 16ch is skipped. */
+const REAL_OUTPUT_ONLY =
+  'plays on a real output, not BlackHole 16ch (#65, decided 10-26): every test boots on ' +
+  'BlackHole 16ch only, with no opt-in'
 
 let device: string
 /** An output-only device (no input channels at all), when there is one: the built-in speakers. */
@@ -107,7 +106,7 @@ async function evalString(session: ScSession, code: string): Promise<string> {
 
 describe('ScSession in default mode (#65)', () => {
   it('opens the donor for input, with no input streams, and the default output; never the mic', async (context) => {
-    context.skip(!defaultOutputAllowed(process.env), OPT_IN)
+    context.skip(REAL_OUTPUT_ONLY)
     const posts: string[] = []
     const session = await boot(null, posts)
     expect(session.state).toBe('ready')
@@ -263,7 +262,7 @@ describe('ScSession on a pinned output device (#65)', () => {
   })
 
   it('opens no input stream at all on an output-only device', async (context) => {
-    context.skip(!defaultOutputAllowed(process.env), OPT_IN)
+    context.skip(REAL_OUTPUT_ONLY)
     if (outputOnly === undefined) context.skip('no output-only device on this machine')
     const name = outputOnly as string
     const posts: string[] = []
