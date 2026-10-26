@@ -16,6 +16,7 @@ export {
   type AudioOutput,
   type CommandRunner,
   defaultOutputName,
+  defaultOutputOf,
   deviceFailureLine,
   listAudioOutputs,
   parseAudioOutputs,

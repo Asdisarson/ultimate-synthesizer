@@ -9,7 +9,7 @@
 import { readFile } from 'node:fs/promises'
 import type { AudioOutput } from '@usyn/sc-core'
 
-export function parseAudioOutputs(text: string): AudioOutput[] {
+export function parseFakeAudioOutputs(text: string): AudioOutput[] {
   let value: unknown
   try {
     value = JSON.parse(text)
@@ -41,5 +41,5 @@ export function parseAudioOutputs(text: string): AudioOutput[] {
 
 /** A lister for the host's `audioDevices.list` that reads `file` each time. */
 export function fileAudioOutputs(file: string): () => Promise<readonly AudioOutput[]> {
-  return async () => parseAudioOutputs(await readFile(file, 'utf8'))
+  return async () => parseFakeAudioOutputs(await readFile(file, 'utf8'))
 }

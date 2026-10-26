@@ -130,9 +130,14 @@ export async function listAudioOutputs(run: CommandRunner = runFile): Promise<Au
   return parseAudioOutputs(await run(SYSTEM_PROFILER_PATH, SYSTEM_PROFILER_ARGS))
 }
 
-/** The name of macOS's default output device; null when none is marked the default. */
+/** The name of macOS's default output device in a listing; null when none is marked the default. */
+export function defaultOutputOf(outputs: readonly AudioOutput[]): string | null {
+  return outputs.find((output) => output.isDefault)?.name ?? null
+}
+
+/** The name of macOS's default output device now (defaultOutputOf over listAudioOutputs). */
 export async function defaultOutputName(run: CommandRunner = runFile): Promise<string | null> {
-  return (await listAudioOutputs(run)).find((output) => output.isDefault)?.name ?? null
+  return defaultOutputOf(await listAudioOutputs(run))
 }
 
 /**

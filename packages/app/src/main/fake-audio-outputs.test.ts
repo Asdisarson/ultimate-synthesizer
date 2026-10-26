@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { fileAudioOutputs, parseAudioOutputs } from './fake-audio-outputs.js'
+import { fileAudioOutputs, parseFakeAudioOutputs } from './fake-audio-outputs.js'
 
 /** The smoke:app seam (#65): the outputs a hermetic instance lists, from a JSON file. */
 
@@ -14,10 +14,10 @@ const SPEAKERS = {
   isDefault: true,
 }
 
-describe('parseAudioOutputs', () => {
+describe('parseFakeAudioOutputs', () => {
   it('takes an array of outputs as written', () => {
-    expect(parseAudioOutputs(JSON.stringify([SPEAKERS]))).toEqual([SPEAKERS])
-    expect(parseAudioOutputs('[]')).toEqual([])
+    expect(parseFakeAudioOutputs(JSON.stringify([SPEAKERS]))).toEqual([SPEAKERS])
+    expect(parseFakeAudioOutputs('[]')).toEqual([])
   })
 
   it.each([
@@ -28,7 +28,7 @@ describe('parseAudioOutputs', () => {
     ['a non-boolean isDefault', JSON.stringify([{ ...SPEAKERS, isDefault: 'yes' }])],
     ['a missing transport', JSON.stringify([{ ...SPEAKERS, transport: undefined }])],
   ])('throws on %s — the host counts a throw as "no information"', (_label, text) => {
-    expect(() => parseAudioOutputs(text)).toThrow(/fake audio outputs/)
+    expect(() => parseFakeAudioOutputs(text)).toThrow(/fake audio outputs/)
   })
 })
 

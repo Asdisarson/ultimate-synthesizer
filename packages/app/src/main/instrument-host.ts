@@ -2,6 +2,7 @@ import {
   type AudioDeviceEvent,
   type AudioOutput,
   type Clock,
+  defaultOutputOf,
   EngineRack,
   type EngineResult,
   type EngineStore,
@@ -481,7 +482,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   async audioOutputs(): Promise<AudioOutputList> {
     if (!this.#listOutputs) return { outputs: [], defaultName: null }
     const outputs = await this.#listOutputs()
-    return { outputs, defaultName: defaultOutput(outputs) }
+    return { outputs, defaultName: defaultOutputOf(outputs) }
   }
 
   /** Take the device notice down (#65). */
@@ -721,7 +722,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     const { device } = attempt
     if (device !== null && (err.reason === 'missing' || err.reason === 'notSelectable')) {
       const fallback = await this.#listSafely().then((outputs) =>
-        outputs ? defaultOutput(outputs) : null,
+        outputs ? defaultOutputOf(outputs) : null,
       )
       // A quit or another boot since: this attempt's notice is stale.
       if (this.#disposed || this.#attempt !== attempt) return
@@ -868,7 +869,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
           return
         }
       } else {
-        const name = defaultOutput(outputs)
+        const name = defaultOutputOf(outputs)
         if (watch.baseline === undefined) {
           if (name !== null) watch.baseline = name
         } else if (name !== null && name !== watch.baseline) {
@@ -887,7 +888,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   async #settle(watch: DeviceWatch): Promise<void> {
     const outputs = await this.#listSafely()
     if (this.#watch !== watch) return
-    const name = outputs && outputs.length > 0 ? defaultOutput(outputs) : null
+    const name = outputs && outputs.length > 0 ? defaultOutputOf(outputs) : null
     const old = watch.baseline
     if (name !== null && old !== undefined && name !== old && this.#mayFollow()) {
       this.#stopWatch()
@@ -958,11 +959,6 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     this.#reportedPerform = json
     this.emit('event', { kind: 'perform', perform })
   }
-}
-
-/** macOS's default output's name in a listing; null when none is marked. */
-function defaultOutput(outputs: readonly AudioOutput[]): string | null {
-  return outputs.find((output) => output.isDefault)?.name ?? null
 }
 
 /**

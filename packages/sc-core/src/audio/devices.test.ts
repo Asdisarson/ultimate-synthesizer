@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   defaultOutputName,
+  defaultOutputOf,
   deviceFailureLine,
   listAudioOutputs,
   parseAudioOutputs,
@@ -187,6 +188,21 @@ describe('ScDeviceError', () => {
     expect(err.device).toBeNull()
     expect(err.reason).toBe('startFailed')
     expect(err.message).toMatch(/^the system default audio output: scsynth could not start it/)
+  })
+})
+
+describe('defaultOutputOf: the default in a listing (pure; the app and defaultOutputName share it)', () => {
+  const out = (name: string, isDefault: boolean) => ({
+    name,
+    outputChannels: 2,
+    inputChannels: 0,
+    transport: 'builtin',
+    isDefault,
+  })
+  it('names the output marked the default, or null when none is', () => {
+    expect(defaultOutputOf([out('A', false), out('B', true)])).toBe('B')
+    expect(defaultOutputOf([out('A', false)])).toBeNull()
+    expect(defaultOutputOf([])).toBeNull()
   })
 })
 
