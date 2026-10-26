@@ -17,8 +17,8 @@
  *                 "Saved: <name> (not connected)", selected
  *   missing       Boot SC on that pin: sclang finds no such output, so SC
  *                 stays off and the notice reads "<name> isn't connected" with
- *                 [Use <default> this time] [Change device…]; focus stays where
- *                 it was, and typing still plays (KeyA lights C4)
+ *                 [Use <default> this time] [Change device…]; it takes no
+ *                 focus, and typing still plays (KeyA lights C4)
  *   change        "Change device…" opens Settings; the button lets go of focus
  *   use default   "Use <default> this time" boots on the system default (Ready),
  *                 the notice comes down, and the pin stays saved
@@ -187,9 +187,11 @@ export async function driveAudioOutput(app, { file, realDefault, onReady, screen
   )
   await closeSettings(app)
 
-  // missing: Boot SC — sclang finds no such output, the prompt comes up, focus stays.
+  // missing: Boot SC — sclang finds no such output, the prompt comes up and takes no focus.
   await click(app, BOOT_BUTTON)
-  const focusAtBoot = await app.eval(FOCUS)
+  // A known baseline: the clicked Boot SC goes disabled while busy, and Chromium
+  // drops focus from a disabled control on its own — so start from none.
+  await app.eval('document.activeElement?.blur()')
   const missing = await waitFor(app, `${NOTICE}?.dataset.kind === 'missingAtBoot'`, BOOT_MS)
   const notice = await app.eval(NOTICE_STATE)
   const afterMissing = await waitFor(
@@ -207,9 +209,9 @@ export async function driveAudioOutput(app, { file, realDefault, onReady, screen
     JSON.stringify(notice),
   )
   check(
-    'the notice takes no focus: it stays where the click left it',
-    focusAtNotice === focusAtBoot && !(await app.eval(FOCUS_IN_NOTICE)),
-    `at the click ${focusAtBoot}, with the notice ${focusAtNotice}`,
+    'the notice takes no focus: none before it came up, none after',
+    focusAtNotice === 'body' && !(await app.eval(FOCUS_IN_NOTICE)),
+    `with the notice: ${focusAtNotice}`,
   )
   if (screenshot) await app.screenshot(screenshot)
   await app.key('KeyA', 'down')
