@@ -13,6 +13,7 @@ const fields = {
   autoBoot: z.boolean(),
   midiInput: z.string().min(1).nullable(),
   qwertyOctave: z.number().int().min(QWERTY_OCTAVE_MIN).max(QWERTY_OCTAVE_MAX),
+  audioOutput: z.string().min(1).nullable(),
 }
 
 /** On disk: a field an older file lacks takes its default; a wrong value sets the file aside. */
@@ -21,6 +22,8 @@ const settingsSchema: z.ZodType<AppSettings> = z.object({
   autoBoot: fields.autoBoot.default(true),
   midiInput: fields.midiInput.default(null),
   qwertyOctave: fields.qwertyOctave.default(QWERTY_OCTAVE_DEFAULT),
+  // #65: a file from before the output picker plays on the system default.
+  audioOutput: fields.audioOutput.default(null),
 })
 
 /**
@@ -32,10 +35,17 @@ const patchSchema = z.strictObject({
   autoBoot: fields.autoBoot.exactOptional(),
   midiInput: fields.midiInput.exactOptional(),
   qwertyOctave: fields.qwertyOctave.exactOptional(),
+  audioOutput: fields.audioOutput.exactOptional(),
 })
 
 function defaultSettings(): AppSettings {
-  return { version: 1, autoBoot: true, midiInput: null, qwertyOctave: QWERTY_OCTAVE_DEFAULT }
+  return {
+    version: 1,
+    autoBoot: true,
+    midiInput: null,
+    qwertyOctave: QWERTY_OCTAVE_DEFAULT,
+    audioOutput: null,
+  }
 }
 
 /**

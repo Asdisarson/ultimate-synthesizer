@@ -89,6 +89,7 @@ function snapshot(seq: number, overrides: Partial<UiSnapshot> = {}): UiSnapshot 
     status: STATUS,
     postLog: [],
     storage: null,
+    deviceNotice: null,
     clock: CLOCK,
     ...overrides,
   }
@@ -508,6 +509,7 @@ describe('the perform event (#58, 50.9)', () => {
       status: null,
       postLog: [],
       storage: null,
+      deviceNotice: null,
       clock: CLOCK,
     })
     const perform = {

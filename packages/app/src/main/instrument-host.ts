@@ -1,4 +1,6 @@
 import {
+  type AudioDeviceEvent,
+  type AudioOutput,
   type Clock,
   EngineRack,
   type EngineResult,
@@ -10,6 +12,7 @@ import {
   type RackState,
   type RecordingResult,
   type RecordOptions,
+  ScDeviceError,
   ScopeTap,
   ScSession,
   type ScSessionEvents,
@@ -36,7 +39,9 @@ import {
 } from '@usyn/sc-core/protocol'
 import type {
   AppUiState,
+  AudioOutputList,
   CommandOrigin,
+  DeviceNotice,
   IpcEvent,
   StorageNotice,
   UiSnapshot,
@@ -68,8 +73,64 @@ export interface HostSession extends RackPort {
   dispose(): Promise<void>
 }
 
+/** What one boot asks of its session. */
+export interface SessionBootOptions {
+  /**
+   * The audio output to boot on (#65), or null for macOS's default output.
+   * Always one or the other: never left out, so the app never boots on
+   * `USYN_TEST_AUDIO_DEVICE`.
+   */
+  readonly outputDevice: string | null
+}
+
 /** Boots a session, calling `attach` before the boot starts (see ScSession.create). */
-export type CreateSession = (attach: (session: HostSession) => void) => Promise<HostSession>
+export type CreateSession = (
+  attach: (session: HostSession) => void,
+  opts: SessionBootOptions,
+) => Promise<HostSession>
+
+/** The timers the device watch runs on (#65): a seam, so tests drive them by hand. */
+export interface DeviceTimers {
+  setTimeout(fn: () => void, ms: number): unknown
+  clearTimeout(handle: unknown): void
+  /** Milliseconds on a monotonic clock. */
+  now(): number
+}
+
+/**
+ * While SC is booted, the outputs are listed this often (#65). The window's
+ * `devicechange` is blind without a media permission, so main polls
+ * (system_profiler answers in ~0.15 s).
+ */
+export const DEVICE_POLL_MS = 3_000
+/** 65.4: a new default output must still hold this long later before SC follows it. */
+export const DEFAULT_SETTLE_MS = 2_000
+/** No more than one follow-reboot (a default change, a stall) in this long: no reboot loops. */
+export const FOLLOW_REBOOT_GAP_MS = 10_000
+/**
+ * A default-mode stall gets one follow-reboot; another stall this soon after
+ * it stops SC with a `disconnected` notice instead.
+ */
+export const STALL_RETRY_WINDOW_MS = 30_000
+/** The `degraded` notice's text: SC plays, but scsynth's input side may be the mic. */
+export const DEGRADED_DETAIL =
+  'No safe input-side device found; macOS may open a microphone (a Bluetooth headset may drop to call quality).'
+
+const realTimers: DeviceTimers = {
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+  now: () => performance.now(),
+}
+
+/** The device watch of one ready session (#65). */
+interface DeviceWatch {
+  readonly session: HostSession
+  /** The device the session booted on; null: the system default, followed live. */
+  readonly device: string | null
+  /** Default mode: the default output's name when the watch began; undefined until a poll told it. */
+  baseline: string | undefined
+  timer: unknown
+}
 
 export interface InstrumentHostOptions {
   /**
@@ -99,6 +160,22 @@ export interface InstrumentHostOptions {
    * every tempo or source change through to the store (#57).
    */
   readonly clock?: PerformanceClock
+  /**
+   * The pinned audio output (#65, `settings.audioOutput`), read at each boot;
+   * null = the system default. Default: always null.
+   */
+  readonly audioOutput?: () => string | null
+  /**
+   * How the host sees the machine's outputs (#65): `list` for the picker, the
+   * fallback a missing pin offers, and the 3 s watch while SC is booted —
+   * which runs on `timers` (default: real ones). Without `list` nothing is
+   * listed and nothing is watched (tests, hermetic hosts): main passes sc-core's
+   * `listAudioOutputs`.
+   */
+  readonly audioDevices?: {
+    readonly list: () => Promise<readonly AudioOutput[]>
+    readonly timers?: DeviceTimers
+  }
 }
 
 /** One boot in flight. Quit and dispose abort it — they never wait for it to finish. */
@@ -110,6 +187,8 @@ interface BootAttempt {
   /** The session still booting: wired (its posts flow) but not yet ready to drive. */
   pending: HostSession | null
   done: Promise<void>
+  /** The output this boot asked for; null: the system default. */
+  readonly device: string | null
 }
 
 /**
@@ -150,6 +229,18 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   readonly #clock: PerformanceClock
   /** The perform state the last `perform` event reported (JSON): one is sent only on a change. */
   #reportedPerform: string
+  readonly #audioOutput: () => string | null
+  readonly #listOutputs: (() => Promise<readonly AudioOutput[]>) | null
+  readonly #timers: DeviceTimers
+  /** What the window shows about the audio output (#65); null: nothing wrong. */
+  #deviceNotice: DeviceNotice | null = null
+  /** The output the ready session booted on; null: the system default. */
+  #sessionDevice: string | null = null
+  #watch: DeviceWatch | null = null
+  /** When the last follow-reboot (a default change or a stall) started. */
+  #lastFollowAt = Number.NEGATIVE_INFINITY
+  /** When a default-mode stall last got its one follow-reboot. */
+  #stallRebootAt = Number.NEGATIVE_INFINITY
 
   constructor(opts: InstrumentHostOptions = {}) {
     super()
@@ -168,8 +259,12 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     })
     this.#reportedEngine = this.#rack.activeEngine
     this.#reportedPerform = JSON.stringify(this.perform())
+    this.#audioOutput = opts.audioOutput ?? (() => null)
+    this.#listOutputs = opts.audioDevices?.list ?? null
+    this.#timers = opts.audioDevices?.timers ?? realTimers
     this.#createSession =
-      opts.createSession ?? ((attach) => ScSession.create({ runDir, audioDir }, attach))
+      opts.createSession ??
+      ((attach, { outputDevice }) => ScSession.create({ runDir, audioDir, outputDevice }, attach))
     this.#rack.on('state', (state) => this.#onRackState(state))
     this.#rack.on('voices', (voices) => this.emit('event', { kind: 'voices', voices }))
     this.#scope.on('frame', (frame) => this.emit('event', { kind: 'scope', frame }))
@@ -305,10 +400,30 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     return this.#session?.scsynthPort ?? null
   }
 
+  /**
+   * Boot SC on the pinned output (or the system default). A pin that can't be
+   * used rejects with ScDeviceError, boots nothing and raises a device notice
+   * (65.5) — auto-boot comes through here, so it waits on the prompt too. A
+   * new boot clears the device notice first: it is the notices' Reboot.
+   */
   async boot(): Promise<AppUiState> {
+    return this.#bootOn(this.#audioOutput())
+  }
+
+  /** 65.5's "Use <default> this time": the system default for this boot only; the pin stays saved. */
+  async useDefaultOutputOnce(): Promise<AppUiState> {
+    this.#setDeviceNotice(null)
+    return this.#bootOn(null)
+  }
+
+  async #bootOn(device: string | null): Promise<AppUiState> {
     const state = this.#session?.state
     if (this.#session && state !== 'disposed' && state !== 'crashed') return this.getState()
-    const attempt = this.#attempt ?? this.#startBoot()
+    let attempt = this.#attempt
+    if (!attempt) {
+      this.#setDeviceNotice(null)
+      attempt = this.#startBoot(device)
+    }
     await attempt.done
     return this.getState()
   }
@@ -318,6 +433,39 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     await this.#stop()
     this.#emitState()
     return this.getState()
+  }
+
+  /** Quit, then boot again (on the pin, read now). The rack carries the engine state over. */
+  async reboot(): Promise<AppUiState> {
+    await this.quit()
+    return this.boot()
+  }
+
+  /**
+   * The pinned output changed (the Settings picker, saved already): SC booted
+   * or booting moves onto it at once. One stopped by a device notice
+   * (missing at boot, disconnected, failed to start) boots on it — picking
+   * another device answers the notice. Otherwise SC stays off.
+   */
+  async audioOutputChanged(): Promise<void> {
+    if (this.#disposed) return
+    const state = this.#session?.state
+    const live = (this.#session && state !== 'disposed' && state !== 'crashed') || this.#attempt
+    const stopped = this.#deviceNotice !== null && this.#deviceNotice.kind !== 'degraded'
+    if (!live && !stopped) return
+    await this.reboot()
+  }
+
+  /** The machine's outputs, and the default's name, for the picker (#65). */
+  async audioOutputs(): Promise<AudioOutputList> {
+    if (!this.#listOutputs) return { outputs: [], defaultName: null }
+    const outputs = await this.#listOutputs()
+    return { outputs, defaultName: defaultOutput(outputs) }
+  }
+
+  /** Take the device notice down (#65). */
+  dismissDeviceNotice(): void {
+    this.#setDeviceNotice(null)
   }
 
   async eval(code: string, timeoutMs?: number): Promise<EvalResult> {
@@ -399,6 +547,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
       postLog: this.postLog(postLines),
       storage: this.#storageNotice(),
       clock: this.#clock.state(),
+      deviceNotice: this.#deviceNotice,
     }
   }
 
@@ -457,6 +606,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
 
   /** Dispose the session and the session still booting, and release the boot's waiters. */
   async #stop(): Promise<void> {
+    this.#stopWatch()
     const attempt = this.#attempt
     this.#attempt = null
     const session = this.#session
@@ -474,7 +624,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     await Promise.all(disposals)
   }
 
-  #startBoot(): BootAttempt {
+  #startBoot(device: string | null): BootAttempt {
     let abort!: () => void
     const abortedSignal = new Promise<null>((resolve) => {
       abort = () => resolve(null)
@@ -485,6 +635,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
       abortedSignal,
       pending: null,
       done: Promise.resolve(),
+      device,
     }
     this.#attempt = attempt
     attempt.done = this.#boot(attempt).finally(() => {
@@ -501,12 +652,15 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     this.#session = null
     if (crashed) await crashed.dispose().catch(() => {})
     if (attempt.aborted) return
-    const created = this.#createSession((pending) => {
-      attempt.pending = pending
-      this.#wire(pending)
-      // Attached only after a quit: nothing may keep it.
-      if (attempt.aborted) pending.dispose().catch(() => {})
-    })
+    const created = this.#createSession(
+      (pending) => {
+        attempt.pending = pending
+        this.#wire(pending)
+        // Attached only after a quit: nothing may keep it.
+        if (attempt.aborted) pending.dispose().catch(() => {})
+      },
+      { outputDevice: attempt.device },
+    )
     let session: HostSession | null
     try {
       session = await Promise.race([created, attempt.abortedSignal])
@@ -514,6 +668,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
       // The rest of a boot error repeats output the post log already holds.
       const reason = (err instanceof Error ? err.message : String(err)).split('\n')[0]
       this.#post(`[usyn] boot failed: ${reason}`)
+      await this.#noticeBootFailure(err, attempt)
       throw err
     }
     if (session === null) {
@@ -534,6 +689,171 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     // during the boot, the ready session ends at the level the header shows.
     session.setMasterVolume(this.#masterVolumeDb)
     this.#rack.attach(session)
+    this.#sessionDevice = attempt.device
+    this.#startWatch(session, attempt.device)
+  }
+
+  /** A boot that failed on its audio device raises the notice for it (#65). */
+  async #noticeBootFailure(err: unknown, attempt: BootAttempt): Promise<void> {
+    if (!(err instanceof ScDeviceError) || this.#disposed) return
+    const { device } = attempt
+    if (device !== null && (err.reason === 'missing' || err.reason === 'notSelectable')) {
+      const fallback = await this.#listSafely().then((outputs) =>
+        outputs ? defaultOutput(outputs) : null,
+      )
+      // A quit or another boot since: this attempt's notice is stale.
+      if (this.#disposed || this.#attempt !== attempt) return
+      this.#setDeviceNotice({ kind: 'missingAtBoot', device, reason: err.reason, fallback })
+      return
+    }
+    this.#setDeviceNotice({ kind: 'startFailed', device })
+  }
+
+  #setDeviceNotice(notice: DeviceNotice | null): void {
+    if (this.#disposed && notice !== null) return
+    if (JSON.stringify(notice) === JSON.stringify(this.#deviceNotice)) return
+    this.#deviceNotice = notice
+    this.emit('event', { kind: 'deviceNotice', deviceNotice: notice })
+  }
+
+  /** The outputs, or null when they can't be listed (no lister, a failed or timed-out run). */
+  async #listSafely(): Promise<readonly AudioOutput[] | null> {
+    if (!this.#listOutputs) return null
+    try {
+      return await this.#listOutputs()
+    } catch {
+      return null
+    }
+  }
+
+  #onAudioDevice(session: HostSession, event: AudioDeviceEvent): void {
+    if (this.#disposed) return
+    if (event.kind === 'degraded') {
+      // Sent as the session gets ready, before the boot hands it over.
+      if (session === this.#session || session === this.#attempt?.pending) {
+        this.#setDeviceNotice({ kind: 'degraded', detail: DEGRADED_DETAIL })
+      }
+      return
+    }
+    if (event.kind !== 'stalled' || session !== this.#session) return
+    void this.#onStall()
+  }
+
+  /**
+   * The device stopped running. Pinned (65.2): stop, and say so — no switch.
+   * System default: one follow-reboot onto whatever macOS routes to now; a
+   * second stall soon after, or a reboot that fails, stops SC with the notice.
+   */
+  async #onStall(): Promise<void> {
+    const device = this.#sessionDevice
+    this.#stopWatch()
+    if (device !== null) return this.#lose(device)
+    const now = this.#timers.now()
+    if (now - this.#stallRebootAt < STALL_RETRY_WINDOW_MS || !this.#mayFollow()) {
+      return this.#lose(null)
+    }
+    this.#stallRebootAt = now
+    this.#post('[usyn] the system default audio output stalled; rebooting SC onto it')
+    if (!(await this.#followReboot(null))) await this.#lose(null)
+  }
+
+  /** The output went away: stop SC (no auto-switch, 65.2) and raise `disconnected`. */
+  async #lose(device: string | null): Promise<void> {
+    const name = device === null ? 'the system default output' : JSON.stringify(device)
+    this.#post(`[usyn] audio output ${name} disconnected; SuperCollider stopped`)
+    await this.#stop().catch(() => {})
+    this.#emitState()
+    this.#setDeviceNotice({ kind: 'disconnected', device })
+  }
+
+  /** A follow-reboot may start: none in the last FOLLOW_REBOOT_GAP_MS, and no boot in flight. */
+  #mayFollow(): boolean {
+    return (
+      !this.#disposed &&
+      this.#attempt === null &&
+      this.#timers.now() - this.#lastFollowAt >= FOLLOW_REBOOT_GAP_MS
+    )
+  }
+
+  /** Quit and boot again on `device` (the session's own mode). False if the boot failed. */
+  async #followReboot(device: string | null): Promise<boolean> {
+    this.#lastFollowAt = this.#timers.now()
+    try {
+      await this.#stop()
+      this.#emitState()
+      await this.#bootOn(device)
+      return this.#session?.state === 'ready'
+    } catch {
+      return false
+    }
+  }
+
+  #startWatch(session: HostSession, device: string | null): void {
+    this.#stopWatch()
+    if (!this.#listOutputs) return
+    const watch: DeviceWatch = { session, device, baseline: undefined, timer: null }
+    this.#watch = watch
+    // At once: the default's name now is the baseline a change is measured against.
+    this.#schedule(watch, 0, () => this.#poll(watch))
+  }
+
+  #stopWatch(): void {
+    const watch = this.#watch
+    this.#watch = null
+    if (watch?.timer != null) this.#timers.clearTimeout(watch.timer)
+  }
+
+  #schedule(watch: DeviceWatch, ms: number, run: () => Promise<void>): void {
+    watch.timer = this.#timers.setTimeout(() => {
+      watch.timer = null
+      void run()
+    }, ms)
+  }
+
+  /** One poll: a pinned device gone stops SC; a new default waits DEFAULT_SETTLE_MS to be sure. */
+  async #poll(watch: DeviceWatch): Promise<void> {
+    const outputs = await this.#listSafely()
+    if (this.#watch !== watch) return
+    if (watch.session.state !== 'ready') {
+      this.#stopWatch()
+      return
+    }
+    // A failed or empty listing tells nothing: never a vanish, never a change.
+    if (outputs && outputs.length > 0) {
+      if (watch.device !== null) {
+        if (!matchOutput(watch.device, outputs)) {
+          this.#stopWatch()
+          await this.#lose(watch.device)
+          return
+        }
+      } else {
+        const name = defaultOutput(outputs)
+        if (watch.baseline === undefined) {
+          if (name !== null) watch.baseline = name
+        } else if (name !== null && name !== watch.baseline) {
+          this.#schedule(watch, DEFAULT_SETTLE_MS, () => this.#settle(watch))
+          return
+        }
+      }
+    }
+    this.#schedule(watch, DEVICE_POLL_MS, () => this.#poll(watch))
+  }
+
+  /** 65.4: the default changed 2 s ago; follow it if it still differs (and the loop guard allows). */
+  async #settle(watch: DeviceWatch): Promise<void> {
+    const outputs = await this.#listSafely()
+    if (this.#watch !== watch) return
+    const name = outputs && outputs.length > 0 ? defaultOutput(outputs) : null
+    const old = watch.baseline
+    if (name !== null && old !== undefined && name !== old && this.#mayFollow()) {
+      this.#stopWatch()
+      this.#post(
+        `[usyn] the system default output changed: ${JSON.stringify(old)} → ${JSON.stringify(name)}; rebooting SuperCollider onto it`,
+      )
+      await this.#followReboot(null)
+      return
+    }
+    this.#schedule(watch, DEVICE_POLL_MS, () => this.#poll(watch))
   }
 
   async #ready(): Promise<HostSession> {
@@ -557,6 +877,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     session.on('post', (line) => this.#post(line))
     session.on('status', (status) => this.emit('event', { kind: 'status', status }))
     session.on('meter', (meter) => this.emit('event', { kind: 'meter', meter }))
+    session.on('audioDevice', (event) => this.#onAudioDevice(session, event))
     session.on('state', (state) => {
       // To main's log, from the session's own reply-driven ready — even one
       // the host then refuses (a quit landed): app-smoke's quit-mid-boot
@@ -589,6 +910,21 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     this.#reportedPerform = json
     this.emit('event', { kind: 'perform', perform })
   }
+}
+
+/** macOS's default output's name in a listing; null when none is marked. */
+function defaultOutput(outputs: readonly AudioOutput[]): string | null {
+  return outputs.find((output) => output.isDefault)?.name ?? null
+}
+
+/**
+ * Whether the pinned `want` is among `outputs`, by the bootstrap's rule
+ * (lang/bootstrap.ts `buildDeviceBlock`): an exact name, else exactly one
+ * listed name `want` starts with (scsynth's legacy names are truncated).
+ */
+function matchOutput(want: string, outputs: readonly AudioOutput[]): boolean {
+  if (outputs.some((output) => output.name === want)) return true
+  return outputs.filter((output) => output.name !== '' && want.startsWith(output.name)).length === 1
 }
 
 type ParamsEvent = Extract<IpcEvent, { kind: 'params' }>

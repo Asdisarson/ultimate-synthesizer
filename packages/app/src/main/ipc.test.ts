@@ -45,6 +45,21 @@ class FakeHost extends TypedEmitter<{ event: (event: IpcEvent) => void }> {
   perform = vi.fn((engine?: string) => ({ got: engine ?? 'active' }) as never)
   setPerform = vi.fn((set: unknown) => ({ set }) as never)
   tapClock = vi.fn(() => ({ tapped: true }) as never)
+  audioOutputs = vi.fn(async () => ({
+    outputs: [
+      {
+        name: 'MacBook Pro Speakers',
+        outputChannels: 2,
+        inputChannels: 0,
+        transport: 'builtin',
+        isDefault: true,
+      },
+    ],
+    defaultName: 'MacBook Pro Speakers',
+  }))
+  useDefaultOutputOnce = vi.fn(async () => ({ booted: true }) as never)
+  dismissDeviceNotice = vi.fn()
+  audioOutputChanged = vi.fn(async () => {})
   /** Read at one instant, like the host's: the post log is what has been posted so far. */
   posted: string[] = []
   snapshot = vi.fn((postLines: number) => ({
@@ -55,6 +70,7 @@ class FakeHost extends TypedEmitter<{ event: (event: IpcEvent) => void }> {
     postLog: this.posted.slice(-postLines),
     storage: null,
     clock: { bpm: 120, source: 'internal' } as never,
+    deviceNotice: null,
   }))
 
   trigger(event: IpcEvent): void {
@@ -62,7 +78,10 @@ class FakeHost extends TypedEmitter<{ event: (event: IpcEvent) => void }> {
   }
 }
 
-const settings = { get: vi.fn(() => ({}) as never), update: vi.fn(() => ({}) as never) }
+const settings = {
+  get: vi.fn(() => ({}) as never),
+  update: vi.fn((_patch: unknown) => ({}) as never),
+}
 const RENDERER = { sender: 'renderer' }
 
 let host: FakeHost
@@ -727,5 +746,89 @@ describe('the perform and tap channels (#58)', () => {
   it('sc:tapClock taps the host’s clock and returns its state', async () => {
     await expect(call('sc:tapClock')).resolves.toEqual({ tapped: true })
     expect(host.tapClock).toHaveBeenCalledOnce()
+  })
+})
+
+describe('the audio output (#65)', () => {
+  it('sc:listAudioOutputs answers the outputs and the default name', async () => {
+    await expect(handlers.get('sc:listAudioOutputs')?.(RENDERER)).resolves.toEqual({
+      outputs: [expect.objectContaining({ name: 'MacBook Pro Speakers', isDefault: true })],
+      defaultName: 'MacBook Pro Speakers',
+    })
+  })
+
+  it('sc:useDefaultOutputOnce and sc:dismissDeviceNotice reach the host, ignoring any argument', async () => {
+    await expect(handlers.get('sc:useDefaultOutputOnce')?.(RENDERER, 'BlackHole')).resolves.toEqual(
+      {
+        booted: true,
+      },
+    )
+    expect(host.useDefaultOutputOnce).toHaveBeenCalledWith()
+    await handlers.get('sc:dismissDeviceNotice')?.(RENDERER, { x: 1 })
+    expect(host.dismissDeviceNotice).toHaveBeenCalledWith()
+  })
+
+  it('sc:setSettings that changes the pin answers at once and tells the host (it reboots)', async () => {
+    let current = { audioOutput: null as string | null, autoBoot: true }
+    settings.get.mockImplementation(() => current as never)
+    settings.update.mockImplementation((patch: unknown) => {
+      current = { ...current, ...(patch as object) }
+      return current as never
+    })
+    let reboot!: () => void
+    host.audioOutputChanged.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          reboot = resolve
+        }),
+    )
+    try {
+      // The confirm comes back before the reboot ends.
+      await expect(
+        Promise.resolve(
+          handlers.get('sc:setSettings')?.(RENDERER, { audioOutput: 'BlackHole 16ch' }),
+        ),
+      ).resolves.toEqual({ audioOutput: 'BlackHole 16ch', autoBoot: true })
+      expect(host.audioOutputChanged).toHaveBeenCalledTimes(1)
+      reboot()
+
+      // The same pin again, or another field: no reboot.
+      await handlers.get('sc:setSettings')?.(RENDERER, { audioOutput: 'BlackHole 16ch' })
+      await handlers.get('sc:setSettings')?.(RENDERER, { autoBoot: false })
+      expect(host.audioOutputChanged).toHaveBeenCalledTimes(1)
+    } finally {
+      settings.get.mockReset().mockImplementation(() => ({}) as never)
+      settings.update.mockReset().mockImplementation(() => ({}) as never)
+    }
+  })
+
+  it('a reboot that fails after a pin change is logged, never unhandled', async () => {
+    let current = { audioOutput: null as string | null }
+    settings.get.mockImplementation(() => current as never)
+    settings.update.mockImplementation((patch: unknown) => {
+      current = { ...current, ...(patch as object) }
+      return current as never
+    })
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    host.audioOutputChanged.mockRejectedValueOnce(new Error('no such device'))
+    try {
+      await handlers.get('sc:setSettings')?.(RENDERER, { audioOutput: 'Gone' })
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(errors).toHaveBeenCalledWith(expect.stringMatching(/no such device/))
+    } finally {
+      errors.mockRestore()
+      settings.get.mockReset().mockImplementation(() => ({}) as never)
+      settings.update.mockReset().mockImplementation(() => ({}) as never)
+    }
+  })
+
+  it('a refused patch reboots nothing', async () => {
+    settings.update.mockImplementationOnce(() => {
+      throw new Error('invalid')
+    })
+    await expect(
+      Promise.resolve().then(() => handlers.get('sc:setSettings')?.(RENDERER, { audioOutput: '' })),
+    ).rejects.toThrow('invalid')
+    expect(host.audioOutputChanged).not.toHaveBeenCalled()
   })
 })

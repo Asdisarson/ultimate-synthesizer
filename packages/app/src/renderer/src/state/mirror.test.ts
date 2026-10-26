@@ -35,6 +35,7 @@ function snapshot(overrides: Partial<UiSnapshot> = {}): UiSnapshot {
     status: null,
     postLog: ['booting', 'ready'],
     storage: null,
+    deviceNotice: null,
     clock: CLOCK,
     ...overrides,
   }

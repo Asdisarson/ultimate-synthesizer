@@ -1,6 +1,7 @@
 // Type-only imports: this module is bundled into the preload and the renderer,
 // where sc-core's main entry (node:dgram, child_process…) must never load.
 import type {
+  AudioOutput,
   EngineResult,
   EvalResult,
   MeterFrame,
@@ -51,6 +52,12 @@ export interface AppSettings {
   readonly midiInput: string | null
   /** Musical typing: the octave the A key plays C in (C4 = MIDI 60). */
   readonly qwertyOctave: number
+  /**
+   * The audio output scsynth plays on, as macOS names it (#65); null = the
+   * system default, followed live. Changed through `sc:setSettings`: main
+   * reboots SC onto it when SC is running.
+   */
+  readonly audioOutput: string | null
 }
 
 /**
@@ -92,6 +99,47 @@ export interface UiSnapshot {
   readonly storage: StorageNotice | null
   /** The clock (#55): tempo, source, lock, transport and the last beat. */
   readonly clock: ClockState
+  /** What's wrong with the audio output now (#65); null when nothing is. */
+  readonly deviceNotice: DeviceNotice | null
+}
+
+/**
+ * Something about the audio output the window shows next to the session pill
+ * (#65) — in the snapshot, and as a `deviceNotice` event when it changes. None
+ * takes focus; each comes down on a boot, `sc:useDefaultOutputOnce` or
+ * `sc:dismissDeviceNotice`.
+ * - `missingAtBoot` (65.5): the pinned output can't be used, so SC was not
+ *   booted (auto-boot waits too). `missing`: not connected; `notSelectable`: a
+ *   Bluetooth headset macOS isn't routing to. Offer "Use <fallback> this time"
+ *   (`sc:useDefaultOutputOnce`; the button names "the system default" when
+ *   `fallback` is null) and "Change device…" (Settings).
+ * - `startFailed`: scsynth found the device and could not start it, every try.
+ *   Offer Reboot (`sc:boot`). `device` null: the system default.
+ * - `disconnected` (65.2): the output went away (or stalled) mid-session, so SC
+ *   was stopped — no switch to another device. Offer Reboot (`sc:boot`).
+ *   `device` null: the system default stalled again after one follow-reboot.
+ * - `degraded`: informational — SC plays, but scsynth's input side may be the
+ *   microphone. Dismissable.
+ */
+export type DeviceNotice =
+  | {
+      readonly kind: 'missingAtBoot'
+      readonly device: string
+      readonly reason: 'missing' | 'notSelectable'
+      /** The current macOS default output's name; null when it can't be listed. */
+      readonly fallback: string | null
+    }
+  | { readonly kind: 'startFailed'; readonly device: string | null }
+  | { readonly kind: 'disconnected'; readonly device: string | null }
+  | { readonly kind: 'degraded'; readonly detail: string }
+
+/** One audio output as system_profiler lists it (sc-core's AudioOutput). */
+export type AudioOutputInfo = AudioOutput
+
+/** `sc:listAudioOutputs`: the machine's outputs, and the macOS default's name (null: none, or unlisted). */
+export interface AudioOutputList {
+  readonly outputs: readonly AudioOutputInfo[]
+  readonly defaultName: string | null
 }
 
 /**
@@ -178,6 +226,15 @@ export interface IpcCommands {
   'sc:perform': (params: PerformParams) => Promise<PerformState>
   /** A tap of tap tempo (46.3); the clock's state after it. */
   'sc:tapClock': () => Promise<ClockState>
+  /** The audio outputs, for the Settings picker (#65): listed afresh on each call. */
+  'sc:listAudioOutputs': () => Promise<AudioOutputList>
+  /**
+   * "Use <default> this time" (65.5): clear the device notice and boot on the
+   * system default for this boot only — the pin stays saved. Rejects like `sc:boot`.
+   */
+  'sc:useDefaultOutputOnce': () => Promise<AppUiState>
+  /** Take the device notice down without doing anything else (#65). */
+  'sc:dismissDeviceNotice': () => Promise<void>
 }
 
 export type IpcChannel = keyof IpcCommands
@@ -208,6 +265,9 @@ const IPC_CHANNEL_ALLOWLIST = {
   'sc:setArp': true,
   'sc:perform': true,
   'sc:tapClock': true,
+  'sc:listAudioOutputs': true,
+  'sc:useDefaultOutputOnce': true,
+  'sc:dismissDeviceNotice': true,
 } as const satisfies Record<IpcChannel, true>
 
 export const IPC_CHANNELS = Object.keys(IPC_CHANNEL_ALLOWLIST) as readonly IpcChannel[]
@@ -233,6 +293,8 @@ export type IpcEvent =
    * (#41), or a later one landed and the failure is cleared (null: saving works).
    */
   | { kind: 'storage'; storage: StorageNotice | null }
+  /** The device notice changed since the snapshot (#65); null: it came down. The window's alone. */
+  | { kind: 'deviceNotice'; deviceNotice: DeviceNotice | null }
   /** The engine rack's state: active engine, every engine's params, wheels, pedal. */
   | { kind: 'engine'; state: RackState }
   /**

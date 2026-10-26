@@ -39,6 +39,7 @@ function setup(send = vi.fn(async (_cmd: unknown) => ({}))) {
       status: null,
       postLog: [],
       storage: null,
+      deviceNotice: null,
       clock: CLOCK,
     } satisfies UiSnapshot),
   )

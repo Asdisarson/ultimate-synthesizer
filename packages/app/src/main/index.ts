@@ -1,5 +1,6 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { listAudioOutputs } from '@usyn/sc-core'
 import { app, BrowserWindow, dialog, session } from 'electron'
 import { claimInstance, resolveAppEnv } from './app-paths.js'
 import { ControlServer } from './control-server.js'
@@ -129,6 +130,10 @@ if (!singleInstance) {
       audioDir: appEnv.audioDir,
       store,
       storage,
+      // #65: the pinned output, read at each boot (null: the system default),
+      // and the machine's outputs for the picker and the watch while booted.
+      audioOutput: () => settings?.get().audioOutput ?? null,
+      audioDevices: { list: () => listAudioOutputs() },
     })
     const pickSampleFile = samplePicker(
       {
@@ -142,6 +147,8 @@ if (!singleInstance) {
     createWindow()
     if (autoBootEnabled(settings.get())) {
       // The host reports "booting" at once, and a failed boot lands in the post window.
+      // A pinned output that is missing raises the window's prompt and boots
+      // nothing: auto-boot waits on it (65.5).
       host.boot().catch((err: unknown) => {
         console.error(`[usyn] auto-boot failed: ${err instanceof Error ? err.message : err}`)
       })

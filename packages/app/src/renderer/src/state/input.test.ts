@@ -8,7 +8,13 @@ import {
 } from './input.js'
 import { createStore } from './store.js'
 
-const SAVED: AppSettings = { version: 1, autoBoot: true, midiInput: null, qwertyOctave: 2 }
+const SAVED: AppSettings = {
+  version: 1,
+  autoBoot: true,
+  midiInput: null,
+  qwertyOctave: 2,
+  audioOutput: null,
+}
 
 function setup() {
   let saved = SAVED
