@@ -5,10 +5,11 @@ import { execFile } from 'node:child_process'
  * (#65). Node-only (it spawns a process): kept out of every browser-safe
  * barrel (`./engines`, `./dsp`).
  *
- * The session boots scsynth on ONE explicit output device (`opts.device`, see
- * lang/bootstrap.ts `buildDeviceBlock`): with no device named, scsynth opens
- * the default input too — the microphone — whatever `numInputBusChannels`
- * says, and a Bluetooth headset's mic drops it into 24 kHz call mode.
+ * scsynth's input side is always named (lang/bootstrap.ts `buildDeviceBlock`):
+ * with none, scsynth opens the default input — the microphone — whatever
+ * `numInputBusChannels` says, and a Bluetooth headset's mic drops it into
+ * 24 kHz call mode. Node asks for these only to tell whether a pinned device
+ * is the default output; the boot itself picks from scsynth's own list.
  */
 
 /** A device with output channels. `transport` is normalised (`builtin`, `bluetooth`, …) or raw when unknown. */
@@ -49,13 +50,28 @@ const KNOWN_TRANSPORTS: ReadonlySet<string> = new Set([
   'continuitycapture',
 ])
 
-/** Thrown when a boot can't open the output device it was given, naming that device. */
+/**
+ * Why a boot could not use its audio device:
+ * - `missing`: no output device of the pinned name;
+ * - `notSelectable`: scsynth can't be pointed at it by name — a Bluetooth
+ *   headset's two same-named devices, while macOS doesn't route its output;
+ * - `startFailed`: scsynth found the device and could not start it, every try.
+ */
+export type ScDeviceErrorReason = 'missing' | 'notSelectable' | 'startFailed'
+
+/** Thrown when a boot can't open its audio device. `device` null: macOS's default output (default mode). */
 export class ScDeviceError extends Error {
-  readonly device: string
-  constructor(device: string, reason: string) {
-    super(`audio output device ${JSON.stringify(device)}: ${reason}`)
+  readonly device: string | null
+  readonly reason: ScDeviceErrorReason
+  constructor(device: string | null, reason: ScDeviceErrorReason, detail: string) {
+    const what =
+      device === null
+        ? 'the system default audio output'
+        : `audio output device ${JSON.stringify(device)}`
+    super(`${what}: ${detail}`)
     this.name = 'ScDeviceError'
     this.device = device
+    this.reason = reason
   }
 }
 
@@ -119,24 +135,34 @@ export async function defaultOutputName(run: CommandRunner = runFile): Promise<s
   return (await listAudioOutputs(run)).find((output) => output.isDefault)?.name ?? null
 }
 
-/** What scsynth prints when the device it opened has no output stream to read (SC_CoreAudio.cpp). */
-const STREAM_FORMAT_ERROR = /kAudioDevicePropertyStreamFormat error/
-
 /**
- * A device error in what scsynth printed before it exited, or null. Only
- * names the cause of a boot that failed already (the post stream is display
- * only, never a protocol): `?ohw` means the name scsynth matched first was a
- * device without output — an input-only one, such as a Bluetooth headset's
- * mic listed under the headset's own name (#65).
+ * Why scsynth ended before it booted, from what it printed (#65):
+ * - `deviceStart`: the device would not start (`AudioDeviceStart failed`,
+ *   `start audio failed`, `'!dev'` — seen right after a Bluetooth headset
+ *   changed modes, when its device ids are recreated);
+ * - `noOutputStream`: `?ohw`, the device it matched has no output stream (a
+ *   headset's input-only twin, listed under the same name).
+ * Both are the device, never a UDP port clash, and worth another try on a
+ * fresh enumeration. Null: nothing about the device (a port clash, a silent
+ * exit). Diagnosis of a boot that failed already — the post stream is display
+ * only, never a protocol.
  */
-export function deviceErrorFromPost(
-  lines: readonly string[],
-  device: string,
-): ScDeviceError | null {
-  const line = lines.find((text) => STREAM_FORMAT_ERROR.test(text))
-  if (line === undefined) return null
-  return new ScDeviceError(
-    device,
-    `scsynth could not open it for output (${line.trim()}); a device of the same name without output channels may have been picked`,
-  )
+export interface BootFailure {
+  readonly kind: 'deviceStart' | 'noOutputStream'
+  /** scsynth's line, trimmed. */
+  readonly line: string
+}
+
+const BOOT_FAILURE_PATTERNS: readonly (readonly [BootFailure['kind'], RegExp])[] = [
+  ['deviceStart', /AudioDeviceStart failed|start audio failed|'!dev'/],
+  ['noOutputStream', /kAudioDevicePropertyStreamFormat error|\?ohw/],
+]
+
+export function classifyBootFailure(lines: readonly string[]): BootFailure | null {
+  for (const text of lines) {
+    for (const [kind, pattern] of BOOT_FAILURE_PATTERNS) {
+      if (pattern.test(text)) return { kind, line: text.trim() }
+    }
+  }
+  return null
 }

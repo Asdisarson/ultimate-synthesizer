@@ -24,7 +24,8 @@ import { EVAL_REPLY_STATUS, escapeScString } from './eval-protocol.js'
  *   ← Node:   /usyn/scsynthpid [token, pid]          the scsynth this boot just started (#40)
  *   ← Node:   /usyn/ready    [token, scsynthPort, scsynthPid, masterNodeId, resourceDir]
  *   ← Node:   /usyn/bootfailed [token]          the scsynth this boot started ended before it booted
- *   ← Node:   /usyn/nodevice [token, want]        no output device matches the one asked for; nothing booted (#65)
+ *   ← Node:   /usyn/nodevice [token, want, reason]  no usable output device (missing | notSelectable); nothing booted (#65)
+ *   ← Node:   /usyn/degraded [token, reason]      no donor device: booting on the system defaults (#65)
  *   ← Node:   /usyn/eval     [token, id, status, text]  status: EVAL_REPLY_STATUS (eval-protocol.ts)
  *   ← Node:   /usyn/master   [token, nodeId, era]     node tree (re)built: boot + after CmdPeriod
  *   ← Node:   /usyn/cmdperiod [token, era]           a CmdPeriod began (before its /clearSched); era: the one its rebuild reports
@@ -76,47 +77,110 @@ export interface BootstrapParams {
    */
   readonly ugenPluginsDir: string
   /**
-   * The one device scsynth opens, for output and (with no channels) input:
-   * never the default input — the mic — which scsynth opens otherwise
+   * The output device pinned for this boot, or null for macOS's default
+   * output. Either way scsynth never opens the default input — the mic
    * (`buildDeviceBlock`, #65).
    */
-  readonly outputDevice: string
+  readonly outputDevice: string | null
+  /** Whether the pinned device is macOS's default output now (Node asks system_profiler). */
+  readonly outputDeviceIsDefault?: boolean
 }
 
+/** Names of virtual devices: never a donor of the first choice (a BlackHole is the last resort). */
+export const VIRTUAL_DEVICE_WORDS: readonly string[] = [
+  'BlackHole',
+  'Loopback',
+  'Soundflower',
+  'Aggregate',
+  'Multi-Output',
+  'ZoomAudio',
+  'Teams',
+  'Background Music',
+]
+/** Names of built-in or wired outputs: the donors tried first. */
+export const WIRED_DEVICE_WORDS: readonly string[] = [
+  'Speakers',
+  'Built-in',
+  'Headphones',
+  'Line Out',
+]
+
+const scWords = (words: readonly string[]) =>
+  `[${words.map((word) => `"${escapeScString(word)}"`).join(', ')}]`
+
 /**
- * The sclang that picks scsynth's audio device and boots (#65). One explicit
- * device for both directions — `opts.device` — or scsynth opens the default
- * input, the mic, whenever the in and out devices differ, `numInputBusChannels`
- * 0 or not; a Bluetooth headset's mic forces it into 24 kHz call mode. Never
- * `opts.inDevice = opts.outDevice = x`: a setter returns its receiver, so the
- * first one gets the ServerOptions.
+ * The sclang that picks scsynth's audio devices and boots (#65).
  *
- * The name is matched against `ServerOptions.outDevices` in sclang: exactly,
- * else the one device the name begins with (macOS truncates the legacy name
- * scsynth matches by UTF-8 bytes: "Owner’s iPhone Micropho"). scsynth falls
- * back to the default devices, mic included, on a name it can't find, so
- * nothing boots then: /usyn/nodevice tells Node. The matched name is
- * shell-escaped last: sclang wraps it in double quotes for `-H` (String.quote,
- * no escaping) and runs scsynth through sh, so `\ " $` and backtick would
- * otherwise be shell syntax — a device name is whatever a Bluetooth or USB
- * device advertises.
+ * scsynth opens the default input — the mic — whenever its input device is
+ * unset, `numInputBusChannels` 0 or not, and a Bluetooth headset's mic drops
+ * it into 24 kHz call mode. So the input side is always named:
  *
+ * - **Default mode** (`device` null): `inDevice` = a *donor*, an output-only
+ *   device with a unique name (it opens with no input streams), and
+ *   `outDevice` = nil, which scsynth resolves to macOS's default output by its
+ *   HAL id — immune to a headset listing two devices under one name. Donors:
+ *   a built-in or wired output first, then any other non-virtual one, then a
+ *   uniquely named BlackHole (it has inputs, but virtual ones). None: the
+ *   degraded boot, no device lines at all (the mic may open), a loud warning
+ *   and /usyn/degraded to Node.
+ * - **Pinned mode**: the name is resolved against `ServerOptions.devices` —
+ *   exactly, else the one distinct name it begins with (the legacy names
+ *   scsynth matches by are truncated by the UTF-8 bytes of `’`). One device
+ *   of that name: `opts.device`, both directions. Two (a Bluetooth headset's
+ *   input and output twins): scsynth would take whichever it lists first, so
+ *   default mode when that headset is macOS's default output (`isDefault`,
+ *   Node's knowledge), else /usyn/nodevice `notSelectable`. No output of that
+ *   name: /usyn/nodevice `missing`. Nothing boots on /usyn/nodevice.
+ *
+ * Never `a = b = x` setters (a setter returns its receiver, so `a` gets the
+ * ServerOptions): every assignment is its own statement. Names are compared
+ * raw, with `==` (String identity never matches); the one assigned into
+ * options is shell-escaped last: sclang wraps it in double quotes for `-H`
+ * (String.quote, no escaping) and runs scsynth through sh, so `\ " $` and
+ * backtick would be shell syntax — a device name is whatever a Bluetooth or
+ * USB device advertises.
+ *
+ * The pick is a set of `~` functions over lists passed in, so a booted session
+ * can run them on any device list (session.device.integration.test.ts).
  * Runs at the bootstrap's end, where `opts`, `nodeAddr`, `token` and
- * `~usynBootServer` exist. One pure function, so the match can change alone.
+ * `~usynBootServer` exist; no `var` here (only a block's start may declare one).
  */
-export function buildDeviceBlock(device: string): string {
-  return `~usynWant = "${escapeScString(device)}";
-~usynDev = ServerOptions.outDevices.detect { |d| d == ~usynWant } ?? {
-  var candidates = ServerOptions.outDevices.select { |d| d.size > 0 and: { ~usynWant.beginsWith(d) } };
-  if(candidates.size == 1) { candidates[0] } { nil }
+export function buildDeviceBlock(device: string | null, isDefault = false): string {
+  const want = device === null ? 'nil' : `"${escapeScString(device)}"`
+  return `~usynHasName = { |list, name| list.any { |d| d == name } };
+~usynCountName = { |list, name| list.count { |d| d == name } };
+~usynPickDonor = { |devices, ins, outs|
+  var unique = outs.select { |d| d.size > 0 and: { ~usynCountName.value(devices, d) == 1 } };
+  var real = unique.select { |d| ~usynHasName.value(ins, d).not and: { ${scWords(VIRTUAL_DEVICE_WORDS)}.any { |v| d.find(v, true).notNil }.not } };
+  real.detect { |d| ${scWords(WIRED_DEVICE_WORDS)}.any { |w| d.find(w, true).notNil } } ?? { real.first } ?? { unique.detect { |d| d.find("BlackHole", true).notNil } }
 };
-if(~usynDev.isNil) {
-  "[usyn] no output device matches %; scsynth not booted. Output devices: %".format(~usynWant.quote, ServerOptions.outDevices).warn;
-  nodeAddr.sendMsg('/usyn/nodevice', token, ~usynWant);
-} {
-  opts.device = ~usynDev.escapeChar($\\\\).escapeChar($").escapeChar($$).escapeChar($\`);
-  ~usynBootServer.value;
-};`
+~usynResolvePin = { |want, devices|
+  var distinct = [];
+  if(devices.any { |d| d == want }) { want } {
+    devices.do { |d| if(d.size > 0 and: { want.beginsWith(d) } and: { distinct.any { |x| x == d }.not }) { distinct = distinct.add(d) } };
+    if(distinct.size == 1) { distinct[0] } { nil }
+  }
+};
+~usynPickDevices = { |want, wantIsDefault, devices, ins, outs|
+  var name = if(want.isNil) { nil } { ~usynResolvePin.value(want, devices) };
+  var donor;
+  case
+  { want.notNil and: { name.isNil or: { ~usynHasName.value(outs, name).not } } } { [\\nodevice, "missing"] }
+  { want.notNil and: { ~usynCountName.value(devices, name) == 1 } } { [\\device, name] }
+  { want.notNil and: { wantIsDefault.not } } { [\\nodevice, "notSelectable"] }
+  { donor = ~usynPickDonor.value(devices, ins, outs); donor.notNil } { [\\default, donor] }
+  { true } { [\\degraded, "no output-only device to hold scsynth's input side"] }
+};
+~usynWant = ${want};
+~usynWantIsDefault = ${isDefault ? 'true' : 'false'};
+~usynPick = ~usynPickDevices.value(~usynWant, ~usynWantIsDefault, ServerOptions.devices, ServerOptions.inDevices, ServerOptions.outDevices);
+"[usyn] audio devices: %; pick: %".format(ServerOptions.devices, ~usynPick).postln;
+switch(~usynPick[0],
+  \\device, { opts.device = ~usynPick[1].escapeChar($\\\\).escapeChar($").escapeChar($$).escapeChar($\`); ~usynBootServer.value },
+  \\default, { opts.inDevice = ~usynPick[1].escapeChar($\\\\).escapeChar($").escapeChar($$).escapeChar($\`); opts.outDevice = nil; ~usynBootServer.value },
+  \\degraded, { "[usyn] % — scsynth boots on the system defaults and may open the default input (the mic)".format(~usynPick[1]).warn; nodeAddr.sendMsg('/usyn/degraded', token, ~usynPick[1]); ~usynBootServer.value },
+  { "[usyn] no usable output device for % (%); scsynth not booted. Devices: %".format(~usynWant.asString.quote, ~usynPick[1], ServerOptions.devices).warn; nodeAddr.sendMsg('/usyn/nodevice', token, ~usynWant ? "", ~usynPick[1]) }
+);`
 }
 
 /**
@@ -360,7 +424,7 @@ s.doWhenBooted({
 });
 };
 
-${buildDeviceBlock(params.outputDevice)}
+${buildDeviceBlock(params.outputDevice, params.outputDeviceIsDefault ?? false)}
 )`
 }
 

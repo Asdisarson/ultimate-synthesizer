@@ -5,19 +5,23 @@ export {
   type WavAnalysis,
 } from './audio/analyze.js'
 export {
+  type AudioDeviceDegradedEvent,
   type AudioDeviceEvent,
   AudioDeviceMonitor,
+  type AudioDeviceRateEvent,
   type RateSample,
   STALL_MISSED_POLLS,
 } from './audio/device-monitor.js'
 export {
   type AudioOutput,
+  type BootFailure,
   type CommandRunner,
+  classifyBootFailure,
   defaultOutputName,
-  deviceErrorFromPost,
   listAudioOutputs,
   parseAudioOutputs,
   ScDeviceError,
+  type ScDeviceErrorReason,
 } from './audio/devices.js'
 export {
   type FrameSpectrum,

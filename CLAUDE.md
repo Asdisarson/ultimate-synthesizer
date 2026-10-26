@@ -119,6 +119,14 @@ Where things are:
   already answering on the port (another session's) and boots again. The bootstrap boots
   its own scsynth without it and reports `/usyn/bootfailed` if that one ends first; the
   session leases its scsynth port (`server/port-lease.ts`) so sessions never share one (#39).
+- scsynth's input side is a zero-input **donor** device (default mode: `-H "<donor>" ""`, the
+  output is macOS's default by HAL id; a unique BlackHole is the last-resort donor, none at
+  all boots degraded with a loud warning) or the pinned single device (`opts.device`), **never
+  the default input** (= the mic: a Bluetooth headset drops to 24 kHz call mode). Never chain
+  `opts.inDevice = opts.outDevice = x` (a setter returns its receiver). Never pass a
+  duplicated device name to `-H` (a headset's input and output twins share one). Device
+  names assigned into options are shell-escaped (`\ " $` and backtick); comparisons use the
+  raw names (`lang/bootstrap.ts` `buildDeviceBlock`, #65).
 - Port leases: `~/Library/Caches/ultimate-synthesizer/port-leases`, one dir for every
   session of the user, never moved by `USYN_APP_SUPPORT_DIR`, `TMPDIR` or `HOME` (#40). Tests
   get their own (`tests/setup/test-port-lease-dir.ts`).

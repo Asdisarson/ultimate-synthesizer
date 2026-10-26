@@ -6,7 +6,12 @@ import { join } from 'node:path'
 import { getSystemErrorMap, promisify } from 'node:util'
 import { analyzeWavFile, type WavAnalysis } from './audio/analyze.js'
 import { type AudioDeviceEvent, AudioDeviceMonitor } from './audio/device-monitor.js'
-import { defaultOutputName, deviceErrorFromPost, ScDeviceError } from './audio/devices.js'
+import {
+  type BootFailure,
+  classifyBootFailure,
+  defaultOutputName,
+  ScDeviceError,
+} from './audio/devices.js'
 import {
   buildInstallCode,
   engineSynthDefs,
@@ -106,19 +111,30 @@ export interface ScSessionOptions {
    */
   readonly stateDir?: string
   /**
-   * The audio output device scsynth boots on, as macOS names it (#65). It is
-   * the only device scsynth opens: its input side has no channels, so no mic
-   * is ever opened. A name no output device matches fails the boot with
-   * ScDeviceError. Absent: `USYN_TEST_AUDIO_DEVICE` (TEST RUNS ONLY — the
-   * integration setup's device; nothing else may set it), else the system's
-   * default output, resolved afresh at each boot.
+   * The audio output device scsynth boots on, as macOS names it (#65), or
+   * null for macOS's default output, which scsynth follows by its HAL id
+   * (lang/bootstrap.ts `buildDeviceBlock`). Either way scsynth's input side
+   * is a device without inputs, never the default input — the mic. A pinned
+   * device that can't be used fails the boot with ScDeviceError (`missing`,
+   * `notSelectable`). Absent (undefined): `USYN_TEST_AUDIO_DEVICE` (TEST RUNS
+   * ONLY — the integration setup's device; nothing else may set it), else the
+   * default output. Null ignores that variable.
    */
-  readonly outputDevice?: string
+  readonly outputDevice?: string | null
   /**
-   * How a boot finds the system's default output when no `outputDevice` is
-   * given. Default `defaultOutputName` (system_profiler). A seam for tests.
+   * The name of macOS's default output now, asked at each boot on a pinned
+   * device only: a Bluetooth headset lists two devices under one name, and
+   * scsynth can be pointed at one only through the default output. Default
+   * `defaultOutputName` (system_profiler); a failure counts as "not the
+   * default". A seam for tests.
    */
   readonly defaultOutputDevice?: () => Promise<string | null>
+  /**
+   * The waits before each further try when scsynth could not start its audio
+   * device (`AudioDeviceStart failed`, `'!dev'`, `?ohw`): one try per entry
+   * after the first. Default 1 s, then 2 s. A seam for tests.
+   */
+  readonly deviceRetryDelaysMs?: readonly number[]
 }
 
 /** Test runs only: the output device a session boots on when none is given (ScSessionOptions.outputDevice). */
@@ -205,6 +221,16 @@ const MAX_REBOOT_ATTEMPTS = 3
  * next — a few times, never forever.
  */
 const SCSYNTH_PORT_ATTEMPTS = 3
+/** The waits before the 2nd and 3rd try at a boot whose audio device would not start (#65). */
+const DEVICE_RETRY_DELAYS_MS: readonly number[] = [1000, 2000]
+/**
+ * How long a /usyn/bootfailed waits for scsynth's own reason: sclang's UDP
+ * report can overtake the line scsynth printed, which reaches Node through
+ * sclang's stdout pipe.
+ */
+const BOOT_FAILURE_LINE_GRACE_MS = 500
+/** sclang's post when the scsynth it started exits: `Server 'usyn' exited with exit code 0.` */
+const SCSYNTH_EXITED = /^Server '[^']*' exited with exit code/
 /** Building + sending every engine SynthDef; far below the boot timeout, so a hang is reported. */
 const INSTALL_EVAL_TIMEOUT_MS = 30_000
 const INSTALL_SYNC_TIMEOUT_MS = 10_000
@@ -284,11 +310,18 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
   /** sclang's token-verified /usyn/bootfailed: this boot's scsynth ended before it booted. */
   #onBootFailed: (() => void) | null = null
   /** sclang's token-verified /usyn/nodevice: no output device matches this boot's. */
-  #onNoDevice: (() => void) | null = null
-  /** The output device this boot asked scsynth for (ScSessionOptions.outputDevice). */
-  #bootDevice = ''
-  readonly #outputDevice: string | undefined
+  #onNoDevice: ((reason: string) => void) | null = null
+  /** The output device this boot pinned (ScSessionOptions.outputDevice); null: macOS's default output. */
+  #bootDevice: string | null = null
+  /** Whether the pinned device was macOS's default output when this boot began. */
+  #bootDeviceIsDefault = false
+  /** sclang's /usyn/degraded reason for this boot: no donor device, booted on the system defaults. */
+  #bootDegraded: string | null = null
+  /** What sclang (and the scsynth it runs) printed during this attempt: why it failed. */
+  #attemptLines: string[] = []
+  readonly #outputDevice: string | null | undefined
   readonly #defaultOutputDevice: () => Promise<string | null>
+  readonly #deviceRetryDelaysMs: readonly number[]
   readonly #deviceMonitor = new AudioDeviceMonitor()
   #deviceWatch: NodeJS.Timeout | null = null
   #scsynthPort = 0
@@ -352,6 +385,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
       opts.langPort ?? (() => findFreeLangPort(SCLANG_PORT_SCAN_START, SCLANG_PORT_SCAN_END))
     this.#outputDevice = opts.outputDevice
     this.#defaultOutputDevice = opts.defaultOutputDevice ?? (() => defaultOutputName())
+    this.#deviceRetryDelaysMs = opts.deviceRetryDelaysMs ?? DEVICE_RETRY_DELAYS_MS
   }
 
   /**
@@ -727,48 +761,102 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
    * This boot's sclang, started on a leased scsynth port, and its /usyn/ready.
    * When another process took a scanned port between the lease's probe and
    * scsynth's bind, the next port in the scan is leased and tried, on a fresh
-   * sclang — SCSYNTH_PORT_ATTEMPTS ports at most. Any other failure, and the
-   * last attempt's, is the boot's (#40).
+   * sclang — SCSYNTH_PORT_ATTEMPTS ports at most (#40). When scsynth could not
+   * start its audio device, the same port is tried again after a wait, on a
+   * fresh sclang that lists the devices afresh — 1 + deviceRetryDelaysMs tries
+   * at most, then ScDeviceError (#65). Any other failure is the boot's.
    */
   async #startSclang(): Promise<{ ready: readonly TaggedOscArg[]; proc: SclangProcess }> {
     await this.#leaseScsynthPort()
-    for (let attempt = 1; ; attempt++) {
+    let portAttempt = 1
+    let deviceAttempt = 1
+    for (;;) {
       try {
         return await this.#startSclangOnce()
       } catch (err) {
-        if (await this.#retryOnNextPort(err, attempt)) continue
-        throw this.#deviceErrorFor(err)
+        const failure = await this.#deviceFailure(err)
+        if (failure === null) {
+          if (await this.#retryOnNextPort(err, portAttempt)) {
+            portAttempt += 1
+            continue
+          }
+          throw err
+        }
+        const delay = this.#deviceRetryDelaysMs[deviceAttempt - 1]
+        if (delay === undefined || this.#disposed) throw this.#deviceError(failure)
+        await this.#stopBootSclang()
+        deviceAttempt += 1
+        this.#post(
+          `[usyn] scsynth could not start the audio device (${failure.line}). Trying again in ${delay} ms (attempt ${deviceAttempt} of ${this.#deviceRetryDelaysMs.length + 1}).`,
+        )
+        await new Promise((resolve) => setTimeout(resolve, delay))
+        if (this.#disposed) throw this.#deviceError(failure)
       }
     }
   }
 
   /**
-   * A boot whose scsynth ended before it booted, named by what scsynth printed
-   * when that was the device (deviceErrorFromPost): diagnosis only, the boot
-   * has failed either way. Any other error stands.
+   * What scsynth said about its audio device when it ended before it booted
+   * (classifyBootFailure), or null: another failure, or a port that someone
+   * else holds now (#retryOnNextPort's case, decided without waiting). With
+   * nothing said yet, its line is waited for a moment: sclang's UDP report can
+   * overtake it. Nothing has stopped the attempt's sclang yet, so its pipe
+   * still delivers.
    */
-  #deviceErrorFor(err: unknown): unknown {
-    if (!(err instanceof ScsynthEndedBeforeBoot)) return err
-    return deviceErrorFromPost(this.#postBuffer.tail(50), this.#bootDevice) ?? err
+  async #deviceFailure(err: unknown): Promise<BootFailure | null> {
+    if (!(err instanceof ScsynthEndedBeforeBoot)) return null
+    const said = classifyBootFailure(this.#attemptLines)
+    if (said !== null) return said
+    if (this.#requestedScsynthPort === undefined && !(await isUdpPortFree(this.#scsynthPort))) {
+      return null
+    }
+    // sclang posts scsynth's exit after everything scsynth printed (one pipe):
+    // once that line is in, there is nothing more to wait for.
+    const deadline = Date.now() + BOOT_FAILURE_LINE_GRACE_MS
+    while (Date.now() < deadline && !this.#disposed) {
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      const late = classifyBootFailure(this.#attemptLines)
+      if (late !== null) return late
+      if (this.#attemptLines.some((line) => SCSYNTH_EXITED.test(line))) return null
+    }
+    return null
+  }
+
+  /** The boot's error once its audio device failed to start on every try. */
+  #deviceError(failure: BootFailure): ScDeviceError {
+    const tries = this.#deviceRetryDelaysMs.length + 1
+    if (failure.kind === 'noOutputStream') {
+      return new ScDeviceError(
+        this.#bootDevice,
+        'notSelectable',
+        `scsynth opened a device of that name without output channels (${failure.line}), ${tries} times: a same-named input-only device was picked`,
+      )
+    }
+    return new ScDeviceError(
+      this.#bootDevice,
+      'startFailed',
+      `scsynth could not start it (${failure.line}), ${tries} times`,
+    )
   }
 
   /**
-   * The one output device this boot opens: the given one, the test runs' one,
-   * or the system's default as it is now. No boot goes on without one.
+   * The device this boot pins (null: macOS's default output), and whether it
+   * is the default output now — the one way to use a Bluetooth headset, whose
+   * input and output share a name. Default mode asks the OS nothing.
    */
-  async #resolveBootDevice(): Promise<string> {
-    const given = this.#outputDevice ?? process.env[TEST_AUDIO_DEVICE_ENV]
-    if (given !== undefined && given !== '') return given
-    let name: string | null
+  async #resolveBootDevice(): Promise<{ device: string | null; isDefault: boolean }> {
+    const given =
+      this.#outputDevice === undefined ? process.env[TEST_AUDIO_DEVICE_ENV] : this.#outputDevice
+    if (given === undefined || given === null || given === '') {
+      return { device: null, isDefault: false }
+    }
+    let isDefault = false
     try {
-      name = await this.#defaultOutputDevice()
-    } catch (err) {
-      throw new Error(`no default audio output device could be resolved: ${errorText(err)}`)
+      isDefault = (await this.#defaultOutputDevice()) === given
+    } catch {
+      // Not known to be the default: a duplicated name then fails as notSelectable.
     }
-    if (name === null || name === '') {
-      throw new Error('no default audio output device could be resolved: none is set')
-    }
-    return name
+    return { device: given, isDefault }
   }
 
   /**
@@ -784,8 +872,6 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     if (!(err instanceof ScsynthEndedBeforeBoot) || this.#requestedScsynthPort !== undefined) {
       return false
     }
-    // scsynth said it could not open the device: another port won't help.
-    if (deviceErrorFromPost(this.#postBuffer.tail(50), this.#bootDevice) !== null) return false
     if (attempt >= SCSYNTH_PORT_ATTEMPTS || this.#disposed || (await isUdpPortFree(port))) {
       return false
     }
@@ -863,6 +949,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
         restrictedDir: this.audioDir,
         ugenPluginsDir: this.ugenPluginsDir,
         outputDevice: this.#bootDevice,
+        outputDeviceIsDefault: this.#bootDeviceIsDefault,
       }),
       'utf8',
     )
@@ -888,7 +975,11 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     // On record from the start: if this process dies mid-boot, the next boot
     // in the run dir reaps the sclang it left (#killStalePids).
     this.#writePids().catch(() => {})
+    const attemptLines: string[] = []
+    this.#attemptLines = attemptLines
+    this.#bootDegraded = null
     proc.on('line', (line) => {
+      attemptLines.push(line)
       this.#postBuffer.push(line)
       this.emit('post', line)
     })
@@ -925,7 +1016,9 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     await this.#holdRunDir()
     await this.#killStalePids()
     this.#stopDeviceWatch()
-    this.#bootDevice = await this.#resolveBootDevice()
+    const { device, isDefault } = await this.#resolveBootDevice()
+    this.#bootDevice = device
+    this.#bootDeviceIsDefault = isDefault
 
     const { ready, proc } = await this.#startSclang()
     const [serverPort, scsynthPid, masterNodeId] = ready.map(numberValue)
@@ -986,6 +1079,12 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     this.#rebootAttempts = 0
     this.#startDeviceWatch(server, firstStatus)
     this.#setState('ready')
+    if (this.#bootDegraded !== null) {
+      this.#post(
+        `[usyn] WARNING: audio device degraded: ${this.#bootDegraded}. scsynth booted on the system defaults and may have opened the default input (the mic).`,
+      )
+      this.emit('audioDevice', { kind: 'degraded', reason: this.#bootDegraded })
+    }
     // The boot-time /usyn/master lands before /usyn/ready and is dropped (the
     // port isn't proven yet); ready carries its node id, so announce it here.
     if (this.#masterNodeId !== null) this.#applyMaster(this.#masterNodeId)
@@ -1111,7 +1210,16 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
       }
       case '/usyn/nodevice': {
         // Only before ready (lang-auth): sclang booted nothing.
-        if (this.#langPort === null) this.#onNoDevice?.()
+        if (this.#langPort === null) this.#onNoDevice?.(String(args[1]?.value ?? ''))
+        break
+      }
+      case '/usyn/degraded': {
+        // Only before ready (lang-auth): this boot goes on, on the system defaults.
+        if (this.#langPort === null) {
+          const reason = args[0]?.value
+          this.#bootDegraded =
+            typeof reason === 'string' && reason !== '' ? reason : 'no donor device'
+        }
         break
       }
       case '/usyn/eval': {
@@ -1224,13 +1332,20 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
         resolve(payload)
       }
       // Named from Node's own copy of the name, not sclang's echo of it.
-      this.#onNoDevice = () => {
+      this.#onNoDevice = (reason) => {
         settle()
         reject(
-          new ScDeviceError(
-            this.#bootDevice,
-            'no output device matches it, so scsynth was not booted (is it connected and switched on?)',
-          ),
+          reason === 'notSelectable'
+            ? new ScDeviceError(
+                this.#bootDevice,
+                'notSelectable',
+                'it shares its name with another device (a Bluetooth headset’s microphone), so scsynth can reach it only as macOS’s default output, and it is not that now; scsynth was not booted',
+              )
+            : new ScDeviceError(
+                this.#bootDevice,
+                'missing',
+                'no output device matches it, so scsynth was not booted (is it connected and switched on?)',
+              ),
         )
       }
       this.#onBootFailed = () => {

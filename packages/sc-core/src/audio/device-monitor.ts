@@ -7,7 +7,20 @@
  * per poll interval, and emits what it returns as `audioDevice`.
  */
 
-export interface AudioDeviceEvent {
+/** What the session's `audioDevice` event reports: the monitor's rate events, or a degraded boot. */
+export type AudioDeviceEvent = AudioDeviceRateEvent | AudioDeviceDegradedEvent
+
+/**
+ * The boot found no output-only device to hold scsynth's input side, so it
+ * booted on the system defaults and may have opened the default input (the
+ * mic) — emitted once, when the session is ready (#65).
+ */
+export interface AudioDeviceDegradedEvent {
+  readonly kind: 'degraded'
+  readonly reason: string
+}
+
+export interface AudioDeviceRateEvent {
   /** `stalled`: the device stopped running. `rateChanged`: its nominal rate is no longer the boot's. */
   readonly kind: 'stalled' | 'rateChanged'
   /** The nominal rate the boot started at. */
@@ -55,11 +68,11 @@ export class AudioDeviceMonitor {
   }
 
   /** A /status.reply arrived. */
-  status(sample: RateSample): AudioDeviceEvent[] {
+  status(sample: RateSample): AudioDeviceRateEvent[] {
     const nominal = this.#nominal
     if (nominal === null) return []
     this.#missed = 0
-    const events: AudioDeviceEvent[] = []
+    const events: AudioDeviceRateEvent[] = []
     if (Math.abs(sample.sampleRate - nominal) > RATE_EPSILON_HZ) {
       if (this.#reportedRate === null || sample.sampleRate !== this.#reportedRate) {
         this.#reportedRate = sample.sampleRate
@@ -80,7 +93,7 @@ export class AudioDeviceMonitor {
   }
 
   /** One poll interval passed; a status since the last tick resets the count. */
-  tick(): AudioDeviceEvent | null {
+  tick(): AudioDeviceRateEvent | null {
     const nominal = this.#nominal
     if (nominal === null) return null
     this.#missed += 1

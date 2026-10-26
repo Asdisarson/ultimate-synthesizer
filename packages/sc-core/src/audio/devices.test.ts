@@ -2,8 +2,8 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
+  classifyBootFailure,
   defaultOutputName,
-  deviceErrorFromPost,
   listAudioOutputs,
   parseAudioOutputs,
   ScDeviceError,
@@ -172,37 +172,55 @@ describe('listAudioOutputs / defaultOutputName', () => {
 })
 
 describe('ScDeviceError', () => {
-  it('names the device', () => {
-    const err = new ScDeviceError('Spike “Q”', 'no output device matches it')
+  it('names the device and carries why it could not be used', () => {
+    const err = new ScDeviceError('Spike “Q”', 'missing', 'no output device matches it')
     expect(err).toBeInstanceOf(Error)
     expect(err.name).toBe('ScDeviceError')
     expect(err.device).toBe('Spike “Q”')
+    expect(err.reason).toBe('missing')
     expect(err.message).toContain('"Spike “Q”"')
     expect(err.message).toContain('no output device matches it')
   })
+
+  it('names the system default output when no device was pinned', () => {
+    const err = new ScDeviceError(null, 'startFailed', 'scsynth could not start it')
+    expect(err.device).toBeNull()
+    expect(err.reason).toBe('startFailed')
+    expect(err.message).toMatch(/^the system default audio output: scsynth could not start it/)
+  })
 })
 
-describe('deviceErrorFromPost', () => {
-  it('names the device when scsynth could not read its stream format (an input-only device, #65)', () => {
-    const err = deviceErrorFromPost(
-      [
-        "Booting server 'usyn' on address 127.0.0.1:57117.",
-        'get kAudioDevicePropertyStreamFormat error ?ohw',
-        "Server 'usyn' exited with exit code 0.",
-      ],
-      'Owner’s AirPods Max',
-    )
-    expect(err).toBeInstanceOf(ScDeviceError)
-    expect(err?.device).toBe('Owner’s AirPods Max')
-    expect(err?.message).toMatch(/could not open it for output/)
-    expect(err?.message).toContain('get kAudioDevicePropertyStreamFormat error ?ohw')
-    expect(err?.message).not.toMatch(/UDP port/)
+describe('classifyBootFailure: why a scsynth ended before it booted (#65)', () => {
+  it('names a device that would not start: AudioDeviceStart, start audio, !dev', () => {
+    for (const line of [
+      "ERROR: AudioDeviceStart failed '!dev'",
+      'AudioDeviceStart failed',
+      'ERROR: start audio failed.',
+      "couldn't start: '!dev'",
+    ]) {
+      expect(classifyBootFailure(['Booting server', line, 'Server exited'])).toEqual({
+        kind: 'deviceStart',
+        line: line.trim(),
+      })
+    }
   })
 
-  it('is null when scsynth said nothing about the device', () => {
+  it('names a device with no output stream: ?ohw (a same-named input-only twin was picked)', () => {
+    expect(classifyBootFailure(['get kAudioDevicePropertyStreamFormat error ?ohw'])).toEqual({
+      kind: 'noOutputStream',
+      line: 'get kAudioDevicePropertyStreamFormat error ?ohw',
+    })
+  })
+
+  it('is null for a port clash or a silent exit: those are not the device', () => {
+    expect(classifyBootFailure(['ERROR: failed to open UDP socket: address in use.'])).toBeNull()
+    expect(classifyBootFailure([])).toBeNull()
+  })
+
+  it('takes the first device line when there are several', () => {
     expect(
-      deviceErrorFromPost(['ERROR: failed to open UDP socket: address in use.'], 'X'),
-    ).toBeNull()
-    expect(deviceErrorFromPost([], 'X')).toBeNull()
+      classifyBootFailure(['get kAudioDevicePropertyStreamFormat error ?ohw', 'start audio failed'])
+        ?.kind,
+    ).toBe('noOutputStream')
   })
 })
