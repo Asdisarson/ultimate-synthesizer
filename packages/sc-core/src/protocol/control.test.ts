@@ -76,6 +76,19 @@ describe('the perform method (50.7)', () => {
     expect(performParamsSchema.safeParse({ action: 'set', engine: 'fm' }).success).toBe(false)
   })
 
+  it('refuses an empty performance patch with no transpose: a set must change something', () => {
+    const empty = performParamsSchema.safeParse({ action: 'set', performance: {} })
+    expect(empty.success).toBe(false)
+    expect(empty.error?.issues[0]?.message).toMatch(/must change something/)
+    expect(
+      performParamsSchema.safeParse({ action: 'set', engine: 'fm', performance: {} }).success,
+    ).toBe(false)
+    // An empty patch beside a transpose still changes something.
+    expect(
+      performParamsSchema.safeParse({ action: 'set', performance: {}, transpose: 2 }).success,
+    ).toBe(true)
+  })
+
   it.each([
     ['an unknown field', { performance: { tempo: 120 } }],
     ['an arp field out of range', { performance: { arp: { octaves: 5 } } }],

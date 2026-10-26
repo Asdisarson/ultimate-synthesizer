@@ -185,8 +185,10 @@ export const performSetSchema = z
     transpose: transposeSchema.exactOptional(),
   })
   .refine(
-    (set) => set.performance !== undefined || set.transpose !== undefined,
-    'a perform set needs performance or transpose',
+    (set) =>
+      (set.performance !== undefined && Object.keys(set.performance).length > 0) ||
+      set.transpose !== undefined,
+    'a perform set must change something: a non-empty performance or a transpose',
   )
 export type PerformSet = z.infer<typeof performSetSchema>
 
