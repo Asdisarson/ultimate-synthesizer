@@ -331,6 +331,59 @@ describe('Arpeggiator: stepping on the clock (46.4, 46.6)', () => {
   })
 })
 
+describe('Arpeggiator: no wake-ups while the clock waits (#43 ship review)', () => {
+  /** setup() with the arp's own timers counted: how often it woke itself up. */
+  function counted() {
+    const time = fakeTime(START)
+    const clock = new PerformanceClock({ now: time.now, timers: time.timers })
+    const player = new FakePlayer()
+    let wakeups = 0
+    const timers: ClockTimers = {
+      setTimeout: (fn, ms) =>
+        time.timers.setTimeout(() => {
+          wakeups++
+          fn()
+        }, ms),
+      clearTimeout: (handle) => time.timers.clearTimeout(handle),
+    }
+    const arp = new Arpeggiator({ clock, player, timers })
+    return { time, clock, player, arp, wakeups: () => wakeups }
+  }
+
+  it('a held key on MIDI clock before Start keeps no timer running; Start begins the steps', () => {
+    const { arp, player, time, clock, wakeups } = counted()
+    clock.set({ source: 'midi' })
+    arp.keyDown('kbd', 60, v(60))
+    time.advanceTo(START + 1_000)
+    expect(wakeups()).toBe(0)
+    expect(player.ons()).toEqual([])
+    clock.handshake({ timeOrigin: 1, now: 0 }, START)
+    clock.follow({ sync: 'locked', bpm: 120, phaseAtMs: 0, running: true })
+    time.advanceTo(START + 2_000)
+    expect(player.ons().length).toBeGreaterThan(0)
+    expect(wakeups()).toBeGreaterThan(0)
+  })
+
+  it('after a MIDI Stop, a held key keeps no timer running until Start', () => {
+    const { arp, player, time, clock, wakeups } = counted()
+    clock.set({ source: 'midi' })
+    clock.handshake({ timeOrigin: 1, now: 0 }, START)
+    clock.follow({ sync: 'locked', bpm: 120, phaseAtMs: 0, running: true })
+    arp.keyDown('kbd', 60, v(60))
+    time.advanceTo(START + 400)
+    clock.follow({ sync: 'locked', bpm: 120, phaseAtMs: 0, running: false })
+    // The paused step's pending release (if any) is gone with the pause.
+    time.advanceTo(START + 450)
+    const paused = wakeups()
+    time.advanceTo(START + 2_000)
+    expect(wakeups()).toBe(paused)
+    const before = player.ons().length
+    clock.follow({ sync: 'locked', bpm: 120, phaseAtMs: 2_000, running: true })
+    time.advanceTo(START + 3_000)
+    expect(player.ons().length).toBeGreaterThan(before)
+  })
+})
+
 describe('Arpeggiator: the held set (47.4-47.6)', () => {
   it('a key-up removes that key; the last one up stops the arp, its sounding step ending by its gate', () => {
     const { arp, player, time } = setup()

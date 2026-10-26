@@ -420,9 +420,17 @@ export class Arpeggiator {
     }
   }
 
+  /**
+   * Look again a tick on — only while there is something to look for: a
+   * release pending, or steps to schedule. While the clock is not running (a
+   * MIDI clock before Start, or after Stop) nothing steps, so nothing wakes up;
+   * the clock's change listener pumps when it starts.
+   */
   #arm(): void {
     this.#clearTimer()
-    if (this.#disposed || (!this.#running && this.#offs.length === 0)) return
+    if (this.#disposed) return
+    const stepping = this.#running && (this.#clock.running || this.#firstAt !== null)
+    if (!stepping && this.#offs.length === 0) return
     this.#timer = this.#timers.setTimeout(() => {
       this.#timer = null
       this.#pump()
