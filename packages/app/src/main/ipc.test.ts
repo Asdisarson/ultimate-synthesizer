@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { TypedEmitter } from '@usyn/sc-core'
+import { ARP_SOURCE, TypedEmitter } from '@usyn/sc-core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   IPC_CHANNELS,
@@ -261,6 +261,17 @@ describe('renderer notes (stuck-note safety when the renderer dies)', () => {
     expect(releasedSources()).toEqual(['typing'])
     answer({} as never)
     await pending
+  })
+
+  it("a note or pedal sent as the arp's own source is not the renderer's: its death leaves the arp alone", async () => {
+    await fromRenderer({ op: 'noteOn', note: 60, velocity: 100, source: ARP_SOURCE })
+    await fromRenderer({ op: 'sustain', on: true, source: ARP_SOURCE })
+    const sent = host.engine.mock.calls.length
+    await rendererNotes.releaseAll()
+    expect(releasedSources(sent)).toEqual([])
+    expect(host.engine.mock.calls.slice(sent).map(([cmd]) => cmd)).not.toContainEqual(
+      expect.objectContaining({ source: ARP_SOURCE }),
+    )
   })
 
   it('a noteOff alone (no noteOn from the renderer) names no source', async () => {

@@ -27,7 +27,13 @@ import {
   synthDefFor,
   synthDefNames,
 } from './catalog.js'
-import { type EngineCommand, type EngineCommandInput, engineCommandSchema } from './commands.js'
+import {
+  ARP_SOURCE,
+  type EngineCommand,
+  type EngineCommandInput,
+  engineCommandSchema,
+} from './commands.js'
+
 import { ParamCoalescer } from './param-coalescer.js'
 import {
   type ArpSettings,
@@ -66,6 +72,9 @@ import {
   VoiceRouter,
 } from './voice-manager.js'
 import { wavetableInstaller } from './wavetables.js'
+
+/** The synthetic source that owns the arp's step voices (47.5); see commands.ts. */
+export { ARP_SOURCE }
 
 /** A `playNotes` command as a sender writes it (velocity optional, default 100). */
 type PlayNotesCommand = Extract<EngineCommandInput, { op: 'playNotes' }>
@@ -204,9 +213,6 @@ export interface EngineRackOptions {
   /** The arp's timers and `random` mode's draws (tests). */
   readonly arp?: { readonly timers?: ClockTimers; readonly random?: () => number }
 }
-
-/** The synthetic source that owns the arp's step voices (47.5): a key-up never cuts a sounding step. */
-export const ARP_SOURCE = 'arp'
 
 /** Everything the rack holds except its voices — what a UI mirrors. */
 export interface RackState {

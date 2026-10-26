@@ -12,6 +12,7 @@ import { TypedEmitter } from '../util/typed-emitter.js'
 import { defaultParams, ENGINE_IDS, type EngineId, getEngine } from './catalog.js'
 import { DEFAULT_ARP_SETTINGS } from './perform/arp.js'
 import {
+  ARP_SOURCE,
   EngineRack,
   type EngineRackOptions,
   type InstallContext,
@@ -1072,6 +1073,22 @@ describe('EngineRack.execute', () => {
     ).rejects.toThrow()
     await expect(rack.execute({ op: 'bend', value: 1, extra: true })).rejects.toThrow()
     await expect(rack.execute({ op: 'warp' })).rejects.toThrow()
+  })
+
+  it("refuses a note or pedal sent as the arp's own source (ARP_SOURCE), and plays nothing", async () => {
+    const { rack, port } = playing()
+    const sent = port.sent.length
+    const bundles = port.bundles.length
+    await expect(
+      rack.execute({ op: 'noteOn', note: 60, velocity: 100, source: ARP_SOURCE }),
+    ).rejects.toThrow(/reserved for the arp/)
+    await expect(rack.execute({ op: 'sustain', on: true, source: ARP_SOURCE })).rejects.toThrow(
+      /reserved for the arp/,
+    )
+    expect(port.sent.length).toBe(sent)
+    expect(port.bundles.length).toBe(bundles)
+    expect(rack.snapshot().voices).toEqual([])
+    expect(rack.snapshot().sustain).toBe(false)
   })
 
   it('dispatches each op to its fast path and answers with the rack snapshot', async () => {

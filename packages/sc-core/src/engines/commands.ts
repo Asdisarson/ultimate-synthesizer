@@ -19,8 +19,24 @@ export const engineIdSchema = z.enum(ENGINE_IDS)
 const midiNote = z.number().int().min(0).max(127)
 /** 1–127: a MIDI note-on at velocity 0 is a note-off and must arrive as one. */
 const velocity = z.number().int().min(1).max(127)
-/** Who holds the note (`typing`, `midi:<port>`, `mcp`…), so one input can be released alone. */
-const source = z.string().min(1).max(64)
+/**
+ * The synthetic source that owns the arp's step voices (47.5): a key-up never
+ * cuts a sounding step. Only the rack's own arp plays as it — never a command.
+ */
+export const ARP_SOURCE = 'arp'
+
+/**
+ * Who holds the note (`typing`, `midi:<port>`, `mcp`…), so one input can be
+ * released alone. Never ARP_SOURCE: no input may play, hold a pedal or release
+ * notes as the arp (the rack's arp reaches its voices past this schema).
+ */
+const source = z
+  .string()
+  .min(1)
+  .max(64)
+  .refine((value) => value !== ARP_SOURCE, {
+    message: `source '${ARP_SOURCE}' is reserved for the arp's own step voices`,
+  })
 /** A bare param id — the `engine.param` namespacing is resolved before a command is built. */
 const paramId = z.string().regex(/^[a-z][A-Za-z0-9]*$/)
 const presetName = z.string().trim().min(1).max(MAX_PRESET_NAME)
