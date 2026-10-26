@@ -12,6 +12,13 @@ Where things are:
   `state.json` / `presets.json`.
 - Node tree and ids: `sc-core/src/server/layout.ts` (groups) and `server/allocators.ts`
   (node ids, bufnums). The tree is built by `~usynSpawnTree` in `sc-core/src/lang/bootstrap.ts`.
+- The performance layer (README, Playing): the pure, browser-safe stages and settings in
+  `sc-core/src/engines/perform/` (transpose, scale, chord, voice mode, arp steps, divisions,
+  tempo, the MIDI clock follower, the preset's `performance` block); the Node runtime in
+  `sc-core/src/perform/` (`scheduler.ts`, `clock.ts`, `arp.ts`). One settings object per stage
+  (`ClockSettings`, `ScaleChordSettings`, `VoiceModeSettings`, `ArpSettings`), composed into
+  `PerformanceBlock` for the preset. The strip is `components/PerformStrip.tsx`; MIDI clock in is
+  `input/midi-clock.ts`. Terms: `GLOSSARY.md`.
 - Musical typing and Web MIDI: `packages/app/src/renderer/src/input/` (README, Playing).
 - MCP tools: `packages/mcp/src/tools.ts` (`sc_*`, `app_*`) and `synth-tools.ts` (`synth_*`);
   app mode vs headless is decided per call in `backend-manager.ts`.
@@ -28,7 +35,7 @@ Where things are:
 - **Never parse sclang stdout for correctness** — it's a display-only post stream. All
   protocol replies travel over OSC (see `sc-core/src/lang/bootstrap.ts` header).
 - Reply-driven handshakes only (`/status.reply`, `/done`, `/usyn/ready`) — never
-  `setTimeout`-guessed readiness.
+  `setTimeout`-guessed readiness. A timetag is a schedule, not a readiness guess.
   - The one sanctioned exception: the bootstrap polls `lsof`, the kernel's socket table,
     until our own scsynth holds its port (`bootstrap.ts`, `~usynWatchOwnPort`, #40).
     No OSC reply can say which process answers on a port, so nothing is sent there
@@ -52,7 +59,34 @@ Where things are:
   is `mcp` (`main/control-server.ts`), any other call without one is the default pedal. A new
   input sends `sustain` with its own `source`, or a pedal-up elsewhere can lift its pedal.
 - **A param id is the SynthDef control name.** Never name a param after a reserved rack
-  control (`freq gate amp bend mod out pan buf tableBase numTables`, `RESERVED_CONTROLS`).
+  control (`freq gate amp bend mod out pan buf tableBase numTables glide glideFrom`,
+  `RESERVED_CONTROLS`). `glide` and `glideFrom` come from the performance block, not the
+  catalog: the generated preamble declares them before `freq` and hands bodies `freq` already
+  lagged (`GLIDE_LAG`, `engines/synthdefs.ts`), so a body never lags `freq` or `bend` itself.
+- **Live notes, phrases and scheduled notes are three paths** (`engines/rack.ts`). A live note
+  (typing, MIDI, `synth_note`, a WS `noteOn`) goes through `noteOn` and the note pipeline
+  (transpose → scale lock → chord → arp → voice mode) and is sent at once. A phrase
+  (`playNotes`) plays as written on Node timers, past the pipeline. A clock-driven note (the arp's
+  steps) goes through `scheduleNoteOn`/`scheduleNoteOff` as a timetagged bundle, never more than
+  `LOOKAHEAD_MS` (50 ms, `perform/scheduler.ts`) ahead: a bundle can't be recalled, and a late
+  one still plays. A release or steal of a voice still `pending` (its `/s_new` queued) is itself
+  scheduled at or after its start, never sent at once: "Node not found" leaves a stuck note.
+- **One time base for timetags and steps:** `wallClockMs()` (`performance.timeOrigin +
+  performance.now()`); the clock's `mainClockNow` is the same function, so a step time needs no
+  conversion. Never `Date.now()` (it quantizes a timetag by up to 1 ms). The renderer's MIDI
+  stamps are on the page's `performance.now()` and reach main only through the clock-offset
+  handshake (`input/midi-clock.ts`, `ClockHandshake`).
+- **Every engine def writes its bus with `OffsetOut.ar`** (sample-exact scheduled onsets;
+  `synthdefs.test.ts`) and compiles under `MAX_SYNTHDEF_BYTES` (16 383; `npm run smoke` checks
+  each def's size).
+- **Stop the arp before any CmdPeriod you send** (`instrument-host.ts`, Panic): no step may land
+  between the `/clearSched` and the tree rebuild. A CmdPeriod from eval'd code reaches the rack
+  as sclang's `/usyn/cmdperiod`, sent before its `/clearSched`; the rack stops the arp and marks
+  the voices whose queued `/s_new` it drops (`VoiceManager.cmdPeriod`, `dropUnstarted`).
+- **`arp` is the arp's own source** (`ARP_SOURCE`): its step voices belong to it, so a key-up
+  never cuts a step. No input may send notes as `arp`.
+- **The clock's beat events stay in the app** (`BROADCAST_KINDS`, `main/control-server.ts`): the
+  MCP reads the clock with `synth_clock`, never a per-beat stream.
 - **Never multiply GrainBuf's rate by `BufRateScale`**: GrainBuf already applies the
   buffer's sample rate (the #2 table was wrong; `defs/granular.ts`). PlayBuf does need it.
 - **Musical typing owns the keyboard.** Nothing may take focus on its own (the Code drawer
@@ -132,6 +166,6 @@ Default five-role vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`,
 
 ### Domain docs
 
-Single-context: `CONTEXT.md` + `docs/adr/` at the root, created lazily. Glossary so far:
-**engine** = one synthesis type (SynthDef(s) + param schema + presets); **instrument** = the
-whole live SC session. See `docs/agents/domain.md`.
+Single-context: the glossary is `GLOSSARY.md` at the root (engine, instrument, live note,
+phrase and the performance layer's terms); `docs/adr/` is created lazily. Use its terms and
+avoid the ones it lists under _Avoid_. See `docs/agents/domain.md`.
