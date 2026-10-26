@@ -374,6 +374,11 @@ export class VoiceManager {
     return this.#dropped.size > 0
   }
 
+  /** How many voices the last tree rebuild dropped that have not started since (`reclaim`). */
+  get droppedCount(): number {
+    return this.#dropped.size
+  }
+
   /**
    * `/n_go` for a node no voice holds: if it is one the last tree rebuild
    * dropped, its `/s_new` reached scsynth after the `/clearSched` after all
@@ -768,6 +773,13 @@ export class VoiceRouter {
     let dropped = false
     for (const manager of this.#managers.values()) dropped = manager.dropUnstarted() || dropped
     return dropped
+  }
+
+  /** How many voices the last tree rebuild dropped, in every engine (VoiceManager.droppedCount). */
+  get droppedCount(): number {
+    let count = 0
+    for (const manager of this.#managers.values()) count += manager.droppedCount
+    return count
   }
 
   voices(engine: string): VoiceInfo[] {

@@ -333,6 +333,12 @@ export class PerformanceClock implements Clock {
       before.sync !== after.sync ||
       before.running !== after.running ||
       before.beat !== after.beat
+    if (before.source !== after.source) {
+      console.error(`[usyn] clock: source ${before.source} -> ${after.source}`)
+    }
+    if (before.sync !== after.sync && (after.sync === 'locked' || after.sync === 'lost')) {
+      console.error(`[usyn] MIDI clock: ${after.sync}`)
+    }
     this.#scheduleBeat()
     if (changed) for (const listener of [...this.#changeListeners]) listener(after)
   }

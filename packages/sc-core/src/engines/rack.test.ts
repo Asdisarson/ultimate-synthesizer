@@ -1472,6 +1472,21 @@ describe('EngineRack: scheduled notes (#54)', () => {
     expect(voiceStates(rack)).toEqual([])
   })
 
+  it('logs one line when a CmdPeriod drops unstarted voices, and none when it drops nothing', () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { rack, port } = playing()
+    port.emit('cmdPeriod', 1)
+    port.master()
+    expect(errors).not.toHaveBeenCalled()
+    rack.scheduleNoteOn('subtractive', 60, 100, 'arp', T)
+    rack.scheduleNoteOn('subtractive', 64, 100, 'arp', T)
+    port.emit('cmdPeriod', 1)
+    port.master()
+    expect(errors).toHaveBeenCalledOnce()
+    expect(errors.mock.calls[0]?.[0]).toMatch(/^\[usyn\] .*2 unstarted voices/)
+    errors.mockRestore()
+  })
+
   it('drops a scheduled note while SC is off or the engine cannot play, like a live one', () => {
     const rack = makeRack()
     expect(rack.scheduleNoteOn('subtractive', 60, 100, 'arp', T)).toBeNull()
@@ -1902,6 +1917,18 @@ describe('EngineRack: the arp (#56)', () => {
     time.advanceTo(START + LEAD + 10 * STEP)
     expect(port.bundles).toHaveLength(bundles)
     expect(port.sets()).toEqual([])
+  })
+
+  it('a CmdPeriod logs one line when it clears a running arp, and none when the arp holds nothing', () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { rack, port } = arpRack()
+    port.emit('cmdPeriod', 1)
+    expect(errors).not.toHaveBeenCalled()
+    rack.noteOn(60, 100, 'kbd')
+    port.emit('cmdPeriod', 1)
+    expect(errors).toHaveBeenCalledOnce()
+    expect(errors.mock.calls[0]?.[0]).toMatch(/^\[usyn\] .*arp/)
+    errors.mockRestore()
   })
 
   it('a switch to an engine whose latch is off lets the latched set go; the sounding step ends by its gate (#62)', () => {

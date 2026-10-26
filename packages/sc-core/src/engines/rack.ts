@@ -1283,8 +1283,10 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   /** A CmdPeriod began: the voices scheduled so far are the ones its `/clearSched` drops (#54 review). */
   #onCmdPeriod = (): void => {
     // Panic stops the arp (47.4), sending nothing: CmdPeriod frees every node.
+    const arpHeld = this.#arp.holding
     this.#arp.clear({ release: false })
     this.#router.cmdPeriod()
+    if (arpHeld) console.error('[usyn] CmdPeriod: cleared the arp')
   }
 
   /**
@@ -1298,7 +1300,13 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
    * still plays; the started ones leave on their `/n_end` as before (#54).
    */
   #onMaster = (): void => {
-    if (this.#router.dropUnstarted()) this.#voiceEvents.request()
+    if (this.#router.dropUnstarted()) {
+      this.#voiceEvents.request()
+      const dropped = this.#router.droppedCount
+      console.error(
+        `[usyn] CmdPeriod: dropped ${dropped} unstarted voice${dropped === 1 ? '' : 's'}`,
+      )
+    }
     if (!this.#router.sustained) return
     this.#router.liftPedals()
     this.#stateEvents.request()

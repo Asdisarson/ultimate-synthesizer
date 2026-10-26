@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { ClockFollowUpdate, ClockState } from '../engines/index.js'
 import { type ClockTimers, mainClockNow, PerformanceClock } from './clock.js'
 import { wallClockMs } from './scheduler.js'
@@ -417,6 +417,27 @@ describe('PerformanceClock: MIDI clock in', () => {
     expect(clock.settings.bpm).toBe(95)
     clock.set({ source: 'internal' })
     expect(clock.bpm).toBe(95)
+  })
+
+  it('logs a source change, and MIDI lock and loss once each — never per follower update', () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const lines = () => errors.mock.calls.map(([line]) => line)
+    const { clock, time } = midi()
+    expect(lines()).toEqual(['[usyn] clock: source internal -> midi'])
+    clock.follow(locked())
+    time.advanceTo(101_000)
+    clock.follow(locked({ bpm: 128.2 }))
+    clock.follow(locked({ bpm: 127.9 }))
+    clock.set({ bpm: 95 })
+    clock.externalGone()
+    clock.set({ source: 'internal' })
+    expect(lines()).toEqual([
+      '[usyn] clock: source internal -> midi',
+      '[usyn] MIDI clock: locked',
+      '[usyn] MIDI clock: lost',
+      '[usyn] clock: source midi -> internal',
+    ])
+    errors.mockRestore()
   })
 })
 
