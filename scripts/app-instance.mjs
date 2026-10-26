@@ -50,6 +50,7 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import {
+  requireHermeticSupportDir,
   seedTestAudioOutput,
   TEST_AUDIO_DEVICE_ENV,
   TEST_AUDIO_DEVICE_NAME,
@@ -119,6 +120,8 @@ export async function launchInstance({
   timeoutMs = 30_000,
 } = {}) {
   const paths = instancePaths(supportDir)
+  // Before anything here touches the dir: never the user's real one (#65 ship).
+  await requireHermeticSupportDir(paths.supportDir)
   const exe = executable ?? electronBinary()
   const live = await liveInstance(paths.supportDir, { appCommand: exe })
   if (live) {

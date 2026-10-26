@@ -6,7 +6,10 @@
  * - requireTestAudioDevice / requireTestAudioDeviceInstalled: fail fast, before
  *   anything boots, when BlackHole 16ch is not installed. No fallback.
  * - seedTestAudioOutput: a hermetic app instance's settings.json pins
- *   `audioOutput: "BlackHole 16ch"` (app-instance.mjs, every launch).
+ *   `audioOutput: "BlackHole 16ch"` (app-instance.mjs, every launch). It
+ *   refuses the user's real support dir and any dir that is not hermetic
+ *   (requireHermeticSupportDir), and never overwrites a settings.json it can't
+ *   read as a JSON object.
  * - assertRunOnTestDevice: the device guard. Run after each SC boot, while
  *   scsynth is up: every scsynth whose `-P` (its audio dir) lies under the
  *   run's hermetic dir must have been started with `-H BlackHole 16ch` and
@@ -15,7 +18,9 @@
  */
 import { execFile } from 'node:child_process'
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import { basename, dirname, join, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
 const run = promisify(execFile)
@@ -50,14 +55,88 @@ export function withTestAudioOutput(settings) {
   return { ...base, version: 1, audioOutput: TEST_AUDIO_DEVICE_NAME }
 }
 
-/** Pins `<supportDir>/settings.json`'s audioOutput to BlackHole 16ch, keeping every other setting. */
-export async function seedTestAudioOutput(supportDir) {
+const repoRoot = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
+
+/**
+ * The user's real support dir, as the app resolves it with no
+ * USYN_APP_SUPPORT_DIR (sc-core `defaultAppSupportDir`; a unit test keeps the
+ * two equal). `home` is a seam for tests.
+ */
+export function realAppSupportDir(home = homedir()) {
+  return join(home, 'Library', 'Application Support', 'ultimate-synthesizer')
+}
+
+/** `path` with symlinks resolved, as far as it exists; the rest appended as given. */
+async function realpathAsFar(path) {
+  const absolute = resolve(path)
+  const real = await realpath(absolute).catch(() => null)
+  if (real !== null) return real
+  const parent = dirname(absolute)
+  if (parent === absolute) return absolute
+  return join(await realpathAsFar(parent), basename(absolute))
+}
+
+/** Whether `child` is `parent` or under it; case-insensitive, as APFS is by default. */
+function within(child, parent) {
+  const c = child.toLowerCase()
+  const p = parent.toLowerCase().replace(/\/+$/, '')
+  return c === p || c.startsWith(`${p}${sep}`)
+}
+
+/**
+ * Throws unless `supportDir` is a hermetic dir a test may write: never the
+ * user's real support dir (or a dir holding it, or one inside it), and only
+ * under the OS temp dir or this checkout's `.run/` (app-instance.mjs's
+ * default, the run-app skill's dirs). `home` and `roots` are seams for tests.
+ */
+export async function requireHermeticSupportDir(
+  supportDir,
+  { home = homedir(), roots = [tmpdir(), join(repoRoot, '.run')] } = {},
+) {
+  const dir = await realpathAsFar(supportDir)
+  const real = await realpathAsFar(realAppSupportDir(home))
+  if (within(dir, real) || within(real, dir)) {
+    throw new Error(
+      `refusing ${supportDir}: it is (or holds) the user's real support dir ${real}, and a test must never write there`,
+    )
+  }
+  const allowed = await Promise.all(roots.map(realpathAsFar))
+  if (!allowed.some((root) => within(dir, root))) {
+    throw new Error(
+      `refusing ${supportDir}: not a hermetic dir (it must be under ${allowed.join(' or ')})`,
+    )
+  }
+}
+
+/**
+ * Pins `<supportDir>/settings.json`'s audioOutput to BlackHole 16ch, keeping
+ * every other setting. Only in a hermetic dir (requireHermeticSupportDir). A
+ * missing file is created; one that can't be read, or isn't a JSON object, is
+ * left as it is and the call throws, naming it. `guard` passes to the check.
+ */
+export async function seedTestAudioOutput(supportDir, guard = {}) {
+  await requireHermeticSupportDir(supportDir, guard)
   const file = join(supportDir, 'settings.json')
   let current = null
+  let text = null
   try {
-    current = JSON.parse(await readFile(file, 'utf8'))
-  } catch {
-    // Absent or unreadable: the app would use its defaults; the pin is all we add.
+    text = await readFile(file, 'utf8')
+  } catch (err) {
+    if (err?.code !== 'ENOENT') {
+      throw new Error(`can't read ${file} (${err?.code ?? err}); not overwriting it`)
+    }
+  }
+  if (text !== null) {
+    try {
+      current = JSON.parse(text)
+    } catch (err) {
+      throw new Error(
+        `${file} is not valid JSON (${err.message}); not overwriting it — fix or delete it`,
+      )
+    }
+    if (current === null || typeof current !== 'object' || Array.isArray(current)) {
+      throw new Error(`${file} is not a JSON object; not overwriting it — fix or delete it`)
+    }
   }
   await mkdir(supportDir, { recursive: true })
   await writeFile(file, `${JSON.stringify(withTestAudioOutput(current), null, 2)}\n`, 'utf8')

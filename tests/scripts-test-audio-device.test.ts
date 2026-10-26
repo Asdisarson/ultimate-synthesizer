@@ -1,10 +1,13 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { defaultAppSupportDir } from '@usyn/sc-core'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   checkScsynthCommand,
   describeRunDevices,
+  realAppSupportDir,
+  requireHermeticSupportDir,
   requireTestAudioDevice,
   scsynthLinesForDir,
   seedTestAudioOutput,
@@ -110,5 +113,41 @@ describe('seeding settings.json (every hermetic app instance boots on BlackHole)
       autoBoot: false,
       audioOutput: 'BlackHole 16ch',
     })
+  })
+
+  it('refuses the user’s real support dir, writing nothing there (#65 ship)', async () => {
+    const home = join(dir, 'home') // under tmpdir: only the real-dir rule can refuse it
+    const real = realAppSupportDir(home)
+    await mkdir(real, { recursive: true })
+    await writeFile(join(real, 'settings.json'), '{"version":1,"audioOutput":"Mine"}')
+    await expect(seedTestAudioOutput(real, { home })).rejects.toThrow(/real support dir/)
+    await expect(seedTestAudioOutput(join(home, 'Library'), { home })).rejects.toThrow(
+      /real support dir/,
+    )
+    expect(await readFile(join(real, 'settings.json'), 'utf8')).toBe(
+      '{"version":1,"audioOutput":"Mine"}',
+    )
+  })
+
+  it('refuses a dir that is not hermetic: outside the temp dir and the checkout’s .run/', async () => {
+    await expect(seedTestAudioOutput('/nonexistent-usyn-root/x')).rejects.toThrow(
+      /not a hermetic dir/,
+    )
+    await expect(requireHermeticSupportDir(join(dir, 'a'))).resolves.toBeUndefined()
+  })
+
+  it('never overwrites a settings.json it can’t read as a JSON object: it fails, naming it', async () => {
+    const file = join(dir, 'settings.json')
+    for (const text of ['{"version":1, oops', '[1,2]', 'null']) {
+      await writeFile(file, text)
+      await expect(seedTestAudioOutput(dir)).rejects.toThrow(/settings\.json.*not overwriting it/)
+      expect(await readFile(file, 'utf8')).toBe(text)
+    }
+  })
+})
+
+describe('realAppSupportDir', () => {
+  it('is the dir the app resolves with no USYN_APP_SUPPORT_DIR (sc-core defaultAppSupportDir)', () => {
+    expect(realAppSupportDir()).toBe(defaultAppSupportDir())
   })
 })
