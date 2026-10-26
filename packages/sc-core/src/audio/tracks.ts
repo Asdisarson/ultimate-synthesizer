@@ -1,4 +1,5 @@
 import { frameSpectrum, peakFrequency } from './scope-dsp.js'
+import { ACTIVE_RMS, ENVELOPE_SECONDS, frameRms, mixdown } from './spectrum.js'
 import type { WavData } from './wav.js'
 
 /**
@@ -26,8 +27,6 @@ export interface PitchTrackOptions {
   readonly hop?: number
 }
 
-const ACTIVE_RMS = 10 ** (-60 / 20)
-
 /**
  * The peak frequency of each Hann frame (parabolic refinement, scope-dsp.ts):
  * the fundamental of a tone whose fundamental is its strongest partial — a
@@ -39,46 +38,28 @@ export function pitchTrack(data: WavData, opts: PitchTrackOptions = {}): PitchPo
   const mono = mixdown(data)
   const points: PitchPoint[] = []
   for (let start = 0; start + frame <= mono.length; start += hop) {
-    const slice = mono.subarray(start, start + frame)
     const t = (start + frame / 2) / data.sampleRate
-    if (rms(slice) <= ACTIVE_RMS) {
+    if (frameRms(mono, start, start + frame) <= ACTIVE_RMS) {
       points.push({ t, hz: null })
       continue
     }
+    const slice = mono.subarray(start, start + frame)
     points.push({ t, hz: peakFrequency(frameSpectrum(slice, data.sampleRate))?.hz ?? null })
   }
   return points
 }
 
 /** The RMS level of each non-overlapping frame (default 10 ms), in dBFS. */
-export function levelTrack(data: WavData, frameSeconds = 0.01): LevelPoint[] {
+export function levelTrack(data: WavData, frameSeconds = ENVELOPE_SECONDS): LevelPoint[] {
   const mono = mixdown(data)
   const hop = Math.max(1, Math.round(data.sampleRate * frameSeconds))
   const points: LevelPoint[] = []
   for (let start = 0; start + hop <= mono.length; start += hop) {
-    const level = rms(mono.subarray(start, start + hop))
+    const level = frameRms(mono, start, start + hop)
     points.push({
       t: (start + hop / 2) / data.sampleRate,
       db: level > 0 ? 20 * Math.log10(level) : Number.NEGATIVE_INFINITY,
     })
   }
   return points
-}
-
-function rms(samples: Float32Array): number {
-  let sum = 0
-  for (const sample of samples) sum += sample * sample
-  return Math.sqrt(sum / samples.length)
-}
-
-function mixdown(data: WavData): Float32Array {
-  const { samples, channels, frames } = data
-  if (channels === 1) return samples.subarray(0, frames)
-  const mono = new Float32Array(frames)
-  for (let i = 0; i < frames; i++) {
-    let sum = 0
-    for (let c = 0; c < channels; c++) sum += samples[i * channels + c] as number
-    mono[i] = sum / channels
-  }
-  return mono
 }

@@ -59,8 +59,10 @@ export interface SpectralSummary {
 
 const FFT_SIZE = 4096
 const HOP = 1024
-const ENVELOPE_SECONDS = 0.01
-const ACTIVE_RMS = 10 ** (-60 / 20)
+/** The envelope's frame: 10 ms, non-overlapping (tracks.ts's level track uses it too). */
+export const ENVELOPE_SECONDS = 0.01
+/** −60 dBFS as linear RMS: the activity gate of every frame here and in tracks.ts. */
+export const ACTIVE_RMS = 10 ** (-60 / 20)
 const ROLLOFF_SHARE = 0.85
 const HARMONIC_HALF_WIDTH_BINS = 2 // the Hann main lobe spans ±2 bins
 const MIN_DECAY_POINTS = 3
@@ -96,9 +98,7 @@ export function envelopeOnsets(data: WavData): number[] {
   let silentRun = ONSET_GAP_FRAMES
   for (let start = 0; start < mono.length; start += hop) {
     const end = Math.min(mono.length, start + hop)
-    let sumSquares = 0
-    for (let i = start; i < end; i++) sumSquares += (mono[i] as number) ** 2
-    if (Math.sqrt(sumSquares / (end - start)) <= ACTIVE_RMS) {
+    if (frameRms(mono, start, end) <= ACTIVE_RMS) {
       silentRun++
       continue
     }
@@ -115,7 +115,8 @@ export function envelopeOnsets(data: WavData): number[] {
   return onsets
 }
 
-function mixdown(data: WavData): Float32Array {
+/** The mean of every channel, frame by frame (a mono clip as it is). */
+export function mixdown(data: WavData): Float32Array {
   const { samples, channels, frames } = data
   if (channels === 1) return samples.subarray(0, frames)
   const mono = new Float32Array(frames)
@@ -126,6 +127,13 @@ function mixdown(data: WavData): Float32Array {
     mono[i] = sum / channels
   }
   return mono
+}
+
+/** The RMS of `mono[start, end)`. */
+export function frameRms(mono: Float32Array, start: number, end: number): number {
+  let sumSquares = 0
+  for (let i = start; i < end; i++) sumSquares += (mono[i] as number) ** 2
+  return Math.sqrt(sumSquares / (end - start))
 }
 
 /** Periodic Hann window. */
@@ -153,9 +161,7 @@ function pooledPowerSpectrum(mono: Float32Array): Float64Array | null {
   const pooled = new Float64Array(FFT_SIZE / 2 + 1)
   let activeFrames = 0
   for (let start = 0; start + frameLength <= mono.length; start += HOP) {
-    let sumSquares = 0
-    for (let i = 0; i < frameLength; i++) sumSquares += (mono[start + i] as number) ** 2
-    if (Math.sqrt(sumSquares / frameLength) <= ACTIVE_RMS) continue
+    if (frameRms(mono, start, start + frameLength) <= ACTIVE_RMS) continue
 
     for (let i = 0; i < frameLength; i++) {
       re[i] = (mono[start + i] as number) * (window[i] as number)
@@ -264,9 +270,7 @@ function envelopeMetrics(mono: Float32Array, sampleRate: number): EnvelopeMetric
   for (let f = 0; f < count; f++) {
     const start = f * hop
     const end = Math.min(mono.length, start + hop)
-    let sumSquares = 0
-    for (let i = start; i < end; i++) sumSquares += (mono[i] as number) ** 2
-    const value = Math.sqrt(sumSquares / (end - start))
+    const value = frameRms(mono, start, end)
     rms[f] = value
     if (value <= ACTIVE_RMS) {
       silent++
