@@ -150,17 +150,20 @@ export class ControlServer {
     // Set by a bad hello. The socket is closing, but frames already on the wire
     // still arrive — none of them may run.
     let rejected = false
-    // The sources this client pressed live notes on (#58, `synth_note`): a client
-    // that goes away sends no note-off, so they are released then (stuck-note safety).
-    const noteSources = new Set<string>()
+    // What this client pressed (#58, #62): a client that goes away sends no
+    // note-off, so its keys still held are released then, one note-off each,
+    // and a pedal it left down goes up — never a whole source, which another
+    // client (every MCP server plays as `mcp`) or the user may hold too.
+    const pressed = new PressedByClient()
     ws.on('close', () => {
-      for (const source of noteSources) {
-        host.engine({ op: 'releaseSource', source }, 'mcp').catch((err: unknown) => {
+      for (const cmd of pressed.releases()) {
+        host.engine(cmd, 'mcp').catch((err: unknown) => {
           const reason = err instanceof Error ? err.message : String(err)
-          console.error(`[usyn] could not release a gone WS client's '${source}' notes: ${reason}`)
+          console.error(
+            `[usyn] could not release a gone WS client's '${cmd.source}' ${cmd.op}: ${reason}`,
+          )
         })
       }
-      noteSources.clear()
     })
     ws.on('message', async (raw) => {
       if (rejected) return
@@ -196,13 +199,16 @@ export class ControlServer {
         }
         return
       }
-      const { id, method, params } = parsed.data
-      const source = method === 'engine' ? noteOnSource(params) : null
-      if (source !== null) noteSources.add(source)
+      const { id, method } = parsed.data
+      const params = method === 'engine' ? withMcpPedal(parsed.data.params) : parsed.data.params
+      // Recorded before the host runs it: a close while it runs still releases it.
+      const settle = method === 'engine' ? pressed.sending(params) : null
       try {
         const result = await this.#dispatch(host, method, params)
+        settle?.(true)
         ws.send(JSON.stringify({ id, result }))
       } catch (err) {
+        settle?.(false)
         // Bad params on a known method are a bad request too, named like a malformed frame's.
         const error =
           err instanceof ZodError
@@ -246,7 +252,7 @@ export class ControlServer {
         return this.#setParams(host, values)
       }
       case 'engine':
-        return host.engine(withMcpPedal(params), 'mcp')
+        return host.engine(params, 'mcp')
       case 'perform': {
         const request = performParamsSchema.parse(params)
         if (request.action === 'get') return host.perform(request.engine)
@@ -306,11 +312,77 @@ export class ControlServer {
   }
 }
 
-/** The source of a `noteOn` engine command (recorded before the host runs it), else null. */
-function noteOnSource(params: unknown): string | null {
-  if (typeof params !== 'object' || params === null) return null
-  const cmd = params as { op?: unknown; source?: unknown }
-  return cmd.op === 'noteOn' && typeof cmd.source === 'string' ? cmd.source : null
+type ReleaseCommand =
+  | { readonly op: 'noteOff'; readonly note: number; readonly source: string }
+  | { readonly op: 'sustain'; readonly on: false; readonly source: string }
+
+/**
+ * One WS client's keys still held and pedals still down, from the engine
+ * commands it sent (#62). A note-on or pedal-down counts from when it is sent
+ * (a close while it runs still lets it go) and is forgotten if the host
+ * refuses it; a note-off, pedal-up or releaseSource counts once it succeeded,
+ * and allNotesOff forgets everything.
+ */
+class PressedByClient {
+  /** `note|source` → the key. */
+  readonly #keys = new Map<string, { readonly note: number; readonly source: string }>()
+  readonly #pedals = new Set<string>()
+
+  /** `params` is about to run: returns what to do once it has (true = it succeeded). */
+  sending(params: unknown): (ok: boolean) => void {
+    const cmd = engineCommand(params)
+    if (cmd === null) return () => {}
+    const { op, note, on, source } = cmd
+    if (op === 'noteOn' && typeof note === 'number' && typeof source === 'string') {
+      const id = `${note}|${source}`
+      if (this.#keys.has(id)) return () => {}
+      this.#keys.set(id, { note, source })
+      return (ok) => {
+        if (!ok) this.#keys.delete(id)
+      }
+    }
+    if (op === 'sustain' && on === true && typeof source === 'string') {
+      if (this.#pedals.has(source)) return () => {}
+      this.#pedals.add(source)
+      return (ok) => {
+        if (!ok) this.#pedals.delete(source)
+      }
+    }
+    return (ok) => {
+      if (!ok) return
+      if (op === 'noteOff' && typeof note === 'number' && typeof source === 'string') {
+        this.#keys.delete(`${note}|${source}`)
+      } else if (op === 'sustain' && on === false && typeof source === 'string') {
+        this.#pedals.delete(source)
+      } else if (op === 'releaseSource' && typeof source === 'string') {
+        for (const [id, key] of this.#keys) if (key.source === source) this.#keys.delete(id)
+        this.#pedals.delete(source)
+      } else if (op === 'allNotesOff') {
+        this.#keys.clear()
+        this.#pedals.clear()
+      }
+    }
+  }
+
+  /** What lets go of it all — note-offs first, then the pedals — and forget it. */
+  releases(): ReleaseCommand[] {
+    const commands: ReleaseCommand[] = [
+      ...[...this.#keys.values()].map(
+        ({ note, source }): ReleaseCommand => ({ op: 'noteOff', note, source }),
+      ),
+      ...[...this.#pedals].map((source): ReleaseCommand => ({ op: 'sustain', on: false, source })),
+    ]
+    this.#keys.clear()
+    this.#pedals.clear()
+    return commands
+  }
+}
+
+/** An engine command's fields, unvalidated (the rack validates it), or null if it is not an object. */
+function engineCommand(
+  params: unknown,
+): { op?: unknown; note?: unknown; on?: unknown; source?: unknown } | null {
+  return typeof params === 'object' && params !== null ? params : null
 }
 
 /**

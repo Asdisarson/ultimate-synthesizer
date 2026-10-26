@@ -540,20 +540,110 @@ describe('ControlServer perform and clock methods (#58, 50.7)', () => {
 })
 
 describe('ControlServer stuck-note safety for live notes (#58)', () => {
-  it('a client that goes away releases the sources it pressed notes on — once each', async () => {
+  /** A connected client past its hello. */
+  async function client(): Promise<WebSocket> {
     const ws = await connect({ token: server.token })
     ws.send(JSON.stringify({ type: 'hello', token: server.token, version: PROTOCOL_VERSION }))
-    await request(ws, 'engine', { op: 'noteOn', note: 60, velocity: 90, source: 'mcp' })
-    await request(ws, 'engine', { op: 'noteOn', note: 64, velocity: 90, source: 'mcp' })
+    return ws
+  }
+  const noteOn = (note: number, source = 'mcp') => ({ op: 'noteOn', note, velocity: 90, source })
+
+  it('a client that goes away releases the notes it pressed and still holds — one note-off each', async () => {
+    const ws = await client()
+    await request(ws, 'engine', noteOn(60))
+    await request(ws, 'engine', noteOn(64))
+    await request(ws, 'engine', noteOn(64))
     await request(ws, 'engine', { op: 'select', engine: 'fm' })
     host.engine.mockClear()
     ws.close()
+    await vi.waitFor(() => expect(host.engine).toHaveBeenCalledTimes(2))
+    expect(host.engine.mock.calls).toEqual([
+      [{ op: 'noteOff', note: 60, source: 'mcp' }, 'mcp'],
+      [{ op: 'noteOff', note: 64, source: 'mcp' }, 'mcp'],
+    ])
+  })
+
+  it("never releases a whole source on close: another client's notes on the same source ring on (#62)", async () => {
+    const a = await client()
+    const b = await client()
+    await request(a, 'engine', noteOn(60))
+    await request(b, 'engine', noteOn(64))
+    // The user's own typing, which a client may also name.
+    await request(b, 'engine', noteOn(72, 'typing'))
+    host.engine.mockClear()
+    a.close()
+    await vi.waitFor(() => expect(host.engine).toHaveBeenCalledTimes(1))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(host.engine.mock.calls).toEqual([[{ op: 'noteOff', note: 60, source: 'mcp' }, 'mcp']])
+    host.engine.mockClear()
+    b.close()
+    await vi.waitFor(() => expect(host.engine).toHaveBeenCalledTimes(2))
+    expect(host.engine.mock.calls).toEqual([
+      [{ op: 'noteOff', note: 64, source: 'mcp' }, 'mcp'],
+      [{ op: 'noteOff', note: 72, source: 'typing' }, 'mcp'],
+    ])
+  })
+
+  it('a note the client released itself, or a source it released, is not released again (#62)', async () => {
+    const ws = await client()
+    await request(ws, 'engine', noteOn(60))
+    await request(ws, 'engine', noteOn(64))
+    await request(ws, 'engine', { op: 'noteOff', note: 64, source: 'mcp' })
+    await request(ws, 'engine', noteOn(50, 'mcp:b'))
+    await request(ws, 'engine', { op: 'releaseSource', source: 'mcp:b' })
+    host.engine.mockClear()
+    ws.close()
+    await vi.waitFor(() => expect(host.engine).toHaveBeenCalledTimes(1))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(host.engine.mock.calls).toEqual([[{ op: 'noteOff', note: 60, source: 'mcp' }, 'mcp']])
+  })
+
+  it('a note-on the host refused left nothing to release (#62)', async () => {
+    const ws = await client()
+    host.engine.mockRejectedValueOnce(new Error('SC is not running'))
+    const reply = await request(ws, 'engine', noteOn(60))
+    expect((reply.error as Record<string, unknown>).code).toBe('EFAILED')
+    host.engine.mockClear()
+    ws.close()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(host.engine).not.toHaveBeenCalled()
+  })
+
+  it('a pedal the client left down goes up after its notes are released; one it lifted stays alone (#62)', async () => {
+    const ws = await client()
+    await request(ws, 'engine', { op: 'sustain', on: true })
+    await request(ws, 'engine', noteOn(60))
+    await request(ws, 'engine', { op: 'sustain', on: true, source: 'mcp:b' })
+    await request(ws, 'engine', { op: 'sustain', on: false, source: 'mcp:b' })
+    host.engine.mockClear()
+    ws.close()
+    await vi.waitFor(() => expect(host.engine).toHaveBeenCalledTimes(2))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(host.engine.mock.calls).toEqual([
+      [{ op: 'noteOff', note: 60, source: 'mcp' }, 'mcp'],
+      [{ op: 'sustain', on: false, source: 'mcp' }, 'mcp'],
+    ])
+  })
+
+  it('a close while a note-on is still running releases that note too', async () => {
+    const ws = await client()
+    let finish = (): void => {}
+    host.engine.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ state: { activeEngine: 'fm', params: {} } } as never)
+        }),
+    )
+    ws.send(JSON.stringify({ id: 1, method: 'engine', params: noteOn(60) }))
+    await vi.waitFor(() => expect(host.engine).toHaveBeenCalledTimes(1))
+    ws.close()
     await vi.waitFor(() =>
-      expect(host.engine).toHaveBeenCalledExactlyOnceWith(
-        { op: 'releaseSource', source: 'mcp' },
+      expect(host.engine).toHaveBeenLastCalledWith(
+        { op: 'noteOff', note: 60, source: 'mcp' },
         'mcp',
       ),
     )
+    finish()
   })
 
   it('a client that pressed no note releases nothing when it goes', async () => {
