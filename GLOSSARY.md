@@ -17,11 +17,15 @@ _Avoid_: Engine, synth, server
 ### Playing
 
 **Live note**:
-A noteOn or noteOff from a source (musical typing, MIDI, an MCP `noteOn`), which passes through the note pipeline.
+A note-on or note-off from a source (musical typing, a MIDI input, the MCP playing a key), which passes through the note pipeline and sounds when it arrives.
 _Avoid_: Key press, event
 
+**Scheduled note**:
+A note sent ahead of time to sound at an exact moment on the clock, as the arp's steps are; live notes and phrases sound when they are sent.
+_Avoid_: Queued note, future note
+
 **Phrase**:
-A timed list of notes (`playNotes`) that plays as written, bypassing the note pipeline.
+A timed list of notes the MCP sends as one score, which plays as written, bypassing the note pipeline.
 _Avoid_: Sequence, pattern, live note
 
 ### The performance layer
@@ -54,6 +58,14 @@ _Avoid_: Arpeggio, sequencer
 The notes the arp steps over: the keys every source holds, after chord expansion, in press order, plus the latched ones; the sustain pedal never keeps a key in it.
 _Avoid_: Arp buffer, note list
 
+**Division**:
+The length of one arp step as a note value, from a whole note to a thirty-second, straight, triplet or dotted.
+_Avoid_: Step size, resolution
+
+**Swing**:
+How late every second step falls, from even (50 %) to a hard shuffle (75 %).
+_Avoid_: Shuffle, groove
+
 **Latch**:
 The arp keeps running after the keys are released.
 _Avoid_: Hold, sustain
@@ -67,7 +79,7 @@ How an engine allocates voices to notes: poly, mono or legato.
 _Avoid_: Play mode, polyphony mode
 
 **Glide**:
-The pitch slide time between successive notes of one voice.
+The pitch slide time from one note to the next on an engine: a sounding voice sliding to its new note, or a new voice sliding in from the engine's last note.
 _Avoid_: Portamento, slide
 
 **Performance strip**:
