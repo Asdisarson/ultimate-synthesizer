@@ -951,13 +951,14 @@ function defaultOutput(outputs: readonly AudioOutput[]): string | null {
 }
 
 /**
- * Whether the pinned `want` is among `outputs`, by the bootstrap's rule
- * (lang/bootstrap.ts `buildDeviceBlock`): an exact name, else exactly one
- * listed name `want` starts with (scsynth's legacy names are truncated).
+ * Whether the pinned `want` is among `outputs`, by its exact name. The names
+ * are system_profiler's, which are full; only scsynth's legacy names inside
+ * sclang are truncated, and the bootstrap's own prefix rule deals with those
+ * (lang/bootstrap.ts `buildDeviceBlock`). A prefix here would keep a vanished
+ * "Speakers Plus" present while "Speakers" is listed.
  */
 function matchOutput(want: string, outputs: readonly AudioOutput[]): boolean {
-  if (outputs.some((output) => output.name === want)) return true
-  return outputs.filter((output) => output.name !== '' && want.startsWith(output.name)).length === 1
+  return outputs.some((output) => output.name === want)
 }
 
 type ParamsEvent = Extract<IpcEvent, { kind: 'params' }>

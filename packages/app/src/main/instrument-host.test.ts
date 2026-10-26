@@ -1800,15 +1800,19 @@ describe('InstrumentHost audio output: a pinned device vanishes mid-session (65.
     await t.host.dispose()
   })
 
-  it('a listed name the pin starts with, uniquely, still counts (the truncated-name rule)', async () => {
+  it('the pin is matched by its exact name: "Speakers Plus" unplugged is gone while "Speakers" is listed (#65 ship)', async () => {
     const t = deviceHost({
-      pin: 'Owner’s AirPods Max',
-      outputs: [output('Owner’s AirPods M', true)],
+      pin: 'Speakers Plus',
+      outputs: [output('Speakers', true), output('Speakers Plus')],
     })
     await t.host.boot()
-    await t.clock.advance(9_000)
+    await t.clock.advance(3_000)
     expect(t.host.getState().booted).toBe(true)
-    expect(t.notices()).toEqual([])
+
+    t.outputs.set([output('Speakers', true)])
+    await t.clock.advance(3_000)
+    expect(t.host.getState().sessionState).toBe('off')
+    expect(t.notices()).toEqual([{ kind: 'disconnected', device: 'Speakers Plus' }])
     await t.host.dispose()
   })
 
