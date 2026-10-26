@@ -2056,3 +2056,94 @@ describe('InstrumentHost audio output: picker, reboot, degraded, quit (#65)', ()
     await t.host.dispose()
   })
 })
+
+/** Make `session`'s next dispose wait for `release()` (scsynth slow to go), still ending disposed. */
+function slowDispose(session: FakeSession | undefined): () => void {
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  session?.dispose.mockImplementationOnce(async () => {
+    await gate
+    session.setState('disposed')
+  })
+  return release
+}
+
+describe('InstrumentHost audio output: a user quit or boot wins over a stall in progress (#65 review)', () => {
+  it('a quit while the follow-reboot tears SC down: SC stays off, no notice', async () => {
+    const t = deviceHost({ pin: null })
+    await t.host.boot()
+    const release = slowDispose(t.boots.sessions[0])
+    t.boots.sessions[0]?.audioDevice({ kind: 'stalled', nominal: 48_000, actual: 0 })
+    await flush()
+    await t.host.quit()
+    release()
+    await flush()
+    expect(t.boots.devices).toEqual([null])
+    expect(t.host.getState().sessionState).toBe('off')
+    expect(t.notices()).toEqual([])
+    await t.host.dispose()
+  })
+
+  it('a quit during the follow-reboot’s boot: no "disconnected" notice for a stop the user chose', async () => {
+    const devices: (string | null)[] = []
+    const sessions: FakeSession[] = []
+    const createSession: CreateSession = async (attach, opts) => {
+      devices.push(opts.outputDevice)
+      const session = new FakeSession()
+      sessions.push(session)
+      attach(session)
+      session.setState('booting')
+      if (devices.length > 1) return new Promise<HostSession>(() => {}) // the follow-reboot hangs
+      session.setState('ready')
+      return session
+    }
+    const outputs = handOutputs([output(SPEAKERS, true)])
+    const clock = handTimers()
+    const host = new InstrumentHost({
+      createSession,
+      audioOutput: () => null,
+      audioDevices: { list: outputs.list, timers: clock.timers },
+    })
+    const events = recordEvents(host)
+    await host.boot()
+    sessions[0]?.audioDevice({ kind: 'stalled', nominal: 48_000, actual: 0 })
+    await flush()
+    expect(devices).toEqual([null, null])
+    await host.quit()
+    await flush()
+    expect(host.getState().sessionState).toBe('off')
+    expect(events.filter((e) => e.kind === 'deviceNotice')).toEqual([])
+    await host.dispose()
+  })
+
+  it('a boot while #lose tears SC down: SC plays, and no stale "disconnected" notice', async () => {
+    const t = deviceHost({ pin: BLACKHOLE })
+    await t.host.boot()
+    const release = slowDispose(t.boots.sessions[0])
+    t.boots.sessions[0]?.audioDevice({ kind: 'stalled', nominal: 48_000, actual: 0 })
+    await flush()
+    await t.host.boot()
+    release()
+    await flush()
+    expect(t.boots.devices).toEqual([BLACKHOLE, BLACKHOLE])
+    expect(t.host.getState().booted).toBe(true)
+    expect(t.notices().at(-1) ?? null).toBeNull()
+    await t.host.dispose()
+  })
+
+  it('a quit while #lose tears SC down: no "disconnected" notice', async () => {
+    const t = deviceHost({ pin: BLACKHOLE })
+    await t.host.boot()
+    const release = slowDispose(t.boots.sessions[0])
+    t.outputs.set([output(SPEAKERS, true)])
+    await t.clock.advance(0)
+    await t.host.quit()
+    release()
+    await flush()
+    expect(t.host.getState().sessionState).toBe('off')
+    expect(t.notices()).toEqual([])
+    await t.host.dispose()
+  })
+})

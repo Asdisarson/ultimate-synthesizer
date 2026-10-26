@@ -241,6 +241,12 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   #lastFollowAt = Number.NEGATIVE_INFINITY
   /** When a default-mode stall last got its one follow-reboot. */
   #stallRebootAt = Number.NEGATIVE_INFINITY
+  /**
+   * Bumped by every boot or stop the user (or dispose) asks for. A stall's
+   * follow-reboot or stop captures it and, after each await, steps aside when
+   * it moved: the user's Quit or Reboot wins, and no stale notice lands.
+   */
+  #epoch = 0
 
   constructor(opts: InstrumentHostOptions = {}) {
     super()
@@ -407,11 +413,13 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
    * new boot clears the device notice first: it is the notices' Reboot.
    */
   async boot(): Promise<AppUiState> {
+    this.#epoch++
     return this.#bootOn(this.#audioOutput())
   }
 
   /** 65.5's "Use <default> this time": the system default for this boot only; the pin stays saved. */
   async useDefaultOutputOnce(): Promise<AppUiState> {
+    this.#epoch++
     this.#setDeviceNotice(null)
     return this.#bootOn(null)
   }
@@ -430,6 +438,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
 
   /** Stop SC — a boot in flight is aborted, not waited for. */
   async quit(): Promise<AppUiState> {
+    this.#epoch++
     await this.#stop()
     this.#emitState()
     return this.getState()
@@ -581,6 +590,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   async dispose(): Promise<void> {
     if (this.#disposed) return
     this.#disposed = true
+    this.#epoch++
     // Flush first: making the last knob move and preset save durable needs no
     // SC, so it must not wait behind (or be skipped by) SC's teardown.
     const flushed = this.#store?.flush().then(
@@ -754,15 +764,21 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     }
     this.#stallRebootAt = now
     this.#post('[usyn] the system default audio output stalled; rebooting SC onto it')
-    if (!(await this.#followReboot(null))) await this.#lose(null)
+    const epoch = this.#epoch
+    const ready = await this.#followReboot(null)
+    // A user Quit or boot since: theirs stands, with no notice for it.
+    if (!ready && epoch === this.#epoch) await this.#lose(null)
   }
 
   /** The output went away: stop SC (no auto-switch, 65.2) and raise `disconnected`. */
   async #lose(device: string | null): Promise<void> {
     const name = device === null ? 'the system default output' : JSON.stringify(device)
     this.#post(`[usyn] audio output ${name} disconnected; SuperCollider stopped`)
+    const epoch = this.#epoch
     await this.#stop().catch(() => {})
     this.#emitState()
+    // A Quit or Reboot during the teardown: the notice would be stale.
+    if (epoch !== this.#epoch) return
     this.#setDeviceNotice({ kind: 'disconnected', device })
   }
 
@@ -775,12 +791,17 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     )
   }
 
-  /** Quit and boot again on `device` (the session's own mode). False if the boot failed. */
+  /**
+   * Quit and boot again on `device` (the session's own mode). False if the
+   * boot failed, or a user Quit or boot came in (that one stands: no boot here).
+   */
   async #followReboot(device: string | null): Promise<boolean> {
     this.#lastFollowAt = this.#timers.now()
+    const epoch = this.#epoch
     try {
       await this.#stop()
       this.#emitState()
+      if (epoch !== this.#epoch) return false
       await this.#bootOn(device)
       return this.#session?.state === 'ready'
     } catch {
