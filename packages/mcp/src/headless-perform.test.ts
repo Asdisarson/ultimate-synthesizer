@@ -63,6 +63,12 @@ describe('headless perform', () => {
     ).rejects.toThrow()
     expect((await manager.perform({ action: 'get' })).transpose).toBe(0)
   })
+
+  it('refuses a malformed request before opening the store or building the rack', async () => {
+    await expect(manager.perform({ action: 'set', transpose: 'up' } as never)).rejects.toThrow()
+    expect(manager.holdsAnything).toBe(false)
+    await expect(readFile(join(dir, STATE_FILE), 'utf8')).rejects.toThrow()
+  })
 })
 
 describe('headless clock', () => {
@@ -96,6 +102,16 @@ describe('headless clock', () => {
   it('refuses MIDI clock: headless has no MIDI input, so the arp would wait for ticks forever (50.8)', async () => {
     await expect(manager.clock({ action: 'set', source: 'midi' })).rejects.toThrow(/MIDI/)
     expect((await manager.clock({ action: 'get' })).source).toBe('internal')
+  })
+
+  it.each([
+    ['MIDI clock', { action: 'set', source: 'midi' }],
+    ['an empty set', { action: 'set' }],
+    ['a tempo out of range', { action: 'set', bpm: 400 }],
+  ])('refuses %s before opening the store or building the rack', async (_what, params) => {
+    await expect(manager.clock(params as never)).rejects.toThrow()
+    expect(manager.holdsAnything).toBe(false)
+    await expect(readFile(join(dir, STATE_FILE), 'utf8')).rejects.toThrow()
   })
 
   it('a MIDI source the app stored stays as it is, waiting; set internal runs it again', async () => {

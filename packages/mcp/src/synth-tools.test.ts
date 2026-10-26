@@ -530,6 +530,42 @@ describe('synth_note: live notes of the source mcp, through the note pipeline (#
     expect(commands()).toEqual([{ op: 'releaseSource', source: 'mcp' }])
   })
 
+  it('on: a note refused mid-call lets go of the notes this call already pressed, and fails', async () => {
+    const real = backend.engine.getMockImplementation() as (cmd: EngineCommandInput) => unknown
+    backend.engine.mockImplementation(async (cmd: EngineCommandInput) => {
+      if (cmd.op === 'noteOn' && cmd.note === 64) throw new Error('engine refused 64')
+      return real(cmd)
+    })
+    const { isError, payload } = await call('synth_note', { action: 'on', notes: [60, 62, 64, 67] })
+    expect(isError).toBe(true)
+    expect(payload.error).toMatch(/engine refused 64/)
+    expect(payload.error).toMatch(/60, 62/)
+    expect(commands()).toEqual([
+      { op: 'noteOn', note: 60, velocity: 100, source: 'mcp' },
+      { op: 'noteOn', note: 62, velocity: 100, source: 'mcp' },
+      { op: 'noteOn', note: 64, velocity: 100, source: 'mcp' },
+      { op: 'noteOff', note: 60, source: 'mcp' },
+      { op: 'noteOff', note: 62, source: 'mcp' },
+    ])
+  })
+
+  it('off: a note refused mid-call still lets go of the rest, and names the ones that failed', async () => {
+    const real = backend.engine.getMockImplementation() as (cmd: EngineCommandInput) => unknown
+    backend.engine.mockImplementation(async (cmd: EngineCommandInput) => {
+      if (cmd.op === 'noteOff' && cmd.note === 62) throw new Error('engine refused 62')
+      return real(cmd)
+    })
+    const { isError, payload } = await call('synth_note', { action: 'off', notes: [60, 62, 64] })
+    expect(isError).toBe(true)
+    expect(payload.error).toMatch(/62/)
+    expect(payload.error).toMatch(/engine refused 62/)
+    expect(commands()).toEqual([
+      { op: 'noteOff', note: 60, source: 'mcp' },
+      { op: 'noteOff', note: 62, source: 'mcp' },
+      { op: 'noteOff', note: 64, source: 'mcp' },
+    ])
+  })
+
   it.each([
     ['on without notes', { action: 'on' }],
     ['a note name it can’t read', { action: 'on', notes: ['H9'] }],

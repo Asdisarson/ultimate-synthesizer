@@ -541,12 +541,39 @@ export function registerSynthTools(server: McpServer, manager: BackendManager): 
         // Every name read before anything boots: a bad one changes nothing.
         const numbers = notes.map(noteNumber)
         const backend = await engineSide(manager, action === 'on')
-        for (const note of numbers) {
-          await backend.engine(
-            action === 'on'
-              ? { op: 'noteOn', note, velocity: velocity ?? DEFAULT_VELOCITY, source: LIVE_SOURCE }
-              : { op: 'noteOff', note, source: LIVE_SOURCE },
-          )
+        if (action === 'on') {
+          const pressed: number[] = []
+          for (const note of numbers) {
+            try {
+              await backend.engine({
+                op: 'noteOn',
+                note,
+                velocity: velocity ?? DEFAULT_VELOCITY,
+                source: LIVE_SOURCE,
+              })
+            } catch (err) {
+              // Let go of what this call pressed, note by note: other sessions play as mcp too.
+              for (const held of pressed) {
+                await backend
+                  .engine({ op: 'noteOff', note: held, source: LIVE_SOURCE })
+                  .catch(() => {})
+              }
+              const released = pressed.length > 0 ? `; released ${pressed.join(', ')}` : ''
+              throw new Error(`synth_note on: note ${note} failed: ${errorText(err)}${released}`)
+            }
+            pressed.push(note)
+          }
+        } else {
+          // Every note gets its release, whichever of them fails.
+          const failed: string[] = []
+          for (const note of numbers) {
+            await backend
+              .engine({ op: 'noteOff', note, source: LIVE_SOURCE })
+              .catch((err: unknown) => failed.push(`${note} (${errorText(err)})`))
+          }
+          if (failed.length > 0) {
+            throw new Error(`synth_note off: could not release ${failed.join(', ')}`)
+          }
         }
         return ok({ mode: backend.mode, action, notes: numbers })
       } catch (err) {
@@ -559,4 +586,8 @@ export function registerSynthTools(server: McpServer, manager: BackendManager): 
 /** `args` without the keys the SDK left undefined: the protocol's schemas refuse an undefined field. */
 function withoutUndefined(args: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(args).filter(([, value]) => value !== undefined))
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
 }

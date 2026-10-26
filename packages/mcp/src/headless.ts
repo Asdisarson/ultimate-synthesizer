@@ -15,6 +15,7 @@ import {
   clockStatus,
   type PerformParams,
   type PerformState,
+  performParamsSchema,
 } from '@usyn/sc-core/protocol'
 import type { Backend, EngineBackend } from './backend.js'
 import type { McpPaths } from './paths.js'
@@ -181,8 +182,10 @@ export class HeadlessManager implements EngineBackend {
 
   /** The perform request on the headless rack (untrusted: the rack checks it whole). */
   async perform(params: PerformParams): Promise<PerformState> {
+    // Checked before the engines open: a refused request opens no store.
+    const request = performParamsSchema.parse(params)
     const { rack } = await this.#currentEngines()
-    return rack.perform(params)
+    return rack.perform(request)
   }
 
   /**
@@ -192,7 +195,13 @@ export class HeadlessManager implements EngineBackend {
    * ticks forever. A MIDI source the app stored is left as it is.
    */
   async clock(params: ClockParams): Promise<ClockStatus> {
+    // Checked before the engines open: a refused request opens no store.
     const request = clockParamsSchema.parse(params)
+    if (request.action === 'set' && request.source === 'midi') {
+      throw new Error(
+        'headless mode has no MIDI input, so it runs on the internal clock only — start the app to follow MIDI clock',
+      )
+    }
     const { rack } = await this.#currentEngines()
     const clock = rack.clock
     if (!(clock instanceof PerformanceClock)) throw new Error('the headless clock is not settable')
@@ -202,11 +211,6 @@ export class HeadlessManager implements EngineBackend {
       case 'tap':
         return clockStatus(clock.tap())
       case 'set': {
-        if (request.source === 'midi') {
-          throw new Error(
-            'headless mode has no MIDI input, so it runs on the internal clock only — start the app to follow MIDI clock',
-          )
-        }
         const { action: _set, ...patch } = request
         return clockStatus(clock.set(patch))
       }
