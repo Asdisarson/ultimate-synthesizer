@@ -1,5 +1,6 @@
 import type { RackVoice } from '@usyn/sc-core'
 import {
+  ARP_SOURCE,
   CHORD_SHAPES,
   type ClockState,
   DEFAULT_PERFORMANCE,
@@ -55,7 +56,7 @@ const clock = (patch: Partial<ClockState> = {}): ClockState => ({
 const voice = (nodeId: number, note: number, patch: Partial<RackVoice> = {}): RackVoice => ({
   nodeId,
   note,
-  source: 'arp',
+  source: ARP_SOURCE,
   state: 'held',
   engine: 'subtractive',
   ...patch,
@@ -207,6 +208,13 @@ describe('user scale (48.1)', () => {
 describe('the arp step dots (47.10: from the voices event)', () => {
   it('has eight dots', () => {
     expect(ARP_STEP_DOTS).toBe(8)
+  })
+
+  it("reads the arp's own source from the browser-safe engines entry, and only it lights a dot", () => {
+    expect(ARP_SOURCE).toBe('arp')
+    expect(nextArpStep(INITIAL_ARP_STEP, [voice(10, 60)], 'subtractive').step).toBe(0)
+    const typed = voice(10, 60, { source: 'typing' })
+    expect(nextArpStep(INITIAL_ARP_STEP, [typed], 'subtractive')).toBe(INITIAL_ARP_STEP)
   })
 
   it('advances one dot per new arp step on the engine, wrapping after eight', () => {

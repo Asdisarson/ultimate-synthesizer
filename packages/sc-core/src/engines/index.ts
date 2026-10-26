@@ -28,6 +28,7 @@ export {
   synthDefNames,
 } from './catalog.js'
 export {
+  ARP_SOURCE,
   type EngineCommand,
   type EngineCommandInput,
   type EngineOp,

@@ -7,6 +7,7 @@
  */
 import type { RackVoice } from '@usyn/sc-core'
 import {
+  ARP_SOURCE,
   type ArpMode,
   type ArpSettings,
   BPM_MAX,
@@ -218,7 +219,7 @@ export const INITIAL_ARP_STEP: ArpStep = { step: null, last: null }
 
 /**
  * The step window after a voices event: each new arp voice on `engine` (the
- * synthetic source `arp`, 47.5) moves the lit dot one on; none sounding = dark.
+ * synthetic source ARP_SOURCE, 47.5) moves the lit dot one on; none sounding = dark.
  */
 export function nextArpStep(
   prev: ArpStep,
@@ -227,7 +228,7 @@ export function nextArpStep(
 ): ArpStep {
   let newest: RackVoice | null = null
   for (const voice of voices) {
-    if (voice.source !== 'arp' || voice.engine !== engine) continue
+    if (voice.source !== ARP_SOURCE || voice.engine !== engine) continue
     if (!newest || voice.nodeId > newest.nodeId) newest = voice
   }
   if (!newest) return prev.step === null && prev.last === null ? prev : INITIAL_ARP_STEP
