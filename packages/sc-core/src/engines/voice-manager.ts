@@ -115,7 +115,8 @@ interface HeldKey {
  * held on a MIDI controller, and one key-up releases every voice of the chord
  * its key expanded into — whatever the note pipeline has changed since: the
  * pressed note is the owner, never the note that sounds. A chord spawns lowest
- * note first, so under pressure its top notes are the ones that steal.
+ * note first, so under pressure its top notes are the ones that steal; one
+ * wider than the cap plays its lowest `maxVoices` notes and never steals its own.
  *
  * At the cap, a note-on steals one voice first: the oldest released, then the
  * oldest pedal-sustained, then the oldest held. A stolen voice gets the 20 ms
@@ -200,6 +201,7 @@ export class VoiceManager {
    * pipeline), each a voice owned by the key and its chord index; `noteOn` is
    * the one-note chord of the key itself. Retriggering a key releases its old
    * chord first; an empty chord (a key the pipeline dropped) only does that.
+   * A chord wider than the cap plays its lowest `maxVoices` notes (#62).
    * Mono and legato play `notes[0]` alone (49.6). `at` as in `noteOn`.
    */
   chordOn(
@@ -220,7 +222,9 @@ export class VoiceManager {
     for (const sounding of this.#owned.get(ownerKey(source, key)) ?? []) {
       intents.push(this.#release(sounding, at))
     }
-    notes.forEach((note, chordIndex) => {
+    // A chord never steals its own voices (#62): one wider than the cap keeps
+    // its lowest notes, so stealing only ever reaches other keys' voices.
+    notes.slice(0, this.maxVoices).forEach((note, chordIndex) => {
       while (this.#liveCount(at) >= this.maxVoices) {
         const victim = this.#stealVictim(at)
         if (!victim) break

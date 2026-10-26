@@ -1176,6 +1176,26 @@ describe('VoiceManager: chords owned by (source, pressed note, chord index) (#48
     expect(vm.noteOff('kbd', 60)).toEqual([release(1002), release(1003), release(1004)])
   })
 
+  it('a chord larger than the cap never steals its own voices: it keeps its lowest notes (#62)', () => {
+    const vm = fm(2)
+    expect(vm.chordOn('kbd', 60, [60, 64, 67], 0.5)).toEqual([spawn(1000, 60), spawn(1001, 64)])
+    expect(states(vm)).toEqual([
+      [1000, 'held'],
+      [1001, 'held'],
+    ])
+    expect(vm.noteOff('kbd', 60)).toEqual([release(1000), release(1001)])
+  })
+
+  it('a chord over the cap steals only other keys\' voices, never its own (#62)', () => {
+    const vm = fm(2)
+    vm.noteOn('midi', 48, 0.5)
+    expect(vm.chordOn('kbd', 60, [60, 64, 67], 0.5)).toEqual([
+      spawn(1001, 60),
+      steal(1000),
+      spawn(1002, 64),
+    ])
+  })
+
   it('a stolen chord voice leaves its chord; the key-up releases the rest', () => {
     const vm = fm(3)
     vm.chordOn('kbd', 60, [60, 64, 67], 0.5)
