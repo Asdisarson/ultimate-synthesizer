@@ -4,6 +4,7 @@ import {
   encodeBundle,
   encodeMessage,
   encodePacket,
+  MAX_BUNDLE_DATAGRAM,
   MAX_UDP_PACKET,
   OscSizeError,
   splitBundle,
@@ -90,13 +91,22 @@ describe('OSC message encoding', () => {
     expect(() => encodePacket({ address: '/blob', args: [huge] })).toThrow(OscSizeError)
   })
 
-  it("caps a datagram at macOS's 9216 bytes (net.inet.udp.maxdgram; dgram's EMSGSIZE above it)", () => {
-    expect(MAX_UDP_PACKET).toBe(9216)
-    // '/blob\0\0\0' (8) + ',b\0\0' (4) + int32 size (4) + the blob.
-    const fits = new Uint8Array(MAX_UDP_PACKET - 16)
-    expect(encodePacket({ address: '/blob', args: [fits] })).toHaveLength(MAX_UDP_PACKET)
-    const over = new Uint8Array(MAX_UDP_PACKET - 12)
+  it('keeps the general encoder at the UDP maximum (65507), not the loopback bundle ceiling', () => {
+    expect(MAX_UDP_PACKET).toBe(65_507)
+    // '/blob\0\0\0' (8) + ',b\0\0' (4) + int32 size (4) + the blob, padded to 4.
+    const pastLoopback = new Uint8Array(MAX_BUNDLE_DATAGRAM)
+    expect(encodePacket({ address: '/blob', args: [pastLoopback] })).toHaveLength(
+      MAX_BUNDLE_DATAGRAM + 16,
+    )
+    const fits = new Uint8Array(65_488)
+    expect(encodePacket({ address: '/blob', args: [fits] })).toHaveLength(65_504)
+    const over = new Uint8Array(65_492)
     expect(() => encodePacket({ address: '/blob', args: [over] })).toThrow(OscSizeError)
+    expect(() => encodePacket({ address: '/blob', args: [over] })).toThrow(/65507/)
+  })
+
+  it("caps a bundle datagram at macOS's 9216 bytes (net.inet.udp.maxdgram; dgram's EMSGSIZE above it)", () => {
+    expect(MAX_BUNDLE_DATAGRAM).toBe(9216)
   })
 })
 
@@ -122,7 +132,7 @@ describe('splitBundle', () => {
     const exact = [sized(4596, 1), sized(4596, 2)]
     const one = splitBundle(TAG, exact)
     expect(one).toHaveLength(1)
-    expect(encodeBundle(one[0] as never)).toHaveLength(MAX_UDP_PACKET)
+    expect(encodeBundle(one[0] as never)).toHaveLength(MAX_BUNDLE_DATAGRAM)
     // Four bytes more and the second message moves to a bundle of its own.
     const over = [sized(4596, 1), sized(4600, 2)]
     expect(splitBundle(TAG, over)).toHaveLength(2)
@@ -134,7 +144,7 @@ describe('splitBundle', () => {
     expect(bundles.length).toBeGreaterThan(1)
     for (const bundle of bundles) {
       expect(bundle.timetag).toBe(TAG)
-      expect(encodeBundle(bundle).length).toBeLessThanOrEqual(MAX_UDP_PACKET)
+      expect(encodeBundle(bundle).length).toBeLessThanOrEqual(MAX_BUNDLE_DATAGRAM)
       expect(bundle.packets.length).toBeGreaterThan(0)
     }
     expect(ids(bundles)).toEqual(messages.map((_, i) => i))
@@ -144,12 +154,15 @@ describe('splitBundle', () => {
         timetag: TAG,
         packets: [...(bundles[i]?.packets ?? []), bundles[i + 1]?.packets[0] as OscMessage],
       }
-      expect(encodeBundle(grown).length).toBeGreaterThan(MAX_UDP_PACKET)
+      expect(encodeBundle(grown).length).toBeGreaterThan(MAX_BUNDLE_DATAGRAM)
     }
   })
 
   it('refuses a message that cannot fit in any bundle', () => {
-    expect(() => splitBundle(TAG, [sized(40, 1), sized(MAX_UDP_PACKET, 2)])).toThrow(OscSizeError)
+    expect(() => splitBundle(TAG, [sized(40, 1), sized(MAX_BUNDLE_DATAGRAM, 2)])).toThrow(
+      OscSizeError,
+    )
+    expect(() => splitBundle(TAG, [sized(MAX_BUNDLE_DATAGRAM, 2)])).toThrow(/9216/)
   })
 
   it('sends nothing for no messages', () => {

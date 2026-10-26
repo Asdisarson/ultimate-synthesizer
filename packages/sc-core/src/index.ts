@@ -118,6 +118,7 @@ export {
   encodeBundle,
   encodeMessage,
   encodePacket,
+  MAX_BUNDLE_DATAGRAM,
   MAX_UDP_PACKET,
   OscSizeError,
   splitBundle,

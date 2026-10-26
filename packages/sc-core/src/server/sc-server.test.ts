@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { MAX_UDP_PACKET } from '../osc/encode.js'
+import { MAX_BUNDLE_DATAGRAM } from '../osc/encode.js'
 import { ntpTimetag } from '../osc/timetag.js'
 import {
   type DecodedBundle,
@@ -478,7 +478,7 @@ describe('ScServer.sendBundle', () => {
     expect(bundles.every((b) => isDecodedBundle(b) && b.timetag === timetag)).toBe(true)
     const ids = bundles.flatMap((b) => b.packets.map((p) => (p as DecodedMessage).args[1]?.value))
     expect(ids).toEqual(messages.map((_, i) => 2000 + i))
-    expect(MAX_UDP_PACKET).toBe(9216)
+    expect(MAX_BUNDLE_DATAGRAM).toBe(9216)
   })
 
   it('a disposed server sends no bundle', async () => {

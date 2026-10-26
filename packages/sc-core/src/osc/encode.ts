@@ -9,17 +9,21 @@ import {
   type TaggedOscArg,
 } from './types.js'
 
+/** The largest UDP payload (65535 − 8 UDP − 20 IPv4 header bytes): the general encoder's limit. */
+export const MAX_UDP_PACKET = 65_507
+
 /**
- * The largest datagram Node can send to scsynth on macOS: loopback UDP stops at
- * `net.inet.udp.maxdgram` = 9216 bytes, and `node:dgram` fails anything bigger
- * with EMSGSIZE (docs/research/osc-timetag-scheduling.md, 6). scsynth itself
- * would take 64 KB.
+ * The largest bundle datagram the scheduler sends to scsynth: on macOS,
+ * loopback UDP stops at `net.inet.udp.maxdgram` = 9216 bytes, and `node:dgram`
+ * fails anything bigger with EMSGSIZE (docs/research/osc-timetag-scheduling.md,
+ * 6). Only the bundle path (splitBundle, `ScServer.sendBundle`) is held to it;
+ * scsynth itself would take 64 KB.
  */
-export const MAX_UDP_PACKET = 9216
+export const MAX_BUNDLE_DATAGRAM = 9216
 
 export class OscSizeError extends Error {
-  constructor(size: number) {
-    super(`encoded OSC packet is ${size} bytes; UDP max is ${MAX_UDP_PACKET}`)
+  constructor(size: number, limit: number = MAX_UDP_PACKET) {
+    super(`encoded OSC packet is ${size} bytes; the limit is ${limit}`)
     this.name = 'OscSizeError'
   }
 }
@@ -124,7 +128,7 @@ const BUNDLE_HEADER_BYTES = 16
 const ELEMENT_SIZE_BYTES = 4
 
 /**
- * `messages` as bundles at `timetag`, each at most MAX_UDP_PACKET encoded:
+ * `messages` as bundles at `timetag`, each at most MAX_BUNDLE_DATAGRAM encoded:
  * split greedily at message boundaries, in order. Every piece carries the same
  * timetag, and scsynth runs equal timetags in arrival order (its scheduler
  * queue is FIFO at one time), so the pieces play as the one bundle would.
@@ -136,10 +140,10 @@ export function splitBundle(timetag: bigint, messages: readonly OscMessage[]): O
   let size = BUNDLE_HEADER_BYTES
   for (const message of messages) {
     const bytes = ELEMENT_SIZE_BYTES + encodeMessage(message).length
-    if (BUNDLE_HEADER_BYTES + bytes > MAX_UDP_PACKET) {
-      throw new OscSizeError(BUNDLE_HEADER_BYTES + bytes)
+    if (BUNDLE_HEADER_BYTES + bytes > MAX_BUNDLE_DATAGRAM) {
+      throw new OscSizeError(BUNDLE_HEADER_BYTES + bytes, MAX_BUNDLE_DATAGRAM)
     }
-    if (size + bytes > MAX_UDP_PACKET) {
+    if (size + bytes > MAX_BUNDLE_DATAGRAM) {
       bundles.push({ timetag, packets })
       packets = []
       size = BUNDLE_HEADER_BYTES

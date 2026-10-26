@@ -161,7 +161,7 @@ export class ScServer extends TypedEmitter<ScServerEvents> {
 
   /**
    * Send `messages` as an OSC bundle that scsynth runs at `timetag` (NTP; a
-   * past one runs at the next block). Over MAX_UDP_PACKET it goes out as
+   * past one runs at the next block). Over MAX_BUNDLE_DATAGRAM it goes out as
    * several datagrams split at message boundaries, all at the same timetag —
    * scsynth runs equal timetags in arrival order. Returns the datagrams sent
    * (0 once disposed). Fire-and-forget: a scheduled bundle cannot be recalled.
