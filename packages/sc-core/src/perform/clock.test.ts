@@ -194,6 +194,22 @@ describe('PerformanceClock.nextStep', () => {
 })
 
 describe('PerformanceClock events', () => {
+  it('a change listener that throws is logged, and the listeners after it still hear the change', () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const time = fakeTime()
+    const clock = new PerformanceClock({ now: time.now, timers: time.timers })
+    const heard: number[] = []
+    clock.onChange(() => {
+      throw new Error('boom')
+    })
+    clock.onChange((state) => heard.push(state.bpm))
+    expect(() => clock.set({ bpm: 90 })).not.toThrow()
+    expect(heard).toEqual([90])
+    expect(errors).toHaveBeenCalledExactlyOnceWith('[usyn] clock listener failed: boom')
+    errors.mockRestore()
+    clock.dispose()
+  })
+
   it('emits a clock event at each beat boundary while running', () => {
     const { clock, time, beats } = setup()
     time.advanceTo(101_600)

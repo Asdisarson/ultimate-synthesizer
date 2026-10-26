@@ -340,7 +340,15 @@ export class PerformanceClock implements Clock {
       console.error(`[usyn] MIDI clock: ${after.sync}`)
     }
     this.#scheduleBeat()
-    if (changed) for (const listener of [...this.#changeListeners]) listener(after)
+    if (!changed) return
+    // Each listener on its own: one that throws must not cost the others the change.
+    for (const listener of [...this.#changeListeners]) {
+      try {
+        listener(after)
+      } catch (err) {
+        console.error(`[usyn] clock listener failed: ${errorText(err)}`)
+      }
+    }
   }
 
   #clearBeat(): void {
@@ -379,4 +387,8 @@ export class PerformanceClock implements Clock {
     for (const listener of [...this.#beatListeners]) listener(state)
     this.#scheduleBeat()
   }
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
 }

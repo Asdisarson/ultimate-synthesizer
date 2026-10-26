@@ -76,31 +76,44 @@ export async function drivePerformOff(app) {
   )
 
   // The Arp pill's label: one click turns the arp on in main, another off (51.3).
+  const engine = (await app.eval(`window.usyn.invoke('sc:perform', { action: 'get' })`))?.engine
   const before = await performBlock(app)
-  await click(app, ARP_LABEL)
-  const arpOn = await until(async () => (await performBlock(app))?.arp.on === true)
-  const pillOn = await waitFor(
-    app,
-    `${ARP_LABEL}?.getAttribute('aria-pressed') === 'true' && ${ARP_VALUE}?.textContent.includes('×')`,
-  )
-  await click(app, ARP_LABEL)
-  const arpOff = await until(async () => (await performBlock(app))?.arp.on === false)
-  check(
-    'a click on the Arp label turns the arp on in main and the pill reads it; a second turns it off',
-    before?.arp.on === false && arpOn && pillOn && arpOff,
-    JSON.stringify({ before: before?.arp, arpOn, pillOn, arpOff }),
-  )
+  try {
+    await click(app, ARP_LABEL)
+    const arpOn = await until(async () => (await performBlock(app))?.arp.on === true)
+    const pillOn = await waitFor(
+      app,
+      `${ARP_LABEL}?.getAttribute('aria-pressed') === 'true' && ${ARP_VALUE}?.textContent.includes('×')`,
+    )
+    await click(app, ARP_LABEL)
+    const arpOff = await until(async () => (await performBlock(app))?.arp.on === false)
+    check(
+      'a click on the Arp label turns the arp on in main and the pill reads it; a second turns it off',
+      before?.arp.on === false && arpOn && pillOn && arpOff,
+      JSON.stringify({ before: before?.arp, arpOn, pillOn, arpOff }),
+    )
 
-  await click(app, LATCH)
-  const latchOn = await until(async () => (await performBlock(app))?.arp.latch === true)
-  const tagOn = await waitFor(app, `${LATCH}?.getAttribute('aria-pressed') === 'true'`)
-  await click(app, LATCH)
-  const latchOff = await until(async () => (await performBlock(app))?.arp.latch === false)
-  check(
-    'a click on the Latch tag toggles latch in main, without opening the panel',
-    latchOn && tagOn && latchOff && (await app.eval(OPEN_PANELS)) === 0,
-    JSON.stringify({ latchOn, tagOn, latchOff }),
-  )
+    await click(app, LATCH)
+    const latchOn = await until(async () => (await performBlock(app))?.arp.latch === true)
+    const tagOn = await waitFor(app, `${LATCH}?.getAttribute('aria-pressed') === 'true'`)
+    await click(app, LATCH)
+    const latchOff = await until(async () => (await performBlock(app))?.arp.latch === false)
+    check(
+      'a click on the Latch tag toggles latch in main, without opening the panel',
+      latchOn && tagOn && latchOff && (await app.eval(OPEN_PANELS)) === 0,
+      JSON.stringify({ latchOn, tagOn, latchOff }),
+    )
+  } finally {
+    // Whatever failed above, the arp and latch end off (only if still on: a set marks the preset dirty).
+    const arp = (await performBlock(app).catch(() => null))?.arp
+    if (engine && (arp?.on || arp?.latch)) {
+      await app
+        .eval(
+          `window.usyn.invoke('sc:perform', { action: 'set', engine: ${JSON.stringify(engine)}, performance: { arp: { on: false, latch: false } } })`,
+        )
+        .catch(() => {})
+    }
+  }
 
   // A panel: open by a real click, closed by Esc, focus back on its pill (51.2).
   await click(app, PILL('voice'))

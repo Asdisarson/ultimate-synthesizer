@@ -29,6 +29,12 @@ import {
 import type { InstrumentHost } from './instrument-host.js'
 import type { SettingsStore } from './settings-store.js'
 
+/** A clock set must change something, as the WS and MCP `clock` set (clockParamsSchema). */
+const clockSetPatchSchema = clockSettingsPatchSchema.refine(
+  (patch) => patch.bpm !== undefined || patch.source !== undefined,
+  'a clock set needs bpm or source',
+)
+
 /** The slice of InstrumentHost the IPC handlers drive (tests pass a fake). */
 export interface IpcHost
   extends Pick<
@@ -184,7 +190,7 @@ export function registerIpc(
 
   // The clock (#55): untrusted too, each parsed (strict, finite numbers) before the host runs.
   ipcMain.handle('sc:setClock', (_event, patch: unknown) =>
-    host.setClock(clockSettingsPatchSchema.parse(patch)),
+    host.setClock(clockSetPatchSchema.parse(patch)),
   )
   ipcMain.handle('sc:clockHandshake', (_event, page: unknown) => {
     host.clockHandshake(clockHandshakeSchema.parse(page))

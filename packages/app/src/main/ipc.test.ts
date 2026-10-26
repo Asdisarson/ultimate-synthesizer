@@ -627,6 +627,11 @@ describe('the clock channels (#55)', () => {
     expect(host.setClock).not.toHaveBeenCalled()
   })
 
+  it('sc:setClock refuses an empty patch, as the WS and MCP clock set do: it needs bpm or source', async () => {
+    await expect(call('sc:setClock', {})).rejects.toThrow(/bpm or source/)
+    expect(host.setClock).not.toHaveBeenCalled()
+  })
+
   it('sc:clockHandshake hands a valid page clock to the host', async () => {
     await expect(
       call('sc:clockHandshake', { timeOrigin: 1.7e12, now: 4242.5 }),

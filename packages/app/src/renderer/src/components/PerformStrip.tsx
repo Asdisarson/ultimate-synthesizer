@@ -606,7 +606,7 @@ function ClockPanel({ clock }: { clock: ClockState }) {
       </Row>
       <p className="ps-hint">
         {!external
-          ? '20–300 BPM; tap four times to set it.'
+          ? '20–300 BPM; tap to set it: from the second tap, averaging up to four.'
           : clock.sync === 'lost'
             ? 'Clock ticks stopped: holding the last tempo, the arp keeps running.'
             : clock.sync === 'waiting'
