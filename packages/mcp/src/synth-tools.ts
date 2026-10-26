@@ -198,6 +198,9 @@ const noteInput = z
 /** The most notes one `synth_note` call presses or lets go. */
 export const MAX_LIVE_NOTES = 16
 
+/** The source the MCP's live notes come from: a WS `sustain` without one is this pedal too (#29). */
+const LIVE_SOURCE = 'mcp'
+
 /**
  * `synth_perform`'s `performance`: the preset's performance block (50.2) as a
  * partial patch, field by field, so the tool's schema names every field and
@@ -552,9 +555,6 @@ export function registerSynthTools(server: McpServer, manager: BackendManager): 
     },
   )
 }
-
-/** The source the MCP's live notes come from: a WS `sustain` without one is this pedal too (#29). */
-const LIVE_SOURCE = 'mcp'
 
 /** `args` without the keys the SDK left undefined: the protocol's schemas refuse an undefined field. */
 function withoutUndefined(args: Record<string, unknown>): Record<string, unknown> {

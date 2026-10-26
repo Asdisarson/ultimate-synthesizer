@@ -26,8 +26,9 @@ import { usyn } from './usyn-client.js'
 /**
  * The instrument-first shell (D1): header, engine rail, engine panel,
  * performance strip, keyboard strip, and the Code drawer — the live
- * instrument — plus, on a big window, the live display slot under the panel. Engines, params and
- * presets come from the real catalog; the knobs, the ringing dots, the mod
+ * instrument — plus, on a big window, the live display slot under the panel.
+ * Engines, params and presets come from the real catalog; the knobs, the
+ * ringing dots, the mod
  * wheel, the lit keys and the loaded samples from main's mirror. The
  * computer keyboard plays the rail's engine (musical typing), and so does a
  * MIDI controller (Web MIDI).

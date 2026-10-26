@@ -18,8 +18,9 @@ import {
  * The WS control protocol between the running Electron app and the MCP server
  * — one schema module consumed by both sides, so the "shared live instrument"
  * speaks one validated language.
+ *
+ * v3 (#58): the `perform` and `clock` methods and events, and both in the app state (50.9).
  */
-/** v3 (#58): the `perform` and `clock` methods and events, and both in the app state (50.9). */
 export const PROTOCOL_VERSION = 3
 
 /** Well-known control port the app tries first; the lockfile is the source of truth. */
@@ -170,12 +171,6 @@ export const postLogParamsSchema = z.object({
   lines: z.number().int().min(1).max(2000).optional(),
 })
 
-/**
- * The `perform` method (50.7): `get` an engine's block (default: the active
- * engine's) with the transpose, or `set` part of it — the same partial patch
- * a preset's block takes, plus the global transpose. A set is checked whole
- * before anything changes, and must change something.
- */
 /** A perform `set` (see performParamsSchema). */
 export const performSetSchema = z
   .strictObject({
@@ -192,6 +187,12 @@ export const performSetSchema = z
   )
 export type PerformSet = z.infer<typeof performSetSchema>
 
+/**
+ * The `perform` method (50.7): `get` an engine's block (default: the active
+ * engine's) with the transpose, or `set` part of it — the same partial patch
+ * a preset's block takes, plus the global transpose. A set is checked whole
+ * before anything changes, and must change something.
+ */
 export const performParamsSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('get'), engine: engineIdSchema.exactOptional() }),
   performSetSchema,
