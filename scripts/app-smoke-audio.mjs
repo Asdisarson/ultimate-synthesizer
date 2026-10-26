@@ -114,9 +114,39 @@ const FOCUS_IN_NOTICE = `Boolean(document.activeElement?.closest?.('.device-noti
 const state = (app) => app.eval(`window.usyn.invoke('sc:getState')`)
 const settings = (app) => app.eval(`window.usyn.invoke('sc:getSettings')`)
 
-async function openSettings(app) {
-  if (!(await app.eval(POPOVER_OPEN))) await click(app, SETTINGS_BUTTON)
-  return waitFor(app, POPOVER_OPEN)
+/** What a Settings click that opened nothing met: the button, its center, and what is there. */
+const SETTINGS_DIAGNOSIS = `(() => {
+  const button = ${SETTINGS_BUTTON}
+  const box = button?.getBoundingClientRect()
+  const x = box ? box.x + box.width / 2 : null
+  const y = box ? box.y + box.height / 2 : null
+  const hit = x === null ? null : document.elementFromPoint(x, y)
+  return {
+    button: button ? { x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.width), h: Math.round(box.height), expanded: button.getAttribute('aria-expanded'), disabled: button.disabled } : null,
+    atCenter: hit ? hit.tagName.toLowerCase() + (hit.className ? '.' + String(hit.className).split(' ')[0] : '') + (button?.contains(hit) ? ' (the button)' : '') : null,
+    focus: document.activeElement?.tagName.toLowerCase() ?? null,
+    documentFocused: document.hasFocus(),
+    visibility: document.visibilityState,
+    viewport: [innerWidth, innerHeight],
+  }
+})()`
+
+/**
+ * Open Settings with its header button, as a user does. The open is checked:
+ * a click that opened nothing is tried once more, and a second miss fails the
+ * step here, naming what the click met (SETTINGS_DIAGNOSIS) — never later, as
+ * "nothing to click" on a select that was never there (#65 ship).
+ */
+export async function openSettings(app, { attempts = 2, timeoutMs = 3_000 } = {}) {
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    if (await app.eval(POPOVER_OPEN)) return true
+    await click(app, SETTINGS_BUTTON)
+    if (await waitFor(app, POPOVER_OPEN, timeoutMs)) return true
+  }
+  const met = await app.eval(SETTINGS_DIAGNOSIS)
+  throw new Error(
+    `audio-output: Settings did not open after ${attempts} clicks on its button: ${JSON.stringify(met)}`,
+  )
 }
 
 async function closeSettings(app) {
