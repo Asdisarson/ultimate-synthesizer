@@ -387,12 +387,16 @@ export class VoiceManager {
 
   /**
    * The `/s_new` of this voice never left Node (its bundle could not be
-   * scheduled): forget it, as if it had never been. Returns false for ids
-   * this manager does not hold.
+   * scheduled): forget it, as if it had never been — in mono and legato its
+   * held key too, or a later key-up would return to a key nothing will ever
+   * release (#62). Returns false for ids this manager does not hold.
    */
   abandon(nodeId: number): boolean {
     const voice = this.#voices.get(nodeId)
     if (!voice) return false
+    if (this.#sounding === voice) {
+      this.#keys = this.#keys.filter((held) => !isKey(held, voice.source, voice.key))
+    }
     this.#forget(voice)
     return true
   }
