@@ -139,6 +139,12 @@ Where things are:
 - `npm test` — unit suite, CI-safe, no SC
 - `npm run test:integration` — REAL SC: boots, makes sound briefly, records. Run before
   claiming any audio-path change works.
+  Its device (`tests/setup/audio-device.ts`, #65): sessions boot on BlackHole 16ch
+  (`brew install blackhole-16ch`), else the built-in output, else the run fails fast; never
+  the macOS default, never Bluetooth (`USYN_TEST_AUDIO_DEVICE` overrides; test runs only).
+  The rate guard there fails a test whose sessions report a `stalled` or `rateChanged`
+  `audioDevice` event ("audio device changed or stalled"); `degraded` doesn't. The
+  default-mode test skips while the macOS default is Bluetooth (`USYN_ALLOW_BT_DEFAULT=1`).
 - `npm run smoke` — MCP e2e (build first: `npm run build`)
 - `npm run smoke:app` — app e2e over CDP (build first); driving the app by hand: the `run-app`
   skill (`.claude/skills/run-app/SKILL.md`)

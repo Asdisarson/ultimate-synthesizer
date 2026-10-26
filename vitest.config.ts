@@ -33,6 +33,13 @@ const resolve = { alias: scCoreSourceAliases() }
 // Tests never lease ports in the user's own lease dir (tests/setup/test-port-lease-dir.ts).
 const setupFiles = [fileURLToPath(new URL('./tests/setup/test-port-lease-dir.ts', import.meta.url))]
 
+// Integration only: pin the test audio device and fail a test on a device stall or rate change
+// (tests/setup/audio-device.ts, #65). After the lease dir's, whose node:os mock it relies on.
+const integrationSetupFiles = [
+  ...setupFiles,
+  fileURLToPath(new URL('./tests/setup/audio-device.ts', import.meta.url)),
+]
+
 export default defineConfig({
   test: {
     projects: [
@@ -80,7 +87,7 @@ export default defineConfig({
               test: {
                 name: 'sc-core-integration',
                 environment: 'node',
-                setupFiles,
+                setupFiles: integrationSetupFiles,
                 include: ['packages/sc-core/src/**/*.integration.test.ts'],
                 testTimeout: 120_000,
                 hookTimeout: 120_000,

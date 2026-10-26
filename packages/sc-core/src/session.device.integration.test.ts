@@ -4,6 +4,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import {
+  ALLOW_BT_DEFAULT_ENV,
+  bluetoothDefaultOutput,
+  chooseTestAudioDevice,
+} from '../../../tests/setup/test-audio-device.js'
 import { listAudioOutputs, ScDeviceError } from './audio/devices.js'
 import { escapeScString } from './lang/eval-protocol.js'
 import { ScSession } from './session.js'
@@ -15,8 +20,10 @@ import { ScSession } from './session.js'
  * macOS's default. Pinned: that one device both ways. A name no output device
  * matches boots nothing. And the bootstrap's pick, run in real sclang on the
  * device lists of the machines that matter. Gated behind SC_INTEGRATION=1.
- * The pinned device: BlackHole 16ch when installed, else the built-in output.
- * Never a Bluetooth one.
+ * The pinned device: BlackHole 16ch when installed, else the built-in output
+ * (tests/setup/test-audio-device.ts). Never a Bluetooth one: default mode
+ * plays on the real macOS default, so it skips while that is a Bluetooth
+ * output (65.7), unless USYN_ALLOW_BT_DEFAULT=1.
  */
 
 const execFileAsync = promisify(execFile)
@@ -24,20 +31,15 @@ const execFileAsync = promisify(execFile)
 let device: string
 /** An output-only device (no input channels at all), when there is one: the built-in speakers. */
 let outputOnly: string | undefined
+/** The macOS default output when it is a Bluetooth one (default mode skips), else null. */
+let bluetoothDefault: string | null
 let root: string
 let sessions: ScSession[]
 
 beforeAll(async () => {
   const outputs = await listAudioOutputs()
-  const chosen =
-    outputs.find((output) => output.name === 'BlackHole 16ch') ??
-    outputs.find((output) => output.transport === 'builtin')
-  if (!chosen) {
-    throw new Error(
-      `no BlackHole 16ch or built-in output to test on: ${outputs.map((o) => o.name).join(', ')}`,
-    )
-  }
-  device = chosen.name
+  device = chooseTestAudioDevice(outputs)
+  bluetoothDefault = bluetoothDefaultOutput(outputs)
   outputOnly = outputs.find(
     (output) => output.transport === 'builtin' && output.inputChannels === 0,
   )?.name
@@ -99,7 +101,12 @@ async function evalString(session: ScSession, code: string): Promise<string> {
 }
 
 describe('ScSession in default mode (#65)', () => {
-  it('opens the donor for input, with no input streams, and the default output; never the mic', async () => {
+  it('opens the donor for input, with no input streams, and the default output; never the mic', async (context) => {
+    context.skip(
+      bluetoothDefault !== null && process.env[ALLOW_BT_DEFAULT_ENV] !== '1',
+      `the macOS default output is Bluetooth (${bluetoothDefault}): the integration suite never ` +
+        `plays on Bluetooth (#65, 65.7). Switch the default, or set ${ALLOW_BT_DEFAULT_ENV}=1`,
+    )
     const posts: string[] = []
     const session = await boot(null, posts)
     expect(session.state).toBe('ready')
