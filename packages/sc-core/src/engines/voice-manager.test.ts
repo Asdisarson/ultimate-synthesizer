@@ -773,18 +773,18 @@ describe('VoiceManager: voice modes and glide (#49, #53)', () => {
     expect(states(vm)).toEqual([[1000, 'held']])
   })
 
-  it.each([
-    'mono',
-    'legato',
-  ] as const)('%s: an abandoned spawn takes its held key with it — no phantom key to return to (#62)', (mode) => {
-    const vm = inMode(mode)
-    expect(vm.chordOn('arp', 1, [60], 0.5, 100)).toEqual([{ ...spawn(1000, 60), at: 100 }])
-    // The scheduler refused the step's bundle: as if it had never been played.
-    expect(vm.abandon(1000)).toBe(true)
-    expect(vm.chordOn('arp', 2, [62], 0.5, 200)).toEqual([{ ...spawn(1001, 62), at: 200 }])
-    expect(vm.noteOff('arp', 2, 300)).toEqual([{ ...release(1001), at: 300 }])
-    expect(notes(vm)).toEqual([[1001, 62, 'arp', 'released']])
-  })
+  it.each(['mono', 'legato'] as const)(
+    '%s: an abandoned spawn takes its held key with it — no phantom key to return to (#62)',
+    (mode) => {
+      const vm = inMode(mode)
+      expect(vm.chordOn('arp', 1, [60], 0.5, 100)).toEqual([{ ...spawn(1000, 60), at: 100 }])
+      // The scheduler refused the step's bundle: as if it had never been played.
+      expect(vm.abandon(1000)).toBe(true)
+      expect(vm.chordOn('arp', 2, [62], 0.5, 200)).toEqual([{ ...spawn(1001, 62), at: 200 }])
+      expect(vm.noteOff('arp', 2, 300)).toEqual([{ ...release(1001), at: 300 }])
+      expect(notes(vm)).toEqual([[1001, 62, 'arp', 'released']])
+    },
+  )
 
   describe('mono: one voice, retriggered on every pitch change (49.2)', () => {
     it('a second key force-releases the sounding voice and spawns the new note', () => {
@@ -1199,7 +1199,7 @@ describe('VoiceManager: chords owned by (source, pressed note, chord index) (#48
     expect(vm.noteOff('kbd', 60)).toEqual([release(1000), release(1001)])
   })
 
-  it('a chord over the cap steals only other keys\' voices, never its own (#62)', () => {
+  it("a chord over the cap steals only other keys' voices, never its own (#62)", () => {
     const vm = fm(2)
     vm.noteOn('midi', 48, 0.5)
     expect(vm.chordOn('kbd', 60, [60, 64, 67], 0.5)).toEqual([
