@@ -1855,6 +1855,17 @@ describe('InstrumentHost audio output: a pinned device vanishes mid-session (65.
     await t.host.dispose()
   })
 
+  it('a rate change posts a [usyn] line naming nominal → actual, and raises no notice (#65 ship)', async () => {
+    const t = deviceHost({ pin: BLACKHOLE })
+    await t.host.boot()
+    t.boots.sessions[0]?.audioDevice({ kind: 'rateChanged', nominal: 48_000, actual: 24_000 })
+    await flush()
+    expect(t.host.postLog(20).join('\n')).toMatch(/\[usyn\].*48000 Hz → 24000 Hz/)
+    expect(t.host.getState().booted).toBe(true)
+    expect(t.notices()).toEqual([])
+    await t.host.dispose()
+  })
+
   it('a stall from a session that is no longer the current one is ignored', async () => {
     const t = deviceHost({ pin: BLACKHOLE })
     await t.host.boot()

@@ -757,7 +757,15 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
       }
       return
     }
-    if (event.kind !== 'stalled' || session !== this.#session) return
+    if (session !== this.#session) return
+    if (event.kind === 'rateChanged') {
+      // Informational: scsynth plays on, at another rate (a Bluetooth headset
+      // dropping to call mode, a device switched underneath it). No notice.
+      this.#post(
+        `[usyn] the audio device's sample rate changed: ${event.nominal} Hz → ${event.actual} Hz`,
+      )
+      return
+    }
     void this.#onStall()
   }
 
