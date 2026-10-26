@@ -754,6 +754,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     if (event.kind === 'degraded') {
       // Sent as the session gets ready, before the boot hands it over.
       if (session === this.#session || session === this.#attempt?.pending) {
+        this.#post(`[usyn] degraded audio (${event.reason}): ${DEGRADED_DETAIL}`)
         this.#setDeviceNotice({ kind: 'degraded', detail: DEGRADED_DETAIL })
       }
       return
@@ -780,7 +781,17 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     this.#stopWatch()
     if (device !== null) return this.#lose(device)
     const now = this.#timers.now()
-    if (now - this.#stallRebootAt < STALL_RETRY_WINDOW_MS || !this.#mayFollow()) {
+    if (now - this.#stallRebootAt < STALL_RETRY_WINDOW_MS) {
+      this.#post(
+        `[usyn] the system default audio output stalled again within ${STALL_RETRY_WINDOW_MS / 1000} s of its follow-reboot; not rebooting SC again`,
+      )
+      return this.#lose(null)
+    }
+    const blocked = this.#followBlock()
+    if (blocked !== null) {
+      this.#post(
+        `[usyn] the system default audio output stalled; not rebooting SC onto it: ${blocked}`,
+      )
       return this.#lose(null)
     }
     this.#stallRebootAt = now
@@ -817,13 +828,17 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     this.#emitState()
   }
 
-  /** A follow-reboot may start: none in the last FOLLOW_REBOOT_GAP_MS, and no boot in flight. */
-  #mayFollow(): boolean {
-    return (
-      !this.#disposed &&
-      this.#attempt === null &&
-      this.#timers.now() - this.#lastFollowAt >= FOLLOW_REBOOT_GAP_MS
-    )
+  /**
+   * Why a follow-reboot may not start now, or null if it may: none in the
+   * last FOLLOW_REBOOT_GAP_MS, and no boot in flight.
+   */
+  #followBlock(): string | null {
+    if (this.#disposed) return 'the app is quitting'
+    if (this.#attempt !== null) return 'a boot is in flight'
+    if (this.#timers.now() - this.#lastFollowAt < FOLLOW_REBOOT_GAP_MS) {
+      return `the last follow-reboot was under ${FOLLOW_REBOOT_GAP_MS / 1000} s ago`
+    }
+    return null
   }
 
   /**
@@ -904,13 +919,20 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     if (this.#watch !== watch) return
     const name = outputs && outputs.length > 0 ? defaultOutputOf(outputs) : null
     const old = watch.baseline
-    if (name !== null && old !== undefined && name !== old && this.#mayFollow()) {
-      this.#stopWatch()
+    if (name !== null && old !== undefined && name !== old) {
+      const change = `${JSON.stringify(old)} → ${JSON.stringify(name)}`
+      const blocked = this.#followBlock()
+      if (blocked === null) {
+        this.#stopWatch()
+        this.#post(
+          `[usyn] the system default output changed: ${change}; rebooting SuperCollider onto it`,
+        )
+        await this.#followDefault()
+        return
+      }
       this.#post(
-        `[usyn] the system default output changed: ${JSON.stringify(old)} → ${JSON.stringify(name)}; rebooting SuperCollider onto it`,
+        `[usyn] the system default output changed: ${change}; not following it yet: ${blocked}`,
       )
-      await this.#followDefault()
-      return
     }
     this.#schedule(watch, DEVICE_POLL_MS, () => this.#poll(watch))
   }

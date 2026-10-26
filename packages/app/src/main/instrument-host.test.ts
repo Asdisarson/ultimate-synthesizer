@@ -1986,6 +1986,9 @@ describe('InstrumentHost audio output: System default follows macOS live (65.3, 
     await t.clock.advance(3_000 + 3_000 + 2_000 - 1)
     expect(t.clock.timers.now() - rebootedAt).toBeLessThan(10_000)
     expect(t.boots.devices).toEqual([null, null])
+    expect(t.host.postLog(20).join('\n')).toMatch(
+      /\[usyn\] the system default output changed: "BlackHole 16ch" → "MacBook Pro Speakers"; not following it yet: the last follow-reboot was under 10 s ago/,
+    )
 
     // Past 10 s, a change that still holds is followed.
     await t.clock.advance(10_000)
@@ -2031,6 +2034,27 @@ describe('InstrumentHost audio output: System default follows macOS live (65.3, 
     expect(t.boots.devices).toEqual([null, null])
     expect(t.host.getState().sessionState).toBe('off')
     expect(t.notices()).toEqual([{ kind: 'disconnected', device: null }])
+    expect(t.host.postLog(20).join('\n')).toMatch(
+      /\[usyn\] the system default audio output stalled again within 30 s of its follow-reboot; not rebooting SC again/,
+    )
+    await t.host.dispose()
+  })
+
+  it('a stall in default mode inside 10 s of a followed default: no reboot, a [usyn] line naming the guard (O2)', async () => {
+    const t = deviceHost({ pin: null })
+    await t.host.boot()
+    await t.clock.advance(3_000)
+    t.outputs.set(switched)
+    await t.clock.advance(5_000)
+    expect(t.boots.devices).toEqual([null, null])
+    t.boots.sessions[1]?.audioDevice({ kind: 'stalled', nominal: 48_000, actual: 0 })
+    await flush()
+    expect(t.boots.devices).toEqual([null, null])
+    expect(t.host.getState().sessionState).toBe('off')
+    expect(t.notices().at(-1)).toEqual({ kind: 'disconnected', device: null })
+    expect(t.host.postLog(20).join('\n')).toMatch(
+      /\[usyn\] the system default audio output stalled; not rebooting SC onto it: the last follow-reboot was under 10 s ago/,
+    )
     await t.host.dispose()
   })
 
@@ -2128,6 +2152,9 @@ describe('InstrumentHost audio output: picker, reboot, degraded, quit (#65)', ()
         ),
       },
     ])
+    expect(t.host.postLog(20).join('\n')).toMatch(
+      /\[usyn\] degraded audio \(no donor device\): No safe input-side device found/,
+    )
     expect(t.host.getState().booted).toBe(true)
     t.host.dismissDeviceNotice()
     expect(t.notices().at(-1)).toBeNull()
