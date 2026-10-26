@@ -2,8 +2,8 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
-  classifyBootFailure,
   defaultOutputName,
+  deviceFailureLine,
   listAudioOutputs,
   parseAudioOutputs,
   ScDeviceError,
@@ -190,37 +190,27 @@ describe('ScDeviceError', () => {
   })
 })
 
-describe('classifyBootFailure: why a scsynth ended before it booted (#65)', () => {
-  it('names a device that would not start: AudioDeviceStart, start audio, !dev', () => {
+describe('deviceFailureLine: scsynth\u2019s words about its device, for a message only (#65)', () => {
+  it('finds a device that would not start, or one without an output stream', () => {
     for (const line of [
       "ERROR: AudioDeviceStart failed '!dev'",
       'AudioDeviceStart failed',
       'ERROR: start audio failed.',
       "couldn't start: '!dev'",
+      'get kAudioDevicePropertyStreamFormat error ?ohw',
     ]) {
-      expect(classifyBootFailure(['Booting server', line, 'Server exited'])).toEqual({
-        kind: 'deviceStart',
-        line: line.trim(),
-      })
+      expect(deviceFailureLine(['Booting server', `  ${line} `, 'Server exited'])).toBe(line)
     }
   })
 
-  it('names a device with no output stream: ?ohw (a same-named input-only twin was picked)', () => {
-    expect(classifyBootFailure(['get kAudioDevicePropertyStreamFormat error ?ohw'])).toEqual({
-      kind: 'noOutputStream',
-      line: 'get kAudioDevicePropertyStreamFormat error ?ohw',
-    })
-  })
-
-  it('is null for a port clash or a silent exit: those are not the device', () => {
-    expect(classifyBootFailure(['ERROR: failed to open UDP socket: address in use.'])).toBeNull()
-    expect(classifyBootFailure([])).toBeNull()
+  it('is null when scsynth said nothing about its device', () => {
+    expect(deviceFailureLine(['ERROR: failed to open UDP socket: address in use.'])).toBeNull()
+    expect(deviceFailureLine([])).toBeNull()
   })
 
   it('takes the first device line when there are several', () => {
     expect(
-      classifyBootFailure(['get kAudioDevicePropertyStreamFormat error ?ohw', 'start audio failed'])
-        ?.kind,
-    ).toBe('noOutputStream')
+      deviceFailureLine(['get kAudioDevicePropertyStreamFormat error ?ohw', 'start audio failed']),
+    ).toBe('get kAudioDevicePropertyStreamFormat error ?ohw')
   })
 })

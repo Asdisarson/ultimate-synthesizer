@@ -6,12 +6,7 @@ import { join } from 'node:path'
 import { getSystemErrorMap, promisify } from 'node:util'
 import { analyzeWavFile, type WavAnalysis } from './audio/analyze.js'
 import { type AudioDeviceEvent, AudioDeviceMonitor } from './audio/device-monitor.js'
-import {
-  type BootFailure,
-  classifyBootFailure,
-  defaultOutputName,
-  ScDeviceError,
-} from './audio/devices.js'
+import { defaultOutputName, deviceFailureLine, ScDeviceError } from './audio/devices.js'
 import {
   buildInstallCode,
   engineSynthDefs,
@@ -131,8 +126,9 @@ export interface ScSessionOptions {
   readonly defaultOutputDevice?: () => Promise<string | null>
   /**
    * The waits before each further try when scsynth could not start its audio
-   * device (`AudioDeviceStart failed`, `'!dev'`, `?ohw`): one try per entry
-   * after the first. Default 1 s, then 2 s. A seam for tests.
+   * device (a /usyn/bootfailed while its port is free: it ended before it
+   * could bind it): one try per entry after the first. Default 1 s, then 2 s.
+   * A seam for tests.
    */
   readonly deviceRetryDelaysMs?: readonly number[]
 }
@@ -223,14 +219,6 @@ const MAX_REBOOT_ATTEMPTS = 3
 const SCSYNTH_PORT_ATTEMPTS = 3
 /** The waits before the 2nd and 3rd try at a boot whose audio device would not start (#65). */
 const DEVICE_RETRY_DELAYS_MS: readonly number[] = [1000, 2000]
-/**
- * How long a /usyn/bootfailed waits for scsynth's own reason: sclang's UDP
- * report can overtake the line scsynth printed, which reaches Node through
- * sclang's stdout pipe.
- */
-const BOOT_FAILURE_LINE_GRACE_MS = 500
-/** sclang's post when the scsynth it started exits: `Server 'usyn' exited with exit code 0.` */
-const SCSYNTH_EXITED = /^Server '[^']*' exited with exit code/
 /** Building + sending every engine SynthDef; far below the boot timeout, so a hang is reported. */
 const INSTALL_EVAL_TIMEOUT_MS = 30_000
 const INSTALL_SYNC_TIMEOUT_MS = 10_000
@@ -759,12 +747,17 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
 
   /**
    * This boot's sclang, started on a leased scsynth port, and its /usyn/ready.
-   * When another process took a scanned port between the lease's probe and
-   * scsynth's bind, the next port in the scan is leased and tried, on a fresh
-   * sclang — SCSYNTH_PORT_ATTEMPTS ports at most (#40). When scsynth could not
-   * start its audio device, the same port is tried again after a wait, on a
-   * fresh sclang that lists the devices afresh — 1 + deviceRetryDelaysMs tries
-   * at most, then ScDeviceError (#65). Any other failure is the boot's.
+   * A /usyn/bootfailed (sclang's token-verified report: its scsynth ended
+   * before it booted) is told apart by the kernel's socket table alone, never
+   * by what scsynth printed (#65 ship):
+   * - its port is held now: another process took it between the lease's probe
+   *   and scsynth's bind. A scanned port is given up for the next, on a fresh
+   *   sclang — SCSYNTH_PORT_ATTEMPTS ports at most (#40); else the error stands.
+   * - its port is free: scsynth ended before it could bind it, which is its
+   *   audio device not starting. The same port is tried again after a wait, on
+   *   a fresh sclang that lists the devices afresh — 1 + deviceRetryDelaysMs
+   *   tries at most, then ScDeviceError `startFailed` (#65).
+   * Any other failure is the boot's.
    */
   async #startSclang(): Promise<{ ready: readonly TaggedOscArg[]; proc: SclangProcess }> {
     await this.#leaseScsynthPort()
@@ -774,68 +767,44 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
       try {
         return await this.#startSclangOnce()
       } catch (err) {
-        const failure = await this.#deviceFailure(err)
-        if (failure === null) {
-          if (await this.#retryOnNextPort(err, portAttempt)) {
+        if (!(err instanceof ScsynthEndedBeforeBoot)) throw err
+        if (!(await isUdpPortFree(this.#scsynthPort))) {
+          if (await this.#retryOnNextPort(portAttempt)) {
             portAttempt += 1
             continue
           }
           throw err
         }
         const delay = this.#deviceRetryDelaysMs[deviceAttempt - 1]
-        if (delay === undefined || this.#disposed) throw this.#deviceError(failure)
+        if (delay === undefined || this.#disposed) throw this.#deviceError()
+        const said = this.#scsynthSaid()
         await this.#stopBootSclang()
         deviceAttempt += 1
         this.#post(
-          `[usyn] scsynth could not start the audio device (${failure.line}). Trying again in ${delay} ms (attempt ${deviceAttempt} of ${this.#deviceRetryDelaysMs.length + 1}).`,
+          `[usyn] scsynth could not start the audio device (${said}). Trying again in ${delay} ms (attempt ${deviceAttempt} of ${this.#deviceRetryDelaysMs.length + 1}).`,
         )
         await new Promise((resolve) => setTimeout(resolve, delay))
-        if (this.#disposed) throw this.#deviceError(failure)
+        if (this.#disposed) throw this.#deviceError()
       }
     }
   }
 
   /**
-   * What scsynth said about its audio device when it ended before it booted
-   * (classifyBootFailure), or null: another failure, or a port that someone
-   * else holds now (#retryOnNextPort's case, decided without waiting). With
-   * nothing said yet, its line is waited for a moment: sclang's UDP report can
-   * overtake it. Nothing has stopped the attempt's sclang yet, so its pipe
-   * still delivers.
+   * What scsynth printed about its device, for the words of a message only
+   * (deviceFailureLine): the post stream is display, never a protocol, so
+   * nothing waits for it and nothing is decided by it.
    */
-  async #deviceFailure(err: unknown): Promise<BootFailure | null> {
-    if (!(err instanceof ScsynthEndedBeforeBoot)) return null
-    const said = classifyBootFailure(this.#attemptLines)
-    if (said !== null) return said
-    if (this.#requestedScsynthPort === undefined && !(await isUdpPortFree(this.#scsynthPort))) {
-      return null
-    }
-    // sclang posts scsynth's exit after everything scsynth printed (one pipe):
-    // once that line is in, there is nothing more to wait for.
-    const deadline = Date.now() + BOOT_FAILURE_LINE_GRACE_MS
-    while (Date.now() < deadline && !this.#disposed) {
-      await new Promise((resolve) => setTimeout(resolve, 25))
-      const late = classifyBootFailure(this.#attemptLines)
-      if (late !== null) return late
-      if (this.#attemptLines.some((line) => SCSYNTH_EXITED.test(line))) return null
-    }
-    return null
+  #scsynthSaid(): string {
+    return deviceFailureLine(this.#attemptLines) ?? 'it ended before it booted'
   }
 
   /** The boot's error once its audio device failed to start on every try. */
-  #deviceError(failure: BootFailure): ScDeviceError {
+  #deviceError(): ScDeviceError {
     const tries = this.#deviceRetryDelaysMs.length + 1
-    if (failure.kind === 'noOutputStream') {
-      return new ScDeviceError(
-        this.#bootDevice,
-        'notSelectable',
-        `scsynth opened a device of that name without output channels (${failure.line}), ${tries} times: a same-named input-only device was picked`,
-      )
-    }
     return new ScDeviceError(
       this.#bootDevice,
       'startFailed',
-      `scsynth could not start it (${failure.line}), ${tries} times`,
+      `scsynth could not start it (${this.#scsynthSaid()}), ${tries} times`,
     )
   }
 
@@ -860,21 +829,15 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
   }
 
   /**
-   * After attempt `attempt` failed with `err`: whether the boot goes on, on
-   * the next scanned port — only after a /usyn/bootfailed on a scanned port
-   * that something holds now, and while attempts are left. A port that is free
-   * says scsynth failed for another reason, so `err` stands. The attempt's
-   * sclang is stopped and its port given up first; when no next port can be
-   * leased, `err` stands too.
+   * After attempt `attempt` ended on a scsynth port something holds now:
+   * whether the boot goes on, on the next scanned port — only for a scanned
+   * port, while attempts are left. The attempt's sclang is stopped and its
+   * port given up first; when no next port can be leased, the boot fails.
    */
-  async #retryOnNextPort(err: unknown, attempt: number): Promise<boolean> {
+  async #retryOnNextPort(attempt: number): Promise<boolean> {
     const port = this.#scsynthPort
-    if (!(err instanceof ScsynthEndedBeforeBoot) || this.#requestedScsynthPort !== undefined) {
-      return false
-    }
-    if (attempt >= SCSYNTH_PORT_ATTEMPTS || this.#disposed || (await isUdpPortFree(port))) {
-      return false
-    }
+    if (this.#requestedScsynthPort !== undefined) return false
+    if (attempt >= SCSYNTH_PORT_ATTEMPTS || this.#disposed) return false
     await this.#stopBootSclang()
     if (this.#disposed) return false
     this.#post(
@@ -937,6 +900,11 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     const sclangHome = join(this.runDir, 'sclang-home')
     await rm(sclangHome, { recursive: true, force: true })
     await mkdir(sclangHome)
+    // Asked again on every attempt: a retry after a device that would not start
+    // must not reuse what was true before it (a headset may be the default now).
+    const { device, isDefault } = await this.#resolveBootDevice()
+    this.#bootDevice = device
+    this.#bootDeviceIsDefault = isDefault
     const bootstrapPath = join(this.runDir, 'bootstrap.scd')
     await writeFile(
       bootstrapPath,
@@ -1016,9 +984,6 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     await this.#holdRunDir()
     await this.#killStalePids()
     this.#stopDeviceWatch()
-    const { device, isDefault } = await this.#resolveBootDevice()
-    this.#bootDevice = device
-    this.#bootDeviceIsDefault = isDefault
 
     const { ready, proc } = await this.#startSclang()
     const [serverPort, scsynthPid, masterNodeId] = ready.map(numberValue)

@@ -14,10 +14,9 @@ export {
 } from './audio/device-monitor.js'
 export {
   type AudioOutput,
-  type BootFailure,
   type CommandRunner,
-  classifyBootFailure,
   defaultOutputName,
+  deviceFailureLine,
   listAudioOutputs,
   parseAudioOutputs,
   ScDeviceError,

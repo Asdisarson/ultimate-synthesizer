@@ -136,33 +136,17 @@ export async function defaultOutputName(run: CommandRunner = runFile): Promise<s
 }
 
 /**
- * Why scsynth ended before it booted, from what it printed (#65):
- * - `deviceStart`: the device would not start (`AudioDeviceStart failed`,
- *   `start audio failed`, `'!dev'` — seen right after a Bluetooth headset
- *   changed modes, when its device ids are recreated);
- * - `noOutputStream`: `?ohw`, the device it matched has no output stream (a
- *   headset's input-only twin, listed under the same name).
- * Both are the device, never a UDP port clash, and worth another try on a
- * fresh enumeration. Null: nothing about the device (a port clash, a silent
- * exit). Diagnosis of a boot that failed already — the post stream is display
- * only, never a protocol.
+ * scsynth's own line about its audio device in a failed boot's post lines, for
+ * the words of an error message only (#65): `AudioDeviceStart failed`,
+ * `start audio failed`, `'!dev'` (seen right after a Bluetooth headset changed
+ * modes and its device ids were recreated), `?ohw` (the device it matched has
+ * no output stream). Null: it said nothing of the kind, or its line has not
+ * come through yet. The post stream is display only: what a failure IS comes
+ * from OSC and the kernel (session.ts `#startSclang`), never from this.
  */
-export interface BootFailure {
-  readonly kind: 'deviceStart' | 'noOutputStream'
-  /** scsynth's line, trimmed. */
-  readonly line: string
-}
+const DEVICE_FAILURE_LINE =
+  /AudioDeviceStart failed|start audio failed|'!dev'|kAudioDevicePropertyStreamFormat error|\?ohw/
 
-const BOOT_FAILURE_PATTERNS: readonly (readonly [BootFailure['kind'], RegExp])[] = [
-  ['deviceStart', /AudioDeviceStart failed|start audio failed|'!dev'/],
-  ['noOutputStream', /kAudioDevicePropertyStreamFormat error|\?ohw/],
-]
-
-export function classifyBootFailure(lines: readonly string[]): BootFailure | null {
-  for (const text of lines) {
-    for (const [kind, pattern] of BOOT_FAILURE_PATTERNS) {
-      if (pattern.test(text)) return { kind, line: text.trim() }
-    }
-  }
-  return null
+export function deviceFailureLine(lines: readonly string[]): string | null {
+  return lines.find((line) => DEVICE_FAILURE_LINE.test(line))?.trim() ?? null
 }
