@@ -189,13 +189,22 @@ export class Arpeggiator {
   }
 
   /**
-   * The active engine or its settings changed: with latch off, only the keys
-   * held stay — and if none is, the arp stops and its steps are released now.
+   * The active engine's settings changed: with latch off, only the keys held
+   * stay — and if none is, the arp stops and its steps are released now (47.4).
    */
   refresh(): void {
-    if (this.#latch()) return
-    for (const id of [...this.#set.keys()]) if (!this.#down.has(id)) this.#set.delete(id)
-    if (this.#set.size === 0 && this.#running) this.#halt(true)
+    if (this.#pruneUnheld() && this.#running) this.#halt(true)
+  }
+
+  /**
+   * Another engine is active (47.6): the arp plays it from the next step. If
+   * its latch is off, only the keys held stay; with none, the old engine's
+   * sounding step still ends by its gate (a legato line where the next step
+   * would have started), and the next due step finds the set empty and stops
+   * the arp (#62).
+   */
+  engineSwitched(): void {
+    this.#pruneUnheld()
   }
 
   /**
@@ -224,6 +233,13 @@ export class Arpeggiator {
     return this.#player.settings(this.#player.engine()).latch
   }
 
+  /** Latch off: drop the keys no one holds. Returns whether that left the set empty. */
+  #pruneUnheld(): boolean {
+    if (this.#latch()) return false
+    for (const id of [...this.#set.keys()]) if (!this.#down.has(id)) this.#set.delete(id)
+    return this.#set.size === 0
+  }
+
   /** The first key after silence (46.4). */
   #start(): void {
     this.#running = true
@@ -248,7 +264,7 @@ export class Arpeggiator {
     this.#offs = []
     this.#legato = null
     this.#clearTimer()
-    if (release) this.#player.releaseSteps()
+    if (release) this.#releaseSteps()
   }
 
   /** MIDI Stop (46.2): the sounding step is released; the set waits for Start. */
@@ -259,7 +275,20 @@ export class Arpeggiator {
     this.#lastStepAt = null
     this.#lastStep = null
     this.#firstAt = null
-    this.#player.releaseSteps()
+    this.#releaseSteps()
+  }
+
+  /**
+   * End every step voice now. A release the scheduler refuses is reported,
+   * never thrown (#62): #pause runs from the clock's change listener and
+   * #halt from timers and key handlers, where a throw would be uncaught.
+   */
+  #releaseSteps(): void {
+    try {
+      this.#player.releaseSteps()
+    } catch (err) {
+      this.#onError(err)
+    }
   }
 
   /** Schedule every release and step that falls inside the lookahead, then look again a tick on. */

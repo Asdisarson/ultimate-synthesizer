@@ -636,8 +636,9 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     getEngine(engine)
     this.#store.setActiveEngine(engine)
     this.#active = engine
-    // The arp plays the new engine from its next step (47.6), with its settings.
-    this.#arp.refresh()
+    // The arp plays the new engine from its next step (47.6), with its settings;
+    // the old engine's sounding step ends by its gate (#62).
+    this.#arp.engineSwitched()
     this.#stateEvents.request()
   }
 

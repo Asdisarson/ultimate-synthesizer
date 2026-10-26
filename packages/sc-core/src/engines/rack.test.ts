@@ -1887,6 +1887,27 @@ describe('EngineRack: the arp (#56)', () => {
     expect(port.sets()).toEqual([])
   })
 
+  it('a switch to an engine whose latch is off lets the latched set go; the sounding step ends by its gate (#62)', () => {
+    const { rack, port, time } = arpRack()
+    rack.setArpSettings({ latch: true })
+    rack.setArpSettings({ on: true, latch: false }, 'fm')
+    rack.noteOn(60, 100, 'kbd')
+    rack.noteOff(60, 'kbd')
+    time.advanceTo(START + LEAD + 10)
+    port.startNode(1000)
+    rack.select('fm')
+    // Not cut now: no immediate release of the sounding step.
+    expect(port.sets()).toEqual([])
+    time.advanceTo(START + LEAD + 10 * STEP)
+    expect(notesOnly(port)).toEqual([60])
+    expect(port.sets()).toEqual([])
+    const released = port.bundles.filter((b) =>
+      b.messages.some((m) => m.address === '/n_set' && m.args[0] === 1000),
+    )
+    expect(released.map((b) => b.timetag)).toEqual([ntpTimetag(START + LEAD + STEP / 2)])
+    expect(rack.snapshot().voices.map((v) => v.state)).toEqual(['released'])
+  })
+
   it('an engine switch plays the newly active engine from the next step', () => {
     const { rack, time } = arpRack()
     rack.setArpSettings({ on: true }, 'fm')

@@ -57,6 +57,7 @@ class FakePlayer implements ArpPlayer {
   failNext: Error | null = null
   failOffNext: Error | null = null
   failModeNext: Error | null = null
+  failReleaseNext: Error | null = null
 
   engine(): string {
     return this.active
@@ -89,6 +90,11 @@ class FakePlayer implements ArpPlayer {
     this.calls.push({ op: 'off', engine, key, at })
   }
   releaseSteps(): void {
+    if (this.failReleaseNext) {
+      const err = this.failReleaseNext
+      this.failReleaseNext = null
+      throw err
+    }
     this.calls.push({ op: 'releaseSteps' })
   }
   ons() {
@@ -502,6 +508,61 @@ describe('Arpeggiator: engines and voice modes (47.6, 47.7)', () => {
     })
   })
 
+  it('a switch to an engine whose latch is off lets the latched set go, but the sounding step ends by its gate (#62)', () => {
+    const { arp, player, time } = setup()
+    player.set('subtractive', { latch: true })
+    arp.keyDown('kbd', 60, v(60))
+    arp.keyUp('kbd', 60)
+    time.advanceTo(T0 + 10)
+    expect(notes(player)).toEqual([60])
+    player.active = 'fm'
+    arp.engineSwitched()
+    expect(player.calls).not.toContainEqual({ op: 'releaseSteps' })
+    expect(arp.holding).toBe(false)
+    time.advanceTo(T0 + 10 * STEP)
+    expect(player.ons()).toHaveLength(1)
+    expect(player.calls.at(-1)).toEqual({
+      op: 'off',
+      engine: 'subtractive',
+      key: 1,
+      at: T0 + STEP / 2,
+    })
+    expect(player.calls).not.toContainEqual({ op: 'releaseSteps' })
+    expect(time.pending()).toBe(1) // the clock's own beat timer only
+  })
+
+  it('legato: a switch to a latch-off engine ends the line where the next step would have started (#62)', () => {
+    const { arp, player, time } = setup()
+    player.modes.set('subtractive', 'legato')
+    player.set('subtractive', { latch: true })
+    arp.keyDown('kbd', 60, v(60))
+    arp.keyUp('kbd', 60)
+    time.advanceTo(T0 + 10)
+    player.active = 'fm'
+    arp.engineSwitched()
+    time.advanceTo(T0 + 10 * STEP)
+    expect(player.calls).toEqual([
+      { op: 'on', engine: 'subtractive', key: 1, note: 60, velocity: 100, at: T0 },
+      { op: 'off', engine: 'subtractive', key: 1, at: T0 + STEP },
+    ])
+  })
+
+  it('a switch keeps every key still held, and a latched set on a latch-on engine', () => {
+    const { arp, player, time } = setup()
+    player.set('subtractive', { latch: true })
+    player.set('fm', { latch: true })
+    arp.keyDown('kbd', 60, v(60))
+    arp.keyUp('kbd', 60)
+    arp.keyDown('kbd', 64, v(64)) // nothing held: replaces (step 0 went out with 60)
+    time.advanceTo(T0 + 10)
+    player.active = 'fm'
+    arp.engineSwitched()
+    time.advanceTo(T0 + 3 * STEP)
+    expect(notes(player)).toEqual([60, 64, 64, 64])
+    expect(player.ons().map((c) => c.engine)).toEqual(['subtractive', 'fm', 'fm', 'fm'])
+    expect(arp.holding).toBe(true)
+  })
+
   it('an active engine with its arp off rests; the set waits for an engine whose arp is on', () => {
     const { arp, player, time } = setup()
     player.set('fm', { on: false })
@@ -628,6 +689,43 @@ describe('Arpeggiator: robustness', () => {
     // The step at T0 + STEP is lost; the ones after it play in order.
     expect(times(player)).toEqual([T0, T0 + 2 * STEP, T0 + 3 * STEP])
     expect(notes(player)).toEqual([60, 64, 67])
+  })
+
+  it('MIDI Stop: a releaseSteps that throws is reported, never thrown out of the clock listener; Start steps on (#62)', () => {
+    const { arp, player, time, clock, errors } = setup()
+    clock.set({ source: 'midi' })
+    clock.handshake({ timeOrigin: 1, now: 0 }, START)
+    clock.follow({ sync: 'locked', bpm: 120, phaseAtMs: 0, running: true })
+    holdTriad(arp)
+    time.advanceTo(START + 400)
+    const before = player.ons().length
+    player.failReleaseNext = new Error('scsynth queue full')
+    expect(() =>
+      clock.follow({ sync: 'locked', bpm: 120, phaseAtMs: 0, running: false }),
+    ).not.toThrow()
+    expect(errors).toEqual([new Error('scsynth queue full')])
+    clock.follow({ sync: 'locked', bpm: 120, phaseAtMs: 2_000, running: true })
+    time.advanceTo(START + 3_000)
+    expect(player.ons().length).toBeGreaterThan(before)
+  })
+
+  it('a releaseSteps that throws on a halt (clear, latch off) is reported, not thrown, and the arp still stops (#62)', () => {
+    const { arp, player, time, errors } = setup()
+    player.set('subtractive', { latch: true })
+    holdTriad(arp)
+    time.advanceTo(T0 + STEP)
+    player.failReleaseNext = new Error('packet too large')
+    expect(() => arp.clear()).not.toThrow()
+    expect(errors).toEqual([new Error('packet too large')])
+    expect(arp.holding).toBe(false)
+    expect(time.pending()).toBe(1) // the clock's own beat timer only
+    arp.keyDown('kbd', 60, v(60))
+    arp.keyUp('kbd', 60)
+    player.set('subtractive', { latch: false })
+    player.failReleaseNext = new Error('packet too large')
+    expect(() => arp.refresh()).not.toThrow()
+    expect(errors).toHaveLength(2)
+    expect(time.pending()).toBe(1)
   })
 
   it('dispose stops every timer and ignores later keys', () => {
