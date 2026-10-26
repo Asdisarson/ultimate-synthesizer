@@ -277,7 +277,8 @@ key or MIDI) passes the note pipeline, so `synth_perform` with the arp on and a 
 `synth_note` plays an arpeggio on the clock until `synth_note` `release` (or, latched, until the
 arp is turned off). Headless runs the same pipeline on the internal clock only: it has no MIDI
 input, so `synth_clock` refuses `source: 'midi'` there. In app mode a WS client that goes away
-releases the live notes it held. The WS protocol is v3: `perform` and `clock` methods, the
+releases the live notes it held, one note-off each, and lifts a pedal it left down; another
+client's notes on the same source ring on. The WS protocol is v3: `perform` and `clock` methods, the
 `perform` event, and `perform` and `clock` in the app state; the clock's per-beat event stays
 in the app.
 
