@@ -692,6 +692,42 @@
     0 2px 3px rgb(0 0 0 / 0.4);
 }
 
+/* A scale set on the active engine (48.8): out-of-scale keys are shaded, the
+   root carries a bar at its top in every octave. A white key darkens to a
+   raised surface; a black key is already the darkest tone, so it is hatched
+   with that surface instead. Backgrounds only, and before the lit states, so a
+   held key still fills with the accent and a sustained one keeps its outline. */
+.key-white[data-scale="out"] {
+  background: var(--surface-2);
+}
+
+.key-black[data-scale="out"] {
+  background: repeating-linear-gradient(135deg, var(--key-black) 0 3px, var(--surface-2) 3px 5px);
+}
+
+.key-root-mark {
+  position: absolute;
+  top: 4px;
+  left: 35%;
+  right: 35%;
+  height: 3px;
+  border-radius: var(--radius-pill);
+  background: var(--key-label);
+}
+
+.key-black .key-root-mark {
+  left: 25%;
+  right: 25%;
+}
+
+.key[data-state="held"] .key-root-mark {
+  background: var(--accent-ink);
+}
+
+.key[data-state="sustained"] .key-root-mark {
+  background: var(--text-primary);
+}
+
 /* States differ by shape, not by shades of blue: a held key is filled with the
    accent; a sustained one (still ringing on the pedal) keeps its own colour
    inside an accent outline. Keys are display-only — no hover or press styling. */

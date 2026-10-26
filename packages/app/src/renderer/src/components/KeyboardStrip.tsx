@@ -3,8 +3,11 @@
  * every source (held ones filled, sustained ones outlined), the computer key
  * that plays each note in musical typing — labelled as the user's keyboard
  * layout types it — a bar over the typing range, the typing octave, edge
- * arrows for lit notes past either end, and the MIDI input. Keys are not
- * clickable — playing happens on the computer keyboard or a MIDI controller.
+ * arrows for lit notes past either end, and the MIDI input. With the active
+ * engine's scale set (48.8), out-of-scale keys are shaded and the root is
+ * marked in every octave; under chromatic it looks as it does without one.
+ * Keys are not clickable — playing happens on the computer keyboard or a MIDI
+ * controller.
  */
 import { useMemo } from 'react'
 import { QWERTY_OCTAVE_MAX, QWERTY_OCTAVE_MIN } from '../../../shared/ipc-contract.js'
@@ -15,11 +18,12 @@ import {
   keyLabel,
   litNotes,
   pianoKeys,
+  scaleKeyMark,
   typingLabels,
 } from '../lib/keyboard.js'
 import { noteName } from '../lib/param-display.js'
 import { layoutStore, midiHeldStore, typingHeldStore, useInstrument } from '../state/app-stores.js'
-import { keyboardNotesSelector } from '../state/instrument.js'
+import { type InstrumentState, keyboardNotesSelector, selectPerform } from '../state/instrument.js'
 import { useStore } from '../state/store.js'
 import { MidiIndicator } from './MidiIndicator.js'
 
@@ -37,6 +41,8 @@ function whiteIndexOf(midi: number): number {
 /** The window has one strip: one memoized selector for it. */
 const selectNotes = keyboardNotesSelector()
 const itself = <T,>(value: T): T => value
+/** The active engine's scale, as main reports it (#58). */
+const selectScale = (state: InstrumentState) => selectPerform(state).performance.scale
 
 /**
  * The lit notes: the voices main reports — typing, MIDI, Claude — plus the
@@ -53,6 +59,11 @@ export function KeyboardStrip({
   const typingHeld = useStore(typingHeldStore, itself)
   const midiHeld = useStore(midiHeldStore, itself)
   const layout = useStore(layoutStore, itself)
+  const scale = useInstrument(selectScale)
+  const marks = useMemo(
+    () => new Map(KEYS.map((key) => [key.midi, scaleKeyMark(key.midi, scale)])),
+    [scale],
+  )
   const { held, sustained } = useMemo(
     () => litNotes(voiceNotes, [...new Set([...typingHeld, ...midiHeld])]),
     [voiceNotes, typingHeld, midiHeld],
@@ -121,17 +132,21 @@ export function KeyboardStrip({
             const left = key.black ? key.x - BLACK_WIDTH / 2 : key.x
             const label = labels.get(key.midi)
             const isC = key.midi % 12 === 0
+            const mark = marks.get(key.midi)
             return (
               <span
                 key={key.midi}
                 className={key.black ? 'key key-black' : 'key key-white'}
                 data-midi={key.midi}
                 data-state={state}
+                data-scale={mark && !mark.inScale ? 'out' : undefined}
+                data-root={mark?.root ? '' : undefined}
                 style={{
                   left: `${(left / WHITE_COUNT) * 100}%`,
                   width: `${((key.black ? BLACK_WIDTH : 1) / WHITE_COUNT) * 100}%`,
                 }}
               >
+                {mark?.root && <span className="key-root-mark" />}
                 {label && <span className="key-letter">{label}</span>}
                 {isC && <span className="key-octave">{noteName(key.midi)}</span>}
               </span>
