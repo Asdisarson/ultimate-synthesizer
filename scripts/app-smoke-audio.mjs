@@ -166,7 +166,7 @@ export async function driveAudioOutput(app, { file, realDefault, onReady, screen
   )
   await new Promise((resolve) => setTimeout(resolve, 300)) // a boot it must not start would show by now
   const offState = await state(app)
-  const noNotice = (await app.eval(NOTICE)) === null
+  const noNotice = await app.eval(`${NOTICE} === null`)
   check(
     'an output picked with SC off is saved, the select lets go of focus, and nothing boots or is raised',
     pinned && pickLetGo && !offState?.booted && offState?.sessionState !== 'booting' && noNotice,
@@ -225,7 +225,7 @@ export async function driveAudioOutput(app, { file, realDefault, onReady, screen
   const opened = await waitFor(app, POPOVER_OPEN)
   check(
     '"Change device…" opens Settings, the notice still up, and lets go of focus',
-    opened && (await app.eval(NOTICE)) !== null && !(await app.eval(FOCUS_IN_NOTICE)),
+    opened && (await app.eval(`${NOTICE} !== null`)) && !(await app.eval(FOCUS_IN_NOTICE)),
     `focus ${await app.eval(FOCUS)}`,
   )
   await closeSettings(app)
@@ -238,7 +238,7 @@ export async function driveAudioOutput(app, { file, realDefault, onReady, screen
   const pin = (await settings(app))?.audioOutput
   check(
     `"Use ${FAKE_DEFAULT} this time" boots SC (Ready), takes the notice down and keeps the pin`,
-    ready && (await app.eval(NOTICE)) === null && pin === MISSING && !focusAfterUse,
+    ready && (await app.eval(`${NOTICE} === null`)) && pin === MISSING && !focusAfterUse,
     `pin ${JSON.stringify(pin)}, scsynth ${scsynth}`,
   )
   if (!ready) return results
@@ -305,7 +305,7 @@ export async function driveAudioOutput(app, { file, realDefault, onReady, screen
   const after = back ? await onReady() : null
   check(
     'Reboot boots SC on the pin again (Ready), takes the notice down and lets go of focus',
-    back && (await app.eval(NOTICE)) === null && !(await app.eval(FOCUS_IN_NOTICE)),
+    back && (await app.eval(`${NOTICE} === null`)) && !(await app.eval(FOCUS_IN_NOTICE)),
     `scsynth ${after}`,
   )
   return results
