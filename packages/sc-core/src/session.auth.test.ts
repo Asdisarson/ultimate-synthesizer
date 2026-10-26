@@ -5,6 +5,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ScDeviceError } from './audio/devices.js'
 import { engineSynthDefs, INSTALL_REPLY_PREFIX } from './engines/synthdefs.js'
 import { EVAL_REPLY_STATUS, PendingEvals } from './lang/eval-protocol.js'
 import { decodePacket } from './osc/decode.js'
@@ -12,7 +13,14 @@ import { encodePacket } from './osc/encode.js'
 import { type DecodedMessage, isDecodedBundle, type OscMessage } from './osc/types.js'
 import { OscUdpPort } from './osc/udp.js'
 import { isUdpPortFree, leaseUdpPort } from './server/port-lease.js'
-import { isPidAlive, processStartMs, reapRunDir, ScSession, type SessionState } from './session.js'
+import {
+  isPidAlive,
+  processStartMs,
+  reapRunDir,
+  ScSession,
+  type ScSessionOptions,
+  type SessionState,
+} from './session.js'
 
 /**
  * sclang→Node authentication against the real ScSession, CI-safe (no SC).
@@ -42,10 +50,13 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 
 let dir: string
 let cleanups: (() => unknown)[]
+/** Options bootFake's session gets on top of its own; a named device by default, so no boot asks the OS. */
+let sessionOverrides: Partial<ScSessionOptions>
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'usyn-auth-'))
   cleanups = []
+  sessionOverrides = {}
 })
 
 afterEach(async () => {
@@ -104,6 +115,8 @@ class FakeScsynth {
   /** The session's socket, learned from its /notify (where scsynth sends notifications). */
   clientPort: number | null = null
   beforeStatus: (() => void) | null = null
+  /** The /status.reply sent; null: none at all (a stalled audio device). */
+  statusReply: OscMessage | null = STATUS(7)
 
   async open(): Promise<this> {
     await this.socket.open()
@@ -123,8 +136,10 @@ class FakeScsynth {
         this.socket.send({ address: '/done', args: ['/notify'] }, { port: from.port })
       } else if (packet.address === '/status') {
         const hook = this.beforeStatus
+        const reply = this.statusReply
+        if (reply === null) return
         if (!hook) {
-          this.socket.send(STATUS(7), { port: from.port })
+          this.socket.send(reply, { port: from.port })
           return
         }
         hook()
@@ -332,6 +347,8 @@ async function bootFake(
       portLeaseDir: portLeaseDir(),
       langPort: () => ephemeralLangPort(langPeers),
       bootTimeoutMs,
+      outputDevice: 'Fake Out',
+      ...sessionOverrides,
     },
     (booting) => {
       session = booting
@@ -1886,4 +1903,141 @@ describe('ScSession records the scsynth sclang starts, before it is ready (#40)'
     expect(signalled).toEqual([[started, 'SIGKILL']])
     expect(await goneSoon(started)).toBe(true)
   }, 20_000)
+})
+
+describe('ScSession boots scsynth on one explicit output device (#65)', () => {
+  const ENV = 'USYN_TEST_AUDIO_DEVICE'
+  let savedEnv: string | undefined
+  beforeEach(() => {
+    savedEnv = process.env[ENV]
+    delete process.env[ENV]
+  })
+  afterEach(() => {
+    if (savedEnv === undefined) delete process.env[ENV]
+    else process.env[ENV] = savedEnv
+  })
+
+  const wanted = async () =>
+    /~usynWant = "([^"]*)";/.exec(await readFile(join(dir, 'run', 'bootstrap.scd'), 'utf8'))?.[1]
+
+  async function fakeScsynth(): Promise<FakeScsynth> {
+    const scsynth = await new FakeScsynth().open()
+    cleanups.push(() => scsynth.socket.close())
+    return scsynth
+  }
+
+  it('hands the bootstrap the device it was given', async () => {
+    await bootReady(await fakeScsynth())
+    expect(await wanted()).toBe('Fake Out')
+  })
+
+  it('takes USYN_TEST_AUDIO_DEVICE when no device is given (test runs only)', async () => {
+    process.env[ENV] = 'Env Out'
+    sessionOverrides = {
+      outputDevice: undefined,
+      defaultOutputDevice: async () => {
+        throw new Error('the default must not be asked for')
+      },
+    }
+    await bootReady(await fakeScsynth())
+    expect(await wanted()).toBe('Env Out')
+  })
+
+  it('otherwise resolves the system’s default output at boot', async () => {
+    let asked = 0
+    sessionOverrides = {
+      outputDevice: undefined,
+      defaultOutputDevice: async () => {
+        asked += 1
+        return 'Default Out'
+      },
+    }
+    await bootReady(await fakeScsynth())
+    expect(await wanted()).toBe('Default Out')
+    expect(asked).toBe(1)
+  })
+
+  it('fails the boot, starting no sclang, when no default output can be resolved', async () => {
+    for (const resolve of [
+      async () => null,
+      async () => Promise.reject(new Error('no profiler')),
+    ]) {
+      sessionOverrides = { outputDevice: undefined, defaultOutputDevice: resolve }
+      const boot = await bootFake(await fakeScsynth())
+      await expect(boot.created).rejects.toThrow(/no default audio output device/)
+      expect(boot.spawns()).toBe(0)
+    }
+  })
+
+  it('rejects the boot with ScDeviceError, naming the device, when sclang finds no such output (/usyn/nodevice)', async () => {
+    sessionOverrides = { outputDevice: 'Gone “Phones”' }
+    const boot = await bootFake(await fakeScsynth())
+    const spawned = await boot.next()
+    await spawned.lang.send(
+      { address: '/usyn/nodevice', args: [spawned.token, 'Gone “Phones”'] },
+      spawned.nodePort,
+    )
+    const err = await boot.created.catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(ScDeviceError)
+    expect((err as ScDeviceError).device).toBe('Gone “Phones”')
+    expect((err as Error).message).toMatch(/no output device matches/)
+    expect(boot.spawns()).toBe(1)
+  })
+
+  it('ignores a /usyn/nodevice without this boot’s token', async () => {
+    const scsynth = await fakeScsynth()
+    const boot = await bootFake(scsynth)
+    const spawned = await boot.next()
+    actAsSclang(spawned.lang, spawned)
+    await spawned.lang.send({ address: '/usyn/nodevice', args: ['forged', 'x'] }, spawned.nodePort)
+    await spawned.lang.send(ready(spawned, scsynth.port), spawned.nodePort)
+    expect((await boot.created).state).toBe('ready')
+  })
+
+  it('reports a scsynth that exited on the device’s stream format as a device error, not a port clash', async () => {
+    const path = join(dir, 'ohw-sclang')
+    await writeFile(
+      path,
+      '#!/bin/sh\necho "fake-sclang pid=$$ args: $*"\necho "get kAudioDevicePropertyStreamFormat error ?ohw"\nexec sleep 60\n',
+      'utf8',
+    )
+    await chmod(path, 0o755)
+    sessionOverrides = { outputDevice: 'Owner’s AirPods Max' }
+    const boot = await bootFake(await fakeScsynth(), 5000, join(dir, 'run'), undefined, path)
+    const spawned = await boot.next()
+    await spawned.lang.send(
+      { address: '/usyn/bootfailed', args: [spawned.token] },
+      spawned.nodePort,
+    )
+    const err = await boot.created.catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(ScDeviceError)
+    expect((err as ScDeviceError).device).toBe('Owner’s AirPods Max')
+    expect((err as Error).message).not.toMatch(/UDP port/)
+  })
+
+  it('emits audioDevice when the nominal rate moves and when the device stalls, while ready', async () => {
+    const scsynth = await fakeScsynth()
+    const { session } = await bootReady(scsynth)
+    const events: unknown[] = []
+    session.on('audioDevice', (event) => events.push(event))
+    const next = () =>
+      new Promise<unknown>((resolve) => {
+        const length = events.length
+        const timer = setInterval(() => {
+          if (events.length > length) {
+            clearInterval(timer)
+            resolve(events[length])
+          }
+        }, 20)
+      })
+    let event = next()
+    scsynth.statusReply = {
+      address: '/status.reply',
+      args: [1, 7, 1, 2, 2, 0.5, 1.0, 24000, 24000],
+    }
+    expect(await event).toEqual({ kind: 'rateChanged', nominal: 48000, actual: 24000 })
+    event = next()
+    scsynth.statusReply = null
+    expect(await event).toEqual({ kind: 'stalled', nominal: 48000, actual: 0 })
+  }, 15_000)
 })

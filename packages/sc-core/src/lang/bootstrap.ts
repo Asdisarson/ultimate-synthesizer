@@ -24,6 +24,7 @@ import { EVAL_REPLY_STATUS, escapeScString } from './eval-protocol.js'
  *   ← Node:   /usyn/scsynthpid [token, pid]          the scsynth this boot just started (#40)
  *   ← Node:   /usyn/ready    [token, scsynthPort, scsynthPid, masterNodeId, resourceDir]
  *   ← Node:   /usyn/bootfailed [token]          the scsynth this boot started ended before it booted
+ *   ← Node:   /usyn/nodevice [token, want]        no output device matches the one asked for; nothing booted (#65)
  *   ← Node:   /usyn/eval     [token, id, status, text]  status: EVAL_REPLY_STATUS (eval-protocol.ts)
  *   ← Node:   /usyn/master   [token, nodeId, era]     node tree (re)built: boot + after CmdPeriod
  *   ← Node:   /usyn/cmdperiod [token, era]           a CmdPeriod began (before its /clearSched); era: the one its rebuild reports
@@ -74,6 +75,48 @@ export interface BootstrapParams {
    * Security notes).
    */
   readonly ugenPluginsDir: string
+  /**
+   * The one device scsynth opens, for output and (with no channels) input:
+   * never the default input — the mic — which scsynth opens otherwise
+   * (`buildDeviceBlock`, #65).
+   */
+  readonly outputDevice: string
+}
+
+/**
+ * The sclang that picks scsynth's audio device and boots (#65). One explicit
+ * device for both directions — `opts.device` — or scsynth opens the default
+ * input, the mic, whenever the in and out devices differ, `numInputBusChannels`
+ * 0 or not; a Bluetooth headset's mic forces it into 24 kHz call mode. Never
+ * `opts.inDevice = opts.outDevice = x`: a setter returns its receiver, so the
+ * first one gets the ServerOptions.
+ *
+ * The name is matched against `ServerOptions.outDevices` in sclang: exactly,
+ * else the one device the name begins with (macOS truncates the legacy name
+ * scsynth matches by UTF-8 bytes: "Owner’s iPhone Micropho"). scsynth falls
+ * back to the default devices, mic included, on a name it can't find, so
+ * nothing boots then: /usyn/nodevice tells Node. The matched name is
+ * shell-escaped last: sclang wraps it in double quotes for `-H` (String.quote,
+ * no escaping) and runs scsynth through sh, so `\ " $` and backtick would
+ * otherwise be shell syntax — a device name is whatever a Bluetooth or USB
+ * device advertises.
+ *
+ * Runs at the bootstrap's end, where `opts`, `nodeAddr`, `token` and
+ * `~usynBootServer` exist. One pure function, so the match can change alone.
+ */
+export function buildDeviceBlock(device: string): string {
+  return `~usynWant = "${escapeScString(device)}";
+~usynDev = ServerOptions.outDevices.detect { |d| d == ~usynWant } ?? {
+  var candidates = ServerOptions.outDevices.select { |d| d.size > 0 and: { ~usynWant.beginsWith(d) } };
+  if(candidates.size == 1) { candidates[0] } { nil }
+};
+if(~usynDev.isNil) {
+  "[usyn] no output device matches %; scsynth not booted. Output devices: %".format(~usynWant.quote, ServerOptions.outDevices).warn;
+  nodeAddr.sendMsg('/usyn/nodevice', token, ~usynWant);
+} {
+  opts.device = ~usynDev.escapeChar($\\\\).escapeChar($").escapeChar($$).escapeChar($\`);
+  ~usynBootServer.value;
+};`
 }
 
 /**
@@ -198,6 +241,9 @@ opts.bindAddress = "127.0.0.1";
 opts.restrictedPath = "${restrictedPath}".shellQuote;
 // The core UGen plugins and no others (-U is exclusive). Escaped for the shell already.
 opts.ugenPluginsPath = ["${ugenPluginsPath}"];
+
+// Creates and boots scsynth; run by the device block at the end, once the device is set.
+~usynBootServer = {
 Server.default = Server(\\usyn, NetAddr("127.0.0.1", ${scsynthPort}), opts);
 s = Server.default;
 s.recHeaderFormat = "wav";
@@ -312,6 +358,9 @@ s.doWhenBooted({
     };
   } };
 });
+};
+
+${buildDeviceBlock(params.outputDevice)}
 )`
 }
 

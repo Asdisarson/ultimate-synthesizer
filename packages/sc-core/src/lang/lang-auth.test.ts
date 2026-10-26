@@ -115,7 +115,18 @@ describe('acceptLangMessage while booting (lang port not yet learned)', () => {
     ).toBe(false)
   })
 
-  it('accepts nothing but /usyn/scsynthpid, /usyn/ready and /usyn/bootfailed until the port is learned', () => {
+  it('accepts a token-verified /usyn/nodevice from the requested or a fallback port, and only those (#65)', () => {
+    const missing = msg('/usyn/nodevice', s(TOKEN), s('Owner’s AirPods'))
+    expect(acceptLangMessage(missing, from(57200), BOOTING)).toBe(true)
+    expect(acceptLangMessage(missing, from(57209), BOOTING)).toBe(true)
+    expect(acceptLangMessage(missing, from(57210), BOOTING)).toBe(false)
+    expect(acceptLangMessage(missing, from(57200, '10.0.0.7'), BOOTING)).toBe(false)
+    expect(acceptLangMessage(msg('/usyn/nodevice', s('nope'), s('x')), from(57200), BOOTING)).toBe(
+      false,
+    )
+  })
+
+  it('accepts nothing but /usyn/scsynthpid, /usyn/ready, /usyn/bootfailed and /usyn/nodevice until the port is learned', () => {
     for (const address of ['/usyn/master', '/usyn/eval', '/usyn/recdone', '/usyn/serverdied']) {
       expect(acceptLangMessage(msg(address, s(TOKEN), i(1)), from(57200), BOOTING)).toBe(false)
     }

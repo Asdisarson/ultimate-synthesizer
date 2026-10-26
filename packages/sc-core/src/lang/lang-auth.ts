@@ -15,7 +15,8 @@ import type { OscSender } from '../osc/udp.js'
  * the pid of the scsynth sclang just started (/usyn/scsynthpid, so it is on
  * record before the boot is done, #40 — the session checks it is sclang's
  * before it believes it), and the outcome: /usyn/ready, or /usyn/bootfailed
- * (scsynth ended before it booted, #39).
+ * (scsynth ended before it booted, #39), or /usyn/nodevice (no output device
+ * matched, so nothing booted, #65).
  *
  * scsynth's replies (/status.reply, /done, /usyn/meter, …) are not sclang's:
  * ScServer accepts those from the scsynth port only.
@@ -35,11 +36,16 @@ export const LANG_PORT_FALLBACK_SPAN = 10
 
 const LOOPBACK = '127.0.0.1'
 
-/** What sclang may send before it has proved its port: its scsynth's pid, and how the boot ended. */
+/**
+ * What sclang may send before it has proved its port: its scsynth's pid, and
+ * how the boot ended — ready, failed, or never started for want of the output
+ * device it was given (#65).
+ */
 const BOOT_REPORTS: ReadonlySet<string> = new Set([
   '/usyn/scsynthpid',
   '/usyn/ready',
   '/usyn/bootfailed',
+  '/usyn/nodevice',
 ])
 
 export function acceptLangMessage(msg: DecodedMessage, from: OscSender, peer: LangPeer): boolean {

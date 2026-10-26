@@ -5,6 +5,8 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { getSystemErrorMap, promisify } from 'node:util'
 import { analyzeWavFile, type WavAnalysis } from './audio/analyze.js'
+import { type AudioDeviceEvent, AudioDeviceMonitor } from './audio/device-monitor.js'
+import { defaultOutputName, deviceErrorFromPost, ScDeviceError } from './audio/devices.js'
 import {
   buildInstallCode,
   engineSynthDefs,
@@ -103,7 +105,24 @@ export interface ScSessionOptions {
    * `defaultStateDir()`, which the app and headless MCP share.
    */
   readonly stateDir?: string
+  /**
+   * The audio output device scsynth boots on, as macOS names it (#65). It is
+   * the only device scsynth opens: its input side has no channels, so no mic
+   * is ever opened. A name no output device matches fails the boot with
+   * ScDeviceError. Absent: `USYN_TEST_AUDIO_DEVICE` (TEST RUNS ONLY — the
+   * integration setup's device; nothing else may set it), else the system's
+   * default output, resolved afresh at each boot.
+   */
+  readonly outputDevice?: string
+  /**
+   * How a boot finds the system's default output when no `outputDevice` is
+   * given. Default `defaultOutputName` (system_profiler). A seam for tests.
+   */
+  readonly defaultOutputDevice?: () => Promise<string | null>
 }
+
+/** Test runs only: the output device a session boots on when none is given (ScSessionOptions.outputDevice). */
+export const TEST_AUDIO_DEVICE_ENV = 'USYN_TEST_AUDIO_DEVICE'
 
 export interface RecordingResult {
   readonly path: string
@@ -150,6 +169,12 @@ export interface ScSessionEvents {
   nodeEnd: (nodeId: number) => void
   /** scsynth started a node (`/n_go`); a `/s_new` it `/fail`ed sends none (and no `/n_end`). */
   nodeGo: (nodeId: number) => void
+  /**
+   * The audio device stopped running (`stalled`: an actual rate of ~0, or no
+   * /status reply for 3 polls in a row) or its nominal rate moved off the
+   * boot's (`rateChanged`), while ready (#65; audio/device-monitor.ts).
+   */
+  audioDevice: (event: AudioDeviceEvent) => void
 }
 
 export function defaultAppSupportDir(): string {
@@ -185,6 +210,8 @@ const INSTALL_EVAL_TIMEOUT_MS = 30_000
 const INSTALL_SYNC_TIMEOUT_MS = 10_000
 /** How long stopAll waits for ServerTree to rebuild the node tree after CmdPeriod. */
 const TREE_REBUILD_TIMEOUT_MS = 10_000
+/** scsynth's /status poll; the audio device watch ticks at the same rate. */
+const STATUS_POLL_MS = 500
 
 interface PendingRecording {
   resolve: (path: string) => void
@@ -256,6 +283,14 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
   #onReady: ((payload: readonly TaggedOscArg[]) => void) | null = null
   /** sclang's token-verified /usyn/bootfailed: this boot's scsynth ended before it booted. */
   #onBootFailed: (() => void) | null = null
+  /** sclang's token-verified /usyn/nodevice: no output device matches this boot's. */
+  #onNoDevice: (() => void) | null = null
+  /** The output device this boot asked scsynth for (ScSessionOptions.outputDevice). */
+  #bootDevice = ''
+  readonly #outputDevice: string | undefined
+  readonly #defaultOutputDevice: () => Promise<string | null>
+  readonly #deviceMonitor = new AudioDeviceMonitor()
+  #deviceWatch: NodeJS.Timeout | null = null
   #scsynthPort = 0
   /** This boot's scsynth port, held against every other session until dispose (port-lease.ts). */
   #portLease: PortLease | null = null
@@ -315,6 +350,8 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     this.portLeaseDir = opts.portLeaseDir ?? defaultPortLeaseDir()
     this.#pickLangPort =
       opts.langPort ?? (() => findFreeLangPort(SCLANG_PORT_SCAN_START, SCLANG_PORT_SCAN_END))
+    this.#outputDevice = opts.outputDevice
+    this.#defaultOutputDevice = opts.defaultOutputDevice ?? (() => defaultOutputName())
   }
 
   /**
@@ -549,6 +586,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     if (this.#disposed) return
     this.#disposed = true
     this.#server?.dispose()
+    this.#stopDeviceWatch()
     this.#pendingEvals.rejectAll('session disposed')
     this.#rejectRecordings(new Error('session disposed'))
     this.#rejectTreeWaiters(new Error('session disposed'))
@@ -698,9 +736,39 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
       try {
         return await this.#startSclangOnce()
       } catch (err) {
-        if (!(await this.#retryOnNextPort(err, attempt))) throw err
+        if (await this.#retryOnNextPort(err, attempt)) continue
+        throw this.#deviceErrorFor(err)
       }
     }
+  }
+
+  /**
+   * A boot whose scsynth ended before it booted, named by what scsynth printed
+   * when that was the device (deviceErrorFromPost): diagnosis only, the boot
+   * has failed either way. Any other error stands.
+   */
+  #deviceErrorFor(err: unknown): unknown {
+    if (!(err instanceof ScsynthEndedBeforeBoot)) return err
+    return deviceErrorFromPost(this.#postBuffer.tail(50), this.#bootDevice) ?? err
+  }
+
+  /**
+   * The one output device this boot opens: the given one, the test runs' one,
+   * or the system's default as it is now. No boot goes on without one.
+   */
+  async #resolveBootDevice(): Promise<string> {
+    const given = this.#outputDevice ?? process.env[TEST_AUDIO_DEVICE_ENV]
+    if (given !== undefined && given !== '') return given
+    let name: string | null
+    try {
+      name = await this.#defaultOutputDevice()
+    } catch (err) {
+      throw new Error(`no default audio output device could be resolved: ${errorText(err)}`)
+    }
+    if (name === null || name === '') {
+      throw new Error('no default audio output device could be resolved: none is set')
+    }
+    return name
   }
 
   /**
@@ -716,6 +784,8 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     if (!(err instanceof ScsynthEndedBeforeBoot) || this.#requestedScsynthPort !== undefined) {
       return false
     }
+    // scsynth said it could not open the device: another port won't help.
+    if (deviceErrorFromPost(this.#postBuffer.tail(50), this.#bootDevice) !== null) return false
     if (attempt >= SCSYNTH_PORT_ATTEMPTS || this.#disposed || (await isUdpPortFree(port))) {
       return false
     }
@@ -792,6 +862,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
         evalFilePath: this.#evalFilePath(),
         restrictedDir: this.audioDir,
         ugenPluginsDir: this.ugenPluginsDir,
+        outputDevice: this.#bootDevice,
       }),
       'utf8',
     )
@@ -853,6 +924,8 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     await mkdir(this.recordingsDir, { recursive: true })
     await this.#holdRunDir()
     await this.#killStalePids()
+    this.#stopDeviceWatch()
+    this.#bootDevice = await this.#resolveBootDevice()
 
     const { ready, proc } = await this.#startSclang()
     const [serverPort, scsynthPid, masterNodeId] = ready.map(numberValue)
@@ -880,18 +953,24 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
 
     const server = new ScServer(this.#udp, { host: '127.0.0.1', port: this.#scsynthPort })
     this.#server = server
-    server.on('status', (status) => this.emit('status', status))
+    server.on('status', (status) => {
+      this.emit('status', status)
+      if (this.#state === 'ready' && this.#server === server) {
+        for (const event of this.#deviceMonitor.status(status)) this.emit('audioDevice', event)
+      }
+    })
     server.on('meter', (meter) => this.emit('meter', meter))
     server.on('nodeEnd', (nodeId) => this.emit('nodeEnd', nodeId))
     server.on('nodeGo', (nodeId) => this.emit('nodeGo', nodeId))
+    let firstStatus: ServerStatus
     try {
       await server.notify()
-      await server.status()
+      firstStatus = await server.status()
     } catch (err) {
       this.#assertScsynthAliveInBoot() // its report disposed the server: name the real cause
       throw err
     }
-    server.startPolling(500)
+    server.startPolling(STATUS_POLL_MS)
     this.#synthDefFailures = await this.#installSynthDefs(server)
     // An exit mid-boot doesn't reboot (#onSclangExit) — fail the boot, never report ready.
     if (proc.exited) throw new Error('sclang exited during boot (while installing SynthDefs)')
@@ -905,6 +984,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     this.#assertScsynthAliveInBoot()
 
     this.#rebootAttempts = 0
+    this.#startDeviceWatch(server, firstStatus)
     this.#setState('ready')
     // The boot-time /usyn/master lands before /usyn/ready and is dropped (the
     // port isn't proven yet); ready carries its node id, so announce it here.
@@ -931,6 +1011,28 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
       return failAll(`scsynth did not confirm the install: ${errorText(err)}`)
     }
     return failures
+  }
+
+  /**
+   * Watch this boot's audio device (AudioDeviceMonitor) from its first status:
+   * every status, and one tick per poll so polls that go unanswered count.
+   */
+  #startDeviceWatch(server: ScServer, first: ServerStatus): void {
+    this.#stopDeviceWatch()
+    this.#deviceMonitor.start(first)
+    this.#deviceWatch = setInterval(() => {
+      if (this.#state !== 'ready' || this.#server !== server) return
+      const event = this.#deviceMonitor.tick()
+      if (event) this.emit('audioDevice', event)
+    }, STATUS_POLL_MS)
+    this.#deviceWatch.unref()
+  }
+
+  /** No scsynth to watch: it died, sclang exited, the session crashed, reboots or is disposed. */
+  #stopDeviceWatch(): void {
+    if (this.#deviceWatch) clearInterval(this.#deviceWatch)
+    this.#deviceWatch = null
+    this.#deviceMonitor.stop()
   }
 
   /** A (re)built node tree: track its master, restore the volume, and announce it. */
@@ -1005,6 +1107,11 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
         // Only before ready (lang-auth): once a boot is ready, a scsynth that
         // ends is /usyn/serverdied's to report.
         if (this.#langPort === null) this.#onBootFailed?.()
+        break
+      }
+      case '/usyn/nodevice': {
+        // Only before ready (lang-auth): sclang booted nothing.
+        if (this.#langPort === null) this.#onNoDevice?.()
         break
       }
       case '/usyn/eval': {
@@ -1106,6 +1213,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
         clearTimeout(timer)
         this.#onReady = null
         this.#onBootFailed = null
+        this.#onNoDevice = null
       }
       const timer = setTimeout(() => {
         settle()
@@ -1114,6 +1222,16 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
       this.#onReady = (payload) => {
         settle()
         resolve(payload)
+      }
+      // Named from Node's own copy of the name, not sclang's echo of it.
+      this.#onNoDevice = () => {
+        settle()
+        reject(
+          new ScDeviceError(
+            this.#bootDevice,
+            'no output device matches it, so scsynth was not booted (is it connected and switched on?)',
+          ),
+        )
       }
       this.#onBootFailed = () => {
         settle()
@@ -1141,6 +1259,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
    */
   #onServerDied(): void {
     this.#post('[usyn] scsynth died unexpectedly')
+    this.#stopDeviceWatch()
     this.#server?.dispose()
     this.#server = null
     this.#masterNodeId = null
@@ -1170,6 +1289,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
   }
 
   #onSclangExit(code: number | null): void {
+    this.#stopDeviceWatch()
     this.#pendingEvals.rejectAll(`sclang exited (code ${code})`)
     this.#rejectRecordings(new Error(`sclang exited (code ${code})`))
     this.#rejectTreeWaiters(new Error(`sclang exited (code ${code})`))

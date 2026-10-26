@@ -1,0 +1,208 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import {
+  defaultOutputName,
+  deviceErrorFromPost,
+  listAudioOutputs,
+  parseAudioOutputs,
+  ScDeviceError,
+  SYSTEM_PROFILER_ARGS,
+  SYSTEM_PROFILER_PATH,
+} from './devices.js'
+
+const fixture = readFileSync(
+  join(import.meta.dirname, '__fixtures__/system-profiler-audio.json'),
+  'utf8',
+)
+
+/** One `_items` entry list wrapped the way system_profiler prints it. */
+const profile = (items: readonly Record<string, unknown>[]) =>
+  JSON.stringify({ SPAudioDataType: [{ _items: items, _name: 'coreaudio_device' }] })
+
+describe('parseAudioOutputs', () => {
+  it('lists the devices with output channels only, in order, from the captured fixture', () => {
+    expect(parseAudioOutputs(fixture)).toEqual([
+      {
+        name: 'BlackHole 16ch',
+        outputChannels: 16,
+        inputChannels: 16,
+        transport: 'virtual',
+        isDefault: false,
+      },
+      {
+        name: 'MacBook Pro Speakers',
+        outputChannels: 2,
+        inputChannels: 0,
+        transport: 'builtin',
+        isDefault: true,
+      },
+    ])
+  })
+
+  it('accepts the parsed object as well as the JSON text', () => {
+    expect(parseAudioOutputs(JSON.parse(fixture))).toEqual(parseAudioOutputs(fixture))
+  })
+
+  it('keeps the output twin of a Bluetooth headset and drops its same-named input twin (#65)', () => {
+    // AirPods active: the input-only HFP object is listed first, under the same name.
+    const outputs = parseAudioOutputs(
+      profile([
+        {
+          _name: 'Owner’s AirPods Max',
+          coreaudio_device_input: 1,
+          coreaudio_device_srate: 24000,
+          coreaudio_device_transport: 'coreaudio_device_type_bluetooth',
+        },
+        {
+          _name: 'Owner’s AirPods Max',
+          coreaudio_default_audio_output_device: 'spaudio_yes',
+          coreaudio_device_output: 2,
+          coreaudio_device_srate: 48000,
+          coreaudio_device_transport: 'coreaudio_device_type_bluetooth',
+        },
+      ]),
+    )
+    expect(outputs).toEqual([
+      {
+        name: 'Owner’s AirPods Max',
+        outputChannels: 2,
+        inputChannels: 0,
+        transport: 'bluetooth',
+        isDefault: true,
+      },
+    ])
+  })
+
+  it('normalises known transports and keeps an unknown value raw', () => {
+    const transports = parseAudioOutputs(
+      profile(
+        [
+          'coreaudio_device_type_builtin',
+          'coreaudio_device_type_virtual',
+          'coreaudio_device_type_unknown',
+          'coreaudio_device_type_bluetooth',
+          'coreaudio_device_type_usb',
+          'coreaudio_device_type_hdmi',
+          'coreaudio_device_type_something_new',
+        ].map((transport, i) => ({
+          _name: `Out ${i}`,
+          coreaudio_device_output: 2,
+          coreaudio_device_transport: transport,
+        })),
+      ),
+    ).map((output) => output.transport)
+    expect(transports).toEqual([
+      'builtin',
+      'virtual',
+      'unknown',
+      'bluetooth',
+      'usb',
+      'hdmi',
+      'coreaudio_device_type_something_new',
+    ])
+  })
+
+  it('skips entries without a name or output channels, and a missing transport reads unknown', () => {
+    expect(
+      parseAudioOutputs(
+        profile([
+          { coreaudio_device_output: 2 },
+          { _name: '', coreaudio_device_output: 2 },
+          { _name: 'Zero', coreaudio_device_output: 0 },
+          { _name: 'Text', coreaudio_device_output: '2' },
+          { _name: 'Plain', coreaudio_device_output: 2 },
+        ]),
+      ),
+    ).toEqual([
+      {
+        name: 'Plain',
+        outputChannels: 2,
+        inputChannels: 0,
+        transport: 'unknown',
+        isDefault: false,
+      },
+    ])
+  })
+
+  it('reads an empty or foreign document as no outputs', () => {
+    expect(parseAudioOutputs('{}')).toEqual([])
+    expect(parseAudioOutputs({ SPAudioDataType: [] })).toEqual([])
+    expect(parseAudioOutputs({ SPAudioDataType: [{}] })).toEqual([])
+    expect(parseAudioOutputs(null)).toEqual([])
+  })
+
+  it('throws on text that is not JSON', () => {
+    expect(() => parseAudioOutputs('not json')).toThrow()
+  })
+})
+
+describe('listAudioOutputs / defaultOutputName', () => {
+  it('asks the runner (never a shell) for system_profiler’s audio JSON', async () => {
+    const calls: { file: string; args: readonly string[] }[] = []
+    const run = async (file: string, args: readonly string[]) => {
+      calls.push({ file, args })
+      return fixture
+    }
+    expect((await listAudioOutputs(run)).map((output) => output.name)).toEqual([
+      'BlackHole 16ch',
+      'MacBook Pro Speakers',
+    ])
+    expect(calls).toEqual([{ file: SYSTEM_PROFILER_PATH, args: SYSTEM_PROFILER_ARGS }])
+    expect(SYSTEM_PROFILER_PATH).toBe('/usr/sbin/system_profiler')
+    expect(SYSTEM_PROFILER_ARGS).toEqual(['SPAudioDataType', '-json'])
+  })
+
+  it('names the default output device', async () => {
+    expect(await defaultOutputName(async () => fixture)).toBe('MacBook Pro Speakers')
+  })
+
+  it('is null when no output is the default', async () => {
+    const none = profile([{ _name: 'BlackHole 2ch', coreaudio_device_output: 2 }])
+    expect(await defaultOutputName(async () => none)).toBeNull()
+  })
+
+  it('passes a runner failure through', async () => {
+    await expect(
+      listAudioOutputs(async () => {
+        throw new Error('spawn failed')
+      }),
+    ).rejects.toThrow('spawn failed')
+  })
+})
+
+describe('ScDeviceError', () => {
+  it('names the device', () => {
+    const err = new ScDeviceError('Spike “Q”', 'no output device matches it')
+    expect(err).toBeInstanceOf(Error)
+    expect(err.name).toBe('ScDeviceError')
+    expect(err.device).toBe('Spike “Q”')
+    expect(err.message).toContain('"Spike “Q”"')
+    expect(err.message).toContain('no output device matches it')
+  })
+})
+
+describe('deviceErrorFromPost', () => {
+  it('names the device when scsynth could not read its stream format (an input-only device, #65)', () => {
+    const err = deviceErrorFromPost(
+      [
+        "Booting server 'usyn' on address 127.0.0.1:57117.",
+        'get kAudioDevicePropertyStreamFormat error ?ohw',
+        "Server 'usyn' exited with exit code 0.",
+      ],
+      'Owner’s AirPods Max',
+    )
+    expect(err).toBeInstanceOf(ScDeviceError)
+    expect(err?.device).toBe('Owner’s AirPods Max')
+    expect(err?.message).toMatch(/could not open it for output/)
+    expect(err?.message).toContain('get kAudioDevicePropertyStreamFormat error ?ohw')
+    expect(err?.message).not.toMatch(/UDP port/)
+  })
+
+  it('is null when scsynth said nothing about the device', () => {
+    expect(
+      deviceErrorFromPost(['ERROR: failed to open UDP socket: address in use.'], 'X'),
+    ).toBeNull()
+    expect(deviceErrorFromPost([], 'X')).toBeNull()
+  })
+})
