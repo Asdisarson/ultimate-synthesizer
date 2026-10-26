@@ -488,6 +488,7 @@ describe('BackendManager engine commands', () => {
       runDir: paths.headlessRunDir,
       audioDir: paths.audioDir,
       stateDir: paths.stateDir,
+      outputDevice: null, // 65.6: the system default, never a pin or the env
     })
     expect(racks).toHaveLength(1)
     expect(racks[0]?.attached).toEqual([fake])

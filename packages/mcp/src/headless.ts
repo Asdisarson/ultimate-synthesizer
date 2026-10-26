@@ -152,7 +152,17 @@ export class HeadlessManager implements EngineBackend {
     if (crashed) await crashed.dispose().catch(() => {})
     if (!this.#creating) {
       const { headlessRunDir, audioDir, stateDir } = this.paths
-      this.#creating = ScSession.create({ runDir: headlessRunDir, audioDir, stateDir })
+      // 65.6: always macOS's default output (scsynth follows it by HAL id, its
+      // input side a device without inputs, never the mic). Null, not absent:
+      // headless never reads settings, follows changes, or boots on
+      // USYN_TEST_AUDIO_DEVICE. A device that won't start rejects with
+      // ScDeviceError, which the tools return through fail().
+      this.#creating = ScSession.create({
+        runDir: headlessRunDir,
+        audioDir,
+        stateDir,
+        outputDevice: null,
+      })
         .then((session) => {
           this.#session = session
           this.#current?.rack.attach(session)
