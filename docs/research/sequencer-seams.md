@@ -13,15 +13,16 @@ The scheduling core for a sequencer exists and is reusable: a time base shared b
 What is missing:
 
 1. **Only one engine plays new notes.** `EngineRack` has a single `#active` engine (`engines/rack.ts:406`) and every note path resolves to it (`noteOn` at `:988-989`, `playNotes` at `:1081`). The server side and the voice bookkeeping already support several engines (one group per engine, `server/layout.ts:23`, `:33-36`; one `VoiceManager` per engine behind `VoiceRouter`, `engines/voice-manager.ts:657`). So multitimbral play is mainly a **rack** change (part-to-engine routing and per-part arp/clock state), with the voice manager needing little change. Its every-engine ops (`VoiceRouter.noteOff` with no engine, `releaseSource`, `sustain`: `voice-manager.ts:691-693`, `:723`, `:696`) already route releases correctly.
-2. **No per-step parameter lock path.** The only per-voice writes are `spawn`, `release` and `retune` (`VoiceIntent`, sent in `rack.ts:1162-1186`). Ordinary param changes go through a coalesced `/n_set` on the whole engine group (`rack.ts:1242-1251`). A step lock needs a new intent type (or a generic per-node `/n_set` at a timetag) queued like a release, so it lands after the voice's `/n_go`.
-3. **No sequencer state, pattern model or step timer.** The arp is the only consumer of `Clock` steps (`perform/arp.ts:19`, `:47`).
+2. **No per-step parameter lock path.** The only per-voice writes are `spawn`, `release` and `retune` (`VoiceIntent`, sent in `rack.ts:1168-1186`). Ordinary param changes go through a coalesced `/n_set` on the whole engine group (`rack.ts:1242-1251`), which is immediate and untimed (`engines/param-coalescer.ts`), so it cannot carry a step time. A step lock needs a new intent type (or a generic per-node `/n_set` at a timetag) queued like a release, so it lands after the voice's `/n_go`.
+3. **No sequencer state, pattern model or step timer.** The arp is the only consumer of `Clock` steps (`perform/arp.ts:303`, `:325-343`, `clock.nextStep` at `:343`).
 
 Limits a dense pattern hits:
 
 - Node-side cap: `MAX_SCHEDULED_BUNDLES = 1024` datagrams queued (`perform/scheduler.ts:29`), enforced in `at()` (`:87-91`). The `2048` in the issue and in the comment at `scheduler.ts:25-27` is scsynth's own queue size, as that comment states; it is not the Node cap.
 - UDP: `MAX_BUNDLE_DATAGRAM = 9216` (`osc/encode.ts:22`). `splitBundle` (`osc/encode.ts:137-156`) splits one bundle into several datagrams with the same timetag, and throws `OscSizeError` if a single message does not fit (`:143-144`). A step pattern with many locks will split, so one step can cost several queue slots.
 - Lookahead: `LOOKAHEAD_MS = 50` (`perform/scheduler.ts:22`). Bundles cannot be recalled, so a sequencer that schedules further ahead than this loses edit responsiveness.
-- Voice cap: `voiceCap` per engine (`engines/catalog.ts:113`). A pending voice counts against the cap at its start time (`voice-manager.ts:127-135`), so dense chords can steal.
+- Voice cap: `voiceCap` per engine (`engines/catalog.ts:114`). A pending voice counts against the cap at its start time (`voice-manager.ts:127-135`), so dense chords can steal.
+- Shared queue: there is one `Scheduler` per rack (`engines/rack.ts:522`), and `inFlight` counts every datagram queued across all sources. The arp and any sequencer therefore share the 1024 cap, not one each.
 
 Prior art: SuperCollider's `Pbind`/`Pdef` (help: `/Applications/SuperCollider.app/Contents/Resources/HelpSource/Classes/Pbind.schelp`, `Pdef.schelp`) describe patterns as event streams replaceable while playing; the same shape maps onto a per-track step list read by the clock.
 
@@ -35,8 +36,13 @@ Prior art: SuperCollider's `Pbind`/`Pdef` (help: `/Applications/SuperCollider.ap
 | Bundle send | `server/sc-server.ts:169-174`; split in `osc/encode.ts:137-156` | Same-timetag pieces, 9216 B each |
 | Clock | `perform/clock.ts:108` (`PerformanceClock`), beat timer `:376` (Node timers, beat events) | Steps; `BROADCAST_KINDS` keeps beats out of MCP (CLAUDE.md) |
 | Scheduled note on | `engines/rack.ts:1014-1023` (`scheduleNoteOn`) → `#noteOn` `:1122` | Timetagged `/s_new` as a `pending` voice |
-| Scheduled note off | `engines/rack.ts:1030-1033` | Release at or after the voice's start (`voice-manager.ts:511`, `notBefore`) |
-| Send path | `engines/rack.ts:1162-1186` (`#send`); bundles keyed by time | Spawn/release/retune as bundles; rollback on refusal (`:1155-1161` comment) |
+| Scheduled note off | `engines/rack.ts:1030-1033` | Release at or after the voice's start (`voice-manager.ts:535` release, `:618-621` `notBefore`) |
+| Send path | `engines/rack.ts:1168-1186` (`#send`); bundles keyed by time | Spawn/release/retune as bundles; rollback on refusal (`:1158-1167` comment) |
+| One scheduler per rack | `engines/rack.ts:522` | Arp and any sequencer share the 1024 Node cap |
+| Stop before CmdPeriod | CLAUDE.md hard rule (`instrument-host.ts`, Panic) | The arp is stopped before any CmdPeriod; a sequencer needs the same stop, or a step can land between `/clearSched` and the tree rebuild |
+| Reserved source | `engines/commands.ts:26-38` (`ARP_SOURCE`, refine rejects it on input) | A `sequencer` source must be reserved the same way, or inputs could send as it |
+| Voice mode per engine | `engines/voice-manager.ts:143-146`, `:700` (`voiceMode(engine)`) | Mono/legato span every source on one engine, so two parts on one engine would share a key stack |
+| Reserved controls | `engines/catalog.ts:33` (`RESERVED_CONTROLS`) | A lock may not target `freq gate amp bend mod out pan buf ...`; `glide`/`glideFrom` come from the performance block |
 | Retune as n_set in bundle | `engines/rack.ts:1179-1180` (`nSetMessage` queued at `intent.at`) | Precedent for a timed `/n_set` on one node |
 | Pending voices | `engines/voice-manager.ts:127-135`, `:480-500` (`#spawn`, `state: pending`) | Voices that have not started yet |
 | Ownership by source | `engines/voice-manager.ts:81-85` (owner = source, key, chord index), `:589-595` | A `sequencer` source would own its step voices, as `arp` does (`ARP_SOURCE`, CLAUDE.md) |
@@ -57,7 +63,7 @@ Prior art: SuperCollider's `Pbind`/`Pdef` (help: `/Applications/SuperCollider.ap
 
 **C. Multitimbral as a voice-manager change.** Only needed if one engine must hold voices for several parts with separate caps or steal rules. The current per-engine `VoiceManager` already separates them by engine, so this looks unnecessary.
 
-**D. Parameter locks.** (i) Extend `VoiceIntent` with a generic `set` (node, params, at), reusing the timed `nSetMessage` path at `rack.ts:1180` and the notBefore rule (`voice-manager.ts:511`). Costs one bundle datagram per lock. (ii) Apply locks to the engine group at the step time (not per voice). Cheap, but locks would hit all voices of the engine, not one step. (i) is the correct seam for per-step locks; it is a new intent, not a new path.
+**D. Parameter locks.** (i) Extend `VoiceIntent` with a generic `set` (node, params, at), reusing the timed `nSetMessage` path at `rack.ts:1179-1180` and the notBefore rule (`voice-manager.ts:618-621`). Costs one bundle datagram per lock. (ii) Apply locks to the engine group at the step time (not per voice). Not cheap as written: the group path is the untimed `ParamCoalescer`, so a step-time group lock would either fire late or need a new timed group `/n_set`, and it would hit all voices of the engine, not one step. (i) is the correct seam for per-step locks; it is a new intent, not a new path. Locks must also avoid `RESERVED_CONTROLS` (`catalog.ts:33`).
 
 **E. Pattern model.** Plain arrays per track, or a `Pdef`-style replaceable pattern object read at each step (the Pbind idea). The latter lets edits take effect at the next step without rebuilding the schedule.
 
@@ -68,7 +74,8 @@ Prior art: SuperCollider's `Pbind`/`Pdef` (help: `/Applications/SuperCollider.ap
 3. Should the sequencer's voices use a `sequencer` source (like `arp`, `ARP_SOURCE`), or one source per track?
 4. Is LOOKAHEAD_MS (50 ms) acceptable for pattern edits, or should edits quantize to the next step?
 5. Should the 1024 Node cap (`scheduler.ts:29`) be raised, or should dense patterns be pre-split per beat?
-6. Does the sequencer's state persist in the store like the arp's settings (`store.ts`, `rack.ts:447`)?
+6. Does the sequencer's state persist in the store like the arp's settings (`store.ts`; the performance block is read from the store at `rack.ts:410-412`)?
+7. Must a sequencer be stopped before any CmdPeriod, as the arp is (CLAUDE.md hard rule), and who drops its pending steps?
 
 ## Unverified
 
