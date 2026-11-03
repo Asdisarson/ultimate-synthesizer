@@ -18,8 +18,8 @@ Today the input path cannot carry MPE, and the rack cannot target bend at one vo
 1. **MPE is blocked at the parser.** `parseMidi` discards the channel nibble, so a note's channel is never seen. Channel pressure and CC74 fall into `other`. Pitch bend is one global value.
 2. **Bend is rack-global.** `Rack.bend` stores one `#bend` and `/n_set`s the whole active engine group, so every voice reads the same `bend` control. Per-note bend needs a per-voice control path (a `/n_set` on the voice node, which already exists for pitch) plus a voice-to-channel map.
 3. **Voice ownership already fits MPE.** Voices are owned by `(source, pressed note, chord index)`. An MPE note can map onto one source per member channel, or onto a key that includes the channel. No ownership redesign is required, only a choice of key.
-4. **Microtuning fits at one place: the `midiToFreq` step, before the rack's `freq`.** Today `freq` comes from equal temperament applied to an integer MIDI note (`rack.ts:103-105`), after transpose and scale lock (`pipeline.ts:71`). A tuning table would replace that conversion. Glide already works in Hz (`glideFrom`, `rack.ts:1236`; `GLIDE_LAG`, `synthdefs.ts:146`), so Hz-valued tuning passes through unchanged. The open question is whether tuning maps a note number to Hz before scale lock or only after it.
-5. **Nothing in the repo implements tuning.** A search for `tuning`, `.scl` or `.kbm` under `sc-core`, `app` and `mcp` finds no tuning code; the only hit is `sc-core/src/audio/spectrum.ts`, which is unrelated.
+4. **Microtuning fits at one function, but it has three call sites: `midiToFreq`.** Today `midiToFreq` (`rack.ts:103-105`, exported publicly from `sc-core/src/index.ts:77`) is applied to integer MIDI notes at the spawn `freq` (`rack.ts:1233`), the spawn `glideFrom` (`rack.ts:1236`) and the legato retune (`rack.ts:1175`). All three must use the same tuning table, or a glide starts in 12-TET while the note sounds tuned. The notes come after transpose and scale lock (`pipeline.ts:71`). A tuning table would replace that conversion. Glide already works in Hz (`glideFrom`, `rack.ts:1236`; `GLIDE_LAG`, `synthdefs.ts:146`), so Hz-valued tuning passes through unchanged. The open question is whether tuning maps a note number to Hz before scale lock or only after it.
+5. **Nothing in the repo implements tuning.** A search for `tuning`, `.scl` or `.kbm` under `sc-core`, `app` and `mcp` finds no tuning code; the only hits are two comments: `sc-core/src/audio/spectrum.ts:19` (tuning checks, unrelated) and `sc-core/src/engines/defs/physical.ts:15` (a loss-filter note). Neither is microtuning code.
 
 ## Seams in the code
 
@@ -30,8 +30,8 @@ All paths are relative to `packages/`.
 | MIDI parse, channel dropped | `app/src/renderer/src/input/midi-parse.ts:59-61` | `status & 0xf0` keeps the kind only; the channel nibble is never read. The header says "Every channel plays (omni)". |
 | Parser message types | `midi-parse.ts` (header comment and `MidiMessage` union) | `noteOn`, `noteOff`, `bend`, `mod`, `sustain`, `allNotesOff`, `resetControllers`, `other`. No channel field, no channel-pressure variant, no CC74 variant. |
 | CC routing | `midi-parse.ts` `controlChange` | CC64 becomes `sustain`, CC1 becomes `mod`, CC121 and CC120/CC123+ become resets or all-notes-off. Everything else, including CC74, is `other`. |
-| Web MIDI per-source note path | `app/src/renderer/src/input/web-midi.ts:193-202` | Each input plays on source `midi:N` (`sourceOf`, ~line 127). `noteOn` and `noteOff` go out with `source: input.source` and no channel. |
-| Web MIDI bend and mod | `web-midi.ts:209`, `:213` | Bend and mod are coalesced per frame into `send({op:'bend'})` and `send({op:'mod'})`. They are global per input, not per note. |
+| Web MIDI per-source note path | `app/src/renderer/src/input/web-midi.ts:192-202` | Each input plays on source `midi:N` (`sourceOf`, line 124). `noteOn` and `noteOff` go out with `source: input.source` and no channel. |
+| Web MIDI bend and mod | `web-midi.ts:211`, `:214` | Bend and mod are coalesced per frame into `send({op:'bend'})` and `send({op:'mod'})`. They are global per input, not per note. The `wheels` coalescer is keyed only by `'bend'`/`'mod'`, and the `input.bent` flag and `centreBend` (`:166`) are per input, so per-channel bend needs those keys to include the channel. |
 | Web MIDI pedal | `web-midi.ts:159` | One rack pedal, `MIDI_PEDAL_SOURCE = 'midi'`. An MPE master channel's CC64 would land here. |
 | Rack bend | `sc-core/src/engines/rack.ts:962-965` | `bend(value)` clamps `#bend` to -1..1 and calls `#retune(this.#active, {bend})`: one `/n_set` to the engine group. |
 | Rack mod | `rack.ts:967-972` | Same shape as bend. |
@@ -40,16 +40,18 @@ All paths are relative to `packages/`.
 | Scale lock | `sc-core/src/engines/perform/scale.ts:87` (`snapDown`), `:99` (`noteDegree`), `:107` (`degreeNote`) | Works on integers and a 12-bit mask. |
 | Voice ownership | `sc-core/src/engines/voice-manager.ts:81-87` (owner doc), `:155` (class), `:195` (`noteOn`), `:207` (`chordOn`) | Owner key is `(source, key, chordIndex)`. A legato retune moves the key. |
 | Per-voice pitch fields | `voice-manager.ts:26`, `:38-39` | `VoiceIntent` carries `glideFrom` per spawn. No per-voice bend or pressure field exists. |
-| Frequency conversion | `rack.ts:103-105` | `midiToFreq(note) = 440 * 2 ** ((note - 69) / 12)`: the one equal-temperament conversion, and the natural tuning hook. |
+| Frequency conversion | `rack.ts:103-105` | `midiToFreq(note) = 440 * 2 ** ((note - 69) / 12)`: the equal-temperament conversion and the natural tuning hook. Call sites: `rack.ts:1175` (retune), `:1233` (spawn freq), `:1236` (spawn glideFrom). Exported from `sc-core/src/index.ts:77`, so a tuned version changes a public API. |
+| Glide start note | `voice-manager.ts:39` (`glideFrom?: number`), `rack.ts:1236` | `VoiceIntent.glideFrom` is a MIDI note number, not Hz; it is converted to Hz only at spawn. Tuning must cover it too. |
 | Spawn controls | `rack.ts:1221-1240` (`#spawnParams`) | Sets `freq: midiToFreq(note)`, `glide`, `glideFrom: midiToFreq(glideFrom)`, `bend: this.#bend` (line 1237), `mod`. Bend is copied from the rack global at spawn time. |
 | Retune path | `rack.ts:1143-1146` (comment), `rack.ts:1175` | A legato retune is a per-node `/n_set freq` on `intent.nodeId`. A knob change is a coalesced group `/n_set`. Per-voice `/n_set` for pitch therefore already exists. |
 | Reserved controls | `sc-core/src/engines/catalog.ts:33` (`RESERVED_CONTROLS`) | `freq gate amp bend mod out pan buf tableBase numTables glide glideFrom`. A new per-note control must be added here or use another name. |
-| Generated preamble | `sc-core/src/engines/synthdefs.ts:107` (controls list), `:146` (`GLIDE_LAG`), `:150` (`freq` declaration), `:169` (`bendRange`) | `freq` is lagged, and bodies apply `bend` on top (`bend * bendRange`). `bendRange` is per engine; the engines that set it use 2 semitones (`catalog.ts:216`, `:288`, `:360`). |
+| Generated preamble | `sc-core/src/engines/synthdefs.ts:107` (controls list), `:146` (`GLIDE_LAG`), `:150` (`freq` declaration), `:169` (`bendRange`) | `freq` is lagged, and bodies apply `bend` on top (`bend * bendRange`). `bendRange` is per engine; `catalog.ts` has 8 `bendRange` entries. The three cited (`:216`, `:288`, `:360`) are 2 semitones; the other five were not checked. |
 | Bend use in bodies | `sc-core/src/engines/defs/subtractive.ts:14`, `defs/additive.ts:27`, `defs/physical.ts:42,63,87`, `defs/granular.ts:37` | Each body computes `freq * (bend * bendRange).midiratio`. A per-voice bend needs the same expression reading a per-voice control. |
 | Electron MIDI permission | `app/src/main/permissions.ts:36-43` | `BlockMidiByDefault` switch so plain `midi` is granted without SysEx. MPE needs no extra permission. |
 | MCP note input | `packages/mcp/src/synth-tools.ts:50-55` (`phraseNote`) | Notes are a name or an integer 0..127. No channel or cents field. |
-| MCP live note | `synth-tools.ts:89` | `note: noteNumber(input.note)`, then the rack's `noteOn`. |
-| MCP key release | `synth-tools.ts:555-558` | Releases with `noteOff` on `LIVE_SOURCE`. |
+| MCP phrase note | `synth-tools.ts:89` (`phraseFrom`) | `note: noteNumber(input.note)` for phrase notes (the `playNotes` path), not the live path. |
+| MCP live note | `synth-tools.ts:548-552` | `backend.engine({op:'noteOn', note, velocity, source: LIVE_SOURCE})` (`LIVE_SOURCE = 'mcp'`, line 202). |
+| MCP key release | `synth-tools.ts:571` | The normal release: `noteOff` on `LIVE_SOURCE`. `:537` is `releaseSource`, and `:555-558` is the rollback when a press fails partway. |
 
 ## Primary-source facts
 
