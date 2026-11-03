@@ -13,15 +13,17 @@ an exported file from Electron into Logic Pro.
 
 ## Answer (short)
 
-- **Looper recording is feasible with core UGens** (`RecordBuf`, `PlayBuf`), with the buffer
-  taken from the session's `BufnumAllocator` view. Bar quantisation is a scheduling problem, not a
+- **Looper recording is feasible with core UGens** (`RecordBuf`, `PlayBuf`, both in the core
+  `DelayUGens.scx`, verified by string match in the install's plugin dir; not yet loaded on a server),
+  with the buffer taken from the session's `BufnumAllocator` view. Bar quantisation is a scheduling problem, not a
   UGen problem: start the record synth (or flip its `run` control) with a timetagged bundle at the
   bar time, inside the 50 ms scheduler lookahead. The clock's bar is already defined (`BEATS_PER_BAR = 4`).
 - **Capture point is a real decision.** The only existing tap is post-limiter (`Session.record`
   via the root-tail recorder). Pre-effects capture means the looper taps a bus before `usyn-master`;
   the repo has no per-engine insert chain to tap, so "pre-effects" here means "pre-master".
 - **Overdub is one `RecordBuf` with `preLevel`/`recLevel`.** Undo needs a second buffer per loop
-  (ping-pong), so memory doubles. Memory, not bufnums, is the real limit (768 bufnums are available).
+  (ping-pong), so memory doubles. Memory, not bufnums, is the real limit (768 bufnums are available;
+  ping-pong takes two per loop).
 - **WAV export: no writer exists in the repo.** `audio/wav.ts` is a reader only. Two paths:
   Node-side render via `/b_getn` plus a hand-written 44-byte header, or scsynth `DiskOut` into
   `<audioDir>/recordings` followed by a Node copy out (the `importSample` pattern in reverse).
@@ -48,7 +50,10 @@ an exported file from Electron into Logic Pro.
 | Tree placement | `packages/sc-core/src/server/layout.ts:17` | Recorder sits at root tail, after `usyn-master`, so recordings carry the post-limiter mix. |
 | Master chain | `bootstrap.ts:385-392` | `usyn-master` does `In.ar(0)`, volume, `Limiter.ar(sig, 0.99)`, `ReplaceOut.ar(0, sig)`. |
 | Engine output | `engines/defs/additive.ts:41`, `defs/fm.ts:47`, `defs/granular.ts:45`; `engines/synthdefs.ts:74` | Voices write `OffsetOut.ar(out, …)` with `out` defaulting to 0. No per-engine insert effect chain was found. |
-| Scope tap precedent | `layout.ts:12-13` (`SCOPE_TAP_NODE = 999_990_100`) | A node placed after master, freed by CmdPeriod, rebuilt on the tree. The model for any new tap. |
+| Scope tap precedent | `layout.ts:30` (`SCOPE_TAP_NODE = 999_990_100`, doc comment 25-29) | A node placed after master, freed by CmdPeriod, rebuilt on the tree. The model for any new tap. |
+| Constant node ids | `layout.ts:3-22` (header comment), `ENGINES_GROUP` at `:23` | Engine nodes live in constant groups so Node can `/s_new` and `/n_set` without sclang. A looper's record node needs a constant id here too (CLAUDE.md, "Engine nodes go in the constant groups"). |
+| Recorder filename | `session.ts:574-575` | Recording name is sanitised with `replace(/[^\w.-]/g, '_')` and forced to `.wav`. Any export or looper file name must reuse this rule. |
+| Recorder UGen | `/Applications/SuperCollider.app/Contents/Resources/SCClassLibrary/Common/Control/Recorder.sc:132` | `DiskOut.ar` is built inside `prepareForRecord` (:105-135), and `Synth.tail` is at `prRecord` :141. Its disk `Buffer` is allocated in sclang (0-255), not Node's range. |
 | Live recording duration | `session.ts:576, 584` | Cap of 60 s, plus a 15 s reply timeout. |
 
 ### Buffers and bufnums
@@ -86,8 +91,8 @@ an exported file from Electron into Logic Pro.
 
 | Seam | Location | Rule |
 |---|---|---|
-| Import drop | `packages/app/src/renderer/src/components/SampleDropZone.tsx:11, 34, 88, 103` | Renderer reads `dataTransfer.files`, calls `usyn.pathForFile(file)` (`webUtils.getPathForFile`) inside the drop event. |
-| IPC contract | `packages/app/src/shared/ipc-contract.ts:336` | `pathForFile` is a contract entry. |
+| Import drop | `packages/app/src/renderer/src/components/SampleDropZone.tsx:11, 34, 88, 95, 103, 109` | Renderer reads `dataTransfer.files` (`droppedFile` at :103), calls `usyn.pathForFile(file)` (:109) inside the drop event. |
+| IPC contract | `packages/app/src/shared/ipc-contract.ts:337` | `pathForFile` is a bridge entry (`UsynBridge`, :337). The preload implements it at `packages/app/src/preload/bridge.ts:41` as `webUtils.getPathForFile`. |
 | Preload allowlist | `packages/app/src/main/ipc.test.ts:122` | Every IPC channel must appear in the preload's `IPC_CHANNELS`, and the test checks that none are unhandled or unreachable. |
 | Window security | `packages/app/src/main/index.ts:55-58` | `contextIsolation: true`, `sandbox: false`, preload at `../preload/index.mjs`. |
 | Electron pin | `packages/app/package.json:23` | `"electron": "44.0.0"`. npm `electron` latest is `45.2.1`; `44.10.2` is the newest 44.x. |
@@ -104,8 +109,10 @@ Any looper or export tool would follow this shape. Stdout is the MCP transport, 
 - **RecordBuf** (`/Applications/SuperCollider.app/Contents/Resources/HelpSource/Classes/RecordBuf.schelp`):
   `bufnum`, `offset`, `recLevel`, `preLevel`, `run`, `loop`, `trigger` (jumps to the start),
   `doneAction`. Overwrite is `preLevel 0, recLevel 1`; overdub is both 1.
-- **PlayBuf** is the matching reader. `PlayBuf` and `RecordBuf` are part of SuperCollider's
-  buffer UGens. Which core `.scx` binary defines them is **unverified** (see below).
+- **PlayBuf** is the matching reader. `RecordBuf`, `PlayBuf` and `BufWr` all appear as names in the
+  core `DelayUGens.scx` (and `DelayUGens_supernova.scx`) in the install's plugin dir. `DiskOut` is in
+  core `DiskIO_UGens.scx`. The earlier note that they were not in `IOUGens.scx` was right, but the
+  search had missed `DelayUGens.scx`. Not loaded on a server (no boot allowed), so this is a string match.
 - **Option A: record synth per loop pass.** A `RecordBuf` synth starts on a bar bundle and frees
   itself at `doneAction: 2`. Simple. The buffer survives CmdPeriod, but the synth is freed by it,
   so a CmdPeriod from eval'd code (`/usyn/cmdperiod`) stops the looper unless it is re-armed.
@@ -126,9 +133,9 @@ Any looper or export tool would follow this shape. Stdout is the MCP transport, 
   shared bus, or a bus sum into 0. The repo does not define such a bus today. This is a seam change
   in `layout.ts`, `rack.ts` (`out` control, `synthdefs.ts:74`) and `bootstrap.ts` (master).
 - **"Effects" in the repo** means only the master chain (volume, limiter, meters). Per-engine
-  insert effects were not found. The `physical` engine matched a grep for "effect/delay" in
-  `defs/physical.ts`; it was not inspected here (unverified). So "pre-effects" and "pre-master"
-  are the same tap today.
+  insert effects were not found. The `physical` engine's grep hit in `defs/physical.ts` is a
+  delay line inside the physical-model voice (the comments at lines 16-38 describe it), not an
+  insert effect. So "pre-effects" and "pre-master" are the same tap today.
 
 ### 3. Overdub and undo cost
 
@@ -140,7 +147,8 @@ Any looper or export tool would follow this shape. Stdout is the MCP transport, 
 - **Sizing** (arithmetic, not measured): 48 kHz float32 is 192 kB/s per channel. A 2 s bar in
   stereo is 768 kB. An 8-bar loop at 120 BPM (16 s) is about 6.1 MB stereo, or 12.3 MB with
   ping-pong. Sample rate and channel count vary by the device, so these numbers are indicative.
-- **Bufnums are not the limit.** A loop is one bufnum, so 768 bufnums cover hundreds of loops.
+- **Bufnums are not the limit.** A loop buffer is one bufnum (multi-channel is still one bufnum),
+  so ping-pong takes two. 768 bufnums cover a few hundred loops.
   The real limit is memory and scsynth's buffer allocation time. Any `/b_alloc` goes through
   `bufferCommand` (sc-server.ts:199) and waits for `/done`.
 - **Freeing**: give a bufnum back only after `/done` for its `/b_free`. Undo that drops a buffer
@@ -191,13 +199,41 @@ No SMF writer exists in the repo. Verified npm facts:
   the main process, so the renderer's `dragstart` must send an IPC message, and main calls
   `startDrag` with the exported file's path. The IPC channel must go in the preload allowlist
   (ipc.test.ts:122 checks this).
-- **Icon**: the docs page was read for `file` and `files`. Whether `icon` is required on the
-  current Electron (44.0.0 is pinned) was not confirmed from the page text checked (unverified).
+- **Icon (verified 2026-11-03 against the docs page)**: `item.icon` is a `NativeImage | string` and
+  "must be non-empty on macOS". So a drag-out on this app must pass a non-empty icon. The docs do
+  not say the icon is required on other platforms. This is a real design requirement, not optional.
 - **Logic Pro acceptance**: whether Logic accepts an OS drag of a `.wav` or `.mid` from another
   app into the arrange area is **unverified**. There is no source here for Logic's behaviour, and
   it needs a manual check on a machine with Logic installed.
 - **Path safety**: the exported file must be outside the audio dir (see option 4), so Logic and
   the drag source never see scsynth's dir. Logic reads the copied file only.
+
+## Seams the first pass missed
+
+- **CmdPeriod and queued bundles.** A looper's bar-start bundle is timetagged and cannot be recalled
+  (CLAUDE.md, scheduler.ts:22). Stop the looper's clock-driven start before any CmdPeriod is sent,
+  the same way the arp is stopped (`instrument-host.ts`, Panic). Otherwise a bar bundle can land
+  after the `/clearSched` and the tree rebuild.
+- **Stopping a looper is not a recall.** Option B's `run`/`trigger` change is a bundle too. Stop and
+  reverse decisions must be timetagged at or after the bundle's start, never sent at once (CLAUDE.md,
+  "a release or steal of a voice still pending ... is scheduled at or after its start").
+- **Node ids.** The looper's record and play nodes need constant ids in `layout.ts` (a new child
+  group, or a `ENGINES`-style constant group) and ids from `allocators.ts`. They must not be
+  ad-hoc or sclang's (CLAUDE.md, "Engine nodes go in the constant groups").
+- **Bufnum ownership on rack detach.** Loop buffers come from a `view()` of the session's
+  `BufnumAllocator`, owned by the rack generation. A rack that detaches from a running scsynth frees
+  every block it holds (CLAUDE.md, README Architecture notes). Undo's dropped buffers and the loop
+  buffers must follow the `/done`-before-reuse rule on that path too.
+- **OSC handlers.** Any new sclang OSCdef for looper control must be `.permanent_(true)`, or CmdPeriod
+  silently kills it (CLAUDE.md, bootstrap.ts).
+- **Export name rule.** `Session.record` sanitises names (session.ts:574-575). An export path must use
+  the same rule, and must not write outside `<audioDir>/recordings`.
+- **MCP surface.** `sc_record` (tools.ts:148-188) is the only record tool. Looper and export tools
+  would need app-vs-headless handling per call (`backend-manager.ts`, CLAUDE.md "MCP dogfooding"). A
+  headless server boots SC only for the allowed tools.
+- **Pre-master tap needs no def change.** Voices already write `out` as a control, default 0
+  (`synthdefs.ts:74`). A private bus only needs the rack to pass a different `out`, plus a
+  layout node placed before `usyn-master`. The defs themselves stay unchanged.
 
 ## Open decisions for the pillar grill
 
@@ -218,17 +254,16 @@ No SMF writer exists in the repo. Verified npm facts:
    that reads and writes. Confirm the repo's dependency policy first.
 8. **Tick resolution (PPQ)** for SMF output, aligned to the clock's step grid.
 9. **Electron pin.** Stay on 44.0.0 for `startDrag`, or move with the newest 44.x (44.10.2)?
-   The latest on npm is 45.2.1. Upgrade is a separate decision.
+   The latest on npm is 45.2.1. Upgrade is a separate decision. Drag-out also needs a non-empty
+   `icon` on macOS (see section 6).
 10. **Logic drag acceptance.** Needs a manual test on a machine with Logic Pro before the design
     commits to drag-out.
 
 ## Unverified
 
-- **Which core `.scx` defines `RecordBuf`, `BufWr` and `PlayBuf`.** The plugin dir
-  (`/Applications/SuperCollider.app/Contents/Resources/plugins`) lists `IOUGens.scx`,
-  `DiskIO_UGens.scx`, `DelayUGens.scx`, `DemandUGens.scx`. A `strings` check did not find these
-  names in `IOUGens.scx`, and there is no `BufUGens.scx`. The core-plugin rule (CLAUDE.md, "core
-  UGens only") needs a check on a headless instance, which was not run here per the no-boot rule.
+- **Which core `.scx` defines `RecordBuf`, `BufWr` and `PlayBuf`: resolved by string match.** They are
+  in `DelayUGens.scx` (core plugin dir, no `BufUGens.scx` exists). A load test on a headless server
+  would be stronger, but per the no-boot rule it was not run.
 - **Default recorder header and sample format.** `ServerOptions.sc` was not found in the SC class
   library checked. The only default seen is for iPhone (`recSampleFormat = "int16"`,
   `iPhonePlatform.sc:20`). The desktop default is unverified.
@@ -236,10 +271,12 @@ No SMF writer exists in the repo. Verified npm facts:
   (CLAUDE.md). Not measured.
 - **`/b_getn` range limits.** Maximum samples per message and round-trip cost for a long loop
   were not measured.
-- **The `physical` engine's effect.** A grep matched "effect/delay" in `defs/physical.ts`; it was
-  not inspected, so per-engine insert effects are not ruled out for that one engine.
+- **The `physical` engine's effect.** The grep hit was a delay line in the physical-model voice
+  (defs/physical.ts comments, lines 16-38), not an insert. Per-engine inserts are still not
+  ruled out for the other engines by a full read of every def.
 - **Logic Pro drag acceptance** (option 6): no source, needs a manual check.
-- **`startDrag` `icon` requirement** on Electron 44.0.0: not confirmed from the docs page text.
+- **`startDrag` `icon`:** resolved. The docs require a non-empty icon on macOS (see section 6). Not
+  tested on Electron 44.0.0 itself.
 - **PPQ choice and clock step grid**: `perform/` was not read in full.
 - **Recorder timing**: the 60 s cap and 15 s timeout are repo values (session.ts:576, 584); their
   behaviour under load was not tested.
