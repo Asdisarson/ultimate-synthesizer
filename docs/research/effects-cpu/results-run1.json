@@ -1,0 +1,320 @@
+{
+  "machine": "Apple M2 Pro",
+  "device": "BlackHole 16ch",
+  "sampleRate": 47999.99999761472,
+  "blockSize": 64,
+  "defs": {
+    "drive": {
+      "defBytes": 389,
+      "name": "probe_drive",
+      "one": {
+        "avg": 0.52,
+        "peak": 1.49,
+        "sampleRate": 48000.000002498535,
+        "nominalRate": 48000,
+        "synths": 3
+      },
+      "seven": {
+        "avg": 1.06,
+        "peak": 1.39,
+        "sampleRate": 47999.99999677528,
+        "nominalRate": 48000,
+        "synths": 9
+      }
+    },
+    "eq3": {
+      "defBytes": 493,
+      "name": "probe_eq3",
+      "one": {
+        "avg": 0.65,
+        "peak": 1.76,
+        "sampleRate": 47999.99999688663,
+        "nominalRate": 48000,
+        "synths": 3
+      },
+      "seven": {
+        "avg": 2.44,
+        "peak": 2.8,
+        "sampleRate": 47999.99999995362,
+        "nominalRate": 48000,
+        "synths": 9
+      }
+    },
+    "compressor": {
+      "defBytes": 328,
+      "name": "probe_comp",
+      "one": {
+        "avg": 0.5,
+        "peak": 0.82,
+        "sampleRate": 47999.99999995639,
+        "nominalRate": 48000,
+        "synths": 3
+      },
+      "seven": {
+        "avg": 1.32,
+        "peak": 1.54,
+        "sampleRate": 48000.000002982626,
+        "nominalRate": 48000,
+        "synths": 9
+      }
+    },
+    "chorus": {
+      "defBytes": 592,
+      "name": "probe_chorus",
+      "one": {
+        "avg": 0.6,
+        "peak": 7.97,
+        "sampleRate": 48000.00000296538,
+        "nominalRate": 48000,
+        "synths": 3
+      },
+      "seven": {
+        "avg": 1.7,
+        "peak": 2.52,
+        "sampleRate": 47999.99999693399,
+        "nominalRate": 48000,
+        "synths": 9
+      }
+    },
+    "bitcrusher": {
+      "defBytes": 351,
+      "name": "probe_crush",
+      "one": {
+        "avg": 0.54,
+        "peak": 0.85,
+        "sampleRate": 47999.99999994474,
+        "nominalRate": 48000,
+        "synths": 3
+      },
+      "seven": {
+        "avg": 1.05,
+        "peak": 1.31,
+        "sampleRate": 48000.00000005402,
+        "nominalRate": 48000,
+        "synths": 9
+      }
+    },
+    "phaser": {
+      "defBytes": 926,
+      "name": "probe_phaser",
+      "one": {
+        "avg": 1.14,
+        "peak": 5.29,
+        "sampleRate": 48000.000002938854,
+        "nominalRate": 48000,
+        "synths": 3
+      },
+      "seven": {
+        "avg": 5.63,
+        "peak": 6.71,
+        "sampleRate": 48000.000003048095,
+        "nominalRate": 48000,
+        "synths": 9
+      }
+    },
+    "autofilter": {
+      "defBytes": 398,
+      "name": "probe_autofilt",
+      "one": {
+        "avg": 0.55,
+        "peak": 1.6,
+        "sampleRate": 47999.99999701541,
+        "nominalRate": 48000,
+        "synths": 3
+      },
+      "seven": {
+        "avg": 1.55,
+        "peak": 1.79,
+        "sampleRate": 47999.999996993065,
+        "nominalRate": 48000,
+        "synths": 9
+      }
+    },
+    "tape": {
+      "defBytes": 636,
+      "name": "probe_tape",
+      "one": {
+        "avg": 0.68,
+        "peak": 0.87,
+        "sampleRate": 48000.000000003056,
+        "nominalRate": 48000,
+        "synths": 3
+      },
+      "seven": {
+        "avg": 2.28,
+        "peak": 2.73,
+        "sampleRate": 47999.999999980966,
+        "nominalRate": 48000,
+        "synths": 9
+      }
+    },
+    "gate": {
+      "defBytes": 328,
+      "name": "probe_gate",
+      "one": {
+        "avg": 0.55,
+        "peak": 0.85,
+        "sampleRate": 48000.00000299668,
+        "nominalRate": 48000,
+        "synths": 3
+      },
+      "seven": {
+        "avg": 1.33,
+        "peak": 1.7,
+        "sampleRate": 48000.0000029746,
+        "nominalRate": 48000,
+        "synths": 9
+      }
+    },
+    "freeverb": {
+      "defBytes": 231,
+      "name": "probe_freeverb",
+      "one": {
+        "avg": 1.21,
+        "peak": 1.88,
+        "sampleRate": 47999.99999694174,
+        "nominalRate": 48000,
+        "synths": 3
+      },
+      "seven": {
+        "avg": 6.04,
+        "peak": 9.53,
+        "sampleRate": 47999.99999705086,
+        "nominalRate": 48000,
+        "synths": 9
+      }
+    },
+    "gverb": {
+      "defBytes": 362,
+      "name": "probe_gverb",
+      "one": {
+        "avg": 1.41,
+        "peak": 2.91,
+        "sampleRate": 48000.000000060936,
+        "nominalRate": 48000,
+        "synths": 3
+      },
+      "seven": {
+        "avg": 8.02,
+        "peak": 10.61,
+        "sampleRate": 48000.0000000388,
+        "nominalRate": 48000,
+        "synths": 9
+      }
+    },
+    "pingpong": {
+      "defBytes": 417,
+      "name": "probe_pingpong",
+      "one": {
+        "avg": 0.56,
+        "peak": 0.86,
+        "sampleRate": 48000.00000305459,
+        "nominalRate": 48000,
+        "synths": 3
+      },
+      "seven": {
+        "avg": 1.63,
+        "peak": 2.11,
+        "sampleRate": 48000.00000303246,
+        "nominalRate": 48000,
+        "synths": 9
+      }
+    },
+    "lfo": {
+      "defBytes": 159,
+      "name": "probe_lfo",
+      "one": {
+        "avg": 0.42,
+        "peak": 0.6,
+        "sampleRate": 47999.99999699913,
+        "nominalRate": 48000,
+        "synths": 3
+      },
+      "seven": {
+        "avg": 0.43,
+        "peak": 0.65,
+        "sampleRate": 48000.000000009095,
+        "nominalRate": 48000,
+        "synths": 9
+      }
+    },
+    "envfollow": {
+      "defBytes": 239,
+      "name": "probe_env",
+      "one": {
+        "avg": 0.51,
+        "peak": 0.6,
+        "sampleRate": 47999.9999999872,
+        "nominalRate": 48000,
+        "synths": 3
+      },
+      "seven": {
+        "avg": 1.06,
+        "peak": 1.48,
+        "sampleRate": 48000.00000300286,
+        "nominalRate": 48000,
+        "synths": 9
+      }
+    }
+  },
+  "baseline": {
+    "avg": 0.4,
+    "peak": 0.6,
+    "sampleRate": 47999.999998990854,
+    "nominalRate": 48000,
+    "synths": 2
+  },
+  "gvernSpike": [
+    {
+      "instances": 1,
+      "trial": 0,
+      "peakCpu": 2.06,
+      "avgCpu": 1.18
+    },
+    {
+      "instances": 1,
+      "trial": 1,
+      "peakCpu": 2.13,
+      "avgCpu": 1.45
+    },
+    {
+      "instances": 1,
+      "trial": 2,
+      "peakCpu": 2.09,
+      "avgCpu": 1.3
+    },
+    {
+      "instances": 7,
+      "trial": 0,
+      "peakCpu": 10.77,
+      "avgCpu": 7.93
+    },
+    {
+      "instances": 7,
+      "trial": 1,
+      "peakCpu": 10.12,
+      "avgCpu": 8.03
+    },
+    {
+      "instances": 7,
+      "trial": 2,
+      "peakCpu": 9.22,
+      "avgCpu": 7.95
+    }
+  ],
+  "worst": {
+    "heaviestInserts": [
+      "phaser",
+      "eq3",
+      "tape",
+      "chorus"
+    ],
+    "instances": 33,
+    "avg": 12.5,
+    "peak": 16.65,
+    "sampleRate": 47999.99999994342,
+    "nominalRate": 48000,
+    "synths": 34
+  },
+  "nominalSampleRate": 48000
+}
