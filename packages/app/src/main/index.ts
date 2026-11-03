@@ -1,9 +1,11 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { listAudioOutputs } from '@usyn/sc-core'
 import { app, BrowserWindow, dialog, session } from 'electron'
 import { claimInstance, resolveAppEnv } from './app-paths.js'
 import { ControlServer } from './control-server.js'
 import { openEngineStore, reportStorageTo } from './engine-store-open.js'
+import { fileAudioOutputs } from './fake-audio-outputs.js'
 import { InstrumentHost } from './instrument-host.js'
 import { type RendererNotes, recoverWhenRendererGone, registerIpc } from './ipc.js'
 import { installPermissionHandlers, MIDI_WITHOUT_SYSEX_SWITCH } from './permissions.js'
@@ -129,6 +131,17 @@ if (!singleInstance) {
       audioDir: appEnv.audioDir,
       store,
       storage,
+      // #65: the pinned output, read at each boot (null: the system default),
+      // and the machine's outputs for the picker and the watch while booted.
+      audioOutput: () => settings?.get().audioOutput ?? null,
+      // A hermetic smoke's default-mode boots go to its test device (BlackHole 16ch, 65.7).
+      testAudioDevice: appEnv.testAudioDevice,
+      // A hermetic instance may list a file's outputs instead (the app smoke's seam).
+      audioDevices: {
+        list: appEnv.audioOutputsFile
+          ? fileAudioOutputs(appEnv.audioOutputsFile)
+          : () => listAudioOutputs(),
+      },
     })
     const pickSampleFile = samplePicker(
       {
@@ -142,6 +155,8 @@ if (!singleInstance) {
     createWindow()
     if (autoBootEnabled(settings.get())) {
       // The host reports "booting" at once, and a failed boot lands in the post window.
+      // A pinned output that is missing raises the window's prompt and boots
+      // nothing: auto-boot waits on it (65.5).
       host.boot().catch((err: unknown) => {
         console.error(`[usyn] auto-boot failed: ${err instanceof Error ? err.message : err}`)
       })

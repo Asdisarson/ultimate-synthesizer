@@ -95,6 +95,10 @@ Where things are:
 - **Electron grants `midi` only, never `midiSysex`** (`main/permissions.ts`). Main needs
   `--disable-features=BlockMidiByDefault` for that: with the feature on, plain MIDI is
   requested as `midiSysex`.
+- **Every test and smoke that boots SC runs on BlackHole 16ch (pinned); a guard fails any
+  other device, with no opt-in.**
+  No fallback: without BlackHole 16ch (`brew install blackhole-16ch`) a run fails fast. A
+  scsynth a test starts by hand passes `-H BlackHole 16ch` itself (#65, 65.7; Commands).
 - **scsynth's files live in the audio dir only** (`<support dir>/audio/`, scsynth `-P`):
   any local user can write any bytes there through scsynth's open port, so never put code
   or config in it, and copy a file in before scsynth reads it (samples, incl. SC's bundled
@@ -119,6 +123,14 @@ Where things are:
   already answering on the port (another session's) and boots again. The bootstrap boots
   its own scsynth without it and reports `/usyn/bootfailed` if that one ends first; the
   session leases its scsynth port (`server/port-lease.ts`) so sessions never share one (#39).
+- scsynth's input side is a zero-input **donor** device (default mode: `-H "<donor>" ""`, the
+  output is macOS's default by HAL id; a unique BlackHole is the last-resort donor, none at
+  all boots degraded with a loud warning) or the pinned single device (`opts.device`), **never
+  the default input** (= the mic: a Bluetooth headset drops to 24 kHz call mode). Never chain
+  `opts.inDevice = opts.outDevice = x` (a setter returns its receiver). Never pass a
+  duplicated device name to `-H` (a headset's input and output twins share one). Device
+  names assigned into options are shell-escaped (`\ " $` and backtick); comparisons use the
+  raw names (`lang/bootstrap.ts` `buildDeviceBlock`, #65).
 - Port leases: `~/Library/Caches/ultimate-synthesizer/port-leases`, one dir for every
   session of the user, never moved by `USYN_APP_SUPPORT_DIR`, `TMPDIR` or `HOME` (#40). Tests
   get their own (`tests/setup/test-port-lease-dir.ts`).
@@ -131,6 +143,19 @@ Where things are:
 - `npm test` — unit suite, CI-safe, no SC
 - `npm run test:integration` — REAL SC: boots, makes sound briefly, records. Run before
   claiming any audio-path change works.
+  Its device (`tests/setup/audio-device.ts`, #65): every session boots on BlackHole 16ch
+  (`brew install blackhole-16ch`); without it the run fails fast, listing the outputs (no
+  fallback). The device guard there fails a test that creates a session on anything else, and
+  the rate guard fails one whose sessions report a `stalled` or `rateChanged` `audioDevice`
+  event ("audio device changed or stalled"); `degraded` doesn't. The live default-output boot
+  and the output-only pin (built-in speakers) are skipped: there is no opt-in (10-26).
+- `USYN_TEST_AUDIO_DEVICE` is **test-only, never set in production** (the user's `.mcp.json`
+  doesn't set it): the integration setup sets it for sessions given no `outputDevice`; the smokes
+  give it to the headless MCP server (`packages/mcp/src/headless.ts`, which then pins it instead
+  of the default output; honoured only with `USYN_APP_SUPPORT_DIR`, `paths.ts` `testAudioDeviceFrom`) and to hermetic app instances (`app-paths.ts`, honoured only with
+  `USYN_APP_SUPPORT_DIR`: a default-mode boot goes to it). `scripts/lib/test-audio-device.mjs`
+  holds the smokes' BlackHole check, the `settings.json` pin every `app-instance.mjs` launch
+  writes, and the device guard (every scsynth under the run's dir has `-H BlackHole 16ch`).
 - `npm run smoke` — MCP e2e (build first: `npm run build`)
 - `npm run smoke:app` — app e2e over CDP (build first); driving the app by hand: the `run-app`
   skill (`.claude/skills/run-app/SKILL.md`)

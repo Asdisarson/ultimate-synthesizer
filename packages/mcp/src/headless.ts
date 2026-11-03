@@ -18,7 +18,7 @@ import {
   performParamsSchema,
 } from '@usyn/sc-core/protocol'
 import type { Backend, EngineBackend } from './backend.js'
-import type { McpPaths } from './paths.js'
+import { type McpPaths, testAudioDeviceFrom } from './paths.js'
 import { rackStateSource, untilPlayable } from './playable.js'
 
 /** Wraps a private ScSession when no app is running. Own run dir — the app's
@@ -152,7 +152,19 @@ export class HeadlessManager implements EngineBackend {
     if (crashed) await crashed.dispose().catch(() => {})
     if (!this.#creating) {
       const { headlessRunDir, audioDir, stateDir } = this.paths
-      this.#creating = ScSession.create({ runDir: headlessRunDir, audioDir, stateDir })
+      // 65.6: macOS's default output (scsynth follows it by HAL id, its input
+      // side a device without inputs, never the mic). Headless never reads
+      // settings or follows changes. TEST RUNS ONLY (65.7): a hermetic run
+      // (USYN_APP_SUPPORT_DIR) given USYN_TEST_AUDIO_DEVICE (BlackHole 16ch)
+      // pins it; production sets neither (testAudioDeviceFrom). Otherwise:
+      // null, explicitly. A device that won't start rejects with
+      // ScDeviceError, which the tools return through fail().
+      this.#creating = ScSession.create({
+        runDir: headlessRunDir,
+        audioDir,
+        stateDir,
+        outputDevice: testAudioDeviceFrom(process.env),
+      })
         .then((session) => {
           this.#session = session
           this.#current?.rack.attach(session)

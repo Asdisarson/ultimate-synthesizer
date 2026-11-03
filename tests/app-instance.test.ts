@@ -87,7 +87,7 @@ const dir = process.env.USYN_APP_SUPPORT_DIR
 mkdirSync(join(dir, 'electron'), { recursive: true })
 mkdirSync(join(dir, 'run'), { recursive: true })
 writeFileSync(join(dir, 'electron/DevToolsActivePort'), '45678\\n/devtools/browser/fake\\n')
-writeFileSync(join(dir, 'run/control.json'), JSON.stringify({ pid: process.pid, port: 1, token: 'fake-token', startedAt: '', version: 1, noAutoboot: process.env.USYN_NO_AUTOBOOT ?? null, args: process.argv.slice(2) }))
+writeFileSync(join(dir, 'run/control.json'), JSON.stringify({ pid: process.pid, port: 1, token: 'fake-token', startedAt: '', version: 1, noAutoboot: process.env.USYN_NO_AUTOBOOT ?? null, testAudioDevice: process.env.USYN_TEST_AUDIO_DEVICE ?? null, args: process.argv.slice(2) }))
 process.on('SIGTERM', () => process.exit(0))
 setInterval(() => {}, 1000)
 `,
@@ -343,6 +343,7 @@ describe('launchInstance', () => {
     await expect(launch).rejects.toThrow(`already holds a live app instance (pid ${app.pid}`)
     expect(await readFile(portFile, 'utf8')).toBe('12345\n')
     expect(existsSync(marker)).toBe(false)
+    expect(existsSync(join(supportDir, 'settings.json'))).toBe(false)
     expect(alive(app.pid as number)).toBe(true)
   })
 
@@ -365,6 +366,32 @@ describe('launchInstance', () => {
     expect(lock.pid).toBe(instance.pid)
     expect(lock.noAutoboot).toBe('1')
     expect(lock.args).toEqual(['--remote-debugging-port=0'])
+    // #65, 65.7: SC on BlackHole 16ch, pinned in settings.json and for default-mode boots.
+    expect(lock.testAudioDevice).toBe('BlackHole 16ch')
+    expect(JSON.parse(await readFile(join(supportDir, 'settings.json'), 'utf8'))).toEqual({
+      version: 1,
+      audioOutput: 'BlackHole 16ch',
+    })
+  })
+
+  it('pins settings.json to BlackHole 16ch on a relaunch, keeping the settings already there', async () => {
+    await mkdir(supportDir, { recursive: true })
+    const settingsFile = join(supportDir, 'settings.json')
+    await writeFile(
+      settingsFile,
+      JSON.stringify({ version: 1, qwertyOctave: 6, audioOutput: null }),
+    )
+    const instance = await launchInstance({
+      supportDir,
+      executable: process.execPath,
+      appDir: await fakeElectron(),
+    })
+    spawned.push(instance.child)
+    expect(JSON.parse(await readFile(settingsFile, 'utf8'))).toEqual({
+      version: 1,
+      qwertyOctave: 6,
+      audioOutput: 'BlackHole 16ch',
+    })
   })
 
   it('reports an instance that quits during launch (e.g. it lost the single-instance lock)', async () => {

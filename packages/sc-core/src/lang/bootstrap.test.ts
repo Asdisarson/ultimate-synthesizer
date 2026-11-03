@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ENGINES_GROUP, engineGroupIds } from '../server/layout.js'
-import { buildBootstrap, buildSclangConf } from './bootstrap.js'
+import { buildBootstrap, buildDeviceBlock, buildSclangConf } from './bootstrap.js'
 import { EVAL_REPLY_STATUS, escapeScString } from './eval-protocol.js'
 
 /** The body of an `~name = { … };` assignment in the generated bootstrap. */
@@ -24,6 +24,7 @@ describe('buildBootstrap', () => {
     evalFilePath: '/tmp/usyn run/eval.scd',
     restrictedDir: '/tmp/usyn support/audio',
     ugenPluginsDir: '/Applications/SuperCollider.app/Contents/Resources/plugins',
+    outputDevice: 'Test Out',
   })
 
   it('injects the node port, scsynth port, and channel count', () => {
@@ -67,6 +68,8 @@ describe('buildBootstrap', () => {
       '/usyn/serverdied',
       '/usyn/bootfailed',
       '/usyn/scsynthpid',
+      '/usyn/nodevice',
+      '/usyn/degraded',
     ]) {
       expect(code).toContain(`'${address}'`)
     }
@@ -74,8 +77,8 @@ describe('buildBootstrap', () => {
 
   it('sends the token as the first argument of every reply to Node', () => {
     const sends = code.match(/nodeAddr\.sendMsg\([^\n]*/g) ?? []
-    // scsynthpid, ready, bootfailed, master, cmdperiod, recstarted, recdone, serverdied, and eval's ok / error / syntax-error replies
-    expect(sends).toHaveLength(11)
+    // degraded, nodevice, scsynthpid, ready, bootfailed, master, cmdperiod, recstarted, recdone, serverdied, and eval's ok / error / syntax-error replies
+    expect(sends).toHaveLength(13)
     for (const send of sends) {
       expect(send).toMatch(/^nodeAddr\.sendMsg\('\/usyn\/[a-z]+', token[,)]/)
     }
@@ -184,6 +187,7 @@ describe('buildBootstrap', () => {
       evalFilePath: '/tmp/eval.scd',
       restrictedDir: '/tmp/audio',
       ugenPluginsDir: '/tmp/plugins',
+      outputDevice: 'Test Out',
     })
     expect(tricky).toContain('var token = "quote\\"back\\\\slash";')
   })
@@ -209,6 +213,7 @@ describe('buildBootstrap: never quits or adopts a scsynth it did not start (#39)
     evalFilePath: '/tmp/eval.scd',
     restrictedDir: '/tmp/audio',
     ugenPluginsDir: '/tmp/plugins',
+    outputDevice: 'Test Out',
   })
   const statements = code.replace(/\/\/[^\n]*/g, '')
 
@@ -309,6 +314,7 @@ describe('buildBootstrap: scsynth file access (#37)', () => {
       evalFilePath: '/tmp/eval.scd',
       restrictedDir,
       ugenPluginsDir: '/tmp/plugins',
+      outputDevice: 'Test Out',
     })
 
   it('confines scsynth to the dir and everything under it: the path ends in a slash', () => {
@@ -347,6 +353,7 @@ describe('buildBootstrap: scsynth loads the core UGen plugins only (#37)', () =>
       evalFilePath: '/tmp/eval.scd',
       restrictedDir: '/tmp/audio',
       ugenPluginsDir,
+      outputDevice: 'Test Out',
     })
 
   it('names the core plugins dir as scsynth’s one plugin dir (-U, exclusive)', () => {
@@ -405,5 +412,167 @@ describe('buildSclangConf', () => {
     expect(buildSclangConf('/x/a "b" \\c/SCClassLibrary')).toContain(
       `${String.raw`  - "/x/a \"b\" \\c/SCClassLibrary"`}\n`,
     )
+  })
+})
+
+describe('buildDeviceBlock: scsynth never opens the default input, the mic (#65)', () => {
+  /** The spike's hostile name: every character sh treats specially inside double quotes. */
+  const HOSTILE = 'Spike "Q" $HOME \'x\' `echo INJ` \\ end'
+  /** sclang's `"name".escapeChar(...)` chain: the shell escape of a name assigned into options. */
+  const SHELL_ESCAPE = '.escapeChar($\\\\).escapeChar($").escapeChar($$).escapeChar($`)'
+  const defaultMode = buildDeviceBlock(null)
+  const pinned = buildDeviceBlock('X')
+  /** The block's statements (comments dropped), one per `;`-terminated line. */
+  const statements = (block: string) => block.replace(/\/\/[^\n]*/g, '')
+
+  it('holds a pinned name as an escaped sclang string literal, raw for comparisons', () => {
+    expect(buildDeviceBlock(HOSTILE)).toContain(
+      // sclang's string literal: \" and \\ escaped, $ ' and backtick as they are.
+      '~usynWant = "Spike \\"Q\\" $HOME \'x\' `echo INJ` \\\\ end";',
+    )
+    expect(buildDeviceBlock('Owner’s AirPods Max')).toContain('~usynWant = "Owner’s AirPods Max";')
+  })
+
+  it('asks for no device in default mode, and says whether a pinned one is macOS’s default output', () => {
+    expect(defaultMode).toContain('~usynWant = nil;')
+    expect(defaultMode).toContain('~usynWantIsDefault = false;')
+    expect(pinned).toContain('~usynWantIsDefault = false;')
+    expect(buildDeviceBlock('X', true)).toContain('~usynWantIsDefault = true;')
+  })
+
+  it('picks from what scsynth itself lists, afresh at every bootstrap', () => {
+    expect(defaultMode).toContain(
+      '~usynPick = ~usynPickDevices.value(~usynWant, ~usynWantIsDefault, ServerOptions.devices, ServerOptions.inDevices, ServerOptions.outDevices);',
+    )
+  })
+
+  it('compares names with == only (String identity would never match), and escapes no name it compares', () => {
+    for (const fn of [
+      '~usynHasName',
+      '~usynCountName',
+      '~usynPickDonor',
+      '~usynResolvePin',
+      '~usynPickDevices',
+    ]) {
+      const body = sclangFunction(defaultMode, fn)
+      expect(body).not.toMatch(/\.(includes|indexOf|occurrencesOf)\(/)
+      expect(body).not.toContain('escapeChar')
+    }
+  })
+
+  it('donor: output-only, uniquely named, built-in or wired first, never virtual, a unique BlackHole last', () => {
+    const donor = sclangFunction(defaultMode, '~usynPickDonor')
+    expect(donor).toContain('~usynCountName.value(devices, d) == 1')
+    expect(donor).toContain('~usynHasName.value(ins, d).not')
+    for (const word of [
+      'BlackHole',
+      'Loopback',
+      'Soundflower',
+      'Aggregate',
+      'Multi-Output',
+      'ZoomAudio',
+      'Teams',
+      'Background Music',
+    ]) {
+      expect(donor).toContain(`"${word}"`)
+    }
+    for (const word of ['Speakers', 'Built-in', 'Headphones', 'Line Out']) {
+      expect(donor).toContain(`"${word}"`)
+    }
+    // The BlackHole fallback has inputs (it is a loopback): only its name must be unique.
+    expect(donor).toMatch(/unique\.detect \{ \|d\| d\.find\("BlackHole", true\)\.notNil \}/)
+  })
+
+  it('pin: an exact name, else the one distinct name it begins with (legacy names are truncated)', () => {
+    const resolve = sclangFunction(defaultMode, '~usynResolvePin')
+    expect(resolve).toContain('devices.any { |d| d == want }')
+    expect(resolve).toContain('want.beginsWith(d)')
+    // Distinct names: a headset's twins are one name, listed twice.
+    expect(resolve).toContain('distinct.any { |x| x == d }.not')
+    expect(resolve).toContain('if(distinct.size == 1) { distinct[0] } { nil }')
+  })
+
+  it('pin outcomes: missing, one device, a duplicate that is the default (→ default mode), a duplicate that is not', () => {
+    const pick = sclangFunction(defaultMode, '~usynPickDevices')
+    expect(pick).toContain('[\\nodevice, "missing"]')
+    expect(pick).toContain('~usynHasName.value(outs, name).not')
+    expect(pick).toContain('~usynCountName.value(devices, name) == 1 } } { [\\device, name] }')
+    expect(pick).toContain('wantIsDefault.not } } { [\\nodevice, "notSelectable"] }')
+    expect(pick).toContain('[\\default, donor]')
+    expect(pick).toMatch(/\[\\degraded, "[^"]+"\]/)
+  })
+
+  it('pinned single device: opts.device, shell-escaped, then boots', () => {
+    expect(pinned).toContain(
+      `\\device, { opts.device = ~usynPick[1]${SHELL_ESCAPE}; ~usynBootServer.value },`,
+    )
+  })
+
+  it('default mode: the donor in, the default output out — two separate statements, then boots', () => {
+    expect(pinned).toContain(
+      `\\default, { opts.inDevice = ~usynPick[1]${SHELL_ESCAPE}; opts.outDevice = nil; ~usynBootServer.value },`,
+    )
+  })
+
+  it('never chains setters: `a = b = x` hands scsynth the ServerOptions itself', () => {
+    for (const block of [defaultMode, pinned]) {
+      for (const line of statements(block).split(';')) {
+        expect(line).not.toMatch(/(device|Device)\s*=[^=]*(device|Device)\s*=/)
+      }
+    }
+  })
+
+  it('degraded: no device lines at all, a loud warning, /usyn/degraded to Node, and still boots', () => {
+    const branch = /\\degraded, \{([^}]*)\},/.exec(pinned)?.[1] ?? ''
+    expect(branch).toContain('.warn;')
+    expect(branch).toContain("nodeAddr.sendMsg('/usyn/degraded', token, ~usynPick[1]);")
+    expect(branch).toContain('~usynBootServer.value')
+    expect(branch).not.toMatch(/Device|device =/)
+  })
+
+  it('no usable device: /usyn/nodevice with the reason, and boots nothing', () => {
+    const nodevice = /\n {2}\{ "\[usyn\] no usable output device[^\n]*/.exec(pinned)?.[0] ?? ''
+    expect(nodevice).toContain(
+      'nodeAddr.sendMsg(\'/usyn/nodevice\', token, ~usynWant ? "", ~usynPick[1])',
+    )
+    expect(nodevice).not.toContain('~usynBootServer')
+    expect(pinned.match(/~usynBootServer\.value/g)).toHaveLength(3)
+  })
+
+  it('is what the bootstrap runs: scsynth is created and started inside ~usynBootServer only', () => {
+    const code = buildBootstrap({
+      nodePort: 1,
+      scsynthPort: 2,
+      numOutputChannels: 2,
+      token: 't',
+      evalFilePath: '/tmp/eval.scd',
+      restrictedDir: '/tmp/audio',
+      ugenPluginsDir: '/tmp/plugins',
+      outputDevice: HOSTILE,
+      outputDeviceIsDefault: true,
+    })
+    expect(code).toContain(buildDeviceBlock(HOSTILE, true))
+    const boot = sclangFunction(code, '~usynBootServer')
+    for (const step of ['Server.default = Server(', 's.bootServerApp(', 's.doWhenBooted(']) {
+      expect(code.split(step)).toHaveLength(2)
+      expect(boot).toContain(step)
+    }
+    // Defined before the device block that calls it; the device block ends the bootstrap.
+    expect(code.indexOf('~usynBootServer = {')).toBeLessThan(code.indexOf('~usynWant = '))
+    expect(code.trimEnd().endsWith(`${buildDeviceBlock(HOSTILE, true)}\n)`)).toBe(true)
+  })
+
+  it('default mode in the bootstrap: outputDevice null', () => {
+    const code = buildBootstrap({
+      nodePort: 1,
+      scsynthPort: 2,
+      numOutputChannels: 2,
+      token: 't',
+      evalFilePath: '/tmp/eval.scd',
+      restrictedDir: '/tmp/audio',
+      ugenPluginsDir: '/tmp/plugins',
+      outputDevice: null,
+    })
+    expect(code).toContain(buildDeviceBlock(null))
   })
 })

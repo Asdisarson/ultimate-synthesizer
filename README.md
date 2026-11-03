@@ -16,13 +16,21 @@ the MCP boots its own headless SC session.
 |---|---|
 | `packages/sc-core` | The SC connection layer: sclang process supervision, OSC codec (hand-rolled), eval protocol, recording + WAV and spectral analysis, WS control protocol schemas. Also the engines (`src/engines/`): catalog, SynthDefs, the rack and its voice manager, sample import, and the store for engine state and presets |
 | `packages/mcp` | MCP server (stdio): the `sc_*`, `app_*` and `synth_*` tools (see MCP below) |
-| `packages/app` | Electron app, the instrument: a header (session and storage pills, Boot/Quit SC, Panic, master fader and meters, Code and Settings buttons), the engine rail, the engine panel (presets, knobs, envelope view, macro row), the performance strip, the display-only keyboard strip, a live scope slot on large windows, and the Code drawer (eval box and post window). The scope's label is the trace's true peak in whole dBFS, or "silent" once that rounds below −90 dBFS (`lib/scope-view.ts`, `scopeLabel`). A selected segment carries a 2 px accent underline, so its state doesn't rest on the fill's contrast alone (`styles/base.css`). Graphite dark with azure accents, system font, 1280×800 minimum. Main runs the WS control server the MCP connects to |
+| `packages/app` | Electron app, the instrument: a header (session and storage pills, the audio-output notice, Boot/Quit SC, Panic, master fader and meters, Code and Settings buttons), the engine rail, the engine panel (presets, knobs, envelope view, macro row), the performance strip, the display-only keyboard strip, a live scope slot on large windows, and the Code drawer (eval box and post window). The scope's label is the trace's true peak in whole dBFS, or "silent" once that rounds below −90 dBFS (`lib/scope-view.ts`, `scopeLabel`). A selected segment carries a 2 px accent underline, so its state doesn't rest on the fill's contrast alone (`styles/base.css`). Graphite dark with azure accents, system font, 1280×800 minimum. Main runs the WS control server the MCP connects to |
 
 ## Requirements
 
 - macOS with [SuperCollider](https://supercollider.github.io) installed at
   `/Applications/SuperCollider.app` (3.14+; override with `USYN_SCLANG`)
 - Node ≥ 22
+- For `npm run test:integration`, `npm run smoke` and `npm run smoke:app`:
+  [BlackHole 16ch](https://github.com/ExistentialAudio/BlackHole) (`brew install
+  blackhole-16ch`). Every test and smoke that boots SuperCollider plays on it, pinned, so a
+  test's sound never depends on (or reaches) your speakers or headphones. Without it a run stops
+  at once, listing your outputs; there is no fallback. A guard fails any boot on another device,
+  and a test fails if its audio device stalls or changes rate mid-test ("audio device changed or
+  stalled"). The two tests that must play on a real output (the system default output, and the
+  built-in speakers pinned) are skipped, with no opt-in
 
 ## Commands
 
@@ -185,6 +193,41 @@ in `settings.json`. Inputs can be plugged in and out while the app runs.
   `requestMIDIAccess` call, `{ sysex: false }` included, reaches the permission handler as
   `midiSysex`, so MIDI could only be granted together with SysEx.
 
+### Audio output
+
+Settings (the sliders button in the header) has two settings: **Boot SuperCollider on launch**
+and **Output**, where SC plays (#65). Both are saved in `settings.json` (`autoBoot`,
+`audioOutput`).
+
+- **System default** (the setting's `null`, and the default) plays on whatever macOS outputs
+  to, and follows it live: while SC runs, main lists the outputs every 3 s (`system_profiler`;
+  the window can't see device changes without a media permission). When the macOS default
+  changes and still holds 2 s later, SC reboots onto it. Held notes are cut; engine state and
+  the performance block carry over. The option names the current default, e.g. "System default
+  (MacBook Pro Speakers)".
+- **A pinned output** is any device in the list. Picking one saves it and reboots SC onto it
+  if SC is running. A pinned output that isn't connected stays in the list as "Saved: <name>
+  (not connected)". The list is read again each time Settings opens. The select lets go of
+  focus after a pick, so the next keys play notes.
+- **Bluetooth headsets** are marked "(Bluetooth)". macOS lists a headset as two devices of
+  one name (its microphone and its speakers), so SC can use a pinned headset only while it is
+  the macOS output (System Settings → Sound → Output). Otherwise its notice says "<name> must be
+  the macOS output to use it". SC never opens a headset's microphone, which would drop it to
+  24 kHz call quality: scsynth's input side is always a zero-input device.
+- The MCP's headless SC always plays on the system default and never follows a change.
+
+When the output is a problem, a notice hangs under the session pill. It never takes focus,
+and each button lets go of focus once clicked:
+
+| Notice | When | Buttons |
+|---|---|---|
+| "<name> isn't connected" | Boot (or auto-boot) on a pinned output that isn't there. SC stays off, and auto-boot waits on the notice | **Use <default> this time** boots on the system default for this session only, the pin stays saved. **Change device…** opens Settings; picking an output there boots on it |
+| "<name> must be the macOS output to use it" | the same, for a Bluetooth headset macOS isn't routing to | the same |
+| "<name> disconnected" | a pinned output went away (or stopped running) mid-session. SC is stopped, with no switch to another device | **Reboot** boots on the pin again, which may raise "isn't connected" |
+| "Audio output disconnected" | in System default mode, the output stalled again soon after one follow-reboot | **Reboot** |
+| "Couldn't start <name>" | scsynth found the device but could not start it, every try | **Reboot** |
+| "Audio input may use the microphone" | SC plays, but found no safe zero-input device for its input side | **Dismiss** |
+
 ### The performance layer
 
 Every live note, a typed key, a MIDI note or an MCP `synth_note`, passes the note pipeline on
@@ -278,7 +321,7 @@ ephemeral control port (`packages/app/src/main/app-paths.ts`, `packages/mcp/src/
 |---|---|
 | `state.json` | the active engine, each engine's last params, preset, sample and performance block, and the global clock (`bpm`, `source`) and `transpose`. Shared by the app and headless MCP (`packages/sc-core/src/engines/store.ts`) |
 | `presets.json` | user presets, each with its performance block. Factory presets live in the catalog, never on disk |
-| `settings.json` | app only: `autoBoot`, `midiInput`, `qwertyOctave` (`packages/app/src/main/settings-store.ts`) |
+| `settings.json` | app only: `autoBoot`, `midiInput`, `qwertyOctave`, `audioOutput` (`packages/app/src/main/settings-store.ts`) |
 | `run/` | the app's run dir: `control.json` (the lockfile, with the WS port and token), `session.lock`, `pids.json`, `bootstrap.scd`, `eval.scd`, `sclang_conf.yaml`, `sclang-home/` |
 | `run-mcp-<pid>/` | each headless MCP server's own run dir (#40). At startup an MCP server deletes the run dirs of MCP servers that are gone, after stopping the SC each one left running (`packages/mcp/src/run-dirs.ts`) |
 | `audio/` | scsynth's only file dir (`-P`): `recordings/` and `samples/` |

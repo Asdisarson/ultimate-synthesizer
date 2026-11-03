@@ -23,6 +23,7 @@ import {
   ringingEnginesSelector,
   selectActiveEngine,
   selectApp,
+  selectDeviceNotice,
   selectMod,
   selectParam,
   selectPerform,
@@ -89,6 +90,7 @@ function snapshot(seq: number, overrides: Partial<UiSnapshot> = {}): UiSnapshot 
     status: STATUS,
     postLog: [],
     storage: null,
+    deviceNotice: null,
     clock: CLOCK,
     ...overrides,
   }
@@ -160,6 +162,37 @@ describe('applySnapshot', () => {
     const storage = { kind: 'unsaved', detail: 'A save failed' } as const
     const failed = applyEvent(synced(2), { seq: 3, kind: 'storage', storage })
     expect(selectStorage(applyEvent(failed, { seq: 4, kind: 'storage', storage: null }))).toBeNull()
+  })
+
+  it('takes the device notice from the snapshot: a prompt up before this window loaded (#65)', () => {
+    expect(selectDeviceNotice(INITIAL_INSTRUMENT_STATE)).toBeNull()
+    expect(selectDeviceNotice(synced(2))).toBeNull()
+    const deviceNotice = {
+      kind: 'missingAtBoot',
+      device: 'BlackHole 16ch',
+      reason: 'missing',
+      fallback: 'MacBook Pro Speakers',
+    } as const
+    expect(selectDeviceNotice(synced(2, { deviceNotice }))).toEqual(deviceNotice)
+  })
+
+  it('a deviceNotice event puts the notice up, and one with none takes it down (#65)', () => {
+    const deviceNotice = { kind: 'disconnected', device: 'BlackHole 16ch' } as const
+    const up = applyEvent(synced(2), { seq: 3, kind: 'deviceNotice', deviceNotice })
+    expect(selectDeviceNotice(up)).toEqual(deviceNotice)
+    const down = applyEvent(up, { seq: 4, kind: 'deviceNotice', deviceNotice: null })
+    expect(selectDeviceNotice(down)).toBeNull()
+  })
+
+  it('an unchanged device notice keeps its reference: the notice does not re-render', () => {
+    const deviceNotice = { kind: 'startFailed', device: null } as const
+    const up = applyEvent(synced(2), { seq: 3, kind: 'deviceNotice', deviceNotice })
+    const again = applyEvent(up, {
+      seq: 4,
+      kind: 'deviceNotice',
+      deviceNotice: { ...deviceNotice },
+    })
+    expect(selectDeviceNotice(again)).toBe(selectDeviceNotice(up))
   })
 
   it('ignores a snapshot older than what the store already applied', () => {
@@ -508,6 +541,7 @@ describe('the perform event (#58, 50.9)', () => {
       status: null,
       postLog: [],
       storage: null,
+      deviceNotice: null,
       clock: CLOCK,
     })
     const perform = {

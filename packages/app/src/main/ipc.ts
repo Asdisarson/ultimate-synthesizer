@@ -59,6 +59,10 @@ export interface IpcHost
     | 'perform'
     | 'setPerform'
     | 'tapClock'
+    | 'audioOutputs'
+    | 'useDefaultOutputOnce'
+    | 'dismissDeviceNotice'
+    | 'audioOutputChanged'
   > {
   on(event: 'event', listener: (event: IpcEvent) => void): unknown
 }
@@ -159,8 +163,20 @@ export function registerIpc(
     host.postLog(postLogParamsSchema.parse({ lines }).lines ?? 100),
   )
   ipcMain.handle('sc:getSettings', () => settings.get())
-  // The patch is untrusted renderer input — the store validates it.
-  ipcMain.handle('sc:setSettings', (_event, patch: unknown) => settings.update(patch))
+  // The patch is untrusted renderer input — the store validates it. A new
+  // audio output pin (#65) moves SC onto it: the confirm answers at once, and
+  // the reboot runs on (its progress and failure reach the window as events).
+  ipcMain.handle('sc:setSettings', (_event, patch: unknown) => {
+    const before = settings.get().audioOutput
+    const after = settings.update(patch)
+    if (after.audioOutput !== before) {
+      host.audioOutputChanged().catch((err: unknown) => {
+        const reason = err instanceof Error ? err.message : String(err)
+        console.error(`[usyn] could not move SC onto the new audio output: ${reason}`)
+      })
+    }
+    return after
+  })
   // So is the command — the rack validates it against the shared zod union.
   ipcMain.handle('sc:engine', (_event, cmd: unknown, origin: unknown) => {
     // Recorded before the host runs it: a crash mid-command still releases the note.
@@ -210,6 +226,10 @@ export function registerIpc(
     return host.setPerform(set)
   })
   ipcMain.handle('sc:tapClock', () => host.tapClock())
+  // The audio output (#65): none takes an argument from the renderer.
+  ipcMain.handle('sc:listAudioOutputs', () => host.audioOutputs())
+  ipcMain.handle('sc:useDefaultOutputOnce', () => host.useDefaultOutputOnce())
+  ipcMain.handle('sc:dismissDeviceNotice', () => host.dismissDeviceNotice())
 
   let seq = 0
   /** False from a renderer crash until its page loads again: nothing is sent to a dead frame. */

@@ -27,6 +27,7 @@ import {
 } from '@usyn/sc-core/engines'
 import type {
   AppUiState,
+  DeviceNotice,
   SequencedEvent,
   StorageNotice,
   UiSnapshot,
@@ -61,6 +62,8 @@ export interface InstrumentState {
   readonly local: Readonly<Record<string, LocalParam>>
   /** Why engine state and presets aren't saved this session (the snapshot's); null: they are. */
   readonly storage: StorageNotice | null
+  /** What's wrong with the audio output (#65): main's notice, shown by the session pill; null: nothing. */
+  readonly deviceNotice: DeviceNotice | null
 }
 
 export const INITIAL_INSTRUMENT_STATE: InstrumentState = {
@@ -80,6 +83,7 @@ export const INITIAL_INSTRUMENT_STATE: InstrumentState = {
   status: null,
   local: {},
   storage: null,
+  deviceNotice: null,
 }
 
 /** `engine.param` — how a param is named outside its engine (as the MCP names it). */
@@ -100,6 +104,7 @@ export function applySnapshot(state: InstrumentState, snapshot: UiSnapshot): Ins
     voices: shareEqual(state.voices, snapshot.voices),
     status: app.booted ? shareEqual(state.status, snapshot.status) : null,
     storage: shareEqual(state.storage, snapshot.storage),
+    deviceNotice: shareEqual(state.deviceNotice, snapshot.deviceNotice),
   }
 }
 
@@ -121,6 +126,8 @@ export function applyEvent(state: InstrumentState, event: SequencedEvent): Instr
       return { ...state, seq, voices: shareEqual(state.voices, event.voices) }
     case 'storage':
       return { ...state, seq, storage: shareEqual(state.storage, event.storage) }
+    case 'deviceNotice':
+      return { ...state, seq, deviceNotice: shareEqual(state.deviceNotice, event.deviceNotice) }
     case 'perform':
       // The active engine's block and the transpose (50.9): the app state carries them.
       return {
@@ -221,6 +228,8 @@ export const selectActiveEngine = (state: InstrumentState): EngineId => state.ac
 export const selectStatus = (state: InstrumentState): ServerStatus | null => state.status
 export const selectVoices = (state: InstrumentState): readonly RackVoice[] => state.voices
 export const selectStorage = (state: InstrumentState): StorageNotice | null => state.storage
+export const selectDeviceNotice = (state: InstrumentState): DeviceNotice | null =>
+  state.deviceNotice
 /** The active engine's performance block and the global transpose (50.9), as main reports them. */
 export const selectPerform = (state: InstrumentState): AppUiState['perform'] => state.app.perform
 

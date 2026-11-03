@@ -15,6 +15,8 @@ describe('resolveAppEnv', () => {
       controlPort: 47110,
       autoBoot: true,
       storeDebounceMs: null,
+      audioOutputsFile: null,
+      testAudioDevice: null,
     })
   })
 
@@ -27,6 +29,8 @@ describe('resolveAppEnv', () => {
       controlPort: 0,
       autoBoot: true,
       storeDebounceMs: null,
+      audioOutputsFile: null,
+      testAudioDevice: null,
     })
   })
 
@@ -42,6 +46,31 @@ describe('resolveAppEnv', () => {
         bad,
       ).toBeNull()
     }
+  })
+
+  it('takes USYN_FAKE_AUDIO_OUTPUTS in a hermetic instance only, as an absolute path (#65 smoke seam)', () => {
+    const hermetic = { USYN_APP_SUPPORT_DIR: '/tmp/usyn-smoke' }
+    expect(
+      resolveAppEnv({ ...hermetic, USYN_FAKE_AUDIO_OUTPUTS: '/tmp/outputs.json' }).audioOutputsFile,
+    ).toBe('/tmp/outputs.json')
+    expect(
+      resolveAppEnv({ ...hermetic, USYN_FAKE_AUDIO_OUTPUTS: 'rel/outputs.json' }).audioOutputsFile,
+    ).toBe(resolve(process.cwd(), 'rel/outputs.json'))
+    expect(resolveAppEnv({ ...hermetic, USYN_FAKE_AUDIO_OUTPUTS: '' }).audioOutputsFile).toBeNull()
+    // The user's own instance always lists the real outputs.
+    expect(
+      resolveAppEnv({ USYN_FAKE_AUDIO_OUTPUTS: '/tmp/outputs.json' }).audioOutputsFile,
+    ).toBeNull()
+  })
+
+  it('takes USYN_TEST_AUDIO_DEVICE in a hermetic instance only (#65, 65.7: smokes boot on BlackHole 16ch)', () => {
+    const hermetic = { USYN_APP_SUPPORT_DIR: '/tmp/usyn-smoke' }
+    expect(
+      resolveAppEnv({ ...hermetic, USYN_TEST_AUDIO_DEVICE: 'BlackHole 16ch' }).testAudioDevice,
+    ).toBe('BlackHole 16ch')
+    expect(resolveAppEnv({ ...hermetic, USYN_TEST_AUDIO_DEVICE: '' }).testAudioDevice).toBeNull()
+    // The user's own instance never boots on it.
+    expect(resolveAppEnv({ USYN_TEST_AUDIO_DEVICE: 'BlackHole 16ch' }).testAudioDevice).toBeNull()
   })
 
   it('makes a relative USYN_APP_SUPPORT_DIR absolute (app.setPath throws on relative paths)', () => {

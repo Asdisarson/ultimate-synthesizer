@@ -22,7 +22,11 @@ import { fileURLToPath } from 'node:url'
  * recordings, sample copies, engine state and presets all stay in that dir —
  * the user's own state.json / presets.json are checked unchanged at the end.
  *
- * Sound: plays briefly through the speakers at moderate level (velocity 60).
+ * Sound: on BlackHole 16ch only (#65, 65.7), never the speakers: the MCP
+ * server gets USYN_TEST_AUDIO_DEVICE (headless pins it), the run fails fast
+ * without BlackHole (brew install blackhole-16ch), and the device guard
+ * (scripts/lib/test-audio-device.mjs) checks, while SC is up, that every
+ * scsynth under the hermetic dir was started with `-H BlackHole 16ch`.
  *
  * Run: npm run build && npm run smoke
  */
@@ -32,6 +36,12 @@ import { decodeWav, defaultAppSupportDir, envelopeOnsets, sineWav } from '@usyn/
 import { defaultParams, getEngine, presetParams } from '@usyn/sc-core/engines'
 // Not on a package entry: the smoke reads the built defs straight from dist.
 import { engineSynthDefs, MAX_SYNTHDEF_BYTES } from '../packages/sc-core/dist/engines/synthdefs.js'
+import {
+  checkRunOnTestDevice,
+  requireTestAudioDeviceInstalled,
+  TEST_AUDIO_DEVICE_ENV,
+  TEST_AUDIO_DEVICE_NAME,
+} from './lib/test-audio-device.mjs'
 
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)))
 let failures = 0
@@ -174,6 +184,14 @@ function userStoreStat() {
   })
 }
 
+// Before anything boots: no BlackHole 16ch, no run (#65, 65.7).
+try {
+  await requireTestAudioDeviceInstalled()
+} catch (err) {
+  console.error(`[smoke] ${err instanceof Error ? err.message : String(err)}`)
+  process.exit(1)
+}
+
 const userStoreBefore = userStoreStat()
 const supportDir = await mkdtemp(join(tmpdir(), 'usyn-mcp-smoke-'))
 const fixtureDir = await mkdtemp(join(tmpdir(), 'usyn-mcp-smoke-fixtures-'))
@@ -182,13 +200,24 @@ console.log(`[smoke] hermetic support dir ${supportDir}`)
 const transport = new StdioClientTransport({
   command: 'node',
   args: [join(repoRoot, 'packages/mcp/dist/index.js')],
-  env: { USYN_APP_SUPPORT_DIR: supportDir },
+  // Test-only: headless SC boots pinned to BlackHole 16ch (packages/mcp/src/headless.ts).
+  env: { USYN_APP_SUPPORT_DIR: supportDir, [TEST_AUDIO_DEVICE_ENV]: TEST_AUDIO_DEVICE_NAME },
   stderr: 'inherit',
 })
 const client = new Client({ name: 'usyn-smoke', version: '0.0.0' })
 await client.connect(transport)
 
 const call = async (name, args = {}) => payload(await client.callTool({ name, arguments: args }))
+
+/** The device guard, while SC is up: every scsynth under the hermetic dir on BlackHole 16ch alone. */
+async function checkDevice(when) {
+  const guard = await checkRunOnTestDevice(supportDir)
+  check(
+    `device guard (${when}): scsynth runs on -H ${TEST_AUDIO_DEVICE_NAME}`,
+    guard.ok,
+    guard.detail,
+  )
+}
 
 try {
   const tools = await client.listTools()
@@ -214,6 +243,7 @@ try {
     boot.mode === 'headless' && boot.sessionState === 'ready',
     JSON.stringify(boot).slice(0, 120),
   )
+  await checkDevice('after sc_boot')
 
   const evalResult = await call('sc_eval', { code: '1 + 1' })
   check(
@@ -256,6 +286,7 @@ try {
     typeof appState.error === 'string' && appState.error.includes('APP_NOT_RUNNING'),
   )
 
+  await checkDevice('before sc_quit')
   const quit = await call('sc_quit')
   check('sc_quit shuts headless down', quit.sessionState === 'off', JSON.stringify(quit))
 } catch (err) {

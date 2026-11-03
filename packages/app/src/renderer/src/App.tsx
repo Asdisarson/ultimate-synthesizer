@@ -73,10 +73,14 @@ export function App() {
   useDismissLayer(codeOpen, closeCode)
 
   // Main reports each step of a boot or quit as a state event; the stores show it.
+  // A failed boot says why in the post log, and a device that can't be used raises
+  // the header's device notice (#65): nothing more to report here.
   const toggleBoot = async () => {
     setBusy(true)
     try {
       await (uiState.booted ? usyn.quit() : usyn.boot())
+    } catch {
+      // Shown already (above).
     } finally {
       setBusy(false)
     }
@@ -95,6 +99,7 @@ export function App() {
         onVolume={(db) => void usyn.setVolume(db)}
         onToggleCode={() => (codeOpen ? closeCode() : setCodeOpen(true))}
         onAutoBoot={(on) => void inputActions.setAutoBoot(on)}
+        onAudioOutput={(output) => void inputActions.setAudioOutput(output)}
       />
       <div className="workspace">
         <EngineRail engines={ENGINES} active={engineId} onSelect={selectEngine} />

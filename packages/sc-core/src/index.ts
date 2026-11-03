@@ -5,6 +5,25 @@ export {
   type WavAnalysis,
 } from './audio/analyze.js'
 export {
+  type AudioDeviceDegradedEvent,
+  type AudioDeviceEvent,
+  AudioDeviceMonitor,
+  type AudioDeviceRateEvent,
+  type RateSample,
+  STALL_MISSED_POLLS,
+} from './audio/device-monitor.js'
+export {
+  type AudioOutput,
+  type CommandRunner,
+  defaultOutputName,
+  defaultOutputOf,
+  deviceFailureLine,
+  listAudioOutputs,
+  parseAudioOutputs,
+  ScDeviceError,
+  type ScDeviceErrorReason,
+} from './audio/devices.js'
+export {
   type FrameSpectrum,
   frameRms,
   frameSpectrum,
@@ -213,6 +232,7 @@ export {
   type ScSessionOptions,
   type SessionState,
   type SynthHandle,
+  TEST_AUDIO_DEVICE_ENV,
 } from './session.js'
 export {
   DebouncedJsonWriter,

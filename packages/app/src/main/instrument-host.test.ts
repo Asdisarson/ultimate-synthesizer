@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   ARP_START_LEAD_MS,
+  type AudioOutput,
   BufnumAllocator,
   type ClockTimers,
   EngineStore,
@@ -16,6 +17,7 @@ import {
   SCOPE_FRAMES,
   SCOPE_TAP_DEF,
   SCOPE_TAP_NODE,
+  ScDeviceError,
   ScSession,
   type ScSessionEvents,
   type SessionState,
@@ -27,7 +29,12 @@ import { DEFAULT_PERFORMANCE, defaultParams, getEngine, presetParams } from '@us
 import { appStateSchema } from '@usyn/sc-core/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import type { IpcEvent } from '../shared/ipc-contract.js'
-import { type HostSession, InstrumentHost } from './instrument-host.js'
+import {
+  type CreateSession,
+  type DeviceTimers,
+  type HostSession,
+  InstrumentHost,
+} from './instrument-host.js'
 
 /** Stands in for ScSession: same events, same lifecycle (a failed boot disposes before rejecting). */
 /**
@@ -99,6 +106,11 @@ class FakeSession extends TypedEmitter<ScSessionEvents> implements HostSession {
 
   post(line: string): void {
     this.emit('post', line)
+  }
+
+  /** The session's audioDevice event (#65): a stall, a rate change, a degraded boot. */
+  audioDevice(event: Parameters<ScSessionEvents['audioDevice']>[0]): void {
+    this.emit('audioDevice', event)
   }
 
   setState(state: SessionState): void {
@@ -421,9 +433,36 @@ describe('InstrumentHost session dirs', () => {
       await booted
 
       expect(create).toHaveBeenCalledWith(
-        { runDir: '/tmp/h/run', audioDir: '/tmp/h/audio' },
+        // outputDevice null, never absent: the app never boots on USYN_TEST_AUDIO_DEVICE (#65).
+        { runDir: '/tmp/h/run', audioDir: '/tmp/h/audio', outputDevice: null },
         expect.any(Function),
       )
+      await host.dispose()
+    } finally {
+      create.mockRestore()
+    }
+  })
+})
+
+describe('InstrumentHost test audio device (#65, 65.7: hermetic smokes only)', () => {
+  it('a default-mode boot goes to testAudioDevice; a pinned output is still the pin', async () => {
+    const devices: (string | null)[] = []
+    const create = vi.spyOn(ScSession, 'create').mockImplementation((opts) => {
+      devices.push(opts?.outputDevice ?? null)
+      return Promise.reject(new Error('no SC in a unit test'))
+    })
+    let pin: string | null = null
+    try {
+      const host = new InstrumentHost({
+        runDir: '/tmp/h/run',
+        audioDir: '/tmp/h/audio',
+        audioOutput: () => pin,
+        testAudioDevice: 'BlackHole 16ch',
+      })
+      await host.boot().catch(() => {})
+      pin = 'Usyn Smoke Speakers'
+      await host.boot().catch(() => {})
+      expect(devices).toEqual(['BlackHole 16ch', 'Usyn Smoke Speakers'])
       await host.dispose()
     } finally {
       create.mockRestore()
@@ -1477,5 +1516,775 @@ describe('InstrumentHost perform (#58, 50.7, 50.9)', () => {
       sync: 'internal',
     })
     await host.dispose()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// The audio output device (#65): pin, missing at boot, vanish, live follow.
+// ---------------------------------------------------------------------------
+
+/** Lets every queued promise chain run (the host's timers are hand-driven, so this is real). */
+async function flush(): Promise<void> {
+  for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve))
+}
+
+/** Hand-driven timers for the host's device watch: `advance` runs what falls due, in order. */
+function handTimers() {
+  let now = 1_000_000
+  let nextId = 1
+  const pending = new Map<number, { at: number; fn: () => void }>()
+  const timers: DeviceTimers = {
+    setTimeout: (fn, ms) => {
+      const id = nextId++
+      pending.set(id, { at: now + ms, fn })
+      return id
+    },
+    clearTimeout: (handle) => {
+      pending.delete(handle as number)
+    },
+    now: () => now,
+  }
+  async function advance(ms: number): Promise<void> {
+    const end = now + ms
+    for (;;) {
+      await flush()
+      const due = [...pending.entries()]
+        .filter(([, timer]) => timer.at <= end)
+        .sort((a, b) => a[1].at - b[1].at)[0]
+      if (!due) break
+      pending.delete(due[0])
+      now = due[1].at
+      due[1].fn()
+    }
+    now = end
+    await flush()
+  }
+  return { timers, advance, pending: () => pending.size }
+}
+
+const output = (name: string, isDefault = false): AudioOutput => ({
+  name,
+  outputChannels: 2,
+  inputChannels: 0,
+  transport: 'builtin',
+  isDefault,
+})
+
+const SPEAKERS = 'MacBook Pro Speakers'
+const BLACKHOLE = 'BlackHole 16ch'
+const AIRPODS = 'Owner’s AirPods Max'
+
+/** The machine's outputs as system_profiler would list them; `set` changes them, `fail` makes a poll reject. */
+function handOutputs(initial: AudioOutput[]) {
+  let outputs = initial
+  let failing = false
+  const list = vi.fn(async () => {
+    if (failing) throw new Error('system_profiler timed out')
+    return outputs
+  })
+  return {
+    list,
+    set(next: AudioOutput[]) {
+      outputs = next
+    },
+    fail(on: boolean) {
+      failing = on
+    },
+  }
+}
+
+/** Each boot a fresh FakeSession; records the device each boot asked for; `outcomes` fail boots in turn. */
+function deviceBoots(outcomes: (Error | null)[] = []) {
+  const sessions: FakeSession[] = []
+  const devices: (string | null)[] = []
+  const createSession: CreateSession = async (attach, opts) => {
+    devices.push(opts.outputDevice)
+    const session = new FakeSession()
+    sessions.push(session)
+    attach(session)
+    session.setState('booting')
+    await Promise.resolve()
+    const err = outcomes.shift()
+    if (err) {
+      await session.dispose()
+      throw err
+    }
+    session.setState('ready')
+    return session
+  }
+  return { sessions, devices, createSession, outcomes }
+}
+
+function deviceHost(opts: {
+  pin?: string | null
+  outputs?: AudioOutput[]
+  outcomes?: (Error | null)[]
+}) {
+  let pin = opts.pin ?? null
+  const boots = deviceBoots(opts.outcomes)
+  const outputs = handOutputs(opts.outputs ?? [output(SPEAKERS, true), output(BLACKHOLE)])
+  const clock = handTimers()
+  const host = new InstrumentHost({
+    createSession: boots.createSession,
+    audioOutput: () => pin,
+    audioDevices: { list: outputs.list, timers: clock.timers },
+  })
+  const events = recordEvents(host)
+  return {
+    host,
+    boots,
+    outputs,
+    clock,
+    events,
+    setPin(next: string | null) {
+      pin = next
+    },
+    notices: () => events.flatMap((e) => (e.kind === 'deviceNotice' ? [e.deviceNotice] : [])),
+  }
+}
+
+describe('InstrumentHost audio output: the pin reaches the session (#65)', () => {
+  it('boots on the pinned device, or null (system default) when none is pinned', async () => {
+    const pinned = deviceHost({ pin: BLACKHOLE })
+    await pinned.host.boot()
+    expect(pinned.boots.devices).toEqual([BLACKHOLE])
+    await pinned.host.dispose()
+
+    const system = deviceHost({ pin: null })
+    await system.host.boot()
+    expect(system.boots.devices).toEqual([null])
+    await system.host.dispose()
+  })
+
+  it('lists the outputs and names the default for the picker', async () => {
+    const t = deviceHost({})
+    expect(await t.host.audioOutputs()).toEqual({
+      outputs: [output(SPEAKERS, true), output(BLACKHOLE)],
+      defaultName: SPEAKERS,
+    })
+    await t.host.dispose()
+  })
+
+  it('without a lister (tests, hermetic hosts) lists nothing and never polls', async () => {
+    const boot = controlledBoot()
+    const host = new InstrumentHost({ createSession: boot.createSession })
+    expect(await host.audioOutputs()).toEqual({ outputs: [], defaultName: null })
+    await host.dispose()
+  })
+})
+
+describe('InstrumentHost audio output: a pinned device missing at boot (65.5)', () => {
+  it.each([
+    ['missing', 'no output device matches it'],
+    ['notSelectable', 'it shares its name with another device'],
+  ] as const)(
+    '%s: no boot, a missingAtBoot notice offering the current default',
+    async (reason, detail) => {
+      const t = deviceHost({
+        pin: AIRPODS,
+        outcomes: [new ScDeviceError(AIRPODS, reason, detail)],
+      })
+
+      await expect(t.host.boot()).rejects.toBeInstanceOf(ScDeviceError)
+      await flush()
+
+      const notice = { kind: 'missingAtBoot', device: AIRPODS, reason, fallback: SPEAKERS }
+      expect(t.notices()).toEqual([notice])
+      expect(t.host.snapshot(0).deviceNotice).toEqual(notice)
+      expect(t.host.getState().sessionState).toBe('off')
+      await t.host.dispose()
+    },
+  )
+
+  it('auto-boot waits on the prompt: nothing boots again on its own', async () => {
+    const t = deviceHost({
+      pin: AIRPODS,
+      outcomes: [new ScDeviceError(AIRPODS, 'missing', 'gone')],
+    })
+    // index.ts's auto-boot is a plain boot(): the same path.
+    await t.host.boot().catch(() => {})
+    await t.clock.advance(30_000)
+
+    expect(t.boots.devices).toEqual([AIRPODS])
+    expect(t.outputs.list).toHaveBeenCalledTimes(1) // the fallback's name, no polling
+    expect(t.clock.pending()).toBe(0)
+    await t.host.dispose()
+  })
+
+  it('"Use <default> this time" clears the notice and boots in default mode; the pin stays', async () => {
+    const t = deviceHost({
+      pin: AIRPODS,
+      outcomes: [new ScDeviceError(AIRPODS, 'missing', 'gone')],
+    })
+    await t.host.boot().catch(() => {})
+
+    const state = await t.host.useDefaultOutputOnce()
+
+    expect(state.booted).toBe(true)
+    expect(t.boots.devices).toEqual([AIRPODS, null])
+    expect(t.notices().at(-1)).toBeNull()
+    expect(t.host.snapshot(0).deviceNotice).toBeNull()
+    await t.host.dispose()
+  })
+
+  it('a later boot() uses the pin again', async () => {
+    const t = deviceHost({
+      pin: AIRPODS,
+      outcomes: [new ScDeviceError(AIRPODS, 'missing', 'gone')],
+    })
+    await t.host.boot().catch(() => {})
+    await t.host.useDefaultOutputOnce()
+    await t.host.quit()
+    await t.host.boot()
+    expect(t.boots.devices).toEqual([AIRPODS, null, AIRPODS])
+    await t.host.dispose()
+  })
+
+  it('the fallback is null when the outputs cannot be listed', async () => {
+    const t = deviceHost({
+      pin: AIRPODS,
+      outcomes: [new ScDeviceError(AIRPODS, 'missing', 'gone')],
+    })
+    t.outputs.fail(true)
+    await t.host.boot().catch(() => {})
+    await flush()
+    expect(t.notices()).toEqual([
+      { kind: 'missingAtBoot', device: AIRPODS, reason: 'missing', fallback: null },
+    ])
+    await t.host.dispose()
+  })
+
+  it('a device that would not start, every try: a startFailed notice (Reboot)', async () => {
+    const t = deviceHost({
+      pin: BLACKHOLE,
+      outcomes: [new ScDeviceError(BLACKHOLE, 'startFailed', 'could not start it, 3 times')],
+    })
+    await expect(t.host.boot()).rejects.toThrow(/could not start/)
+    await flush()
+    expect(t.notices()).toEqual([{ kind: 'startFailed', device: BLACKHOLE }])
+
+    // Reboot is a boot: it clears the notice first.
+    await t.host.boot()
+    expect(t.notices().at(-1)).toBeNull()
+    expect(t.host.getState().booted).toBe(true)
+    await t.host.dispose()
+  })
+
+  it('a boot failure that is not the device raises no device notice', async () => {
+    const t = deviceHost({ pin: BLACKHOLE, outcomes: [new Error('sclang not found')] })
+    await t.host.boot().catch(() => {})
+    await flush()
+    expect(t.notices()).toEqual([])
+    await t.host.dispose()
+  })
+})
+
+describe('InstrumentHost audio output: a pinned device vanishes mid-session (65.2)', () => {
+  it('a poll without it stops SC and raises "<device> disconnected"; polling ends', async () => {
+    const t = deviceHost({ pin: BLACKHOLE })
+    await t.host.boot()
+    await t.clock.advance(3_000)
+    expect(t.host.getState().booted).toBe(true)
+
+    t.outputs.set([output(SPEAKERS, true)])
+    await t.clock.advance(3_000)
+
+    expect(t.host.getState().sessionState).toBe('off')
+    expect(t.boots.sessions[0]?.dispose).toHaveBeenCalled()
+    expect(t.notices()).toEqual([{ kind: 'disconnected', device: BLACKHOLE }])
+    expect(t.boots.devices).toEqual([BLACKHOLE]) // no auto-switch
+    const polls = t.outputs.list.mock.calls.length
+    await t.clock.advance(30_000)
+    expect(t.outputs.list.mock.calls.length).toBe(polls)
+    expect(t.clock.pending()).toBe(0)
+    await t.host.dispose()
+  })
+
+  it('the pin is matched by its exact name: "Speakers Plus" unplugged is gone while "Speakers" is listed (#65 ship)', async () => {
+    const t = deviceHost({
+      pin: 'Speakers Plus',
+      outputs: [output('Speakers', true), output('Speakers Plus')],
+    })
+    await t.host.boot()
+    await t.clock.advance(3_000)
+    expect(t.host.getState().booted).toBe(true)
+
+    t.outputs.set([output('Speakers', true)])
+    await t.clock.advance(3_000)
+    expect(t.host.getState().sessionState).toBe('off')
+    expect(t.notices()).toEqual([{ kind: 'disconnected', device: 'Speakers Plus' }])
+    await t.host.dispose()
+  })
+
+  it('a poll that fails or lists nothing tells nothing: SC plays on, and the next good poll still counts', async () => {
+    const t = deviceHost({ pin: BLACKHOLE })
+    await t.host.boot()
+    t.outputs.fail(true)
+    await t.clock.advance(6_000)
+    t.outputs.fail(false)
+    t.outputs.set([])
+    await t.clock.advance(6_000)
+    expect(t.host.getState().booted).toBe(true)
+    expect(t.notices()).toEqual([])
+
+    t.outputs.set([output(SPEAKERS, true)])
+    await t.clock.advance(3_000)
+    expect(t.notices()).toEqual([{ kind: 'disconnected', device: BLACKHOLE }])
+    await t.host.dispose()
+  })
+
+  it('a stall in pinned mode stops SC and raises the notice', async () => {
+    const t = deviceHost({ pin: BLACKHOLE })
+    await t.host.boot()
+    t.boots.sessions[0]?.audioDevice({ kind: 'stalled', nominal: 48_000, actual: 0 })
+    await flush()
+    expect(t.host.getState().sessionState).toBe('off')
+    expect(t.notices()).toEqual([{ kind: 'disconnected', device: BLACKHOLE }])
+    expect(t.boots.devices).toEqual([BLACKHOLE])
+    await t.host.dispose()
+  })
+
+  it('Reboot (a boot) clears the notice and boots on the pin again', async () => {
+    const t = deviceHost({ pin: BLACKHOLE })
+    await t.host.boot()
+    t.boots.sessions[0]?.audioDevice({ kind: 'stalled', nominal: 48_000, actual: 0 })
+    await flush()
+    await t.host.boot()
+    expect(t.notices().at(-1)).toBeNull()
+    expect(t.boots.devices).toEqual([BLACKHOLE, BLACKHOLE])
+    await t.host.dispose()
+  })
+
+  it('a rate change posts a [usyn] line naming nominal → actual, and raises no notice (#65 ship)', async () => {
+    const t = deviceHost({ pin: BLACKHOLE })
+    await t.host.boot()
+    t.boots.sessions[0]?.audioDevice({ kind: 'rateChanged', nominal: 48_000, actual: 24_000 })
+    await flush()
+    expect(t.host.postLog(20).join('\n')).toMatch(/\[usyn\].*48000 Hz → 24000 Hz/)
+    expect(t.host.getState().booted).toBe(true)
+    expect(t.notices()).toEqual([])
+    await t.host.dispose()
+  })
+
+  it('a stall from a session that is no longer the current one is ignored', async () => {
+    const t = deviceHost({ pin: BLACKHOLE })
+    await t.host.boot()
+    const old = t.boots.sessions[0]
+    await t.host.reboot()
+    old?.audioDevice({ kind: 'stalled', nominal: 48_000, actual: 0 })
+    await flush()
+    expect(t.host.getState().booted).toBe(true)
+    expect(t.notices()).toEqual([])
+    await t.host.dispose()
+  })
+})
+
+describe('InstrumentHost audio output: System default follows macOS live (65.3, 65.4)', () => {
+  const switched = [output(SPEAKERS), output(BLACKHOLE, true)]
+
+  it('a new default that holds for 2 s reboots SC onto it, with a [usyn] line naming old → new', async () => {
+    const t = deviceHost({ pin: null })
+    await t.host.boot()
+    await t.clock.advance(3_000) // the baseline
+    t.outputs.set(switched)
+    await t.clock.advance(3_000) // seen
+    expect(t.boots.devices).toEqual([null])
+    await t.clock.advance(2_000) // still changed: reboot
+    expect(t.boots.devices).toEqual([null, null])
+    expect(t.host.getState().booted).toBe(true)
+    expect(t.host.postLog(20).join('\n')).toMatch(
+      /\[usyn\].*"MacBook Pro Speakers" → "BlackHole 16ch"/,
+    )
+    expect(t.notices()).toEqual([])
+    await t.host.dispose()
+  })
+
+  it('a change that reverts within 2 s reboots nothing', async () => {
+    const t = deviceHost({ pin: null })
+    await t.host.boot()
+    await t.clock.advance(3_000)
+    t.outputs.set(switched)
+    await t.clock.advance(3_000)
+    t.outputs.set([output(SPEAKERS, true), output(BLACKHOLE)])
+    await t.clock.advance(20_000)
+    expect(t.boots.devices).toEqual([null])
+    await t.host.dispose()
+  })
+
+  it('a followed default whose reboot fails on a non-device error: SC off and the disconnected notice, as for a stall (#65 ship)', async () => {
+    const t = deviceHost({ pin: null, outcomes: [null, new Error('sclang not found')] })
+    await t.host.boot()
+    await t.clock.advance(3_000)
+    t.outputs.set(switched)
+    await t.clock.advance(5_000)
+    expect(t.boots.devices).toEqual([null, null])
+    expect(t.host.getState().sessionState).toBe('off')
+    expect(t.notices().at(-1)).toEqual({ kind: 'disconnected', device: null })
+    expect(t.host.postLog(20).join('\n')).toMatch(/system default output disconnected/)
+    await t.host.dispose()
+  })
+
+  it('a followed default whose reboot fails on the device: SC off, and the boot’s startFailed notice stands (#65 ship, C1)', async () => {
+    const t = deviceHost({
+      pin: null,
+      outcomes: [null, new ScDeviceError(null, 'startFailed', 'could not start it')],
+    })
+    await t.host.boot()
+    await t.clock.advance(3_000)
+    t.outputs.set(switched)
+    await t.clock.advance(5_000)
+    await flush()
+    expect(t.boots.devices).toEqual([null, null])
+    expect(t.host.getState().sessionState).toBe('off')
+    expect(t.notices().at(-1)).toEqual({ kind: 'startFailed', device: null })
+    expect(t.notices()).not.toContainEqual({ kind: 'disconnected', device: null })
+    await t.host.dispose()
+  })
+
+  it('a quit during a followed default’s reboot: no disconnected notice for a stop the user chose', async () => {
+    const devices: (string | null)[] = []
+    const createSession: CreateSession = async (attach, opts) => {
+      devices.push(opts.outputDevice)
+      const session = new FakeSession()
+      attach(session)
+      session.setState('booting')
+      if (devices.length > 1) return new Promise<HostSession>(() => {}) // the follow-reboot hangs
+      session.setState('ready')
+      return session
+    }
+    const outputs = handOutputs([output(SPEAKERS, true), output(BLACKHOLE)])
+    const clock = handTimers()
+    const host = new InstrumentHost({
+      createSession,
+      audioOutput: () => null,
+      audioDevices: { list: outputs.list, timers: clock.timers },
+    })
+    const events = recordEvents(host)
+    await host.boot()
+    await clock.advance(3_000)
+    outputs.set(switched)
+    await clock.advance(5_000)
+    expect(devices).toEqual([null, null])
+    await host.quit()
+    await flush()
+    expect(host.getState().sessionState).toBe('off')
+    expect(events.filter((e) => e.kind === 'deviceNotice')).toEqual([])
+    await host.dispose()
+  })
+
+  it('the loop guard: no more than one follow-reboot in 10 s', async () => {
+    const t = deviceHost({ pin: null })
+    await t.host.boot()
+    await t.clock.advance(3_000)
+    t.outputs.set(switched)
+    await t.clock.advance(5_000)
+    expect(t.boots.devices).toEqual([null, null])
+    const rebootedAt = t.clock.timers.now()
+
+    // Flip back at once: seen and settled well inside 10 s of the last reboot.
+    t.outputs.set([output(SPEAKERS, true), output(BLACKHOLE)])
+    await t.clock.advance(3_000 + 3_000 + 2_000 - 1)
+    expect(t.clock.timers.now() - rebootedAt).toBeLessThan(10_000)
+    expect(t.boots.devices).toEqual([null, null])
+    expect(t.host.postLog(20).join('\n')).toMatch(
+      /\[usyn\] the system default output changed: "BlackHole 16ch" → "MacBook Pro Speakers"; not following it yet: the last follow-reboot was under 10 s ago/,
+    )
+
+    // Past 10 s, a change that still holds is followed.
+    await t.clock.advance(10_000)
+    expect(t.boots.devices).toEqual([null, null, null])
+    await t.host.dispose()
+  })
+
+  it('a pinned session does not follow the default', async () => {
+    const t = deviceHost({ pin: BLACKHOLE })
+    await t.host.boot()
+    await t.clock.advance(3_000)
+    t.outputs.set(switched)
+    await t.clock.advance(10_000)
+    expect(t.boots.devices).toEqual([BLACKHOLE])
+    await t.host.dispose()
+  })
+
+  it('a "this time" default session follows too, staying in default mode', async () => {
+    const t = deviceHost({
+      pin: AIRPODS,
+      outcomes: [new ScDeviceError(AIRPODS, 'missing', 'gone')],
+    })
+    await t.host.boot().catch(() => {})
+    await t.host.useDefaultOutputOnce()
+    await t.clock.advance(3_000)
+    t.outputs.set(switched)
+    await t.clock.advance(5_000)
+    expect(t.boots.devices).toEqual([AIRPODS, null, null])
+    expect(t.notices().at(-1)).toBeNull()
+    await t.host.dispose()
+  })
+
+  it('a stall in default mode: one follow-reboot, then a disconnected notice if it stalls again', async () => {
+    const t = deviceHost({ pin: null })
+    await t.host.boot()
+    t.boots.sessions[0]?.audioDevice({ kind: 'stalled', nominal: 48_000, actual: 0 })
+    await flush()
+    expect(t.boots.devices).toEqual([null, null])
+    expect(t.host.getState().booted).toBe(true)
+
+    t.boots.sessions[1]?.audioDevice({ kind: 'stalled', nominal: 48_000, actual: 0 })
+    await flush()
+    expect(t.boots.devices).toEqual([null, null])
+    expect(t.host.getState().sessionState).toBe('off')
+    expect(t.notices()).toEqual([{ kind: 'disconnected', device: null }])
+    expect(t.host.postLog(20).join('\n')).toMatch(
+      /\[usyn\] the system default audio output stalled again within 30 s of its follow-reboot; not rebooting SC again/,
+    )
+    await t.host.dispose()
+  })
+
+  it('a stall in default mode inside 10 s of a followed default: no reboot, a [usyn] line naming the guard (O2)', async () => {
+    const t = deviceHost({ pin: null })
+    await t.host.boot()
+    await t.clock.advance(3_000)
+    t.outputs.set(switched)
+    await t.clock.advance(5_000)
+    expect(t.boots.devices).toEqual([null, null])
+    t.boots.sessions[1]?.audioDevice({ kind: 'stalled', nominal: 48_000, actual: 0 })
+    await flush()
+    expect(t.boots.devices).toEqual([null, null])
+    expect(t.host.getState().sessionState).toBe('off')
+    expect(t.notices().at(-1)).toEqual({ kind: 'disconnected', device: null })
+    expect(t.host.postLog(20).join('\n')).toMatch(
+      /\[usyn\] the system default audio output stalled; not rebooting SC onto it: the last follow-reboot was under 10 s ago/,
+    )
+    await t.host.dispose()
+  })
+
+  it('a stall in default mode whose follow-reboot fails on a non-device error: the disconnected notice', async () => {
+    const t = deviceHost({ pin: null, outcomes: [null, new Error('sclang not found')] })
+    await t.host.boot()
+    t.boots.sessions[0]?.audioDevice({ kind: 'stalled', nominal: 48_000, actual: 0 })
+    await flush()
+    expect(t.host.getState().sessionState).toBe('off')
+    expect(t.notices().at(-1)).toEqual({ kind: 'disconnected', device: null })
+    await t.host.dispose()
+  })
+
+  it('a stall in default mode whose follow-reboot fails on the device: SC off, and the boot’s startFailed notice stands (C1)', async () => {
+    const t = deviceHost({
+      pin: null,
+      outcomes: [null, new ScDeviceError(null, 'startFailed', 'could not start it')],
+    })
+    await t.host.boot()
+    t.boots.sessions[0]?.audioDevice({ kind: 'stalled', nominal: 48_000, actual: 0 })
+    await flush()
+    expect(t.host.getState().sessionState).toBe('off')
+    expect(t.notices().at(-1)).toEqual({ kind: 'startFailed', device: null })
+    expect(t.notices()).not.toContainEqual({ kind: 'disconnected', device: null })
+    expect(t.host.postLog(20).join('\n')).toMatch(/\[usyn\].*SuperCollider stopped/)
+    await t.host.dispose()
+  })
+})
+
+describe('InstrumentHost audio output: picker, reboot, degraded, quit (#65)', () => {
+  it('a picker change while booted reboots onto the new pin', async () => {
+    const t = deviceHost({ pin: null })
+    await t.host.boot()
+    t.setPin(BLACKHOLE)
+    await t.host.audioOutputChanged()
+    expect(t.boots.devices).toEqual([null, BLACKHOLE])
+    expect(t.host.getState().booted).toBe(true)
+    await t.host.dispose()
+  })
+
+  it('a picker change while SC is off boots nothing', async () => {
+    const t = deviceHost({ pin: null })
+    t.setPin(BLACKHOLE)
+    await t.host.audioOutputChanged()
+    expect(t.boots.devices).toEqual([])
+    await t.host.dispose()
+  })
+
+  it('a picker change answers a missingAtBoot prompt: the notice clears and SC boots on the new pin', async () => {
+    const t = deviceHost({
+      pin: AIRPODS,
+      outcomes: [new ScDeviceError(AIRPODS, 'missing', 'gone')],
+    })
+    await t.host.boot().catch(() => {})
+    t.setPin(BLACKHOLE)
+    await t.host.audioOutputChanged()
+    expect(t.boots.devices).toEqual([AIRPODS, BLACKHOLE])
+    expect(t.notices().at(-1)).toBeNull()
+    expect(t.host.getState().booted).toBe(true)
+    await t.host.dispose()
+  })
+
+  it('reboot() is quit then boot, and the rack carries the engine state onto the new session', async () => {
+    const t = deviceHost({ pin: null })
+    await t.host.boot()
+    await t.host.engine({ op: 'setParams', engine: 'fm', params: { index: 3 } }, 'ui')
+    const before = t.host.snapshot(0).engine
+
+    await t.host.reboot()
+    await flush()
+
+    expect(t.boots.sessions).toHaveLength(2)
+    expect(t.boots.sessions[0]?.dispose).toHaveBeenCalled()
+    expect(t.host.getState().booted).toBe(true)
+    const after = t.host.snapshot(0).engine
+    expect(after.params).toEqual(before.params)
+    expect(after.params.fm.index).toBe(3)
+    expect(after.activeEngine).toBe(before.activeEngine)
+    // The rack attached the new session: it installs on it (the wavetables).
+    expect(t.boots.sessions[1]?.buffers.length).toBeGreaterThan(0)
+    await t.host.dispose()
+  })
+
+  it('a degraded boot raises an informational notice; dismiss takes it down', async () => {
+    const t = deviceHost({ pin: null })
+    const booted = t.host.boot()
+    await flush()
+    t.boots.sessions[0]?.audioDevice({ kind: 'degraded', reason: 'no donor device' })
+    await booted
+    expect(t.notices()).toEqual([
+      {
+        kind: 'degraded',
+        detail: expect.stringMatching(
+          /No safe input-side device found; macOS may open a microphone/,
+        ),
+      },
+    ])
+    expect(t.host.postLog(20).join('\n')).toMatch(
+      /\[usyn\] degraded audio \(no donor device\): No safe input-side device found/,
+    )
+    expect(t.host.getState().booted).toBe(true)
+    t.host.dismissDeviceNotice()
+    expect(t.notices().at(-1)).toBeNull()
+    expect(t.host.snapshot(0).deviceNotice).toBeNull()
+    await t.host.dispose()
+  })
+
+  it('polling stops on quit and on dispose', async () => {
+    const t = deviceHost({ pin: null })
+    await t.host.boot()
+    await t.clock.advance(3_000)
+    expect(t.clock.pending()).toBeGreaterThan(0)
+    await t.host.quit()
+    expect(t.clock.pending()).toBe(0)
+    const polls = t.outputs.list.mock.calls.length
+    await t.clock.advance(30_000)
+    expect(t.outputs.list.mock.calls.length).toBe(polls)
+
+    await t.host.boot()
+    expect(t.clock.pending()).toBeGreaterThan(0)
+    await t.host.dispose()
+    expect(t.clock.pending()).toBe(0)
+  })
+
+  it('a poll in flight when SC quits does nothing when it lands', async () => {
+    const t = deviceHost({ pin: BLACKHOLE })
+    await t.host.boot()
+    let release!: (outputs: AudioOutput[]) => void
+    t.outputs.list.mockImplementationOnce(
+      () =>
+        new Promise<AudioOutput[]>((resolve) => {
+          release = resolve
+        }),
+    )
+    await t.clock.advance(3_000)
+    await t.host.quit()
+    release([output(SPEAKERS, true)])
+    await flush()
+    expect(t.notices()).toEqual([])
+    await t.host.dispose()
+  })
+})
+
+/** Make `session`'s next dispose wait for `release()` (scsynth slow to go), still ending disposed. */
+function slowDispose(session: FakeSession | undefined): () => void {
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  session?.dispose.mockImplementationOnce(async () => {
+    await gate
+    session.setState('disposed')
+  })
+  return release
+}
+
+describe('InstrumentHost audio output: a user quit or boot wins over a stall in progress (#65 review)', () => {
+  it('a quit while the follow-reboot tears SC down: SC stays off, no notice', async () => {
+    const t = deviceHost({ pin: null })
+    await t.host.boot()
+    const release = slowDispose(t.boots.sessions[0])
+    t.boots.sessions[0]?.audioDevice({ kind: 'stalled', nominal: 48_000, actual: 0 })
+    await flush()
+    await t.host.quit()
+    release()
+    await flush()
+    expect(t.boots.devices).toEqual([null])
+    expect(t.host.getState().sessionState).toBe('off')
+    expect(t.notices()).toEqual([])
+    await t.host.dispose()
+  })
+
+  it('a quit during the follow-reboot’s boot: no "disconnected" notice for a stop the user chose', async () => {
+    const devices: (string | null)[] = []
+    const sessions: FakeSession[] = []
+    const createSession: CreateSession = async (attach, opts) => {
+      devices.push(opts.outputDevice)
+      const session = new FakeSession()
+      sessions.push(session)
+      attach(session)
+      session.setState('booting')
+      if (devices.length > 1) return new Promise<HostSession>(() => {}) // the follow-reboot hangs
+      session.setState('ready')
+      return session
+    }
+    const outputs = handOutputs([output(SPEAKERS, true)])
+    const clock = handTimers()
+    const host = new InstrumentHost({
+      createSession,
+      audioOutput: () => null,
+      audioDevices: { list: outputs.list, timers: clock.timers },
+    })
+    const events = recordEvents(host)
+    await host.boot()
+    sessions[0]?.audioDevice({ kind: 'stalled', nominal: 48_000, actual: 0 })
+    await flush()
+    expect(devices).toEqual([null, null])
+    await host.quit()
+    await flush()
+    expect(host.getState().sessionState).toBe('off')
+    expect(events.filter((e) => e.kind === 'deviceNotice')).toEqual([])
+    await host.dispose()
+  })
+
+  it('a boot while #lose tears SC down: SC plays, and no stale "disconnected" notice', async () => {
+    const t = deviceHost({ pin: BLACKHOLE })
+    await t.host.boot()
+    const release = slowDispose(t.boots.sessions[0])
+    t.boots.sessions[0]?.audioDevice({ kind: 'stalled', nominal: 48_000, actual: 0 })
+    await flush()
+    await t.host.boot()
+    release()
+    await flush()
+    expect(t.boots.devices).toEqual([BLACKHOLE, BLACKHOLE])
+    expect(t.host.getState().booted).toBe(true)
+    expect(t.notices().at(-1) ?? null).toBeNull()
+    await t.host.dispose()
+  })
+
+  it('a quit while #lose tears SC down: no "disconnected" notice', async () => {
+    const t = deviceHost({ pin: BLACKHOLE })
+    await t.host.boot()
+    const release = slowDispose(t.boots.sessions[0])
+    t.outputs.set([output(SPEAKERS, true)])
+    await t.clock.advance(0)
+    await t.host.quit()
+    release()
+    await flush()
+    expect(t.host.getState().sessionState).toBe('off')
+    expect(t.notices()).toEqual([])
+    await t.host.dispose()
   })
 })

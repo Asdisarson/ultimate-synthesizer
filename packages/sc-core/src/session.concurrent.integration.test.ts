@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
+import { TEST_AUDIO_DEVICE_NAME } from '../../../tests/setup/test-audio-device.js'
 import { findSclang, ugenPluginsDirFor } from './find-sc.js'
 import { type DecodedMessage, isDecodedBundle } from './osc/types.js'
 import { OscUdpPort } from './osc/udp.js'
@@ -189,7 +190,7 @@ async function freePortAbove(start: number): Promise<number> {
 
 /**
  * A scsynth no session started, with no -P, answering on `port` — started by
- * hand the way another program (or this app's older code) would.
+ * hand the way another program (or this app's older code) would, on BlackHole 16ch.
  */
 async function foreignScsynth(port: number): Promise<ChildProcess> {
   const sclang = findSclang()
@@ -199,6 +200,8 @@ async function foreignScsynth(port: number): Promise<ChildProcess> {
     [
       ...['-u', String(port), '-B', '127.0.0.1', '-i', '0', '-o', '2'],
       ...['-R', '0', '-D', '0', '-l', '2', '-U', ugenPluginsDirFor(sclang)],
+      // Pinned like every test's SC (#65, 65.7): never the default output or the mic.
+      ...['-H', TEST_AUDIO_DEVICE_NAME],
     ],
     { stdio: 'ignore' },
   )

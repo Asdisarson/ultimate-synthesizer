@@ -22,7 +22,13 @@ describe('SettingsStore', () => {
   it('starts a first launch from the defaults: auto-boot on, all MIDI inputs, octave 4', async () => {
     const store = await SettingsStore.open(path)
 
-    expect(store.get()).toEqual({ version: 1, autoBoot: true, midiInput: null, qwertyOctave: 4 })
+    expect(store.get()).toEqual({
+      version: 1,
+      autoBoot: true,
+      midiInput: null,
+      qwertyOctave: 4,
+      audioOutput: null,
+    })
     expect(store.loadOutcome).toEqual({ status: 'missing' })
   })
 
@@ -39,7 +45,32 @@ describe('SettingsStore', () => {
       autoBoot: false,
       midiInput: 'IAC Bus 1',
       qwertyOctave: 2,
+      audioOutput: null,
     })
+  })
+
+  it('round-trips a pinned audio output, and null for the system default (#65)', async () => {
+    const store = await SettingsStore.open(path)
+
+    expect(store.update({ audioOutput: 'BlackHole 16ch' }).audioOutput).toBe('BlackHole 16ch')
+    await store.flush()
+    expect((await SettingsStore.open(path)).get().audioOutput).toBe('BlackHole 16ch')
+
+    expect(store.update({ audioOutput: null }).audioOutput).toBeNull()
+    await store.flush()
+    expect((await SettingsStore.open(path)).get().audioOutput).toBeNull()
+  })
+
+  it('loads a file from before the audio output setting as the system default (#65)', async () => {
+    await writeFile(
+      path,
+      JSON.stringify({ version: 1, autoBoot: false, midiInput: 'IAC Bus 1', qwertyOctave: 2 }),
+    )
+
+    const store = await SettingsStore.open(path)
+
+    expect(store.get().audioOutput).toBeNull()
+    expect(store.loadOutcome.status).not.toBe('quarantined')
   })
 
   it('fills fields an older file lacks with their defaults', async () => {
@@ -47,7 +78,13 @@ describe('SettingsStore', () => {
 
     const store = await SettingsStore.open(path)
 
-    expect(store.get()).toEqual({ version: 1, autoBoot: false, midiInput: null, qwertyOctave: 4 })
+    expect(store.get()).toEqual({
+      version: 1,
+      autoBoot: false,
+      midiInput: null,
+      qwertyOctave: 4,
+      audioOutput: null,
+    })
   })
 
   it('sets a corrupt settings file aside and starts from the defaults', async () => {
@@ -75,7 +112,13 @@ describe('SettingsStore', () => {
     const next = store.update({ autoBoot: false, qwertyOctave: 3 })
     await store.flush()
 
-    expect(next).toEqual({ version: 1, autoBoot: false, midiInput: null, qwertyOctave: 3 })
+    expect(next).toEqual({
+      version: 1,
+      autoBoot: false,
+      midiInput: null,
+      qwertyOctave: 3,
+      audioOutput: null,
+    })
     expect(store.get()).toEqual(next)
     expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(next)
     expect((await SettingsStore.open(path)).get()).toEqual(next)
@@ -94,6 +137,9 @@ describe('SettingsStore', () => {
     ['an octave above the MIDI range', { qwertyOctave: 9 }],
     ['an octave below the MIDI range', { qwertyOctave: -2 }],
     ['an empty MIDI input name', { midiInput: '' }],
+    ['an empty audio output name', { audioOutput: '' }],
+    ['a non-string audio output', { audioOutput: 3 }],
+    ['an explicit undefined audio output', structuredClone({ audioOutput: undefined })],
     ['an unknown key', { theme: 'light' }],
     ['the version', { version: 2 }],
     ['a non-object', 'autoBoot=false'],
@@ -111,7 +157,13 @@ describe('SettingsStore', () => {
     expect(() => store.update(patch)).toThrow()
     await store.flush()
 
-    expect(store.get()).toEqual({ version: 1, autoBoot: true, midiInput: null, qwertyOctave: 4 })
+    expect(store.get()).toEqual({
+      version: 1,
+      autoBoot: true,
+      midiInput: null,
+      qwertyOctave: 4,
+      audioOutput: null,
+    })
     expect(existsSync(path)).toBe(false)
   })
 
@@ -185,7 +237,13 @@ describe('settingsPath', () => {
 })
 
 describe('autoBootEnabled', () => {
-  const on = { version: 1, autoBoot: true, midiInput: null, qwertyOctave: 4 } as const
+  const on = {
+    version: 1,
+    autoBoot: true,
+    midiInput: null,
+    qwertyOctave: 4,
+    audioOutput: null,
+  } as const
   const off = { ...on, autoBoot: false }
 
   it.each([

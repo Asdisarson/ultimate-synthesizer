@@ -29,12 +29,13 @@ import { fileURLToPath } from 'node:url'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { KNOB, waitFor } from './app-smoke-panel.mjs'
+import { TEST_AUDIO_DEVICE_ENV, TEST_AUDIO_DEVICE_NAME } from './lib/test-audio-device.mjs'
 
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)))
 const ACTIVE = `document.querySelector('.rail-item[aria-current="true"] .rail-label')?.textContent`
 const TITLE = `document.querySelector('#engine-title')?.textContent`
 const STRIP_KEY = (note) => `document.querySelectorAll('.keyboard-strip .key')[${note - 36}]`
-/** Master level for the one captured note (sounds through the speakers, quietly). */
+/** Master level for the one captured note (on the app's BlackHole 16ch, quietly). */
 const CAPTURE_MASTER_DB = -20
 /** At CAPTURE_MASTER_DB, velocity 60: measured RMS about −59 dB (−39 dB at 0 dB master). */
 const AUDIBLE_RMS_DB = -75
@@ -47,7 +48,8 @@ export async function mcpFor(supportDir) {
   const transport = new StdioClientTransport({
     command: 'node',
     args: [join(repoRoot, 'packages/mcp/dist/index.js')],
-    env: { USYN_APP_SUPPORT_DIR: supportDir },
+    // Test-only (#65, 65.7): were it ever to boot headless SC, on BlackHole 16ch.
+    env: { USYN_APP_SUPPORT_DIR: supportDir, [TEST_AUDIO_DEVICE_ENV]: TEST_AUDIO_DEVICE_NAME },
     stderr: 'pipe',
   })
   const client = new Client({ name: 'usyn-app-smoke', version: '0.0.0' })

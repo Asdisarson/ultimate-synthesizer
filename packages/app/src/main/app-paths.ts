@@ -30,6 +30,21 @@ export interface AppEnv {
    * Null: the store's default.
    */
   readonly storeDebounceMs: number | null
+  /**
+   * A JSON file of audio outputs main lists instead of system_profiler's, from
+   * `USYN_FAKE_AUDIO_OUTPUTS` — honoured in a hermetic instance only: the app
+   * smoke's seam for the Output picker and the device notices (#65). Read on
+   * every listing, so the smoke can make a device vanish. Null: the real outputs.
+   */
+  readonly audioOutputsFile: string | null
+  /**
+   * The output a default-mode boot uses instead of macOS's default, from
+   * `USYN_TEST_AUDIO_DEVICE` — honoured in a hermetic instance only, and set
+   * by the smokes only (#65, 65.7: every test and smoke boots SC on BlackHole
+   * 16ch; "Use <default> this time" and a followed default included). Never
+   * set in production. Null: the real default output.
+   */
+  readonly testAudioDevice: string | null
 }
 
 /**
@@ -49,6 +64,9 @@ export function resolveAppEnv(env: NodeJS.ProcessEnv = process.env): AppEnv {
     controlPort: override ? 0 : DEFAULT_CONTROL_PORT,
     autoBoot: !isTruthy(env.USYN_NO_AUTOBOOT),
     storeDebounceMs: override ? debounceMs(env.USYN_STORE_DEBOUNCE_MS) : null,
+    audioOutputsFile:
+      override && env.USYN_FAKE_AUDIO_OUTPUTS ? resolve(env.USYN_FAKE_AUDIO_OUTPUTS) : null,
+    testAudioDevice: (override && env.USYN_TEST_AUDIO_DEVICE) || null,
   }
 }
 
