@@ -63,7 +63,7 @@ focus rule constrains an editor pane.
   `result.asString.keep(8000)` (line 241) or the error text (line 245). Header protocol list at
   `bootstrap.ts:21-31`.
 - `packages/sc-core/src/lang/eval-protocol.ts`: `EvalResult` (lines 1–12). `EVAL_REPLY_STATUS`
-  (lines 17–19). `PendingEvals.register` times out at `timeoutMs` (lines 36–47).
+  (lines 17–19). `PendingEvals.register` times out at `timeoutMs` (lines 46–57).
 - `packages/sc-core/src/lang/post-buffer.ts:5`: the post log holds 2000 lines. The snapshot sends
   `SNAPSHOT_POST_LINES = 1000` (`ipc-contract.ts:81`). Post text is display-only; CLAUDE.md forbids
   parsing it for correctness.
@@ -138,7 +138,7 @@ focus rule constrains an editor pane.
   `engines/wavetables.ts:89`; `engines/sample-bank.ts:244` and `:312`; `engines/rack.ts:1324` (a view
   per rack generation).
 - `packages/sc-core/src/server/sc-server.ts:216-222`: `bufferInfo` sends `/b_query [bufnum]` for one
-  buffer and waits for `/b_info`. `engines/rack.ts:137` wraps it.
+  buffer and waits for `/b_info`. `engines/rack.ts:138` declares it on the port type.
 - `packages/sc-core/src/lang/bootstrap.ts`: `opts.maxLogins = 4` (sclang's client allocation).
 
 ### Musical-typing rule and CLAUDE.md
@@ -156,9 +156,9 @@ focus rule constrains an editor pane.
 | `@codemirror/state` | 6.7.6 | modified 2026-09-22 |
 | `@codemirror/language` | 6.13.1 | modified 2026-10-07; includes `StreamLanguage` |
 | `codemirror` | 6.0.2 | the basic-setup meta package; modified 2026-02-07 |
-| `@uiw/react-codemirror` | 4.25.12 | peers `react >=17`; depends on `codemirror`, `@codemirror/theme-one-dark` |
+| `@uiw/react-codemirror` | 4.25.12 | peers `react >=17`; depends on `codemirror`, `@codemirror/theme-one-dark`, `@codemirror/commands`, `@codemirror/state`, `@uiw/codemirror-extensions-basic-setup` |
 | `@lezer/generator` | 1.8.1 | for a Lezer grammar |
-| `@codemirror/legacy-modes` | 6.5.5 | contains `scheme` and `smalltalk` only; no SuperCollider mode |
+| `@codemirror/legacy-modes` | 6.5.5 | about 300 legacy modes (`scheme`, `smalltalk`, `clike`, and others); no SuperCollider mode |
 | `highlightjs-supercollider` | 1.0.0 | highlight.js only, last modified 2022-05-05, MIT |
 
 - No npm package provides a CodeMirror mode for sclang. The names I checked (`codemirror-lang-supercollider`,
@@ -303,7 +303,7 @@ SuperCollider 3.14.1, installed copies:
 - `/Applications/SuperCollider.app/Contents/Resources/HelpSource/Classes/ServerOptions.schelp`:
   `numBuffers` default 1024 (line 71–72), `maxLogins` (line 144–).
 - `/Applications/SuperCollider.app/Contents/Resources/SCClassLibrary/Common/Control/Server.sc`:
-  `numBuffers: 1024` (line 69), `maxLogins: 1` default (line 99), `newBufferAllocators` (lines 548–558:
+  `numBuffers: 1024` (line 69), `maxLogins: 1` default (line 99), `newBufferAllocators` (lines 549–558:
   `numBuffersPerClient = numBuffers div maxNumClients`, offset `numBuffersPerClient * clientID`).
   With `maxLogins` 4 (set in `bootstrap.ts`), client 0 gets 0–255, matching `allocators.ts:13`.
 
