@@ -261,14 +261,14 @@ export interface AudioBusSet {
 /**
  * The buses of a new scsynth: the engine buses are reserved first, at the
  * base of Node's audio range, so they are the numbers the bootstrap wrote
- * into sclang's pass-through nodes (`engineBusFor`).
+ * into sclang's channel strip nodes (`engineBusFor`).
  */
 export function createAudioBusSet(layout: BusLayout, engineCount: number): AudioBusSet {
   const range = nodeAudioBusRange(layout)
   const controlRange = nodeControlBusRange()
   const audio = new BusAllocator(range.start, range.end)
   const control = new BusAllocator(controlRange.start, controlRange.end)
-  // One source of truth: the bootstrap writes engineBusFor into the pass-throughs,
+  // One source of truth: the bootstrap writes engineBusFor into the strip nodes,
   // so the reservation must land exactly there — first, at the range's start.
   const base = audio.alloc(engineCount * ENGINE_BUS_CHANNELS)
   if (base !== range.start) {

@@ -434,7 +434,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
   /**
    * The buses of the scsynth this session runs now (#87): Node's share of the
    * audio and control buses, with each engine's private stereo bus reserved
-   * first — the numbers the bootstrap's pass-through nodes read.
+   * first — the numbers the bootstrap's channel strip nodes read.
    */
   get buses(): AudioBusSet {
     return this.#buses

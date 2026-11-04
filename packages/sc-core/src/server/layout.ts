@@ -11,7 +11,7 @@ export const BOOT_INPUT_CHANNELS = 0
 /**
  * A new scsynth's buses as the bootstrap lays them out for `numOut` output
  * channels: Node's share, each engine's private stereo bus reserved first in
- * rail order — the buses the strips' pass-through nodes read (#87).
+ * rail order — the buses the channel strip nodes read (#87, #88).
  */
 export function createSessionBuses(numOut: number): AudioBusSet {
   return createAudioBusSet({ numOut, numIn: BOOT_INPUT_CHANNELS }, ENGINE_IDS.length)
@@ -72,8 +72,8 @@ export function engineGroupIds(): number[] {
 }
 
 /**
- * The channel strips' group, right after ENGINES (#87). Until the strips land
- * (#88) each holds a `usyn-pass` node; the strip def replaces it in place.
+ * The channel strips' group, right after ENGINES (#87): one `usyn-strip` node
+ * per engine (#88). An engine's inserts (#90) go just before its strip node.
  */
 export const STRIPS_GROUP = 999_990_008
 
@@ -83,7 +83,7 @@ export const STRIPS_GROUP = 999_990_008
  */
 export const RETURNS_GROUP_RESERVED = 999_990_009
 
-/** Engine's strip node in STRIPS_GROUP: a pass-through to the mix until #88. */
+/** Engine's channel strip node in STRIPS_GROUP: its bus into the mix (#88). */
 export function stripNodeId(engine: EngineId): number {
   return perEngineId(RETURNS_GROUP_RESERVED + 1, engine)
 }
@@ -91,4 +91,30 @@ export function stripNodeId(engine: EngineId): number {
 /** Every strip node, in engine-rail order (the order they sit inside STRIPS_GROUP). */
 export function stripNodeIds(): number[] {
   return ENGINE_IDS.map(stripNodeId)
+}
+
+/** Insert slots per channel strip (75.2): four, in order, before the strip node. */
+export const INSERT_SLOTS = 4
+
+/** The first insert slot's id: past the strips' ids, below the scope tap. */
+const FIRST_INSERT_NODE = 999_990_020
+
+/**
+ * The node id of `engine`'s insert in `slot` (0–3), constant like every id
+ * here. Slots are empty until the inserts land (#90): an insert's node then
+ * takes this id, in STRIPS_GROUP just before the engine's strip node, so it
+ * processes the engine bus before the strip reads it.
+ */
+export function insertNodeId(engine: EngineId, slot: number): number {
+  if (!Number.isInteger(slot) || slot < 0 || slot >= INSERT_SLOTS) {
+    throw new Error(`insert slot ${slot} outside 0..${INSERT_SLOTS - 1}`)
+  }
+  return FIRST_INSERT_NODE + perEngineId(0, engine) * INSERT_SLOTS + slot
+}
+
+/** Every insert slot's id, in rail order, then slot order. */
+export function insertNodeIds(): number[] {
+  return ENGINE_IDS.flatMap((engine) =>
+    Array.from({ length: INSERT_SLOTS }, (_, slot) => insertNodeId(engine, slot)),
+  )
 }

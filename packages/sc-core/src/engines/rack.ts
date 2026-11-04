@@ -5,7 +5,7 @@ import { type Clock, type ClockTimers, PerformanceClock } from '../perform/clock
 import { Scheduler } from '../perform/scheduler.js'
 import { type PerformState, performParamsSchema } from '../protocol/control.js'
 import { type AudioBusSet, BufnumAllocator } from '../server/allocators.js'
-import { engineGroupId } from '../server/layout.js'
+import { engineGroupId, stripNodeId } from '../server/layout.js'
 import { ADD_TO_TAIL, type BufferInfo, nSetMessage, sNewMessage } from '../server/sc-server.js'
 import type { RecordingResult, RecordOptions, ScSessionEvents, SessionState } from '../session.js'
 import { TypedEmitter } from '../util/typed-emitter.js'
@@ -33,6 +33,16 @@ import {
   type EngineCommandInput,
   engineCommandSchema,
 } from './commands.js'
+import {
+  applyStripPatch,
+  defaultStrips,
+  type StripControls,
+  type StripPatch,
+  type StripState,
+  type Strips,
+  stripControls,
+  stripPatchSchema,
+} from './mix/strip.js'
 
 import { ParamCoalescer } from './param-coalescer.js'
 import {
@@ -157,7 +167,7 @@ export interface RackPort {
   /**
    * The buses of the scsynth running now, kept by the session (one set per
    * scsynth): engine i's voices write `engineBuses[i]`, the bus the
-   * bootstrap's pass-through node for that engine reads (#87).
+   * bootstrap's channel strip node for that engine reads (#87, #88).
    */
   readonly buses: AudioBusSet
 }
@@ -246,6 +256,8 @@ export interface RackState {
    * SC off too, so a UI can name it before anything plays.
    */
   readonly storedSamples: Readonly<Partial<Record<EngineId, StoredSample>>>
+  /** Each engine's channel strip: level, pan, mute and solo (#88). Global, not per preset. */
+  readonly strips: Strips
 }
 
 /** A sample engine's remembered sample. */
@@ -438,6 +450,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   #bufnums = new BufnumAllocator()
   /** This generation's engine buses (the session's for its scsynth), in ENGINE_IDS order. */
   #engineBuses: readonly number[] = []
+  /** The channel strips' state (#88); the strip nodes get it on every new tree. */
+  #strips: Strips = defaultStrips()
   /** The live generation's installs; aborted the moment it ends. */
   #installs = new AbortController()
   #coalescers = new Map<EngineId, ParamCoalescer>()
@@ -966,6 +980,45 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     return this.#store.transpose
   }
 
+  /** Each engine's channel strip (#88). */
+  strips(): Strips {
+    return this.#strips
+  }
+
+  /**
+   * Change `engine`'s channel strip: level (dB), pan (a balance), mute, solo.
+   * Sent at once to every strip node it changes (a solo reaches the rest),
+   * and again to each new tree. A bad patch throws and changes nothing.
+   * Returns the strip now in force.
+   */
+  setStrip(engine: EngineId, patch: StripPatch): StripState {
+    getEngine(engine)
+    const change = stripPatchSchema.parse(patch)
+    const before = this.#strips
+    this.#strips = { ...before, [engine]: applyStripPatch(before[engine], change) }
+    this.#sendStrips(stripControls(before))
+    this.#stateEvents.request()
+    return this.#strips[engine]
+  }
+
+  /**
+   * `/n_set` each strip node whose controls differ from `was`; without `was`,
+   * every strip node. A tree's strip nodes start silent (`on` 0), and one the
+   * rack attaches to may hold another rack's state, so a new generation and
+   * every rebuilt tree get every strip in full.
+   */
+  #sendStrips(was?: Record<EngineId, StripControls>): void {
+    const port = this.#readyPort()
+    if (!port) return
+    const now = stripControls(this.#strips)
+    for (const engine of ENGINE_IDS) {
+      const { levelDb, pan, on } = now[engine]
+      const old = was?.[engine]
+      if (old && old.levelDb === levelDb && old.pan === pan && old.on === on) continue
+      port.nSet(stripNodeId(engine), { levelDb, pan, on })
+    }
+  }
+
   /** Pitch wheel, normalized −1..1 (clamped); retunes the active engine's voices. */
   bend(value: number): void {
     this.#bend = clampFinite('bend', value, -1, 1)
@@ -1318,6 +1371,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
    * still plays; the started ones leave on their `/n_end` as before (#54).
    */
   #onMaster = (): void => {
+    // The tree is new: its strip nodes start silent until they hear from us.
+    this.#sendStrips()
     if (this.#router.dropUnstarted()) {
       this.#voiceEvents.request()
       const dropped = this.#router.droppedCount
@@ -1347,6 +1402,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#installerStatus = new Map(
       this.#installers.map((installer) => [installer, { kind: 'running' }]),
     )
+    this.#sendStrips()
     this.#stateEvents.request()
     this.#voiceEvents.request()
     // Installers first: they take their bufnum blocks before any sample load awaits.
@@ -1492,6 +1548,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
           return [engine, { path, name: path === null ? DEFAULT_SAMPLE_NAME : basename(path) }]
         }),
       ),
+      strips: this.#strips,
     }
   }
 

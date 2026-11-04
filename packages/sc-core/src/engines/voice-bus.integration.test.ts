@@ -11,7 +11,7 @@ import { ENGINE_IDS } from './catalog.js'
 import { EngineRack, type RackVoice } from './rack.js'
 
 /**
- * Every voice writes its engine's private bus, and the engine's pass-through
+ * Every voice writes its engine's private bus, and the engine's channel strip
  * node in the strips group carries it to the mix (#87), on real SuperCollider
  * (SC_INTEGRATION=1, BlackHole 16ch). Sound: one subtractive voice at
  * velocity 40 (amp ≈ 0.09) at a time, a second at most.
@@ -117,26 +117,26 @@ async function heldTake(name: string, source: string) {
 }
 
 describe('voices reach the mix through their engine’s bus (#87, real SuperCollider)', () => {
-  it('builds one pass-through per engine in the strips group, in rail order, on its engine’s bus', async () => {
+  it('builds one strip node per engine in the strips group, in rail order, on its engine’s bus', async () => {
     expect(await synthsIn(STRIPS_GROUP)).toEqual(stripNodeIds())
     const buses = await Promise.all(stripNodeIds().map(busOf))
     expect(buses).toEqual([...session.buses.engineBuses])
     expect(buses).toEqual(ENGINE_IDS.map((_, i) => session.buses.engineBuses[0] + 2 * i))
   })
 
-  it('a voice sounds through its pass-through, and only through it: freed, the engine falls silent', async () => {
+  it('a voice sounds through its strip node, and only through it: freed, the engine falls silent', async () => {
     const through = await heldTake('voice-bus-through', 'through')
     expect(through.analysis.silent).toBe(false)
     expect(through.analysis.rmsDb).toBeGreaterThan(-45)
 
-    // Without the subtractive pass-through, nothing of the voice reaches bus 0.
+    // Without the subtractive strip node, nothing of the voice reaches bus 0.
     probe.nFree(stripNodeId('subtractive'))
     await probe.sync()
     const cut = await heldTake('voice-bus-cut', 'cut')
     expect(cut.analysis.silent).toBe(true)
   })
 
-  it('CmdPeriod rebuilds every pass-through, and the next note sounds again', async () => {
+  it('CmdPeriod rebuilds every strip node, and the next note sounds again', async () => {
     await session.stopAll()
     await voicesUntil((voices) => voices.length === 0)
     expect(await synthsIn(STRIPS_GROUP)).toEqual(stripNodeIds())
@@ -146,7 +146,7 @@ describe('voices reach the mix through their engine’s bus (#87, real SuperColl
   })
 
   it('once the released voice has ended, its engine bus holds nothing: the mix is silent', async () => {
-    // heldTake waits for the voice's /n_end; a stale bus would keep sounding through the pass-through.
+    // heldTake waits for the voice's /n_end; a stale bus would keep sounding through the strip node.
     await heldTake('voice-bus-before-silence', 'released')
     await probe.sync()
     const { analysis } = await session.record({ seconds: 0.5, name: 'voice-bus-after-release' })

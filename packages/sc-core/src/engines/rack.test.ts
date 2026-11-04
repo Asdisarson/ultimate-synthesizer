@@ -5,11 +5,12 @@ import { ARP_START_LEAD_MS } from '../perform/arp.js'
 import { type ClockTimers, PerformanceClock } from '../perform/clock.js'
 import { MAX_SCHEDULED_BUNDLES } from '../perform/scheduler.js'
 import { BufnumAllocator, engineBusFor, MonotonicAllocator } from '../server/allocators.js'
-import { createSessionBuses, ENGINES_GROUP } from '../server/layout.js'
+import { createSessionBuses, ENGINES_GROUP, stripNodeId, stripNodeIds } from '../server/layout.js'
 import { type BufferInfo, nSetMessage, sNewMessage } from '../server/sc-server.js'
 import type { RecordingResult, RecordOptions, ScSessionEvents, SessionState } from '../session.js'
 import { TypedEmitter } from '../util/typed-emitter.js'
 import { defaultParams, ENGINE_IDS, type EngineId, getEngine } from './catalog.js'
+import { DEFAULT_STRIP, defaultStrips, stripControls } from './mix/strip.js'
 import { DEFAULT_ARP_SETTINGS } from './perform/arp.js'
 import {
   ARP_SOURCE,
@@ -48,6 +49,8 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   state: SessionState = 'idle'
   synthDefFailures: readonly SynthDefFailure[] = []
   readonly sent: Sent[] = []
+  /** The `/n_set`s to channel strip nodes (#88), apart: every generation sends all seven. */
+  readonly stripSent: Sent[] = []
   readonly recordings: RecordOptions[] = []
 
   sNew(
@@ -63,7 +66,8 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
 
   nSet(nodeId: number, params: Record<string, number>): void {
     this.#assertReady()
-    this.sent.push({ op: '/n_set', nodeId, params: { ...params } })
+    const to = stripNodeIds().includes(nodeId) ? this.stripSent : this.sent
+    to.push({ op: '/n_set', nodeId, params: { ...params } })
   }
 
   /** Every bundle sent, in order (one datagram each). */
@@ -2045,5 +2049,119 @@ describe('EngineRack: the arp (#56)', () => {
     expect(rack.noteOn(60, 100, 'kbd')).toBeNull()
     expect(() => rack.noteOn(128, 100, 'kbd')).toThrow(/0–127/)
     expect(() => rack.noteOn(60, 0, 'kbd')).toThrow(/1–127/)
+  })
+})
+
+describe('EngineRack: channel strips (#88)', () => {
+  const stripSets = (port: FakePort) => port.stripSent
+
+  it('starts every strip at its default, in its state and snapshot', () => {
+    const rack = makeRack()
+    expect(rack.strips()).toEqual(defaultStrips())
+    expect(rack.snapshot().strips).toEqual(defaultStrips())
+  })
+
+  it('sends a strip change to that strip node at once, as its level, pan and on', () => {
+    const { rack, port } = playing()
+    port.stripSent.length = 0
+    expect(rack.setStrip('fm', { levelDb: -6, pan: -1 })).toEqual({
+      ...DEFAULT_STRIP,
+      levelDb: -6,
+      pan: -1,
+    })
+    expect(stripSets(port)).toEqual([
+      { op: '/n_set', nodeId: stripNodeId('fm'), params: { levelDb: -6, pan: -1, on: 1 } },
+    ])
+    expect(rack.strips().fm).toEqual({ ...DEFAULT_STRIP, levelDb: -6, pan: -1 })
+  })
+
+  it('a solo reaches every other strip, and lifting it turns them back on', () => {
+    const { rack, port } = playing()
+    port.stripSent.length = 0
+    rack.setStrip('fm', { solo: true })
+    const silenced = stripSets(port)
+    expect(silenced.map((sent) => sent.nodeId).sort()).toEqual(
+      stripNodeIds()
+        .filter((id) => id !== stripNodeId('fm'))
+        .sort(),
+    )
+    expect(silenced.every((sent) => sent.params.on === 0)).toBe(true)
+    port.stripSent.length = 0
+    rack.setStrip('fm', { solo: false })
+    expect(stripSets(port)).toHaveLength(ENGINE_IDS.length - 1)
+    expect(stripSets(port).every((sent) => sent.params.on === 1)).toBe(true)
+  })
+
+  it('sends nothing for a change that leaves every strip node as it was', () => {
+    const { rack, port } = playing()
+    rack.setStrip('fm', { mute: true })
+    port.stripSent.length = 0
+    rack.setStrip('subtractive', { solo: false })
+    rack.setStrip('fm', { mute: true })
+    expect(stripSets(port)).toEqual([])
+  })
+
+  /** Every strip node's full controls, as the rack sends them to a tree. */
+  const everyStrip = (strips = defaultStrips()) => {
+    const controls = stripControls(strips)
+    return ENGINE_IDS.map((engine) => ({
+      op: '/n_set',
+      nodeId: stripNodeId(engine),
+      params: { ...controls[engine] },
+    }))
+  }
+
+  it('sends every strip node its full controls when a generation starts (they spawn silent)', () => {
+    const rack = makeRack()
+    rack.setStrip('physical', { mute: true })
+    const port = new FakePort()
+    rack.attach(port)
+    expect(stripSets(port)).toEqual([])
+    port.setState('ready')
+    expect(stripSets(port)).toEqual(everyStrip(rack.strips()))
+    expect(stripSets(port).find((s) => s.nodeId === stripNodeId('physical'))?.params.on).toBe(0)
+  })
+
+  it('a rack attaching to a running tree overrides the strip state another rack left there', () => {
+    const { rack: first, port } = playing()
+    first.setStrip('fm', { mute: true })
+    first.dispose()
+    port.stripSent.length = 0
+    const second = makeRack()
+    second.attach(port)
+    expect(stripSets(port)).toEqual(everyStrip())
+    expect(stripSets(port).find((s) => s.nodeId === stripNodeId('fm'))?.params.on).toBe(1)
+  })
+
+  it('re-sends every strip after the tree is rebuilt (CmdPeriod)', () => {
+    const { rack, port } = playing()
+    rack.setStrip('fm', { levelDb: -12 })
+    port.stripSent.length = 0
+    port.master()
+    expect(stripSets(port)).toEqual(everyStrip(rack.strips()))
+  })
+
+  it('refuses an unknown engine or a bad patch and changes nothing', () => {
+    const { rack, port } = playing()
+    port.stripSent.length = 0
+    expect(() => rack.setStrip('nope' as EngineId, { mute: true })).toThrow()
+    expect(() => rack.setStrip('fm', { levelDb: 7 })).toThrow()
+    expect(() => rack.setStrip('fm', { out: 0 } as never)).toThrow()
+    expect(rack.strips()).toEqual(defaultStrips())
+    expect(stripSets(port)).toEqual([])
+  })
+
+  it('emits its state when a strip changes', () => {
+    vi.useFakeTimers()
+    try {
+      const rack = makeRack()
+      const states: RackState[] = []
+      rack.on('state', (state) => states.push(state))
+      rack.setStrip('fm', { pan: 0.5 })
+      vi.advanceTimersByTime(RACK_EVENT_WINDOW_MS)
+      expect(states.at(-1)?.strips.fm.pan).toBe(0.5)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

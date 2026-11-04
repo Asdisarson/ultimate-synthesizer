@@ -56,8 +56,11 @@ Where things are:
   child per engine), with ids from `allocators.ts`. Voice ids are never reused.
 - **A voice writes its engine's private bus, never bus 0** (#87). The rack sets `out` last in
   `#spawnParams` and never retunes it. Each engine's node in STRIPS 999_990_008 (right after
-  ENGINES, ids 999_990_010…016, built by `~usynSpawnTree`) reads that bus into the mix, a
-  pass-through `usyn-pass` until the channel strips (#88) replace it in place. A node that
+  ENGINES, ids 999_990_010…016, built by `~usynSpawnTree`) is its channel strip `usyn-strip`
+  (#88): it reads that bus into the mix with level, pan and an `on` the rack folds mute and
+  solo into. Strip state is the rack's (global, not per preset); the nodes are built silent
+  (`on` 0) and the rack sends every strip in full at each generation start and on each
+  `master`, so a muted strip never sounds on a rebuilt tree. A node that
   must hear every voice goes in STRIPS or later, never at an engine group's tail (voices are
   added there). Node's buses come from `BusAllocator` only, in the range
   `nodeAudioBusRange` derives from the boot's outputs, inputs and `maxLogins` (sclang, client

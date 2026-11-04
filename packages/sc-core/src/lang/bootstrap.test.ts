@@ -23,6 +23,13 @@ function sclangFunction(code: string, name: string): string {
   throw new Error(`${name} is unterminated`)
 }
 
+/** A SynthDef's source in the generated sclang, from `SynthDef("name"` to its `}).add;`. */
+function defOf(code: string, name: string): string {
+  const start = code.indexOf(`SynthDef("${name}"`)
+  expect(start).toBeGreaterThan(-1)
+  return code.slice(start, code.indexOf('}).add;', start))
+}
+
 describe('buildBootstrap', () => {
   const code = buildBootstrap({
     nodePort: 50123,
@@ -148,34 +155,42 @@ describe('buildBootstrap', () => {
     )
   })
 
-  it('routes each engine’s private bus to the mix through a pass-through node in the strips group, in rail order (#87)', () => {
+  it('routes each engine’s private bus to the mix through its channel strip node in the strips group, in rail order (#87, #88)', () => {
     const tree = sclangFunction(code, '~usynSpawnTree')
     const nodes = stripNodeIds()
     ENGINE_IDS.forEach((_, i) => {
       const bus = engineBusFor({ numOut: 2, numIn: BOOT_INPUT_CHANNELS }, i)
       expect(tree).toContain(
-        `server.sendMsg('/s_new', "usyn-pass", ${nodes[i]}, 1, ${STRIPS_GROUP}, \\bus, ${bus});`,
+        `server.sendMsg('/s_new', "usyn-strip", ${nodes[i]}, 1, ${STRIPS_GROUP}, \\bus, ${bus}, \\on, 0);`,
       )
     })
-    const order = stripNodeIds().map((id) => tree.indexOf(`"usyn-pass", ${id},`))
+    const order = stripNodeIds().map((id) => tree.indexOf(`"usyn-strip", ${id},`))
     expect(order).toEqual([...order].sort((a, b) => a - b))
-    // The pass-throughs exist before /usyn/master says the tree is built.
+    // The strips exist, silent until the rack sends their state, before /usyn/master says the tree is built.
     expect(Math.max(...order)).toBeLessThan(tree.indexOf('server.sync;'))
     expect(tree.indexOf("server.sendMsg('/g_new'")).toBeLessThan(Math.min(...order))
   })
 
-  it('passes an engine bus to bus 0 with Out (summing the engines), never ReplaceOut (#87)', () => {
-    const def = code.slice(
-      code.indexOf('SynthDef("usyn-pass"'),
-      code.indexOf('}).add;', code.indexOf('SynthDef("usyn-pass"')),
-    )
-    expect(def).toContain('|bus = 0|')
-    expect(def).toContain('Out.ar(0, In.ar(bus, 2))')
+  it('a strip reads its engine bus and adds it to bus 0 with Out (summing the engines), never ReplaceOut (#87, #88)', () => {
+    const def = defOf(code, 'usyn-strip')
+    expect(def).toContain('|bus = 0, levelDb = 0, pan = 0, on = 1|')
+    expect(def).toContain('In.ar(bus, 2)')
+    expect(def).toContain('Out.ar(0, sig)')
     expect(def).not.toContain('ReplaceOut')
-    expect(code.indexOf('SynthDef("usyn-pass"')).toBeLessThan(code.indexOf('~usynSpawnTree.value;'))
+    expect(code).not.toContain('usyn-pass')
+    expect(code.indexOf('SynthDef("usyn-strip"')).toBeLessThan(
+      code.indexOf('~usynSpawnTree.value;'),
+    )
   })
 
-  it('on a mono output, sums the engine bus to bus 0 and never writes bus 1 (sclang’s first private bus) (#87 review)', () => {
+  it('a strip balances (unity at the centre, the far side fading out) and scales by its level and on, both lagged (#88)', () => {
+    const def = defOf(code, 'usyn-strip')
+    expect(def).toContain('var balance = pan.lag(0.02);')
+    expect(def).toContain('[(1 - balance).min(1), (1 + balance).min(1)]')
+    expect(def).toContain('(levelDb.dbamp * on).lag(0.02)')
+  })
+
+  it('on a mono output, a strip sums to bus 0 and never writes bus 1 (sclang’s first private bus) (#87 review)', () => {
     const mono = buildBootstrap({
       nodePort: 50123,
       scsynthPort: 57117,
@@ -186,9 +201,7 @@ describe('buildBootstrap', () => {
       ugenPluginsDir: '/Applications/SuperCollider.app/Contents/Resources/plugins',
       outputDevice: null,
     })
-    const start = mono.indexOf('SynthDef("usyn-pass"')
-    const def = mono.slice(start, mono.indexOf('}).add;', start))
-    expect(def).toContain('Out.ar(0, Mix(In.ar(bus, 2)))')
+    expect(defOf(mono, 'usyn-strip')).toContain('Out.ar(0, Mix(sig))')
   })
 
   it('boots with the input and login counts Node derives its bus range from (#87)', () => {

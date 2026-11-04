@@ -59,6 +59,17 @@ export async function analyzeWavFile(
   return analyzeWavData(decodeWav(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)), opts)
 }
 
+/** Each channel's RMS in dB (−Infinity for a silent one): a pan shows as a left/right difference. */
+export function channelRmsDb(data: WavData): number[] {
+  const { samples, channels, frames } = data
+  const sums = new Array<number>(channels).fill(0)
+  for (let i = 0; i < frames * channels; i++) {
+    const value = samples[i] as number
+    sums[i % channels] = (sums[i % channels] as number) + value * value
+  }
+  return sums.map((sum) => toDb(frames > 0 ? Math.sqrt(sum / frames) : 0))
+}
+
 function toDb(value: number): number {
   return value <= 0 ? Number.NEGATIVE_INFINITY : 20 * Math.log10(value)
 }

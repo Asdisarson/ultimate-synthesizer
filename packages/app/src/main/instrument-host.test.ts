@@ -24,6 +24,7 @@ import {
   type SessionState,
   type SynthDefFailure,
   sineWav,
+  stripNodeIds,
   TypedEmitter,
 } from '@usyn/sc-core'
 import { DEFAULT_PERFORMANCE, defaultParams, getEngine, presetParams } from '@usyn/sc-core/engines'
@@ -47,7 +48,7 @@ import {
 type BufnumsRequired = Omit<RackPort, 'bufnums'> extends RackPort ? 'optional' : 'required'
 const bufnumsRequired: BufnumsRequired = 'required'
 void bufnumsRequired
-/** Likewise its buses (#87): a voice's `out` must be the bus its scsynth's pass-through reads. */
+/** Likewise its buses (#87): a voice's `out` must be the bus its scsynth's channel strip reads. */
 type BusesRequired = Omit<RackPort, 'buses'> extends RackPort ? 'optional' : 'required'
 const busesRequired: BusesRequired = 'required'
 void busesRequired
@@ -1330,7 +1331,9 @@ describe('InstrumentHost clock (#55)', () => {
     // Stopped, sending nothing (CmdPeriod frees every node), and the latch is gone.
     time.advanceTo(101_000)
     expect(boot.session.sendBundle).toHaveBeenCalledOnce()
-    expect(boot.session.nSet).not.toHaveBeenCalled()
+    // The only /n_sets are the channel strips' state, sent to every new tree (#88).
+    const voiceSets = boot.session.nSet.mock.calls.filter(([id]) => !stripNodeIds().includes(id))
+    expect(voiceSets).toEqual([])
     await host.dispose()
   })
 

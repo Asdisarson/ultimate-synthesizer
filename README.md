@@ -475,8 +475,9 @@ with the real, built MCP server (`scripts/app-smoke-mcp.mjs`).
   │   ├─ subtractive 999_990_001   one child group per engine, in rail order
   │   ├─ …
   │   └─ physical    999_990_007
-  ├─ STRIPS 999_990_008            after ENGINES: one node per engine (#87); 009 kept for the returns
-  │   ├─ subtractive 999_990_010   reads its engine's private bus, writes the mix (bus 0)
+  ├─ STRIPS 999_990_008            after ENGINES: one channel strip per engine (#88); 009 kept for the returns
+  │   ├─ (inserts 999_990_020…047: 4 slots per engine, empty until #90, each before its strip)
+  │   ├─ subtractive 999_990_010   its engine's private bus → level, pan, mute/solo → the mix (bus 0)
   │   ├─ …
   │   └─ physical    999_990_016
   ├─ usyn-master                   root tail: volume, Limiter (0.99), SendPeakRMS meters
