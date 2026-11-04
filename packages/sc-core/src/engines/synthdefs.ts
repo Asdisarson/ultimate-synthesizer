@@ -9,6 +9,16 @@ import { ADDITIVE_BODY } from './defs/additive.js'
 import { FM_BODY } from './defs/fm.js'
 import { GRANULAR_BODY } from './defs/granular.js'
 import { INSERT_BODIES } from './defs/inserts.js'
+import {
+  ASSIGN_DEF,
+  ASSIGN_DEF_NAME,
+  FOLLOWER_DEF,
+  FOLLOWER_DEF_NAME,
+  LFO_DEF,
+  LFO_DEF_NAME,
+  MACRO_DEF,
+  MACRO_DEF_NAME,
+} from './defs/modulation.js'
 import { BAR_BODY, STRING_BODY, TUBE_BODY } from './defs/physical.js'
 import { delayDef, reverbDef } from './defs/returns.js'
 import { SAMPLER_BODY } from './defs/sampler.js'
@@ -237,6 +247,16 @@ export function returnSynthDefs(numOut = 2): Pick<SynthDefSource, 'name' | 'code
       code: reverbDef(type, stereoOut),
     })),
     { name: DELAY_DEF_NAME, code: delayDef(stereoOut) },
+  ]
+}
+
+/** The modulation SynthDefs (#92): the LFO, the follower, the macro and the assignment. */
+export function modulationSynthDefs(): Pick<SynthDefSource, 'name' | 'code'>[] {
+  return [
+    { name: LFO_DEF_NAME, code: LFO_DEF },
+    { name: FOLLOWER_DEF_NAME, code: FOLLOWER_DEF },
+    { name: MACRO_DEF_NAME, code: MACRO_DEF },
+    { name: ASSIGN_DEF_NAME, code: ASSIGN_DEF },
   ]
 }
 

@@ -62,12 +62,13 @@ void busesRequired
 
 type MockPort = { sNew: ReturnType<typeof vi.fn>; nSet: ReturnType<typeof vi.fn> }
 /** The voices' `/s_new` calls: the returns' (#91), spawned on every tree, are not them. */
+const EFFECT_DEF = /^usyn-(return-|lfo$|follower$|macro$|assign$)/
 const voiceSpawns = (session: MockPort) =>
-  session.sNew.mock.calls.filter(([def]) => !String(def).startsWith('usyn-return-'))
+  session.sNew.mock.calls.filter(([def]) => !EFFECT_DEF.test(String(def)))
 const returnNodeIds = (session: MockPort) =>
   new Set(
     session.sNew.mock.calls
-      .filter(([def]) => String(def).startsWith('usyn-return-'))
+      .filter(([def]) => EFFECT_DEF.test(String(def)))
       .map((call) => call[1] as number),
   )
 /** The voices' `/n_set` calls: not the strips' (#88) nor the returns' (#91). */

@@ -11,6 +11,7 @@ import {
   BOOT_INPUT_CHANNELS,
   ENGINES_GROUP,
   engineGroupIds,
+  MODULATION_GROUP,
   RETURNS_GROUP,
   STRIPS_GROUP,
   stripNodeIds,
@@ -228,12 +229,14 @@ export function buildBootstrap(params: BootstrapParams): string {
   )
   const ugenPluginsPath = escapeScString(ugenPluginsPathForSclang(params.ugenPluginsDir))
   // One /g_new: the parent after group 1 (addAfter = 3), each engine group at
-  // its tail (1), then the strips' group right after the parent (#87).
+  // its tail (1), the strips' and returns' groups after it (#87, #91), and the
+  // modulation group right before it (addBefore = 2, #92).
   const treeGroups = [
     `${ENGINES_GROUP}, 3, 1`,
     ...engineGroupIds().map((id) => `${id}, 1, ${ENGINES_GROUP}`),
     `${STRIPS_GROUP}, 3, ${ENGINES_GROUP}`,
     `${RETURNS_GROUP}, 3, ${STRIPS_GROUP}`,
+    `${MODULATION_GROUP}, 2, ${ENGINES_GROUP}`,
   ].join(', ')
   // Each engine's channel strip, one node per engine at the strips' tail, in
   // rail order, reading the bus Node sends as every voice's `out`. A strip

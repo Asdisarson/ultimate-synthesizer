@@ -14,6 +14,7 @@ import {
   INSTALL_REPLY_PREFIX,
   insertSynthDefs,
   MAX_SYNTHDEF_BYTES,
+  modulationSynthDefs,
   parseInstallReply,
   returnSynthDefs,
   type SynthDefSource,
@@ -408,5 +409,35 @@ describe('return SynthDefs (#91)', () => {
     const gverb = returnSynthDefs().find((def) => def.name === 'usyn-return-gverb')
     expect(gverb?.code).toContain('GVerb.ar(in, 10 + (size * 190), 1 + (size * 5), damp.lag(0.05)')
     expect(gverb?.code).not.toContain('size.lag')
+  })
+})
+
+describe('modulation SynthDefs (#92)', () => {
+  it('the LFO, the follower, the macro and the assignment, each writing its control bus', () => {
+    const defs = modulationSynthDefs()
+    expect(defs.map((def) => def.name)).toEqual([
+      'usyn-lfo',
+      'usyn-follower',
+      'usyn-macro',
+      'usyn-assign',
+    ])
+    for (const def of defs) {
+      expect(def.code.startsWith(`SynthDef("${def.name}", {`)).toBe(true)
+      expect(def.code).toContain('Out.kr(bus,')
+    }
+  })
+
+  it('the LFO is a resettable phasor (a trigger aligns it to a beat) with five shapes', () => {
+    const lfo = modulationSynthDefs()[0]?.code ?? ''
+    expect(lfo).toContain('Phasor.kr(Changed.kr(reset), rateHz.lag(0.05) * ControlDur.ir, 0, 1, 0)')
+    expect(lfo).toContain('Select.kr(shape, shapes)')
+    expect(lfo).toContain('((phase * 4) - 1).fold(-1, 1)')
+  })
+
+  it('an assignment is base + depth × (hi − lo) × source, clipped to the range', () => {
+    const assign = modulationSynthDefs()[3]?.code ?? ''
+    expect(assign).toContain(
+      '(base.lag(0.02) + (depth.lag(0.02) * (hi - lo) * signal)).clip(lo, hi)',
+    )
   })
 })

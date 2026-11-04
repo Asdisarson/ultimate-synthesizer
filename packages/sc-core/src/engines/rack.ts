@@ -6,7 +6,13 @@ import { Scheduler } from '../perform/scheduler.js'
 import { type PerformState, performParamsSchema } from '../protocol/control.js'
 import { type AudioBusSet, BufnumAllocator } from '../server/allocators.js'
 import { engineGroupId, stripNodeId } from '../server/layout.js'
-import { ADD_TO_TAIL, type BufferInfo, nSetMessage, sNewMessage } from '../server/sc-server.js'
+import {
+  ADD_TO_TAIL,
+  type BufferInfo,
+  nMapMessage,
+  nSetMessage,
+  sNewMessage,
+} from '../server/sc-server.js'
 import type { RecordingResult, RecordOptions, ScSessionEvents, SessionState } from '../session.js'
 import { TypedEmitter } from '../util/typed-emitter.js'
 import {
@@ -35,6 +41,16 @@ import {
 } from './commands.js'
 import { InsertChains } from './inserts.js'
 import type { Insert, InsertPatch } from './mix/inserts.js'
+import type {
+  Assignment,
+  AssignmentRequest,
+  FollowerPatch,
+  FollowerSettings,
+  LfoPatch,
+  LfoSettings,
+  ModTarget,
+  ModulationState,
+} from './mix/modulation.js'
 import type { DelayPatch, DelayReturn, Returns, ReverbPatch, ReverbReturn } from './mix/returns.js'
 import {
   applyStripPatch,
@@ -46,6 +62,7 @@ import {
   stripControls,
   stripPatchSchema,
 } from './mix/strip.js'
+import { Modulation } from './modulation.js'
 import { ParamCoalescer } from './param-coalescer.js'
 import {
   type ArpSettings,
@@ -53,6 +70,7 @@ import {
   applyArpPatch,
   arpSettingsPatchSchema,
 } from './perform/arp.js'
+import type { ClockState } from './perform/clock-schema.js'
 import {
   applyScaleChordPatch,
   liveNotes,
@@ -271,6 +289,8 @@ export interface RackState {
   readonly inserts: Readonly<Record<EngineId, readonly (Insert | null)[]>>
   /** The reverb and the delay return (#91). Global, not per preset. */
   readonly returns: Returns
+  /** The LFOs, the follower, the macro knobs and the assignments (#92). */
+  readonly modulation: ModulationState
 }
 
 /** A sample engine's remembered sample. */
@@ -469,6 +489,13 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   readonly #inserts: InsertChains
   /** The returns (#91): their state, and their nodes on the live tree. */
   readonly #returns: ReturnNodes
+  /** The modulation (#92): sources, assignments and the maps that bind targets to them. */
+  readonly #modulation: Modulation
+  /** Everything of ours a tree holds (inserts, returns, modulation): rebuilt with it, gone with it. */
+  readonly #treeNodes: { spawnAll(): void; treeGone(): void; forget(): void }[]
+  #unsubscribeBeat: (() => void) | null = null
+  /** The clock as it last announced itself: a moved beat or source means a moved grid. */
+  #lastClock: ClockState | null = null
   /** The `usyn-master` of the tree our inserts and returns were spawned on: a new one means a rebuilt tree. */
   #insertTree: number | null = null
   #unsubscribeTempo: (() => void) | null = null
@@ -487,8 +514,6 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#ownClock = opts.clock ? null : new PerformanceClock({ settings: this.#store.clock() })
     this.#clock = opts.clock ?? (this.#ownClock as PerformanceClock)
     this.#returns = new ReturnNodes({ port: () => this.#readyPort() })
-    // The delay return follows the tempo (#91): its time is re-sent on every change.
-    this.#unsubscribeTempo = this.#clock.onChange((state) => this.#returns.setTempo(state.bpm))
     this.#active = this.#store.activeEngine
     this.#params = Object.fromEntries(
       ENGINES.map((engine) => [engine.id, this.#store.params(engine.id)]),
@@ -496,6 +521,52 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#inserts = new InsertChains({
       port: () => this.#readyPort(),
       bus: (engine) => this.#engineBus(engine),
+      onSpawn: (engine, slot, node) => this.#modulation.insertSpawned(engine, slot, node),
+      mapped: (engine, slot) => this.#modulation.mappedInsertParams(engine, slot),
+      onBase: (engine, slot, param, value) =>
+        this.#modulation.baseChanged({ kind: 'insert', engine, slot, param }, value),
+      onClear: (engine, slot) => this.#modulation.insertCleared(engine, slot),
+      onMove: (engine, from, to) => this.#modulation.insertsMoved(engine, from, to),
+    })
+    this.#modulation = new Modulation({
+      port: () => this.#readyPort(),
+      bus: (engine) => this.#engineBus(engine),
+      insertNode: (engine, slot) => this.#inserts.nodeOf(engine, slot),
+      insertType: (engine, slot) => this.#inserts.slots(engine)[slot]?.type ?? null,
+      paramRange: (engine, param) => {
+        const spec = getEngine(engine).params.find((candidate) => candidate.id === param)
+        return spec && spec.kind === 'continuous' ? [spec.min, spec.max] : null
+      },
+      baseOf: (target) => this.#baseOf(target),
+      bpm: () => this.#clock.bpm,
+    })
+    this.#treeNodes = [this.#inserts, this.#returns, this.#modulation]
+    // The delay return follows the tempo (#91): its time is re-sent on every change.
+    this.#unsubscribeTempo = this.#clock.onChange((state) => {
+      this.#returns.setTempo(state.bpm)
+      this.#modulation.setTempo(state.bpm)
+      // Synced LFOs re-align when the grid moved (a re-anchor, a source or
+      // transport change), not on a tempo change: the beat stays continuous
+      // through one, and a MIDI follower refines its tempo all the time.
+      const last = this.#lastClock
+      if (
+        !last ||
+        state.beat !== last.beat ||
+        state.source !== last.source ||
+        state.sync !== last.sync ||
+        state.running !== last.running
+      ) {
+        this.#modulation.realign()
+      }
+      this.#lastClock = state
+    })
+    // A beat boundary restarts a synced LFO that was (re)started (#92).
+    this.#unsubscribeBeat = this.#clock.onBeat((state) => {
+      try {
+        this.#modulation.beat(state.beatAtMs)
+      } catch (err) {
+        console.error(`[usyn] LFO beat reset failed: ${errorText(err)}`)
+      }
     })
     this.#router = new VoiceRouter({
       maxVoices: Object.fromEntries(ENGINES.map((engine) => [engine.id, engine.voiceCap])),
@@ -604,9 +675,9 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     if (running) {
       this.#inserts.retireAll()
       this.#returns.retireAll()
+      this.#modulation.freeAll()
     } else {
-      this.#inserts.forget()
-      this.#returns.forget()
+      for (const nodes of this.#treeNodes) nodes.forget()
     }
     const bufnums = this.#bufnums
     this.#endGeneration()
@@ -621,6 +692,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#disposed = true
     this.#unsubscribeClock()
     this.#unsubscribeTempo?.()
+    this.#unsubscribeBeat?.()
     this.#arp.dispose()
     this.#ownClock?.dispose()
     this.#stateEvents.dispose()
@@ -729,6 +801,13 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     }
     this.#store.setParams(engine, applied)
     Object.assign(this.#params[engine], applied)
+    // A param an assignment holds keeps its map: the knob is the modulation's new base (#92).
+    const mapped = this.#modulation.mappedParams(engine)
+    for (const id of Object.keys(applied)) {
+      if (!mapped.has(id)) continue
+      delete live[id]
+      this.#modulation.baseChanged({ kind: 'param', engine, param: id }, applied[id] as number)
+    }
     this.#retune(engine, live)
     this.#stateEvents.request()
     return applied
@@ -786,10 +865,14 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     const params = this.#store.params(engine)
     this.#params[engine] = params
     const live = getEngine(engine).params.filter((param) => param.scope === 'live')
-    this.#retune(
-      engine,
-      Object.fromEntries(live.map((param) => [param.id, params[param.id] as number])),
-    )
+    const values = Object.fromEntries(live.map((param) => [param.id, params[param.id] as number]))
+    // A loaded preset's value for a mapped param is the modulation's new base (#92).
+    for (const id of this.#modulation.mappedParams(engine)) {
+      if (id in values) {
+        this.#modulation.baseChanged({ kind: 'param', engine, param: id }, values[id] as number)
+      }
+    }
+    this.#retune(engine, values)
   }
 
   /**
@@ -1033,6 +1116,12 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     const before = this.#strips
     this.#strips = { ...before, [engine]: applyStripPatch(before[engine], change) }
     this.#sendStrips(stripControls(before))
+    // A mapped control's knob is its modulation's new base (#92).
+    for (const [control, value] of Object.entries(change)) {
+      if (typeof value !== 'number') continue
+      const target = { kind: 'strip', engine, control } as ModTarget
+      if (this.#modulation.isMapped(target)) this.#modulation.baseChanged(target, value)
+    }
     this.#stateEvents.request()
     return this.#strips[engine]
   }
@@ -1056,7 +1145,22 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       ) {
         continue
       }
-      port.nSet(stripNodeId(engine), { ...controls })
+      // A control an assignment holds is never /n_set: that would unmap it (#92).
+      const mapped = this.#modulation.mappedStripControls(engine)
+      const send = Object.fromEntries(Object.entries(controls).filter(([k]) => !mapped.has(k)))
+      port.nSet(stripNodeId(engine), send)
+    }
+  }
+
+  /** The knob's current value for a modulation target: the base its assignment swings around (#92). */
+  #baseOf(target: ModTarget): number {
+    switch (target.kind) {
+      case 'param':
+        return this.#params[target.engine][target.param] ?? 0
+      case 'insert':
+        return this.#inserts.slots(target.engine)[target.slot]?.params[target.param] ?? 0
+      case 'strip':
+        return this.#strips[target.engine][target.control]
     }
   }
 
@@ -1075,6 +1179,49 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     const reverb = this.#returns.setReverb(patch)
     this.#stateEvents.request()
     return reverb
+  }
+
+  /** The LFOs, the follower, the macro knobs and the assignments (#92). */
+  modulation(): ModulationState {
+    return this.#modulation.state()
+  }
+
+  /** Change LFO `index` (0–3): shape, free rate, or a division to sync to (#92). */
+  setLfo(index: number, patch: LfoPatch): LfoSettings {
+    const lfo = this.#modulation.setLfo(index, patch)
+    this.#stateEvents.request()
+    return lfo
+  }
+
+  /** Change the envelope follower: the engine it listens to, attack, release (#92). */
+  setFollower(patch: FollowerPatch): FollowerSettings {
+    const follower = this.#modulation.setFollower(patch)
+    this.#stateEvents.request()
+    return follower
+  }
+
+  /** Move macro knob `index` (0–7) to `value`, 0..1 (#92). */
+  setMacro(index: number, value: number): number {
+    const macro = this.#modulation.setMacro(index, value)
+    this.#stateEvents.request()
+    return macro
+  }
+
+  /**
+   * Assign a source to a target with a depth (#92): the knob keeps its place,
+   * the modulation swings around it. One per target; a new one replaces it.
+   * A bad request, or a target that can't be modulated, throws and changes nothing.
+   */
+  assign(request: AssignmentRequest): Assignment {
+    const assignment = this.#modulation.assign(request)
+    this.#stateEvents.request()
+    return assignment
+  }
+
+  /** Remove an assignment: its target goes back to its knob (#92). */
+  unassign(id: string): void {
+    this.#modulation.unassign(id)
+    this.#stateEvents.request()
   }
 
   /** Change the delay return (#91): its division is a time at the clock's tempo. A bad patch throws and changes nothing. */
@@ -1336,8 +1483,18 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       const def = synthDefFor(getEngine(engine), this.#params[engine])
       const group = engineGroupId(engine)
       const params = this.#spawnParams(engine, intent.note, intent.velocity, intent.glideFrom)
+      // A mapped param reads its assignment's bus: the /n_maps ride in the voice's own bundle (#92).
+      const maps = this.#modulation
+        .voiceMaps(engine)
+        .map((m) => nMapMessage(intent.nodeId, m.param, m.bus))
       if (intent.at === undefined) {
-        port.sNew(def, intent.nodeId, ADD_TO_TAIL, group, params)
+        if (maps.length === 0) port.sNew(def, intent.nodeId, ADD_TO_TAIL, group, params)
+        else {
+          port.sendBundle(1n, [
+            sNewMessage(def, intent.nodeId, ADD_TO_TAIL, group, params),
+            ...maps,
+          ])
+        }
         this.#samples.voiceSpawned(engine, intent.nodeId)
       } else {
         queue(
@@ -1345,6 +1502,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
           intent.at,
           intent,
           sNewMessage(def, intent.nodeId, ADD_TO_TAIL, group, params),
+          ...maps,
         )
       }
     }
@@ -1407,7 +1565,12 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     let coalescer = this.#coalescers.get(engine)
     if (!coalescer) {
       const group = engineGroupId(engine)
-      coalescer = new ParamCoalescer((merged) => this.#readyPort()?.nSet(group, merged))
+      // A mapped param is never /n_set on the group: that would unmap every voice (#92).
+      coalescer = new ParamCoalescer((merged) => {
+        const mapped = this.#modulation.mappedParams(engine)
+        const rest = Object.fromEntries(Object.entries(merged).filter(([id]) => !mapped.has(id)))
+        if (Object.keys(rest).length > 0) this.#readyPort()?.nSet(group, rest)
+      })
       this.#coalescers.set(engine, coalescer)
     }
     coalescer.set(params)
@@ -1444,9 +1607,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
 
   /** A CmdPeriod began: the voices scheduled so far are the ones its `/clearSched` drops (#54 review). */
   #onCmdPeriod = (): void => {
-    // CmdPeriod frees our insert and return nodes; the rebuilt tree gets them again (#onMaster).
-    this.#inserts.treeGone()
-    this.#returns.treeGone()
+    // CmdPeriod frees our insert, return and modulation nodes; the rebuilt tree gets them again (#onMaster).
+    for (const nodes of this.#treeNodes) nodes.treeGone()
     // Panic stops the arp (47.4), sending nothing: CmdPeriod frees every node.
     const arpHeld = this.#arp.holding
     this.#arp.clear({ release: false })
@@ -1471,8 +1633,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     // master event names the tree the generation already spawned them on.
     if (this.#live && nodeId !== this.#insertTree) {
       this.#insertTree = nodeId
-      this.#inserts.spawnAll()
-      this.#returns.spawnAll()
+      for (const nodes of this.#treeNodes) nodes.spawnAll()
     }
     if (this.#router.dropUnstarted()) {
       this.#voiceEvents.request()
@@ -1505,9 +1666,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     )
     this.#sendStrips()
     this.#insertTree = port.masterNodeId
-    this.#inserts.spawnAll()
     this.#returns.setTempo(this.#clock.bpm)
-    this.#returns.spawnAll()
+    for (const nodes of this.#treeNodes) nodes.spawnAll()
     this.#stateEvents.request()
     this.#voiceEvents.request()
     // Installers first: they take their bufnum blocks before any sample load awaits.
@@ -1657,6 +1817,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       strips: this.#strips,
       inserts: this.#inserts.all(),
       returns: this.#returns.state(),
+      modulation: this.#modulation.state(),
     }
   }
 
@@ -1690,18 +1851,22 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
-/** Add `message` (for `intent`) to the bundle at `at`, keeping intent order. */
+/**
+ * Add `message` (for `intent`) to the bundle at `at`, keeping intent order;
+ * `more` ride right behind it (a voice's `/n_map`s, #92) under the one intent.
+ */
 function queue(
   bundles: Map<number, { messages: OscMessage[]; intents: VoiceIntent[] }>,
   at: number,
   intent: VoiceIntent,
   message: OscMessage,
+  ...more: OscMessage[]
 ): void {
   const bundle = bundles.get(at)
   if (bundle) {
-    bundle.messages.push(message)
+    bundle.messages.push(message, ...more)
     bundle.intents.push(intent)
-  } else bundles.set(at, { messages: [message], intents: [intent] })
+  } else bundles.set(at, { messages: [message, ...more], intents: [intent] })
 }
 
 function assertNote(note: number, velocity: number): void {

@@ -27,6 +27,14 @@ export interface InsertChainsOptions {
   readonly bus: (engine: EngineId) => number
   /** Wall-clock ms for timetags (default `wallClockMs`). */
   readonly now?: () => number
+  /** An insert node was (re)built: the modulation maps the assignments that target it (#92). */
+  readonly onSpawn?: (engine: EngineId, slot: number, node: number) => void
+  /** The params of `engine`'s `slot` an assignment holds: a knob on one goes to `onBase`, never the node. */
+  readonly mapped?: (engine: EngineId, slot: number) => ReadonlySet<string>
+  readonly onBase?: (engine: EngineId, slot: number, param: string, value: number) => void
+  /** A slot was emptied, or an insert moved (the ones between shifting): the modulation follows (#92). */
+  readonly onClear?: (engine: EngineId, slot: number) => void
+  readonly onMove?: (engine: EngineId, from: number, to: number) => void
 }
 
 /**
@@ -45,6 +53,7 @@ export class InsertChains {
   readonly #port: () => InsertPort | null
   readonly #bus: (engine: EngineId) => number
   readonly #now: () => number
+  readonly #hooks: Pick<InsertChainsOptions, 'onSpawn' | 'mapped' | 'onBase' | 'onClear' | 'onMove'>
   /** A CmdPeriod freed our nodes and the tree is being rebuilt: nothing to send to until `spawnAll`. */
   #treeGone = false
 
@@ -52,6 +61,13 @@ export class InsertChains {
     this.#port = opts.port
     this.#bus = opts.bus
     this.#now = opts.now ?? wallClockMs
+    this.#hooks = {
+      onSpawn: opts.onSpawn,
+      mapped: opts.mapped,
+      onBase: opts.onBase,
+      onClear: opts.onClear,
+      onMove: opts.onMove,
+    }
   }
 
   /** `engine`'s four slots, in order (null: empty). */
@@ -137,10 +153,14 @@ export class InsertChains {
       this.#nodes[engine][slot] = null
       this.#spawn(engine, slot, true)
     } else {
-      // Only what moved: a knob is one small /n_set.
+      // Only what moved: a knob is one small /n_set — unless an assignment holds
+      // the param: then the knob is the modulation's new base (#92).
       const changed: Record<string, number> = {}
+      const mapped = this.#hooks.mapped?.(engine, slot)
       for (const [id, value] of Object.entries(next.params)) {
-        if (current?.params[id] !== value) changed[id] = value
+        if (current?.params[id] === value) continue
+        if (mapped?.has(id)) this.#hooks.onBase?.(engine, slot, id, value)
+        else changed[id] = value
       }
       if (next.bypass !== current?.bypass) changed.bypass = next.bypass ? 1 : 0
       if (Object.keys(changed).length > 0) port.nSet(node, changed)
@@ -151,6 +171,7 @@ export class InsertChains {
   /** Empty `engine`'s `slot`: its insert fades out and is freed. */
   clear(engine: EngineId, slot: number): void {
     assertSlot(slot)
+    this.#hooks.onClear?.(engine, slot)
     this.#slots[engine][slot] = null
     this.#view = null
     const node = this.#nodes[engine][slot] ?? null
@@ -172,6 +193,7 @@ export class InsertChains {
     slots.splice(to, 0, ...slots.splice(from, 1))
     nodes.splice(to, 0, ...nodes.splice(from, 1))
     this.#view = null
+    this.#hooks.onMove?.(engine, from, to)
     const port = this.#live()
     if (!port) return
     // Back to front: each live node right before the next one (the last before the strip).
@@ -216,6 +238,7 @@ export class InsertChains {
     // Spawned bypassed, its lag starts dry; unbypassing fades it in.
     if (fadeIn && !insert.bypass) port.nSet(node, { bypass: 0 })
     this.#nodes[engine][slot] = node
+    this.#hooks.onSpawn?.(engine, slot, node)
   }
 
   /** Fade `nodes` out (bypass) and free them once the fade is done (effect-nodes.ts). */

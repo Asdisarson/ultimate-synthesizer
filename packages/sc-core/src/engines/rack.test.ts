@@ -16,6 +16,7 @@ import { type BufferInfo, nSetMessage, sNewMessage } from '../server/sc-server.j
 import type { RecordingResult, RecordOptions, ScSessionEvents, SessionState } from '../session.js'
 import { TypedEmitter } from '../util/typed-emitter.js'
 import { defaultParams, ENGINE_IDS, type EngineId, getEngine } from './catalog.js'
+import { DEFAULT_MODULATION } from './mix/modulation.js'
 import { DEFAULT_RETURNS } from './mix/returns.js'
 import { DEFAULT_STRIP, defaultStrips, stripControls } from './mix/strip.js'
 import { DEFAULT_ARP_SETTINGS } from './perform/arp.js'
@@ -53,15 +54,20 @@ type Sent =
   | { readonly op: '/n_set'; readonly nodeId: number; readonly params: Record<string, number> }
   | { readonly op: '/n_free'; readonly nodeId: number }
 
+const MOD_DEFS = new Set(['usyn-lfo', 'usyn-follower', 'usyn-macro', 'usyn-assign'])
+
 class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   state: SessionState = 'idle'
   synthDefFailures: readonly SynthDefFailure[] = []
   readonly sent: Sent[] = []
   /** The `/n_set`s to channel strip nodes (#88), apart: every generation sends all seven. */
   readonly stripSent: Sent[] = []
-  /** The returns' traffic (#91), apart: every generation spawns both. */
+  /** The returns' (#91) and the modulation's (#92) traffic, apart: every generation spawns them. */
   readonly returnSent: Sent[] = []
+  readonly modSent: Sent[] = []
+  readonly #modNodes = new Set<number>()
   readonly returnBundles: { timetag: bigint; messages: readonly OscMessage[] }[] = []
+  readonly modBundles: { timetag: bigint; messages: readonly OscMessage[] }[] = []
   readonly #returnNodes = new Set<number>()
   readonly recordings: RecordOptions[] = []
 
@@ -73,8 +79,13 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
     params: Record<string, number> = {},
   ): void {
     this.#assertReady()
-    const to = def.startsWith('usyn-return-') ? this.returnSent : this.sent
+    const to = def.startsWith('usyn-return-')
+      ? this.returnSent
+      : MOD_DEFS.has(def)
+        ? this.modSent
+        : this.sent
     if (to === this.returnSent) this.#returnNodes.add(nodeId)
+    if (to === this.modSent) this.#modNodes.add(nodeId)
     to.push({ op: '/s_new', def, nodeId, addAction, target, params: { ...params } })
   }
 
@@ -84,13 +95,19 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
       ? this.stripSent
       : this.#returnNodes.has(nodeId)
         ? this.returnSent
-        : this.sent
+        : this.#modNodes.has(nodeId)
+          ? this.modSent
+          : this.sent
     to.push({ op: '/n_set', nodeId, params: { ...params } })
   }
 
   nFree(nodeId: number): void {
     this.#assertReady()
-    const to = this.#returnNodes.has(nodeId) ? this.returnSent : this.sent
+    const to = this.#returnNodes.has(nodeId)
+      ? this.returnSent
+      : this.#modNodes.has(nodeId)
+        ? this.modSent
+        : this.sent
     to.push({ op: '/n_free', nodeId })
   }
 
@@ -106,7 +123,15 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
     const returns = messages.every(
       (m) => m.address === '/n_free' && this.#returnNodes.has(m.args[0] as number),
     )
-    ;(returns ? this.returnBundles : this.bundles).push({ timetag, messages })
+    const mod = messages.every(
+      (m) =>
+        m.address === '/n_map' ||
+        (m.address === '/n_free' && this.#modNodes.has(m.args[0] as number)),
+    )
+    ;(returns ? this.returnBundles : mod ? this.modBundles : this.bundles).push({
+      timetag,
+      messages,
+    })
     return 1
   }
 
@@ -2327,5 +2352,142 @@ describe('EngineRack: returns (#91)', () => {
       'usyn-return-delay',
     ])
     rack.dispose()
+  })
+})
+
+describe('EngineRack: modulation (#92)', () => {
+  const modSpawns = (port: FakePort) => port.modSent.flatMap((s) => (s.op === '/s_new' ? [s] : []))
+  const CUTOFF = { kind: 'param', engine: 'subtractive', param: 'cutoff' } as const
+
+  it('starts with the default modulation and spawns its sources on a generation’s tree', () => {
+    const rack = makeRack()
+    expect(rack.modulation()).toEqual(DEFAULT_MODULATION)
+    const port = readyPort()
+    rack.attach(port)
+    expect(modSpawns(port)).toHaveLength(13)
+    expect(rack.snapshot().modulation).toEqual(DEFAULT_MODULATION)
+  })
+
+  it('a voice of an engine with a mapped param spawns in one bundle: its /s_new, then its /n_map', () => {
+    const { rack, port } = playing()
+    const a = rack.assign({ source: { kind: 'lfo', index: 0 }, target: CUTOFF, depth: 0.5 })
+    const bus = modSpawns(port).at(-1)?.params.bus
+    rack.noteOn(60, 100, 'kbd')
+    expect(port.spawns()).toEqual([]) // not a bare /s_new
+    const bundle = port.bundles.at(-1)
+    expect(bundle?.messages.map((m) => m.address)).toEqual(['/s_new', '/n_map'])
+    expect(bundle?.messages[1]?.args).toEqual([1000, 'cutoff', bus])
+    rack.unassign(a.id)
+    rack.noteOn(62, 100, 'kbd')
+    expect(port.spawns()).toHaveLength(1) // unmapped again: a bare /s_new
+  })
+
+  it('a scheduled voice carries its /n_map in the same timetagged bundle', () => {
+    const { rack, port } = playing()
+    rack.assign({ source: { kind: 'macro', index: 0 }, target: CUTOFF, depth: 1 })
+    rack.scheduleNoteOn('subtractive', 60, 100, 'arp', 5_000)
+    const bundle = port.bundles.at(-1)
+    expect(bundle?.messages.map((m) => m.address)).toEqual(['/s_new', '/n_map'])
+  })
+
+  it('a knob on a mapped param never retunes the group for it, and moves the assignment’s base', () => {
+    vi.useFakeTimers()
+    try {
+      const { rack, port } = playing()
+      rack.assign({ source: { kind: 'lfo', index: 0 }, target: CUTOFF, depth: 0.5 })
+      const assignNode = modSpawns(port).at(-1)?.nodeId
+      port.sent.length = 0
+      port.modSent.length = 0
+      rack.setParams({ cutoff: 900, res: 0.4 })
+      vi.advanceTimersByTime(50)
+      expect(port.sets()).toEqual([
+        { op: '/n_set', nodeId: ENGINES_GROUP + 1, params: { res: 0.4 } },
+      ])
+      expect(port.modSent).toContainEqual({
+        op: '/n_set',
+        nodeId: assignNode,
+        params: { base: 900 },
+      })
+      expect(rack.snapshot().params.subtractive.cutoff).toBe(900)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a mapped strip control is left out of the strip’s /n_set, and its knob moves the base', () => {
+    const { rack, port } = playing()
+    rack.assign({
+      source: { kind: 'lfo', index: 1 },
+      target: { kind: 'strip', engine: 'fm', control: 'pan' },
+      depth: 1,
+    })
+    const assignNode = modSpawns(port).at(-1)?.nodeId
+    port.stripSent.length = 0
+    port.modSent.length = 0
+    rack.setStrip('fm', { pan: 0.5, levelDb: -3 })
+    expect(port.stripSent).toEqual([
+      {
+        op: '/n_set',
+        nodeId: stripNodeId('fm'),
+        params: { levelDb: -3, on: 1, sendReverb: 0, sendDelay: 0 },
+      },
+    ])
+    expect(port.modSent).toContainEqual({ op: '/n_set', nodeId: assignNode, params: { base: 0.5 } })
+  })
+
+  it('rebuilds the sources, assignments and maps on the tree a CmdPeriod rebuilt', () => {
+    const { rack, port } = playing()
+    rack.assign({
+      source: { kind: 'follower' },
+      target: { kind: 'strip', engine: 'fm', control: 'levelDb' },
+      depth: -0.5,
+    })
+    port.modSent.length = 0
+    port.modBundles.length = 0
+    port.emit('cmdPeriod', 1)
+    port.master(1001)
+    expect(modSpawns(port)).toHaveLength(14)
+    expect(port.modBundles.at(-1)?.messages[0]?.address).toBe('/n_map')
+    rack.dispose()
+  })
+
+  it('synced LFOs follow the rack’s clock; a tempo change re-rates them but only a moved grid restarts them', () => {
+    const { rack, port } = playing()
+    rack.setLfo(0, { sync: '1/4' })
+    const lfo = modSpawns(port)[0]?.nodeId
+    port.modSent.length = 0
+    port.modBundles.length = 0
+    ;(rack.clock as PerformanceClock).set({ bpm: 60 })
+    expect(port.modSent).toContainEqual({ op: '/n_set', nodeId: lfo, params: { rateHz: 1 } })
+    // The sync itself asked for a restart; the tempo change alone would not have.
+    port.modBundles.length = 0
+    const beats = port.modBundles.length
+    ;(rack.clock as PerformanceClock).anchor(rack.clock.now())
+    expect(rack.modulation().lfos[0]?.sync).toBe('1/4')
+    expect(port.modBundles.length).toBe(beats) // the restart waits for the next beat
+    expect(() => rack.setMacro(9, 0)).toThrow()
+    expect(rack.setMacro(3, 0.25)).toBe(0.25)
+    expect(rack.modulation().macros[3]).toBe(0.25)
+  })
+
+  it('a mapped insert param is left out of the insert’s /n_set, and its knob moves the base', () => {
+    const { rack, port } = playing()
+    rack.setInsert('fm', 0, { type: 'drive' })
+    rack.assign({
+      source: { kind: 'macro', index: 1 },
+      target: { kind: 'insert', engine: 'fm', slot: 0, param: 'driveDb' },
+      depth: 0.5,
+    })
+    const assignNode = modSpawns(port).at(-1)?.nodeId
+    const insertNode = port.spawns().at(-1)?.nodeId
+    port.sent.length = 0
+    port.modSent.length = 0
+    rack.setInsert('fm', 0, { params: { driveDb: 20, toneHz: 4000 } })
+    expect(port.sets().filter((s) => s.nodeId === insertNode)).toEqual([
+      { op: '/n_set', nodeId: insertNode, params: { toneHz: 4000 } },
+    ])
+    expect(port.modSent).toContainEqual({ op: '/n_set', nodeId: assignNode, params: { base: 20 } })
+    rack.clearInsert('fm', 0)
+    expect(rack.modulation().assignments).toEqual([])
   })
 })

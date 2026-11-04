@@ -25,7 +25,9 @@ export function createSessionBuses(numOut: number): AudioBusSet {
  *
  *   root 0
  *   ├─ … sclang's default groups (1 is the default target for eval'd synths)
- *   ├─ ENGINES 999_990_000          added right after group 1
+ *   ├─ MODULATION 999_989_999       right before ENGINES: the LFOs, the follower, the macros and the
+ *   │                                assignments, control-rate nodes the targets read via /n_map (#92)
+ *   ├─ ENGINES 999_990_000          after MODULATION (added right after group 1)
  *   │   ├─ subtractive 999_990_001  one child group per engine, in engine-rail order
  *   │   ├─ …
  *   │   └─ physical    999_990_007
@@ -48,6 +50,14 @@ export function createSessionBuses(numOut: number): AudioBusSet {
  * blocks (allocators.ts).
  */
 export const ENGINES_GROUP = 999_990_000
+
+/**
+ * The modulation group (#92), right before ENGINES so a source and its
+ * assignments have written their buses before the voices, inserts and strips
+ * read them in the same block (the follower, after its strip, is a block
+ * behind). Node-owned nodes, spawned on every new tree (engines/modulation.ts).
+ */
+export const MODULATION_GROUP = 999_989_999
 
 /**
  * The live display's tap (server/scope-tap.ts): one node per scsynth, placed

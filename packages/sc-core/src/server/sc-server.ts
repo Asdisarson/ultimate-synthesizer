@@ -82,6 +82,11 @@ export function nSetMessage(nodeId: number, params: Readonly<Record<string, numb
   return { address: '/n_set', args }
 }
 
+/** `/n_map`: `control` of `nodeId` reads control bus `bus` (−1 unmaps it) (#92). */
+export function nMapMessage(nodeId: number, control: string, bus: number): OscMessage {
+  return { address: '/n_map', args: [nodeId, control, bus] }
+}
+
 export const ADD_TO_HEAD = 0
 export const ADD_TO_TAIL = 1
 /** `/s_new` add action: right before the target node, in its group. */

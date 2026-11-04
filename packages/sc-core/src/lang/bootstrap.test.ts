@@ -6,6 +6,7 @@ import {
   BOOT_INPUT_CHANNELS,
   ENGINES_GROUP,
   engineGroupIds,
+  MODULATION_GROUP,
   RETURNS_GROUP,
   STRIPS_GROUP,
   stripNodeIds,
@@ -153,7 +154,7 @@ describe('buildBootstrap', () => {
       .map((id) => `, ${id}, 1, ${ENGINES_GROUP}`)
       .join('')
     expect(sclangFunction(code, '~usynSpawnTree')).toContain(
-      `server.sendMsg('/g_new', ${ENGINES_GROUP}, 3, 1${children}, ${STRIPS_GROUP}, 3, ${ENGINES_GROUP}, ${RETURNS_GROUP}, 3, ${STRIPS_GROUP});`,
+      `server.sendMsg('/g_new', ${ENGINES_GROUP}, 3, 1${children}, ${STRIPS_GROUP}, 3, ${ENGINES_GROUP}, ${RETURNS_GROUP}, 3, ${STRIPS_GROUP}, ${MODULATION_GROUP}, 2, ${ENGINES_GROUP});`,
     )
   })
 

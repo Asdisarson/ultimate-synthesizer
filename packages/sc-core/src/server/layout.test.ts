@@ -6,6 +6,7 @@ import {
   engineGroupId,
   engineGroupIds,
   INSERT_SLOTS,
+  MODULATION_GROUP,
   RETURNS_GROUP,
   SCOPE_TAP_NODE,
   STRIPS_GROUP,
@@ -25,6 +26,12 @@ describe('node tree layout', () => {
     expect(engineGroupIds()).toEqual(ENGINE_IDS.map(engineGroupId))
   })
 
+  it('puts the modulation group right before the engines (#92)', () => {
+    expect(MODULATION_GROUP).toBe(999_989_999)
+    expect(MODULATION_GROUP).toBeLessThan(ENGINES_GROUP)
+    expect(MODULATION_GROUP).toBeGreaterThan(4 * 2 ** 26)
+  })
+
   it('gives the channel strips their own group after the engines, one node per engine (#87), and the returns theirs (#91)', () => {
     expect(STRIPS_GROUP).toBe(999_990_008)
     expect(RETURNS_GROUP).toBe(999_990_009)
@@ -36,6 +43,7 @@ describe('node tree layout', () => {
 
   it('never reuses an id: groups, strips and the scope tap are all distinct', () => {
     const ids = [
+      MODULATION_GROUP,
       ENGINES_GROUP,
       ...engineGroupIds(),
       STRIPS_GROUP,

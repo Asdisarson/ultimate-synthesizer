@@ -1,6 +1,6 @@
 /**
  * The mix's browser-safe logic (#83): channel strip state and the controls
- * each strip node is sent, the inserts' catalog, the returns and the master section's settings. The renderer,
+ * each strip node is sent, the inserts' catalog, the returns, the master section's settings and the modulation's. The renderer,
  * main and the MCP share it.
  */
 
@@ -25,6 +25,40 @@ export {
   type MasterSection,
   masterPatchSchema,
 } from './master.js'
+export {
+  type Assignment,
+  type AssignmentRequest,
+  assignmentRequestSchema,
+  DEFAULT_FOLLOWER,
+  DEFAULT_LFO,
+  DEFAULT_MODULATION,
+  type FollowerPatch,
+  type FollowerSettings,
+  followerPatchSchema,
+  LFO_COUNT,
+  LFO_RATE_MAX_HZ,
+  LFO_RATE_MIN_HZ,
+  LFO_SHAPES,
+  type LfoPatch,
+  type LfoSettings,
+  type LfoShape,
+  lfoHz,
+  lfoPatchSchema,
+  lfoShapeIndex,
+  MACRO_COUNT,
+  type ModSource,
+  type ModTarget,
+  type ModulationState,
+  macroValueSchema,
+  modSourceSchema,
+  modTargetSchema,
+  STRIP_MOD_CONTROLS,
+  STRIP_MOD_RANGES,
+  type StripModControl,
+  sourceIsUnipolar,
+  sourceKey,
+  targetKey,
+} from './modulation.js'
 export {
   applyDelayPatch,
   applyReverbPatch,

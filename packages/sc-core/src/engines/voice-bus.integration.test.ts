@@ -88,6 +88,12 @@ async function synthsIn(group: number): Promise<number[]> {
   return ids
 }
 
+/** The strip nodes in `group`, in order — the follower (#92) sits among them, after its engine's strip. */
+async function stripsIn(group: number): Promise<number[]> {
+  const strips = new Set(stripNodeIds())
+  return (await synthsIn(group)).filter((id) => strips.has(id))
+}
+
 /** A node's `bus` control, from `/s_get`. */
 async function busOf(nodeId: number): Promise<number> {
   const reply = await probe.request(
@@ -118,7 +124,7 @@ async function heldTake(name: string, source: string) {
 
 describe('voices reach the mix through their engine’s bus (#87, real SuperCollider)', () => {
   it('builds one strip node per engine in the strips group, in rail order, on its engine’s bus', async () => {
-    expect(await synthsIn(STRIPS_GROUP)).toEqual(stripNodeIds())
+    expect(await stripsIn(STRIPS_GROUP)).toEqual(stripNodeIds())
     const buses = await Promise.all(stripNodeIds().map(busOf))
     expect(buses).toEqual([...session.buses.engineBuses])
     expect(buses).toEqual(ENGINE_IDS.map((_, i) => session.buses.engineBuses[0] + 2 * i))
@@ -139,7 +145,7 @@ describe('voices reach the mix through their engine’s bus (#87, real SuperColl
   it('CmdPeriod rebuilds every strip node, and the next note sounds again', async () => {
     await session.stopAll()
     await voicesUntil((voices) => voices.length === 0)
-    expect(await synthsIn(STRIPS_GROUP)).toEqual(stripNodeIds())
+    expect(await stripsIn(STRIPS_GROUP)).toEqual(stripNodeIds())
     const after = await heldTake('voice-bus-after-cmdperiod', 'after')
     expect(after.analysis.silent).toBe(false)
     expect(after.analysis.rmsDb).toBeGreaterThan(-45)

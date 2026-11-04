@@ -471,6 +471,7 @@ with the real, built MCP server (`scripts/app-smoke-mcp.mjs`).
   ```
   root 0
   ├─ sclang's default groups (1 is the default target for eval'd synths)
+  ├─ MODULATION 999_989_999        right before ENGINES: LFOs, follower, macros, assignments (#92)
   ├─ ENGINES 999_990_000           right after group 1
   │   ├─ subtractive 999_990_001   one child group per engine, in rail order
   │   ├─ …

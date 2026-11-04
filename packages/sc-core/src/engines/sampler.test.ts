@@ -96,7 +96,11 @@ class SamplePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   }
 
   sNew(def: string, _id: number, _add: number, target: number, params = {}): void {
-    if (def.startsWith('usyn-return-')) return // the returns (#91): not the voices
+    if (
+      def.startsWith('usyn-return-') ||
+      ['usyn-lfo', 'usyn-follower', 'usyn-macro', 'usyn-assign'].includes(def)
+    )
+      return // the returns and the modulation (#91, #92): not the voices
     this.spawns.push({ def, target, params: { ...params } })
   }
 

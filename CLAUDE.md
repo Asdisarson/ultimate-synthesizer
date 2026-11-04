@@ -74,7 +74,17 @@ Where things are:
   time lagged 100 ms so a tempo change glides). Each strip's two sends (post-fader, lagged)
   `Out.ar` onto the return buses, the two stereo pairs `createSessionBuses` reserves right after
   the engine buses (`returnBusFor`); the rack re-sends the delay's time on every
-  `clock.onChange`. A node that
+  `clock.onChange`. **Modulation (#92)** is Node-owned too: the sources (4 `usyn-lfo`, a
+  `usyn-follower` right after the engine's strip, 8 `usyn-macro`) and one `usyn-assign` per
+  assignment are control-rate nodes in MODULATION 999_989_999 (before ENGINES), each writing a
+  control bus from the session's control set (`buses.control`, a view per tree). A target reads
+  its assignment's bus via `/n_map`: a voice in the same bundle as its `/s_new` (never a bare
+  `/s_new` plus a later map), a strip or insert node when the assignment lands and whenever the
+  node is rebuilt. **Never `/n_set` a mapped control** — it unmaps: the group retune, the strip
+  send and the insert's knob send skip mapped params, and a knob on a mapped target moves the
+  assignment's `base`. One assignment per target. Synced LFOs re-time on `clock.onChange` and
+  restart at phase 0 on the next `clock.onBeat` after any clock change (the clock re-anchors on
+  the first note after silence). A node that
   must hear every voice goes in STRIPS or later, never at an engine group's tail (voices are
   added there). Node's buses come from `BusAllocator` only, in the range
   `nodeAudioBusRange` derives from the boot's outputs, inputs and `maxLogins` (sclang, client

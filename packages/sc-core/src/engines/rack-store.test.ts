@@ -42,7 +42,10 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   readonly #returnNodes = new Set<number>()
 
   sNew(def: string, nodeId: number, _add: number, _target: number, params = {}): void {
-    if (def.startsWith('usyn-return-')) {
+    if (
+      def.startsWith('usyn-return-') ||
+      ['usyn-lfo', 'usyn-follower', 'usyn-macro', 'usyn-assign'].includes(def)
+    ) {
       this.#returnNodes.add(nodeId)
       return
     }

@@ -19,6 +19,7 @@ import {
   buildInstallCode,
   engineSynthDefs,
   insertSynthDefs,
+  modulationSynthDefs,
   parseInstallReply,
   returnSynthDefs,
   type SynthDefFailure,
@@ -1132,6 +1133,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
       ...engineSynthDefs(),
       ...insertSynthDefs(),
       ...returnSynthDefs(this.numOutputChannels),
+      ...modulationSynthDefs(),
     ]
     if (defs.length === 0) return []
     const names = defs.map((def) => def.name)
