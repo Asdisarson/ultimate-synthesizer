@@ -1,0 +1,256 @@
+/* PROTOTYPE (#86) — throwaway; lives on branch proto/mixer only. Variant C · Strips + inspector. */
+
+.mxC-body {
+  display: grid;
+  flex: 1 1 auto;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 12px;
+  min-height: 0;
+}
+
+.mxC-cards {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-auto-rows: min-content;
+  gap: 8px;
+  min-height: 0;
+  overflow: auto;
+  align-content: start;
+}
+
+.mxC-card {
+  --knob-size: 34px;
+  --knob-cell: 62px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 8px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+}
+
+.mxC-card[data-selected="true"] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.mxC-return {
+  background: var(--surface-inset);
+}
+
+.mxC-card-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  cursor: default;
+}
+
+.mxC-card-name:hover {
+  background: var(--surface-3);
+}
+
+.mxC-card-name svg {
+  width: 14px;
+  height: 14px;
+  color: var(--text-secondary);
+}
+
+.mxC-squares {
+  display: flex;
+  gap: 3px;
+}
+
+.mxC-square {
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--border-default);
+  border-radius: 4px;
+  background: var(--surface-3);
+  color: var(--text-primary);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  line-height: 1;
+  cursor: default;
+}
+
+.mxC-square[data-empty="true"] {
+  border-style: dashed;
+  background: transparent;
+}
+
+.mxC-square[data-bypass="true"] {
+  color: var(--text-tertiary);
+  text-decoration: line-through;
+}
+
+.mxC-square:hover {
+  background: var(--surface-4);
+}
+
+.mxC-knobs {
+  display: flex;
+  gap: 2px;
+}
+
+.mxC-knobs .param {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.mxC-knobs .param-value {
+  font-size: var(--text-xs);
+}
+
+.mxC-meter {
+  position: relative;
+  display: block;
+  width: 80%;
+  height: 4px;
+}
+
+.mxC-ms {
+  display: flex;
+  gap: 4px;
+}
+
+.mxC-ms .mx-btn {
+  width: 28px;
+  padding: 0;
+}
+
+.mxC-card-db {
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.mxC-inspector {
+  --knob-size: 40px;
+  --knob-cell: 62px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+  overflow: auto;
+}
+
+.mxC-inspector h3 {
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+}
+
+.mxC-insp-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+}
+
+.mxC-insp-slots {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mxC-insp-slots .mx-inline-editor {
+  --knob-size: 34px;
+  --knob-cell: 56px;
+  padding: 8px 10px;
+}
+
+.mxC-insp-slots .mx-pop-knobs {
+  flex-wrap: wrap;
+}
+
+/* Modulation tab */
+
+.mxC-sources {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  align-content: start;
+  min-height: 0;
+  overflow: auto;
+}
+
+.mxC-source {
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: calc(var(--radius-md) + 2px);
+  background: transparent;
+  text-align: left;
+  cursor: default;
+}
+
+.mxC-source[data-selected="true"] {
+  border-color: var(--accent-line);
+}
+
+.mxC-source .mx-lfo {
+  --knob-size: 30px;
+  --knob-cell: 50px;
+  min-width: 0;
+}
+
+.mxC-source .param-label {
+  display: none;
+}
+
+.mxC-inspector .mx-add {
+  flex-wrap: wrap;
+}
+
+.mxC-empty {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+}
+
+.mxC-empty h3 {
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+}
+
+/* The macro bank along the bottom */
+
+.mxC-bank {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+}
+
+.mxC-bank .mx-macros {
+  padding: 4px 10px 2px;
+}
+
+.mxC-bank-caption {
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+/* The engine head's effects squares */
+
+.fxC {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  margin-left: var(--space-3);
+}

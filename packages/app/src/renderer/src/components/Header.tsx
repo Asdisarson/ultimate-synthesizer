@@ -13,6 +13,8 @@ import { type AppSettings, type AppUiState, usyn } from '../usyn-client.js'
 import { DeviceNotice } from './DeviceNotice.js'
 import { CodeIcon, LogoMark, PowerIcon, SlidersIcon, StopIcon } from './icons.js'
 import { MasterSection } from './MasterSection.js'
+// PROTOTYPE (#86) — throwaway; lives on branch proto/mixer only.
+import { useProto, writeParams } from './prototype/proto-params.js'
 import { SettingsPopover } from './SettingsPopover.js'
 import { StoragePill } from './StoragePill.js'
 import { handBackFocus, useDismissLayer } from './use-dismiss-layer.js'
@@ -121,6 +123,36 @@ function CodeToggle({
   )
 }
 
+/** PROTOTYPE (#86): the Mixer toggle, shown only with ?proto=1. */
+function ProtoMixerToggle() {
+  const proto = useProto()
+  if (!proto.on) return null
+  const open = proto.view !== 'engine'
+  return (
+    <button
+      type="button"
+      className="button proto-mixer-button"
+      aria-pressed={open}
+      title="Mixer: every strip, the returns and the master section"
+      onClick={() => writeParams({ view: open ? 'engine' : 'mixer' })}
+    >
+      <svg className="icon" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+        <path
+          d="M3 1v12M7 1v12M11 1v12"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          strokeLinecap="round"
+          fill="none"
+        />
+        <rect x="1.5" y="7" width="3" height="2.2" rx="0.6" fill="currentColor" />
+        <rect x="5.5" y="3.5" width="3" height="2.2" rx="0.6" fill="currentColor" />
+        <rect x="9.5" y="9" width="3" height="2.2" rx="0.6" fill="currentColor" />
+      </svg>
+      Mixer
+    </button>
+  )
+}
+
 export interface HeaderProps {
   uiState: AppUiState
   busy: boolean
@@ -190,6 +222,7 @@ export function Header(props: HeaderProps) {
           Panic
         </button>
 
+        <ProtoMixerToggle />
         <span className="header-divider" aria-hidden="true" />
         {/* Live while SC is off too: main keeps the level and sets it on every boot. */}
         <MasterSection db={uiState.masterVolumeDb} onChange={props.onVolume} />

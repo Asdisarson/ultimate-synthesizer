@@ -36,6 +36,9 @@ import type { KnobMenuActions } from './KnobMenu.js'
 import { MacroRow } from './MacroRow.js'
 import { ParamControl } from './ParamControl.js'
 import { type PresetActions, PresetBar } from './PresetBar.js'
+// PROTOTYPE (#86) — throwaway; lives on branch proto/mixer only.
+import { ProtoEffectsRow } from './prototype/ProtoEffectsRow.js'
+import { useProto } from './prototype/proto-params.js'
 import { SampleDropZone } from './SampleDropZone.js'
 import { useDismissLayer } from './use-dismiss-layer.js'
 
@@ -82,6 +85,9 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
   const editParam = (id: string, value: number, held: boolean) =>
     held ? paramEditor.drag(engine.id, id, value) : paramEditor.set(engine.id, id, value)
   const layout = panelLayout(engine)
+  // PROTOTYPE (#86): variant B folds the effects into the mod-wheel row.
+  const proto = useProto()
+  const rowInMacro = proto.on && proto.variant === 'B'
 
   const macroTarget = engine.macro.target
   const modFor = (param: ParamDef) =>
@@ -129,6 +135,7 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
           userNames={userPresets}
           actions={presetActions}
         />
+        <ProtoEffectsRow engine={engine} placement="in-head" amount={mod} />
       </header>
 
       {layout.hasSample && (
@@ -184,7 +191,12 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
         </div>
       ))}
 
-      <MacroRow engine={engine} amount={mod} />
+      {rowInMacro ? (
+        <ProtoEffectsRow engine={engine} placement="in-macro" amount={mod} />
+      ) : (
+        <MacroRow engine={engine} amount={mod} />
+      )}
+      <ProtoEffectsRow engine={engine} placement="after-macro" amount={mod} />
     </section>
   )
 })

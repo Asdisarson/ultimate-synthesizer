@@ -1,0 +1,560 @@
+/* PROTOTYPE (#86) — throwaway; lives on branch proto/mixer only.
+   Shared by the three mixer variants: the view shell, tabs, slot chips, the
+   slot popover, faders, meters, mute/solo, segments. Each variant's layout
+   lives in its own file. */
+
+/* ---------- The view in the panel area ---------- */
+
+.mx {
+  --knob-size: 44px;
+  --knob-cell: calc(var(--knob-size) + 22px);
+  --label-gap: 4px;
+  --module-pad-x: 12px;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  padding: 12px 24px 16px;
+  gap: 12px;
+}
+
+.mx .param-label,
+.mx .param-value {
+  font-size: var(--text-xs);
+  line-height: 14px;
+}
+
+.mx .param-value {
+  font-size: var(--text-sm);
+}
+
+.mx-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex: none;
+}
+
+.mx-head h2 {
+  font-size: var(--text-xl);
+  font-weight: var(--weight-semibold);
+  line-height: 24px;
+}
+
+.mx-tabs {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-inset);
+}
+
+.mx-tab {
+  height: 24px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  cursor: default;
+}
+
+.mx-tab[data-selected="true"] {
+  background: var(--surface-3);
+  color: var(--text-primary);
+}
+
+.mx-head-note {
+  margin-left: auto;
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+}
+
+/* ---------- Slot chips ---------- */
+
+.mx-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-3);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.mx-chip[data-empty="true"] {
+  border-style: dashed;
+  background: transparent;
+  color: var(--text-tertiary);
+}
+
+.mx-chip[data-bypass="true"] {
+  color: var(--text-tertiary);
+  text-decoration: line-through;
+}
+
+.mx-chip[aria-expanded="true"],
+.mx-chip[data-selected="true"] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.mx-chip:hover {
+  background: var(--surface-4);
+}
+
+.mx-chip-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+
+.mx-chip[data-bypass="true"] .mx-chip-dot {
+  background: var(--control-outline);
+}
+
+/* ---------- The slot editor (a popover over the view) ---------- */
+
+.mx-pop {
+  position: absolute;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: max-content;
+  min-width: 260px;
+  max-width: 520px;
+  padding: 12px 14px 14px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-float);
+}
+
+.mx-pop-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mx-pop-head h3 {
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+}
+
+.mx-pop-knobs {
+  display: flex;
+  gap: 4px;
+}
+
+.mx-pop-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.mx-pop select,
+.mx-select {
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-3);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+}
+
+/* ---------- Small buttons, segments ---------- */
+
+.mx-btn {
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-3);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  line-height: 1;
+  cursor: default;
+}
+
+.mx-btn:hover {
+  background: var(--surface-4);
+}
+
+.mx-btn[aria-pressed="true"][data-tone="mute"] {
+  border-color: var(--warn);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.mx-btn[aria-pressed="true"][data-tone="solo"] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.mx-btn[aria-pressed="true"][data-tone="on"] {
+  border-color: var(--ok);
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.mx-seg {
+  display: inline-flex;
+  gap: 1px;
+  padding: 2px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-inset);
+}
+
+.mx-seg button {
+  height: 20px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  cursor: default;
+}
+
+.mx-seg button[aria-pressed="true"] {
+  background: var(--surface-3);
+  color: var(--text-primary);
+}
+
+.mx-pop-head .mx-seg {
+  margin-left: auto;
+}
+
+/* ---------- Faders and meters ---------- */
+
+/* A vertical fader: a range input turned on its side, with a meter beside it. */
+.mx-fader {
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  gap: 6px;
+  min-height: 0;
+}
+
+.mx-fader input[type="range"] {
+  writing-mode: vertical-lr;
+  direction: rtl;
+  width: 22px;
+  height: 100%;
+  margin: 0;
+  appearance: none;
+  background: transparent;
+}
+
+.mx-fader input[type="range"]::-webkit-slider-runnable-track {
+  width: 4px;
+  height: 100%;
+  border-radius: 2px;
+  background: linear-gradient(
+    to top,
+    var(--accent) 0 var(--fill, 0%),
+    var(--knob-track) var(--fill, 0%) 100%
+  );
+}
+
+.mx-fader input[type="range"]::-webkit-slider-thumb {
+  width: 22px;
+  height: 12px;
+  margin-left: -9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+  background: var(--surface-4);
+  appearance: none;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.5);
+}
+
+.mx-vmeter {
+  position: relative;
+  width: 5px;
+  border-radius: 2px;
+  background: var(--meter-empty);
+  overflow: hidden;
+}
+
+.mx-vmeter span {
+  position: absolute;
+  inset: 0;
+  transform-origin: bottom;
+  background: linear-gradient(to top, var(--ok) 0 70%, var(--warn) 70% 90%, var(--danger) 90%);
+}
+
+/* A horizontal fader with its meter under the track. */
+.mx-hfader {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.mx-hfader input[type="range"] {
+  width: 100%;
+  height: 18px;
+  margin: 0;
+  appearance: none;
+  background: transparent;
+}
+
+.mx-hfader input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(
+    to right,
+    var(--accent) 0 var(--fill, 0%),
+    var(--knob-track) var(--fill, 0%) 100%
+  );
+}
+
+.mx-hfader input[type="range"]::-webkit-slider-thumb {
+  width: 12px;
+  height: 18px;
+  margin-top: -7px;
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+  background: var(--surface-4);
+  appearance: none;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.5);
+}
+
+.mx-hmeter {
+  position: absolute;
+  right: 0;
+  bottom: -4px;
+  left: 0;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--meter-empty);
+  overflow: hidden;
+}
+
+.mx-hmeter span {
+  position: absolute;
+  inset: 0;
+  transform-origin: left;
+  background: var(--ok);
+}
+
+.mx-db {
+  min-width: 52px;
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.mx-muted-label {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+}
+
+/* ---------- Assignments ---------- */
+
+.mx-assign {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 120px auto;
+  align-items: center;
+  gap: 10px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-1);
+  font-size: var(--text-sm);
+}
+
+.mx-assign:nth-child(even) {
+  background: transparent;
+}
+
+.mx-src {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+}
+
+.mx-src[data-kind="lfo"] {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.mx-src[data-kind="follower"] {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.mx-depth {
+  position: relative;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--meter-empty);
+}
+
+.mx-depth span {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 3px;
+  background: var(--accent);
+}
+
+.mx-x {
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: var(--text-md);
+  line-height: 1;
+  cursor: default;
+}
+
+.mx-x:hover {
+  background: var(--surface-3);
+  color: var(--text-primary);
+}
+
+/* ---------- The header's Mixer button ---------- */
+
+.proto-mixer-button[aria-pressed="true"] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+/* ---------- Modulation modules and lists ---------- */
+
+.mx-lfo {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 150px;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+}
+
+.mx-lfo-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.mx-lfo-head h3 {
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+}
+
+.mx-lfo-rate {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mx-lfo-synced {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--knob-size);
+  height: var(--knob-size);
+  border: 1px dashed var(--border-strong);
+  border-radius: 50%;
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.mx-macros {
+  display: flex;
+  gap: 6px;
+  padding: 8px 12px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+}
+
+.mx-assign-list {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+}
+
+.mx-assign-target {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+.mx-depth-cell {
+  position: relative;
+  display: block;
+  height: 18px;
+}
+
+.mx-depth-cell .mx-depth {
+  position: absolute;
+  top: 6px;
+  right: 0;
+  left: 0;
+}
+
+.mx-depth-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  margin: 0;
+  opacity: 0;
+}
+
+.mx-add {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px dashed var(--border-default);
+  border-radius: var(--radius-sm);
+}
+
+.mx-add .param {
+  flex: none;
+  --knob-size: 30px;
+}
+
+.mx-inline-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+}

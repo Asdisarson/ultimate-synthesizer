@@ -1,0 +1,240 @@
+/* PROTOTYPE (#86) — throwaway; lives on branch proto/mixer only. Variant B · Rack rows. */
+
+.mxB-table {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+}
+
+.mxB-row {
+  --knob-size: 30px;
+  --knob-cell: 52px;
+  display: grid;
+  grid-template-columns: 132px minmax(300px, 1.2fr) 168px minmax(200px, 1fr) 64px;
+  align-items: center;
+  column-gap: 12px;
+  min-height: 44px;
+  padding: 1px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.mxB-row:last-child {
+  border-bottom: 0;
+}
+
+.mxB-header {
+  min-height: 26px;
+  background: var(--surface-inset);
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+}
+
+.mxB-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-primary);
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+}
+
+.mxB-name svg {
+  width: 16px;
+  height: 16px;
+  color: var(--text-secondary);
+}
+
+.mxB-row[data-muted="true"] .mxB-name {
+  color: var(--text-tertiary);
+}
+
+.mxB-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mxB-knobs {
+  display: flex;
+  gap: 2px;
+}
+
+.mxB-knobs .param-label {
+  display: none;
+}
+
+.mxB-level {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.mxB-level .mx-hfader {
+  flex: 1 1 auto;
+}
+
+.mxB-ms {
+  display: flex;
+  gap: 4px;
+}
+
+.mxB-ms .mx-btn {
+  width: 28px;
+  padding: 0;
+}
+
+.mxB-expand {
+  padding: 6px 12px 10px 144px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-inset);
+}
+
+.mxB-expand .mx-inline-editor {
+  --knob-size: 40px;
+  --knob-cell: 70px;
+}
+
+.mxB-return {
+  background: var(--surface-inset);
+}
+
+.mxB-master {
+  grid-template-columns: 132px 1fr;
+}
+
+.mxB-master-knobs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.mxB-master-knobs .mx-muted-label {
+  margin: 0 8px 0 4px;
+}
+
+.mxB-master-note {
+  margin-left: auto;
+}
+
+/* Modulation tab */
+
+.mxB-mod {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+
+.mxB-modrows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+  overflow: auto;
+}
+
+.mxB-modrow {
+  display: grid;
+  grid-template-columns: 400px minmax(0, 1fr);
+  gap: 10px;
+}
+
+.mxB-modrow .mx-lfo {
+  --knob-size: 34px;
+  --knob-cell: 56px;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+}
+
+.mxB-modrow .mx-lfo .mx-lfo-head {
+  flex-direction: column;
+  min-width: 64px;
+}
+
+.mxB-modrow .mx-lfo .mx-pop-knobs {
+  --knob-size: 30px;
+}
+
+.mxB-modrow .mx-lfo .param-label {
+  display: none;
+}
+
+.mxB-cords {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+}
+
+.mxB-macrorow {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+}
+
+.mxB-macro-cords {
+  padding-top: 4px;
+}
+
+.mxB-cord-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-sm);
+}
+
+/* The engine panel's effects row, folded into the mod-wheel row */
+
+.fxB-wrap {
+  display: flex;
+  flex: none;
+  gap: var(--panel-gap);
+}
+
+.fxB-wrap .macro-row {
+  flex: 1 1 0;
+  margin: 0;
+}
+
+.fxB {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  height: var(--macro-height);
+  padding: 0 var(--module-pad-x);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+}
+
+.fxB-caption {
+  margin-right: 4px;
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.fxB-sends {
+  margin-left: 6px;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.fxB .mx-pop {
+  --knob-size: 40px;
+  --knob-cell: 70px;
+}

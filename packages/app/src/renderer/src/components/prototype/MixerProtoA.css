@@ -1,0 +1,207 @@
+/* PROTOTYPE (#86) — throwaway; lives on branch proto/mixer only. Variant A · Console. */
+
+.mxA-console {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 8px;
+  min-height: 0;
+}
+
+.mxA-strip {
+  --knob-size: 34px;
+  --knob-cell: 56px;
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  min-width: 82px;
+  max-width: 116px;
+  min-height: 0;
+  padding: 8px 6px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+}
+
+.mxA-return {
+  background: var(--surface-inset);
+}
+
+.mxA-master {
+  flex: 0 0 auto;
+  max-width: none;
+  width: 212px;
+}
+
+.mxA-name {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 22px;
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+}
+
+.mxA-name .engine-glyph,
+.mxA-name svg {
+  width: 14px;
+  height: 14px;
+  color: var(--text-secondary);
+}
+
+.mxA-slots {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.mxA-slots .mx-chip {
+  width: 100%;
+  justify-content: flex-start;
+  padding: 0 6px;
+}
+
+.mxA-sends {
+  display: flex;
+  justify-content: center;
+  gap: 2px;
+}
+
+.mxA-pan {
+  display: flex;
+  justify-content: center;
+}
+
+.mxA-fader {
+  display: flex;
+  flex: 1 1 auto;
+  justify-content: center;
+  min-height: 90px;
+}
+
+.mxA-db {
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.mxA-ms {
+  display: flex;
+  justify-content: center;
+  gap: 4px;
+}
+
+.mxA-ms .mx-btn {
+  width: 28px;
+  padding: 0;
+}
+
+.mxA-foot {
+  margin-top: auto;
+  text-align: center;
+}
+
+.mxA-knobs {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 2px 0;
+}
+
+.mxA-strip .mx-pop {
+  --knob-size: 40px;
+  --knob-cell: 70px;
+  top: 0;
+  left: calc(100% + 8px);
+}
+
+.mxA-strip[data-flip="true"] .mx-pop {
+  right: calc(100% + 8px);
+  left: auto;
+}
+
+.mxA-strip .mx-seg {
+  align-self: center;
+}
+
+/* Modulation tab */
+
+.mxA-mod {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+}
+
+.mxA-sources {
+  display: flex;
+  gap: 10px;
+}
+
+.mxA-sources .mx-lfo {
+  flex: 1 1 0;
+}
+
+.mxA-assign {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+}
+
+/* The engine panel's effects row */
+
+.fxA {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  height: 36px;
+  padding: 0 var(--module-pad-x);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+}
+
+.fxA-caption {
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.fxA-chips {
+  display: flex;
+  gap: 6px;
+}
+
+.fxA-sends {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.fxA-sends .mx-muted-label {
+  margin-left: 6px;
+}
+
+.fxA .mx-pop {
+  --knob-size: 40px;
+  --knob-cell: 70px;
+}

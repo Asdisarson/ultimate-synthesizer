@@ -6,6 +6,11 @@ import { EngineRail } from './components/EngineRail.js'
 import { Header } from './components/Header.js'
 import { KeyboardStrip } from './components/KeyboardStrip.js'
 import { PerformStrip } from './components/PerformStrip.js'
+// PROTOTYPE (#86) — throwaway; lives on branch proto/mixer only.
+import { MixerProto } from './components/prototype/MixerProto.js'
+import { PrototypeSwitcher } from './components/prototype/PrototypeSwitcher.js'
+import { ProtoMixProvider } from './components/prototype/proto-mix-context.js'
+import { ProtoContext, useProtoParams } from './components/prototype/proto-params.js'
 import { ScopeSlot } from './components/ScopeSlot.js'
 import { handBackFocus, useDismissLayer } from './components/use-dismiss-layer.js'
 import { useMusicalTyping } from './input/use-musical-typing.js'
@@ -47,6 +52,8 @@ export function App() {
   const typingOctave = useInput(selectTypingOctave)
   const [busy, setBusy] = useState(false)
   const [codeOpen, setCodeOpen] = useState(false)
+  // PROTOTYPE (#86): ?proto=1&variant=A|B|C&demo=empty|busy|learning&view=engine|mixer|mod
+  const proto = useProtoParams()
   const codeButton = useRef<HTMLButtonElement>(null)
   const drawer = useRef<HTMLElement>(null)
 
@@ -87,44 +94,55 @@ export function App() {
   }
 
   return (
-    <div className="app">
-      <Header
-        uiState={uiState}
-        busy={busy}
-        codeOpen={codeOpen}
-        codeButton={codeButton}
-        settings={settings}
-        onToggleBoot={() => void toggleBoot()}
-        onPanic={() => void usyn.stopAll()}
-        onVolume={(db) => void usyn.setVolume(db)}
-        onToggleCode={() => (codeOpen ? closeCode() : setCodeOpen(true))}
-        onAutoBoot={(on) => void inputActions.setAutoBoot(on)}
-        onAudioOutput={(output) => void inputActions.setAudioOutput(output)}
-      />
-      <div className="workspace">
-        <EngineRail engines={ENGINES} active={engineId} onSelect={selectEngine} />
-        {/* The drawer is a sheet over the panel: the covered panel is dimmed and inert,
+    <ProtoContext.Provider value={proto}>
+      <ProtoMixProvider key={proto.demo} demo={proto.demo}>
+        <div className="app">
+          <Header
+            uiState={uiState}
+            busy={busy}
+            codeOpen={codeOpen}
+            codeButton={codeButton}
+            settings={settings}
+            onToggleBoot={() => void toggleBoot()}
+            onPanic={() => void usyn.stopAll()}
+            onVolume={(db) => void usyn.setVolume(db)}
+            onToggleCode={() => (codeOpen ? closeCode() : setCodeOpen(true))}
+            onAutoBoot={(on) => void inputActions.setAutoBoot(on)}
+            onAudioOutput={(output) => void inputActions.setAudioOutput(output)}
+          />
+          <div className="workspace">
+            <EngineRail engines={ENGINES} active={engineId} onSelect={selectEngine} />
+            {/* The drawer is a sheet over the panel: the covered panel is dimmed and inert,
             so Tab can't land on controls behind it. Musical typing stays global. */}
-        <main className="panel-area" inert={codeOpen}>
-          <EnginePanel key={engineId} engine={getEngine(engineId)} />
-          {/* The room the panel leaves on a big window: a live spectrum / scope (#38).
-              Outside the keyed panel, so an engine switch keeps it (and its watch). */}
-          <ScopeSlot />
-        </main>
-        <div className="drawer-scrim" data-open={codeOpen} aria-hidden="true" />
-        <CodeDrawer
-          ref={drawer}
-          open={codeOpen}
-          booted={uiState.booted}
-          onClose={closeCode}
-          // Esc in the editor: keys play again, the drawer stays open.
-          onLeaveEditor={() => codeButton.current?.focus()}
-        />
-      </div>
-      {/* The performance layer (#60): voice, scale, chord, arp, transpose, clock. */}
-      <PerformStrip />
-      <KeyboardStrip octave={typingOctave} onOctave={inputActions.setOctave} />
-    </div>
+            <main className="panel-area" inert={codeOpen}>
+              {proto.on && proto.view !== 'engine' ? (
+                <MixerProto {...proto} />
+              ) : (
+                <>
+                  <EnginePanel key={engineId} engine={getEngine(engineId)} />
+                  {/* The room the panel leaves on a big window: a live spectrum / scope (#38).
+                  Outside the keyed panel, so an engine switch keeps it (and its watch). */}
+                  <ScopeSlot />
+                </>
+              )}
+            </main>
+            <div className="drawer-scrim" data-open={codeOpen} aria-hidden="true" />
+            <CodeDrawer
+              ref={drawer}
+              open={codeOpen}
+              booted={uiState.booted}
+              onClose={closeCode}
+              // Esc in the editor: keys play again, the drawer stays open.
+              onLeaveEditor={() => codeButton.current?.focus()}
+            />
+          </div>
+          {/* The performance layer (#60): voice, scale, chord, arp, transpose, clock. */}
+          <PerformStrip />
+          <KeyboardStrip octave={typingOctave} onOctave={inputActions.setOctave} />
+          {proto.on && <PrototypeSwitcher {...proto} />}
+        </div>
+      </ProtoMixProvider>
+    </ProtoContext.Provider>
   )
 }
 
