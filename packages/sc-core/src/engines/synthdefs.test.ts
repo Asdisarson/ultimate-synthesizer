@@ -4,6 +4,7 @@ import { ADDITIVE_BODY } from './defs/additive.js'
 import { FM_BODY } from './defs/fm.js'
 import { SUBTRACTIVE_BODY } from './defs/subtractive.js'
 import { WAVETABLE_BODY } from './defs/wavetable.js'
+import { INSERT_TYPES, insertDefName, insertParamSpecs } from './mix/inserts.js'
 import {
   buildInstallCode,
   controlPreamble,
@@ -11,6 +12,7 @@ import {
   GATE_LATCH,
   GLIDE_LAG,
   INSTALL_REPLY_PREFIX,
+  insertSynthDefs,
   MAX_SYNTHDEF_BYTES,
   parseInstallReply,
   type SynthDefSource,
@@ -325,5 +327,42 @@ describe('parseInstallReply', () => {
       { def: 'usyn-a', error: 'unexpected install reply: 2' },
       { def: 'usyn-b', error: 'unexpected install reply: 2' },
     ])
+  })
+})
+
+describe('insert SynthDefs (#90)', () => {
+  const defs = insertSynthDefs()
+
+  it('one def per insert type, named for it', () => {
+    expect(defs.map((def) => def.name)).toEqual(INSERT_TYPES.map(insertDefName))
+    for (const def of defs) expect(def.code.startsWith(`SynthDef("${def.name}", {`)).toBe(true)
+  })
+
+  it('each declares bus, bypass and its params as controls at their defaults', () => {
+    for (const def of defs) {
+      const head = def.code.slice(
+        def.code.indexOf('|'),
+        def.code.indexOf('|', def.code.indexOf('|') + 1) + 1,
+      )
+      expect(head).toContain('bus = 0')
+      expect(head).toContain('bypass = 0')
+      for (const spec of insertParamSpecs(def.type))
+        expect(head).toContain(`${spec.id} = ${spec.default}`)
+    }
+  })
+
+  it('each replaces its engine bus with the processed signal, crossfaded against the dry by bypass', () => {
+    for (const def of defs) {
+      expect(def.code).toContain('var dry = In.ar(bus, 2);')
+      expect(def.code).toContain('var on = (1 - bypass).lag(0.02);')
+      expect(def.code).toContain('ReplaceOut.ar(bus, (dry * (1 - on)) + (wet * on));')
+      expect(def.code).not.toContain('Out.ar(0')
+      expect(def.code).not.toContain('OffsetOut')
+    }
+  })
+
+  it('install code builds every insert alongside the engines, each in its own try', () => {
+    const code = buildInstallCode([...engineSynthDefs(), ...defs])
+    for (const def of defs) expect(code).toContain(`install.("${def.name}", {`)
   })
 })

@@ -35,7 +35,11 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { decodeWav, defaultAppSupportDir, envelopeOnsets, sineWav } from '@usyn/sc-core'
 import { defaultParams, getEngine, presetParams } from '@usyn/sc-core/engines'
 // Not on a package entry: the smoke reads the built defs straight from dist.
-import { engineSynthDefs, MAX_SYNTHDEF_BYTES } from '../packages/sc-core/dist/engines/synthdefs.js'
+import {
+  engineSynthDefs,
+  insertSynthDefs,
+  MAX_SYNTHDEF_BYTES,
+} from '../packages/sc-core/dist/engines/synthdefs.js'
 import {
   checkRunOnTestDevice,
   requireTestAudioDeviceInstalled,
@@ -307,12 +311,13 @@ console.log(failures === 0 ? '[smoke] ALL GREEN' : `[smoke] ${failures} FAILURE(
 process.exit(failures === 0 ? 0 : 1)
 
 /**
- * Every engine SynthDef's compiled size, printed: at MAX_SYNTHDEF_BYTES or
- * over, the session's installer refuses the def (synthdefs.ts). Additive sits
- * closest to the limit, and the glide preamble (#53) grows every def.
+ * Every engine and insert SynthDef's compiled size, printed: at
+ * MAX_SYNTHDEF_BYTES or over, the session's installer refuses the def
+ * (synthdefs.ts). Additive sits closest to the limit, and the glide preamble
+ * (#53) grows every engine def; the inserts (#90) are small.
  */
 async function synthDefSizes() {
-  for (const def of engineSynthDefs()) {
+  for (const def of [...engineSynthDefs(), ...insertSynthDefs()]) {
     const size = await call('sc_eval', { code: `(${def.code}).asBytes.size` })
     const bytes = Number(size.result)
     check(

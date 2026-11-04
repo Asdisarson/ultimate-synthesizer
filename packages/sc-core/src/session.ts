@@ -18,6 +18,7 @@ import {
 import {
   buildInstallCode,
   engineSynthDefs,
+  insertSynthDefs,
   parseInstallReply,
   type SynthDefFailure,
 } from './engines/synthdefs.js'
@@ -39,7 +40,9 @@ import {
   type AudioBusSet,
   type BlockAllocator,
   BufnumAllocator,
+  createInsertNodeIdAllocator,
   createNodeIdAllocator,
+  type MonotonicAllocator,
 } from './server/allocators.js'
 import { createSessionBuses } from './server/layout.js'
 import {
@@ -282,6 +285,8 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
   #bufnums = new BufnumAllocator()
   /** Set in the constructor, once the output channel count is known. */
   #buses: AudioBusSet
+  /** Insert node ids for the scsynth running now (#90): never reused, a fresh range per scsynth. */
+  #insertNodeIds: MonotonicAllocator = createInsertNodeIdAllocator()
   /**
    * This boot's scsynth: recorded once sclang reports starting it and the
    * session has checked it is in sclang's process group (/usyn/scsynthpid),
@@ -453,6 +458,11 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
    */
   get buses(): AudioBusSet {
     return this.#buses
+  }
+
+  /** Insert node ids on the scsynth running now (#90), never reused (one range per scsynth). */
+  get insertNodeIds(): MonotonicAllocator {
+    return this.#insertNodeIds
   }
 
   /** A fresh bus set for a new scsynth, from the layout this session boots it with. */
@@ -1058,6 +1068,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     // A new scsynth holds no buffers: its bufnums start empty, its buses too.
     this.#bufnums = new BufnumAllocator()
     this.#buses = this.#newBuses()
+    this.#insertNodeIds = createInsertNodeIdAllocator()
     this.#masterNodeId = masterNodeId ?? null
     this.#treeEra = 0
     const resourceDir = ready[3]?.value
@@ -1115,7 +1126,8 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
    * that fails comes back by name; the boot carries on to ready either way.
    */
   async #installSynthDefs(server: ScServer): Promise<SynthDefFailure[]> {
-    const defs = engineSynthDefs()
+    // The engines' defs and the inserts' (#90), in one install eval.
+    const defs = [...engineSynthDefs(), ...insertSynthDefs()]
     if (defs.length === 0) return []
     const names = defs.map((def) => def.name)
     const failAll = (error: string) => names.map((def) => ({ def, error }))

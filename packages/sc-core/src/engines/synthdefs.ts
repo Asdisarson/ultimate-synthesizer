@@ -8,10 +8,12 @@ import {
 import { ADDITIVE_BODY } from './defs/additive.js'
 import { FM_BODY } from './defs/fm.js'
 import { GRANULAR_BODY } from './defs/granular.js'
+import { INSERT_BODIES } from './defs/inserts.js'
 import { BAR_BODY, STRING_BODY, TUBE_BODY } from './defs/physical.js'
 import { SAMPLER_BODY } from './defs/sampler.js'
 import { SUBTRACTIVE_BODY } from './defs/subtractive.js'
 import { WAVETABLE_BODY } from './defs/wavetable.js'
+import { INSERT_TYPES, type InsertType, insertDefName, insertParamSpecs } from './mix/inserts.js'
 
 /**
  * Engine SynthDefs as sclang source, and the eval that installs them.
@@ -186,12 +188,46 @@ export function engineSynthDefs(): SynthDefSource[] {
   )
 }
 
+/** An insert's SynthDef source (#90). */
+export interface InsertSynthDefSource {
+  readonly name: string
+  readonly type: InsertType
+  /** An sclang expression that builds the def: `SynthDef("name", { … })` (no `.add`). */
+  readonly code: string
+}
+
+/**
+ * Every insert's SynthDef (#90): `bus` (the engine bus it processes in
+ * place), `bypass` and the insert's params as controls at their defaults, its
+ * body (defs/inserts.ts) on the dry signal, crossfaded against the dry over
+ * 20 ms by `bypass` so a bypass, an add or a removal never clicks.
+ */
+export function insertSynthDefs(): InsertSynthDefSource[] {
+  return INSERT_TYPES.map((type) => {
+    const name = insertDefName(type)
+    const controls = [
+      'bus = 0',
+      'bypass = 0',
+      ...insertParamSpecs(type).map((spec) => `${spec.id} = ${spec.default}`),
+    ].join(', ')
+    const code = `SynthDef("${name}", { |${controls}|
+var dry = In.ar(bus, 2);
+var on = (1 - bypass).lag(0.02);
+var wet = {
+${INSERT_BODIES[type]}
+}.value;
+ReplaceOut.ar(bus, (dry * (1 - on)) + (wet * on));
+})`
+    return { name, type, code }
+  })
+}
+
 /**
  * The install eval: build each def in its own `try`, refuse an oversized one,
  * `.add` the rest synchronously, and answer `INSTALL_REPLY_PREFIX` followed by
  * one `name<TAB>message` line per failure (none = everything installed).
  */
-export function buildInstallCode(defs: readonly SynthDefSource[]): string {
+export function buildInstallCode(defs: readonly Pick<SynthDefSource, 'name' | 'code'>[]): string {
   const installs = defs.map((def) => `install.("${def.name}", { ${def.code} });`).join('\n')
   return String.raw`var failures = List.new;
 var install = { |name, build|

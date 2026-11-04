@@ -476,7 +476,7 @@ with the real, built MCP server (`scripts/app-smoke-mcp.mjs`).
   │   ├─ …
   │   └─ physical    999_990_007
   ├─ STRIPS 999_990_008            after ENGINES: one channel strip per engine (#88); 009 kept for the returns
-  │   ├─ (inserts 999_990_020…047: 4 slots per engine, empty until #90, each before its strip)
+  │   ├─ (each engine's inserts, up to 4, in slot order just before its strip; ids from the insert allocator)
   │   ├─ subtractive 999_990_010   its engine's private bus → level, pan, mute/solo → the mix (bus 0)
   │   ├─ …
   │   └─ physical    999_990_016

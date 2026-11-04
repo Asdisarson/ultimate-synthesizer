@@ -6,6 +6,7 @@ import {
   type AudioOutput,
   BufnumAllocator,
   type ClockTimers,
+  createInsertNodeIdAllocator,
   createSessionBuses,
   EngineStore,
   engineGroupId,
@@ -74,6 +75,7 @@ class FakeSession extends TypedEmitter<ScSessionEvents> implements HostSession {
   readonly bufnums = new BufnumAllocator()
   /** Its buses, as ScSession lays them out for a stereo scsynth. */
   readonly buses = createSessionBuses(2)
+  readonly insertNodeIds = createInsertNodeIdAllocator()
   /**
    * The rack's fast path to scsynth; like ScSession, it throws unless ready.
    * scsynth answers each `/s_new` with its `/n_go` (the scope tap polls from then).

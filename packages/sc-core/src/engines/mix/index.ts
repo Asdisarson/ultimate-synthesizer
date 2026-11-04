@@ -1,9 +1,21 @@
 /**
  * The mix's browser-safe logic (#83): channel strip state and the controls
- * each strip node is sent, and the master section's settings. The renderer,
+ * each strip node is sent, the inserts' catalog, and the master section's settings. The renderer,
  * main and the MCP share it.
  */
 
+export {
+  applyInsertPatch,
+  defaultInsertParams,
+  INSERT_TYPES,
+  type Insert,
+  type InsertParamSpec,
+  type InsertPatch,
+  type InsertType,
+  insertDefName,
+  insertParamSpecs,
+  insertPatchSchema,
+} from './inserts.js'
 export {
   applyMasterPatch,
   DEFAULT_MASTER_SECTION,

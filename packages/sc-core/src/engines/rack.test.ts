@@ -89,6 +89,8 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   bufnums = new BufnumAllocator()
   /** The session's buses for its scsynth (stereo out): engine buses 257, 259, … */
   buses = createSessionBuses(2)
+  /** Insert node ids for this scsynth (#90); from 5000 so expectations stay readable. */
+  insertNodeIds = new MonotonicAllocator(5000, 5999)
 
   async bufferCommand(msg: OscMessage): Promise<void> {
     this.#assertReady()
@@ -119,6 +121,7 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
     if (state === 'ready' && this.state !== 'ready') {
       this.bufnums = new BufnumAllocator()
       this.buses = createSessionBuses(2)
+      this.insertNodeIds = new MonotonicAllocator(5000, 5999)
     }
     this.state = state
     this.emit('state', state)
@@ -129,7 +132,11 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
     this.emit('nodeEnd', nodeId)
   }
 
+  /** The tree's `usyn-master` (a CmdPeriod's rebuilt tree has a new one). */
+  masterNodeId: number | null = 1000
+
   master(nodeId = 1000): void {
+    this.masterNodeId = nodeId
     this.emit('master', nodeId)
   }
 
@@ -2163,5 +2170,79 @@ describe('EngineRack: channel strips (#88)', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('EngineRack: inserts (#90)', () => {
+  const insertSpawns = (port: FakePort) =>
+    port.spawns().filter((sent) => sent.def.startsWith('usyn-insert-'))
+
+  it('starts with every slot empty, in its state', () => {
+    const rack = makeRack()
+    expect(rack.inserts().fm).toEqual([null, null, null, null])
+    expect(rack.snapshot().inserts.fm).toEqual([null, null, null, null])
+  })
+
+  it('puts an insert before the engine’s strip node and shows it in its state', () => {
+    const { rack, port } = playing()
+    expect(rack.setInsert('fm', 0, { type: 'drive' })).toMatchObject({ type: 'drive' })
+    expect(insertSpawns(port)).toEqual([
+      expect.objectContaining({
+        def: 'usyn-insert-drive',
+        addAction: 2,
+        target: stripNodeId('fm'),
+      }),
+    ])
+    expect(rack.snapshot().inserts.fm[0]).toMatchObject({ type: 'drive', bypass: false })
+  })
+
+  it('rebuilds every chain on the tree a CmdPeriod rebuilt, but not twice on the boot’s own tree', () => {
+    const { rack, port } = playing()
+    rack.setInsert('fm', 0, { type: 'drive' })
+    rack.setInsert('fm', 1, { type: 'eq' })
+    port.sent.length = 0
+    port.master(1000) // the tree the generation started on
+    expect(insertSpawns(port)).toEqual([])
+    port.emit('cmdPeriod', 1)
+    port.master(1001)
+    expect(insertSpawns(port).map((sent) => sent.def)).toEqual([
+      'usyn-insert-eq',
+      'usyn-insert-drive',
+    ])
+  })
+
+  it('an insert set between a CmdPeriod and the rebuilt tree waits for the tree', () => {
+    const { rack, port } = playing()
+    port.emit('cmdPeriod', 1)
+    rack.setInsert('fm', 0, { type: 'drive' })
+    expect(insertSpawns(port)).toEqual([])
+    port.master(1001)
+    expect(insertSpawns(port).map((sent) => sent.def)).toEqual(['usyn-insert-drive'])
+  })
+
+  it('a rack leaving a running tree fades its inserts out there and frees them after the fade', () => {
+    const { rack, port } = playing()
+    rack.setInsert('fm', 0, { type: 'drive' })
+    const node = insertSpawns(port)[0]?.nodeId as number
+    rack.detach()
+    expect(port.stripSent.length + port.sent.length).toBeGreaterThan(0)
+    expect(port.sets().at(-1)).toEqual({ op: '/n_set', nodeId: node, params: { bypass: 1 } })
+    expect(port.bundles.at(-1)?.messages).toEqual([{ address: '/n_free', args: [node] }])
+  })
+
+  it('moves and clears inserts, and refuses an unknown engine', () => {
+    const { rack } = playing()
+    rack.setInsert('fm', 0, { type: 'drive' })
+    rack.setInsert('fm', 1, { type: 'gate' })
+    rack.moveInsert('fm', 1, 0)
+    expect(rack.inserts().fm.map((slot) => slot?.type ?? null)).toEqual([
+      'gate',
+      'drive',
+      null,
+      null,
+    ])
+    rack.clearInsert('fm', 1)
+    expect(rack.inserts().fm.map((slot) => slot?.type ?? null)).toEqual(['gate', null, null, null])
+    expect(() => rack.setInsert('nope' as EngineId, 0, { type: 'drive' })).toThrow()
   })
 })

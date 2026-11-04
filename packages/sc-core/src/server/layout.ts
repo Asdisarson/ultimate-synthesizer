@@ -29,7 +29,8 @@ export function createSessionBuses(numOut: number): AudioBusSet {
  *   │   ├─ subtractive 999_990_001  one child group per engine, in engine-rail order
  *   │   ├─ …
  *   │   └─ physical    999_990_007
- *   ├─ STRIPS 999_990_008           right after ENGINES: one node per engine (#87)
+ *   ├─ STRIPS 999_990_008           right after ENGINES: one strip per engine (#87, #88)
+ *   │   ├─ (subtractive's inserts)  up to four, slot order, just before its strip (#90)
  *   │   ├─ subtractive 999_990_010  reads the engine's private bus, writes the mix (bus 0)
  *   │   ├─ …
  *   │   └─ physical    999_990_016
@@ -93,28 +94,11 @@ export function stripNodeIds(): number[] {
   return ENGINE_IDS.map(stripNodeId)
 }
 
-/** Insert slots per channel strip (75.2): four, in order, before the strip node. */
-export const INSERT_SLOTS = 4
-
-/** The first insert slot's id: past the strips' ids, below the scope tap. */
-const FIRST_INSERT_NODE = 999_990_020
-
 /**
- * The node id of `engine`'s insert in `slot` (0–3), constant like every id
- * here. Slots are empty until the inserts land (#90): an insert's node then
- * takes this id, in STRIPS_GROUP just before the engine's strip node, so it
- * processes the engine bus before the strip reads it.
+ * Insert slots per channel strip (75.2): four, in order. An insert's node sits
+ * in STRIPS_GROUP just before its engine's strip node, slot order, so it
+ * processes the engine bus before the strip reads it (#90). Its id comes from
+ * the insert allocator (allocators.ts), never reused: a removed insert still
+ * fading out can't share an id with the one taking its slot.
  */
-export function insertNodeId(engine: EngineId, slot: number): number {
-  if (!Number.isInteger(slot) || slot < 0 || slot >= INSERT_SLOTS) {
-    throw new Error(`insert slot ${slot} outside 0..${INSERT_SLOTS - 1}`)
-  }
-  return FIRST_INSERT_NODE + perEngineId(0, engine) * INSERT_SLOTS + slot
-}
-
-/** Every insert slot's id, in rail order, then slot order. */
-export function insertNodeIds(): number[] {
-  return ENGINE_IDS.flatMap((engine) =>
-    Array.from({ length: INSERT_SLOTS }, (_, slot) => insertNodeId(engine, slot)),
-  )
-}
+export const INSERT_SLOTS = 4

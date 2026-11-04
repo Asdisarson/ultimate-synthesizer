@@ -60,7 +60,14 @@ Where things are:
   (#88): it reads that bus into the mix with level, pan and an `on` the rack folds mute and
   solo into. Strip state is the rack's (global, not per preset); the nodes are built silent
   (`on` 0) and the rack sends every strip in full at each generation start and on each
-  `master`, so a muted strip never sounds on a rebuilt tree. A node that
+  `master`, so a muted strip never sounds on a rebuilt tree. An engine's inserts (#90, up to
+  four, `engines/inserts.ts`) are nodes in STRIPS just before its strip node, slot order, ids
+  from `createInsertNodeIdAllocator` (never reused); each reads and `ReplaceOut`s the engine
+  bus, crossfaded by `bypass` (20 ms), so an add, removal, replacement or bypass never clicks
+  and no node is rebuilt for a knob or a reorder (`/n_before` in one bundle). A removed insert
+  is freed by a bundle timetagged `INSERT_FREE_AFTER_MS` after its fade — a schedule, not a
+  readiness guess. The rack spawns every chain on each new tree (a new `usyn-master` id) and
+  frees its own on detach from a running one. A node that
   must hear every voice goes in STRIPS or later, never at an engine group's tail (voices are
   added there). Node's buses come from `BusAllocator` only, in the range
   `nodeAudioBusRange` derives from the boot's outputs, inputs and `maxLogins` (sclang, client

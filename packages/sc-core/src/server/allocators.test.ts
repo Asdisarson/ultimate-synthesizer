@@ -4,6 +4,7 @@ import {
   BufnumAllocator,
   BusAllocator,
   createAudioBusSet,
+  createInsertNodeIdAllocator,
   createNodeIdAllocator,
   createVoiceNodeIdAllocator,
   engineBusFor,
@@ -87,6 +88,17 @@ describe('voice node id allocator', () => {
 
   it('stays inside the 32-bit signed node id space', () => {
     expect(createVoiceNodeIdAllocator().end).toBeLessThanOrEqual(2_147_483_647)
+  })
+})
+
+describe('insert node id allocator (#90)', () => {
+  it('sits between the ad-hoc block and the voices, never overlapping either', () => {
+    const adHoc = createNodeIdAllocator()
+    const inserts = createInsertNodeIdAllocator()
+    const voices = createVoiceNodeIdAllocator()
+    expect(inserts.start).toBeGreaterThan(adHoc.end)
+    expect(inserts.end).toBeLessThan(voices.start)
+    expect(inserts.alloc()).toBe(inserts.start)
   })
 })
 

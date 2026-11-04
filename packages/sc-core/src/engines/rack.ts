@@ -33,6 +33,8 @@ import {
   type EngineCommandInput,
   engineCommandSchema,
 } from './commands.js'
+import { InsertChains } from './inserts.js'
+import type { Insert, InsertPatch } from './mix/inserts.js'
 import {
   applyStripPatch,
   defaultStrips,
@@ -170,6 +172,12 @@ export interface RackPort {
    * bootstrap's channel strip node for that engine reads (#87, #88).
    */
   readonly buses: AudioBusSet
+  /**
+   * Insert node ids on the scsynth running now (#90), kept by the session,
+   * never reused: a retired insert's timetagged free can't hit a node another
+   * rack spawned after it.
+   */
+  readonly insertNodeIds: { alloc(): number }
 }
 
 export interface InstallContext {
@@ -258,6 +266,8 @@ export interface RackState {
   readonly storedSamples: Readonly<Partial<Record<EngineId, StoredSample>>>
   /** Each engine's channel strip: level, pan, mute and solo (#88). Global, not per preset. */
   readonly strips: Strips
+  /** Each engine's four insert slots, in order (null: empty) (#90). */
+  readonly inserts: Readonly<Record<EngineId, readonly (Insert | null)[]>>
 }
 
 /** A sample engine's remembered sample. */
@@ -452,6 +462,10 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   #engineBuses: readonly number[] = []
   /** The channel strips' state (#88); the strip nodes get it on every new tree. */
   #strips: Strips = defaultStrips()
+  /** The inserts (#90): their slots, and their nodes on the live tree. */
+  readonly #inserts: InsertChains
+  /** The `usyn-master` of the tree our inserts were spawned on: a new one means a rebuilt tree. */
+  #insertTree: number | null = null
   /** The live generation's installs; aborted the moment it ends. */
   #installs = new AbortController()
   #coalescers = new Map<EngineId, ParamCoalescer>()
@@ -470,6 +484,10 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#params = Object.fromEntries(
       ENGINES.map((engine) => [engine.id, this.#store.params(engine.id)]),
     ) as Record<EngineId, Record<string, number>>
+    this.#inserts = new InsertChains({
+      port: () => this.#readyPort(),
+      bus: (engine) => this.#engineBus(engine),
+    })
     this.#router = new VoiceRouter({
       maxVoices: Object.fromEntries(ENGINES.map((engine) => [engine.id, engine.voiceCap])),
       nodeIds: opts.nodeIds,
@@ -573,6 +591,9 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     // Its step voices are released with the rest, just below.
     this.#arp.clear({ release: false })
     if (running) this.#apply(this.#router.releaseAll())
+    // The tree keeps running: our inserts fade out of it (the voices' tails still sound).
+    if (running) this.#inserts.retireAll()
+    else this.#inserts.forget()
     const bufnums = this.#bufnums
     this.#endGeneration()
     this.#port = null
@@ -1019,6 +1040,37 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     }
   }
 
+  /** Each engine's four insert slots (#90). */
+  inserts(): Readonly<Record<EngineId, readonly (Insert | null)[]>> {
+    return this.#inserts.all()
+  }
+
+  /**
+   * Put an insert in `engine`'s `slot` (0–3), or change the one there: a new
+   * type, bypass, or params (#90). It fades in, a replaced one fades out.
+   * Throws, changing nothing, on a bad engine, slot or patch.
+   */
+  setInsert(engine: EngineId, slot: number, patch: InsertPatch): Insert {
+    getEngine(engine)
+    const insert = this.#inserts.set(engine, slot, patch)
+    this.#stateEvents.request()
+    return insert
+  }
+
+  /** Empty `engine`'s `slot`: its insert fades out (#90). */
+  clearInsert(engine: EngineId, slot: number): void {
+    getEngine(engine)
+    this.#inserts.clear(engine, slot)
+    this.#stateEvents.request()
+  }
+
+  /** Move `engine`'s insert from slot `from` to `to`; the ones between shift over (#90). */
+  moveInsert(engine: EngineId, from: number, to: number): void {
+    getEngine(engine)
+    this.#inserts.move(engine, from, to)
+    this.#stateEvents.request()
+  }
+
   /** Pitch wheel, normalized −1..1 (clamped); retunes the active engine's voices. */
   bend(value: number): void {
     this.#bend = clampFinite('bend', value, -1, 1)
@@ -1353,6 +1405,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
 
   /** A CmdPeriod began: the voices scheduled so far are the ones its `/clearSched` drops (#54 review). */
   #onCmdPeriod = (): void => {
+    // CmdPeriod frees our insert nodes; the rebuilt tree gets them again (#onMaster).
+    this.#inserts.treeGone()
     // Panic stops the arp (47.4), sending nothing: CmdPeriod frees every node.
     const arpHeld = this.#arp.holding
     this.#arp.clear({ release: false })
@@ -1370,9 +1424,15 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
    * come for them) — but not one scheduled after it began (`cmdPeriod`), which
    * still plays; the started ones leave on their `/n_end` as before (#54).
    */
-  #onMaster = (): void => {
+  #onMaster = (nodeId: number): void => {
     // The tree is new: its strip nodes start silent until they hear from us.
     this.#sendStrips()
+    // A new master is a rebuilt tree: our inserts aren't on it. The boot's own
+    // master event names the tree the generation already spawned them on.
+    if (this.#live && nodeId !== this.#insertTree) {
+      this.#insertTree = nodeId
+      this.#inserts.spawnAll()
+    }
     if (this.#router.dropUnstarted()) {
       this.#voiceEvents.request()
       const dropped = this.#router.droppedCount
@@ -1403,6 +1463,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       this.#installers.map((installer) => [installer, { kind: 'running' }]),
     )
     this.#sendStrips()
+    this.#insertTree = port.masterNodeId
+    this.#inserts.spawnAll()
     this.#stateEvents.request()
     this.#voiceEvents.request()
     // Installers first: they take their bufnum blocks before any sample load awaits.
@@ -1458,6 +1520,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     const wasLive = this.#live
     this.#live = false
     this.#generation += 1
+    this.#insertTree = null
     this.#installs.abort()
     this.#router.reset()
     for (const coalescer of this.#coalescers.values()) coalescer.dispose()
@@ -1549,6 +1612,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         }),
       ),
       strips: this.#strips,
+      inserts: this.#inserts.all(),
     }
   }
 

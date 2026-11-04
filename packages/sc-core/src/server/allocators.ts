@@ -5,6 +5,8 @@
  * handshake details.
  */
 export const NODE_ID_BASE = 1_000_000_000
+/** Inserts (#90) get the top of the ad-hoc block, never reused: an id fading out is never taken. */
+export const INSERT_NODE_ID_BASE = 1_400_000_000
 /** Voices get their own range above the ad-hoc block, so the two can never collide. */
 export const VOICE_NODE_ID_BASE = 1_500_000_000
 export const NODE_ID_MAX = 2_147_483_647
@@ -69,7 +71,12 @@ export class MonotonicAllocator {
 }
 
 export function createNodeIdAllocator(): BlockAllocator {
-  return new BlockAllocator(NODE_ID_BASE, VOICE_NODE_ID_BASE - 1)
+  return new BlockAllocator(NODE_ID_BASE, INSERT_NODE_ID_BASE - 1)
+}
+
+/** 100M insert node ids, between the ad-hoc block and the voices (#90). */
+export function createInsertNodeIdAllocator(): MonotonicAllocator {
+  return new MonotonicAllocator(INSERT_NODE_ID_BASE, VOICE_NODE_ID_BASE - 1)
 }
 
 /** ~647M ids: at 100 notes/s, 74 days of continuous playing per process. */

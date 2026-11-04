@@ -1,0 +1,155 @@
+/**
+ * Inserts (#90): the nine effects of 75.2 that go in a channel strip's four
+ * slots, any one in any slot. Each is its own SynthDef (`usyn-insert-<type>`,
+ * engines/defs/inserts.ts) whose controls are these params, under the same
+ * names, plus `bus` and `bypass`. Ranges and defaults are this ticket's,
+ * informed by the CPU measurements (#85): every insert is affordable in every
+ * slot. Browser-safe: zod only.
+ */
+import { z } from 'zod'
+
+export const INSERT_TYPES = [
+  'drive',
+  'eq',
+  'compressor',
+  'chorus',
+  'bitcrusher',
+  'phaser',
+  'autofilter',
+  'tape',
+  'gate',
+] as const
+export type InsertType = (typeof INSERT_TYPES)[number]
+
+export interface InsertParamSpec {
+  /** The control name in the insert's SynthDef. */
+  readonly id: string
+  readonly min: number
+  readonly max: number
+  readonly default: number
+}
+
+const p = (id: string, min: number, max: number, def: number): InsertParamSpec => ({
+  id,
+  min,
+  max,
+  default: def,
+})
+
+const PARAMS: Readonly<Record<InsertType, readonly InsertParamSpec[]>> = {
+  // Soft saturation (tanh), a tone low-pass, and the level after it.
+  drive: [p('driveDb', 0, 36, 12), p('toneHz', 500, 18000, 8000), p('outDb', -24, 6, -6)],
+  // Low shelf, mid peak (rq 1), high shelf.
+  eq: [
+    p('lowDb', -15, 15, 0),
+    p('lowHz', 30, 1000, 200),
+    p('midDb', -15, 15, 0),
+    p('midHz', 200, 8000, 1000),
+    p('highDb', -15, 15, 0),
+    p('highHz', 1000, 12000, 5000),
+  ],
+  // Stereo-linked, like the master's.
+  compressor: [
+    p('thresholdDb', -60, 0, -20),
+    p('ratio', 1, 20, 4),
+    p('attackMs', 0.1, 100, 10),
+    p('releaseMs', 10, 1000, 100),
+    p('makeupDb', 0, 24, 0),
+  ],
+  // A modulated delay; feedback turns the chorus into a flanger.
+  chorus: [
+    p('rateHz', 0.05, 10, 0.5),
+    p('depthMs', 0, 10, 3),
+    p('delayMs', 1, 25, 8),
+    p('feedback', 0, 0.95, 0),
+    p('mix', 0, 1, 0.5),
+  ],
+  // Sample-and-hold at `rateHz`, rounded to `bits`.
+  bitcrusher: [p('bits', 1, 16, 8), p('rateHz', 100, 48000, 11025), p('mix', 0, 1, 1)],
+  // Four modulated all-pass stages with feedback.
+  phaser: [
+    p('rateHz', 0.05, 10, 0.3),
+    p('depth', 0, 1, 0.8),
+    p('feedback', 0, 0.9, 0.5),
+    p('mix', 0, 1, 0.5),
+  ],
+  // A resonant low-pass swept by its own LFO, `depthOct` octaves each way.
+  autofilter: [
+    p('rateHz', 0.05, 20, 1),
+    p('depthOct', 0, 4, 2),
+    p('cutoffHz', 50, 10000, 800),
+    p('resonance', 0, 0.95, 0.5),
+    p('mix', 0, 1, 1),
+  ],
+  // Soft clipping, a warmth low-pass and a little wow.
+  tape: [
+    p('driveDb', 0, 24, 6),
+    p('warmthHz', 1000, 18000, 9000),
+    p('wow', 0, 1, 0.2),
+    p('outDb', -24, 6, -3),
+  ],
+  // Opens above the threshold; closed, the level drops by `rangeDb`.
+  gate: [
+    p('thresholdDb', -80, 0, -40),
+    p('attackMs', 0.1, 50, 1),
+    p('releaseMs', 5, 1000, 100),
+    p('rangeDb', -90, 0, -90),
+  ],
+}
+
+export function insertParamSpecs(type: InsertType): readonly InsertParamSpec[] {
+  return PARAMS[type]
+}
+
+export function insertDefName(type: InsertType): string {
+  return `usyn-insert-${type}`
+}
+
+export function defaultInsertParams(type: InsertType): Readonly<Record<string, number>> {
+  return Object.fromEntries(PARAMS[type].map((spec) => [spec.id, spec.default]))
+}
+
+/** One slot's insert: its type, whether it is bypassed, and its params. */
+export interface Insert {
+  readonly type: InsertType
+  readonly bypass: boolean
+  readonly params: Readonly<Record<string, number>>
+}
+
+export function newInsert(type: InsertType): Insert {
+  return { type, bypass: false, params: defaultInsertParams(type) }
+}
+
+/** A change to one slot: a new type (at its defaults), bypass, or some params. */
+export const insertPatchSchema = z
+  .object({
+    type: z.enum(INSERT_TYPES).exactOptional(),
+    bypass: z.boolean().exactOptional(),
+    params: z.record(z.string(), z.number()).exactOptional(),
+  })
+  .strict()
+export type InsertPatch = z.infer<typeof insertPatchSchema>
+
+/**
+ * `current` (null: an empty slot) with `patch` applied. A new type starts at
+ * its defaults. Throws, changing nothing, on a patch to an empty slot without
+ * a type, or a param the type doesn't have or out of its range.
+ */
+export function applyInsertPatch(current: Insert | null, patch: InsertPatch): Insert {
+  const change = insertPatchSchema.parse(patch)
+  const type = change.type ?? current?.type
+  if (type === undefined) throw new Error('an empty insert slot needs a type')
+  const base = change.type !== undefined && change.type !== current?.type ? null : current
+  const params = { ...(base?.params ?? defaultInsertParams(type)) }
+  for (const [id, value] of Object.entries(change.params ?? {})) {
+    const spec = PARAMS[type].find((candidate) => candidate.id === id)
+    if (!spec) throw new Error(`insert '${type}' has no param '${id}'`)
+    if (!Number.isFinite(value) || value < spec.min || value > spec.max) {
+      throw new RangeError(
+        `param '${id}' of insert '${type}' must be ${spec.min}..${spec.max}, got ${value}`,
+      )
+    }
+    params[id] = value
+  }
+  return { type, bypass: change.bypass ?? base?.bypass ?? false, params }
+}

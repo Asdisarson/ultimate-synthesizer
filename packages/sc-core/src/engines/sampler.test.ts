@@ -4,7 +4,11 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { sineWav } from '../audio/wav.js'
 import type { OscMessage } from '../osc/types.js'
-import { BufnumAllocator, MonotonicAllocator } from '../server/allocators.js'
+import {
+  BufnumAllocator,
+  createInsertNodeIdAllocator,
+  MonotonicAllocator,
+} from '../server/allocators.js'
 import { createSessionBuses, engineGroupId } from '../server/layout.js'
 import type { BufferInfo } from '../server/sc-server.js'
 import type { RecordingResult, ScSessionEvents, SessionState } from '../session.js'
@@ -82,6 +86,7 @@ class SamplePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   bufnums = new BufnumAllocator()
   /** Its buses, likewise fresh for each new scsynth. */
   buses = createSessionBuses(2)
+  insertNodeIds = createInsertNodeIdAllocator()
 
   constructor(
     readonly audioDir: string,
@@ -128,6 +133,7 @@ class SamplePort extends TypedEmitter<ScSessionEvents> implements RackPort {
     if (state === 'ready' && this.state !== 'ready') {
       this.bufnums = new BufnumAllocator()
       this.buses = createSessionBuses(2)
+      this.insertNodeIds = createInsertNodeIdAllocator()
     }
     this.state = state
     this.emit('state', state)
