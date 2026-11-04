@@ -16,6 +16,7 @@ import {
   STRIPS_GROUP,
   stripNodeIds,
 } from '../server/layout.js'
+import { STRIP_METER_ADDRESS } from '../server/sc-server.js'
 import { EVAL_REPLY_STATUS, escapeScString } from './eval-protocol.js'
 
 /**
@@ -246,7 +247,7 @@ export function buildBootstrap(params: BootstrapParams): string {
   const strips = stripNodeIds()
     .map(
       (id, i) =>
-        `  server.sendMsg('/s_new', "usyn-strip", ${id}, 1, ${STRIPS_GROUP}, \\bus, ${engineBusFor(layout, i)}, \\on, 0);`,
+        `  server.sendMsg('/s_new', "usyn-strip", ${id}, 1, ${STRIPS_GROUP}, \\bus, ${engineBusFor(layout, i)}, \\on, 0, \\meterId, ${i});`,
     )
     .join('\n')
   const stripOut = numOutputChannels < ENGINE_BUS_CHANNELS ? 'Mix(sig)' : 'sig'
@@ -455,10 +456,13 @@ s.doWhenBooted({
     // private bus, never the speakers.
     // Its sends (#91) are post-fader: what the mix hears, times each send, onto
     // that return's bus (Out sums the strips there), stereo whatever the output.
-    SynthDef("usyn-strip", { |bus = 0, levelDb = 0, pan = 0, on = 1, sendReverb = 0, sendDelay = 0|
+    // Its meter (#96) reads the same post-fader signal, its replyID the strip's
+    // meter id (the engine's rail index), folded by Node into the master's frame.
+    SynthDef("usyn-strip", { |bus = 0, levelDb = 0, pan = 0, on = 1, sendReverb = 0, sendDelay = 0, meterId = 0|
       var balance = pan.lag(0.02);
       var sig = In.ar(bus, ${ENGINE_BUS_CHANNELS}) * [(1 - balance).min(1), (1 + balance).min(1)]
         * (levelDb.dbamp * on).lag(0.02);
+      SendPeakRMS.kr(sig, 20, 3, '${STRIP_METER_ADDRESS}', meterId);
       Out.ar(${reverbBus}, sig * sendReverb.lag(0.02));
       Out.ar(${delayBus}, sig * sendDelay.lag(0.02));
       Out.ar(0, ${stripOut});

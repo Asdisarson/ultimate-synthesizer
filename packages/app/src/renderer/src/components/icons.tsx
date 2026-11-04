@@ -106,6 +106,18 @@ export function SlidersIcon() {
   )
 }
 
+/** Three faders at different heights: the mixer. */
+export function MixerIcon() {
+  return (
+    <Icon size={18}>
+      <path d="M5 3 V17 M10 3 V17 M15 3 V17" />
+      <rect x="3" y="10.5" width="4" height="3" rx="0.8" fill="currentColor" stroke="none" />
+      <rect x="8" y="5.5" width="4" height="3" rx="0.8" fill="currentColor" stroke="none" />
+      <rect x="13" y="12.5" width="4" height="3" rx="0.8" fill="currentColor" stroke="none" />
+    </Icon>
+  )
+}
+
 export function CloseIcon() {
   return (
     <Icon size={16}>

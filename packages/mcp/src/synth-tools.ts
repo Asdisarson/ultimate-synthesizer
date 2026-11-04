@@ -355,6 +355,21 @@ const insertSlotInput = z
   })
   .describe('one slot: clear it, or set its effect, bypass and params')
 
+const insertMoveInput = z
+  .strictObject({
+    from: z
+      .int()
+      .min(0)
+      .max(INSERT_SLOTS - 1),
+    to: z
+      .int()
+      .min(0)
+      .max(INSERT_SLOTS - 1),
+  })
+  .describe(
+    'move the insert in slot `from` to slot `to`; the ones between shift over, no node rebuilt',
+  )
+
 const returnLevelInput = z
   .number()
   .min(RETURN_LEVEL_MIN_DB)
@@ -698,7 +713,7 @@ export function registerSynthTools(server: McpServer, manager: BackendManager): 
     'synth_mix',
     {
       title: 'The mix',
-      description: `The mix every engine plays into (global, not per preset, except each strip's two sends and its inserts, which travel with the engine's preset). get: every engine's channel strip (level, pan, mute, solo, sendReverb, sendDelay), its four insert slots (null = empty; else type, bypass, params), the reverb and delay returns, and the master section. set: change part of it — name only what moves; every field is checked first (an insert param the effect lacks included), so one bad field changes nothing. Insert slot changes apply in order, so a slot can get its type then its params in one call. Inserts: ${INSERT_CATALOG}. In app mode the window follows. Works with SC off; never boots it. Hear it with synth_play_notes capture: true.`,
+      description: `The mix every engine plays into (global, not per preset, except each strip's two sends and its inserts, which travel with the engine's preset). get: every engine's channel strip (level, pan, mute, solo, sendReverb, sendDelay), its four insert slots (null = empty; else type, bypass, params), the reverb and delay returns, and the master section. set: change part of it — name only what moves; every field is checked first (an insert param the effect lacks included), so one bad field changes nothing. Insert slot changes apply in order, so a slot can get its type then its params in one call; moves (reorders) apply after them. Inserts: ${INSERT_CATALOG}. In app mode the window follows. Works with SC off; never boots it. Hear it with synth_play_notes capture: true.`,
       inputSchema: z.strictObject({
         action: z.enum(['get', 'set']),
         strips: z.partialRecord(engineId, stripInput).optional().describe('by engine'),
@@ -706,6 +721,10 @@ export function registerSynthTools(server: McpServer, manager: BackendManager): 
           .partialRecord(engineId, z.array(insertSlotInput).min(1).max(INSERT_SLOTS))
           .optional()
           .describe('by engine: the slot changes, in order'),
+        moves: z
+          .partialRecord(engineId, z.array(insertMoveInput).min(1))
+          .optional()
+          .describe('by engine: reorders, applied after the slot changes, in order'),
         returns: z
           .strictObject({ reverb: reverbInput.optional(), delay: delayInput.optional() })
           .optional(),

@@ -20,6 +20,16 @@ Where things are:
   `PerformanceBlock` for the preset. The strip is `components/PerformStrip.tsx`; MIDI clock in is
   `input/midi-clock.ts`. Terms: `GLOSSARY.md`.
 - Musical typing and Web MIDI: `packages/app/src/renderer/src/input/` (README, Playing).
+- The mixer view (#96): `packages/app/src/renderer/src/components/mixer/` (`MixerView` with the
+  Mix and Modulation tabs, `MixTable` rows, `InsertEditor`, `ModTab`, `MacroBank`, `EffectsRow`
+  for the engine panel's line beside the mod wheel), its state in `state/mix-editor.ts` (a held
+  knob's override and a frame's edits coalesced into one `sc:mix` / `sc:mod` set) and
+  `state/view.ts` (which panel shows), its words in `lib/mixer-params.ts` and `lib/mixer-view.ts`,
+  its styles in `styles/mixer.css`. Every change goes through main; the view keeps no mix of its
+  own. A strip's meter is its own `SendPeakRMS` (`/usyn/meter/strip`, replyID = the strip's
+  meter id: the engine's rail index, then `RETURN_METER_IDS`), which `ScServer` folds into the
+  master's frame (`MeterFrame.strips`): one meter event per frame, never one per strip. The
+  smoke drives it in `scripts/app-smoke-mixer.mjs`.
 - MCP tools: `packages/mcp/src/tools.ts` (`sc_*`, `app_*`) and `synth-tools.ts` (`synth_*`);
   app mode vs headless is decided per call in `backend-manager.ts`.
 

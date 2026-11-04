@@ -81,6 +81,17 @@ describe('the mix method (#95)', () => {
     expect(mixParamsSchema.parse(set)).toEqual(set)
   })
 
+  it('moves an insert between slots (a set of its own, or beside the slot changes)', () => {
+    const moves = { action: 'set', moves: { fm: [{ from: 0, to: 2 }] } }
+    expect(mixParamsSchema.parse(moves)).toEqual(moves)
+    const both = {
+      action: 'set',
+      inserts: { fm: [{ slot: 0, type: 'drive' }] },
+      moves: { fm: [{ from: 0, to: 3 }] },
+    }
+    expect(mixParamsSchema.parse(both)).toEqual(both)
+  })
+
   it.each([
     ['nothing', {}],
     ['an empty strip patch', { strips: { fm: {} } }],
@@ -101,6 +112,9 @@ describe('the mix method (#95)', () => {
     ['a clear beside a type', { inserts: { fm: [{ slot: 0, clear: true, type: 'drive' }] } }],
     ['a slot with nothing to do', { inserts: { fm: [{ slot: 0 }] } }],
     ['an empty slot list', { inserts: { fm: [] } }],
+    ['an empty move list', { moves: { fm: [] } }],
+    ['a move past slot 3', { moves: { fm: [{ from: 0, to: 4 }] } }],
+    ['a move with a slot missing', { moves: { fm: [{ from: 1 }] } }],
     ['a reverb type the returns lack', { returns: { reverb: { type: 'plate' } } }],
     ['a delay division the clock lacks', { returns: { delay: { division: '1/64' } } }],
     ['a master field out of range', { master: { compRatio: 0 } }],

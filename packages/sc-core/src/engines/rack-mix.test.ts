@@ -143,6 +143,24 @@ describe('EngineRack.mix (#95)', () => {
     expect(rack.snapshot().master.highDb).toBe(-3)
   })
 
+  it('moves an insert after the slot changes: a set can put an effect in and place it', () => {
+    const rack = makeRack()
+    rack.setInsert('fm', 0, { type: 'drive' })
+    rack.setInsert('fm', 1, { type: 'eq' })
+    const after = rack.mix({
+      action: 'set',
+      inserts: { fm: [{ slot: 2, type: 'gate' }] },
+      moves: { fm: [{ from: 2, to: 0 }] },
+    })
+    expect(after.inserts.fm.map((slot) => slot?.type ?? null)).toEqual([
+      'gate',
+      'drive',
+      'eq',
+      null,
+    ])
+    expect(rack.snapshot().inserts.fm[0]?.type).toBe('gate')
+  })
+
   it('clears a slot, and a clear of an empty slot is nothing', () => {
     const rack = makeRack()
     rack.setInsert('fm', 1, { type: 'gate' })

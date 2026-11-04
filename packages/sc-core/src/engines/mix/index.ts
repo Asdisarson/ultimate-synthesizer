@@ -87,7 +87,10 @@ export {
 } from './mix-block.js'
 export {
   defaultMixState,
+  INSERT_SLOTS,
+  type InsertMove,
   type InsertSlotChange,
+  insertMoveSchema,
   insertSlotChangeSchema,
   type MixParams,
   type MixSet,
@@ -152,6 +155,7 @@ export {
   delaySeconds,
   RETURN_LEVEL_MAX_DB,
   RETURN_LEVEL_MIN_DB,
+  RETURN_METER_IDS,
   REVERB_RANGES,
   REVERB_RETURN,
   REVERB_TYPES,

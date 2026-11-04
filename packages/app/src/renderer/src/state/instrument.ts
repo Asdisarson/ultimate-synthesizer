@@ -141,9 +141,9 @@ export function applyEvent(state: InstrumentState, event: SequencedEvent): Instr
       }
     case 'mix':
       // The mix (#95): the app state carries it; the rack state carries the same holders.
-      return { ...state, seq, app: { ...state.app, mix: shareEqual(state.app.mix, event.mix) } }
+      return { ...withMix(state, event.mix), seq }
     case 'mod':
-      return { ...state, seq, app: { ...state.app, mod: shareEqual(state.app.mod, event.mod) } }
+      return { ...withMod(state, event.mod), seq }
     case 'status':
       return { ...state, seq, status: shareEqual(state.status, event.status) }
     case 'params': {
@@ -244,6 +244,25 @@ export const selectPerform = (state: InstrumentState): AppUiState['perform'] => 
 
 /** The mod wheel, 0..1, as main holds it (0 before the snapshot). */
 export const selectMod = (state: InstrumentState): number => state.rack?.mod ?? 0
+
+/** The mix (#95): strips, insert slots, returns and the master section, as main reports them. */
+export const selectMix = (state: InstrumentState): AppUiState['mix'] => state.app.mix
+/** The modulation (#95): LFOs, follower, macro knobs and assignments (not the wheel: `selectMod`). */
+export const selectModulation = (state: InstrumentState): AppUiState['mod'] => state.app.mod
+/** MIDI learn (#93): the mappings and the knob waiting for a controller; undefined before the snapshot. */
+export const selectMidiLearn = (state: InstrumentState): RackState['midiLearn'] | undefined =>
+  state.rack?.midiLearn
+
+/** The mix as main answered a request with it: the same as its `mix` event, applied whichever lands first. */
+export function withMix(state: InstrumentState, mix: AppUiState['mix']): InstrumentState {
+  const shared = shareEqual(state.app.mix, mix)
+  return shared === state.app.mix ? state : { ...state, app: { ...state.app, mix: shared } }
+}
+
+export function withMod(state: InstrumentState, mod: AppUiState['mod']): InstrumentState {
+  const shared = shareEqual(state.app.mod, mod)
+  return shared === state.app.mod ? state : { ...state, app: { ...state.app, mod: shared } }
+}
 
 /**
  * Memoize a selector over the voice set: it recomputes only when a voices

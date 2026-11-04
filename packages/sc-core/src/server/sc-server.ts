@@ -28,12 +28,29 @@ export interface BufferInfo {
   readonly sampleRate: number
 }
 
-export interface MeterFrame {
+export interface ChannelMeter {
   /** Per-channel linear peak values. */
   readonly peaks: number[]
   /** Per-channel linear RMS values. */
   readonly rms: number[]
 }
+
+/**
+ * The master's meter, with the strips' (#96): one per engine in rail order,
+ * then the reverb and the delay return (`RETURN_METER_IDS`), each post-fader
+ * and stereo. Absent until a strip reported; a slot no strip has reported yet
+ * reads silent.
+ */
+export interface MeterFrame extends ChannelMeter {
+  readonly strips?: readonly ChannelMeter[]
+}
+
+/** The master's SendPeakRMS reply and the strips' (their replyID is the strip's meter id). */
+export const METER_ADDRESS = '/usyn/meter'
+export const STRIP_METER_ADDRESS = '/usyn/meter/strip'
+/** More strips than a tree has: a forged or stray id past this is dropped. */
+const MAX_STRIP_METERS = 32
+const SILENT_METER: ChannelMeter = { peaks: [], rms: [] }
 
 /** Parse a /status.reply message: [1, nUGens, nSynths, nGroups, nDefs, avgCpu, peakCpu, nomSR, actSR]. */
 export function parseStatusReply(msg: DecodedMessage): ServerStatus {
@@ -128,6 +145,8 @@ export class ScServer extends TypedEmitter<ScServerEvents> {
   /** Fails a request in flight; dispose() calls every one. */
   #inFlight = new Set<(err: Error) => void>()
   #disposed = false
+  /** The strips' latest meters by id, folded into the master's next frame (#96). */
+  readonly #stripMeters: ChannelMeter[] = []
 
   constructor(
     private readonly udp: OscUdpPort,
@@ -136,8 +155,19 @@ export class ScServer extends TypedEmitter<ScServerEvents> {
     super()
     this.#notificationListener = (packet, from) => {
       if (isDecodedBundle(packet) || !this.#fromServer(from)) return
-      if (packet.address === '/usyn/meter') {
-        this.emit('meter', parseMeter(packet))
+      if (packet.address === METER_ADDRESS) {
+        const master = parseMeter(packet)
+        this.emit(
+          'meter',
+          this.#stripMeters.length > 0 ? { ...master, strips: [...this.#stripMeters] } : master,
+        )
+      } else if (packet.address === STRIP_METER_ADDRESS) {
+        const id = packet.args[1]?.value
+        if (typeof id !== 'number' || !Number.isInteger(id) || id < 0 || id >= MAX_STRIP_METERS) {
+          return
+        }
+        while (this.#stripMeters.length <= id) this.#stripMeters.push(SILENT_METER)
+        this.#stripMeters[id] = parseMeter(packet)
       } else if (packet.address === '/n_end' || packet.address === '/n_go') {
         const nodeId = packet.args[0]?.value
         if (typeof nodeId !== 'number') return

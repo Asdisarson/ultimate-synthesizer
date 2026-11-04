@@ -17,7 +17,14 @@ import type {
   EngineCommandInput,
   EngineId,
 } from '@usyn/sc-core/engines'
-import type { PerformParams, PerformState } from '@usyn/sc-core/protocol'
+import type {
+  MixParams,
+  MixState,
+  ModParams,
+  ModState,
+  PerformParams,
+  PerformState,
+} from '@usyn/sc-core/protocol'
 import type {
   AppSettings,
   AppSettingsPatch,
@@ -78,6 +85,10 @@ export const usyn = {
   /** Read or change the active engine's performance block and the global transpose (#58, 50.7). */
   perform: (params: PerformParams): Promise<PerformState> =>
     window.usyn.invoke('sc:perform', params),
+  /** Read or change the mix (#95, #96): strips, insert slots and their order, returns, master section. Checked whole: a bad field changes nothing. */
+  mix: (params: MixParams): Promise<MixState> => window.usyn.invoke('sc:mix', params),
+  /** Read or change the modulation (#95, #96): LFOs, follower, macro knobs, assignments. */
+  mod: (params: ModParams): Promise<ModState> => window.usyn.invoke('sc:mod', params),
   /** One tap of tap tempo (46.3); the clock's state after it. */
   tapClock: (): Promise<ClockState> => window.usyn.invoke('sc:tapClock'),
   /** The machine's audio outputs and the macOS default's name (#65); rejects if they can't be listed. */
@@ -104,6 +115,10 @@ export type {
   EvalResult,
   IpcEvent,
   MeterFrame,
+  MixParams,
+  MixState,
+  ModParams,
+  ModState,
   RackState,
   RackVoice,
   SequencedEvent,

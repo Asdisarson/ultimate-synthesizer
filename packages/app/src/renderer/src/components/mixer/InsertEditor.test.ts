@@ -1,0 +1,175 @@
+// @vitest-environment happy-dom
+import {
+  defaultInsertParams,
+  defaultMixState,
+  type Insert,
+  type InsertType,
+} from '@usyn/sc-core/engines'
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { insertParams } from '../../lib/mixer-params.js'
+import { mirror } from '../../state/app-stores.js'
+import { INITIAL_INSTRUMENT_STATE } from '../../state/instrument.js'
+import { InsertEditor } from './InsertEditor.js'
+
+/** One slot's editor (#96): type pick, On/bypass, reorder, Clear, close, knobs. */
+
+declare global {
+  var IS_REACT_ACT_ENVIRONMENT: boolean | undefined
+}
+globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+const invoke = vi.fn(async (_channel: string, ..._args: unknown[]) => defaultMixState())
+
+let host: HTMLDivElement
+let root: Root
+
+beforeEach(() => {
+  Object.defineProperty(window, 'usyn', {
+    value: { invoke, onEvent: vi.fn(() => () => {}) },
+    configurable: true,
+  })
+  invoke.mockClear()
+  mirror.instrument.set(INITIAL_INSTRUMENT_STATE)
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+})
+
+const insert = (type: InsertType, bypass = false): Insert => ({
+  type,
+  bypass,
+  params: defaultInsertParams(type),
+})
+
+function render(slot: number, current: Insert | null, onClose: () => void = () => {}) {
+  act(() => {
+    root.render(createElement(InsertEditor, { engine: 'fm', slot, insert: current, onClose }))
+  })
+}
+
+const select = () => host.querySelector('select') as HTMLSelectElement
+const button = (text: string) =>
+  [...host.querySelectorAll('button')].find((b) =>
+    b.textContent?.includes(text),
+  ) as HTMLButtonElement
+
+function pick(value: string) {
+  select().focus()
+  const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set
+  act(() => {
+    setter?.call(select(), value)
+    select().dispatchEvent(new Event('change', { bubbles: true }))
+  })
+}
+
+const sent = () => invoke.mock.calls.map(([channel, params]) => [channel, params])
+
+describe('InsertEditor', () => {
+  it('an empty slot shows the type select (Empty chosen) and a hint, but no slot buttons or knobs', () => {
+    render(0, null)
+    expect(host.querySelector('.insert-title')?.textContent).toBe('Slot 1')
+    expect(select().value).toBe('')
+    expect(select().getAttribute('aria-label')).toBe('Effect in slot 1')
+    expect(host.querySelector('.insert-empty')?.textContent).toBe('Pick an effect for this slot.')
+    expect(host.querySelector('.insert-knobs')).toBeNull()
+    expect(button('Clear')).toBeUndefined()
+    expect(button('On')).toBeUndefined()
+  })
+
+  it('picking an effect sends one mix set and gives focus back from the select', () => {
+    render(0, null)
+    pick('chorus')
+    expect(sent()).toEqual([
+      ['sc:mix', { action: 'set', inserts: { fm: [{ slot: 0, type: 'chorus' }] } }],
+    ])
+    expect(document.activeElement).not.toBe(select())
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('picking Empty clears a filled slot, and does nothing on an empty one', () => {
+    render(1, null)
+    pick('')
+    expect(invoke).not.toHaveBeenCalled()
+    render(1, insert('drive'))
+    pick('')
+    expect(sent()).toEqual([
+      ['sc:mix', { action: 'set', inserts: { fm: [{ slot: 1, clear: true }] } }],
+    ])
+  })
+
+  it('picking the type already in the slot sends nothing', () => {
+    render(0, insert('chorus'))
+    expect(select().value).toBe('chorus')
+    pick('chorus')
+    expect(invoke).not.toHaveBeenCalled()
+  })
+
+  it('On toggles bypass; a bypassed insert reads Bypassed and toggles back', () => {
+    render(0, insert('chorus'))
+    expect(button('On').getAttribute('aria-pressed')).toBe('true')
+    act(() => button('On').click())
+    render(0, insert('chorus', true))
+    expect(button('Bypassed').getAttribute('aria-pressed')).toBe('false')
+    act(() => button('Bypassed').click())
+    expect(sent()).toEqual([
+      ['sc:mix', { action: 'set', inserts: { fm: [{ slot: 0, bypass: true }] } }],
+      ['sc:mix', { action: 'set', inserts: { fm: [{ slot: 0, bypass: false }] } }],
+    ])
+  })
+
+  it('Clear and Later send their sets; Earlier is disabled at slot 0 and Later at the last slot', () => {
+    render(0, insert('chorus'))
+    expect(button('Earlier').disabled).toBe(true)
+    expect(button('Later').disabled).toBe(false)
+    act(() => button('Later').click())
+    act(() => button('Clear').click())
+    expect(sent()).toEqual([
+      ['sc:mix', { action: 'set', moves: { fm: [{ from: 0, to: 1 }] } }],
+      ['sc:mix', { action: 'set', inserts: { fm: [{ slot: 0, clear: true }] } }],
+    ])
+    invoke.mockClear()
+    render(2, insert('chorus'))
+    expect(button('Earlier').disabled).toBe(false)
+    act(() => button('Earlier').click())
+    expect(sent()).toEqual([['sc:mix', { action: 'set', moves: { fm: [{ from: 2, to: 1 }] } }]])
+    render(3, insert('chorus'))
+    expect(button('Later').disabled).toBe(true)
+  })
+
+  it('the close button calls onClose', () => {
+    const onClose = vi.fn()
+    render(0, insert('chorus'), onClose)
+    act(() => (host.querySelector('button[aria-label="Close"]') as HTMLButtonElement).click())
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('renders one knob per param of the insert type', () => {
+    for (const type of ['chorus', 'eq', 'compressor'] as const) {
+      render(0, insert(type))
+      expect(host.querySelectorAll('.insert-knobs .param').length).toBe(insertParams(type).length)
+      expect(host.querySelector('.insert-title')?.textContent).not.toBe('Slot 1')
+    }
+  })
+
+  it('floating renders as a popover, marked data-floating', () => {
+    act(() => {
+      root.render(
+        createElement(InsertEditor, {
+          engine: 'fm',
+          slot: 0,
+          insert: null,
+          onClose: () => {},
+          floating: true,
+        }),
+      )
+    })
+    expect((host.querySelector('.insert-editor') as HTMLElement).dataset.floating).toBe('true')
+  })
+})

@@ -129,6 +129,11 @@ export const modStateSchema: z.ZodType<ModulationState> = z.object({
 const hasKeys = (value: object | undefined): boolean =>
   value !== undefined && Object.keys(value).length > 0
 
+const slotIndex = z
+  .int()
+  .min(0)
+  .max(INSERT_SLOTS - 1)
+
 /**
  * One insert slot's change: `clear: true` empties it, else a new type (at its
  * defaults), bypass or params for the insert there (a type is needed for an
@@ -136,10 +141,7 @@ const hasKeys = (value: object | undefined): boolean =>
  */
 export const insertSlotChangeSchema = z
   .strictObject({
-    slot: z
-      .int()
-      .min(0)
-      .max(INSERT_SLOTS - 1),
+    slot: slotIndex,
     clear: z.literal(true).exactOptional(),
     ...insertPatchSchema.shape,
   })
@@ -155,12 +157,20 @@ const insertChanges = z.partialRecord(
   z.array(insertSlotChangeSchema).min(1).max(INSERT_SLOTS),
 )
 
+/** An insert's move from one slot to another; the ones between shift over (#90's reorder). */
+export const insertMoveSchema = z.strictObject({ from: slotIndex, to: slotIndex })
+export type InsertMove = z.infer<typeof insertMoveSchema>
+
+const insertMoves = z.partialRecord(engineIdSchema, z.array(insertMoveSchema).min(1))
+
 /** A mix `set`: the parts it names, each a partial patch; it must change something. */
 export const mixSetSchema = z
   .strictObject({
     action: z.literal('set'),
     strips: stripPatches.exactOptional(),
     inserts: insertChanges.exactOptional(),
+    /** Applied after the slot changes, in order: a set can add an insert and place it. */
+    moves: insertMoves.exactOptional(),
     returns: z
       .strictObject({
         reverb: reverbPatchSchema.exactOptional(),
@@ -173,17 +183,19 @@ export const mixSetSchema = z
     (set) =>
       Object.values(set.strips ?? {}).some(hasKeys) ||
       Object.values(set.inserts ?? {}).some((changes) => changes.length > 0) ||
+      Object.values(set.moves ?? {}).some((moves) => moves.length > 0) ||
       hasKeys(set.returns?.reverb) ||
       hasKeys(set.returns?.delay) ||
       hasKeys(set.master),
-    'a mix set must change something: a strip, an insert slot, a return or the master section',
+    'a mix set must change something: a strip, an insert slot, a move, a return or the master section',
   )
 export type MixSet = z.infer<typeof mixSetSchema>
 
 /**
  * The `mix` method (#95): `get` the mix, or `set` part of it — the strips
- * (level, pan, mute, solo, sends), the insert slots, the returns and the
- * master section. A set is checked whole before anything changes.
+ * (level, pan, mute, solo, sends), the insert slots and their order, the
+ * returns and the master section. A set is checked whole before anything
+ * changes.
  */
 export const mixParamsSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('get') }),
@@ -247,3 +259,5 @@ export const modParamsSchema = z.discriminatedUnion('action', [
 export type ModParams = z.infer<typeof modParamsSchema>
 
 export type { ModulationState as ModState }
+/** The slot count, for the window (the layout's; browser-safe through here). */
+export { INSERT_SLOTS }

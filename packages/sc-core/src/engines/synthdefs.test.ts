@@ -380,7 +380,8 @@ describe('return SynthDefs (#91)', () => {
     for (const def of defs) {
       expect(def.code.startsWith(`SynthDef("${def.name}", {`)).toBe(true)
       expect(def.code).toContain('In.ar(bus, 2)')
-      expect(def.code).toContain('Out.ar(0, wet * on.lag(0.3) * levelDb.dbamp.lag(0.05))')
+      expect(def.code).toContain('wet = wet * on.lag(0.3) * levelDb.dbamp.lag(0.05)')
+      expect(def.code).toContain('Out.ar(0, wet)')
       expect(def.code).not.toContain('ReplaceOut')
     }
   })
@@ -393,16 +394,16 @@ describe('return SynthDefs (#91)', () => {
 
   it('on a mono output every return sums its wet signal to bus 0, never bus 1', () => {
     for (const def of returnSynthDefs(1)) {
-      expect(def.code).toContain('Out.ar(0, Mix(wet) * on.lag(0.3)')
+      expect(def.code).toContain('Out.ar(0, Mix(wet))')
     }
-    for (const def of returnSynthDefs(2)) expect(def.code).toContain('Out.ar(0, wet * on.lag(0.3)')
+    for (const def of returnSynthDefs(2)) expect(def.code).toContain('Out.ar(0, wet)')
   })
 
   it('on a mono output every return sums its wet signal to bus 0, never bus 1', () => {
     for (const def of returnSynthDefs(1)) {
-      expect(def.code).toContain('Out.ar(0, Mix(wet) * on.lag(0.3)')
+      expect(def.code).toContain('Out.ar(0, Mix(wet))')
     }
-    for (const def of returnSynthDefs(2)) expect(def.code).toContain('Out.ar(0, wet * on.lag(0.3)')
+    for (const def of returnSynthDefs(2)) expect(def.code).toContain('Out.ar(0, wet)')
   })
 
   it('GVerb’s room and tail are per-node constants of size, never a modulated control', () => {

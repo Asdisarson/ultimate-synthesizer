@@ -109,8 +109,20 @@ The fixed processing after every strip and return: EQ, then compressor, then the
 _Avoid_: Master chain, master bus, mastering
 
 **Mixer view**:
-The screen that shows every channel strip, the returns and the master section side by side.
+The screen that swaps in for the engine panel from the header's Mixer button: a Mix tab with every channel strip as a row, the returns and the master section under them, a Modulation tab, and the macro bank under both.
 _Avoid_: Mixer window, console
+
+**Modulation tab**:
+The mixer view's tab that lists every modulator and the macro knobs with their assignments beside them.
+_Avoid_: Mod page, matrix, routing page
+
+**Effects row**:
+The engine panel's one line beside the mod wheel that shows the engine's four insert slots and its sends, and opens the mixer view.
+_Avoid_: FX strip, effects panel
+
+**Macro bank**:
+The row of the eight macro knobs along the bottom of the mixer view, under both tabs.
+_Avoid_: Macro row, macro strip
 
 **Modulator**:
 A source that moves params over time on its own: an LFO or the envelope follower.

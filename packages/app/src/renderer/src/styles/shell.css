@@ -334,7 +334,9 @@
   display: grid;
   grid-template-columns: var(--rail-width) minmax(0, 1fr);
   min-height: 0;
-  overflow: hidden;
+  /* clip, never hidden: the closed Code drawer sits translated past the right edge, and an
+     overflow-hidden box still scrolls to a focus() or scrollIntoView, shoving the rail off-screen. */
+  overflow: clip;
 }
 
 .rail {

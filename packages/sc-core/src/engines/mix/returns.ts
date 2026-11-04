@@ -7,6 +7,7 @@
  * performance layer's divisions and tempo maths.
  */
 import { z } from 'zod'
+import { ENGINE_IDS } from '../catalog.js'
 import { type Division, divisionBeats, isDivision } from '../perform/divisions.js'
 import { msPerBeat } from '../perform/tempo.js'
 
@@ -16,6 +17,16 @@ export type ReverbType = (typeof REVERB_TYPES)[number]
 /** The returns' order: their buses (`returnBusFor`), the strips' sends, the nodes. */
 export const REVERB_RETURN = 0
 export const DELAY_RETURN = 1
+
+/**
+ * The returns' meter ids (#96): after the seven engine strips' (an engine's is
+ * its rail index), so `MeterFrame.strips` lists the strips, then the reverb,
+ * then the delay.
+ */
+export const RETURN_METER_IDS = {
+  reverb: ENGINE_IDS.length + REVERB_RETURN,
+  delay: ENGINE_IDS.length + DELAY_RETURN,
+} as const
 
 /** The reverb's SynthDef for `type`, and the delay's: the names the install and the spawn share. */
 export function reverbDefName(type: ReverbType): string {

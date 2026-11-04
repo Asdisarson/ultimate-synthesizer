@@ -6,9 +6,10 @@ import { channelRmsDb } from '../audio/analyze.js'
 import { decodeWav } from '../audio/wav.js'
 import { OscUdpPort } from '../osc/udp.js'
 import { stripNodeId } from '../server/layout.js'
-import { ScServer } from '../server/sc-server.js'
+import { type MeterFrame, ScServer } from '../server/sc-server.js'
 import { ScSession } from '../session.js'
 import { ENGINE_IDS } from './catalog.js'
+import { RETURN_METER_IDS } from './mix/returns.js'
 import { DEFAULT_STRIP } from './mix/strip.js'
 import { EngineRack, type RackVoice } from './rack.js'
 
@@ -148,6 +149,43 @@ describe('channel strips shape the mix (#88, real SuperCollider)', () => {
     expect((await heldTake('strip-other-solo')).analysis.silent).toBe(true)
     rack.setStrip('subtractive', { solo: true })
     expect((await heldTake('strip-own-solo')).analysis.silent).toBe(false)
+  })
+
+  it("meters (#96): a held note on one engine moves that strip's meter in the master's frame, stereo, and no other's", async () => {
+    const frames: MeterFrame[] = []
+    const onMeter = (frame: MeterFrame) => frames.push(frame)
+    session.on('meter', onMeter)
+    const source = 'strip-meter'
+    try {
+      await probe.sync()
+      frames.length = 0
+      rack.noteOn(A3, 40, source)
+      await new Promise((resolve) => setTimeout(resolve, 400))
+      rack.noteOff(A3, source)
+      await voicesUntil((voices) => voices.every((voice) => voice.source !== source))
+    } finally {
+      session.off('meter', onMeter)
+    }
+    const withStrips = frames.filter((frame) => frame.strips !== undefined)
+    expect(withStrips.length).toBeGreaterThan(3)
+    // Every strip and both returns report under their own ids: a frame holds them all, stereo each.
+    const last = withStrips[withStrips.length - 1]?.strips ?? []
+    expect(last).toHaveLength(RETURN_METER_IDS.delay + 1)
+    for (const meter of last) expect(meter.peaks).toHaveLength(2)
+    const loudest = (index: number) =>
+      Math.max(
+        0,
+        ...withStrips.map((frame) => Math.max(0, ...(frame.strips?.[index]?.peaks ?? []))),
+      )
+    const subtractive = ENGINE_IDS.indexOf('subtractive')
+    const fm = ENGINE_IDS.indexOf('fm')
+    expect(loudest(subtractive)).toBeGreaterThan(0.01)
+    expect(loudest(fm)).toBe(0)
+    expect(loudest(RETURN_METER_IDS.reverb)).toBe(0)
+    // Stereo: both channels of the held strip report.
+    const stereo = withStrips.find((frame) => (frame.strips?.[subtractive]?.peaks[0] ?? 0) > 0.01)
+    expect(stereo?.strips?.[subtractive]?.peaks).toHaveLength(2)
+    expect(stereo?.strips?.[subtractive]?.rms).toHaveLength(2)
   })
 
   it('survives a CmdPeriod: the rebuilt strip nodes get the state back', async () => {

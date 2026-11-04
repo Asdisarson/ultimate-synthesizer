@@ -1,8 +1,9 @@
 /**
  * The active engine's panel: header with the preset bar, the loaded sample for
  * engines that play one, the parameter groups in two fixed rows — the sound
- * over its shape (see lib/panel-layout.ts) — and the mod-wheel macro row. Its
- * sizes come from the height the panel has (controls.css, .engine-panel).
+ * over its shape (see lib/panel-layout.ts) — and one last line shared by the
+ * mod-wheel macro row and the effects row (#96). Its sizes come from the
+ * height the panel has (controls.css, .engine-panel).
  *
  * Live: every value is the instrument store's — main's, with the window's own
  * edits over it (state/instrument.ts) — so a change from anywhere (Claude over
@@ -34,6 +35,7 @@ import { EnvelopeView } from './EnvelopeView.js'
 import { ENGINE_DESCRIPTIONS, macroReach } from './engine-copy.js'
 import type { KnobMenuActions } from './KnobMenu.js'
 import { MacroRow } from './MacroRow.js'
+import { EffectsRow } from './mixer/EffectsRow.js'
 import { ParamControl } from './ParamControl.js'
 import { type PresetActions, PresetBar } from './PresetBar.js'
 import { SampleDropZone } from './SampleDropZone.js'
@@ -184,7 +186,11 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
         </div>
       ))}
 
-      <MacroRow engine={engine} amount={mod} />
+      {/* One line: the mod wheel's row and the effects row (#96) share its height. */}
+      <div className="macro-line">
+        <MacroRow engine={engine} amount={mod} />
+        <EffectsRow engine={engine.id} />
+      </div>
     </section>
   )
 })

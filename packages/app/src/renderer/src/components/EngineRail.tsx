@@ -7,9 +7,10 @@ import { EngineGlyph } from './icons.js'
 const selectRinging = ringingEnginesSelector()
 
 /**
- * The seven engines in catalog order; one is active, and a dot marks any
- * other with notes still sounding — held, or ringing out after a switch. The
- * rail reads the voices itself, so a voice change re-renders it alone.
+ * The seven engines in catalog order; one is active (none while the mixer
+ * view is up, #96), and a dot marks any other with notes still sounding —
+ * held, or ringing out after a switch. The rail reads the voices itself, so
+ * a voice change re-renders it alone.
  */
 export function EngineRail({
   engines,
@@ -17,7 +18,7 @@ export function EngineRail({
   onSelect,
 }: {
   engines: readonly EngineDef[]
-  active: EngineId
+  active: EngineId | null
   onSelect: (id: EngineId) => void
 }) {
   const ringing = useInstrument(selectRinging)

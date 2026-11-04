@@ -9,6 +9,7 @@ import {
   type MidiLearnState,
   type MidiMapping,
   mappingOf,
+  type StripModControl,
 } from '@usyn/sc-core/engines'
 
 export interface KnobLearn {
@@ -23,6 +24,21 @@ export const UNLEARNED: KnobLearn = { mapped: null, learning: false }
 /** An engine param as a learn target. */
 export function paramTarget(engine: EngineId, param: string): LearnTarget {
   return { kind: 'param', engine, param }
+}
+
+/** A channel strip's level, pan or send as a learn target (#96). */
+export function stripTarget(engine: EngineId, control: StripModControl): LearnTarget {
+  return { kind: 'strip', engine, control }
+}
+
+/** An insert's param as a learn target (#96); the mapping sleeps while the slot lacks it. */
+export function insertTarget(engine: EngineId, slot: number, param: string): LearnTarget {
+  return { kind: 'insert', engine, slot, param }
+}
+
+/** Macro knob `index` (0-based) as a learn target (#96). */
+export function macroTarget(index: number): LearnTarget {
+  return { kind: 'macro', index }
 }
 
 /** How `target` stands in `state` (nothing before the snapshot). */

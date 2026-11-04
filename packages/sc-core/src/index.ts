@@ -225,6 +225,7 @@ export {
   ADD_TO_HEAD,
   ADD_TO_TAIL,
   type BufferInfo,
+  type ChannelMeter,
   DEFAULT_GROUP,
   type MeterFrame,
   nMapMessage,

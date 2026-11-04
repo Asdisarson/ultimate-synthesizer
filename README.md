@@ -16,7 +16,7 @@ the MCP boots its own headless SC session.
 |---|---|
 | `packages/sc-core` | The SC connection layer: sclang process supervision, OSC codec (hand-rolled), eval protocol, recording + WAV and spectral analysis, WS control protocol schemas. Also the engines (`src/engines/`): catalog, SynthDefs, the rack and its voice manager, sample import, and the store for engine state and presets |
 | `packages/mcp` | MCP server (stdio): the `sc_*`, `app_*` and `synth_*` tools (see MCP below) |
-| `packages/app` | Electron app, the instrument: a header (session and storage pills, the audio-output notice, Boot/Quit SC, Panic, master fader and meters, Code and Settings buttons), the engine rail, the engine panel (presets, knobs, envelope view, macro row), the performance strip, the display-only keyboard strip, a live scope slot on large windows, and the Code drawer (eval box and post window). The scope's label is the trace's true peak in whole dBFS, or "silent" once that rounds below −90 dBFS (`lib/scope-view.ts`, `scopeLabel`). A selected segment carries a 2 px accent underline, so its state doesn't rest on the fill's contrast alone (`styles/base.css`). Graphite dark with azure accents, system font, 1280×800 minimum. Main runs the WS control server the MCP connects to |
+| `packages/app` | Electron app, the instrument: a header (session and storage pills, the audio-output notice, Boot/Quit SC, Panic, master fader and meters, Code and Settings buttons), the engine rail, the engine panel (presets, knobs, envelope view, the macro row with the one-line effects row beside it), the mixer view (a Mixer button in the header swaps it in for the engine panel: a Mix tab of seven channel-strip rows, the two returns and the master section, a Modulation tab, and the macro bank under both), the performance strip, the display-only keyboard strip, a live scope slot on large windows, and the Code drawer (eval box and post window). The scope's label is the trace's true peak in whole dBFS, or "silent" once that rounds below −90 dBFS (`lib/scope-view.ts`, `scopeLabel`). A selected segment carries a 2 px accent underline, so its state doesn't rest on the fill's contrast alone (`styles/base.css`). Graphite dark with azure accents, system font, 1280×800 minimum. Main runs the WS control server the MCP connects to |
 
 ## Requirements
 
@@ -173,6 +173,24 @@ labels each key with what your layout types there.
   and the Clock pill's dot flashes on each beat (frozen, in amber, when MIDI clock is lost).
   Nothing on it takes letters, so the keys keep playing with a panel open. Every change goes
   through main, like `synth_perform` and `synth_clock`, so the strip and the MCP mirror each other.
+- **The mixer view** (#96) swaps in for the engine panel from the header's **Mixer** button (the
+  rail shows no current engine while it is open; a rail click brings the panel back). Its Mix
+  tab is one row per engine in rail order: the four insert slot chips, the Reverb and Delay
+  sends, Pan, a level fader with its own stereo meter under it (post-fader, from the strip's
+  `SendPeakRMS`, folded into the master's 20 Hz frames) and M/S, then the Reverb and Delay
+  return rows (metered the same way) and the Master row (EQ and compressor), which never
+  scroll away. A chip opens the slot's editor under the row:
+  its effect, On/Bypassed, Earlier/Later (a reorder, no node rebuilt), Clear and its knobs, Esc
+  closes it. The Modulation tab is one row per source (the four LFOs, the follower, the macro
+  knobs) with its assignments beside it, each with its depth knob and polarity, and an
+  *Assign to…* pick that adds one onto any strip control, continuous engine param or filled
+  slot's param (one per target). The eight macro knobs sit in a bank along the bottom of both
+  tabs. Every change goes through main (`sc:mix`, `sc:mod`), like `synth_mix` and `synth_mod`,
+  so the view and the MCP mirror each other; a knob held or in flight shows what the hand did
+  until main's answer lands. The engine panel keeps a one-line **effects row** beside the mod
+  wheel: the four chips (a chip opens the slot's editor as a popover, without taking focus),
+  the sends as text, and a Mixer button. Nothing in the view takes letters, so the keys keep
+  playing with it open.
 
 ### Web MIDI
 
@@ -187,8 +205,8 @@ in `settings.json`. Inputs can be plugged in and out while the app runs.
   that input's controllers: pedal up, bend centred, mod wheel at 0.
 - Unplugging an input, or picking another one, releases its notes, lifts its pedal and
   centres its bend. A window blur or a hidden page does the same for every input.
-- **MIDI learn** (#93): right-click any knob → *Learn MIDI*, then move a controller: the next
-  CC on any channel binds that knob (a badge shows its number; *Unlearn* from the same menu;
+- **MIDI learn** (#93): right-click any knob, mixer fader or macro knob → *Learn MIDI*, then
+  move a controller: the next CC on any channel binds that knob (a badge shows its number; *Unlearn* from the same menu;
   Escape stops a knob waiting). Mappings are keyed on (channel, controller), one per knob,
   and belong to the hardware setup, not to a preset. Pickup: a learned controller never jumps
   the knob — it takes over once it reaches or crosses the knob's value, and again after the
@@ -409,7 +427,7 @@ returns the analysis (peak/RMS dB, pitch, spectral summary). Claude hears what i
 | `synth_presets` | `list`, `load`, `save`, `delete`, `init`; shared with the app's preset bar | never |
 | `synth_perform` | `get`, or `set` part of an engine's performance block (voice mode, glide, scale lock, chord, arp; the active engine or `engine`) and the global `transpose`; one bad field changes nothing | never |
 | `synth_clock` | `get` the clock (bpm, source, locked, running, sync), `set` the tempo (20–300) and source, `tap` | never |
-| `synth_mix` | `get` the mix, or `set` part of it: each strip (level, pan, mute, solo, sends), each insert slot (type, bypass, params, or clear), the reverb and delay returns, the master section; one bad field changes nothing | never |
+| `synth_mix` | `get` the mix, or `set` part of it: each strip (level, pan, mute, solo, sends), each insert slot (type, bypass, params, or clear) and its order (`moves`), the reverb and delay returns, the master section; one bad field changes nothing | never |
 | `synth_mod` | `get` the modulation, or `set` part of it: LFOs and macro knobs by index, the follower, assignments to add (one per target) and to remove (by id or target); one bad field changes nothing | never |
 | `synth_note` | `on` / `off` live notes of the source `mcp` (names or numbers, up to 16), `release` every one the MCP holds | `on` does |
 
@@ -442,8 +460,8 @@ modulated, an effect whose SynthDef this scsynth couldn't install), so one bad f
 nothing; only a control bus running out mid-set stops a set with the parts before it standing.
 Headless runs the same mix: the rack restores it
 from the shared store and hands the master section to every session it attaches to. In app mode
-the window follows (the WS `mix` and `mod` events, sent once per request on change), and
-`app_get_state` carries both. MIDI learn is the app's alone, never exposed. The WS protocol is
+the window follows (the WS `mix` and `mod` events, sent once per request on change; the mixer
+view and the effects row read them, README, Playing), and `app_get_state` carries both. MIDI learn is the app's alone, never exposed. The WS protocol is
 v4: `perform`, `clock`, `mix` and `mod` methods, the `perform`, `mix` and `mod` events, and all
 four in the app state; the clock's per-beat event stays in the app.
 
@@ -462,15 +480,20 @@ with the real, built MCP server (`scripts/app-smoke-mcp.mjs`).
 3. Click the Arp pill's label on the performance strip and hold `A D G` (C, E, G): the notes
    step up in turn on the clock, the Arp pill's dots follow, and the Clock pill's dot flashes on
    each beat. Let go and the arp stops; click the label again to turn it off.
-4. Open **Code**, click into the editor, type `{ SinOsc.ar(440, 0, 0.2) ! 2 }.play`, press
+4. Click **Mixer** in the header. Put a chorus in the first engine's slot 1 (its chip, then the
+   editor's select) and play: the sound thickens; turn its Reverb send up and the tail follows.
+   On the Modulation tab, assign LFO 1 to the engine's cutoff and hear it sweep; right-click
+   macro knob M1 → *Learn MIDI* and turn a controller to bind it. Click the engine in the rail
+   to come back; the effects row beside the mod wheel shows the chorus chip.
+5. Open **Code**, click into the editor, type `{ SinOsc.ar(440, 0, 0.2) ! 2 }.play`, press
    ⌘↩ and hear the tone. Esc, then play the keys again; Panic stops everything.
-5. With the app still running, open Claude Code in this repo and ask Claude to check
+6. With the app still running, open Claude Code in this repo and ask Claude to check
    `sc_status` (expect `mode: "app"`), select the FM engine, set `fm.index`, and play a
    chord with `synth_play_notes`. The rail, the Index knob and the strip follow, and the
    post window shows Claude's evals.
-6. Quit the app; `sc_status` now reports headless; `sc_play_and_capture` and
+7. Quit the app; `sc_status` now reports headless; `sc_play_and_capture` and
    `synth_play_notes` still work.
-7. After quitting everything: `pgrep -fl "sclang|scsynth"` shows nothing of yours.
+8. After quitting everything: `pgrep -fl "sclang|scsynth"` shows nothing of yours.
 
 ## Architecture notes
 

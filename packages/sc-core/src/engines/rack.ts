@@ -58,6 +58,7 @@ import {
 import type { LearnTarget, MidiLearnState } from './mix/midi-learn.js'
 import { mixStripOf, storedModulationOf } from './mix/mix-block.js'
 import {
+  type InsertMove,
   type InsertSlotChange,
   type MixSet,
   type MixState,
@@ -1603,6 +1604,10 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         if (!clear) this.setInsert(engine, slot, patch)
         else if (this.#inserts.slots(engine)[slot]) this.clearInsert(engine, slot)
       }
+    }
+    // After the slot changes: a set can put an insert in and place it.
+    for (const [engine, moves] of Object.entries(set.moves ?? {}) as [EngineId, InsertMove[]][]) {
+      for (const { from, to } of moves) this.moveInsert(engine, from, to)
     }
     if (set.returns?.reverb) this.setReverb(set.returns.reverb)
     if (set.returns?.delay) this.setDelay(set.returns.delay)
