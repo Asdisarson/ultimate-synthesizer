@@ -27,6 +27,12 @@ describe('engineCommandSchema', () => {
     ['presets load', { op: 'presets', action: 'load', engine: 'fm', name: 'Bell' }],
     ['presets save', { op: 'presets', action: 'save', name: 'My Bell' }],
     ['presets delete', { op: 'presets', action: 'delete', name: 'My Bell' }],
+    ['cc', { op: 'cc', channel: 1, controller: 74, value: 127 }],
+    ['cc on channel 16', { op: 'cc', channel: 16, controller: 0, value: 0 }],
+    ['learn a param', { op: 'learn', target: { kind: 'param', engine: 'fm', param: 'index' } }],
+    ['learn a macro knob', { op: 'learn', target: { kind: 'macro', index: 7 } }],
+    ['learn null (stop waiting)', { op: 'learn', target: null }],
+    ['unlearn', { op: 'unlearn', target: { kind: 'strip', engine: 'fm', control: 'pan' } }],
   ]
 
   it.each(valid)('accepts %s', (_, command) => {
@@ -35,6 +41,14 @@ describe('engineCommandSchema', () => {
 
   const invalid: Array<[string, Record<string, unknown>]> = [
     ['an unknown op', { op: 'panic' }],
+    ['cc on channel 0', { op: 'cc', channel: 0, controller: 74, value: 0 }],
+    ['cc on channel 17', { op: 'cc', channel: 17, controller: 74, value: 0 }],
+    ['cc 128', { op: 'cc', channel: 1, controller: 128, value: 0 }],
+    ['cc at value 128', { op: 'cc', channel: 1, controller: 74, value: 128 }],
+    ['cc with a fractional value', { op: 'cc', channel: 1, controller: 74, value: 1.5 }],
+    ['learn without a target', { op: 'learn' }],
+    ['learn a macro knob past 7', { op: 'learn', target: { kind: 'macro', index: 8 } }],
+    ['unlearn null', { op: 'unlearn', target: null }],
     ['an engine outside the catalog', { op: 'select', engine: 'chiptune' }],
     [
       'velocity 0 (MIDI note-off in disguise)',

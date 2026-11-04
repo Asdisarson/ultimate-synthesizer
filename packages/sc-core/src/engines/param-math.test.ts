@@ -1,5 +1,5 @@
-import { ENGINES, getEngine, type ParamDef } from '@usyn/sc-core/engines'
 import { describe, expect, it } from 'vitest'
+import { ENGINES, getEngine, type ParamDef } from './catalog.js'
 import { clampValue, fromNorm, type ParamRange, quantize, toNorm } from './param-math.js'
 
 function paramOf(engineId: Parameters<typeof getEngine>[0], id: string): ParamDef {

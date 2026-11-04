@@ -1,5 +1,11 @@
 import { z } from 'zod'
 import { ENGINE_IDS, type EngineId, getEngine } from './catalog.js'
+import {
+  learnTargetSchema,
+  MIDI_CC_MAX,
+  MIDI_CHANNEL_MAX,
+  MIDI_CHANNEL_MIN,
+} from './mix/midi-learn.js'
 
 /**
  * The engine command schema — every engine op the renderer (IPC `sc:engine`),
@@ -113,6 +119,21 @@ export const engineCommandSchema = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('bend'), value: z.number().min(-1).max(1) }),
   z.strictObject({ op: z.literal('mod'), value: z.number().min(0).max(1) }),
   z.strictObject({ op: z.literal('allNotesOff') }),
+  /**
+   * A control change from a MIDI input (#93): it binds the knob waiting to
+   * learn, or moves the knob mapped to it (pickup permitting). The wheel
+   * (CC1) and the pedal (CC64) arrive as `mod` and `sustain`, never as this.
+   */
+  z.strictObject({
+    op: z.literal('cc'),
+    channel: z.number().int().min(MIDI_CHANNEL_MIN).max(MIDI_CHANNEL_MAX),
+    controller: z.number().int().min(0).max(MIDI_CC_MAX),
+    value: z.number().int().min(0).max(MIDI_CC_MAX),
+  }),
+  /** Arm a knob: the next learnable controller binds it (#93). Null: stop waiting. */
+  z.strictObject({ op: z.literal('learn'), target: learnTargetSchema.nullable() }),
+  /** Drop the knob's mapping (#93). */
+  z.strictObject({ op: z.literal('unlearn'), target: learnTargetSchema }),
   /** A timed phrase on the active engine; `capture` records it and returns the analysis. */
   z.strictObject({
     op: z.literal('playNotes'),

@@ -11,8 +11,14 @@
  * from the next boot. A knob drag holds its param over main's echoes until the
  * knob reports the drag ended.
  */
-import { defaultParams, type EngineDef, type ParamDef } from '@usyn/sc-core/engines'
+import {
+  defaultParams,
+  type EngineCommandInput,
+  type EngineDef,
+  type ParamDef,
+} from '@usyn/sc-core/engines'
 import { type CSSProperties, memo, useMemo, useState } from 'react'
+import { knobLearn, paramTarget } from '../lib/midi-learn-view.js'
 import { panelLayout } from '../lib/panel-layout.js'
 import {
   choosePreset,
@@ -26,15 +32,25 @@ import { useRenderCount } from '../use-render-count.js'
 import { usyn } from '../usyn-client.js'
 import { EnvelopeView } from './EnvelopeView.js'
 import { ENGINE_DESCRIPTIONS, macroReach } from './engine-copy.js'
+import type { KnobMenuActions } from './KnobMenu.js'
 import { MacroRow } from './MacroRow.js'
 import { ParamControl } from './ParamControl.js'
 import { type PresetActions, PresetBar } from './PresetBar.js'
 import { SampleDropZone } from './SampleDropZone.js'
+import { useDismissLayer } from './use-dismiss-layer.js'
 
 /** A module's horizontal chrome (padding + border) and the widest gap — for the width cap. */
 const MODULE_CHROME_PX = 34
 const NO_PRESETS: readonly string[] = []
 const MAX_GAP_PX = 24
+
+/** A MIDI learn command (#93): fire-and-forget, a refusal is logged. */
+function sendLearn(cmd: EngineCommandInput): void {
+  usyn.engine(cmd).catch((err: unknown) => {
+    const reason = err instanceof Error ? err.message : String(err)
+    console.error(`[usyn] MIDI learn: ${cmd.op} failed: ${reason}`)
+  })
+}
 
 /** Memoized: the app re-rendering (a volume change, a settings read) leaves the panel be. */
 export const EnginePanel = memo(function EnginePanel({ engine }: { engine: EngineDef }) {
@@ -46,6 +62,11 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
   const presetStatus = useInstrument((state) => state.rack?.presets[engine.id])
   const userPresets = useInstrument((state) => state.rack?.userPresets[engine.id]) ?? NO_PRESETS
   const mod = useInstrument(selectMod)
+  const midiLearn = useInstrument((state) => state.rack?.midiLearn)
+  // Escape, with no layer over it, stops a knob of this engine waiting for a controller (#93).
+  const waiting = midiLearn?.learning
+  const waitingHere = waiting?.kind === 'param' && waiting.engine === engine.id
+  useDismissLayer(waitingHere, () => sendLearn({ op: 'learn', target: null }))
   // Before main's snapshot lands, the catalog's defaults.
   const values = params ?? defaultParams(engine)
   const paramValue = (param: ParamDef) => values[param.id] ?? param.default
@@ -67,6 +88,19 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
     param.id === macroTarget
       ? { reach: macroReach(engine, paramValue(param)), amount: mod }
       : undefined
+  // Stable for the panel's life: one set of menu actions per param.
+  const learnActions = useMemo(() => {
+    const actions = new Map<string, KnobMenuActions>()
+    for (const param of engine.params) {
+      const target = paramTarget(engine.id, param.id)
+      actions.set(param.id, {
+        learn: () => sendLearn({ op: 'learn', target }),
+        unlearn: () => sendLearn({ op: 'unlearn', target }),
+        cancel: () => sendLearn({ op: 'learn', target: null }),
+      })
+    }
+    return actions
+  }, [engine])
 
   const rowFixed = layout.rowModules * MODULE_CHROME_PX + (layout.rowModules - 1) * MAX_GAP_PX
   return (
@@ -140,6 +174,8 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
                     onChange={(value, held) => editParam(param.id, value, held)}
                     onRelease={() => paramEditor.release(engine.id, param.id)}
                     mod={modFor(param)}
+                    learn={knobLearn(midiLearn, paramTarget(engine.id, param.id))}
+                    learnActions={learnActions.get(param.id)}
                   />
                 ))}
               </div>

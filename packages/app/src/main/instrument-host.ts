@@ -1052,6 +1052,10 @@ function paramChange(
     )
     return { kind: 'params', engine, params, origin }
   }
+  // A learned controller that moved an engine param (#93): the knob follows at once.
+  if (cmd.op === 'cc' && result.moved) {
+    return { kind: 'params', engine: result.moved.engine, params: result.moved.params, origin }
+  }
   // A preset load and Init replace the engine's whole param set.
   if (cmd.op === 'presets' && (cmd.action === 'load' || cmd.action === 'init') && result.presets) {
     const { engine } = result.presets

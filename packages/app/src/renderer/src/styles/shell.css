@@ -869,7 +869,8 @@
     transition: none;
   }
 
-  .session-pill[data-state="booting"] .session-dot {
+  .session-pill[data-state="booting"] .session-dot,
+  .param[data-learning] .knob {
     animation: none;
   }
 }

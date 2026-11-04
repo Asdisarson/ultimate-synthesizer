@@ -84,7 +84,17 @@ Where things are:
   send and the insert's knob send skip mapped params, and a knob on a mapped target moves the
   assignment's `base`. One assignment per target. Synced LFOs re-time on `clock.onChange` and
   restart at phase 0 on the next `clock.onBeat` after any clock change (the clock re-anchors on
-  the first note after silence). A node that
+  the first note after silence). **MIDI learn (#93)** is the rack's too (`engines/midi-learn.ts`,
+  `RackState.midiLearn`): the parser (`input/midi-parse.ts`) keeps every message's channel
+  (1–16) and sends any controller but the wheel and the pedal as a `cc` engine command (once per
+  frame per controller); the rack binds the knob waiting to learn (`learn`) to the next
+  learnable controller, and a learned controller moves its knob through the knob's own setter
+  (`setParams`, `setStrip`, `setInsert`, `setMacro`), so a modulated param moves its base. Pickup:
+  a controller never jumps a knob; it takes over once it reaches or crosses the knob's value,
+  and again after any other hand moved it. CC1, CC64 and CC120+ are never learnable (the parser
+  types them, the schema refuses them). One mapping per (channel, controller) and per knob; a
+  mapping to an insert param stays dormant while the slot has no such param. Mappings are the
+  hardware setup's, never a preset's. A node that
   must hear every voice goes in STRIPS or later, never at an engine group's tail (voices are
   added there). Node's buses come from `BusAllocator` only, in the range
   `nodeAudioBusRange` derives from the boot's outputs, inputs and `maxLogins` (sclang, client

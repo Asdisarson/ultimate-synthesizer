@@ -187,6 +187,14 @@ in `settings.json`. Inputs can be plugged in and out while the app runs.
   that input's controllers: pedal up, bend centred, mod wheel at 0.
 - Unplugging an input, or picking another one, releases its notes, lifts its pedal and
   centres its bend. A window blur or a hidden page does the same for every input.
+- **MIDI learn** (#93): right-click any knob → *Learn MIDI*, then move a controller: the next
+  CC on any channel binds that knob (a badge shows its number; *Unlearn* from the same menu;
+  Escape stops a knob waiting). Mappings are keyed on (channel, controller), one per knob,
+  and belong to the hardware setup, not to a preset. Pickup: a learned controller never jumps
+  the knob — it takes over once it reaches or crosses the knob's value, and again after the
+  knob was moved by anything else. The mod wheel (CC1), the pedal (CC64) and the channel-mode
+  messages can't be learned. A learned controller on a modulated param moves the modulation's
+  base, like the knob would. Mappings are not saved yet (that is #94).
 - **No SysEx, ever.** Electron grants the app's own page `midi` and no other permission, never
   `midiSysex` (`packages/app/src/main/permissions.ts`). Main starts Chromium with
   `--disable-features=BlockMidiByDefault`. With that feature on (it is in Electron 44), every

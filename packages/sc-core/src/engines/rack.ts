@@ -40,7 +40,9 @@ import {
   engineCommandSchema,
 } from './commands.js'
 import { InsertChains } from './inserts.js'
+import { type ControlChangeOutcome, MidiLearn } from './midi-learn.js'
 import type { Insert, InsertPatch } from './mix/inserts.js'
+import type { LearnTarget, MidiLearnState } from './mix/midi-learn.js'
 import type {
   Assignment,
   AssignmentRequest,
@@ -291,6 +293,8 @@ export interface RackState {
   readonly returns: Returns
   /** The LFOs, the follower, the macro knobs and the assignments (#92). */
   readonly modulation: ModulationState
+  /** The MIDI learn mappings and the knob waiting to learn (#93). The hardware setup's, never a preset's. */
+  readonly midiLearn: MidiLearnState
 }
 
 /** A sample engine's remembered sample. */
@@ -333,6 +337,8 @@ export interface EngineResult {
   readonly presets?: PresetListing
   /** `loadSample`: the sample the engine now plays (none for a back-to-default with SC off). */
   readonly sample?: LoadedSample
+  /** `cc`: the engine param a learned controller moved (none for a strip, insert or macro knob). */
+  readonly moved?: { readonly engine: EngineId; readonly params: Readonly<Record<string, number>> }
 }
 
 export interface EngineRackEvents {
@@ -491,6 +497,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   readonly #returns: ReturnNodes
   /** The modulation (#92): sources, assignments and the maps that bind targets to them. */
   readonly #modulation: Modulation
+  readonly #midiLearn: MidiLearn
   /** Everything of ours a tree holds (inserts, returns, modulation): rebuilt with it, gone with it. */
   readonly #treeNodes: { spawnAll(): void; treeGone(): void; forget(): void }[]
   #unsubscribeBeat: (() => void) | null = null
@@ -541,6 +548,11 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       bpm: () => this.#clock.bpm,
     })
     this.#treeNodes = [this.#inserts, this.#returns, this.#modulation]
+    this.#midiLearn = new MidiLearn({
+      valueOf: (target) => this.#knobValue(target),
+      apply: (target, value) => this.#moveKnob(target, value),
+      insertType: (engine, slot) => this.#inserts.slots(engine)[slot]?.type ?? null,
+    })
     // The delay return follows the tempo (#91): its time is re-sent on every change.
     this.#unsubscribeTempo = this.#clock.onChange((state) => {
       this.#returns.setTempo(state.bpm)
@@ -752,6 +764,20 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       case 'allNotesOff':
         this.allNotesOff()
         break
+      case 'cc': {
+        const outcome = this.controlChange(cmd.channel, cmd.controller, cmd.value)
+        if (outcome.kind === 'moved' && outcome.target.kind === 'param') {
+          const { engine, param } = outcome.target
+          return { state: this.snapshot(), moved: { engine, params: { [param]: outcome.value } } }
+        }
+        break
+      }
+      case 'learn':
+        this.learnMidi(cmd.target)
+        break
+      case 'unlearn':
+        this.unlearnMidi(cmd.target)
+        break
       case 'playNotes': {
         const played = await this.#playNotes(cmd.notes, cmd.capture === true)
         return { state: this.snapshot(), played }
@@ -775,6 +801,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     // The arp plays the new engine from its next step (47.6), with its settings;
     // the old engine's sounding step ends by its gate (#62).
     this.#arp.engineSwitched()
+    // A knob of the old engine waiting to learn has lost its panel (#93): a CC must not bind it unseen.
+    this.#midiLearn.disarmUnless(engine)
     this.#stateEvents.request()
   }
 
@@ -1162,6 +1190,72 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       case 'strip':
         return this.#strips[target.engine][target.control]
     }
+  }
+
+  /** The knob's value as a MIDI learn mapping reads it (#93); null while the knob isn't there. */
+  #knobValue(target: LearnTarget): number | null {
+    switch (target.kind) {
+      case 'param':
+        return this.#params[target.engine][target.param] ?? null
+      case 'insert':
+        return this.#inserts.slots(target.engine)[target.slot]?.params[target.param] ?? null
+      case 'strip':
+        return this.#strips[target.engine][target.control]
+      case 'macro':
+        return this.#modulation.state().macros[target.index] ?? null
+    }
+  }
+
+  /** A learned controller moves a knob the way any hand does (#93): through the knob's own setter. */
+  #moveKnob(target: LearnTarget, value: number): number {
+    switch (target.kind) {
+      case 'param':
+        return this.setParams({ [target.param]: value }, target.engine)[target.param] ?? value
+      case 'insert':
+        return (
+          this.setInsert(target.engine, target.slot, { params: { [target.param]: value } }).params[
+            target.param
+          ] ?? value
+        )
+      case 'strip':
+        return this.setStrip(target.engine, { [target.control]: value })[target.control]
+      case 'macro':
+        return this.setMacro(target.index, value)
+    }
+  }
+
+  /** The MIDI learn mappings and the knob waiting to learn (#93). */
+  midiLearn(): MidiLearnState {
+    return this.#midiLearn.state()
+  }
+
+  /** Arm `target` to learn the next controller (#93); null stops waiting. What isn't a knob throws. */
+  learnMidi(target: LearnTarget | null): void {
+    this.#midiLearn.learn(target)
+    this.#stateEvents.request()
+  }
+
+  /** Drop the mapping that moves `target` (#93). */
+  unlearnMidi(target: LearnTarget): void {
+    this.#midiLearn.unlearn(target)
+    this.#stateEvents.request()
+  }
+
+  /** Replace every MIDI learn mapping (a load, #94); a bad one throws and changes nothing. */
+  loadMidiMappings(mappings: readonly unknown[]): void {
+    this.#midiLearn.load(mappings)
+    this.#stateEvents.request()
+  }
+
+  /**
+   * A control change on a MIDI channel (#93): binds the knob waiting to
+   * learn, or moves the knob mapped to it once the controller has picked
+   * the knob up. Anything else is nothing.
+   */
+  controlChange(channel: number, controller: number, value: number): ControlChangeOutcome {
+    const outcome = this.#midiLearn.controlChange(channel, controller, value)
+    if (outcome.kind === 'bound') this.#stateEvents.request()
+    return outcome
   }
 
   /** Each engine's four insert slots (#90). */
@@ -1818,6 +1912,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       inserts: this.#inserts.all(),
       returns: this.#returns.state(),
       modulation: this.#modulation.state(),
+      midiLearn: this.#midiLearn.state(),
     }
   }
 

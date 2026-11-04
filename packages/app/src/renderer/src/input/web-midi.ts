@@ -21,7 +21,10 @@
  * Bend and mod wheels send a stream far faster than the display: they go out
  * at most once per frame (the frame coalescer, which falls back to a timer in
  * a hidden window), and anything waiting is flushed before a note-on (so the
- * note starts bent) and before a release.
+ * note starts bent) and before a release. Any other controller goes to main
+ * as a `cc` on its channel (#93), once per frame per controller, for the knob
+ * that learned it; the wheel and the pedal never do (they are `mod` and
+ * `sustain`), so no knob can learn them.
  */
 import type { EngineCommandInput } from '@usyn/sc-core/engines'
 import { FrameCoalescer, type FrameScheduler } from '../state/frame-coalescer.js'
@@ -77,6 +80,11 @@ export interface WebMidiOptions {
   readonly onActivity?: () => void
   /** The notes MIDI holds down changed (pitch order): the keyboard strip lights them. */
   readonly onHeld?: (notes: readonly number[]) => void
+  /**
+   * Whether a controller is worth sending as a `cc` (#93): one a knob learned,
+   * or any while a knob waits to learn. Default: every one.
+   */
+  readonly ccWanted?: (channel: number, controller: number) => boolean
 }
 
 export interface WebMidi {
@@ -120,6 +128,13 @@ export function attachWebMidi(opts: WebMidiOptions): WebMidi {
   const wheels = new FrameCoalescer<number>((batch) => {
     for (const [op, value] of batch) send({ op: op as 'bend' | 'mod', value })
   }, opts.frames)
+  /** Learnable controllers, keyed `channel:controller`, the last value of each per frame. */
+  const controls = new FrameCoalescer<{ channel: number; controller: number; value: number }>(
+    (batch) => {
+      for (const [, cc] of batch) send({ op: 'cc', ...cc })
+    },
+    opts.frames,
+  )
 
   const sourceOf = (id: string): string => {
     let source = sources.get(id)
@@ -213,6 +228,14 @@ export function attachWebMidi(opts: WebMidiOptions): WebMidi {
       case 'mod':
         wheels.set('mod', message.value)
         return
+      case 'cc':
+        if (opts.ccWanted && !opts.ccWanted(message.channel, message.controller)) return
+        controls.set(`${message.channel}:${message.controller}`, {
+          channel: message.channel,
+          controller: message.controller,
+          value: message.value,
+        })
+        return
       case 'allNotesOff':
         wheels.flush()
         if (input.sounded) {
@@ -299,6 +322,7 @@ export function attachWebMidi(opts: WebMidiOptions): WebMidi {
       detached = true
       access.removeEventListener('statechange', onStateChange)
       wheels.dispose()
+      controls.dispose()
     },
   }
 }

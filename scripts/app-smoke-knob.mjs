@@ -153,6 +153,45 @@ export async function driveKnob(app) {
       is(buttonUp, 2754, '2.75 kHz') && is(later, 2754, '2.75 kHz'),
       `${JSON.stringify(buttonUp)}, then ${JSON.stringify(later)}`,
     )
+
+    // Ctrl-click (the macOS context menu): the knob's menu opens and no drag starts under it (#93).
+    await app.mouse({
+      type: 'mousePressed',
+      x,
+      y,
+      button: 'left',
+      buttons: 1,
+      clickCount: 1,
+      modifiers: CTRL,
+    })
+    await app.mouse({
+      type: 'mouseMoved',
+      x,
+      y: y - 10,
+      button: 'left',
+      buttons: 1,
+      modifiers: CTRL,
+    })
+    const underMenu = await read(app)
+    const menuOpen = await app.eval(`document.querySelector('.knob-menu') !== null`)
+    await app.mouse({
+      type: 'mouseReleased',
+      x,
+      y: y - 10,
+      button: 'left',
+      buttons: 0,
+      clickCount: 1,
+      modifiers: CTRL,
+    })
+    await app.key('Escape')
+    const menuGone = await app.eval(
+      `(async () => { ${SETTLE}; return document.querySelector('.knob-menu') === null })()`,
+    )
+    check(
+      'a Ctrl-click opens the knob menu and starts no drag: a move under the menu moves nothing; Escape closes it',
+      is(underMenu, 2754, '2.75 kHz') && menuOpen && menuGone,
+      JSON.stringify({ underMenu, menuOpen, menuGone }),
+    )
   } finally {
     await app.eval(`(() => {
       const seen = window.__knobSmoke

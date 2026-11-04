@@ -26,6 +26,28 @@ export {
   masterPatchSchema,
 } from './master.js'
 export {
+  CC_CHANNEL_MODE_FIRST,
+  CC_MOD_WHEEL,
+  CC_SUSTAIN,
+  DEFAULT_MIDI_LEARN,
+  isLearnable,
+  type LearnTarget,
+  learnTargetKey,
+  learnTargetSchema,
+  MIDI_CC_MAX,
+  MIDI_CHANNEL_MAX,
+  MIDI_CHANNEL_MIN,
+  type MidiLearnState,
+  type MidiMapping,
+  mappingFor,
+  mappingKey,
+  mappingOf,
+  midiMappingSchema,
+  PICKUP_START,
+  type Pickup,
+  pickup,
+} from './midi-learn.js'
+export {
   type Assignment,
   type AssignmentRequest,
   assignmentRequestSchema,

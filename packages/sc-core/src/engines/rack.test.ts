@@ -16,6 +16,7 @@ import { type BufferInfo, nSetMessage, sNewMessage } from '../server/sc-server.j
 import type { RecordingResult, RecordOptions, ScSessionEvents, SessionState } from '../session.js'
 import { TypedEmitter } from '../util/typed-emitter.js'
 import { defaultParams, ENGINE_IDS, type EngineId, getEngine } from './catalog.js'
+import { DEFAULT_MIDI_LEARN } from './mix/midi-learn.js'
 import { DEFAULT_MODULATION } from './mix/modulation.js'
 import { DEFAULT_RETURNS } from './mix/returns.js'
 import { DEFAULT_STRIP, defaultStrips, stripControls } from './mix/strip.js'
@@ -2489,5 +2490,161 @@ describe('EngineRack: modulation (#92)', () => {
     expect(port.modSent).toContainEqual({ op: '/n_set', nodeId: assignNode, params: { base: 20 } })
     rack.clearInsert('fm', 0)
     expect(rack.modulation().assignments).toEqual([])
+  })
+})
+
+describe('EngineRack: MIDI learn (#93)', () => {
+  const CUTOFF = { kind: 'param', engine: 'subtractive', param: 'cutoff' } as const
+  const cc = (rack: EngineRack, controller: number, value: number, channel = 1) =>
+    rack.execute({ op: 'cc', channel, controller, value })
+
+  it('starts with no mappings; learn arms a knob, the next CC binds it, and the state says so', async () => {
+    const rack = makeRack()
+    expect(rack.midiLearn()).toEqual(DEFAULT_MIDI_LEARN)
+    expect(rack.snapshot().midiLearn).toEqual(DEFAULT_MIDI_LEARN)
+    await rack.execute({ op: 'learn', target: CUTOFF })
+    expect(rack.midiLearn().learning).toEqual(CUTOFF)
+    const { state, moved } = await cc(rack, 74, 64)
+    expect(moved).toBeUndefined()
+    expect(state.midiLearn).toEqual({
+      mappings: [{ channel: 1, controller: 74, target: CUTOFF }],
+      learning: null,
+    })
+    // The binding CC never jumps the knob.
+    expect(state.params.subtractive.cutoff).toBe(2000)
+  })
+
+  it('a learned CC moves the knob once it crosses it, along the param’s curve, and answers with what moved', async () => {
+    vi.useFakeTimers()
+    try {
+      const { rack, port } = playing()
+      rack.learnMidi(CUTOFF)
+      await cc(rack, 74, 64) // ≈ 750 Hz, under the knob at 2000
+      expect((await cc(rack, 74, 80)).moved).toBeUndefined() // ≈ 1.7 kHz: still under
+      const top = await cc(rack, 74, 127)
+      expect(top.moved).toEqual({ engine: 'subtractive', params: { cutoff: 18_000 } })
+      expect(top.state.params.subtractive.cutoff).toBe(18_000)
+      // It is a knob move like any other: the group is retuned.
+      vi.advanceTimersByTime(16)
+      expect(port.sets().at(-1)).toEqual({
+        op: '/n_set',
+        nodeId: ENGINES_GROUP + 1,
+        params: { cutoff: 18_000 },
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('on a modulated param, a learned CC moves the assignment’s base (never the mapped control)', async () => {
+    vi.useFakeTimers()
+    try {
+      const { rack, port } = playing()
+      rack.setParams({ cutoff: 30 })
+      rack.assign({ source: { kind: 'lfo', index: 0 }, target: CUTOFF, depth: 0.5 })
+      const assignNode = port.modSent.flatMap((s) => (s.op === '/s_new' ? [s] : [])).at(-1)?.nodeId
+      rack.learnMidi(CUTOFF)
+      port.sent.length = 0
+      port.modSent.length = 0
+      await cc(rack, 74, 0) // binds at the bottom = the knob: caught
+      await cc(rack, 74, 127)
+      vi.advanceTimersByTime(16)
+      expect(port.modSent).toContainEqual({
+        op: '/n_set',
+        nodeId: assignNode,
+        params: { base: 18_000 },
+      })
+      expect(port.sets().some((s) => s.nodeId === ENGINES_GROUP + 1)).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('the wheel and the pedal keep their jobs while a knob waits; an unlearnable CC binds nothing', async () => {
+    const rack = makeRack()
+    rack.learnMidi({ kind: 'macro', index: 0 })
+    await rack.execute({ op: 'mod', value: 0.5 })
+    await rack.execute({ op: 'sustain', on: true })
+    await cc(rack, 123, 0)
+    expect(rack.midiLearn()).toEqual({ mappings: [], learning: { kind: 'macro', index: 0 } })
+    expect(rack.snapshot()).toMatchObject({ mod: 0.5, sustain: true })
+    await expect(cc(rack, 128, 0)).rejects.toThrow()
+    await expect(rack.execute({ op: 'cc', channel: 0, controller: 7, value: 0 })).rejects.toThrow()
+  })
+
+  it('strip, macro and insert knobs learn too, moving through the rack’s own setters', async () => {
+    const rack = makeRack()
+    rack.learnMidi({ kind: 'strip', engine: 'fm', control: 'levelDb' })
+    await cc(rack, 7, 127) // +6 dB is above 0: waits
+    await cc(rack, 7, 0) // crosses 0 on the way to −90
+    expect(rack.strips().fm.levelDb).toBe(-90)
+    rack.learnMidi({ kind: 'macro', index: 3 })
+    await cc(rack, 8, 0)
+    await cc(rack, 8, 127)
+    expect(rack.modulation().macros[3]).toBe(1)
+    rack.setInsert('fm', 0, { type: 'drive' }) // driveDb 0..36, default 12
+    rack.learnMidi({ kind: 'insert', engine: 'fm', slot: 0, param: 'driveDb' })
+    await cc(rack, 9, 0)
+    await cc(rack, 9, 127)
+    expect(rack.inserts().fm[0]?.params.driveDb).toBe(36)
+    expect(rack.midiLearn().mappings).toHaveLength(3)
+    // A dormant mapping: the insert is gone, the CC moves nothing, the mapping stays.
+    rack.clearInsert('fm', 0)
+    await cc(rack, 9, 0)
+    expect(rack.midiLearn().mappings).toHaveLength(3)
+  })
+
+  it('learn refuses what is not a knob, unlearn drops a mapping, and learn null disarms', async () => {
+    const rack = makeRack()
+    await expect(
+      rack.execute({ op: 'learn', target: { kind: 'param', engine: 'physical', param: 'model' } }),
+    ).rejects.toThrow(/not a knob/)
+    await expect(
+      rack.execute({
+        op: 'learn',
+        target: { kind: 'insert', engine: 'fm', slot: 0, param: 'driveDb' },
+      }),
+    ).rejects.toThrow(/no param/)
+    rack.learnMidi(CUTOFF)
+    await rack.execute({ op: 'learn', target: null })
+    expect(rack.midiLearn().learning).toBeNull()
+    rack.learnMidi(CUTOFF)
+    await cc(rack, 74, 0)
+    await rack.execute({ op: 'unlearn', target: CUTOFF })
+    expect(rack.midiLearn().mappings).toEqual([])
+  })
+
+  it('an engine switch stops a knob of the old engine waiting: no CC binds it unseen', async () => {
+    const rack = makeRack()
+    rack.learnMidi(CUTOFF)
+    rack.select('fm')
+    expect(rack.midiLearn().learning).toBeNull()
+    await cc(rack, 74, 0)
+    expect(rack.midiLearn().mappings).toEqual([])
+    rack.learnMidi({ kind: 'param', engine: 'fm', param: 'index' })
+    rack.select('fm')
+    expect(rack.midiLearn().learning).toEqual({ kind: 'param', engine: 'fm', param: 'index' })
+  })
+
+  it('every learn, bind and unlearn reaches the state event', async () => {
+    vi.useFakeTimers()
+    try {
+      const rack = makeRack()
+      const states: unknown[] = []
+      rack.on('state', (state) => states.push(state.midiLearn))
+      rack.learnMidi(CUTOFF)
+      vi.advanceTimersByTime(100)
+      await cc(rack, 74, 0)
+      vi.advanceTimersByTime(100)
+      rack.unlearnMidi(CUTOFF)
+      vi.advanceTimersByTime(100)
+      expect(states).toEqual([
+        { mappings: [], learning: CUTOFF },
+        { mappings: [{ channel: 1, controller: 74, target: CUTOFF }], learning: null },
+        { mappings: [], learning: null },
+      ])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

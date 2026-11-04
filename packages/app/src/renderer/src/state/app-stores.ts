@@ -13,7 +13,7 @@
  *   layout      what the user's keyboard layout types on each typing key (strip labels)
  */
 import type { MeterFrame } from '@usyn/sc-core'
-import type { ClockState } from '@usyn/sc-core/engines'
+import { type ClockState, mappingFor } from '@usyn/sc-core/engines'
 import { type KeyboardLayout, readLayout } from '../input/keyboard-layout.js'
 import type { MidiStatus, WebMidiSinks } from '../input/use-web-midi.js'
 import type { MidiDevice } from '../input/web-midi.js'
@@ -93,6 +93,12 @@ export const midiSinks: WebMidiSinks = {
     const state = midiStore.getState()
     const shared = shareEqual(state.devices, devices)
     if (shared !== state.devices) midiStore.set({ ...state, devices: shared })
+  },
+  // A controller crosses to main only for a knob that learned it, or while one waits (#93);
+  // before the snapshot, every one does (nothing is known yet).
+  ccWanted: (channel, controller) => {
+    const learn = mirror.instrument.getState().rack?.midiLearn
+    return !learn || learn.learning !== null || mappingFor(learn, channel, controller) !== undefined
   },
   onActivity: () => {
     for (const listener of [...midiActivityListeners]) listener()

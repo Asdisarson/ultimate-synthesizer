@@ -1,10 +1,9 @@
 /**
  * How a param reads on the panel: its value as text under the knob (Hz↔kHz,
  * ms↔s, dB, %, st…), and whether its arc starts from zero. Where a value sits
- * on the knob, and the values it may hold, is param-math.ts.
+ * on the knob, and the values it may hold, is sc-core's param-math (`@usyn/sc-core/engines`).
  */
-import type { ParamDef } from '@usyn/sc-core/engines'
-import { toNorm } from './param-math.js'
+import { type ParamDef, toNorm } from '@usyn/sc-core/engines'
 
 const MINUS = '−'
 const NOTE_NAMES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'] as const

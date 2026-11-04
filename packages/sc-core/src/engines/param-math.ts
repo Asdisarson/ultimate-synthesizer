@@ -5,7 +5,7 @@
  * cutoff is the same turn anywhere on the dial). How a value reads (Hz↔kHz,
  * ms↔s, dB, %, st) is param-display.ts.
  */
-import type { ParamDef } from '@usyn/sc-core/engines'
+import type { ParamDef } from './catalog.js'
 
 /** The fields the math reads, so a test can describe a range no catalog param has. */
 export type ParamRange = Pick<ParamDef, 'kind' | 'curve' | 'min' | 'max' | 'default' | 'step'>

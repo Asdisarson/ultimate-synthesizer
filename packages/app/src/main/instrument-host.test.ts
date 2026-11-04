@@ -1043,6 +1043,24 @@ describe('InstrumentHost param events', () => {
     await host.dispose()
   })
 
+  it('reports a learned controller’s move as a params event from midi; a CC that moved nothing is no event (#93)', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+    const cutoff = { kind: 'param', engine: 'subtractive', param: 'cutoff' } as const
+    await host.engine({ op: 'learn', target: cutoff }, 'ui')
+    await host.engine({ op: 'cc', channel: 1, controller: 74, value: 64 }, 'midi') // binds, under the knob
+    await host.engine({ op: 'cc', channel: 1, controller: 74, value: 127 }, 'midi') // crosses it
+    await host.engine({ op: 'cc', channel: 1, controller: 75, value: 0 }, 'midi') // unmapped
+
+    expect(paramEvents(events)).toEqual([
+      { kind: 'params', engine: 'subtractive', params: { cutoff: 18_000 }, origin: 'midi' },
+    ])
+    expect(host.snapshot(0).engine.midiLearn.mappings).toEqual([
+      { channel: 1, controller: 74, target: cutoff },
+    ])
+    await host.dispose()
+  })
+
   it('reports a preset load as a params event from the preset: every param of its engine', async () => {
     const host = new InstrumentHost({ createSession: hangingBoot().createSession })
     const events = recordEvents(host)

@@ -32,6 +32,8 @@ export interface WebMidiLifecycle {
   readonly onDevices?: (devices: readonly MidiDevice[]) => void
   readonly onActivity?: () => void
   readonly onHeld?: (notes: readonly number[]) => void
+  /** Which controllers to send as `cc` (#93): the learned ones, or any while a knob waits. */
+  readonly ccWanted?: (channel: number, controller: number) => boolean
   /**
    * MIDI clock in (#55): main's clock source and where the follower sends.
    * It reads the same input choice as the notes, and only while the source is `midi`.
@@ -54,6 +56,7 @@ export function connectWebMidi(opts: WebMidiLifecycle): () => void {
       onDevices: opts.onDevices,
       onActivity: opts.onActivity,
       onHeld: opts.onHeld,
+      ccWanted: opts.ccWanted,
     })
     // Its own listeners on the inputs: the note path above never sees clock bytes.
     const clock = opts.clock
@@ -123,6 +126,7 @@ export interface WebMidiSinks {
   readonly onDevices: NonNullable<WebMidiLifecycle['onDevices']>
   readonly onActivity: NonNullable<WebMidiLifecycle['onActivity']>
   readonly onHeld: NonNullable<WebMidiLifecycle['onHeld']>
+  readonly ccWanted: NonNullable<WebMidiLifecycle['ccWanted']>
 }
 
 /** Web MIDI on the window for the app's lifetime; StrictMode's remount leaves one connection. */

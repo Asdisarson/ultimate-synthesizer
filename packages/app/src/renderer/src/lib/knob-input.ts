@@ -12,7 +12,7 @@
  * the wheel are continuous, so they go through a NormTracker that keeps the
  * unrounded position between events — many small moves add up to a step.
  */
-import { clampValue, fromNorm, type ParamRange, quantize, toNorm } from './param-math.js'
+import { clampValue, fromNorm, type ParamRange, quantize, toNorm } from '@usyn/sc-core/engines'
 
 export const DRAG_FULL_RANGE_PX = 200
 /** Shift's fine factor. */
