@@ -1,3 +1,4 @@
+import { DEFAULT_MASTER_SECTION } from '../engines/mix/master.js'
 import { ENGINE_BUS_CHANNELS, engineBusFor, MAX_LOGINS } from '../server/allocators.js'
 import {
   BOOT_INPUT_CHANNELS,
@@ -237,6 +238,9 @@ export function buildBootstrap(params: BootstrapParams): string {
     )
     .join('\n')
   const stripOut = numOutputChannels < ENGINE_BUS_CHANNELS ? 'Mix(sig)' : 'sig'
+  const masterControls = Object.entries(DEFAULT_MASTER_SECTION)
+    .map(([name, value]) => `${name} = ${value}`)
+    .join(', ')
   return `(
 var nodeAddr = NetAddr("127.0.0.1", ${nodePort});
 var token = "${token}";
@@ -404,8 +408,20 @@ if(s.pid.notNil) { nodeAddr.sendMsg('/usyn/scsynthpid', token, s.pid) };
 
 s.doWhenBooted({
   if(s.pid.isNil) { ~usynBootFailed.value } { fork {
-    SynthDef("usyn-master", { |volumeDb = 0|
-      var sig = In.ar(0, numOut);
+    // The master section (#89): a 3-band EQ and a glue compressor, stereo-linked
+    // (one gain, from the louder channel), then the volume and the limiter. The
+    // meter reads after all of it: what is heard and recorded. Every setting
+    // starts transparent (flat EQ, ratio 1); Node sends the rest on each tree.
+    SynthDef("usyn-master", { |volumeDb = 0, ${masterControls}|
+      var sig = In.ar(0, numOut).asArray;
+      // A corner never nears Nyquist, whatever rate the device runs at.
+      var maxHz = SampleRate.ir * 0.45;
+      sig = BLowShelf.ar(sig, lowHz.lag(0.05).min(maxHz), 1, lowDb.lag(0.05));
+      sig = BPeakEQ.ar(sig, midHz.lag(0.05).min(maxHz), 1, midDb.lag(0.05));
+      sig = BHiShelf.ar(sig, highHz.lag(0.05).min(maxHz), 1, highDb.lag(0.05));
+      sig = Compander.ar(sig, sig.abs.reduce(\\max), compThresholdDb.lag(0.05).dbamp, 1,
+        compRatio.lag(0.05).reciprocal, compAttackMs * 0.001, compReleaseMs * 0.001)
+        * compMakeupDb.lag(0.05).dbamp;
       sig = sig * volumeDb.dbamp;
       // Speaker/ear protection. Ceiling 0.99 sits below the analyzer's clip
       // threshold, so master-path recordings never report clipped — by design.

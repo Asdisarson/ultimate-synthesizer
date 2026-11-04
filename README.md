@@ -480,7 +480,8 @@ with the real, built MCP server (`scripts/app-smoke-mcp.mjs`).
   │   ├─ subtractive 999_990_010   its engine's private bus → level, pan, mute/solo → the mix (bus 0)
   │   ├─ …
   │   └─ physical    999_990_016
-  ├─ usyn-master                   root tail: volume, Limiter (0.99), SendPeakRMS meters
+  ├─ usyn-master                   root tail: master section (#89) — 3-band EQ, glue compressor,
+  │                                volume, Limiter (0.99), then the SendPeakRMS meters
   ├─ usyn-scope-tap 999_990_100    after the master, only while the window watches (#38)
   └─ recorder                      Server.record adds it at the root tail, after the master
   ```

@@ -27,7 +27,13 @@ import {
   stripNodeIds,
   TypedEmitter,
 } from '@usyn/sc-core'
-import { DEFAULT_PERFORMANCE, defaultParams, getEngine, presetParams } from '@usyn/sc-core/engines'
+import {
+  DEFAULT_MASTER_SECTION,
+  DEFAULT_PERFORMANCE,
+  defaultParams,
+  getEngine,
+  presetParams,
+} from '@usyn/sc-core/engines'
 import { appStateSchema } from '@usyn/sc-core/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import type { IpcEvent } from '../shared/ipc-contract.js'
@@ -60,6 +66,7 @@ class FakeSession extends TypedEmitter<ScSessionEvents> implements HostSession {
   eval = vi.fn(async () => ({ ok: true as const, result: '', durationMs: 0 }))
   stopAll = vi.fn(async () => {})
   setMasterVolume = vi.fn()
+  setMasterSection = vi.fn()
   record = vi.fn(async () => ({ path: '/tmp/r.wav', seconds: 1, analysis: {} }) as never)
   dispose = vi.fn(async () => this.setState('disposed'))
   synthDefFailures: readonly SynthDefFailure[] = []
@@ -758,6 +765,35 @@ describe('InstrumentHost engine commands', () => {
     next.succeed()
     await again
     expect(host.getState().masterVolumeDb).toBe(-90)
+    await host.dispose()
+  })
+
+  it('gives every new session the master section, and a booting one any change made meanwhile (#89)', async () => {
+    const first = controlledBoot()
+    let next = first
+    const host = new InstrumentHost({ createSession: (attach) => next.createSession(attach) })
+    expect(host.setMasterSection({ highDb: -6 })).toMatchObject({ highDb: -6, lowDb: 0 })
+    const booted = host.boot()
+    await first.attached
+    expect(first.session.setMasterSection).toHaveBeenLastCalledWith(host.masterSection)
+    host.setMasterSection({ compRatio: 4 })
+    expect(first.session.setMasterSection).toHaveBeenLastCalledWith({ compRatio: 4 })
+    first.succeed()
+    await booted
+
+    await host.quit()
+    next = controlledBoot()
+    const again = host.boot()
+    await next.attached
+    expect(next.session.setMasterSection).toHaveBeenLastCalledWith({
+      ...DEFAULT_MASTER_SECTION,
+      highDb: -6,
+      compRatio: 4,
+    })
+    next.succeed()
+    await again
+    expect(() => host.setMasterSection({ compRatio: 0 })).toThrow()
+    expect(host.masterSection.compRatio).toBe(4)
     await host.dispose()
   })
 

@@ -77,6 +77,7 @@ describe('@usyn/sc-core/engines subpath', () => {
         // The mix's channel strip state (#88).
         'src/engines/mix/index.ts',
         'src/engines/mix/strip.ts',
+        'src/engines/mix/master.ts',
       ]),
     )
     expect(imports.filter((edge) => isNodeBuiltin(edge.specifier))).toEqual([])

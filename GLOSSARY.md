@@ -105,7 +105,7 @@ A shared effect, the reverb or the delay, that every channel strip can send to, 
 _Avoid_: Aux effect, send effect, bus
 
 **Master section**:
-The fixed processing after every strip and return: EQ, then compressor, then the limiter.
+The fixed processing after every strip and return: EQ, then compressor, then the master volume and the limiter.
 _Avoid_: Master chain, master bus, mastering
 
 **Mixer view**:

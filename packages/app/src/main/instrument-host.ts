@@ -33,6 +33,13 @@ import type {
   EngineId,
 } from '@usyn/sc-core/engines'
 import {
+  applyMasterPatch,
+  DEFAULT_MASTER_SECTION,
+  type MasterPatch,
+  type MasterSection,
+  masterPatchSchema,
+} from '@usyn/sc-core/engines'
+import {
   type ClockStatus,
   clockStatus,
   type PerformSet,
@@ -70,6 +77,7 @@ export interface HostSession extends RackPort {
   eval(code: string, timeoutMs?: number): Promise<EvalResult>
   stopAll(): Promise<void>
   setMasterVolume(db: number): void
+  setMasterSection(patch: MasterPatch): MasterSection
   record(opts: RecordOptions): Promise<RecordingResult>
   dispose(): Promise<void>
 }
@@ -222,6 +230,8 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   #attempt: BootAttempt | null = null
   #postBuffer = new PostBuffer()
   #masterVolumeDb = 0
+  /** The master section (#89): global, kept across boots like the volume. */
+  #masterSection: MasterSection = DEFAULT_MASTER_SECTION
   #lastEval: string | null = null
   #disposed = false
   readonly #rack: EngineRack
@@ -525,6 +535,24 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     await session.stopAll()
   }
 
+  /** The master section's EQ and compressor settings (#89). */
+  get masterSection(): MasterSection {
+    return this.#masterSection
+  }
+
+  /**
+   * Change the master section (#89). Kept here across boots: the live session
+   * and one still booting take the change at once, and every new session the
+   * whole section. A bad patch throws and changes nothing.
+   */
+  setMasterSection(patch: MasterPatch): MasterSection {
+    const change = masterPatchSchema.parse(patch)
+    this.#masterSection = applyMasterPatch(this.#masterSection, change)
+    this.#session?.setMasterSection(change)
+    this.#attempt?.pending?.setMasterSection(change)
+    return this.#masterSection
+  }
+
   setVolume(db: number): void {
     this.#masterVolumeDb = Math.max(-90, Math.min(6, db))
     this.#session?.setMasterVolume(this.#masterVolumeDb)
@@ -711,6 +739,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     // Belt and braces with setVolume's pending path: whatever the fader did
     // during the boot, the ready session ends at the level the header shows.
     session.setMasterVolume(this.#masterVolumeDb)
+    session.setMasterSection(this.#masterSection)
     this.#rack.attach(session)
     this.#sessionDevice = attempt.device
     this.#startWatch(session, attempt.device)
@@ -955,6 +984,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     // The level the header shows, set before or between boots: a new session
     // starts at 0 dB, and applies this once its master node exists.
     session.setMasterVolume(this.#masterVolumeDb)
+    session.setMasterSection(this.#masterSection)
     session.on('post', (line) => this.#post(line))
     session.on('status', (status) => this.emit('event', { kind: 'status', status }))
     session.on('meter', (meter) => this.emit('event', { kind: 'meter', meter }))

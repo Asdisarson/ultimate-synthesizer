@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ENGINE_IDS } from '../engines/catalog.js'
+import { DEFAULT_MASTER_SECTION } from '../engines/mix/master.js'
 import { engineBusFor, MAX_LOGINS } from '../server/allocators.js'
 import {
   BOOT_INPUT_CHANNELS,
@@ -202,6 +203,37 @@ describe('buildBootstrap', () => {
       outputDevice: null,
     })
     expect(defOf(mono, 'usyn-strip')).toContain('Out.ar(0, Mix(sig))')
+  })
+
+  it('the master section runs EQ, compressor, volume, limiter, then meters and replaces bus 0 (#89)', () => {
+    const def = defOf(code, 'usyn-master')
+    const order = [
+      'In.ar(0, numOut)',
+      'BLowShelf.ar(',
+      'BPeakEQ.ar(',
+      'BHiShelf.ar(',
+      'Compander.ar(',
+      'volumeDb.dbamp',
+      'Limiter.ar(sig, 0.99)',
+      "SendPeakRMS.kr(sig, 20, 3, '/usyn/meter')",
+      'ReplaceOut.ar(0, sig)',
+    ].map((part) => def.indexOf(part))
+    expect(order.every((at) => at > -1)).toBe(true)
+    expect(order).toEqual([...order].sort((a, b) => a - b))
+  })
+
+  it('every master section setting is a control of the master node, at its transparent default (#89)', () => {
+    const def = defOf(code, 'usyn-master')
+    const head = def.slice(def.indexOf('|'), def.indexOf('|', def.indexOf('|') + 1) + 1)
+    expect(head).toContain('volumeDb = 0')
+    for (const [key, value] of Object.entries(DEFAULT_MASTER_SECTION)) {
+      expect(head).toContain(`${key} = ${value}`)
+    }
+  })
+
+  it('the compressor is stereo-linked: one gain from the louder channel (#89)', () => {
+    const def = defOf(code, 'usyn-master')
+    expect(def).toContain('sig.abs.reduce(\\max)')
   })
 
   it('boots with the input and login counts Node derives its bus range from (#87)', () => {

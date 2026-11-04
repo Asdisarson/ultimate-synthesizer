@@ -1,8 +1,18 @@
 /**
  * The mix's browser-safe logic (#83): channel strip state and the controls
- * each strip node is sent. The renderer, main and the MCP share it.
+ * each strip node is sent, and the master section's settings. The renderer,
+ * main and the MCP share it.
  */
 
+export {
+  applyMasterPatch,
+  DEFAULT_MASTER_SECTION,
+  isDefaultMasterSection,
+  MASTER_RANGES,
+  type MasterPatch,
+  type MasterSection,
+  masterPatchSchema,
+} from './master.js'
 export {
   applyStripPatch,
   DEFAULT_STRIP,

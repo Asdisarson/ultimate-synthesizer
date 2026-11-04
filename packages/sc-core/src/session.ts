@@ -8,6 +8,14 @@ import { analyzeWavFile, type WavAnalysis } from './audio/analyze.js'
 import { type AudioDeviceEvent, AudioDeviceMonitor } from './audio/device-monitor.js'
 import { defaultOutputName, deviceFailureLine, ScDeviceError } from './audio/devices.js'
 import {
+  applyMasterPatch,
+  DEFAULT_MASTER_SECTION,
+  isDefaultMasterSection,
+  type MasterPatch,
+  type MasterSection,
+  masterPatchSchema,
+} from './engines/mix/master.js'
+import {
   buildInstallCode,
   engineSynthDefs,
   parseInstallReply,
@@ -285,6 +293,8 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
   /** The check of the last /usyn/scsynthpid, in flight; reaping awaits it, so it can't miss its pid. */
   #scsynthReport: Promise<void> = Promise.resolve()
   #desiredVolumeDb = 0
+  /** The master section's settings (#89): kept for this session's life, restored on every tree. */
+  #masterSection: MasterSection = DEFAULT_MASTER_SECTION
   #rebootAttempts = 0
   #disposed = false
   #evalQueue: Promise<unknown> = Promise.resolve()
@@ -417,6 +427,11 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     return this.#desiredVolumeDb
   }
 
+  /** The master section's EQ and compressor settings (#89). */
+  get masterSection(): MasterSection {
+    return this.#masterSection
+  }
+
   /** Engine SynthDefs this boot could not install (empty = every engine is playable). */
   get synthDefFailures(): readonly SynthDefFailure[] {
     return this.#synthDefFailures
@@ -509,6 +524,21 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     if (this.#server && this.#masterNodeId !== null) {
       this.#server.nSet(this.#masterNodeId, { volumeDb: clamped })
     }
+  }
+
+  /**
+   * Change the master section (#89): the EQ and the glue compressor ahead of
+   * the volume and the limiter. Sent at once to the master node, kept, and
+   * sent again to every rebuilt tree. A bad patch throws and changes nothing.
+   * Returns the settings now in force.
+   */
+  setMasterSection(patch: MasterPatch): MasterSection {
+    const change = masterPatchSchema.parse(patch)
+    this.#masterSection = applyMasterPatch(this.#masterSection, change)
+    if (this.#server && this.#masterNodeId !== null && Object.keys(change).length > 0) {
+      this.#server.nSet(this.#masterNodeId, { ...change })
+    }
+    return this.#masterSection
   }
 
   /** `/s_new` over the direct OSC fast path (scsynth answers with `/n_go`, or a `/fail`). */
@@ -1123,11 +1153,15 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     this.#deviceMonitor.stop()
   }
 
-  /** A (re)built node tree: track its master, restore the volume, and announce it. */
+  /** A (re)built node tree: track its master, restore the volume and the master section, and announce it. */
   #applyMaster(nodeId: number): void {
     this.#masterNodeId = nodeId
     if (this.#desiredVolumeDb !== 0) {
       this.#server?.nSet(nodeId, { volumeDb: this.#desiredVolumeDb })
+    }
+    // The new master node starts transparent: restore the section unless it is.
+    if (!isDefaultMasterSection(this.#masterSection)) {
+      this.#server?.nSet(nodeId, { ...this.#masterSection })
     }
     this.emit('master', nodeId)
   }

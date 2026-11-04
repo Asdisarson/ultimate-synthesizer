@@ -33,7 +33,7 @@ export function createSessionBuses(numOut: number): AudioBusSet {
  *   │   ├─ subtractive 999_990_010  reads the engine's private bus, writes the mix (bus 0)
  *   │   ├─ …
  *   │   └─ physical    999_990_016
- *   ├─ usyn-master                  root tail: volume, limiter, meters
+ *   ├─ usyn-master                  root tail: the master section — EQ, compressor, volume, limiter, meters (#89)
  *   ├─ usyn-scope-tap 999_990_100   right after the master, while the window watches (#38)
  *   └─ recorder                     Server.record adds at the root tail, after the master
  *
