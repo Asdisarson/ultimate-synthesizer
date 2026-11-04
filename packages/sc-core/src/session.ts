@@ -27,7 +27,13 @@ import {
   type TaggedOscArg,
 } from './osc/types.js'
 import { type OscSender, OscUdpPort } from './osc/udp.js'
-import { type BlockAllocator, BufnumAllocator, createNodeIdAllocator } from './server/allocators.js'
+import {
+  type AudioBusSet,
+  type BlockAllocator,
+  BufnumAllocator,
+  createNodeIdAllocator,
+} from './server/allocators.js'
+import { createSessionBuses } from './server/layout.js'
 import {
   defaultPortLeaseDir,
   isUdpPortFree,
@@ -266,6 +272,8 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
   #synthDefFailures: readonly SynthDefFailure[] = []
   #resourceDir: string | null = null
   #bufnums = new BufnumAllocator()
+  /** Set in the constructor, once the output channel count is known. */
+  #buses: AudioBusSet
   /**
    * This boot's scsynth: recorded once sclang reports starting it and the
    * session has checked it is in sclang's process group (/usyn/scsynthpid),
@@ -357,6 +365,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     }
     this.sclangPath = findSclang(opts.sclangPath)
     this.numOutputChannels = opts.numOutputChannels ?? 2
+    this.#buses = this.#newBuses()
     this.runDir = opts.runDir ?? join(defaultAppSupportDir(), 'run')
     this.audioDir = opts.audioDir ?? join(defaultAppSupportDir(), 'audio')
     this.recordingsDir = join(this.audioDir, 'recordings')
@@ -420,6 +429,20 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
    */
   get bufnums(): BufnumAllocator {
     return this.#bufnums
+  }
+
+  /**
+   * The buses of the scsynth this session runs now (#87): Node's share of the
+   * audio and control buses, with each engine's private stereo bus reserved
+   * first — the numbers the bootstrap's pass-through nodes read.
+   */
+  get buses(): AudioBusSet {
+    return this.#buses
+  }
+
+  /** A fresh bus set for a new scsynth, from the layout this session boots it with. */
+  #newBuses(): AudioBusSet {
+    return createSessionBuses(this.numOutputChannels)
   }
 
   /** SuperCollider's resource dir (`Platform.resourceDir`) — `sounds/a11wlk01.wav` lives here. */
@@ -1002,8 +1025,9 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     }
     this.#scsynthPid = scsynthPid
     this.#scsynthAdoptedMs = Date.now()
-    // A new scsynth holds no buffers: its bufnums start empty.
+    // A new scsynth holds no buffers: its bufnums start empty, its buses too.
     this.#bufnums = new BufnumAllocator()
+    this.#buses = this.#newBuses()
     this.#masterNodeId = masterNodeId ?? null
     this.#treeEra = 0
     const resourceDir = ready[3]?.value

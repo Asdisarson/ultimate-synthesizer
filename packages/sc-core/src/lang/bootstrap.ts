@@ -1,4 +1,11 @@
-import { ENGINES_GROUP, engineGroupIds } from '../server/layout.js'
+import { ENGINE_BUS_CHANNELS, engineBusFor, MAX_LOGINS } from '../server/allocators.js'
+import {
+  BOOT_INPUT_CHANNELS,
+  ENGINES_GROUP,
+  engineGroupIds,
+  STRIPS_GROUP,
+  stripNodeIds,
+} from '../server/layout.js'
 import { EVAL_REPLY_STATUS, escapeScString } from './eval-protocol.js'
 
 /**
@@ -211,11 +218,24 @@ export function buildBootstrap(params: BootstrapParams): string {
     params.restrictedDir.endsWith('/') ? params.restrictedDir : `${params.restrictedDir}/`,
   )
   const ugenPluginsPath = escapeScString(ugenPluginsPathForSclang(params.ugenPluginsDir))
-  // One /g_new: the parent after group 1 (addAfter = 3), each engine group at its tail (1).
+  // One /g_new: the parent after group 1 (addAfter = 3), each engine group at
+  // its tail (1), then the strips' group right after the parent (#87).
   const treeGroups = [
     `${ENGINES_GROUP}, 3, 1`,
     ...engineGroupIds().map((id) => `${id}, 1, ${ENGINES_GROUP}`),
+    `${STRIPS_GROUP}, 3, ${ENGINES_GROUP}`,
   ].join(', ')
+  // Each engine's private bus into the mix, one node per engine at the strips'
+  // tail, in rail order: the numbers Node sends as every voice's `out`.
+  const layout = { numOut: numOutputChannels, numIn: BOOT_INPUT_CHANNELS }
+  const passThroughs = stripNodeIds()
+    .map(
+      (id, i) =>
+        `  server.sendMsg('/s_new', "usyn-pass", ${id}, 1, ${STRIPS_GROUP}, \\bus, ${engineBusFor(layout, i)});`,
+    )
+    .join('\n')
+  const engineIn = `In.ar(bus, ${ENGINE_BUS_CHANNELS})`
+  const passSignal = numOutputChannels < ENGINE_BUS_CHANNELS ? `Mix(${engineIn})` : engineIn
   return `(
 var nodeAddr = NetAddr("127.0.0.1", ${nodePort});
 var token = "${token}";
@@ -288,6 +308,7 @@ OSCdef(\\usynShutdown, { |msg|
   var era = CmdPeriod.era;
   var server = Server.default;
   server.sendMsg('/g_new', ${treeGroups});
+${passThroughs}
   ~usynMaster = Synth.tail(RootNode(server), "usyn-master", [\\volumeDb, ~usynVolumeDb]);
   server.sync;
   nodeAddr.sendMsg('/usyn/master', token, ~usynMaster.nodeID, era);
@@ -295,8 +316,8 @@ OSCdef(\\usynShutdown, { |msg|
 
 opts = ServerOptions.new;
 opts.numOutputBusChannels = numOut;
-opts.numInputBusChannels = 0;
-opts.maxLogins = 4;
+opts.numInputBusChannels = ${BOOT_INPUT_CHANNELS};
+opts.maxLogins = ${MAX_LOGINS};
 // Additive's 32 partials outgrow the default 64 wire buffers; delay lines need RT memory (KB).
 opts.numWireBufs = 256;
 opts.memSize = 65536;
@@ -390,6 +411,15 @@ s.doWhenBooted({
       sig = Limiter.ar(sig, 0.99);
       SendPeakRMS.kr(sig, 20, 3, '/usyn/meter');
       ReplaceOut.ar(0, sig);
+    }).add;
+    // An engine's private bus into the mix (#87): Out, not ReplaceOut, so the
+    // engines sum on bus 0. It runs after every voice (STRIPS after ENGINES),
+    // so the voices' OffsetOut onsets reach the mix sample-exact. #88's strip
+    // replaces it. An unwritten bus reads as silence: In.ar zeroes data from
+    // the previous block. On a mono output it sums to bus 0: bus 1 is then
+    // sclang's first private bus, never the speakers.
+    SynthDef("usyn-pass", { |bus = 0|
+      Out.ar(0, ${passSignal});
     }).add;
     SynthDef("usyn-test-tone", { |freq = 440, amp = 0.2, gate = 1, pan = 0|
       var env = EnvGen.kr(Env.asr(0.01, 1, 0.3), gate, doneAction: 2);

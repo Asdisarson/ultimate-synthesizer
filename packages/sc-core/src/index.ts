@@ -185,17 +185,35 @@ export {
   wallClockMs,
 } from './perform/scheduler.js'
 export {
+  type AudioBusSet,
   BlockAllocator,
   BUFNUM_BASE,
   BUFNUM_MAX,
   BufnumAllocator,
+  BusAllocator,
+  createAudioBusSet,
   createNodeIdAllocator,
   createVoiceNodeIdAllocator,
+  ENGINE_BUS_CHANNELS,
+  engineBusFor,
   MonotonicAllocator,
   NODE_ID_BASE,
+  nodeAudioBusRange,
+  nodeControlBusRange,
   VOICE_NODE_ID_BASE,
 } from './server/allocators.js'
-export { ENGINES_GROUP, engineGroupId, engineGroupIds, SCOPE_TAP_NODE } from './server/layout.js'
+export {
+  BOOT_INPUT_CHANNELS,
+  createSessionBuses,
+  ENGINES_GROUP,
+  engineGroupId,
+  engineGroupIds,
+  RETURNS_GROUP_RESERVED,
+  SCOPE_TAP_NODE,
+  STRIPS_GROUP,
+  stripNodeId,
+  stripNodeIds,
+} from './server/layout.js'
 export {
   ADD_AFTER,
   ADD_TO_HEAD,

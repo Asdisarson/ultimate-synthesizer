@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OscMessage } from '../osc/types.js'
 import { PerformanceClock } from '../perform/clock.js'
 import { BufnumAllocator, MonotonicAllocator } from '../server/allocators.js'
-import { ENGINES_GROUP } from '../server/layout.js'
+import { createSessionBuses, ENGINES_GROUP } from '../server/layout.js'
 import type { BufferInfo } from '../server/sc-server.js'
 import type { RecordingResult, ScSessionEvents, SessionState } from '../session.js'
 import { TypedEmitter } from '../util/typed-emitter.js'
@@ -31,6 +31,7 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   readonly synthDefFailures = []
   readonly sent: Sent[] = []
   readonly bufnums = new BufnumAllocator()
+  readonly buses = createSessionBuses(2)
 
   sNew(def: string, _nodeId: number, _add: number, _target: number, params = {}): void {
     this.sent.push({ op: '/s_new', def, params: { ...params } })

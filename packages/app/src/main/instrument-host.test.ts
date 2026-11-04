@@ -6,6 +6,7 @@ import {
   type AudioOutput,
   BufnumAllocator,
   type ClockTimers,
+  createSessionBuses,
   EngineStore,
   engineGroupId,
   ntpTimetag,
@@ -46,6 +47,10 @@ import {
 type BufnumsRequired = Omit<RackPort, 'bufnums'> extends RackPort ? 'optional' : 'required'
 const bufnumsRequired: BufnumsRequired = 'required'
 void bufnumsRequired
+/** Likewise its buses (#87): a voice's `out` must be the bus its scsynth's pass-through reads. */
+type BusesRequired = Omit<RackPort, 'buses'> extends RackPort ? 'optional' : 'required'
+const busesRequired: BusesRequired = 'required'
+void busesRequired
 
 class FakeSession extends TypedEmitter<ScSessionEvents> implements HostSession {
   state: SessionState = 'idle'
@@ -59,6 +64,8 @@ class FakeSession extends TypedEmitter<ScSessionEvents> implements HostSession {
   synthDefFailures: readonly SynthDefFailure[] = []
   /** This session's scsynth bufnums (one session, one scsynth). */
   readonly bufnums = new BufnumAllocator()
+  /** Its buses, as ScSession lays them out for a stereo scsynth. */
+  readonly buses = createSessionBuses(2)
   /**
    * The rack's fast path to scsynth; like ScSession, it throws unless ready.
    * scsynth answers each `/s_new` with its `/n_go` (the scope tap polls from then).

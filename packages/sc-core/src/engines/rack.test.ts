@@ -4,8 +4,8 @@ import type { OscMessage } from '../osc/types.js'
 import { ARP_START_LEAD_MS } from '../perform/arp.js'
 import { type ClockTimers, PerformanceClock } from '../perform/clock.js'
 import { MAX_SCHEDULED_BUNDLES } from '../perform/scheduler.js'
-import { BufnumAllocator, MonotonicAllocator } from '../server/allocators.js'
-import { ENGINES_GROUP } from '../server/layout.js'
+import { BufnumAllocator, engineBusFor, MonotonicAllocator } from '../server/allocators.js'
+import { createSessionBuses, ENGINES_GROUP } from '../server/layout.js'
 import { type BufferInfo, nSetMessage, sNewMessage } from '../server/sc-server.js'
 import type { RecordingResult, RecordOptions, ScSessionEvents, SessionState } from '../session.js'
 import { TypedEmitter } from '../util/typed-emitter.js'
@@ -83,6 +83,8 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   readonly buffers: OscMessage[] = []
   /** The session's bufnums for its scsynth: a fresh set for each new scsynth, as the session keeps them. */
   bufnums = new BufnumAllocator()
+  /** The session's buses for its scsynth (stereo out): engine buses 257, 259, … */
+  buses = createSessionBuses(2)
 
   async bufferCommand(msg: OscMessage): Promise<void> {
     this.#assertReady()
@@ -110,7 +112,10 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   }
 
   setState(state: SessionState): void {
-    if (state === 'ready' && this.state !== 'ready') this.bufnums = new BufnumAllocator()
+    if (state === 'ready' && this.state !== 'ready') {
+      this.bufnums = new BufnumAllocator()
+      this.buses = createSessionBuses(2)
+    }
     this.state = state
     this.emit('state', state)
   }
@@ -280,6 +285,7 @@ describe('EngineRack: attach', () => {
           glideFrom: 0,
           bend: 0,
           mod: 0,
+          out: 257, // the engine's private bus (#87)
         },
       },
     ])
@@ -480,6 +486,30 @@ describe('EngineRack: notes', () => {
     const params = port.spawns()[0]?.params ?? {}
     expect(params).toMatchObject({ ...defaultParams(getEngine('fm')), index: 7 })
     expect(params).not.toHaveProperty('cutoff')
+  })
+
+  it('sends every voice to its engine’s private bus, never bus 0 (#87)', () => {
+    const { rack, port } = playing({ synthDefs: ['usyn-subtractive', 'usyn-fm'] })
+    rack.noteOn(60, 100, 'kbd')
+    rack.select('fm')
+    rack.noteOn(62, 100, 'kbd')
+    const outs = port.spawns().map((s) => s.params.out)
+    const layout = { numOut: 2, numIn: 0 }
+    expect(outs).toEqual([
+      engineBusFor(layout, ENGINE_IDS.indexOf('subtractive')),
+      engineBusFor(layout, ENGINE_IDS.indexOf('fm')),
+    ])
+    expect(outs[0]).toBe(257) // the stereo app's first Node bus, after sclang's 2–256
+  })
+
+  it('sets out last: no param, voice control or retune can move a voice off its bus (#87)', () => {
+    const { rack, port } = playing({ synthDefs: ['usyn-subtractive'] })
+    expect(() => rack.setParams({ out: 0 })).toThrow()
+    rack.noteOn(60, 100, 'kbd')
+    rack.mod(0.5)
+    rack.bend(0.2)
+    expect(port.spawns()[0]?.params.out).toBe(257)
+    for (const set of port.sets()) expect(set.params).not.toHaveProperty('out')
   })
 
   it('refuses a note on an engine whose SynthDef is not installed', () => {

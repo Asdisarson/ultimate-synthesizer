@@ -54,6 +54,15 @@ Where things are:
   frees every block it holds. README, Architecture notes.
 - **Engine nodes go in the constant groups of `server/layout.ts`** (ENGINES 999_990_000, one
   child per engine), with ids from `allocators.ts`. Voice ids are never reused.
+- **A voice writes its engine's private bus, never bus 0** (#87). The rack sets `out` last in
+  `#spawnParams` and never retunes it. Each engine's node in STRIPS 999_990_008 (right after
+  ENGINES, ids 999_990_010…016, built by `~usynSpawnTree`) reads that bus into the mix, a
+  pass-through `usyn-pass` until the channel strips (#88) replace it in place. A node that
+  must hear every voice goes in STRIPS or later, never at an engine group's tail (voices are
+  added there). Node's buses come from `BusAllocator` only, in the range
+  `nodeAudioBusRange` derives from the boot's outputs, inputs and `maxLogins` (sclang, client
+  0, owns the first share); the engine buses are reserved first (`createSessionBuses`), the
+  same numbers the bootstrap writes. Never hard-code a bus.
 - **Sustain is per source** (`engines/voice-manager.ts`, #29): a note-off sustains while
   any source's pedal is down. MIDI's CC64 is the `midi` pedal, a WS `sustain` without a source
   is `mcp` (`main/control-server.ts`), any other call without one is the default pedal. A new

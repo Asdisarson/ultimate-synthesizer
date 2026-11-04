@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { ENGINES_GROUP, engineGroupIds } from '../server/layout.js'
+import { ENGINE_IDS } from '../engines/catalog.js'
+import { engineBusFor, MAX_LOGINS } from '../server/allocators.js'
+import {
+  BOOT_INPUT_CHANNELS,
+  ENGINES_GROUP,
+  engineGroupIds,
+  STRIPS_GROUP,
+  stripNodeIds,
+} from '../server/layout.js'
 import { buildBootstrap, buildDeviceBlock, buildSclangConf } from './bootstrap.js'
 import { EVAL_REPLY_STATUS, escapeScString } from './eval-protocol.js'
 
@@ -136,8 +144,56 @@ describe('buildBootstrap', () => {
       .map((id) => `, ${id}, 1, ${ENGINES_GROUP}`)
       .join('')
     expect(sclangFunction(code, '~usynSpawnTree')).toContain(
-      `server.sendMsg('/g_new', ${ENGINES_GROUP}, 3, 1${children});`,
+      `server.sendMsg('/g_new', ${ENGINES_GROUP}, 3, 1${children}, ${STRIPS_GROUP}, 3, ${ENGINES_GROUP});`,
     )
+  })
+
+  it('routes each engine’s private bus to the mix through a pass-through node in the strips group, in rail order (#87)', () => {
+    const tree = sclangFunction(code, '~usynSpawnTree')
+    const nodes = stripNodeIds()
+    ENGINE_IDS.forEach((_, i) => {
+      const bus = engineBusFor({ numOut: 2, numIn: BOOT_INPUT_CHANNELS }, i)
+      expect(tree).toContain(
+        `server.sendMsg('/s_new', "usyn-pass", ${nodes[i]}, 1, ${STRIPS_GROUP}, \\bus, ${bus});`,
+      )
+    })
+    const order = stripNodeIds().map((id) => tree.indexOf(`"usyn-pass", ${id},`))
+    expect(order).toEqual([...order].sort((a, b) => a - b))
+    // The pass-throughs exist before /usyn/master says the tree is built.
+    expect(Math.max(...order)).toBeLessThan(tree.indexOf('server.sync;'))
+    expect(tree.indexOf("server.sendMsg('/g_new'")).toBeLessThan(Math.min(...order))
+  })
+
+  it('passes an engine bus to bus 0 with Out (summing the engines), never ReplaceOut (#87)', () => {
+    const def = code.slice(
+      code.indexOf('SynthDef("usyn-pass"'),
+      code.indexOf('}).add;', code.indexOf('SynthDef("usyn-pass"')),
+    )
+    expect(def).toContain('|bus = 0|')
+    expect(def).toContain('Out.ar(0, In.ar(bus, 2))')
+    expect(def).not.toContain('ReplaceOut')
+    expect(code.indexOf('SynthDef("usyn-pass"')).toBeLessThan(code.indexOf('~usynSpawnTree.value;'))
+  })
+
+  it('on a mono output, sums the engine bus to bus 0 and never writes bus 1 (sclang’s first private bus) (#87 review)', () => {
+    const mono = buildBootstrap({
+      nodePort: 50123,
+      scsynthPort: 57117,
+      numOutputChannels: 1,
+      token: 't',
+      evalFilePath: '/tmp/e.scd',
+      restrictedDir: '/tmp/a',
+      ugenPluginsDir: '/Applications/SuperCollider.app/Contents/Resources/plugins',
+      outputDevice: null,
+    })
+    const start = mono.indexOf('SynthDef("usyn-pass"')
+    const def = mono.slice(start, mono.indexOf('}).add;', start))
+    expect(def).toContain('Out.ar(0, Mix(In.ar(bus, 2)))')
+  })
+
+  it('boots with the input and login counts Node derives its bus range from (#87)', () => {
+    expect(code).toContain(`opts.numInputBusChannels = ${BOOT_INPUT_CHANNELS};`)
+    expect(code).toContain(`opts.maxLogins = ${MAX_LOGINS};`)
   })
 
   it('reports the tree only after scsynth has it: groups, master at the root tail, sync, /usyn/master', () => {

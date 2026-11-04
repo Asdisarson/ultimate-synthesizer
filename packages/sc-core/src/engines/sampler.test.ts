@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { sineWav } from '../audio/wav.js'
 import type { OscMessage } from '../osc/types.js'
 import { BufnumAllocator, MonotonicAllocator } from '../server/allocators.js'
-import { engineGroupId } from '../server/layout.js'
+import { createSessionBuses, engineGroupId } from '../server/layout.js'
 import type { BufferInfo } from '../server/sc-server.js'
 import type { RecordingResult, ScSessionEvents, SessionState } from '../session.js'
 import { TypedEmitter } from '../util/typed-emitter.js'
@@ -80,6 +80,8 @@ class SamplePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   answer: (msg: OscMessage) => Promise<void> = async (msg) => this.scsynth(msg)
   /** This scsynth's bufnums, as the session keeps them: a fresh set for each new scsynth. */
   bufnums = new BufnumAllocator()
+  /** Its buses, likewise fresh for each new scsynth. */
+  buses = createSessionBuses(2)
 
   constructor(
     readonly audioDir: string,
@@ -123,7 +125,10 @@ class SamplePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   }
 
   setState(state: SessionState): void {
-    if (state === 'ready' && this.state !== 'ready') this.bufnums = new BufnumAllocator()
+    if (state === 'ready' && this.state !== 'ready') {
+      this.bufnums = new BufnumAllocator()
+      this.buses = createSessionBuses(2)
+    }
     this.state = state
     this.emit('state', state)
   }

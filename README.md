@@ -475,12 +475,17 @@ with the real, built MCP server (`scripts/app-smoke-mcp.mjs`).
   │   ├─ subtractive 999_990_001   one child group per engine, in rail order
   │   ├─ …
   │   └─ physical    999_990_007
+  ├─ STRIPS 999_990_008            after ENGINES: one node per engine (#87); 009 kept for the returns
+  │   ├─ subtractive 999_990_010   reads its engine's private bus, writes the mix (bus 0)
+  │   ├─ …
+  │   └─ physical    999_990_016
   ├─ usyn-master                   root tail: volume, Limiter (0.99), SendPeakRMS meters
   ├─ usyn-scope-tap 999_990_100    after the master, only while the window watches (#38)
   └─ recorder                      Server.record adds it at the root tail, after the master
   ```
 
-  So every voice runs before the master, and recordings carry the post-limiter mix. Voices
+  So every voice runs before the strips and the master, and recordings carry the
+  post-limiter mix. Each voice writes its engine's private bus, never bus 0. Voices
   are `/s_new`'d into their engine's group, and `/n_set` on the group retunes every voice.
   The scope tap (`sc-core/src/server/scope-tap.ts`) counts as placed only once its own `/n_go`
   comes, and as gone on any `/n_end` for its id (CmdPeriod, or its own `/n_free`). A

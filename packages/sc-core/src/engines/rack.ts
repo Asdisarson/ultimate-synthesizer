@@ -4,7 +4,7 @@ import { Arpeggiator } from '../perform/arp.js'
 import { type Clock, type ClockTimers, PerformanceClock } from '../perform/clock.js'
 import { Scheduler } from '../perform/scheduler.js'
 import { type PerformState, performParamsSchema } from '../protocol/control.js'
-import { BufnumAllocator } from '../server/allocators.js'
+import { type AudioBusSet, BufnumAllocator } from '../server/allocators.js'
 import { engineGroupId } from '../server/layout.js'
 import { ADD_TO_TAIL, type BufferInfo, nSetMessage, sNewMessage } from '../server/sc-server.js'
 import type { RecordingResult, RecordOptions, ScSessionEvents, SessionState } from '../session.js'
@@ -154,6 +154,12 @@ export interface RackPort {
    * (#33 review, L5): a port without them would leave the rack its own set.
    */
   readonly bufnums: BufnumAllocator
+  /**
+   * The buses of the scsynth running now, kept by the session (one set per
+   * scsynth): engine i's voices write `engineBuses[i]`, the bus the
+   * bootstrap's pass-through node for that engine reads (#87).
+   */
+  readonly buses: AudioBusSet
 }
 
 export interface InstallContext {
@@ -430,6 +436,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   #installerStatus = new Map<EngineInstaller, InstallerStatus>()
   #voiceControls = new Map<EngineId, Readonly<Record<string, number>>>()
   #bufnums = new BufnumAllocator()
+  /** This generation's engine buses (the session's for its scsynth), in ENGINE_IDS order. */
+  #engineBuses: readonly number[] = []
   /** The live generation's installs; aborted the moment it ends. */
   #installs = new AbortController()
   #coalescers = new Map<EngineId, ParamCoalescer>()
@@ -1218,7 +1226,9 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
 
   /**
    * A new voice's controls: the engine's current params, its voice controls,
-   * pitch, amp, glide (from `glideFrom`'s pitch; 0 = from its own) and the wheels.
+   * pitch, amp, glide (from `glideFrom`'s pitch; 0 = from its own), the wheels,
+   * and — last, so nothing above can override it — `out`, the engine's private
+   * bus (#87). `out` is set only here: a retune never moves a voice's bus.
    */
   #spawnParams(
     engine: EngineId,
@@ -1236,7 +1246,15 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       glideFrom: glideFrom === undefined ? 0 : midiToFreq(glideFrom),
       bend: this.#bend,
       mod: this.#mod,
+      out: this.#engineBus(engine),
     }
+  }
+
+  /** Engine's private bus on this generation's scsynth. */
+  #engineBus(engine: EngineId): number {
+    const bus = this.#engineBuses[ENGINE_IDS.indexOf(engine)]
+    if (bus === undefined) throw new Error(`no engine bus for ${engine} on this scsynth`)
+    return bus
   }
 
   /** `/n_set` the engine group (coalesced to ≤ 60 Hz) — every voice in it retunes. */
@@ -1322,6 +1340,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     // generation keeps its own. The view is of the session's set for this
     // scsynth, so bufnums another rack left occupied (frees unconfirmed) stay taken.
     this.#bufnums = port.bufnums.view()
+    this.#engineBuses = port.buses.engineBuses
     this.#installs = new AbortController()
     this.#voiceControls.clear()
     this.#defFailures = new Map(port.synthDefFailures.map(({ def, error }) => [def, error]))
