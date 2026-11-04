@@ -230,8 +230,8 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   #attempt: BootAttempt | null = null
   #postBuffer = new PostBuffer()
   #masterVolumeDb = 0
-  /** The master section (#89): global, kept across boots like the volume. */
-  #masterSection: MasterSection = DEFAULT_MASTER_SECTION
+  /** The master section (#89): global, kept across boots like the volume, and in the store's mix (#94). */
+  #masterSection: MasterSection
   #lastEval: string | null = null
   #disposed = false
   readonly #rack: EngineRack
@@ -271,6 +271,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     super()
     const { runDir, audioDir } = opts
     this.#store = opts.store ?? null
+    this.#masterSection = opts.store?.mix().master ?? DEFAULT_MASTER_SECTION
     this.#openNotice = opts.storage ?? null
     // The tempo and clock source are global and kept in state.json (#57, 50.5):
     // a clock the host makes starts there, and the rack writes changes back.
@@ -548,6 +549,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   setMasterSection(patch: MasterPatch): MasterSection {
     const change = masterPatchSchema.parse(patch)
     this.#masterSection = applyMasterPatch(this.#masterSection, change)
+    this.#store?.setMasterSection(this.#masterSection)
     this.#session?.setMasterSection(change)
     this.#attempt?.pending?.setMasterSection(change)
     return this.#masterSection

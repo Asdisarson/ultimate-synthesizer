@@ -194,7 +194,8 @@ in `settings.json`. Inputs can be plugged in and out while the app runs.
   the knob — it takes over once it reaches or crosses the knob's value, and again after the
   knob was moved by anything else. The mod wheel (CC1), the pedal (CC64) and the channel-mode
   messages can't be learned. A learned controller on a modulated param moves the modulation's
-  base, like the knob would. Mappings are not saved yet (that is #94).
+  base, like the knob would. Mappings are saved with the mix in `state.json` (#94), never in
+  a preset.
 - **No SysEx, ever.** Electron grants the app's own page `midi` and no other permission, never
   `midiSysex` (`packages/app/src/main/permissions.ts`). Main starts Chromium with
   `--disable-features=BlockMidiByDefault`. With that feature on (it is in Electron 44), every
@@ -327,8 +328,8 @@ ephemeral control port (`packages/app/src/main/app-paths.ts`, `packages/mcp/src/
 
 | Path | What |
 |---|---|
-| `state.json` | the active engine, each engine's last params, preset, sample and performance block, and the global clock (`bpm`, `source`) and `transpose`. Shared by the app and headless MCP (`packages/sc-core/src/engines/store.ts`) |
-| `presets.json` | user presets, each with its performance block. Factory presets live in the catalog, never on disk |
+| `state.json` | the active engine, each engine's last params, preset, sample, performance block and effects block (its channel strip's inserts and sends, and the assignments onto the engine, #94), the global clock (`bpm`, `source`) and `transpose`, and the mix (`mix`: the strips' level, pan, mute and solo, the returns, the master section, the modulators, macro knobs and the assignments onto a strip's level or pan, and the MIDI learn mappings). Each block and each part of the mix is written only off its defaults. Shared by the app and headless MCP (`packages/sc-core/src/engines/store.ts`) |
+| `presets.json` | user presets, each with its performance block and its effects block. Loading a preset restores its processing and never moves the mix; an effect change marks it dirty. Factory presets live in the catalog, never on disk (a few carry an effects block: Warm Pad, Bell, Morph Pad, Shimmer Choir, Nylon Pluck) |
 | `settings.json` | app only: `autoBoot`, `midiInput`, `qwertyOctave`, `audioOutput` (`packages/app/src/main/settings-store.ts`) |
 | `run/` | the app's run dir: `control.json` (the lockfile, with the WS port and token), `session.lock`, `pids.json`, `bootstrap.scd`, `eval.scd`, `sclang_conf.yaml`, `sclang-home/` |
 | `run-mcp-<pid>/` | each headless MCP server's own run dir (#40). At startup an MCP server deletes the run dirs of MCP servers that are gone, after stopping the SC each one left running (`packages/mcp/src/run-dirs.ts`) |

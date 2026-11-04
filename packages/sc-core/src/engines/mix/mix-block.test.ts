@@ -1,0 +1,200 @@
+import { describe, expect, it } from 'vitest'
+import { ENGINE_IDS } from '../catalog.js'
+import { DEFAULT_MASTER_SECTION } from './master.js'
+import {
+  DEFAULT_MIX,
+  DEFAULT_MIX_STRIP,
+  isDefaultMixPart,
+  MIX_PARTS,
+  mixStripOf,
+  normalizeMidiMappings,
+  normalizeMix,
+  normalizeStoredModulation,
+  storedModulationOf,
+} from './mix-block.js'
+import { DEFAULT_MODULATION } from './modulation.js'
+import { DEFAULT_RETURNS } from './returns.js'
+import { DEFAULT_STRIP } from './strip.js'
+
+describe('normalizeMix (#94)', () => {
+  it('nothing, or junk, is the default mix, and every part of it reads as default', () => {
+    expect(normalizeMix(undefined)).toEqual(DEFAULT_MIX)
+    expect(normalizeMix([])).toEqual(DEFAULT_MIX)
+    expect(
+      normalizeMix({ strips: 1, returns: 'x', master: null, modulation: [], midi: {} }),
+    ).toEqual(DEFAULT_MIX)
+    for (const part of MIX_PARTS) expect(isDefaultMixPart(DEFAULT_MIX, part)).toBe(true)
+  })
+
+  it('strips: each engine’s on its own, clamped, with the rest at the defaults', () => {
+    const mix = normalizeMix({
+      strips: {
+        fm: { levelDb: -120, pan: 0.5, mute: true, solo: 'yes' },
+        granular: { solo: true },
+        bogus: { levelDb: -6 },
+      },
+    })
+    expect(mix.strips.fm).toEqual({ levelDb: -90, pan: 0.5, mute: true, solo: false })
+    expect(mix.strips.granular).toEqual({ ...DEFAULT_MIX_STRIP, solo: true })
+    expect(mix.strips.subtractive).toEqual(DEFAULT_MIX_STRIP)
+    expect(Object.keys(mix.strips)).toEqual([...ENGINE_IDS])
+    expect(isDefaultMixPart(mix, 'strips')).toBe(false)
+    expect(isDefaultMixPart(mix, 'returns')).toBe(true)
+  })
+
+  it('returns: types and divisions must be known, numbers are clamped', () => {
+    const mix = normalizeMix({
+      returns: {
+        reverb: { type: 'plate', size: 2, levelDb: -3 },
+        delay: { division: '1/7', feedback: 5, pingPong: true, dampHz: 10 },
+      },
+    })
+    expect(mix.returns.reverb).toEqual({ ...DEFAULT_RETURNS.reverb, size: 1, levelDb: -3 })
+    expect(mix.returns.delay).toEqual({
+      ...DEFAULT_RETURNS.delay,
+      feedback: 0.9,
+      pingPong: true,
+      dampHz: 200,
+    })
+    expect(
+      normalizeMix({ returns: { reverb: { type: 'gverb' }, delay: { division: '1/4' } } }).returns,
+    ).toEqual({
+      reverb: { ...DEFAULT_RETURNS.reverb, type: 'gverb' },
+      delay: { ...DEFAULT_RETURNS.delay, division: '1/4' },
+    })
+  })
+
+  it('master: each field clamped into its range', () => {
+    const mix = normalizeMix({ master: { highDb: -40, compRatio: 4, lowHz: 'x' } })
+    expect(mix.master).toEqual({ ...DEFAULT_MASTER_SECTION, highDb: -15, compRatio: 4 })
+    expect(isDefaultMixPart(mix, 'master')).toBe(false)
+  })
+
+  it('modulation: four LFOs and eight macros whatever the file holds, a follower on a known engine', () => {
+    const modulation = normalizeStoredModulation({
+      lfos: [{ shape: 'square', rateHz: 100, sync: '1/4' }, { sync: '1/9' }],
+      follower: { engine: 'nope', attackMs: 0, releaseMs: 10_000 },
+      macros: [2, -1, 0.5],
+    })
+    expect(modulation.lfos).toEqual([
+      { shape: 'square', rateHz: 20, sync: '1/4' },
+      { shape: 'sine', rateHz: 1, sync: null },
+      DEFAULT_MODULATION.lfos[2],
+      DEFAULT_MODULATION.lfos[3],
+    ])
+    expect(modulation.follower).toEqual({ engine: 'subtractive', attackMs: 0.1, releaseMs: 5000 })
+    expect(modulation.macros).toEqual([1, 0, 0.5, 0, 0, 0, 0, 0])
+  })
+
+  it('modulation: keeps only the assignments onto a strip’s level or pan, one per target', () => {
+    const level = { kind: 'strip', engine: 'fm', control: 'levelDb' }
+    const modulation = normalizeStoredModulation({
+      assignments: [
+        { source: { kind: 'macro', index: 0 }, target: level, depth: 0.5 },
+        { source: { kind: 'macro', index: 1 }, target: level, depth: 0.2 },
+        {
+          source: { kind: 'lfo', index: 0 },
+          target: { kind: 'strip', engine: 'fm', control: 'pan' },
+          depth: -3,
+        },
+        {
+          source: { kind: 'lfo', index: 0 },
+          target: { kind: 'strip', engine: 'fm', control: 'sendReverb' }, // the preset's
+          depth: 0.5,
+        },
+        {
+          source: { kind: 'lfo', index: 0 },
+          target: { kind: 'param', engine: 'fm', param: 'index' }, // the preset's
+          depth: 0.5,
+        },
+        null,
+      ],
+    })
+    expect(modulation.assignments).toEqual([
+      { source: { kind: 'macro', index: 0 }, target: level, depth: 0.5 },
+      {
+        source: { kind: 'lfo', index: 0 },
+        target: { kind: 'strip', engine: 'fm', control: 'pan' },
+        depth: -1,
+      },
+    ])
+  })
+
+  it('midi: keeps the mappings the schema accepts whose knob exists, one per controller and per knob', () => {
+    const cutoff = { kind: 'param', engine: 'subtractive', param: 'cutoff' }
+    const mappings = normalizeMidiMappings([
+      { channel: 1, controller: 74, target: cutoff },
+      { channel: 1, controller: 74, target: { kind: 'macro', index: 0 } }, // the controller again
+      { channel: 2, controller: 74, target: cutoff }, // the knob again
+      { channel: 1, controller: 64, target: { kind: 'macro', index: 1 } }, // the pedal
+      { channel: 17, controller: 7, target: { kind: 'macro', index: 1 } },
+      { channel: 1, controller: 7, target: { kind: 'param', engine: 'physical', param: 'model' } }, // a choice
+      {
+        channel: 1,
+        controller: 8,
+        target: { kind: 'param', engine: 'additive', param: 'partials' },
+      }, // whole: a knob
+      { channel: 1, controller: 9, target: { kind: 'param', engine: 'fm', param: 'nope' } },
+      {
+        channel: 1,
+        controller: 10,
+        target: { kind: 'insert', engine: 'fm', slot: 2, param: 'mix' },
+      }, // dormant
+      { channel: 1, controller: 11, target: { kind: 'strip', engine: 'fm', control: 'pan' } },
+      'junk',
+    ])
+    expect(mappings).toEqual([
+      { channel: 1, controller: 74, target: cutoff },
+      {
+        channel: 1,
+        controller: 8,
+        target: { kind: 'param', engine: 'additive', param: 'partials' },
+      },
+      {
+        channel: 1,
+        controller: 10,
+        target: { kind: 'insert', engine: 'fm', slot: 2, param: 'mix' },
+      },
+      { channel: 1, controller: 11, target: { kind: 'strip', engine: 'fm', control: 'pan' } },
+    ])
+    expect(isDefaultMixPart({ ...DEFAULT_MIX, midi: mappings }, 'midi')).toBe(false)
+  })
+})
+
+describe('what the rack hands the mix', () => {
+  it('mixStripOf leaves the sends to the preset', () => {
+    expect(mixStripOf({ ...DEFAULT_STRIP, levelDb: -6, sendReverb: 0.5 })).toEqual({
+      ...DEFAULT_MIX_STRIP,
+      levelDb: -6,
+    })
+  })
+
+  it('storedModulationOf keeps the sources and the global assignments, without ids', () => {
+    const stored = storedModulationOf({
+      ...DEFAULT_MODULATION,
+      macros: [0.5, 0, 0, 0, 0, 0, 0, 0],
+      assignments: [
+        {
+          id: 'a1',
+          source: { kind: 'macro', index: 0 },
+          target: { kind: 'strip', engine: 'fm', control: 'levelDb' },
+          depth: 0.5,
+        },
+        {
+          id: 'a2',
+          source: { kind: 'macro', index: 0 },
+          target: { kind: 'param', engine: 'fm', param: 'index' },
+          depth: 0.5,
+        },
+      ],
+    })
+    expect(stored.macros[0]).toBe(0.5)
+    expect(stored.assignments).toEqual([
+      {
+        source: { kind: 'macro', index: 0 },
+        target: { kind: 'strip', engine: 'fm', control: 'levelDb' },
+        depth: 0.5,
+      },
+    ])
+  })
+})

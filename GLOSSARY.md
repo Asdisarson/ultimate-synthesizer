@@ -131,3 +131,11 @@ _Avoid_: Route, mapping, modulation slot
 **MIDI learn mapping**:
 A link from one controller on one MIDI channel to one knob, kept with the hardware setup rather than with any preset.
 _Avoid_: Assignment, MIDI map, CC binding
+
+**Effects block**:
+The part of a preset that carries the engine's processing: its channel strip's inserts, its send amounts and the assignments onto the engine. Loading a preset restores it; changing it makes the preset dirty.
+_Avoid_: FX preset, effects preset, chain
+
+**Mix**:
+The global state every preset plays into: each channel strip's level, pan, mute and solo, the returns, the master section, the modulators, the macro knobs, the assignments onto a strip's level or pan, and the MIDI learn mappings. Loading a preset never moves it.
+_Avoid_: Mixer state, session, global preset

@@ -96,11 +96,25 @@ export const lfoPatchSchema = z
   .strict()
 export type LfoPatch = z.infer<typeof lfoPatchSchema>
 
+/** The follower's attack and release ranges, ms. */
+export const FOLLOWER_RANGES = {
+  attackMs: [0.1, 500],
+  releaseMs: [1, 5000],
+} as const satisfies Record<string, readonly [number, number]>
+
 export const followerPatchSchema = z
   .object({
     engine: engineSchema.exactOptional(),
-    attackMs: z.number().min(0.1).max(500).exactOptional(),
-    releaseMs: z.number().min(1).max(5000).exactOptional(),
+    attackMs: z
+      .number()
+      .min(FOLLOWER_RANGES.attackMs[0])
+      .max(FOLLOWER_RANGES.attackMs[1])
+      .exactOptional(),
+    releaseMs: z
+      .number()
+      .min(FOLLOWER_RANGES.releaseMs[0])
+      .max(FOLLOWER_RANGES.releaseMs[1])
+      .exactOptional(),
   })
   .strict()
 export type FollowerPatch = z.infer<typeof followerPatchSchema>

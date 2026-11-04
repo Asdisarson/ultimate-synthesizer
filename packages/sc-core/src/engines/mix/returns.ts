@@ -60,24 +60,40 @@ export const DEFAULT_RETURNS: Returns = {
 
 const level = z.number().min(RETURN_LEVEL_MIN_DB).max(RETURN_LEVEL_MAX_DB).exactOptional()
 
+/** The reverb's size and damping ranges. */
+export const REVERB_RANGES = {
+  size: [0, 1],
+  damp: [0, 1],
+} as const satisfies Record<string, readonly [number, number]>
+
 /** A change to the reverb return: omit a field to keep it (one sent as `undefined` is refused). */
 export const reverbPatchSchema = z
   .object({
     type: z.enum(REVERB_TYPES).exactOptional(),
-    size: z.number().min(0).max(1).exactOptional(),
-    damp: z.number().min(0).max(1).exactOptional(),
+    size: z.number().min(REVERB_RANGES.size[0]).max(REVERB_RANGES.size[1]).exactOptional(),
+    damp: z.number().min(REVERB_RANGES.damp[0]).max(REVERB_RANGES.damp[1]).exactOptional(),
     levelDb: level,
   })
   .strict()
 export type ReverbPatch = z.infer<typeof reverbPatchSchema>
 
+/** The delay's feedback and damping ranges. */
+export const DELAY_RANGES = {
+  feedback: [0, 0.9],
+  dampHz: [200, 18000],
+} as const satisfies Record<string, readonly [number, number]>
+
 /** A change to the delay return. */
 export const delayPatchSchema = z
   .object({
     division: z.custom<Division>(isDivision, 'not a division').exactOptional(),
-    feedback: z.number().min(0).max(0.9).exactOptional(),
+    feedback: z
+      .number()
+      .min(DELAY_RANGES.feedback[0])
+      .max(DELAY_RANGES.feedback[1])
+      .exactOptional(),
     pingPong: z.boolean().exactOptional(),
-    dampHz: z.number().min(200).max(18000).exactOptional(),
+    dampHz: z.number().min(DELAY_RANGES.dampHz[0]).max(DELAY_RANGES.dampHz[1]).exactOptional(),
     levelDb: level,
   })
   .strict()

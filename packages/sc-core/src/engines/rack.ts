@@ -41,8 +41,15 @@ import {
 } from './commands.js'
 import { InsertChains } from './inserts.js'
 import { type ControlChangeOutcome, MidiLearn } from './midi-learn.js'
+import {
+  type EffectsBlock,
+  isGlobalTarget,
+  isPresetTarget,
+  storedAssignment,
+} from './mix/effects-block.js'
 import type { Insert, InsertPatch } from './mix/inserts.js'
 import type { LearnTarget, MidiLearnState } from './mix/midi-learn.js'
+import { mixStripOf, storedModulationOf } from './mix/mix-block.js'
 import type {
   Assignment,
   AssignmentRequest,
@@ -498,6 +505,11 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   /** The modulation (#92): sources, assignments and the maps that bind targets to them. */
   readonly #modulation: Modulation
   readonly #midiLearn: MidiLearn
+  /**
+   * The holders are being set from the store (#94: the restore at construction,
+   * a preset's block on load): the store already holds it, so nothing is written back.
+   */
+  #restoring = false
   /** Everything of ours a tree holds (inserts, returns, modulation): rebuilt with it, gone with it. */
   readonly #treeNodes: { spawnAll(): void; treeGone(): void; forget(): void }[]
   #unsubscribeBeat: (() => void) | null = null
@@ -529,6 +541,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       port: () => this.#readyPort(),
       bus: (engine) => this.#engineBus(engine),
       onSpawn: (engine, slot, node) => this.#modulation.insertSpawned(engine, slot, node),
+      onRetype: (engine, slot) => this.#modulation.insertRetyped(engine, slot),
       mapped: (engine, slot) => this.#modulation.mappedInsertParams(engine, slot),
       onBase: (engine, slot, param, value) =>
         this.#modulation.baseChanged({ kind: 'insert', engine, slot, param }, value),
@@ -553,6 +566,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       apply: (target, value) => this.#moveKnob(target, value),
       insertType: (engine, slot) => this.#inserts.slots(engine)[slot]?.type ?? null,
     })
+    this.#restore()
     // The delay return follows the tempo (#91): its time is re-sent on every change.
     this.#unsubscribeTempo = this.#clock.onChange((state) => {
       this.#returns.setTempo(state.bpm)
@@ -866,6 +880,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         const before = this.#store.performance(engine)
         this.#store.loadPreset(engine, cmd.name)
         this.#takeStoredParams(engine)
+        this.#takeStoredEffects(engine)
         this.#performanceChanged(engine, before)
         await this.#loadPresetSample(engine, previousSample, cmd.name)
         break
@@ -874,6 +889,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         const before = this.#store.performance(engine)
         this.#store.loadInit(engine)
         this.#takeStoredParams(engine)
+        this.#takeStoredEffects(engine)
         this.#performanceChanged(engine, before)
         break
       }
@@ -1150,8 +1166,157 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       const target = { kind: 'strip', engine, control } as ModTarget
       if (this.#modulation.isMapped(target)) this.#modulation.baseChanged(target, value)
     }
+    // The sends are the engine's preset's, the rest the mix's (#94).
+    if (change.sendReverb !== undefined || change.sendDelay !== undefined) this.#syncEffects(engine)
+    if (
+      Object.keys(change).some((control) => control !== 'sendReverb' && control !== 'sendDelay')
+    ) {
+      this.#syncStrip(engine)
+    }
     this.#stateEvents.request()
     return this.#strips[engine]
+  }
+
+  // ---- the store (#94): the mix and each engine's effects block
+
+  /**
+   * Start from the store: the mix (the strips, the returns, the modulators,
+   * the macro knobs, the global assignments, the MIDI mappings) and each
+   * engine's effects block (its inserts, sends and assignments), into the
+   * holders — no tree yet, so nothing is sent, and nothing is written back.
+   * An assignment or a mapping the holders refuse is logged and left out.
+   */
+  #restore(): void {
+    const mix = this.#store.mix()
+    // Each step on its own: what a holder refuses is logged and left at its
+    // default, never a rack that fails to construct over a stored value.
+    const restore = (what: string, step: () => void): void => {
+      try {
+        step()
+      } catch (err) {
+        console.error(`[usyn] could not restore ${what}: ${errorText(err)}`)
+      }
+    }
+    this.#restoring = true
+    try {
+      this.#strips = Object.fromEntries(
+        ENGINE_IDS.map((engine) => {
+          const { sends } = this.#store.effects(engine)
+          return [
+            engine,
+            { ...mix.strips[engine], sendReverb: sends.reverb, sendDelay: sends.delay },
+          ]
+        }),
+      ) as Record<EngineId, StripState>
+      for (const engine of ENGINE_IDS) {
+        this.#store.effects(engine).inserts.forEach((insert, slot) => {
+          if (insert) {
+            restore(`${engine}'s insert ${slot + 1}`, () => this.#inserts.set(engine, slot, insert))
+          }
+        })
+      }
+      restore('the reverb', () => this.#returns.setReverb(mix.returns.reverb))
+      restore('the delay', () => this.#returns.setDelay(mix.returns.delay))
+      mix.modulation.lfos.forEach((lfo, index) => {
+        restore(`LFO ${index + 1}`, () => this.#modulation.setLfo(index, lfo))
+      })
+      restore('the follower', () => this.#modulation.setFollower(mix.modulation.follower))
+      mix.modulation.macros.forEach((value, index) => {
+        restore(`macro ${index + 1}`, () => this.#modulation.setMacro(index, value))
+      })
+      for (const request of mix.modulation.assignments) this.#assignStored(request)
+      for (const engine of ENGINE_IDS) {
+        for (const request of this.#store.effects(engine).assignments) this.#assignStored(request)
+      }
+      restore('the MIDI mappings', () => this.#midiLearn.load(mix.midi))
+    } finally {
+      this.#restoring = false
+    }
+  }
+
+  /** An assignment from a stored block: the store's load vouched for it, so a refusal is logged, never thrown. */
+  #assignStored(request: AssignmentRequest): void {
+    try {
+      this.#modulation.assign(request)
+    } catch (err) {
+      console.error(`[usyn] could not restore an assignment: ${errorText(err)}`)
+    }
+  }
+
+  /**
+   * The engine's effects block replaced from the store (a preset load, Init):
+   * the assignments onto the engine go, its inserts and sends follow the
+   * block, and the block's assignments come in — through the holders, so a
+   * live tree hears it. The mix never moves. What the holders took is written
+   * back last: the block, less anything they refused.
+   */
+  #takeStoredEffects(engine: EngineId): void {
+    const block = this.#store.effects(engine)
+    this.#restoring = true
+    try {
+      for (const assignment of this.#modulation.state().assignments) {
+        if (isPresetTarget(engine, assignment.target)) this.#modulation.unassign(assignment.id)
+      }
+      block.inserts.forEach((insert, slot) => {
+        try {
+          if (insert) this.#inserts.set(engine, slot, insert)
+          else if (this.#inserts.slots(engine)[slot]) this.#inserts.clear(engine, slot)
+        } catch (err) {
+          console.error(`[usyn] could not load the preset's insert ${slot + 1}: ${errorText(err)}`)
+          // Never the insert from before: the slot is emptied, and the block
+          // written back below says so (the preset shows dirty).
+          if (this.#inserts.slots(engine)[slot]) this.#inserts.clear(engine, slot)
+        }
+      })
+      this.setStrip(engine, { sendReverb: block.sends.reverb, sendDelay: block.sends.delay })
+      for (const request of block.assignments) this.#assignStored(request)
+    } finally {
+      this.#restoring = false
+    }
+    this.#syncEffects(engine)
+  }
+
+  #effectsOf(engine: EngineId): EffectsBlock {
+    const strip = this.#strips[engine]
+    return {
+      inserts: this.#inserts.slots(engine),
+      sends: { reverb: strip.sendReverb, delay: strip.sendDelay },
+      assignments: this.#modulation
+        .state()
+        .assignments.filter((assignment) => isPresetTarget(engine, assignment.target))
+        .map(storedAssignment),
+    }
+  }
+
+  /** The engine's effects block into the store: a change in its processing marks its preset dirty. */
+  #syncEffects(engine: EngineId): void {
+    if (this.#restoring) return
+    this.#store.setEffects(engine, this.#effectsOf(engine))
+  }
+
+  #syncStrip(engine: EngineId): void {
+    if (this.#restoring) return
+    this.#store.setMixStrip(engine, mixStripOf(this.#strips[engine]))
+  }
+
+  #syncReturns(): void {
+    if (this.#restoring) return
+    this.#store.setReturns(this.#returns.state())
+  }
+
+  #syncModulation(): void {
+    if (this.#restoring) return
+    this.#store.setModulation(storedModulationOf(this.#modulation.state()))
+  }
+
+  #syncAssignment(target: ModTarget): void {
+    if (isGlobalTarget(target)) this.#syncModulation()
+    else this.#syncEffects(target.engine)
+  }
+
+  #syncMidi(): void {
+    if (this.#restoring) return
+    this.#store.setMidiMappings(this.#midiLearn.state().mappings)
   }
 
   /**
@@ -1238,12 +1403,14 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   /** Drop the mapping that moves `target` (#93). */
   unlearnMidi(target: LearnTarget): void {
     this.#midiLearn.unlearn(target)
+    this.#syncMidi()
     this.#stateEvents.request()
   }
 
-  /** Replace every MIDI learn mapping (a load, #94); a bad one throws and changes nothing. */
+  /** Replace every MIDI learn mapping; a bad one throws and changes nothing. */
   loadMidiMappings(mappings: readonly unknown[]): void {
     this.#midiLearn.load(mappings)
+    this.#syncMidi()
     this.#stateEvents.request()
   }
 
@@ -1254,7 +1421,10 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
    */
   controlChange(channel: number, controller: number, value: number): ControlChangeOutcome {
     const outcome = this.#midiLearn.controlChange(channel, controller, value)
-    if (outcome.kind === 'bound') this.#stateEvents.request()
+    if (outcome.kind === 'bound') {
+      this.#syncMidi()
+      this.#stateEvents.request()
+    }
     return outcome
   }
 
@@ -1271,6 +1441,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   /** Change the reverb return (#91): a type (or a GVerb size) crossfades a new node in. A bad patch throws and changes nothing. */
   setReverb(patch: ReverbPatch): ReverbReturn {
     const reverb = this.#returns.setReverb(patch)
+    this.#syncReturns()
     this.#stateEvents.request()
     return reverb
   }
@@ -1283,6 +1454,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   /** Change LFO `index` (0–3): shape, free rate, or a division to sync to (#92). */
   setLfo(index: number, patch: LfoPatch): LfoSettings {
     const lfo = this.#modulation.setLfo(index, patch)
+    this.#syncModulation()
     this.#stateEvents.request()
     return lfo
   }
@@ -1290,6 +1462,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   /** Change the envelope follower: the engine it listens to, attack, release (#92). */
   setFollower(patch: FollowerPatch): FollowerSettings {
     const follower = this.#modulation.setFollower(patch)
+    this.#syncModulation()
     this.#stateEvents.request()
     return follower
   }
@@ -1297,6 +1470,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   /** Move macro knob `index` (0–7) to `value`, 0..1 (#92). */
   setMacro(index: number, value: number): number {
     const macro = this.#modulation.setMacro(index, value)
+    this.#syncModulation()
     this.#stateEvents.request()
     return macro
   }
@@ -1308,19 +1482,23 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
    */
   assign(request: AssignmentRequest): Assignment {
     const assignment = this.#modulation.assign(request)
+    this.#syncAssignment(assignment.target)
     this.#stateEvents.request()
     return assignment
   }
 
   /** Remove an assignment: its target goes back to its knob (#92). */
   unassign(id: string): void {
+    const target = this.#modulation.state().assignments.find((a) => a.id === id)?.target
     this.#modulation.unassign(id)
+    if (target) this.#syncAssignment(target)
     this.#stateEvents.request()
   }
 
   /** Change the delay return (#91): its division is a time at the clock's tempo. A bad patch throws and changes nothing. */
   setDelay(patch: DelayPatch): DelayReturn {
     const delay = this.#returns.setDelay(patch)
+    this.#syncReturns()
     this.#stateEvents.request()
     return delay
   }
@@ -1333,6 +1511,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   setInsert(engine: EngineId, slot: number, patch: InsertPatch): Insert {
     getEngine(engine)
     const insert = this.#inserts.set(engine, slot, patch)
+    this.#syncEffects(engine)
     this.#stateEvents.request()
     return insert
   }
@@ -1341,6 +1520,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   clearInsert(engine: EngineId, slot: number): void {
     getEngine(engine)
     this.#inserts.clear(engine, slot)
+    this.#syncEffects(engine)
     this.#stateEvents.request()
   }
 
@@ -1348,6 +1528,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   moveInsert(engine: EngineId, from: number, to: number): void {
     getEngine(engine)
     this.#inserts.move(engine, from, to)
+    this.#syncEffects(engine)
     this.#stateEvents.request()
   }
 

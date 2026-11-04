@@ -10,7 +10,7 @@ import {
   createEffectNodeIdAllocator,
   MonotonicAllocator,
 } from '../server/allocators.js'
-import { createSessionBuses, ENGINES_GROUP } from '../server/layout.js'
+import { createSessionBuses, ENGINES_GROUP, stripNodeId } from '../server/layout.js'
 import type { BufferInfo } from '../server/sc-server.js'
 import type { RecordingResult, ScSessionEvents, SessionState } from '../session.js'
 import { TypedEmitter } from '../util/typed-emitter.js'
@@ -18,6 +18,7 @@ import { ENGINE_IDS, type EngineId } from './catalog.js'
 import { DEFAULT_PERFORMANCE, type PerformanceBlock } from './perform/schema.js'
 import { EngineRack, type EngineRackOptions, type RackPort, type RackState } from './rack.js'
 import { EngineStore, PRESETS_FILE, STATE_FILE } from './store.js'
+import type { SynthDefFailure } from './synthdefs.js'
 
 /**
  * EngineRack with an EngineStore: the rack starts from the store, writes
@@ -32,18 +33,19 @@ type Sent =
 
 class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   state: SessionState = 'ready'
-  readonly synthDefFailures = []
+  readonly synthDefFailures: SynthDefFailure[] = []
   readonly sent: Sent[] = []
   readonly bufnums = new BufnumAllocator()
   readonly buses = createSessionBuses(2)
   readonly effectNodeIds = createEffectNodeIdAllocator()
 
-  /** The returns' nodes (#91), spawned on every tree: not the voices this fake watches. */
+  /** The returns', inserts' and modulation's nodes (#90-#92), spawned on every tree: not the voices this fake watches. */
   readonly #returnNodes = new Set<number>()
 
   sNew(def: string, nodeId: number, _add: number, _target: number, params = {}): void {
     if (
       def.startsWith('usyn-return-') ||
+      def.startsWith('usyn-insert-') ||
       ['usyn-lfo', 'usyn-follower', 'usyn-macro', 'usyn-assign'].includes(def)
     ) {
       this.#returnNodes.add(nodeId)
@@ -55,6 +57,10 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   nSet(nodeId: number, params: Record<string, number>): void {
     if (this.#returnNodes.has(nodeId)) return
     this.sent.push({ op: '/n_set', nodeId, params: { ...params } })
+  }
+
+  nFree(nodeId: number): void {
+    this.#returnNodes.delete(nodeId)
   }
 
   sendBundle(): number {
@@ -839,5 +845,338 @@ describe('EngineRack.perform: the perform request, as the app and headless MCP r
     expect(() => rack.perform({ action: 'get', engine: 'theremin' })).toThrow()
     expect(store.transpose).toBe(0)
     expect(store.performance('subtractive')).toEqual(DEFAULT_PERFORMANCE)
+  })
+})
+
+describe('the mix and each engine’s effects block are store-backed (#94)', () => {
+  const CUTOFF = { kind: 'param', engine: 'subtractive', param: 'cutoff' } as const
+  const FM_INDEX = { kind: 'param', engine: 'fm', param: 'index' } as const
+  const FM_LEVEL = { kind: 'strip', engine: 'fm', control: 'levelDb' } as const
+  const withoutIds = (assignments: readonly { id: string }[]) =>
+    assignments.map(({ id: _id, ...rest }) => rest)
+
+  it('the rack starts from the stored mix and blocks, through its holders, and opening it writes nothing', async () => {
+    const stored = JSON.stringify({
+      version: 1,
+      engines: {
+        subtractive: {
+          params: {},
+          effects: {
+            inserts: [{ type: 'chorus', params: { rateHz: 0.3 } }],
+            sends: { reverb: 0.3 },
+            assignments: [{ source: { kind: 'lfo', index: 0 }, target: CUTOFF, depth: 0.4 }],
+          },
+        },
+      },
+      mix: {
+        strips: { fm: { levelDb: -6, pan: 0.5, mute: true } },
+        returns: { reverb: { type: 'gverb' }, delay: { division: '1/4' } },
+        master: { highDb: -3 },
+        modulation: {
+          lfos: [{ shape: 'square', rateHz: 3 }],
+          follower: { engine: 'fm' },
+          macros: [0.5],
+          assignments: [{ source: { kind: 'macro', index: 0 }, target: FM_LEVEL, depth: 0.5 }],
+        },
+        midi: [{ channel: 1, controller: 74, target: CUTOFF }],
+      },
+    })
+    await writeFile(join(dir, STATE_FILE), stored, 'utf8')
+    const store = await openStore()
+    const rack = makeRack({ store })
+    const state = rack.snapshot()
+    expect(state.strips.fm).toMatchObject({ levelDb: -6, pan: 0.5, mute: true, sendReverb: 0 })
+    expect(state.strips.subtractive).toMatchObject({ levelDb: 0, sendReverb: 0.3, sendDelay: 0 })
+    expect(state.inserts.subtractive[0]).toMatchObject({ type: 'chorus', bypass: false })
+    expect(state.inserts.subtractive[0]?.params.rateHz).toBe(0.3)
+    expect(state.returns.reverb.type).toBe('gverb')
+    expect(state.returns.delay.division).toBe('1/4')
+    expect(state.modulation.lfos[0]).toEqual({ shape: 'square', rateHz: 3, sync: null })
+    expect(state.modulation.follower.engine).toBe('fm')
+    expect(state.modulation.macros[0]).toBe(0.5)
+    expect(withoutIds(state.modulation.assignments)).toEqual([
+      { source: { kind: 'macro', index: 0 }, target: FM_LEVEL, depth: 0.5 },
+      { source: { kind: 'lfo', index: 0 }, target: CUTOFF, depth: 0.4 },
+    ])
+    expect(state.midiLearn.mappings).toEqual([{ channel: 1, controller: 74, target: CUTOFF }])
+    await store.flush()
+    expect(await readFile(join(dir, STATE_FILE), 'utf8')).toBe(stored)
+  })
+
+  it('a restored tree gets the restored processing: the strip, the inserts, the returns and the sources spawn as stored', async () => {
+    await writeFile(
+      join(dir, STATE_FILE),
+      JSON.stringify({
+        version: 1,
+        engines: {
+          fm: {
+            params: {},
+            effects: { inserts: [null, { type: 'drive' }], sends: { delay: 0.5 } },
+          },
+        },
+        mix: { strips: { fm: { levelDb: -6 } } },
+      }),
+      'utf8',
+    )
+    const { rack, port } = playing({ store: await openStore() })
+    const strip = port.sent.find(
+      (s): s is Extract<typeof s, { op: '/n_set' }> =>
+        s.op === '/n_set' && s.nodeId === stripNodeId('fm'),
+    )
+    expect(strip?.params).toMatchObject({ levelDb: -6, sendDelay: 0.5, sendReverb: 0 })
+    expect(rack.snapshot().inserts.fm.map((insert) => insert?.type ?? null)).toEqual([
+      null,
+      'drive',
+      null,
+      null,
+    ])
+  })
+
+  it('every mix and effects setter writes through to the store, each to its part, and on disk after a flush', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    rack.setStrip('fm', { levelDb: -6, sendReverb: 0.4 })
+    rack.setInsert('fm', 0, { type: 'drive', params: { driveDb: 20 } })
+    rack.setReverb({ type: 'gverb' })
+    rack.setDelay({ division: '1/4' })
+    rack.setLfo(1, { shape: 'saw' })
+    rack.setFollower({ engine: 'fm' })
+    rack.setMacro(2, 0.7)
+    const global = rack.assign({
+      source: { kind: 'macro', index: 0 },
+      target: FM_LEVEL,
+      depth: 0.5,
+    })
+    rack.assign({ source: { kind: 'lfo', index: 1 }, target: FM_INDEX, depth: 0.2 })
+    rack.learnMidi({ kind: 'macro', index: 2 })
+    rack.controlChange(1, 20, 0)
+
+    expect(store.mix().strips.fm).toEqual({ levelDb: -6, pan: 0, mute: false, solo: false })
+    expect(store.effects('fm').sends).toEqual({ reverb: 0.4, delay: 0 })
+    expect(store.effects('fm').inserts[0]).toMatchObject({ type: 'drive', bypass: false })
+    expect(store.effects('fm').inserts[0]?.params.driveDb).toBe(20)
+    expect(store.mix().returns.reverb.type).toBe('gverb')
+    expect(store.mix().returns.delay.division).toBe('1/4')
+    expect(store.mix().modulation.lfos[1]?.shape).toBe('saw')
+    expect(store.mix().modulation.follower.engine).toBe('fm')
+    expect(store.mix().modulation.macros[2]).toBe(0.7)
+    expect(store.mix().modulation.assignments).toEqual([
+      { source: { kind: 'macro', index: 0 }, target: FM_LEVEL, depth: 0.5 },
+    ])
+    expect(store.effects('fm').assignments).toEqual([
+      { source: { kind: 'lfo', index: 1 }, target: FM_INDEX, depth: 0.2 },
+    ])
+    expect(store.mix().midi).toEqual([
+      { channel: 1, controller: 20, target: { kind: 'macro', index: 2 } },
+    ])
+
+    rack.unassign(global.id)
+    expect(store.mix().modulation.assignments).toEqual([])
+    rack.unlearnMidi({ kind: 'macro', index: 2 })
+    expect(store.mix().midi).toEqual([])
+    rack.moveInsert('fm', 0, 3)
+    expect(store.effects('fm').inserts.map((insert) => insert?.type ?? null)).toEqual([
+      null,
+      null,
+      null,
+      'drive',
+    ])
+    rack.clearInsert('fm', 3)
+    expect(store.effects('fm').inserts).toEqual([null, null, null, null])
+    await store.flush()
+
+    const again = makeRack({ store: await openStore() })
+    const state = again.snapshot()
+    expect(state.strips.fm).toMatchObject({ levelDb: -6, sendReverb: 0.4 })
+    expect(state.returns.reverb.type).toBe('gverb')
+    expect(state.modulation.macros[2]).toBe(0.7)
+    expect(withoutIds(state.modulation.assignments)).toEqual([
+      { source: { kind: 'lfo', index: 1 }, target: FM_INDEX, depth: 0.2 },
+    ])
+    expect(state.midiLearn.mappings).toEqual([])
+  })
+
+  it('a refused patch writes nothing', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    expect(() => rack.setStrip('fm', { levelDb: 99 })).toThrow()
+    expect(() => rack.setInsert('fm', 0, { type: 'drive', params: { driveDb: 999 } })).toThrow()
+    expect(() =>
+      rack.assign({
+        source: { kind: 'lfo', index: 0 },
+        target: { kind: 'param', engine: 'physical', param: 'model' },
+        depth: 1,
+      }),
+    ).toThrow()
+    expect(store.mix()).toEqual(EngineStore.inMemory().mix())
+    expect(store.effects('fm')).toEqual(EngineStore.inMemory().effects('fm'))
+  })
+
+  it('loading a preset restores its block through the live holders and never moves the mix', async () => {
+    const store = await openStore()
+    const { rack, port } = playing({ store })
+    rack.setStrip('subtractive', { levelDb: -12, pan: -0.5, mute: true, sendReverb: 0.9 })
+    rack.setInsert('subtractive', 1, { type: 'drive' })
+    rack.setReverb({ size: 0.9 })
+    rack.setMacro(0, 0.3)
+    rack.assign({
+      source: { kind: 'lfo', index: 0 },
+      target: { kind: 'param', engine: 'subtractive', param: 'res' },
+      depth: 0.5,
+    })
+    const kept = rack.assign({ source: { kind: 'macro', index: 0 }, target: FM_LEVEL, depth: 0.5 })
+    port.sent.length = 0
+    const { state } = await rack.execute({ op: 'presets', action: 'load', name: 'Warm Pad' })
+    expect(state.inserts.subtractive.map((insert) => insert?.type ?? null)).toEqual([
+      'chorus',
+      null,
+      null,
+      null,
+    ])
+    expect(state.strips.subtractive).toEqual({
+      levelDb: -12,
+      pan: -0.5,
+      mute: true,
+      solo: false,
+      sendReverb: 0.35,
+      sendDelay: 0,
+    })
+    expect(state.returns.reverb.size).toBe(0.9)
+    expect(state.modulation.macros[0]).toBe(0.3)
+    // The assignment onto the engine's res went with the old processing; the mix's stayed.
+    expect(state.modulation.assignments).toEqual([kept])
+    expect(state.presets.subtractive).toEqual({ name: 'Warm Pad', factory: true, dirty: false })
+    // The live strip heard the new send, at its old level and pan, still muted.
+    const strip = port.sent.find(
+      (s): s is Extract<typeof s, { op: '/n_set' }> =>
+        s.op === '/n_set' && s.nodeId === stripNodeId('subtractive'),
+    )
+    expect(strip?.params).toEqual({
+      levelDb: -12,
+      pan: -0.5,
+      on: 0,
+      sendReverb: 0.35,
+      sendDelay: 0,
+    })
+    expect(store.effects('subtractive').inserts[0]?.type).toBe('chorus')
+    expect(store.effects('subtractive').sends).toEqual({ reverb: 0.35, delay: 0 })
+  })
+
+  it('an effects change marks the preset dirty; a strip level, the returns or the mix never do', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    await rack.execute({ op: 'presets', action: 'load', name: 'Warm Pad' })
+    rack.setStrip('subtractive', { levelDb: -3, pan: 0.2, mute: true })
+    rack.setReverb({ size: 0.2 })
+    rack.setLfo(0, { rateHz: 5 })
+    rack.assign({ source: { kind: 'lfo', index: 0 }, target: FM_LEVEL, depth: 0.5 })
+    expect(rack.snapshot().presets.subtractive.dirty).toBe(false)
+    rack.setInsert('subtractive', 0, { bypass: true })
+    expect(rack.snapshot().presets.subtractive.dirty).toBe(true)
+    rack.setInsert('subtractive', 0, { bypass: false })
+    expect(rack.snapshot().presets.subtractive.dirty).toBe(false)
+    rack.setStrip('subtractive', { sendReverb: 0.5 })
+    expect(rack.snapshot().presets.subtractive.dirty).toBe(true)
+    rack.setStrip('subtractive', { sendReverb: 0.35 })
+    expect(rack.snapshot().presets.subtractive.dirty).toBe(false)
+    rack.assign({ source: { kind: 'lfo', index: 0 }, target: CUTOFF, depth: 0.1 })
+    expect(rack.snapshot().presets.subtractive.dirty).toBe(true)
+  })
+
+  it('a factory preset’s assignment comes in with an id and plays the mix’s LFO; Morph Pad sweeps its position', async () => {
+    const rack = makeRack({ store: await openStore() })
+    rack.select('wavetable')
+    rack.setLfo(0, { shape: 'triangle', rateHz: 0.2 })
+    const { state } = await rack.execute({ op: 'presets', action: 'load', name: 'Morph Pad' })
+    expect(withoutIds(state.modulation.assignments)).toEqual([
+      {
+        source: { kind: 'lfo', index: 0 },
+        target: { kind: 'param', engine: 'wavetable', param: 'position' },
+        depth: 0.3,
+      },
+    ])
+    expect(state.modulation.lfos[0]).toEqual({ shape: 'triangle', rateHz: 0.2, sync: null })
+    expect(state.strips.wavetable.sendReverb).toBe(0.3)
+  })
+
+  it('save keeps the block in the user preset; Init empties it through the holders', async () => {
+    const store = await openStore()
+    const { rack, port } = playing({ store })
+    rack.setInsert('subtractive', 0, { type: 'tape' })
+    rack.setStrip('subtractive', { sendDelay: 0.25 })
+    rack.assign({ source: { kind: 'macro', index: 1 }, target: CUTOFF, depth: -0.3 })
+    await rack.execute({ op: 'presets', action: 'save', name: 'Taped' })
+    const saved = store.presets('subtractive').user[0]
+    expect(saved?.effects.inserts[0]?.type).toBe('tape')
+    expect(saved?.effects.sends).toEqual({ reverb: 0, delay: 0.25 })
+    expect(saved?.effects.assignments).toEqual([
+      { source: { kind: 'macro', index: 1 }, target: CUTOFF, depth: -0.3 },
+    ])
+    expect(rack.snapshot().presets.subtractive.dirty).toBe(false)
+
+    port.sent.length = 0
+    const { state } = await rack.execute({ op: 'presets', action: 'init' })
+    expect(state.inserts.subtractive).toEqual([null, null, null, null])
+    expect(state.strips.subtractive.sendDelay).toBe(0)
+    expect(state.modulation.assignments).toEqual([])
+    expect(store.effects('subtractive')).toEqual(EngineStore.inMemory().effects('subtractive'))
+
+    const { state: back } = await rack.execute({ op: 'presets', action: 'load', name: 'Taped' })
+    expect(back.inserts.subtractive[0]?.type).toBe('tape')
+    expect(back.strips.subtractive.sendDelay).toBe(0.25)
+    expect(withoutIds(back.modulation.assignments)).toEqual([
+      { source: { kind: 'macro', index: 1 }, target: CUTOFF, depth: -0.3 },
+    ])
+  })
+
+  it('a new insert type with no tree drops the assignments onto params it lacks, in the holders and the store alike', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    rack.setInsert('fm', 0, { type: 'chorus' })
+    rack.assign({
+      source: { kind: 'lfo', index: 0 },
+      target: { kind: 'insert', engine: 'fm', slot: 0, param: 'depthMs' },
+      depth: 0.5,
+    })
+    const kept = rack.assign({
+      source: { kind: 'lfo', index: 1 },
+      target: { kind: 'insert', engine: 'fm', slot: 0, param: 'mix' },
+      depth: 0.5,
+    })
+    rack.setInsert('fm', 0, { type: 'phaser' })
+    expect(rack.snapshot().modulation.assignments).toEqual([kept])
+    expect(store.effects('fm').assignments).toEqual([
+      {
+        source: { kind: 'lfo', index: 1 },
+        target: { kind: 'insert', engine: 'fm', slot: 0, param: 'mix' },
+        depth: 0.5,
+      },
+    ])
+  })
+
+  it('an insert the tree cannot build is left out of the loaded block — never the insert from before', async () => {
+    const store = await openStore()
+    const { rack, port } = playing({ store })
+    rack.setInsert('subtractive', 0, { type: 'phaser' })
+    await rack.execute({ op: 'presets', action: 'save', name: 'Phased' })
+    await rack.execute({ op: 'presets', action: 'load', name: 'Warm Pad' })
+    expect(rack.snapshot().inserts.subtractive[0]?.type).toBe('chorus')
+    port.synthDefFailures.push({ def: 'usyn-insert-phaser', error: 'no such UGen' })
+    const { state } = await rack.execute({ op: 'presets', action: 'load', name: 'Phased' })
+    expect(state.inserts.subtractive[0]).toBeNull()
+    expect(store.effects('subtractive').inserts[0]).toBeNull()
+    expect(state.presets.subtractive).toEqual({ name: 'Phased', factory: false, dirty: true })
+  })
+
+  it('a dormant MIDI mapping and the hardware setup survive a preset load', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    rack.setInsert('subtractive', 0, { type: 'drive' })
+    rack.learnMidi({ kind: 'insert', engine: 'subtractive', slot: 0, param: 'driveDb' })
+    rack.controlChange(1, 21, 0)
+    await rack.execute({ op: 'presets', action: 'load', name: 'Acid Bass' })
+    expect(rack.snapshot().inserts.subtractive[0]).toBeNull()
+    expect(rack.snapshot().midiLearn.mappings).toHaveLength(1)
+    expect(store.mix().midi).toHaveLength(1)
   })
 })

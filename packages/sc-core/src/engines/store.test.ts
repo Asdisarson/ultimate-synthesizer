@@ -13,6 +13,8 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DEFAULT_EFFECTS, isDefaultEffects } from './mix/effects-block.js'
+import { DEFAULT_MIX, DEFAULT_MIX_STRIP } from './mix/mix-block.js'
 import { DEFAULT_PERFORMANCE } from './perform/schema.js'
 import { EngineStore, type EngineStoreOptions, PRESETS_FILE, STATE_FILE } from './store.js'
 
@@ -180,6 +182,7 @@ describe('EngineStore.open', () => {
         factory: false,
         params: { ...SUBTRACTIVE_DEFAULTS, cutoff: 900 },
         performance: DEFAULT_PERFORMANCE,
+        effects: DEFAULT_EFFECTS,
         updatedAt: NOW.toISOString(),
       },
     ])
@@ -470,6 +473,7 @@ describe('catalog drift', () => {
         factory: false,
         params: { ...SUBTRACTIVE_DEFAULTS, cutoff: 18_000 },
         performance: DEFAULT_PERFORMANCE,
+        effects: DEFAULT_EFFECTS,
         updatedAt: NOW.toISOString(),
       },
     ])
@@ -576,6 +580,7 @@ describe('presets', () => {
         ...DEFAULT_PERFORMANCE,
         arp: { ...DEFAULT_PERFORMANCE.arp, on: true, mode: 'up', division: '1/16' },
       },
+      effects: DEFAULT_EFFECTS,
     })
     expect(listing.user.map((preset) => preset.name)).toEqual(['Mine'])
     expect(listing.current).toEqual({ name: 'Mine', factory: false, dirty: false })
@@ -1646,5 +1651,250 @@ describe('saving over a preset that a stored lookalike sits beside (#41 review)'
     expect(() => store.savePreset('fm', 'beil pad')).not.toThrow()
     expect(() => store.savePreset('fm', 'Be1l Pad')).toThrow(/looks like your preset/)
     expect(userNames(store, 'fm')).toEqual(['Bell Pad', 'beil pad'])
+  })
+})
+
+describe('the effects block and the mix (#94)', () => {
+  const CHORUS = {
+    type: 'chorus',
+    bypass: false,
+    params: { rateHz: 0.3, depthMs: 3, delayMs: 8, feedback: 0, mix: 0.5 },
+  } as const
+  const EFFECTS = {
+    inserts: [CHORUS, null, null, null],
+    sends: { reverb: 0.3, delay: 0 },
+    assignments: [
+      {
+        source: { kind: 'lfo', index: 0 },
+        target: { kind: 'param', engine: 'subtractive', param: 'cutoff' },
+        depth: 0.4,
+      },
+    ],
+  } as const
+
+  it('starts empty and at the default mix, and a file from before the blocks loads as it was', async () => {
+    await writeJson(STATE_FILE, { version: 1, engines: { fm: { params: { index: 4 } } } })
+    const store = await open()
+    expect(store.effects('fm')).toEqual(DEFAULT_EFFECTS)
+    expect(store.effects('subtractive')).toEqual(DEFAULT_EFFECTS)
+    expect(store.mix()).toEqual(DEFAULT_MIX)
+    expect(store.params('fm').index).toBe(4)
+    expect(store.loadOutcome.state).toEqual({ status: 'loaded' })
+    expect(await corruptCopies()).toEqual([])
+  })
+
+  it('round-trips an engine’s effects block and every part of the mix through state.json', async () => {
+    const first = await open()
+    first.setEffects('subtractive', EFFECTS)
+    first.setMixStrip('fm', { levelDb: -6, pan: 0.25, mute: true, solo: false })
+    first.setReturns({
+      reverb: { type: 'gverb', size: 0.8, damp: 0.5, levelDb: -3 },
+      delay: { division: '1/4', feedback: 0.5, pingPong: true, dampHz: 4000, levelDb: 0 },
+    })
+    first.setMasterSection({ ...DEFAULT_MIX.master, highDb: -2, compRatio: 3 })
+    first.setModulation({
+      ...DEFAULT_MIX.modulation,
+      lfos: [{ shape: 'square', rateHz: 2, sync: '1/8' }, ...DEFAULT_MIX.modulation.lfos.slice(1)],
+      macros: [0.5, 0, 0, 0, 0, 0, 0, 0],
+      assignments: [
+        {
+          source: { kind: 'macro', index: 0 },
+          target: { kind: 'strip', engine: 'fm', control: 'levelDb' },
+          depth: 0.5,
+        },
+      ],
+    })
+    first.setMidiMappings([
+      {
+        channel: 1,
+        controller: 74,
+        target: { kind: 'param', engine: 'subtractive', param: 'cutoff' },
+      },
+    ])
+    await first.dispose()
+
+    const second = await open()
+    expect(second.effects('subtractive')).toEqual(EFFECTS)
+    expect(second.effects('fm')).toEqual(DEFAULT_EFFECTS)
+    expect(second.mix()).toEqual(first.mix())
+    expect(second.mix().strips.fm).toEqual({ levelDb: -6, pan: 0.25, mute: true, solo: false })
+    expect(second.mix().returns.reverb.type).toBe('gverb')
+    expect(second.mix().master.compRatio).toBe(3)
+    expect(second.mix().modulation.lfos[0]).toEqual({ shape: 'square', rateHz: 2, sync: '1/8' })
+    expect(second.mix().midi).toHaveLength(1)
+  })
+
+  it('writes an effects block only where there is one, and each part of the mix only off its defaults', async () => {
+    const store = await open()
+    store.setEffects('subtractive', EFFECTS)
+    store.setEffects('fm', DEFAULT_EFFECTS)
+    store.setMixStrip('fm', { levelDb: -6, pan: 0, mute: false, solo: false })
+    store.setReturns(DEFAULT_MIX.returns)
+    await store.flush()
+    const state = await readJson(STATE_FILE)
+    expect(Object.keys(state).sort()).toEqual(['activeEngine', 'engines', 'mix', 'version'])
+    const engines = state.engines as Record<string, Record<string, unknown>>
+    expect(engines.subtractive?.effects).toEqual(EFFECTS)
+    expect(engines.fm).not.toHaveProperty('effects')
+    // Only fm's strip, and no other part.
+    expect(state.mix).toEqual(
+      { mix: { strips: { fm: { levelDb: -6, pan: 0, mute: false, solo: false } } } }.mix,
+    )
+
+    store.setMixStrip('fm', DEFAULT_MIX_STRIP)
+    await store.flush()
+    expect(await readJson(STATE_FILE)).not.toHaveProperty('mix')
+  })
+
+  it('tolerates a bad block or mix without setting the file aside: each slot and field on its own', async () => {
+    await writeJson(STATE_FILE, {
+      version: 1,
+      engines: {
+        subtractive: {
+          params: {},
+          effects: {
+            inserts: [{ type: 'reverb' }, { type: 'drive', params: { driveDb: 99 } }],
+            sends: { reverb: 7 },
+            assignments: 'none',
+          },
+        },
+        fm: { params: {}, effects: 12 },
+      },
+      mix: {
+        strips: { fm: { levelDb: -200 } },
+        returns: null,
+        master: { compRatio: 'x', highDb: 3 },
+        midi: 'no',
+      },
+    })
+    const store = await open()
+    expect(store.loadOutcome.state).toEqual({ status: 'loaded' })
+    expect(store.effects('subtractive').inserts.map((insert) => insert?.type ?? null)).toEqual([
+      null,
+      'drive',
+      null,
+      null,
+    ])
+    expect(store.effects('subtractive').inserts[1]?.params.driveDb).toBe(36)
+    expect(store.effects('subtractive').sends).toEqual({ reverb: 1, delay: 0 })
+    expect(store.effects('fm')).toEqual(DEFAULT_EFFECTS)
+    expect(store.mix().strips.fm.levelDb).toBe(-90)
+    expect(store.mix().returns).toEqual(DEFAULT_MIX.returns)
+    expect(store.mix().master).toEqual({ ...DEFAULT_MIX.master, highDb: 3 })
+    expect(store.mix().midi).toEqual([])
+    expect(await corruptCopies()).toEqual([])
+  })
+
+  it('an effects change marks the preset dirty; loading it brings its block back and clean', async () => {
+    const store = await open()
+    store.loadPreset('subtractive', 'Acid Bass')
+    expect(store.status('subtractive').dirty).toBe(false)
+    store.setEffects('subtractive', EFFECTS)
+    expect(store.status('subtractive')).toEqual({ name: 'Acid Bass', factory: true, dirty: true })
+    store.loadPreset('subtractive', 'Acid Bass')
+    expect(store.effects('subtractive')).toEqual(DEFAULT_EFFECTS)
+    expect(store.status('subtractive').dirty).toBe(false)
+  })
+
+  it('a factory preset with an effects block loads it; Warm Pad has a chorus and a reverb send', async () => {
+    const store = await open()
+    const entry = store.loadPreset('subtractive', 'Warm Pad')
+    expect(entry.effects.inserts[0]?.type).toBe('chorus')
+    expect(entry.effects.sends.reverb).toBe(0.35)
+    expect(store.effects('subtractive')).toEqual(entry.effects)
+    expect(isDefaultEffects(store.effects('subtractive'))).toBe(false)
+    expect(store.status('subtractive').dirty).toBe(false)
+    store.setEffects('subtractive', { ...entry.effects, sends: { reverb: 0.5, delay: 0 } })
+    expect(store.status('subtractive').dirty).toBe(true)
+  })
+
+  it('a user preset keeps the block it was saved with, in presets.json only where there is one', async () => {
+    const first = await open()
+    first.setEffects('subtractive', EFFECTS)
+    first.savePreset('subtractive', 'Chorused')
+    first.savePreset('fm', 'Plain')
+    expect(first.status('subtractive').dirty).toBe(false)
+    first.setEffects('subtractive', DEFAULT_EFFECTS)
+    expect(first.status('subtractive').dirty).toBe(true)
+    await first.dispose()
+
+    const presets = await readJson(PRESETS_FILE)
+    const user = presets.user as Record<string, Record<string, unknown>[]>
+    expect(user.subtractive?.[0]?.effects).toEqual(EFFECTS)
+    expect(user.fm?.[0]).not.toHaveProperty('effects')
+
+    const second = await open()
+    expect(second.status('subtractive').dirty).toBe(true)
+    const entry = second.loadPreset('subtractive', 'Chorused')
+    expect(entry.effects).toEqual(EFFECTS)
+    expect(second.effects('subtractive')).toEqual(EFFECTS)
+    expect(second.status('subtractive').dirty).toBe(false)
+  })
+
+  it('Init empties the block too', async () => {
+    const store = await open()
+    store.setEffects('subtractive', EFFECTS)
+    store.loadInit('subtractive')
+    expect(store.effects('subtractive')).toEqual(DEFAULT_EFFECTS)
+  })
+
+  it('the mix never moves with a preset: a load leaves every part as it was', async () => {
+    const store = await open()
+    store.setMixStrip('subtractive', { levelDb: -12, pan: 0, mute: false, solo: true })
+    store.setMasterSection({ ...DEFAULT_MIX.master, lowDb: 3 })
+    const before = store.mix()
+    store.loadPreset('subtractive', 'Warm Pad')
+    store.loadInit('subtractive')
+    expect(store.mix()).toBe(before)
+  })
+
+  it('two stores: each part of the mix, and each strip, is written only by the store that changed it', async () => {
+    const a = await open()
+    const b = await open()
+    a.setMasterSection({ ...DEFAULT_MIX.master, lowDb: 3 })
+    await a.flush()
+    b.setMixStrip('fm', { levelDb: -6, pan: 0, mute: false, solo: false })
+    b.setEffects('fm', EFFECTS)
+    await b.flush()
+    const c = await open()
+    expect(c.mix().master.lowDb).toBe(3)
+    expect(c.mix().strips.fm.levelDb).toBe(-6)
+    // (The block's assignment is onto subtractive, so on fm only the chorus and the send stay.)
+    expect(c.effects('fm')).toEqual({ ...EFFECTS, assignments: [] })
+    // b never adopts a's master, nor a b's strip: each plays its own mix.
+    expect(b.mix().master.lowDb).toBe(0)
+    expect(a.mix().strips.fm.levelDb).toBe(0)
+    // A strip from each: both land, a's write never reverts b's strip.
+    a.setMixStrip('subtractive', { levelDb: -3, pan: 0, mute: false, solo: false })
+    await a.flush()
+    const d = await open()
+    expect(d.mix().strips.subtractive.levelDb).toBe(-3)
+    expect(d.mix().strips.fm.levelDb).toBe(-6)
+    // The same strip from both: the last to write holds it whole.
+    b.setMixStrip('subtractive', { levelDb: 0, pan: 0.5, mute: false, solo: false })
+    await b.flush()
+    expect((await open()).mix().strips.subtractive).toEqual({
+      levelDb: 0,
+      pan: 0.5,
+      mute: false,
+      solo: false,
+    })
+  })
+
+  it('a mix part changed while a state write is landing is written next, not dropped', async () => {
+    const store = await open()
+    store.setMasterSection({ ...DEFAULT_MIX.master, lowDb: 3 })
+    // The same part again: the write in flight took in the first change only.
+    fsHooks.beforeRename = (_from, to) => {
+      if (to !== join(dir, STATE_FILE)) return
+      fsHooks.beforeRename = null
+      store.setMasterSection({ ...DEFAULT_MIX.master, lowDb: 6 })
+      store.setEffects('fm', EFFECTS)
+    }
+    await store.flush()
+    expect(fsHooks.beforeRename).toBeNull()
+    const reopened = await open()
+    expect(reopened.mix().master.lowDb).toBe(6)
+    expect(reopened.effects('fm').inserts[0]?.type).toBe('chorus')
   })
 })

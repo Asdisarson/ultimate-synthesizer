@@ -237,22 +237,34 @@ export class Modulation {
   insertSpawned(engine: EngineId, slot: number, node: number): void {
     const port = this.#live()
     if (!port) return
+    this.insertRetyped(engine, slot)
     const maps: OscMessage[] = []
-    for (const assignment of [...this.#state.assignments]) {
+    for (const assignment of this.#state.assignments) {
       const { target } = assignment
       if (target.kind !== 'insert' || target.engine !== engine || target.slot !== slot) continue
       const live = this.#assigned.get(assignment.id)
       if (!live) continue
-      const type = this.#opts.insertType(engine, slot)
-      if (type === null || !insertParamSpecs(type).some((spec) => spec.id === target.param)) {
-        this.unassign(assignment.id)
-        continue
-      }
       const [lo, hi] = this.#rangeOf(target)
       port.nSet(live.node, { base: this.#opts.baseOf(target), lo, hi })
       maps.push(nMapMessage(node, target.param, live.bus))
     }
     if (maps.length > 0) port.sendBundle(1n, maps)
+  }
+
+  /**
+   * An insert slot holds a new type (or none): the assignments onto params it
+   * doesn't have go, with or without a tree (#94: the stored block never
+   * keeps one, so the holders must not either).
+   */
+  insertRetyped(engine: EngineId, slot: number): void {
+    const type = this.#opts.insertType(engine, slot)
+    for (const assignment of [...this.#state.assignments]) {
+      const { target } = assignment
+      if (target.kind !== 'insert' || target.engine !== engine || target.slot !== slot) continue
+      if (type === null || !insertParamSpecs(type).some((spec) => spec.id === target.param)) {
+        this.unassign(assignment.id)
+      }
+    }
   }
 
   /** An insert slot was emptied: the assignments that targeted it go. */

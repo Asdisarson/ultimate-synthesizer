@@ -708,6 +708,34 @@ describe('InstrumentHost performance state in the store (#57)', () => {
   })
 })
 
+describe('InstrumentHost master section in the store (#94)', () => {
+  it('starts from the stored master section and writes every change; without a store it starts flat', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'usyn-host-master-'))
+    try {
+      const opts = { debounceMs: 60_000, onError: () => {} }
+      const first = new InstrumentHost({
+        createSession: hangingBoot().createSession,
+        store: await EngineStore.open(dir, opts),
+      })
+      expect(first.masterSection).toEqual(DEFAULT_MASTER_SECTION)
+      first.setMasterSection({ highDb: -6, compRatio: 4 })
+      await first.dispose()
+
+      const second = new InstrumentHost({
+        createSession: hangingBoot().createSession,
+        store: await EngineStore.open(dir, opts),
+      })
+      expect(second.masterSection).toEqual({ ...DEFAULT_MASTER_SECTION, highDb: -6, compRatio: 4 })
+      await second.dispose()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+    const bare = new InstrumentHost({ createSession: hangingBoot().createSession })
+    expect(bare.masterSection).toEqual(DEFAULT_MASTER_SECTION)
+    await bare.dispose()
+  })
+})
+
 describe('InstrumentHost engine commands', () => {
   it('reports the active engine in its state, in exactly the WS protocol shape', () => {
     const host = new InstrumentHost({ createSession: hangingBoot().createSession })

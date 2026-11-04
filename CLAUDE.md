@@ -58,7 +58,8 @@ Where things are:
   `#spawnParams` and never retunes it. Each engine's node in STRIPS 999_990_008 (right after
   ENGINES, ids 999_990_010…016, built by `~usynSpawnTree`) is its channel strip `usyn-strip`
   (#88): it reads that bus into the mix with level, pan and an `on` the rack folds mute and
-  solo into. Strip state is the rack's (global, not per preset); the nodes are built silent
+  solo into. Strip state is the rack's: level, pan, mute and solo are the mix's, global; the
+  two sends are the engine's preset's (#94, below); the nodes are built silent
   (`on` 0) and the rack sends every strip in full at each generation start and on each
   `master`, so a muted strip never sounds on a rebuilt tree. An engine's inserts (#90, up to
   four, `engines/inserts.ts`) are nodes in STRIPS just before its strip node, slot order, ids
@@ -94,7 +95,20 @@ Where things are:
   and again after any other hand moved it. CC1, CC64 and CC120+ are never learnable (the parser
   types them, the schema refuses them). One mapping per (channel, controller) and per knob; a
   mapping to an insert param stays dormant while the slot has no such param. Mappings are the
-  hardware setup's, never a preset's. A node that
+  hardware setup's, never a preset's. **Persistence (#94, 75.6)** splits all of this in two,
+  both additive and tolerant like the performance block (store version stays 1): an engine's
+  **effects block** (`mix/effects-block.ts`: its strip's four inserts, its two sends, the
+  assignments onto its params, inserts or sends) travels with its preset (a slot in
+  `state.json`, a user preset, optionally a factory `PresetDef.effects`), and the **mix**
+  (`mix/mix-block.ts`, `state.json` `mix`, five parts: `strips` level/pan/mute/solo, `returns`,
+  `master`, `modulation` LFOs/follower/macros/global assignments, `midi` mappings) is global,
+  each part merged on its own so two stores never overwrite each other's. The rack restores both
+  at construction through its holders, writing nothing (`#restore`, `#restoring`), and every
+  setter syncs its part back (`#syncEffects`, `#syncStrips`…); a preset load or Init applies the
+  block through the holders (`#takeStoredEffects`: the engine's assignments go, inserts and
+  sends follow, the block's assignments come in, ids regenerated) and never moves the mix. An
+  effect change marks the preset dirty (`sameEffects`); a strip level, a return or an LFO
+  never does. The app host reads and writes the master section through the store. A node that
   must hear every voice goes in STRIPS or later, never at an engine group's tail (voices are
   added there). Node's buses come from `BusAllocator` only, in the range
   `nodeAudioBusRange` derives from the boot's outputs, inputs and `maxLogins` (sclang, client

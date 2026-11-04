@@ -13,6 +13,7 @@
  * Browser-safe: zod only.
  */
 import { z } from 'zod'
+import { bool, clamped, oneOf, record } from '../tolerant.js'
 import {
   ARP_GATE_MAX,
   ARP_GATE_MIN,
@@ -174,36 +175,12 @@ function normalizeArp(raw: unknown): ArpSettings {
   const arp = record(raw)
   const defaults = DEFAULT_ARP_SETTINGS
   return {
-    on: typeof arp.on === 'boolean' ? arp.on : defaults.on,
+    on: bool(arp.on, defaults.on),
     mode: oneOf(arp.mode, ARP_MODES, defaults.mode),
     octaves: clamped(arp.octaves, 1, ARP_OCTAVES_MAX, defaults.octaves, true),
     division: isDivision(arp.division) ? arp.division : defaults.division,
     gate: clamped(arp.gate, ARP_GATE_MIN, ARP_GATE_MAX, defaults.gate),
     swing: clamped(arp.swing, SWING_MIN, SWING_MAX, defaults.swing),
-    latch: typeof arp.latch === 'boolean' ? arp.latch : defaults.latch,
+    latch: bool(arp.latch, defaults.latch),
   }
-}
-
-/** `raw`'s own fields if it is a plain object, else none. */
-function record(raw: unknown): Readonly<Record<string, unknown>> {
-  return typeof raw === 'object' && raw !== null && !Array.isArray(raw)
-    ? (raw as Record<string, unknown>)
-    : {}
-}
-
-function oneOf<const T extends string>(value: unknown, options: readonly T[], fallback: T): T {
-  return (options as readonly unknown[]).includes(value) ? (value as T) : fallback
-}
-
-/** A finite number clamped into [min, max] (rounded first when `whole`); anything else is `fallback`. */
-function clamped(
-  value: unknown,
-  min: number,
-  max: number,
-  fallback: number,
-  whole = false,
-): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
-  const n = whole ? Math.round(value) : value
-  return Math.min(max, Math.max(min, n))
 }

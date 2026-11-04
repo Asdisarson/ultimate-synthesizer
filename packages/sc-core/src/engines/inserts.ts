@@ -29,6 +29,8 @@ export interface InsertChainsOptions {
   readonly now?: () => number
   /** An insert node was (re)built: the modulation maps the assignments that target it (#92). */
   readonly onSpawn?: (engine: EngineId, slot: number, node: number) => void
+  /** A slot's insert changed type: the assignments onto params the new type lacks go, tree or no tree (#94). */
+  readonly onRetype?: (engine: EngineId, slot: number) => void
   /** The params of `engine`'s `slot` an assignment holds: a knob on one goes to `onBase`, never the node. */
   readonly mapped?: (engine: EngineId, slot: number) => ReadonlySet<string>
   readonly onBase?: (engine: EngineId, slot: number, param: string, value: number) => void
@@ -53,7 +55,10 @@ export class InsertChains {
   readonly #port: () => InsertPort | null
   readonly #bus: (engine: EngineId) => number
   readonly #now: () => number
-  readonly #hooks: Pick<InsertChainsOptions, 'onSpawn' | 'mapped' | 'onBase' | 'onClear' | 'onMove'>
+  readonly #hooks: Pick<
+    InsertChainsOptions,
+    'onSpawn' | 'onRetype' | 'mapped' | 'onBase' | 'onClear' | 'onMove'
+  >
   /** A CmdPeriod freed our nodes and the tree is being rebuilt: nothing to send to until `spawnAll`. */
   #treeGone = false
 
@@ -63,6 +68,7 @@ export class InsertChains {
     this.#now = opts.now ?? wallClockMs
     this.#hooks = {
       onSpawn: opts.onSpawn,
+      onRetype: opts.onRetype,
       mapped: opts.mapped,
       onBase: opts.onBase,
       onClear: opts.onClear,
@@ -144,6 +150,7 @@ export class InsertChains {
     if (port) assertInstalled(port, next)
     this.#slots[engine][slot] = next
     this.#view = null
+    if (next.type !== current?.type) this.#hooks.onRetype?.(engine, slot)
     const node = this.#nodes[engine][slot] ?? null
     if (!port) return next
     if (node === null) {
