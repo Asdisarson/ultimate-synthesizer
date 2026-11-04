@@ -15,6 +15,7 @@ import type { RecordingResult, ScSessionEvents, SessionState } from '../session.
 import { TypedEmitter } from '../util/typed-emitter.js'
 import { getEngine } from './catalog.js'
 import { SAMPLER_BODY } from './defs/sampler.js'
+import { DEFAULT_MASTER_SECTION, type MasterPatch, type MasterSection } from './mix/master.js'
 import { EngineRack, type EngineRackOptions, isPreparing, type RackPort } from './rack.js'
 import { REAP_GRACE_MS, SAMPLES_DIR } from './samples.js'
 import { EngineStore } from './store.js'
@@ -112,6 +113,10 @@ class SamplePort extends TypedEmitter<ScSessionEvents> implements RackPort {
 
   record(): Promise<RecordingResult> {
     return Promise.reject(new Error('no recorder in this fake'))
+  }
+
+  setMasterSection(patch: MasterPatch): MasterSection {
+    return { ...DEFAULT_MASTER_SECTION, ...patch }
   }
 
   async bufferCommand(msg: OscMessage): Promise<void> {

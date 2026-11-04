@@ -2,8 +2,22 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { EngineRack, type EngineResult, type PerformanceClock } from '@usyn/sc-core'
-import { DEFAULT_PERFORMANCE, type EngineCommandInput } from '@usyn/sc-core/engines'
-import { type ClockParams, clockStatus, type PerformParams } from '@usyn/sc-core/protocol'
+import {
+  DEFAULT_MASTER_SECTION,
+  DEFAULT_MODULATION,
+  DEFAULT_PERFORMANCE,
+  DEFAULT_RETURNS,
+  DEFAULT_STRIP,
+  defaultMixState,
+  type EngineCommandInput,
+} from '@usyn/sc-core/engines'
+import {
+  type ClockParams,
+  clockStatus,
+  type MixParams,
+  type ModParams,
+  type PerformParams,
+} from '@usyn/sc-core/protocol'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Backend, EngineBackend } from './backend.js'
 import type { BackendManager } from './backend-manager.js'
@@ -21,6 +35,8 @@ let backend: EngineBackend & {
   boot: ReturnType<typeof vi.fn>
   perform: ReturnType<typeof vi.fn>
   clock: ReturnType<typeof vi.fn>
+  mix: ReturnType<typeof vi.fn>
+  mod: ReturnType<typeof vi.fn>
 }
 let manager: {
   engineBackend: ReturnType<typeof vi.fn>
@@ -60,6 +76,8 @@ beforeEach(async () => {
       }
       return clockStatus(clock.state())
     }),
+    mix: vi.fn(async (params: MixParams) => rack.mix(params)),
+    mod: vi.fn(async (params: ModParams) => rack.modulate(params)),
   }
   appBackend = null
   manager = {
@@ -109,6 +127,8 @@ describe('the tool list', () => {
         'synth_clock',
         'synth_list_engines',
         'synth_load_sample',
+        'synth_mix',
+        'synth_mod',
         'synth_note',
         'synth_perform',
         'synth_play_notes',
@@ -329,6 +349,8 @@ describe('top-level tool inputs are strict', () => {
     ['synth_load_sample', { path: '/Users/someone/kick.wav', engnie: 'sampler' }, 'engnie'],
     ['synth_presets', { action: 'list', engien: 'fm' }, 'engien'],
     ['synth_list_engines', { verbose: true }, 'verbose'],
+    ['synth_mix', { action: 'get', engine: 'fm' }, 'engine'],
+    ['synth_mod', { action: 'set', macro: [{ index: 0, value: 1 }] }, 'macro'],
   ])('%s refuses an unknown key instead of ignoring it', async (tool, args, key) => {
     const { isError, text } = await call(tool, args)
     expect(isError).toBe(true)
@@ -498,6 +520,160 @@ describe('synth_clock (#58, 50.7)', () => {
     ['a tempo under 20 BPM', { action: 'set', bpm: 5 }],
   ])('refuses %s', async (_what, args) => {
     expect((await call('synth_clock', args)).isError).toBe(true)
+  })
+})
+
+describe('synth_mix (#95)', () => {
+  it('get: the whole mix; never boots', async () => {
+    const { payload, isError } = await call('synth_mix', { action: 'get' })
+    expect(isError).toBe(false)
+    expect(payload).toEqual({ mode: 'headless', ...defaultMixState() })
+    expect(manager.engineBackend).toHaveBeenCalledWith({ ensure: false })
+    expect(backend.boot).not.toHaveBeenCalled()
+    expect(backend.mix).toHaveBeenCalledWith({ action: 'get' })
+  })
+
+  it('set: strips, insert slots in order, the returns and the master section in one call', async () => {
+    const { payload, isError } = await call('synth_mix', {
+      action: 'set',
+      strips: { fm: { levelDb: -6, mute: true }, physical: { sendDelay: 0.3 } },
+      inserts: {
+        fm: [
+          { slot: 0, type: 'drive' },
+          { slot: 0, params: { driveDb: 20 } },
+          { slot: 3, type: 'eq', bypass: true },
+        ],
+      },
+      returns: {
+        reverb: { type: 'gverb', size: 0.9 },
+        delay: { division: '1/4d', pingPong: true },
+      },
+      master: { highDb: -3, compRatio: 2 },
+    })
+    expect(isError).toBe(false)
+    expect(payload.strips.fm).toEqual({ ...DEFAULT_STRIP, levelDb: -6, mute: true })
+    expect(payload.strips.physical).toEqual({ ...DEFAULT_STRIP, sendDelay: 0.3 })
+    expect(payload.inserts.fm.map((slot: { type: string } | null) => slot?.type ?? null)).toEqual([
+      'drive',
+      null,
+      null,
+      'eq',
+    ])
+    expect(payload.inserts.fm[0].params.driveDb).toBe(20)
+    expect(payload.inserts.fm[3].bypass).toBe(true)
+    expect(payload.returns.reverb).toEqual({ ...DEFAULT_RETURNS.reverb, type: 'gverb', size: 0.9 })
+    expect(payload.returns.delay).toMatchObject({ division: '1/4d', pingPong: true })
+    expect(payload.master).toEqual({ ...DEFAULT_MASTER_SECTION, highDb: -3, compRatio: 2 })
+    expect(rack.mixState()).toEqual({ ...payload, mode: undefined, ...rack.mixState() })
+    expect(rack.strips().fm.levelDb).toBe(-6)
+  })
+
+  it.each([
+    ['a set that changes nothing', { action: 'set' }],
+    ['a strip level past +6 dB', { action: 'set', strips: { fm: { levelDb: 7 } } }],
+    ['an unknown engine', { action: 'set', strips: { theremin: { levelDb: 0 } } }],
+    ['a slot past 3', { action: 'set', inserts: { fm: [{ slot: 4, type: 'drive' }] } }],
+    [
+      'a clear beside a type',
+      { action: 'set', inserts: { fm: [{ slot: 0, clear: true, type: 'drive' }] } },
+    ],
+    ['a master ratio under 1', { action: 'set', master: { compRatio: 0 } }],
+    [
+      'a delay division the clock lacks',
+      { action: 'set', returns: { delay: { division: '1/64' } } },
+    ],
+  ])('refuses %s before the backend sees it', async (_what, args) => {
+    const { isError } = await call('synth_mix', args)
+    expect(isError).toBe(true)
+    expect(backend.mix).not.toHaveBeenCalled()
+    expect(rack.mixState()).toEqual(defaultMixState())
+  })
+
+  it('a param the insert lacks is refused by the rack, whole: the strip beside it never moves', async () => {
+    const { isError, text } = await call('synth_mix', {
+      action: 'set',
+      strips: { fm: { levelDb: -6 } },
+      inserts: { fm: [{ slot: 0, type: 'drive', params: { mix: 1 } }] },
+    })
+    expect(isError).toBe(true)
+    expect(text).toMatch(/mix/)
+    expect(rack.mixState()).toEqual(defaultMixState())
+  })
+})
+
+describe('synth_mod (#95)', () => {
+  const CUTOFF = { kind: 'param', engine: 'subtractive', param: 'cutoff' } as const
+
+  it('get: LFOs, follower, macros and assignments; never boots', async () => {
+    const { payload, isError } = await call('synth_mod', { action: 'get' })
+    expect(isError).toBe(false)
+    expect(payload).toEqual({ mode: 'headless', ...DEFAULT_MODULATION })
+    expect(backend.boot).not.toHaveBeenCalled()
+  })
+
+  it('set: LFOs and macros by index, the follower, assign and unassign by id or target', async () => {
+    const first = await call('synth_mod', {
+      action: 'set',
+      lfos: [{ index: 0, shape: 'square', sync: '1/2' }],
+      follower: { engine: 'fm' },
+      macros: [{ index: 7, value: 0.25 }],
+      assign: [
+        { source: { kind: 'lfo', index: 0 }, target: CUTOFF, depth: 0.5 },
+        {
+          source: { kind: 'macro', index: 7 },
+          target: { kind: 'strip', engine: 'fm', control: 'pan' },
+          depth: 1,
+        },
+      ],
+    })
+    expect(first.isError).toBe(false)
+    expect(first.payload.lfos[0]).toEqual({ shape: 'square', rateHz: 1, sync: '1/2' })
+    expect(first.payload.follower.engine).toBe('fm')
+    expect(first.payload.macros[7]).toBe(0.25)
+    expect(first.payload.assignments).toHaveLength(2)
+    const id = first.payload.assignments[0].id
+    const second = await call('synth_mod', {
+      action: 'set',
+      unassign: [id, { kind: 'strip', engine: 'fm', control: 'pan' }],
+      assign: [{ source: { kind: 'follower' }, target: CUTOFF, depth: -0.3 }],
+    })
+    expect(second.payload.assignments).toHaveLength(1)
+    expect(second.payload.assignments[0]).toMatchObject({
+      source: { kind: 'follower' },
+      depth: -0.3,
+    })
+    expect(rack.modulation().assignments).toHaveLength(1)
+  })
+
+  it.each([
+    ['a set that changes nothing', { action: 'set' }],
+    ['a macro past 7', { action: 'set', macros: [{ index: 8, value: 0 }] }],
+    ['an LFO rate over 20 Hz', { action: 'set', lfos: [{ index: 0, rateHz: 30 }] }],
+    [
+      'a depth past ±1',
+      { action: 'set', assign: [{ source: { kind: 'follower' }, target: CUTOFF, depth: 2 }] },
+    ],
+  ])('refuses %s before the backend sees it', async (_what, args) => {
+    const { isError } = await call('synth_mod', args)
+    expect(isError).toBe(true)
+    expect(backend.mod).not.toHaveBeenCalled()
+  })
+
+  it('a target that can’t be modulated is refused by the rack, whole: the macro beside it never moves', async () => {
+    const { isError, text } = await call('synth_mod', {
+      action: 'set',
+      macros: [{ index: 0, value: 1 }],
+      assign: [
+        {
+          source: { kind: 'lfo', index: 0 },
+          target: { kind: 'param', engine: 'subtractive', param: 'waveform' },
+          depth: 1,
+        },
+      ],
+    })
+    expect(isError).toBe(true)
+    expect(text).toMatch(/can't be modulated/)
+    expect(rack.modulation()).toEqual(DEFAULT_MODULATION)
   })
 })
 

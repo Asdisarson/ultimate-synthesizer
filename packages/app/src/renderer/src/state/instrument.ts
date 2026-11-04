@@ -21,7 +21,9 @@
 import type { RackState, RackVoice, ServerStatus } from '@usyn/sc-core'
 import {
   DEFAULT_CLOCK_SETTINGS,
+  DEFAULT_MODULATION,
   DEFAULT_PERFORMANCE,
+  defaultMixState,
   ENGINE_IDS,
   type EngineId,
 } from '@usyn/sc-core/engines'
@@ -76,6 +78,8 @@ export const INITIAL_INSTRUMENT_STATE: InstrumentState = {
     activeEngine: 'subtractive',
     perform: { engine: 'subtractive', performance: DEFAULT_PERFORMANCE, transpose: 0 },
     clock: { ...DEFAULT_CLOCK_SETTINGS, locked: true, running: true, sync: 'internal' },
+    mix: defaultMixState(),
+    mod: DEFAULT_MODULATION,
   },
   activeEngine: 'subtractive',
   rack: null,
@@ -135,6 +139,11 @@ export function applyEvent(state: InstrumentState, event: SequencedEvent): Instr
         seq,
         app: { ...state.app, perform: shareEqual(state.app.perform, event.perform) },
       }
+    case 'mix':
+      // The mix (#95): the app state carries it; the rack state carries the same holders.
+      return { ...state, seq, app: { ...state.app, mix: shareEqual(state.app.mix, event.mix) } }
+    case 'mod':
+      return { ...state, seq, app: { ...state.app, mod: shareEqual(state.app.mod, event.mod) } }
     case 'status':
       return { ...state, seq, status: shareEqual(state.status, event.status) }
     case 'params': {

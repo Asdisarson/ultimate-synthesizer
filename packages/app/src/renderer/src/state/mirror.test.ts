@@ -1,4 +1,9 @@
-import { type ClockState, DEFAULT_PERFORMANCE } from '@usyn/sc-core/engines'
+import {
+  type ClockState,
+  DEFAULT_MODULATION,
+  DEFAULT_PERFORMANCE,
+  defaultMixState,
+} from '@usyn/sc-core/engines'
 import { describe, expect, it, vi } from 'vitest'
 import type { AppUiState, SequencedEvent, UiSnapshot } from '../../../shared/ipc-contract.js'
 import { createMirrorStores, LOG_LINES, storesTarget } from './mirror.js'
@@ -23,6 +28,8 @@ const UP: AppUiState = {
   activeEngine: 'subtractive',
   perform: { engine: 'subtractive', performance: DEFAULT_PERFORMANCE, transpose: 0 },
   clock: { bpm: 120, source: 'internal', locked: true, running: true, sync: 'internal' },
+  mix: defaultMixState(),
+  mod: DEFAULT_MODULATION,
 }
 const FRAME = { peaks: [0.5, 0.4], rms: [0.2, 0.1] }
 

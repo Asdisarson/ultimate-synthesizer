@@ -30,7 +30,9 @@ import {
 } from '@usyn/sc-core'
 import {
   DEFAULT_MASTER_SECTION,
+  DEFAULT_MODULATION,
   DEFAULT_PERFORMANCE,
+  defaultMixState,
   defaultParams,
   getEngine,
   presetParams,
@@ -824,30 +826,38 @@ describe('InstrumentHost engine commands', () => {
     await host.dispose()
   })
 
-  it('gives every new session the master section, and a booting one any change made meanwhile (#89)', async () => {
+  it('gives every ready session the whole master section, with any change made while it booted (#89, #95)', async () => {
     const first = controlledBoot()
     let next = first
     const host = new InstrumentHost({ createSession: (attach) => next.createSession(attach) })
     expect(host.setMasterSection({ highDb: -6 })).toMatchObject({ highDb: -6, lowDb: 0 })
     const booted = host.boot()
     await first.attached
-    expect(first.session.setMasterSection).toHaveBeenLastCalledWith(host.masterSection)
+    // A change during the boot: the section lands whole, with it, once the session is ready.
     host.setMasterSection({ compRatio: 4 })
-    expect(first.session.setMasterSection).toHaveBeenLastCalledWith({ compRatio: 4 })
+    expect(first.session.setMasterSection).not.toHaveBeenCalled()
     first.succeed()
     await booted
+    expect(first.session.setMasterSection).toHaveBeenCalledExactlyOnceWith({
+      ...DEFAULT_MASTER_SECTION,
+      highDb: -6,
+      compRatio: 4,
+    })
+    host.setMasterSection({ compMakeupDb: 2 })
+    expect(first.session.setMasterSection).toHaveBeenLastCalledWith({ compMakeupDb: 2 })
 
     await host.quit()
     next = controlledBoot()
     const again = host.boot()
     await next.attached
-    expect(next.session.setMasterSection).toHaveBeenLastCalledWith({
+    next.succeed()
+    await again
+    expect(next.session.setMasterSection).toHaveBeenCalledExactlyOnceWith({
       ...DEFAULT_MASTER_SECTION,
       highDb: -6,
       compRatio: 4,
+      compMakeupDb: 2,
     })
-    next.succeed()
-    await again
     expect(() => host.setMasterSection({ compRatio: 0 })).toThrow()
     expect(host.masterSection.compRatio).toBe(4)
     await host.dispose()
@@ -1761,6 +1771,99 @@ function deviceHost(opts: {
     notices: () => events.flatMap((e) => (e.kind === 'deviceNotice' ? [e.deviceNotice] : [])),
   }
 }
+
+describe('InstrumentHost mix and mod (#95)', () => {
+  const mixEvents = (events: IpcEvent[]) => events.flatMap((e) => (e.kind === 'mix' ? [e.mix] : []))
+  const modEvents = (events: IpcEvent[]) => events.flatMap((e) => (e.kind === 'mod' ? [e.mod] : []))
+
+  it('reports the mix and the modulation in its state, in exactly the WS protocol shape', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const state = host.getState()
+    expect(state.mix).toEqual(defaultMixState())
+    expect(state.mod).toEqual(DEFAULT_MODULATION)
+    expect(appStateSchema.strict().parse(state)).toEqual(state)
+    await host.dispose()
+  })
+
+  it('mix get changes nothing and sends nothing; a set answers with the mix after and sends one mix event', async () => {
+    vi.useFakeTimers()
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+    expect(host.mix({ action: 'get' })).toEqual(defaultMixState())
+    expect(mixEvents(events)).toEqual([])
+    const after = host.mix({
+      action: 'set',
+      strips: { fm: { levelDb: -6 } },
+      inserts: { fm: [{ slot: 0, type: 'drive' }] },
+      master: { highDb: -3 },
+    })
+    expect(after.strips.fm.levelDb).toBe(-6)
+    expect(after.inserts.fm[0]?.type).toBe('drive')
+    expect(after.master.highDb).toBe(-3)
+    expect(host.masterSection.highDb).toBe(-3)
+    // The rack's trailing, throttled state event brings no second mix event.
+    await vi.advanceTimersByTimeAsync(RACK_EVENT_WINDOW_MS * 2)
+    expect(mixEvents(events)).toEqual([after])
+    expect(host.getState().mix).toEqual(after)
+    await host.dispose()
+    vi.useRealTimers()
+  })
+
+  it('a bad mix set throws and changes nothing', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+    expect(() =>
+      host.mix({ action: 'set', strips: { fm: { levelDb: -6 } }, master: { compRatio: 0 } }),
+    ).toThrow()
+    expect(host.getState().mix).toEqual(defaultMixState())
+    expect(mixEvents(events)).toEqual([])
+    await host.dispose()
+  })
+
+  it('mod set answers with the modulation after and sends one mod event; a preset load with a block sends mix and mod', async () => {
+    vi.useFakeTimers()
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+    const after = host.mod({
+      action: 'set',
+      macros: [{ index: 0, value: 0.5 }],
+      assign: [
+        {
+          source: { kind: 'macro', index: 0 },
+          target: { kind: 'strip', engine: 'fm', control: 'pan' },
+          depth: 1,
+        },
+      ],
+    })
+    expect(after.macros[0]).toBe(0.5)
+    expect(after.assignments).toHaveLength(1)
+    expect(modEvents(events)).toEqual([after])
+    expect(host.getState().mod).toEqual(after)
+    // Morph Pad's block: a chorus-free insert list, a reverb send and an LFO assignment (#94).
+    await host.engine(
+      { op: 'presets', action: 'load', engine: 'wavetable', name: 'Morph Pad' },
+      'ui',
+    )
+    await vi.advanceTimersByTimeAsync(RACK_EVENT_WINDOW_MS * 2)
+    expect(mixEvents(events).at(-1)?.strips.wavetable.sendReverb).toBe(0.3)
+    expect(modEvents(events).at(-1)?.assignments).toHaveLength(2)
+    await host.dispose()
+    vi.useRealTimers()
+  })
+
+  it('setMasterSection sends a mix event too; the same section twice sends one', async () => {
+    vi.useFakeTimers()
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+    host.setMasterSection({ highDb: -6 })
+    host.setMasterSection({ highDb: -6 })
+    await vi.advanceTimersByTimeAsync(RACK_EVENT_WINDOW_MS * 2)
+    expect(mixEvents(events)).toHaveLength(1)
+    expect(mixEvents(events)[0]?.master.highDb).toBe(-6)
+    await host.dispose()
+    vi.useRealTimers()
+  })
+})
 
 describe('InstrumentHost audio output: the pin reaches the session (#65)', () => {
   it('boots on the pinned device, or null (system default) when none is pinned', async () => {

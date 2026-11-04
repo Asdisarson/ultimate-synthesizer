@@ -48,8 +48,23 @@ import {
   storedAssignment,
 } from './mix/effects-block.js'
 import type { Insert, InsertPatch } from './mix/inserts.js'
+import {
+  applyMasterPatch,
+  DEFAULT_MASTER_SECTION,
+  type MasterPatch,
+  type MasterSection,
+  masterPatchSchema,
+} from './mix/master.js'
 import type { LearnTarget, MidiLearnState } from './mix/midi-learn.js'
 import { mixStripOf, storedModulationOf } from './mix/mix-block.js'
+import {
+  type InsertSlotChange,
+  type MixSet,
+  type MixState,
+  type ModSet,
+  mixParamsSchema,
+  modParamsSchema,
+} from './mix/mix-state.js'
 import type {
   Assignment,
   AssignmentRequest,
@@ -60,6 +75,7 @@ import type {
   ModTarget,
   ModulationState,
 } from './mix/modulation.js'
+import { targetKey } from './mix/modulation.js'
 import type { DelayPatch, DelayReturn, Returns, ReverbPatch, ReverbReturn } from './mix/returns.js'
 import {
   applyStripPatch,
@@ -171,6 +187,12 @@ export interface RackPort {
   sendBundle(timetag: bigint, messages: readonly OscMessage[]): number
   /** The node tree's `usyn-master`; null until the session knows it. */
   readonly masterNodeId: number | null
+  /**
+   * The master section (#89) on this session's tree, and on every tree it
+   * rebuilds: the rack sends the whole section when it attaches and each
+   * change after (#95: the section is the mix's, kept by the rack).
+   */
+  setMasterSection(patch: MasterPatch): MasterSection
   record(opts: RecordOptions): Promise<RecordingResult>
   /** An async buffer command (bufnum first): resolves on scsynth's `/done`, rejects on its `/fail`. */
   bufferCommand(msg: OscMessage, timeoutMs?: number): Promise<void>
@@ -298,6 +320,8 @@ export interface RackState {
   readonly inserts: Readonly<Record<EngineId, readonly (Insert | null)[]>>
   /** The reverb and the delay return (#91). Global, not per preset. */
   readonly returns: Returns
+  /** The master section (#89): EQ and glue compressor on everything. Global, in the mix (#94). */
+  readonly master: MasterSection
   /** The LFOs, the follower, the macro knobs and the assignments (#92). */
   readonly modulation: ModulationState
   /** The MIDI learn mappings and the knob waiting to learn (#93). The hardware setup's, never a preset's. */
@@ -498,6 +522,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   #engineBuses: readonly number[] = []
   /** The channel strips' state (#88); the strip nodes get it on every new tree. */
   #strips: Strips = defaultStrips()
+  /** The master section (#89): the attached session keeps it on every tree; the mix's (#94, #95). */
+  #masterSection: MasterSection = DEFAULT_MASTER_SECTION
   /** The inserts (#90): their slots, and their nodes on the live tree. */
   readonly #inserts: InsertChains
   /** The returns (#91): their state, and their nodes on the live tree. */
@@ -671,6 +697,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     port.on('nodeGo', this.#onNodeGo)
     port.on('master', this.#onMaster)
     port.on('cmdPeriod', this.#onCmdPeriod)
+    // The whole section: the session keeps it and restores it on every rebuilt tree.
+    port.setMasterSection(this.#masterSection)
     if (port.state === 'ready') this.#startGeneration()
   }
 
@@ -1217,6 +1245,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       }
       restore('the reverb', () => this.#returns.setReverb(mix.returns.reverb))
       restore('the delay', () => this.#returns.setDelay(mix.returns.delay))
+      this.#masterSection = mix.master
       mix.modulation.lfos.forEach((lfo, index) => {
         restore(`LFO ${index + 1}`, () => this.#modulation.setLfo(index, lfo))
       })
@@ -1302,6 +1331,11 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   #syncReturns(): void {
     if (this.#restoring) return
     this.#store.setReturns(this.#returns.state())
+  }
+
+  #syncMaster(): void {
+    if (this.#restoring) return
+    this.#store.setMasterSection(this.#masterSection)
   }
 
   #syncModulation(): void {
@@ -1501,6 +1535,119 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#syncReturns()
     this.#stateEvents.request()
     return delay
+  }
+
+  /** The master section's EQ and compressor settings (#89). */
+  masterSection(): MasterSection {
+    return this.#masterSection
+  }
+
+  /**
+   * Change the master section (#89): the attached session takes the change at
+   * once and keeps it for every rebuilt tree; a session attached later gets
+   * the whole section. In the store's mix (#94). A bad patch throws and
+   * changes nothing.
+   */
+  setMasterSection(patch: MasterPatch): MasterSection {
+    const change = masterPatchSchema.parse(patch)
+    this.#masterSection = applyMasterPatch(this.#masterSection, change)
+    this.#port?.setMasterSection(change)
+    this.#syncMaster()
+    this.#stateEvents.request()
+    return this.#masterSection
+  }
+
+  // ---- the mix and the modulation as one request each (#95)
+
+  /** The mix: every strip, every insert slot, the returns and the master section. */
+  mixState(): MixState {
+    return {
+      strips: this.#strips,
+      inserts: this.#inserts.all(),
+      returns: this.#returns.state(),
+      master: this.#masterSection,
+    }
+  }
+
+  /**
+   * The mix request (#95: the MCP's `synth_mix`, the WS and IPC `mix`),
+   * untrusted: `get` the mix, or `set` part of it. A set is checked whole
+   * first — the schema, then every insert change against the slot it lands
+   * in and the returns against this scsynth's installed defs, as the
+   * setters check — so a bad field changes nothing. Answers with the mix after.
+   */
+  mix(params: unknown): MixState {
+    const request = mixParamsSchema.parse(params)
+    if (request.action === 'set') this.#applyMixSet(request)
+    return this.mixState()
+  }
+
+  #applyMixSet(set: MixSet): void {
+    const strips = Object.entries(set.strips ?? {}) as [EngineId, StripPatch][]
+    const inserts = Object.entries(set.inserts ?? {}) as [EngineId, InsertSlotChange[]][]
+    // Every insert change against its slot, in order, and the returns, before
+    // anything moves: a param the slot's type lacks, or a def this boot
+    // couldn't install, refuses the whole set.
+    for (const [engine, changes] of inserts) {
+      getEngine(engine)
+      const slots = [...this.#inserts.slots(engine)]
+      for (const { slot, clear, ...patch } of changes) {
+        slots[slot] = clear ? null : this.#inserts.prepare(slots[slot] ?? null, patch)
+      }
+    }
+    if (set.returns?.reverb) this.#returns.checkReverb(set.returns.reverb)
+    if (set.returns?.delay) this.#returns.checkDelay(set.returns.delay)
+    for (const [engine, patch] of strips) if (patch) this.setStrip(engine, patch)
+    for (const [engine, changes] of inserts) {
+      for (const { slot, clear, ...patch } of changes) {
+        if (!clear) this.setInsert(engine, slot, patch)
+        else if (this.#inserts.slots(engine)[slot]) this.clearInsert(engine, slot)
+      }
+    }
+    if (set.returns?.reverb) this.setReverb(set.returns.reverb)
+    if (set.returns?.delay) this.setDelay(set.returns.delay)
+    if (set.master) this.setMasterSection(set.master)
+  }
+
+  /**
+   * The modulation request (#95: the MCP's `synth_mod`, the WS and IPC
+   * `mod`; `mod` here is the wheel), untrusted: `get` the LFOs, the follower,
+   * the macro knobs and the assignments, or `set` part of it. Checked whole
+   * first — the schema, every removal names an assignment, every addition is
+   * one this tree can take
+   * (a target that can be modulated, a source with a node, the assign def
+   * installed) — so a bad field changes nothing; a control bus running out
+   * mid-set is the one refusal found only as it lands. Removals run before
+   * additions, so one set can move an assignment. Answers with the state after.
+   */
+  modulate(params: unknown): ModulationState {
+    const request = modParamsSchema.parse(params)
+    if (request.action === 'set') this.#applyModSet(request)
+    return this.modulation()
+  }
+
+  #applyModSet(set: ModSet): void {
+    const assignments = this.#modulation.state().assignments
+    const removals = new Set(
+      (set.unassign ?? []).map((which) => {
+        const found =
+          typeof which === 'string'
+            ? assignments.find((a) => a.id === which)
+            : assignments.find((a) => targetKey(a.target) === targetKey(which))
+        if (!found) {
+          throw new Error(
+            `no assignment ${typeof which === 'string' ? `'${which}'` : `on ${targetKey(which)}`}`,
+          )
+        }
+        return found.id
+      }),
+    )
+    for (const request of set.assign ?? []) this.#modulation.assertAssignable(request)
+    for (const { index, ...patch } of set.lfos ?? []) this.setLfo(index, patch)
+    if (set.follower) this.setFollower(set.follower)
+    for (const { index, value } of set.macros ?? []) this.setMacro(index, value)
+    for (const id of removals) this.unassign(id)
+    for (const request of set.assign ?? []) this.assign(request)
   }
 
   /**
@@ -2092,6 +2239,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       strips: this.#strips,
       inserts: this.#inserts.all(),
       returns: this.#returns.state(),
+      master: this.#masterSection,
       modulation: this.#modulation.state(),
       midiLearn: this.#midiLearn.state(),
     }

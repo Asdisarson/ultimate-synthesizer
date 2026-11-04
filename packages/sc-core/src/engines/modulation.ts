@@ -589,6 +589,25 @@ export class Modulation {
     port.nSet(node, { [control]: this.#opts.baseOf(target) })
   }
 
+  /**
+   * Throws, as `assign` would, for a request this tree can't take — a target
+   * that can't be modulated, a source with no node here, the assign def not
+   * installed on this scsynth — changing nothing (#95: a whole request is
+   * checked before any of it lands). A control bus running out is the one
+   * refusal only `assign` itself finds.
+   */
+  assertAssignable(request: AssignmentRequest): void {
+    const { source, target } = assignmentRequestSchema.parse(request)
+    this.#rangeOf(target)
+    const port = this.#live()
+    if (!port) return
+    if (!this.#sources.has(sourceKey(source))) {
+      throw new Error(`source ${sourceKey(source)} has no node on this tree`)
+    }
+    const failure = port.synthDefFailures.find((f) => f.def === ASSIGN_DEF_NAME)
+    if (failure) throw new Error(`${ASSIGN_DEF_NAME} did not install on this scsynth`)
+  }
+
   /** The target's `lo`..`hi`; throws for one that can't be modulated. */
   #rangeOf(target: ModTarget): readonly [number, number] {
     switch (target.kind) {

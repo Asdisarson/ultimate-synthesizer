@@ -1,6 +1,6 @@
 import { isAbsolute } from 'node:path'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
-import type { EngineResult, RackSnapshot } from '@usyn/sc-core'
+import { type EngineResult, INSERT_SLOTS, type RackSnapshot } from '@usyn/sc-core'
 import {
   ARP_GATE_MAX,
   ARP_GATE_MIN,
@@ -11,6 +11,7 @@ import {
   CHORD_SHAPES,
   CHROMATIC_MASK,
   CLOCK_SOURCES,
+  DELAY_RANGES,
   DIVISIONS,
   type Division,
   ENGINE_IDS,
@@ -18,13 +19,30 @@ import {
   type EngineDef,
   type EngineId,
   engineCommandSchema,
+  FOLLOWER_RANGES,
   GLIDE_MAX_SECONDS,
   getEngine,
+  INSERT_TYPES,
+  insertParamSpecs,
+  LFO_COUNT,
+  LFO_RATE_MAX_HZ,
+  LFO_RATE_MIN_HZ,
+  LFO_SHAPES,
+  MACRO_COUNT,
+  MASTER_RANGES,
   MAX_PLAY_NOTES,
   MAX_PLAY_SECONDS,
   MAX_PRESET_NAME,
+  modSourceSchema,
+  modTargetSchema,
+  RETURN_LEVEL_MAX_DB,
+  RETURN_LEVEL_MIN_DB,
+  REVERB_RANGES,
+  REVERB_TYPES,
   SCALE_NAMES,
   SPREAD_MAX,
+  STRIP_LEVEL_MAX_DB,
+  STRIP_LEVEL_MIN_DB,
   SWING_MAX,
   SWING_MIN,
   splitEngineParams,
@@ -33,7 +51,12 @@ import {
   USER_SHAPE_MAX,
   VOICE_MODES,
 } from '@usyn/sc-core/engines'
-import { clockParamsSchema, performParamsSchema } from '@usyn/sc-core/protocol'
+import {
+  clockParamsSchema,
+  mixParamsSchema,
+  modParamsSchema,
+  performParamsSchema,
+} from '@usyn/sc-core/protocol'
 import { z } from 'zod'
 import type { EngineBackend } from './backend.js'
 import type { BackendManager } from './backend-manager.js'
@@ -271,6 +294,164 @@ const performanceInput = z
       .describe('the arpeggiator, field by field; it steps on the clock (synth_clock)'),
   })
   .describe('a partial performance block, as the preset stores it; omit a field to keep it')
+
+const divisionInput = z.enum(DIVISIONS as [Division, ...Division[]])
+
+/** An optional number within one of sc-core's `[min, max]` ranges. */
+const ranged = ([min, max]: readonly [number, number]) => z.number().min(min).max(max).optional()
+
+/** The insert types and their params, for `synth_mix`'s description. */
+const INSERT_CATALOG = INSERT_TYPES.map(
+  (type) =>
+    `${type} (${insertParamSpecs(type)
+      .map((spec) => `${spec.id} ${spec.min}–${spec.max}`)
+      .join(', ')})`,
+).join('; ')
+
+/** One channel strip in `synth_mix`'s `set`, field by field (#95). */
+const stripInput = z
+  .strictObject({
+    levelDb: z
+      .number()
+      .min(STRIP_LEVEL_MIN_DB)
+      .max(STRIP_LEVEL_MAX_DB)
+      .optional()
+      .describe(`dB, ${STRIP_LEVEL_MIN_DB} (silent) to +${STRIP_LEVEL_MAX_DB}`),
+    pan: z.number().min(-1).max(1).optional().describe('−1 (left) to 1 (right)'),
+    mute: z.boolean().optional(),
+    solo: z.boolean().optional().describe('any strip soloed silences every strip that isn’t'),
+    sendReverb: z
+      .number()
+      .min(0)
+      .max(1)
+      .optional()
+      .describe('post-fader send to the reverb return, 0–1 (the preset’s)'),
+    sendDelay: z
+      .number()
+      .min(0)
+      .max(1)
+      .optional()
+      .describe('post-fader send to the delay return, 0–1 (the preset’s)'),
+  })
+  .describe('a channel strip, field by field; omit a field to keep it')
+
+const insertSlotInput = z
+  .strictObject({
+    slot: z
+      .int()
+      .min(0)
+      .max(INSERT_SLOTS - 1)
+      .describe(`0–${INSERT_SLOTS - 1}, in signal order`),
+    clear: z.literal(true).optional().describe('empty the slot (on its own)'),
+    type: z
+      .enum(INSERT_TYPES)
+      .optional()
+      .describe('put this effect in the slot, at its defaults (needed for an empty slot)'),
+    bypass: z.boolean().optional(),
+    params: z
+      .record(z.string(), z.number())
+      .optional()
+      .describe('the insert’s params by id, each within its range'),
+  })
+  .describe('one slot: clear it, or set its effect, bypass and params')
+
+const returnLevelInput = z
+  .number()
+  .min(RETURN_LEVEL_MIN_DB)
+  .max(RETURN_LEVEL_MAX_DB)
+  .optional()
+  .describe('the return’s level into the mix, dB')
+
+const reverbInput = z
+  .strictObject({
+    type: z.enum(REVERB_TYPES).optional().describe('freeverb (light) or gverb (richer)'),
+    size: ranged(REVERB_RANGES.size).describe('room size 0–1'),
+    damp: ranged(REVERB_RANGES.damp).describe('high-frequency damping 0–1'),
+    levelDb: returnLevelInput,
+  })
+  .describe('the reverb return, field by field')
+
+const delayInput = z
+  .strictObject({
+    division: divisionInput
+      .optional()
+      .describe(
+        'the repeat time as a division of the beat (synth_clock): 1/1 to 1/32, t = triplet, d = dotted',
+      ),
+    feedback: ranged(DELAY_RANGES.feedback),
+    pingPong: z.boolean().optional().describe('repeats alternate sides'),
+    dampHz: ranged(DELAY_RANGES.dampHz).describe('a low-pass on the repeats, Hz'),
+    levelDb: returnLevelInput,
+  })
+  .describe('the delay return, field by field')
+
+const masterInput = z
+  .strictObject(
+    Object.fromEntries(
+      Object.entries(MASTER_RANGES).map(([key, [min, max]]) => [
+        key,
+        z.number().min(min).max(max).optional(),
+      ]),
+    ) as Record<keyof typeof MASTER_RANGES, z.ZodOptional<z.ZodNumber>>,
+  )
+  .describe(
+    'the master section: low shelf (lowDb, lowHz), mid peak (midDb, midHz), high shelf (highDb, highHz) and the glue compressor (compThresholdDb, compRatio, compAttackMs, compReleaseMs, compMakeupDb); omit a field to keep it',
+  )
+
+/** `synth_mod`'s `set` (#95). */
+const lfoInput = z
+  .strictObject({
+    index: z
+      .int()
+      .min(0)
+      .max(LFO_COUNT - 1)
+      .describe(`LFO 1–${LFO_COUNT} as 0–${LFO_COUNT - 1}`),
+    shape: z.enum(LFO_SHAPES).optional(),
+    rateHz: z
+      .number()
+      .min(LFO_RATE_MIN_HZ)
+      .max(LFO_RATE_MAX_HZ)
+      .optional()
+      .describe(`free rate, ${LFO_RATE_MIN_HZ}–${LFO_RATE_MAX_HZ} Hz (used while sync is null)`),
+    sync: divisionInput
+      .nullable()
+      .optional()
+      .describe('one cycle per this division of the beat (synth_clock), or null for the free rate'),
+  })
+  .describe('one LFO by index; omit a field to keep it')
+
+const followerInput = z
+  .strictObject({
+    engine: engineId.optional().describe('the engine whose strip it listens to'),
+    attackMs: ranged(FOLLOWER_RANGES.attackMs),
+    releaseMs: ranged(FOLLOWER_RANGES.releaseMs),
+  })
+  .describe('the envelope follower, field by field')
+
+const macroInput = z.strictObject({
+  index: z
+    .int()
+    .min(0)
+    .max(MACRO_COUNT - 1)
+    .describe(`macro knob 1–${MACRO_COUNT} as 0–${MACRO_COUNT - 1}`),
+  value: z.number().min(0).max(1),
+})
+
+const assignInput = z
+  .strictObject({
+    source: modSourceSchema.describe(
+      `{ kind: lfo, index 0–${LFO_COUNT - 1} } (swings −1..1), { kind: follower } or { kind: macro, index 0–${MACRO_COUNT - 1} } (0..1)`,
+    ),
+    target: modTargetSchema.describe(
+      '{ kind: param, engine, param } (a continuous engine param), { kind: insert, engine, slot, param } or { kind: strip, engine, control: levelDb | pan | sendReverb | sendDelay }',
+    ),
+    depth: z
+      .number()
+      .min(-1)
+      .max(1)
+      .describe('−1..1 of the target’s range, swung around the knob’s value'),
+  })
+  .describe('an assignment: one per target, a new one replaces it')
 
 /** The `synth_*` tools (D7): the instrument's engines, in app mode (the UI mirrors them) and headless. */
 export function registerSynthTools(server: McpServer, manager: BackendManager): void {
@@ -514,6 +695,67 @@ export function registerSynthTools(server: McpServer, manager: BackendManager): 
   )
 
   server.registerTool(
+    'synth_mix',
+    {
+      title: 'The mix',
+      description: `The mix every engine plays into (global, not per preset, except each strip's two sends and its inserts, which travel with the engine's preset). get: every engine's channel strip (level, pan, mute, solo, sendReverb, sendDelay), its four insert slots (null = empty; else type, bypass, params), the reverb and delay returns, and the master section. set: change part of it — name only what moves; every field is checked first (an insert param the effect lacks included), so one bad field changes nothing. Insert slot changes apply in order, so a slot can get its type then its params in one call. Inserts: ${INSERT_CATALOG}. In app mode the window follows. Works with SC off; never boots it. Hear it with synth_play_notes capture: true.`,
+      inputSchema: z.strictObject({
+        action: z.enum(['get', 'set']),
+        strips: z.partialRecord(engineId, stripInput).optional().describe('by engine'),
+        inserts: z
+          .partialRecord(engineId, z.array(insertSlotInput).min(1).max(INSERT_SLOTS))
+          .optional()
+          .describe('by engine: the slot changes, in order'),
+        returns: z
+          .strictObject({ reverb: reverbInput.optional(), delay: delayInput.optional() })
+          .optional(),
+        master: masterInput.optional(),
+      }),
+    },
+    async (args) => {
+      try {
+        // Checked whole, strictly, before anything changes (the backend checks it again).
+        const request = mixParamsSchema.parse(withoutUndefined(args))
+        const backend = await engineSide(manager, false)
+        return ok({ mode: backend.mode, ...(await backend.mix(request)) })
+      } catch (err) {
+        return fail(err)
+      }
+    },
+  )
+
+  server.registerTool(
+    'synth_mod',
+    {
+      title: 'Modulation',
+      description: `The modulators and their assignments (global, except assignments onto an engine's params, inserts or sends, which travel with its preset). get: the four LFOs (shape, rateHz, sync), the envelope follower (engine, attackMs, releaseMs), the eight macro knobs (0..1) and every assignment with its id. set: LFOs and macros by index, the follower, assignments to add (assign: one per target, a new one replaces it; the target's knob keeps its place and the modulation swings around it by depth × the target's range) and to remove (unassign: by id or by target). Removals run before additions. Every field is checked first (a target that can't be modulated included), so one bad field changes nothing. A knob on a modulated target moves the assignment's centre. Works with SC off; never boots it.`,
+      inputSchema: z.strictObject({
+        action: z.enum(['get', 'set']),
+        lfos: z.array(lfoInput).min(1).max(LFO_COUNT).optional(),
+        follower: followerInput.optional(),
+        macros: z.array(macroInput).min(1).max(MACRO_COUNT).optional(),
+        assign: z.array(assignInput).min(1).optional(),
+        unassign: z
+          .array(
+            z.union([z.string().min(1).describe('an assignment id, from get'), modTargetSchema]),
+          )
+          .min(1)
+          .optional()
+          .describe('assignments to remove, by id or by target'),
+      }),
+    },
+    async (args) => {
+      try {
+        const request = modParamsSchema.parse(withoutUndefined(args))
+        const backend = await engineSide(manager, false)
+        return ok({ mode: backend.mode, ...(await backend.mod(request)) })
+      } catch (err) {
+        return fail(err)
+      }
+    },
+  )
+
+  server.registerTool(
     'synth_note',
     {
       title: 'Hold or release live notes',
@@ -583,9 +825,24 @@ export function registerSynthTools(server: McpServer, manager: BackendManager): 
   )
 }
 
-/** `args` without the keys the SDK left undefined: the protocol's schemas refuse an undefined field. */
+/**
+ * `args` without the keys the SDK left undefined, at every depth (arrays
+ * included): the protocol's schemas refuse an undefined field.
+ */
 function withoutUndefined(args: Record<string, unknown>): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(args).filter(([, value]) => value !== undefined))
+  return Object.fromEntries(
+    Object.entries(args).flatMap(([key, value]) =>
+      value === undefined ? [] : [[key, definedOnly(value)]],
+    ),
+  )
+}
+
+function definedOnly(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(definedOnly)
+  if (typeof value === 'object' && value !== null) {
+    return withoutUndefined(value as Record<string, unknown>)
+  }
+  return value
 }
 
 function errorText(err: unknown): string {

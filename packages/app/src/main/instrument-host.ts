@@ -31,17 +31,16 @@ import type {
   ClockState,
   EngineCommandInput,
   EngineId,
-} from '@usyn/sc-core/engines'
-import {
-  applyMasterPatch,
-  DEFAULT_MASTER_SECTION,
-  type MasterPatch,
-  type MasterSection,
-  masterPatchSchema,
+  MasterPatch,
+  MasterSection,
 } from '@usyn/sc-core/engines'
 import {
   type ClockStatus,
   clockStatus,
+  type MixParams,
+  type MixState,
+  type ModParams,
+  type ModState,
   type PerformSet,
   type PerformState,
 } from '@usyn/sc-core/protocol'
@@ -230,8 +229,6 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   #attempt: BootAttempt | null = null
   #postBuffer = new PostBuffer()
   #masterVolumeDb = 0
-  /** The master section (#89): global, kept across boots like the volume, and in the store's mix (#94). */
-  #masterSection: MasterSection
   #lastEval: string | null = null
   #disposed = false
   readonly #rack: EngineRack
@@ -246,8 +243,16 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   #reportedEngine: EngineId
   /** The tempo source the arp will step on (#55): outlives sessions, like the rack. */
   readonly #clock: PerformanceClock
-  /** The perform state the last `perform` event reported (JSON): one is sent only on a change. */
-  #reportedPerform: string
+  /** What the last `perform`, `mix` and `mod` events reported (JSON): each is sent on a change only. */
+  readonly #reported = { perform: '', mix: '', mod: '' }
+  /**
+   * The mix and the modulation as last compared (#95): the rack replaces a
+   * part on change, so the same parts mean the same mix, with nothing serialized.
+   */
+  #lastMix: MixState | null = null
+  #lastMod: ModState | null = null
+  /** A mix or mod request is running: its parts land one by one, and one event follows the whole. */
+  #inMixRequest = false
   readonly #audioOutput: () => string | null
   readonly #listOutputs: (() => Promise<readonly AudioOutput[]>) | null
   readonly #timers: DeviceTimers
@@ -271,7 +276,6 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     super()
     const { runDir, audioDir } = opts
     this.#store = opts.store ?? null
-    this.#masterSection = opts.store?.mix().master ?? DEFAULT_MASTER_SECTION
     this.#openNotice = opts.storage ?? null
     // The tempo and clock source are global and kept in state.json (#57, 50.5):
     // a clock the host makes starts there, and the rack writes changes back.
@@ -284,7 +288,11 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
       clock: this.#clock,
     })
     this.#reportedEngine = this.#rack.activeEngine
-    this.#reportedPerform = JSON.stringify(this.perform())
+    this.#changed('perform', this.perform())
+    this.#lastMix = this.#rack.mixState()
+    this.#lastMod = this.#rack.modulation()
+    this.#changed('mix', this.#lastMix)
+    this.#changed('mod', this.#lastMod)
     this.#audioOutput = opts.audioOutput ?? (() => null)
     this.#listOutputs = opts.audioDevices?.list ?? null
     this.#timers = opts.audioDevices?.timers ?? realTimers
@@ -358,6 +366,42 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     this.#rack.stopArp()
   }
 
+  /**
+   * The mix request (#95: the MCP's `synth_mix`, the window's `sc:mix`),
+   * checked by the caller and again whole by the rack, so one bad field
+   * changes nothing. The window and the MCP hear of a change as a `mix`
+   * event. Answers with the mix after.
+   */
+  mix(request: MixParams): MixState {
+    return this.#mixRequest(() => this.#rack.mix(request))
+  }
+
+  /**
+   * The modulation request (#95: the MCP's `synth_mod`, the window's
+   * `sc:mod`), checked by the caller and again whole by the rack. A change
+   * goes out as a `mod` event. Answers with the modulation after.
+   */
+  mod(request: ModParams): ModState {
+    return this.#mixRequest(() => this.#rack.modulate(request))
+  }
+
+  /**
+   * Run a request over the rack's holders and report once after it: the
+   * rack's state events during it (one per part) send no mix or mod event.
+   * A set that moves both (an insert's new type drops the assignments onto
+   * params it lacks) reports both.
+   */
+  #mixRequest<T>(run: () => T): T {
+    this.#inMixRequest = true
+    try {
+      return run()
+    } finally {
+      this.#inMixRequest = false
+      this.#emitMixIfChanged()
+      this.#emitModIfChanged()
+    }
+  }
+
   /** The window's page clock, for MIDI clock in (validated by the caller: clockHandshakeSchema). */
   clockHandshake(page: ClockHandshake): void {
     this.#clock.handshake(page)
@@ -383,6 +427,8 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
       activeEngine: this.#rack.activeEngine,
       perform: this.perform(),
       clock: this.clockStatus(),
+      mix: this.#rack.mixState(),
+      mod: this.#rack.modulation(),
     }
   }
 
@@ -536,23 +582,19 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     await session.stopAll()
   }
 
-  /** The master section's EQ and compressor settings (#89). */
+  /** The master section's EQ and compressor settings (#89): the rack's, in the mix (#94, #95). */
   get masterSection(): MasterSection {
-    return this.#masterSection
+    return this.#rack.masterSection()
   }
 
   /**
-   * Change the master section (#89). Kept here across boots: the live session
-   * and one still booting take the change at once, and every new session the
-   * whole section. A bad patch throws and changes nothing.
+   * Change the master section (#89). The rack keeps it across boots and hands
+   * every session it attaches to the whole section; the live session takes
+   * the change at once. A bad patch throws and changes nothing. The window
+   * and the MCP hear of it as a `mix` event (#95).
    */
   setMasterSection(patch: MasterPatch): MasterSection {
-    const change = masterPatchSchema.parse(patch)
-    this.#masterSection = applyMasterPatch(this.#masterSection, change)
-    this.#store?.setMasterSection(this.#masterSection)
-    this.#session?.setMasterSection(change)
-    this.#attempt?.pending?.setMasterSection(change)
-    return this.#masterSection
+    return this.#mixRequest(() => this.#rack.setMasterSection(patch))
   }
 
   setVolume(db: number): void {
@@ -741,7 +783,6 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     // Belt and braces with setVolume's pending path: whatever the fader did
     // during the boot, the ready session ends at the level the header shows.
     session.setMasterVolume(this.#masterVolumeDb)
-    session.setMasterSection(this.#masterSection)
     this.#rack.attach(session)
     this.#sessionDevice = attempt.device
     this.#startWatch(session, attempt.device)
@@ -986,7 +1027,6 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     // The level the header shows, set before or between boots: a new session
     // starts at 0 dB, and applies this once its master node exists.
     session.setMasterVolume(this.#masterVolumeDb)
-    session.setMasterSection(this.#masterSection)
     session.on('post', (line) => this.#post(line))
     session.on('status', (status) => this.emit('event', { kind: 'status', status }))
     session.on('meter', (meter) => this.emit('event', { kind: 'meter', meter }))
@@ -1012,16 +1052,53 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     if (state.activeEngine !== this.#reportedEngine) this.#emitState()
     // A preset load, Init or an engine switch can change the active block (50.6).
     this.#emitPerformIfChanged()
+    // A preset load brings its effects block; a knob or MIDI learn moves a strip or an assignment's base (#95).
+    if (!this.#inMixRequest) {
+      this.#emitMixIfChanged()
+      this.#emitModIfChanged()
+    }
+  }
+
+  /** A `mix` event (#95) when the mix changed since the last one. */
+  #emitMixIfChanged(): void {
+    if (this.#disposed) return
+    const mix = this.#rack.mixState()
+    const last = this.#lastMix
+    if (
+      last &&
+      mix.strips === last.strips &&
+      mix.inserts === last.inserts &&
+      mix.returns === last.returns &&
+      mix.master === last.master
+    ) {
+      return
+    }
+    this.#lastMix = mix
+    if (this.#changed('mix', mix)) this.emit('event', { kind: 'mix', mix })
+  }
+
+  /** A `mod` event (#95) when the modulation changed since the last one. */
+  #emitModIfChanged(): void {
+    if (this.#disposed) return
+    const mod = this.#rack.modulation()
+    if (mod === this.#lastMod) return
+    this.#lastMod = mod
+    if (this.#changed('mod', mod)) this.emit('event', { kind: 'mod', mod })
   }
 
   /** A `perform` event (50.9) when the active engine's block or the transpose changed since the last. */
   #emitPerformIfChanged(): void {
     if (this.#disposed) return
     const perform = this.perform()
-    const json = JSON.stringify(perform)
-    if (json === this.#reportedPerform) return
-    this.#reportedPerform = json
-    this.emit('event', { kind: 'perform', perform })
+    if (this.#changed('perform', perform)) this.emit('event', { kind: 'perform', perform })
+  }
+
+  /** Whether `value` differs from what the last `kind` event reported; remembers it either way. */
+  #changed(kind: 'perform' | 'mix' | 'mod', value: unknown): boolean {
+    const json = JSON.stringify(value)
+    if (json === this.#reported[kind]) return false
+    this.#reported[kind] = json
+    return true
   }
 }
 

@@ -137,6 +137,19 @@ export class InsertChains {
   }
 
   /**
+   * What `set` would store for `current` (null: an empty slot) and `patch`,
+   * checked as `set` checks it — a bad patch, or an insert whose SynthDef
+   * this boot couldn't install, throws — changing nothing (#95: a whole
+   * request is checked before any of it lands).
+   */
+  prepare(current: Insert | null, patch: InsertPatch): Insert {
+    const next = applyInsertPatch(current, patch)
+    const port = this.#live()
+    if (port) assertInstalled(port, next)
+    return next
+  }
+
+  /**
    * Put an insert in `engine`'s `slot`, or change the one there: a new type
    * (at its defaults), bypass, or params. A new or replacing insert fades in;
    * a replaced one fades out. Throws, changing nothing, on a bad slot or
@@ -145,9 +158,8 @@ export class InsertChains {
   set(engine: EngineId, slot: number, patch: InsertPatch): Insert {
     assertSlot(slot)
     const current = this.#slots[engine][slot] ?? null
-    const next = applyInsertPatch(current, patch)
+    const next = this.prepare(current, patch)
     const port = this.#live()
-    if (port) assertInstalled(port, next)
     this.#slots[engine][slot] = next
     this.#view = null
     if (next.type !== current?.type) this.#hooks.onRetype?.(engine, slot)

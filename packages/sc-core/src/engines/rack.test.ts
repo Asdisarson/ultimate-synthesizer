@@ -16,6 +16,7 @@ import { type BufferInfo, nSetMessage, sNewMessage } from '../server/sc-server.j
 import type { RecordingResult, RecordOptions, ScSessionEvents, SessionState } from '../session.js'
 import { TypedEmitter } from '../util/typed-emitter.js'
 import { defaultParams, ENGINE_IDS, type EngineId, getEngine } from './catalog.js'
+import { DEFAULT_MASTER_SECTION, type MasterPatch, type MasterSection } from './mix/master.js'
 import { DEFAULT_MIDI_LEARN } from './mix/midi-learn.js'
 import { DEFAULT_MODULATION } from './mix/modulation.js'
 import { DEFAULT_RETURNS } from './mix/returns.js'
@@ -187,6 +188,14 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
 
   /** The tree's `usyn-master` (a CmdPeriod's rebuilt tree has a new one). */
   masterNodeId: number | null = 1000
+
+  /** Every master section patch the rack sent (#89, #95), in order. */
+  readonly masterSections: MasterPatch[] = []
+
+  setMasterSection(patch: MasterPatch): MasterSection {
+    this.masterSections.push({ ...patch })
+    return { ...DEFAULT_MASTER_SECTION, ...patch }
+  }
 
   master(nodeId = 1000): void {
     this.masterNodeId = nodeId

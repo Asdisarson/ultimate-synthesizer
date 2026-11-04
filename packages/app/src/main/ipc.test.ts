@@ -44,6 +44,8 @@ class FakeHost extends TypedEmitter<{ event: (event: IpcEvent) => void }> {
   stopArp = vi.fn()
   perform = vi.fn((engine?: string) => ({ got: engine ?? 'active' }) as never)
   setPerform = vi.fn((set: unknown) => ({ set }) as never)
+  mix = vi.fn((request: unknown) => ({ mix: request }) as never)
+  mod = vi.fn((request: unknown) => ({ mod: request }) as never)
   tapClock = vi.fn(() => ({ tapped: true }) as never)
   audioOutputs = vi.fn(async () => ({
     outputs: [
@@ -724,6 +726,31 @@ describe('the perform and tap channels (#58)', () => {
     const set = { performance: { chord: { shape: 'triad' } }, transpose: 12 }
     await expect(call('sc:perform', { action: 'set', ...set })).resolves.toEqual({ set })
     expect(host.setPerform).toHaveBeenCalledExactlyOnceWith(set)
+  })
+
+  it('sc:mix and sc:mod hand the host a checked request, and reject a bad one before it (#95)', async () => {
+    await expect(call('sc:mix', { action: 'get' })).resolves.toEqual({ mix: { action: 'get' } })
+    const mixSet = { action: 'set', strips: { fm: { mute: true } } }
+    await expect(call('sc:mix', mixSet)).resolves.toEqual({ mix: mixSet })
+    const modSet = { action: 'set', lfos: [{ index: 1, shape: 'saw' }] }
+    await expect(call('sc:mod', modSet)).resolves.toEqual({ mod: modSet })
+    for (const bad of [
+      undefined,
+      { action: 'set' },
+      { action: 'set', strips: { fm: { levelDb: 9 } } },
+      { action: 'set', master: { compRatio: 0 } },
+    ]) {
+      await expect(call('sc:mix', bad), JSON.stringify(bad)).rejects.toThrow()
+    }
+    for (const bad of [
+      null,
+      { action: 'set' },
+      { action: 'set', macros: [{ index: 0, value: 2 }] },
+    ]) {
+      await expect(call('sc:mod', bad), JSON.stringify(bad)).rejects.toThrow()
+    }
+    expect(host.mix).toHaveBeenCalledTimes(2)
+    expect(host.mod).toHaveBeenCalledTimes(1)
   })
 
   it('sc:perform rejects a bad request before the host sees it', async () => {

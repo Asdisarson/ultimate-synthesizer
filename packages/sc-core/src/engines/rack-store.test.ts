@@ -15,6 +15,7 @@ import type { BufferInfo } from '../server/sc-server.js'
 import type { RecordingResult, ScSessionEvents, SessionState } from '../session.js'
 import { TypedEmitter } from '../util/typed-emitter.js'
 import { ENGINE_IDS, type EngineId } from './catalog.js'
+import { DEFAULT_MASTER_SECTION, type MasterPatch, type MasterSection } from './mix/master.js'
 import { DEFAULT_PERFORMANCE, type PerformanceBlock } from './perform/schema.js'
 import { EngineRack, type EngineRackOptions, type RackPort, type RackState } from './rack.js'
 import { EngineStore, PRESETS_FILE, STATE_FILE } from './store.js'
@@ -69,6 +70,14 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
 
   record(): Promise<RecordingResult> {
     return Promise.reject(new Error('no recorder in this fake'))
+  }
+
+  /** The master section patches the rack sent (#95), in order. */
+  readonly masterSections: MasterPatch[] = []
+
+  setMasterSection(patch: MasterPatch): MasterSection {
+    this.masterSections.push({ ...patch })
+    return { ...DEFAULT_MASTER_SECTION, ...patch }
   }
 
   /** The rack's default wavetable install: every buffer command settles as on an instant `/done`. */

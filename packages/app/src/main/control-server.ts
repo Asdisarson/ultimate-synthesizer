@@ -21,6 +21,12 @@ import {
   DEFAULT_CONTROL_PORT,
   evalParamsSchema,
   helloSchema,
+  type MixParams,
+  type MixState,
+  type ModParams,
+  type ModState,
+  mixParamsSchema,
+  modParamsSchema,
   type PerformSet,
   type PerformState,
   PROTOCOL_VERSION,
@@ -55,6 +61,10 @@ export interface ControlHost {
   clockStatus(): ClockStatus
   setClock(patch: ClockSettingsPatch): ClockState
   tapClock(): ClockState
+  /** The mix request (#95), checked here; the host's rack checks it whole again. */
+  mix(request: MixParams): MixState
+  /** The modulation request (#95), likewise. */
+  mod(request: ModParams): ModState
   on(event: 'event', listener: (event: IpcEvent) => void): unknown
 }
 
@@ -72,6 +82,9 @@ const BROADCAST_KINDS: ReadonlySet<IpcEvent['kind']> = new Set([
   // The active engine's performance block and transpose, on change (50.9). The
   // clock's beat events stay in the app (46.7): the MCP reads the clock on demand.
   'perform',
+  // The mix and the modulation, each on change (#95).
+  'mix',
+  'mod',
 ])
 
 /**
@@ -266,6 +279,10 @@ export class ControlServer {
         const { action: _set, ...patch } = request
         return clockStatus(host.setClock(patch))
       }
+      case 'mix':
+        return host.mix(mixParamsSchema.parse(params))
+      case 'mod':
+        return host.mod(modParamsSchema.parse(params))
       default:
         throw new Error(`unknown method ${method}`)
     }

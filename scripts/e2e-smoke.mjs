@@ -68,6 +68,8 @@ const EXPECTED_TOOLS = [
   'synth_clock',
   'synth_list_engines',
   'synth_load_sample',
+  'synth_mix',
+  'synth_mod',
   'synth_note',
   'synth_perform',
   'synth_play_notes',
@@ -242,6 +244,7 @@ try {
   )
 
   await synthWithScOff()
+  await mixWithScOff()
 
   const boot = await call('sc_boot')
   check(
@@ -278,6 +281,7 @@ try {
 
   await synthWithSc()
   await headlessArp()
+  await mixWithSc()
 
   const log = await call('sc_post_log', { lines: 50 })
   check(
@@ -517,6 +521,196 @@ async function headlessArp() {
   } finally {
     await call('synth_note', { action: 'release' })
     await call('synth_perform', { action: 'set', performance: { arp: { on: false } } })
+    await call('synth_presets', { action: 'init' })
+  }
+}
+
+/**
+ * The mix and the modulation over the MCP with SC off (#95): synth_mix and
+ * synth_mod read and patch the headless rack's holders; a bad field refuses
+ * the whole set.
+ */
+async function mixWithScOff() {
+  const mix = await call('synth_mix', { action: 'get' })
+  check(
+    'synth_mix get answers the default mix with SC off: 7 strips at unity, 28 empty slots, a flat master',
+    mix.mode === 'headless' &&
+      ENGINES.every(
+        (engine) =>
+          mix.strips?.[engine]?.levelDb === 0 &&
+          mix.inserts?.[engine]?.length === 4 &&
+          mix.inserts[engine].every((slot) => slot === null),
+      ) &&
+      mix.master?.compRatio === 1,
+    mix.error ?? JSON.stringify(mix).slice(0, 160),
+  )
+
+  const set = await call('synth_mix', {
+    action: 'set',
+    strips: { fm: { levelDb: -6, sendReverb: 0.4 } },
+    inserts: {
+      fm: [
+        { slot: 0, type: 'chorus', params: { rateHz: 0.3 } },
+        { slot: 1, type: 'drive' },
+      ],
+    },
+    returns: { delay: { division: '1/4' } },
+    master: { highDb: -3 },
+  })
+  check(
+    'synth_mix set moves a strip, two insert slots, the delay return and the master section in one call',
+    set.strips?.fm?.levelDb === -6 &&
+      set.strips.fm.sendReverb === 0.4 &&
+      set.inserts?.fm?.[0]?.type === 'chorus' &&
+      set.inserts.fm[0].params?.rateHz === 0.3 &&
+      set.inserts.fm[1]?.type === 'drive' &&
+      set.returns?.delay?.division === '1/4' &&
+      set.master?.highDb === -3,
+    set.error ?? JSON.stringify(set).slice(0, 160),
+  )
+
+  const bad = await call('synth_mix', {
+    action: 'set',
+    strips: { fm: { levelDb: 0 } },
+    inserts: { fm: [{ slot: 1, params: { mix: 1 } }] },
+  })
+  const after = await call('synth_mix', { action: 'get' })
+  check(
+    'synth_mix with a param the insert lacks fails whole: the strip beside it never moves',
+    typeof bad.error === 'string' && after.strips?.fm?.levelDb === -6,
+    `${bad.error}; fm level after ${after.strips?.fm?.levelDb}`,
+  )
+
+  const cleared = await call('synth_mix', {
+    action: 'set',
+    strips: { fm: { levelDb: 0, sendReverb: 0 } },
+    inserts: {
+      fm: [
+        { slot: 0, clear: true },
+        { slot: 1, clear: true },
+      ],
+    },
+    returns: { delay: { division: '1/8' } },
+    master: { highDb: 0 },
+  })
+  check(
+    'synth_mix clears the slots and puts the rest back',
+    cleared.inserts?.fm?.every((slot) => slot === null) &&
+      cleared.strips?.fm?.levelDb === 0 &&
+      cleared.returns?.delay?.division === '1/8' &&
+      cleared.master?.highDb === 0,
+    cleared.error ?? JSON.stringify(cleared.inserts?.fm),
+  )
+
+  const mod = await call('synth_mod', { action: 'get' })
+  check(
+    'synth_mod get answers the default modulation with SC off: 4 LFOs, 8 macro knobs, no assignment',
+    mod.mode === 'headless' &&
+      mod.lfos?.length === 4 &&
+      mod.macros?.length === 8 &&
+      mod.assignments?.length === 0,
+    mod.error ?? JSON.stringify(mod).slice(0, 160),
+  )
+
+  const CUTOFF = { kind: 'param', engine: 'subtractive', param: 'cutoff' }
+  const modSet = await call('synth_mod', {
+    action: 'set',
+    lfos: [{ index: 0, shape: 'square', sync: '1/2' }],
+    macros: [{ index: 0, value: 0.5 }],
+    assign: [{ source: { kind: 'lfo', index: 0 }, target: CUTOFF, depth: 0.5 }],
+  })
+  check(
+    'synth_mod set moves an LFO and a macro knob, and assigns the LFO to the cutoff',
+    modSet.lfos?.[0]?.shape === 'square' &&
+      modSet.lfos[0].sync === '1/2' &&
+      modSet.macros?.[0] === 0.5 &&
+      modSet.assignments?.length === 1 &&
+      typeof modSet.assignments[0].id === 'string',
+    modSet.error ?? JSON.stringify(modSet.assignments),
+  )
+
+  const badMod = await call('synth_mod', {
+    action: 'set',
+    macros: [{ index: 1, value: 1 }],
+    assign: [
+      {
+        source: { kind: 'lfo', index: 0 },
+        target: { kind: 'param', engine: 'subtractive', param: 'waveform' },
+        depth: 1,
+      },
+    ],
+  })
+  const afterMod = await call('synth_mod', { action: 'get' })
+  check(
+    'synth_mod with a target that can’t be modulated fails whole: the macro beside it never moves',
+    typeof badMod.error === 'string' && afterMod.macros?.[1] === 0,
+    `${badMod.error}; macro 2 after ${afterMod.macros?.[1]}`,
+  )
+
+  const unassigned = await call('synth_mod', {
+    action: 'set',
+    unassign: [CUTOFF],
+    lfos: [{ index: 0, shape: 'sine', sync: null }],
+    macros: [{ index: 0, value: 0 }],
+  })
+  check(
+    'synth_mod unassigns by target and puts the LFO and the macro back',
+    unassigned.assignments?.length === 0 &&
+      unassigned.lfos?.[0]?.sync === null &&
+      unassigned.macros?.[0] === 0,
+    unassigned.error ?? JSON.stringify(unassigned).slice(0, 160),
+  )
+}
+
+/**
+ * The mix heard (#95): a strip level set through synth_mix takes 20 dB off
+ * the capture, and a macro knob assigned to that level with depth −1 takes
+ * it to silence and brings it back. Sound: three A3 notes on subtractive's
+ * default patch, the third one silent.
+ */
+async function mixWithSc() {
+  const LEVEL_DROP_DB = 20
+  await call('synth_select_engine', { engine: 'subtractive' })
+  await call('synth_presets', { action: 'init' })
+  const LEVEL = { kind: 'strip', engine: 'subtractive', control: 'levelDb' }
+  try {
+    const unity = await playActive('A3')
+    const unityRms = unity.recording?.analysis?.rmsDb
+    await call('synth_mix', { action: 'set', strips: { subtractive: { levelDb: -LEVEL_DROP_DB } } })
+    const quieter = await playActive('A3')
+    const drop = unityRms - quieter.recording?.analysis?.rmsDb
+    check(
+      `synth_mix subtractive level −${LEVEL_DROP_DB} dB → the capture is ${LEVEL_DROP_DB} dB quieter (±3)`,
+      audible(unity.recording?.analysis, SIGNATURES.subtractive) &&
+        Math.abs(drop - LEVEL_DROP_DB) <= 3,
+      `unity ${fixed(unityRms)} dB, at −${LEVEL_DROP_DB}: ${fixed(quieter.recording?.analysis?.rmsDb)} dB (drop ${fixed(drop)} dB)`,
+    )
+
+    await call('synth_mix', { action: 'set', strips: { subtractive: { levelDb: 0 } } })
+    const assigned = await call('synth_mod', {
+      action: 'set',
+      macros: [{ index: 0, value: 1 }],
+      assign: [{ source: { kind: 'macro', index: 0 }, target: LEVEL, depth: -1 }],
+    })
+    const silenced = await playActive('A3')
+    const silencedRms = silenced.recording?.analysis?.rmsDb
+    await call('synth_mod', { action: 'set', macros: [{ index: 0, value: 0 }] })
+    const back = await playActive('A3')
+    const backRms = back.recording?.analysis?.rmsDb
+    check(
+      'synth_mod macro 1 at 1 assigned to that level with depth −1 → the capture is 40+ dB down; macro at 0 → heard again at unity (±3 dB)',
+      assigned.assignments?.length === 1 &&
+        unityRms - silencedRms >= 40 &&
+        Math.abs(backRms - unityRms) <= 3,
+      `${assigned.error ?? ''}unity ${fixed(unityRms)} dB, macro at 1: ${fixed(silencedRms)} dB, back: ${fixed(backRms)} dB`,
+    )
+  } finally {
+    await call('synth_mod', {
+      action: 'set',
+      macros: [{ index: 0, value: 0 }],
+      unassign: [LEVEL],
+    }).catch(() => {})
+    await call('synth_mix', { action: 'set', strips: { subtractive: { levelDb: 0 } } })
     await call('synth_presets', { action: 'init' })
   }
 }

@@ -108,7 +108,17 @@ Where things are:
   block through the holders (`#takeStoredEffects`: the engine's assignments go, inserts and
   sends follow, the block's assignments come in, ids regenerated) and never moves the mix. An
   effect change marks the preset dirty (`sameEffects`); a strip level, a return or an LFO
-  never does. The app host reads and writes the master section through the store. A node that
+  never does. **The master section is the rack's** (#95): `setMasterSection` on the rack, in
+  `RackState.master`, sent whole to every port on `attach` (`RackPort.setMasterSection`) and as
+  a patch on change; the host and headless never keep a copy. **One request each for the mix
+  and the modulation** (#95, `mix/mix-state.ts`): `rack.mix` and `rack.modulate` take the WS
+  `mix` / `mod` request (`mixParamsSchema`, `modParamsSchema`; the MCP's `synth_mix` /
+  `synth_mod`, the window's `sc:mix` / `sc:mod`), checked whole before anything moves — the
+  schema, then every insert change against its slot (`InsertChains.prepare`), the returns
+  (`checkReverb`, `checkDelay`) and every assignment (`assertAssignable`: the target, the source's
+  node, the assign def) against this scsynth, as the setters check; only a control bus running
+  out mid-set stops a set with the parts before it standing — and the host sends one `mix` /
+  `mod` event per request, on change (`#mixRequest`). A node that
   must hear every voice goes in STRIPS or later, never at an engine group's tail (voices are
   added there). Node's buses come from `BusAllocator` only, in the range
   `nodeAudioBusRange` derives from the boot's outputs, inputs and `maxLogins` (sclang, client

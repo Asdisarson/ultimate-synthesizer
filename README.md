@@ -409,6 +409,8 @@ returns the analysis (peak/RMS dB, pitch, spectral summary). Claude hears what i
 | `synth_presets` | `list`, `load`, `save`, `delete`, `init`; shared with the app's preset bar | never |
 | `synth_perform` | `get`, or `set` part of an engine's performance block (voice mode, glide, scale lock, chord, arp; the active engine or `engine`) and the global `transpose`; one bad field changes nothing | never |
 | `synth_clock` | `get` the clock (bpm, source, locked, running, sync), `set` the tempo (20–300) and source, `tap` | never |
+| `synth_mix` | `get` the mix, or `set` part of it: each strip (level, pan, mute, solo, sends), each insert slot (type, bypass, params, or clear), the reverb and delay returns, the master section; one bad field changes nothing | never |
+| `synth_mod` | `get` the modulation, or `set` part of it: LFOs and macro knobs by index, the follower, assignments to add (one per target) and to remove (by id or target); one bad field changes nothing | never |
 | `synth_note` | `on` / `off` live notes of the source `mcp` (names or numbers, up to 16), `release` every one the MCP holds | `on` does |
 
 The last column is headless mode. In app mode the app's SC is used: `sc_boot`, `sc_eval`,
@@ -427,9 +429,23 @@ key or MIDI) passes the note pipeline, so `synth_perform` with the arp on and a 
 arp is turned off). Headless runs the same pipeline on the internal clock only: it has no MIDI
 input, so `synth_clock` refuses `source: 'midi'` there. In app mode a WS client that goes away
 releases the live notes it held, one note-off each, and lifts a pedal it left down; another
-client's notes on the same source ring on. The WS protocol is v3: `perform` and `clock` methods, the
-`perform` event, and `perform` and `clock` in the app state; the clock's per-beat event stays
-in the app.
+client's notes on the same source ring on.
+
+**The mix over the MCP** (#95). `synth_mix` reads and patches the whole mix in one request — the
+channel strips, the insert slots (a slot change is `clear: true`, or a type at its defaults plus
+bypass and params; changes to one engine's slots apply in order), the two returns and the master
+section — and `synth_mod` the modulation: the four LFOs and eight macro knobs by index, the
+follower, and the assignments (`assign` adds, one per target; `unassign` removes by id or by
+target; removals run first, so one call moves an assignment). Both are checked whole before
+anything moves, the semantics included (a param the insert lacks, a target that can't be
+modulated, an effect whose SynthDef this scsynth couldn't install), so one bad field changes
+nothing; only a control bus running out mid-set stops a set with the parts before it standing.
+Headless runs the same mix: the rack restores it
+from the shared store and hands the master section to every session it attaches to. In app mode
+the window follows (the WS `mix` and `mod` events, sent once per request on change), and
+`app_get_state` carries both. MIDI learn is the app's alone, never exposed. The WS protocol is
+v4: `perform`, `clock`, `mix` and `mod` methods, the `perform`, `mix` and `mod` events, and all
+four in the app state; the clock's per-beat event stays in the app.
 
 Headless mode keeps engine state and user presets in the same `state.json` /
 `presets.json` as the app; writes merge under the store's lock. `USYN_APP_SUPPORT_DIR` moves

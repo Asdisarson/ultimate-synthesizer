@@ -21,7 +21,15 @@ import type {
   EngineCommandInput,
   EngineId,
 } from '@usyn/sc-core/engines'
-import type { AppState, PerformParams, PerformState } from '@usyn/sc-core/protocol'
+import type {
+  AppState,
+  MixParams,
+  MixState,
+  ModParams,
+  ModState,
+  PerformParams,
+  PerformState,
+} from '@usyn/sc-core/protocol'
 
 /**
  * The typed contract between main, preload, and renderer — one module imported
@@ -224,6 +232,18 @@ export interface IpcCommands {
    * transpose. Rejects (changing nothing) unless the whole request is valid.
    */
   'sc:perform': (params: PerformParams) => Promise<PerformState>
+  /**
+   * The WS `mix` method's request (#95): `get` the mix — every strip, every
+   * insert slot, the returns, the master section — or `set` part of it.
+   * Rejects (changing nothing) unless the whole request is valid.
+   */
+  'sc:mix': (params: MixParams) => Promise<MixState>
+  /**
+   * The WS `mod` method's request (#95): `get` the modulation — LFOs, follower,
+   * macro knobs, assignments — or `set` part of it. Rejects (changing nothing)
+   * unless the whole request is valid.
+   */
+  'sc:mod': (params: ModParams) => Promise<ModState>
   /** A tap of tap tempo (46.3); the clock's state after it. */
   'sc:tapClock': () => Promise<ClockState>
   /** The audio outputs, for the Settings picker (#65): listed afresh on each call. */
@@ -264,6 +284,8 @@ const IPC_CHANNEL_ALLOWLIST = {
   'sc:clockFollow': true,
   'sc:setArp': true,
   'sc:perform': true,
+  'sc:mix': true,
+  'sc:mod': true,
   'sc:tapClock': true,
   'sc:listAudioOutputs': true,
   'sc:useDefaultOutputOnce': true,
@@ -309,6 +331,10 @@ export type IpcEvent =
    * sent when either changed: a set from anywhere, a preset load, Init, an engine switch.
    */
   | { kind: 'perform'; perform: PerformState }
+  /** The mix (#95): strips, insert slots, returns, master section, sent when any of it changed. */
+  | { kind: 'mix'; mix: MixState }
+  /** The modulation (#95): LFOs, follower, macro knobs, assignments, sent when any of it changed. */
+  | { kind: 'mod'; mod: ModState }
   /**
    * Params one command changed, sent at once (the `engine` event follows at
    * ≤ 30 Hz): the values the rack stored (clamped) and who changed them. The

@@ -117,16 +117,33 @@ export class ReturnNodes {
   }
 
   /**
+   * What `setReverb` would store for `patch`, checked as it checks it (the
+   * patch, and the type's SynthDef installed on this boot), changing nothing (#95).
+   */
+  checkReverb(patch: ReverbPatch): ReverbReturn {
+    const next = applyReverbPatch(this.#returns.reverb, reverbPatchSchema.parse(patch))
+    const port = this.#live()
+    if (port) assertInstalled(port, reverbDefName(next.type))
+    return next
+  }
+
+  /** What `setDelay` would store for `patch`, checked as it checks it, changing nothing (#95). */
+  checkDelay(patch: DelayPatch): DelayReturn {
+    const next = applyDelayPatch(this.#returns.delay, delayPatchSchema.parse(patch))
+    const port = this.#live()
+    if (port) assertInstalled(port, DELAY_DEF_NAME)
+    return next
+  }
+
+  /**
    * Change the reverb. A new type, or a new size on GVerb (its room is fixed
    * per node), rebuilds the node crossfaded; anything else is a `/n_set`.
    * A bad patch throws and changes nothing.
    */
   setReverb(patch: ReverbPatch): ReverbReturn {
-    const change = reverbPatchSchema.parse(patch)
     const before = this.#returns.reverb
-    const next = applyReverbPatch(before, change)
+    const next = this.checkReverb(patch)
     const port = this.#live()
-    if (port) assertInstalled(port, reverbDefName(next.type))
     this.#returns = { ...this.#returns, reverb: next }
     if (!port) return next
     const typeChanged = next.type !== before.type
@@ -167,11 +184,9 @@ export class ReturnNodes {
    * time). A bad patch throws and changes nothing.
    */
   setDelay(patch: DelayPatch): DelayReturn {
-    const change = delayPatchSchema.parse(patch)
     const before = this.#returns.delay
-    const next = applyDelayPatch(before, change)
+    const next = this.checkDelay(patch)
     const port = this.#live()
-    if (port) assertInstalled(port, DELAY_DEF_NAME)
     this.#returns = { ...this.#returns, delay: next }
     if (!port) return next
     if (this.#delayNode === null) {

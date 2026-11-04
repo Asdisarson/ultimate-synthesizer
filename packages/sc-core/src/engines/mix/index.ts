@@ -86,6 +86,23 @@ export {
   storedModulationOf,
 } from './mix-block.js'
 export {
+  defaultMixState,
+  type InsertSlotChange,
+  insertSlotChangeSchema,
+  type MixParams,
+  type MixSet,
+  type MixState,
+  type ModParams,
+  type ModSet,
+  type ModState,
+  mixParamsSchema,
+  mixSetSchema,
+  mixStateSchema,
+  modParamsSchema,
+  modSetSchema,
+  modStateSchema,
+} from './mix-state.js'
+export {
   type Assignment,
   type AssignmentRequest,
   assignmentRequestSchema,

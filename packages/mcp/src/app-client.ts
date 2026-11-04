@@ -10,6 +10,10 @@ import {
   appStateSchema,
   type ClockParams,
   type ClockStatus,
+  type MixParams,
+  type MixState,
+  type ModParams,
+  type ModState,
   type PerformParams,
   type PerformState,
   PROTOCOL_VERSION,
@@ -202,6 +206,16 @@ export class AppClient implements Backend {
   /** The clock request, relayed to the app's clock (MIDI clock in included). */
   async clock(params: ClockParams): Promise<ClockStatus> {
     return (await this.request('clock', params)) as ClockStatus
+  }
+
+  /** The mix request, relayed: the app's rack checks it whole and runs it; the window follows (#95). */
+  async mix(params: MixParams): Promise<MixState> {
+    return (await this.request('mix', params)) as MixState
+  }
+
+  /** The modulation request, relayed likewise (#95). */
+  async mod(params: ModParams): Promise<ModState> {
+    return (await this.request('mod', params)) as ModState
   }
 
   #closedMessage(): string {

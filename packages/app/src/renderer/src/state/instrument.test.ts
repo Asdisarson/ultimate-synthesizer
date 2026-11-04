@@ -1,5 +1,10 @@
 import { EngineRack, type RackState, type RackVoice } from '@usyn/sc-core'
-import { type ClockState, DEFAULT_PERFORMANCE } from '@usyn/sc-core/engines'
+import {
+  type ClockState,
+  DEFAULT_MODULATION,
+  DEFAULT_PERFORMANCE,
+  defaultMixState,
+} from '@usyn/sc-core/engines'
 import { describe, expect, it } from 'vitest'
 import type {
   AppUiState,
@@ -60,6 +65,8 @@ const APP: AppUiState = {
   activeEngine: 'subtractive',
   perform: { engine: 'subtractive', performance: DEFAULT_PERFORMANCE, transpose: 0 },
   clock: { bpm: 120, source: 'internal', locked: true, running: true, sync: 'internal' },
+  mix: defaultMixState(),
+  mod: DEFAULT_MODULATION,
 }
 
 const STATUS = {
@@ -563,6 +570,40 @@ describe('the perform event (#58, 50.9)', () => {
       performance: DEFAULT_PERFORMANCE,
       transpose: 0,
     })
+  })
+})
+
+describe('the mix and mod events (#95)', () => {
+  it('replace the app state’s mix or mod; the rest keeps its reference; a repeat is dropped', () => {
+    const state = applySnapshot(INITIAL_INSTRUMENT_STATE, {
+      seq: 1,
+      state: APP,
+      engine: rackState(),
+      voices: [],
+      status: null,
+      postLog: [],
+      storage: null,
+      deviceNotice: null,
+      clock: CLOCK,
+    })
+    const mix = {
+      ...defaultMixState(),
+      strips: { ...defaultMixState().strips, fm: { ...defaultMixState().strips.fm, levelDb: -6 } },
+    }
+    const withMix = applyEvent(state, { kind: 'mix', mix, seq: 2 })
+    expect(selectApp(withMix).mix).toEqual(mix)
+    expect(selectApp(withMix).mod).toBe(selectApp(state).mod)
+    expect(selectApp(withMix).perform).toBe(selectApp(state).perform)
+    const mod = { ...DEFAULT_MODULATION, macros: [1, 0, 0, 0, 0, 0, 0, 0] }
+    const withMod = applyEvent(withMix, { kind: 'mod', mod, seq: 3 })
+    expect(selectApp(withMod).mod).toEqual(mod)
+    expect(selectApp(withMod).mix).toBe(selectApp(withMix).mix)
+    expect(applyEvent(withMod, { kind: 'mix', mix: APP.mix, seq: 3 })).toBe(withMod)
+  })
+
+  it('start from the defaults before the snapshot', () => {
+    expect(selectApp(INITIAL_INSTRUMENT_STATE).mix).toEqual(defaultMixState())
+    expect(selectApp(INITIAL_INSTRUMENT_STATE).mod).toEqual(DEFAULT_MODULATION)
   })
 })
 
