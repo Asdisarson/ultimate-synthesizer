@@ -12,7 +12,14 @@ import {
 
 describe('channel strip state (#88)', () => {
   it('starts at unity: 0 dB, centred, neither muted nor soloed, one per engine', () => {
-    expect(DEFAULT_STRIP).toEqual({ levelDb: 0, pan: 0, mute: false, solo: false })
+    expect(DEFAULT_STRIP).toEqual({
+      levelDb: 0,
+      pan: 0,
+      mute: false,
+      solo: false,
+      sendReverb: 0,
+      sendDelay: 0,
+    })
     const strips = defaultStrips()
     expect(Object.keys(strips)).toEqual([...ENGINE_IDS])
     for (const id of ENGINE_IDS) expect(strips[id]).toEqual(DEFAULT_STRIP)
@@ -36,17 +43,19 @@ describe('channel strip state (#88)', () => {
     expect(stripPatchSchema.safeParse({ out: 0 }).success).toBe(false)
     expect(stripPatchSchema.safeParse({ pan: undefined }).success).toBe(false)
     expect(stripPatchSchema.safeParse({ levelDb: -90, pan: -1, solo: true }).success).toBe(true)
+    expect(stripPatchSchema.safeParse({ sendReverb: 1.1 }).success).toBe(false)
+    expect(stripPatchSchema.safeParse({ sendReverb: 0.5, sendDelay: 1 }).success).toBe(true)
   })
 })
 
 describe('strip controls: what each strip node is sent (#88)', () => {
-  it('passes level and pan through and turns every strip on by default', () => {
+  it('passes level, pan and the sends through and turns every strip on by default', () => {
     const controls = stripControls({
       ...defaultStrips(),
-      fm: { ...DEFAULT_STRIP, levelDb: -12, pan: 0.25 },
+      fm: { ...DEFAULT_STRIP, levelDb: -12, pan: 0.25, sendDelay: 0.3 },
     })
-    expect(controls.fm).toEqual({ levelDb: -12, pan: 0.25, on: 1 })
-    expect(controls.subtractive).toEqual({ levelDb: 0, pan: 0, on: 1 })
+    expect(controls.fm).toEqual({ levelDb: -12, pan: 0.25, on: 1, sendReverb: 0, sendDelay: 0.3 })
+    expect(controls.subtractive).toEqual({ levelDb: 0, pan: 0, on: 1, sendReverb: 0, sendDelay: 0 })
   })
 
   it('turns a muted strip off', () => {

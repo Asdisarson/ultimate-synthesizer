@@ -18,9 +18,19 @@ export interface StripState {
   readonly mute: boolean
   /** Any strip soloed turns off every strip that isn't. */
   readonly solo: boolean
+  /** Post-fader send amounts, 0..1, to the reverb and the delay return (#91). */
+  readonly sendReverb: number
+  readonly sendDelay: number
 }
 
-export const DEFAULT_STRIP: StripState = { levelDb: 0, pan: 0, mute: false, solo: false }
+export const DEFAULT_STRIP: StripState = {
+  levelDb: 0,
+  pan: 0,
+  mute: false,
+  solo: false,
+  sendReverb: 0,
+  sendDelay: 0,
+}
 
 export type Strips = Readonly<Record<EngineId, StripState>>
 
@@ -39,6 +49,8 @@ export const stripPatchSchema = z
     pan: z.number().min(-1).max(1).exactOptional(),
     mute: z.boolean().exactOptional(),
     solo: z.boolean().exactOptional(),
+    sendReverb: z.number().min(0).max(1).exactOptional(),
+    sendDelay: z.number().min(0).max(1).exactOptional(),
   })
   .strict()
 export type StripPatch = z.infer<typeof stripPatchSchema>
@@ -53,6 +65,8 @@ export interface StripControls {
   readonly pan: number
   /** 1 sounds, 0 is silent. */
   readonly on: 0 | 1
+  readonly sendReverb: number
+  readonly sendDelay: number
 }
 
 /**
@@ -63,9 +77,9 @@ export function stripControls(strips: Strips): Record<EngineId, StripControls> {
   const anySolo = ENGINE_IDS.some((id) => strips[id].solo)
   return Object.fromEntries(
     ENGINE_IDS.map((id) => {
-      const { levelDb, pan, mute, solo } = strips[id]
+      const { levelDb, pan, mute, solo, sendReverb, sendDelay } = strips[id]
       const on = !mute && (!anySolo || solo) ? 1 : 0
-      return [id, { levelDb, pan, on }]
+      return [id, { levelDb, pan, on, sendReverb, sendDelay }]
     }),
   ) as Record<EngineId, StripControls>
 }

@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { ENGINE_IDS } from '../engines/catalog.js'
 import { DEFAULT_MASTER_SECTION } from '../engines/mix/master.js'
-import { engineBusFor, MAX_LOGINS } from '../server/allocators.js'
+import { engineBusFor, MAX_LOGINS, returnBusFor } from '../server/allocators.js'
 import {
   BOOT_INPUT_CHANNELS,
   ENGINES_GROUP,
   engineGroupIds,
+  RETURNS_GROUP,
   STRIPS_GROUP,
   stripNodeIds,
 } from '../server/layout.js'
@@ -152,7 +153,7 @@ describe('buildBootstrap', () => {
       .map((id) => `, ${id}, 1, ${ENGINES_GROUP}`)
       .join('')
     expect(sclangFunction(code, '~usynSpawnTree')).toContain(
-      `server.sendMsg('/g_new', ${ENGINES_GROUP}, 3, 1${children}, ${STRIPS_GROUP}, 3, ${ENGINES_GROUP});`,
+      `server.sendMsg('/g_new', ${ENGINES_GROUP}, 3, 1${children}, ${STRIPS_GROUP}, 3, ${ENGINES_GROUP}, ${RETURNS_GROUP}, 3, ${STRIPS_GROUP});`,
     )
   })
 
@@ -174,7 +175,7 @@ describe('buildBootstrap', () => {
 
   it('a strip reads its engine bus and adds it to bus 0 with Out (summing the engines), never ReplaceOut (#87, #88)', () => {
     const def = defOf(code, 'usyn-strip')
-    expect(def).toContain('|bus = 0, levelDb = 0, pan = 0, on = 1|')
+    expect(def).toContain('|bus = 0, levelDb = 0, pan = 0, on = 1, sendReverb = 0, sendDelay = 0|')
     expect(def).toContain('In.ar(bus, 2)')
     expect(def).toContain('Out.ar(0, sig)')
     expect(def).not.toContain('ReplaceOut')
@@ -189,6 +190,17 @@ describe('buildBootstrap', () => {
     expect(def).toContain('var balance = pan.lag(0.02);')
     expect(def).toContain('[(1 - balance).min(1), (1 + balance).min(1)]')
     expect(def).toContain('(levelDb.dbamp * on).lag(0.02)')
+  })
+
+  it('a strip sends post-fader to the reverb and delay return buses, stereo on any output (#91)', () => {
+    const def = defOf(code, 'usyn-strip')
+    const layout = { numOut: 2, numIn: BOOT_INPUT_CHANNELS }
+    const reverb = returnBusFor(layout, ENGINE_IDS.length, 0)
+    const delay = returnBusFor(layout, ENGINE_IDS.length, 1)
+    expect(reverb).toBe(271)
+    expect(def).toContain(`Out.ar(${reverb}, sig * sendReverb.lag(0.02));`)
+    expect(def).toContain(`Out.ar(${delay}, sig * sendDelay.lag(0.02));`)
+    expect(def.indexOf('sendReverb.lag')).toBeLessThan(def.indexOf('Out.ar(0, sig)'))
   })
 
   it('on a mono output, a strip sums to bus 0 and never writes bus 1 (sclang’s first private bus) (#87 review)', () => {

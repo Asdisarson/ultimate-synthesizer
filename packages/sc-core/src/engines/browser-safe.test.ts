@@ -79,6 +79,7 @@ describe('@usyn/sc-core/engines subpath', () => {
         'src/engines/mix/strip.ts',
         'src/engines/mix/master.ts',
         'src/engines/mix/inserts.ts',
+        'src/engines/mix/returns.ts',
       ]),
     )
     expect(imports.filter((edge) => isNodeBuiltin(edge.specifier))).toEqual([])

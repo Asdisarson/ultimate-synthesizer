@@ -1,9 +1,17 @@
+import { ENGINE_IDS } from '../engines/catalog.js'
 import { DEFAULT_MASTER_SECTION } from '../engines/mix/master.js'
-import { ENGINE_BUS_CHANNELS, engineBusFor, MAX_LOGINS } from '../server/allocators.js'
+import { DELAY_RETURN, REVERB_RETURN } from '../engines/mix/returns.js'
+import {
+  ENGINE_BUS_CHANNELS,
+  engineBusFor,
+  MAX_LOGINS,
+  returnBusFor,
+} from '../server/allocators.js'
 import {
   BOOT_INPUT_CHANNELS,
   ENGINES_GROUP,
   engineGroupIds,
+  RETURNS_GROUP,
   STRIPS_GROUP,
   stripNodeIds,
 } from '../server/layout.js'
@@ -225,6 +233,7 @@ export function buildBootstrap(params: BootstrapParams): string {
     `${ENGINES_GROUP}, 3, 1`,
     ...engineGroupIds().map((id) => `${id}, 1, ${ENGINES_GROUP}`),
     `${STRIPS_GROUP}, 3, ${ENGINES_GROUP}`,
+    `${RETURNS_GROUP}, 3, ${STRIPS_GROUP}`,
   ].join(', ')
   // Each engine's channel strip, one node per engine at the strips' tail, in
   // rail order, reading the bus Node sends as every voice's `out`. A strip
@@ -238,6 +247,9 @@ export function buildBootstrap(params: BootstrapParams): string {
     )
     .join('\n')
   const stripOut = numOutputChannels < ENGINE_BUS_CHANNELS ? 'Mix(sig)' : 'sig'
+  // The returns' buses (#91), constants of the strip def like numOut.
+  const reverbBus = returnBusFor(layout, ENGINE_IDS.length, REVERB_RETURN)
+  const delayBus = returnBusFor(layout, ENGINE_IDS.length, DELAY_RETURN)
   const masterControls = Object.entries(DEFAULT_MASTER_SECTION)
     .map(([name, value]) => `${name} = ${value}`)
     .join(', ')
@@ -438,10 +450,14 @@ s.doWhenBooted({
     // another's solo). Level, balance and on are lagged so a change never
     // clicks. On a mono output it sums to bus 0: bus 1 is then sclang's first
     // private bus, never the speakers.
-    SynthDef("usyn-strip", { |bus = 0, levelDb = 0, pan = 0, on = 1|
+    // Its sends (#91) are post-fader: what the mix hears, times each send, onto
+    // that return's bus (Out sums the strips there), stereo whatever the output.
+    SynthDef("usyn-strip", { |bus = 0, levelDb = 0, pan = 0, on = 1, sendReverb = 0, sendDelay = 0|
       var balance = pan.lag(0.02);
       var sig = In.ar(bus, ${ENGINE_BUS_CHANNELS}) * [(1 - balance).min(1), (1 + balance).min(1)]
         * (levelDb.dbamp * on).lag(0.02);
+      Out.ar(${reverbBus}, sig * sendReverb.lag(0.02));
+      Out.ar(${delayBus}, sig * sendDelay.lag(0.02));
       Out.ar(0, ${stripOut});
     }).add;
     SynthDef("usyn-test-tone", { |freq = 440, amp = 0.2, gate = 1, pan = 0|

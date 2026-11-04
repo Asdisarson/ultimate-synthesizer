@@ -15,6 +15,7 @@ import {
   insertSynthDefs,
   MAX_SYNTHDEF_BYTES,
   parseInstallReply,
+  returnSynthDefs,
   type SynthDefSource,
 } from './synthdefs.js'
 
@@ -364,5 +365,48 @@ describe('insert SynthDefs (#90)', () => {
   it('install code builds every insert alongside the engines, each in its own try', () => {
     const code = buildInstallCode([...engineSynthDefs(), ...defs])
     for (const def of defs) expect(code).toContain(`install.("${def.name}", {`)
+  })
+})
+
+describe('return SynthDefs (#91)', () => {
+  it('one def per reverb type and the delay, each reading its return bus and writing the mix with Out, fading by on', () => {
+    const defs = returnSynthDefs()
+    expect(defs.map((def) => def.name)).toEqual([
+      'usyn-return-freeverb',
+      'usyn-return-gverb',
+      'usyn-return-delay',
+    ])
+    for (const def of defs) {
+      expect(def.code.startsWith(`SynthDef("${def.name}", {`)).toBe(true)
+      expect(def.code).toContain('In.ar(bus, 2)')
+      expect(def.code).toContain('Out.ar(0, wet * on.lag(0.3) * levelDb.dbamp.lag(0.05))')
+      expect(def.code).not.toContain('ReplaceOut')
+    }
+  })
+
+  it('the delay’s time is lagged (a tempo change glides, never zips) and bounded at 4 s', () => {
+    const delay = returnSynthDefs().find((def) => def.name === 'usyn-return-delay')
+    expect(delay?.code).toContain('delayTime.lag(0.1).clip(0.001, 4)')
+    expect(delay?.code).toContain('DelayC.ar(')
+  })
+
+  it('on a mono output every return sums its wet signal to bus 0, never bus 1', () => {
+    for (const def of returnSynthDefs(1)) {
+      expect(def.code).toContain('Out.ar(0, Mix(wet) * on.lag(0.3)')
+    }
+    for (const def of returnSynthDefs(2)) expect(def.code).toContain('Out.ar(0, wet * on.lag(0.3)')
+  })
+
+  it('on a mono output every return sums its wet signal to bus 0, never bus 1', () => {
+    for (const def of returnSynthDefs(1)) {
+      expect(def.code).toContain('Out.ar(0, Mix(wet) * on.lag(0.3)')
+    }
+    for (const def of returnSynthDefs(2)) expect(def.code).toContain('Out.ar(0, wet * on.lag(0.3)')
+  })
+
+  it('GVerb’s room and tail are per-node constants of size, never a modulated control', () => {
+    const gverb = returnSynthDefs().find((def) => def.name === 'usyn-return-gverb')
+    expect(gverb?.code).toContain('GVerb.ar(in, 10 + (size * 190), 1 + (size * 5), damp.lag(0.05)')
+    expect(gverb?.code).not.toContain('size.lag')
   })
 })

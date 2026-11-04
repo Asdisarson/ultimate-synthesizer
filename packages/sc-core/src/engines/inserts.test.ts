@@ -19,11 +19,12 @@ type Sent =
     }
   | { op: '/n_set'; node: number; params: Record<string, number> }
   | { op: 'bundle'; timetag: bigint; messages: readonly OscMessage[] }
+  | { op: '/n_free'; node: number }
 
 class FakePort implements InsertPort {
   readonly sent: Sent[] = []
   synthDefFailures: readonly SynthDefFailure[] = []
-  readonly insertNodeIds = new MonotonicAllocator(5000, 5999)
+  readonly effectNodeIds = new MonotonicAllocator(5000, 5999)
   sNew(
     def: string,
     node: number,
@@ -36,9 +37,14 @@ class FakePort implements InsertPort {
   nSet(node: number, params: Record<string, number>) {
     this.sent.push({ op: '/n_set', node, params: { ...params } })
   }
+  bundleError: Error | null = null
   sendBundle(timetag: bigint, messages: readonly OscMessage[]): number {
+    if (this.bundleError) throw this.bundleError
     this.sent.push({ op: 'bundle', timetag, messages })
     return 1
+  }
+  nFree(node: number) {
+    this.sent.push({ op: '/n_free', node })
   }
 }
 
@@ -211,5 +217,17 @@ describe('InsertChains (#90)', () => {
     expect(() => inserts.set('fm', 0, { type: 'phaser' })).toThrow(/unavailable: boom/)
     expect(inserts.slots('fm')).toEqual([null, null, null, null])
     expect(port.sent).toEqual([])
+  })
+
+  it('frees a retired insert at once when its free bundle cannot go out', () => {
+    const { inserts, port } = chains()
+    inserts.set('fm', 0, { type: 'drive' })
+    port.sent.length = 0
+    port.bundleError = new Error('scsynth queue full')
+    inserts.clear('fm', 0)
+    expect(port.sent).toEqual([
+      { op: '/n_set', node: 5000, params: { bypass: 1 } },
+      { op: '/n_free', node: 5000 },
+    ])
   })
 })

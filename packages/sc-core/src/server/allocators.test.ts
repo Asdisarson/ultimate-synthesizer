@@ -4,7 +4,7 @@ import {
   BufnumAllocator,
   BusAllocator,
   createAudioBusSet,
-  createInsertNodeIdAllocator,
+  createEffectNodeIdAllocator,
   createNodeIdAllocator,
   createVoiceNodeIdAllocator,
   engineBusFor,
@@ -13,6 +13,7 @@ import {
   nodeAudioBusRange,
   nodeControlBusRange,
   PRIVATE_AUDIO_BUS_CHANNELS,
+  returnBusFor,
 } from './allocators.js'
 
 describe('BlockAllocator', () => {
@@ -91,10 +92,10 @@ describe('voice node id allocator', () => {
   })
 })
 
-describe('insert node id allocator (#90)', () => {
+describe('effect node id allocator (#90, #91)', () => {
   it('sits between the ad-hoc block and the voices, never overlapping either', () => {
     const adHoc = createNodeIdAllocator()
-    const inserts = createInsertNodeIdAllocator()
+    const inserts = createEffectNodeIdAllocator()
     const voices = createVoiceNodeIdAllocator()
     expect(inserts.start).toBeGreaterThan(adHoc.end)
     expect(inserts.end).toBeLessThan(voices.start)
@@ -278,13 +279,17 @@ describe('engine buses (#87)', () => {
   it('reserves one stereo pair per engine at the start of Node’s audio range', () => {
     const buses = createAudioBusSet({ numOut: 2, numIn: 0 }, 7)
     expect(buses.engineBuses).toEqual([257, 259, 261, 263, 265, 267, 269])
-    expect(buses.audio.blocks()).toEqual([{ base: 257, count: 14 }])
-    expect(buses.audio.alloc(2)).toBe(271)
+    // Then the two returns' buses (#91): the reverb's, the delay's.
+    expect(buses.returnBuses).toEqual([271, 273])
+    expect(buses.audio.blocks()).toEqual([{ base: 257, count: 18 }])
+    expect(buses.audio.alloc(2)).toBe(275)
     expect(buses.control.start).toBe(4096)
   })
 
-  it('engineBusFor gives the same numbers the bootstrap writes into sclang', () => {
+  it('engineBusFor and returnBusFor give the same numbers the bootstrap writes into sclang', () => {
     expect(engineBusFor({ numOut: 16, numIn: 0 }, 0)).toBe(271)
     expect(engineBusFor({ numOut: 16, numIn: 0 }, 6)).toBe(283)
+    expect(returnBusFor({ numOut: 16, numIn: 0 }, 7, 0)).toBe(285)
+    expect(returnBusFor({ numOut: 2, numIn: 0 }, 7, 1)).toBe(273)
   })
 })

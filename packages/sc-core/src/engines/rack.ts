@@ -35,6 +35,7 @@ import {
 } from './commands.js'
 import { InsertChains } from './inserts.js'
 import type { Insert, InsertPatch } from './mix/inserts.js'
+import type { DelayPatch, DelayReturn, Returns, ReverbPatch, ReverbReturn } from './mix/returns.js'
 import {
   applyStripPatch,
   defaultStrips,
@@ -45,7 +46,6 @@ import {
   stripControls,
   stripPatchSchema,
 } from './mix/strip.js'
-
 import { ParamCoalescer } from './param-coalescer.js'
 import {
   type ArpSettings,
@@ -73,6 +73,7 @@ import {
   voiceModeSettingsPatchSchema,
 } from './perform/voice-mode.js'
 import type { PresetListing, PresetStatus } from './presets.js'
+import { ReturnNodes } from './returns.js'
 import { type LoadedSample, SampleBank, type SampleBankOptions } from './sample-bank.js'
 import { DEFAULT_SAMPLE_PATH } from './samples.js'
 import { EngineStore } from './store.js'
@@ -173,11 +174,11 @@ export interface RackPort {
    */
   readonly buses: AudioBusSet
   /**
-   * Insert node ids on the scsynth running now (#90), kept by the session,
-   * never reused: a retired insert's timetagged free can't hit a node another
-   * rack spawned after it.
+   * Effect node ids (inserts #90, returns #91) on the scsynth running now,
+   * kept by the session, never reused: a retired node's timetagged free can't
+   * hit a node another rack spawned after it.
    */
-  readonly insertNodeIds: { alloc(): number }
+  readonly effectNodeIds: { alloc(): number }
 }
 
 export interface InstallContext {
@@ -268,6 +269,8 @@ export interface RackState {
   readonly strips: Strips
   /** Each engine's four insert slots, in order (null: empty) (#90). */
   readonly inserts: Readonly<Record<EngineId, readonly (Insert | null)[]>>
+  /** The reverb and the delay return (#91). Global, not per preset. */
+  readonly returns: Returns
 }
 
 /** A sample engine's remembered sample. */
@@ -464,8 +467,11 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   #strips: Strips = defaultStrips()
   /** The inserts (#90): their slots, and their nodes on the live tree. */
   readonly #inserts: InsertChains
-  /** The `usyn-master` of the tree our inserts were spawned on: a new one means a rebuilt tree. */
+  /** The returns (#91): their state, and their nodes on the live tree. */
+  readonly #returns: ReturnNodes
+  /** The `usyn-master` of the tree our inserts and returns were spawned on: a new one means a rebuilt tree. */
   #insertTree: number | null = null
+  #unsubscribeTempo: (() => void) | null = null
   /** The live generation's installs; aborted the moment it ends. */
   #installs = new AbortController()
   #coalescers = new Map<EngineId, ParamCoalescer>()
@@ -480,6 +486,9 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     // The rack's own clock (headless) starts at the stored tempo and source (50.5).
     this.#ownClock = opts.clock ? null : new PerformanceClock({ settings: this.#store.clock() })
     this.#clock = opts.clock ?? (this.#ownClock as PerformanceClock)
+    this.#returns = new ReturnNodes({ port: () => this.#readyPort() })
+    // The delay return follows the tempo (#91): its time is re-sent on every change.
+    this.#unsubscribeTempo = this.#clock.onChange((state) => this.#returns.setTempo(state.bpm))
     this.#active = this.#store.activeEngine
     this.#params = Object.fromEntries(
       ENGINES.map((engine) => [engine.id, this.#store.params(engine.id)]),
@@ -592,8 +601,13 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#arp.clear({ release: false })
     if (running) this.#apply(this.#router.releaseAll())
     // The tree keeps running: our inserts fade out of it (the voices' tails still sound).
-    if (running) this.#inserts.retireAll()
-    else this.#inserts.forget()
+    if (running) {
+      this.#inserts.retireAll()
+      this.#returns.retireAll()
+    } else {
+      this.#inserts.forget()
+      this.#returns.forget()
+    }
     const bufnums = this.#bufnums
     this.#endGeneration()
     this.#port = null
@@ -606,6 +620,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.detach()
     this.#disposed = true
     this.#unsubscribeClock()
+    this.#unsubscribeTempo?.()
     this.#arp.dispose()
     this.#ownClock?.dispose()
     this.#stateEvents.dispose()
@@ -1033,16 +1048,40 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     if (!port) return
     const now = stripControls(this.#strips)
     for (const engine of ENGINE_IDS) {
-      const { levelDb, pan, on } = now[engine]
+      const controls = now[engine]
       const old = was?.[engine]
-      if (old && old.levelDb === levelDb && old.pan === pan && old.on === on) continue
-      port.nSet(stripNodeId(engine), { levelDb, pan, on })
+      if (
+        old &&
+        (Object.keys(controls) as (keyof StripControls)[]).every((k) => old[k] === controls[k])
+      ) {
+        continue
+      }
+      port.nSet(stripNodeId(engine), { ...controls })
     }
   }
 
   /** Each engine's four insert slots (#90). */
   inserts(): Readonly<Record<EngineId, readonly (Insert | null)[]>> {
     return this.#inserts.all()
+  }
+
+  /** The reverb and the delay return (#91). */
+  returns(): Returns {
+    return this.#returns.state()
+  }
+
+  /** Change the reverb return (#91): a type (or a GVerb size) crossfades a new node in. A bad patch throws and changes nothing. */
+  setReverb(patch: ReverbPatch): ReverbReturn {
+    const reverb = this.#returns.setReverb(patch)
+    this.#stateEvents.request()
+    return reverb
+  }
+
+  /** Change the delay return (#91): its division is a time at the clock's tempo. A bad patch throws and changes nothing. */
+  setDelay(patch: DelayPatch): DelayReturn {
+    const delay = this.#returns.setDelay(patch)
+    this.#stateEvents.request()
+    return delay
   }
 
   /**
@@ -1405,8 +1444,9 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
 
   /** A CmdPeriod began: the voices scheduled so far are the ones its `/clearSched` drops (#54 review). */
   #onCmdPeriod = (): void => {
-    // CmdPeriod frees our insert nodes; the rebuilt tree gets them again (#onMaster).
+    // CmdPeriod frees our insert and return nodes; the rebuilt tree gets them again (#onMaster).
     this.#inserts.treeGone()
+    this.#returns.treeGone()
     // Panic stops the arp (47.4), sending nothing: CmdPeriod frees every node.
     const arpHeld = this.#arp.holding
     this.#arp.clear({ release: false })
@@ -1432,6 +1472,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     if (this.#live && nodeId !== this.#insertTree) {
       this.#insertTree = nodeId
       this.#inserts.spawnAll()
+      this.#returns.spawnAll()
     }
     if (this.#router.dropUnstarted()) {
       this.#voiceEvents.request()
@@ -1465,6 +1506,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#sendStrips()
     this.#insertTree = port.masterNodeId
     this.#inserts.spawnAll()
+    this.#returns.setTempo(this.#clock.bpm)
+    this.#returns.spawnAll()
     this.#stateEvents.request()
     this.#voiceEvents.request()
     // Installers first: they take their bufnum blocks before any sample load awaits.
@@ -1613,6 +1656,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       ),
       strips: this.#strips,
       inserts: this.#inserts.all(),
+      returns: this.#returns.state(),
     }
   }
 

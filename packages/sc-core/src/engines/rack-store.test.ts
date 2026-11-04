@@ -7,7 +7,7 @@ import type { OscMessage } from '../osc/types.js'
 import { PerformanceClock } from '../perform/clock.js'
 import {
   BufnumAllocator,
-  createInsertNodeIdAllocator,
+  createEffectNodeIdAllocator,
   MonotonicAllocator,
 } from '../server/allocators.js'
 import { createSessionBuses, ENGINES_GROUP } from '../server/layout.js'
@@ -36,13 +36,21 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   readonly sent: Sent[] = []
   readonly bufnums = new BufnumAllocator()
   readonly buses = createSessionBuses(2)
-  readonly insertNodeIds = createInsertNodeIdAllocator()
+  readonly effectNodeIds = createEffectNodeIdAllocator()
 
-  sNew(def: string, _nodeId: number, _add: number, _target: number, params = {}): void {
+  /** The returns' nodes (#91), spawned on every tree: not the voices this fake watches. */
+  readonly #returnNodes = new Set<number>()
+
+  sNew(def: string, nodeId: number, _add: number, _target: number, params = {}): void {
+    if (def.startsWith('usyn-return-')) {
+      this.#returnNodes.add(nodeId)
+      return
+    }
     this.sent.push({ op: '/s_new', def, params: { ...params } })
   }
 
   nSet(nodeId: number, params: Record<string, number>): void {
+    if (this.#returnNodes.has(nodeId)) return
     this.sent.push({ op: '/n_set', nodeId, params: { ...params } })
   }
 

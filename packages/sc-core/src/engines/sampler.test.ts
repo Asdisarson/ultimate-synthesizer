@@ -6,7 +6,7 @@ import { sineWav } from '../audio/wav.js'
 import type { OscMessage } from '../osc/types.js'
 import {
   BufnumAllocator,
-  createInsertNodeIdAllocator,
+  createEffectNodeIdAllocator,
   MonotonicAllocator,
 } from '../server/allocators.js'
 import { createSessionBuses, engineGroupId } from '../server/layout.js'
@@ -86,7 +86,7 @@ class SamplePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   bufnums = new BufnumAllocator()
   /** Its buses, likewise fresh for each new scsynth. */
   buses = createSessionBuses(2)
-  insertNodeIds = createInsertNodeIdAllocator()
+  effectNodeIds = createEffectNodeIdAllocator()
 
   constructor(
     readonly audioDir: string,
@@ -96,6 +96,7 @@ class SamplePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   }
 
   sNew(def: string, _id: number, _add: number, target: number, params = {}): void {
+    if (def.startsWith('usyn-return-')) return // the returns (#91): not the voices
     this.spawns.push({ def, target, params: { ...params } })
   }
 
@@ -133,7 +134,7 @@ class SamplePort extends TypedEmitter<ScSessionEvents> implements RackPort {
     if (state === 'ready' && this.state !== 'ready') {
       this.bufnums = new BufnumAllocator()
       this.buses = createSessionBuses(2)
-      this.insertNodeIds = createInsertNodeIdAllocator()
+      this.effectNodeIds = createEffectNodeIdAllocator()
     }
     this.state = state
     this.emit('state', state)

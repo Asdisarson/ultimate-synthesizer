@@ -10,10 +10,12 @@ import { FM_BODY } from './defs/fm.js'
 import { GRANULAR_BODY } from './defs/granular.js'
 import { INSERT_BODIES } from './defs/inserts.js'
 import { BAR_BODY, STRING_BODY, TUBE_BODY } from './defs/physical.js'
+import { delayDef, reverbDef } from './defs/returns.js'
 import { SAMPLER_BODY } from './defs/sampler.js'
 import { SUBTRACTIVE_BODY } from './defs/subtractive.js'
 import { WAVETABLE_BODY } from './defs/wavetable.js'
 import { INSERT_TYPES, type InsertType, insertDefName, insertParamSpecs } from './mix/inserts.js'
+import { DELAY_DEF_NAME, REVERB_TYPES, reverbDefName } from './mix/returns.js'
 
 /**
  * Engine SynthDefs as sclang source, and the eval that installs them.
@@ -220,6 +222,22 @@ ReplaceOut.ar(bus, (dry * (1 - on)) + (wet * on));
 })`
     return { name, type, code }
   })
+}
+
+/**
+ * The returns' SynthDefs (#91): one per reverb type, and the delay. Whole
+ * defs (defs/returns.ts): each reads its return bus and writes the mix,
+ * summed to mono when the boot has one output channel.
+ */
+export function returnSynthDefs(numOut = 2): Pick<SynthDefSource, 'name' | 'code'>[] {
+  const stereoOut = numOut >= 2
+  return [
+    ...REVERB_TYPES.map((type) => ({
+      name: reverbDefName(type),
+      code: reverbDef(type, stereoOut),
+    })),
+    { name: DELAY_DEF_NAME, code: delayDef(stereoOut) },
+  ]
 }
 
 /**

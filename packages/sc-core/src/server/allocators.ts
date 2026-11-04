@@ -5,8 +5,8 @@
  * handshake details.
  */
 export const NODE_ID_BASE = 1_000_000_000
-/** Inserts (#90) get the top of the ad-hoc block, never reused: an id fading out is never taken. */
-export const INSERT_NODE_ID_BASE = 1_400_000_000
+/** Effect nodes (inserts #90, returns #91) get the top of the ad-hoc block, never reused: an id fading out is never taken. */
+export const EFFECT_NODE_ID_BASE = 1_400_000_000
 /** Voices get their own range above the ad-hoc block, so the two can never collide. */
 export const VOICE_NODE_ID_BASE = 1_500_000_000
 export const NODE_ID_MAX = 2_147_483_647
@@ -71,12 +71,12 @@ export class MonotonicAllocator {
 }
 
 export function createNodeIdAllocator(): BlockAllocator {
-  return new BlockAllocator(NODE_ID_BASE, INSERT_NODE_ID_BASE - 1)
+  return new BlockAllocator(NODE_ID_BASE, EFFECT_NODE_ID_BASE - 1)
 }
 
-/** 100M insert node ids, between the ad-hoc block and the voices (#90). */
-export function createInsertNodeIdAllocator(): MonotonicAllocator {
-  return new MonotonicAllocator(INSERT_NODE_ID_BASE, VOICE_NODE_ID_BASE - 1)
+/** 100M effect node ids (inserts, returns), between the ad-hoc block and the voices. */
+export function createEffectNodeIdAllocator(): MonotonicAllocator {
+  return new MonotonicAllocator(EFFECT_NODE_ID_BASE, VOICE_NODE_ID_BASE - 1)
 }
 
 /** ~647M ids: at 100 notes/s, 74 days of continuous playing per process. */
@@ -215,6 +215,8 @@ export const CONTROL_BUS_CHANNELS = 16384
 export const MAX_LOGINS = 4
 /** Every engine's voices write a stereo pair (`OffsetOut.ar(out, …)` of two channels). */
 export const ENGINE_BUS_CHANNELS = 2
+/** The returns (#91): the reverb's bus, then the delay's, each a stereo pair the strips' sends write. */
+export const RETURN_COUNT = 2
 
 /** The hardware bus layout a boot passes to scsynth. */
 export interface BusLayout {
@@ -257,18 +259,26 @@ export function engineBusFor(layout: BusLayout, index: number): number {
   return nodeAudioBusRange(layout).start + index * ENGINE_BUS_CHANNELS
 }
 
-/** One scsynth's buses: the audio and control sets, with the engine buses already taken. */
+/** Return `index`'s bus (0 the reverb, 1 the delay): the stereo pairs right after the engines' (#91). */
+export function returnBusFor(layout: BusLayout, engineCount: number, index: number): number {
+  return engineBusFor(layout, engineCount) + index * ENGINE_BUS_CHANNELS
+}
+
+/** One scsynth's buses: the audio and control sets, with the engine and return buses already taken. */
 export interface AudioBusSet {
   readonly audio: BusAllocator
   readonly control: BusAllocator
   /** Engine i's private stereo bus, `engineBusFor(layout, i)`. */
   readonly engineBuses: readonly number[]
+  /** Return r's stereo bus, `returnBusFor(layout, engineCount, r)` (#91). */
+  readonly returnBuses: readonly number[]
 }
 
 /**
- * The buses of a new scsynth: the engine buses are reserved first, at the
- * base of Node's audio range, so they are the numbers the bootstrap wrote
- * into sclang's channel strip nodes (`engineBusFor`).
+ * The buses of a new scsynth: the engine buses, then the return buses, are
+ * reserved first, at the base of Node's audio range, so they are the numbers
+ * the bootstrap wrote into sclang's channel strip nodes (`engineBusFor`,
+ * `returnBusFor`).
  */
 export function createAudioBusSet(layout: BusLayout, engineCount: number): AudioBusSet {
   const range = nodeAudioBusRange(layout)
@@ -277,10 +287,14 @@ export function createAudioBusSet(layout: BusLayout, engineCount: number): Audio
   const control = new BusAllocator(controlRange.start, controlRange.end)
   // One source of truth: the bootstrap writes engineBusFor into the strip nodes,
   // so the reservation must land exactly there — first, at the range's start.
-  const base = audio.alloc(engineCount * ENGINE_BUS_CHANNELS)
+  const base = audio.alloc((engineCount + RETURN_COUNT) * ENGINE_BUS_CHANNELS)
   if (base !== range.start) {
     throw new Error(`engine buses must be reserved first (got ${base}, want ${range.start})`)
   }
   const engineBuses = Array.from({ length: engineCount }, (_, i) => base + i * ENGINE_BUS_CHANNELS)
-  return { audio, control, engineBuses }
+  const returnBuses = Array.from(
+    { length: RETURN_COUNT },
+    (_, r) => base + (engineCount + r) * ENGINE_BUS_CHANNELS,
+  )
+  return { audio, control, engineBuses, returnBuses }
 }

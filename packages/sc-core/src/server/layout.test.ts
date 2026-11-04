@@ -6,7 +6,7 @@ import {
   engineGroupId,
   engineGroupIds,
   INSERT_SLOTS,
-  RETURNS_GROUP_RESERVED,
+  RETURNS_GROUP,
   SCOPE_TAP_NODE,
   STRIPS_GROUP,
   stripNodeId,
@@ -25,8 +25,9 @@ describe('node tree layout', () => {
     expect(engineGroupIds()).toEqual(ENGINE_IDS.map(engineGroupId))
   })
 
-  it('gives the channel strips their own group after the engines, one node per engine (#87)', () => {
+  it('gives the channel strips their own group after the engines, one node per engine (#87), and the returns theirs (#91)', () => {
     expect(STRIPS_GROUP).toBe(999_990_008)
+    expect(RETURNS_GROUP).toBe(999_990_009)
     expect(ENGINE_IDS.map(stripNodeId)).toEqual([
       999_990_010, 999_990_011, 999_990_012, 999_990_013, 999_990_014, 999_990_015, 999_990_016,
     ])
@@ -38,7 +39,7 @@ describe('node tree layout', () => {
       ENGINES_GROUP,
       ...engineGroupIds(),
       STRIPS_GROUP,
-      RETURNS_GROUP_RESERVED,
+      RETURNS_GROUP,
       ...stripNodeIds(),
       SCOPE_TAP_NODE,
     ]

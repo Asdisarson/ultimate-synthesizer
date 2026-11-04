@@ -1,13 +1,12 @@
-import { ntpTimetag } from '../osc/timetag.js'
 import type { OscMessage } from '../osc/types.js'
 import { wallClockMs } from '../perform/scheduler.js'
 import { INSERT_SLOTS, stripNodeId } from '../server/layout.js'
+import { ADD_BEFORE } from '../server/sc-server.js'
 import { ENGINE_IDS, type EngineId } from './catalog.js'
+import { retireNodes } from './effect-nodes.js'
 import { applyInsertPatch, type Insert, type InsertPatch, insertDefName } from './mix/inserts.js'
 import type { RackPort } from './rack.js'
 
-/** `/s_new` add action: right before the target node, in its group. */
-const ADD_BEFORE = 2
 /**
  * A removed or replaced insert fades out (its `bypass` lag, 20 ms) and is
  * freed by a bundle timetagged this far ahead — a schedule, not a readiness
@@ -18,7 +17,7 @@ export const INSERT_FREE_AFTER_MS = 60
 /** The slice of the rack's port the inserts drive. */
 export type InsertPort = Pick<
   RackPort,
-  'sNew' | 'nSet' | 'sendBundle' | 'synthDefFailures' | 'insertNodeIds'
+  'sNew' | 'nSet' | 'nFree' | 'sendBundle' | 'synthDefFailures' | 'effectNodeIds'
 >
 
 export interface InsertChainsOptions {
@@ -207,7 +206,7 @@ export class InsertChains {
     const later = this.#nodes[engine].slice(slot + 1).find((node) => node !== null)
     const target = later ?? stripNodeId(engine)
     const bus = this.#bus(engine)
-    const node = port.insertNodeIds.alloc()
+    const node = port.effectNodeIds.alloc()
     const bypass = fadeIn || insert.bypass ? 1 : 0
     port.sNew(insertDefName(insert.type), node, ADD_BEFORE, target, {
       ...insert.params,
@@ -219,13 +218,14 @@ export class InsertChains {
     this.#nodes[engine][slot] = node
   }
 
-  /** Fade `nodes` out (bypass) and free them once the fade is done. */
+  /** Fade `nodes` out (bypass) and free them once the fade is done (effect-nodes.ts). */
   #retire(port: InsertPort, nodes: readonly number[]): void {
-    for (const node of nodes) port.nSet(node, { bypass: 1 })
-    port.sendBundle(
-      ntpTimetag(this.#now() + INSERT_FREE_AFTER_MS),
-      nodes.map((node): OscMessage => ({ address: '/n_free', args: [node] })),
-    )
+    retireNodes(port, nodes, {
+      control: 'bypass',
+      value: 1,
+      afterMs: INSERT_FREE_AFTER_MS,
+      now: this.#now(),
+    })
   }
 }
 

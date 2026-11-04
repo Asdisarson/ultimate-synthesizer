@@ -5,11 +5,18 @@ import { ARP_START_LEAD_MS } from '../perform/arp.js'
 import { type ClockTimers, PerformanceClock } from '../perform/clock.js'
 import { MAX_SCHEDULED_BUNDLES } from '../perform/scheduler.js'
 import { BufnumAllocator, engineBusFor, MonotonicAllocator } from '../server/allocators.js'
-import { createSessionBuses, ENGINES_GROUP, stripNodeId, stripNodeIds } from '../server/layout.js'
+import {
+  createSessionBuses,
+  ENGINES_GROUP,
+  RETURNS_GROUP,
+  stripNodeId,
+  stripNodeIds,
+} from '../server/layout.js'
 import { type BufferInfo, nSetMessage, sNewMessage } from '../server/sc-server.js'
 import type { RecordingResult, RecordOptions, ScSessionEvents, SessionState } from '../session.js'
 import { TypedEmitter } from '../util/typed-emitter.js'
 import { defaultParams, ENGINE_IDS, type EngineId, getEngine } from './catalog.js'
+import { DEFAULT_RETURNS } from './mix/returns.js'
 import { DEFAULT_STRIP, defaultStrips, stripControls } from './mix/strip.js'
 import { DEFAULT_ARP_SETTINGS } from './perform/arp.js'
 import {
@@ -44,6 +51,7 @@ type Sent =
       readonly params: Record<string, number>
     }
   | { readonly op: '/n_set'; readonly nodeId: number; readonly params: Record<string, number> }
+  | { readonly op: '/n_free'; readonly nodeId: number }
 
 class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   state: SessionState = 'idle'
@@ -51,6 +59,10 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   readonly sent: Sent[] = []
   /** The `/n_set`s to channel strip nodes (#88), apart: every generation sends all seven. */
   readonly stripSent: Sent[] = []
+  /** The returns' traffic (#91), apart: every generation spawns both. */
+  readonly returnSent: Sent[] = []
+  readonly returnBundles: { timetag: bigint; messages: readonly OscMessage[] }[] = []
+  readonly #returnNodes = new Set<number>()
   readonly recordings: RecordOptions[] = []
 
   sNew(
@@ -61,13 +73,25 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
     params: Record<string, number> = {},
   ): void {
     this.#assertReady()
-    this.sent.push({ op: '/s_new', def, nodeId, addAction, target, params: { ...params } })
+    const to = def.startsWith('usyn-return-') ? this.returnSent : this.sent
+    if (to === this.returnSent) this.#returnNodes.add(nodeId)
+    to.push({ op: '/s_new', def, nodeId, addAction, target, params: { ...params } })
   }
 
   nSet(nodeId: number, params: Record<string, number>): void {
     this.#assertReady()
-    const to = stripNodeIds().includes(nodeId) ? this.stripSent : this.sent
+    const to = stripNodeIds().includes(nodeId)
+      ? this.stripSent
+      : this.#returnNodes.has(nodeId)
+        ? this.returnSent
+        : this.sent
     to.push({ op: '/n_set', nodeId, params: { ...params } })
+  }
+
+  nFree(nodeId: number): void {
+    this.#assertReady()
+    const to = this.#returnNodes.has(nodeId) ? this.returnSent : this.sent
+    to.push({ op: '/n_free', nodeId })
   }
 
   /** Every bundle sent, in order (one datagram each). */
@@ -79,7 +103,10 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   sendBundle(timetag: bigint, messages: readonly OscMessage[]): number {
     this.#assertReady()
     if (this.bundleError) throw this.bundleError
-    this.bundles.push({ timetag, messages })
+    const returns = messages.every(
+      (m) => m.address === '/n_free' && this.#returnNodes.has(m.args[0] as number),
+    )
+    ;(returns ? this.returnBundles : this.bundles).push({ timetag, messages })
     return 1
   }
 
@@ -90,7 +117,7 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   /** The session's buses for its scsynth (stereo out): engine buses 257, 259, … */
   buses = createSessionBuses(2)
   /** Insert node ids for this scsynth (#90); from 5000 so expectations stay readable. */
-  insertNodeIds = new MonotonicAllocator(5000, 5999)
+  effectNodeIds = new MonotonicAllocator(5000, 5999)
 
   async bufferCommand(msg: OscMessage): Promise<void> {
     this.#assertReady()
@@ -121,7 +148,7 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
     if (state === 'ready' && this.state !== 'ready') {
       this.bufnums = new BufnumAllocator()
       this.buses = createSessionBuses(2)
-      this.insertNodeIds = new MonotonicAllocator(5000, 5999)
+      this.effectNodeIds = new MonotonicAllocator(5000, 5999)
     }
     this.state = state
     this.emit('state', state)
@@ -2077,7 +2104,11 @@ describe('EngineRack: channel strips (#88)', () => {
       pan: -1,
     })
     expect(stripSets(port)).toEqual([
-      { op: '/n_set', nodeId: stripNodeId('fm'), params: { levelDb: -6, pan: -1, on: 1 } },
+      {
+        op: '/n_set',
+        nodeId: stripNodeId('fm'),
+        params: { levelDb: -6, pan: -1, on: 1, sendReverb: 0, sendDelay: 0 },
+      },
     ])
     expect(rack.strips().fm).toEqual({ ...DEFAULT_STRIP, levelDb: -6, pan: -1 })
   })
@@ -2244,5 +2275,57 @@ describe('EngineRack: inserts (#90)', () => {
     rack.clearInsert('fm', 1)
     expect(rack.inserts().fm.map((slot) => slot?.type ?? null)).toEqual(['gate', null, null, null])
     expect(() => rack.setInsert('nope' as EngineId, 0, { type: 'drive' })).toThrow()
+  })
+})
+
+describe('EngineRack: returns (#91)', () => {
+  const returnSpawns = (port: FakePort) =>
+    port.returnSent.flatMap((sent) => (sent.op === '/s_new' ? [sent] : []))
+  const returnSets = (port: FakePort) =>
+    port.returnSent.flatMap((sent) => (sent.op === '/n_set' ? [sent] : []))
+
+  it('starts with the default returns in its state, and spawns both on a generation’s tree', () => {
+    const rack = makeRack()
+    expect(rack.returns()).toEqual(DEFAULT_RETURNS)
+    const port = readyPort()
+    rack.attach(port)
+    expect(returnSpawns(port).map((s) => [s.def, s.target])).toEqual([
+      ['usyn-return-freeverb', RETURNS_GROUP],
+      ['usyn-return-delay', RETURNS_GROUP],
+    ])
+    expect(rack.snapshot().returns).toEqual(DEFAULT_RETURNS)
+  })
+
+  it('the delay’s time follows the rack’s clock: 1/8 at the stored tempo, re-sent on a tempo change', () => {
+    const { rack, port } = playing()
+    const delay = returnSpawns(port).find((s) => s.def === 'usyn-return-delay')
+    expect(delay?.params.delayTime).toBeCloseTo(60 / rack.clock.bpm / 2)
+    port.returnSent.length = 0
+    ;(rack.clock as PerformanceClock).set({ bpm: 60 })
+    expect(returnSets(port).filter((s) => s.nodeId === delay?.nodeId)).toEqual([
+      { op: '/n_set', nodeId: delay?.nodeId, params: { delayTime: 0.5 } },
+    ])
+  })
+
+  it('setReverb and setDelay reach the nodes and the state; a bad patch throws', () => {
+    const { rack, port } = playing()
+    port.returnSent.length = 0
+    expect(rack.setDelay({ division: '1/4d', feedback: 0.6 })).toMatchObject({ division: '1/4d' })
+    expect(rack.setReverb({ type: 'gverb' }).type).toBe('gverb')
+    expect(returnSpawns(port).map((s) => s.def)).toEqual(['usyn-return-gverb'])
+    expect(() => rack.setDelay({ feedback: 2 })).toThrow()
+    expect(rack.snapshot().returns.delay.feedback).toBe(0.6)
+  })
+
+  it('rebuilds both returns on the tree a CmdPeriod rebuilt', () => {
+    const { rack, port } = playing()
+    port.returnSent.length = 0
+    port.emit('cmdPeriod', 1)
+    port.master(1001)
+    expect(returnSpawns(port).map((s) => s.def)).toEqual([
+      'usyn-return-freeverb',
+      'usyn-return-delay',
+    ])
+    rack.dispose()
   })
 })

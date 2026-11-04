@@ -63,3 +63,19 @@ export function levelTrack(data: WavData, frameSeconds = ENVELOPE_SECONDS): Leve
   }
   return points
 }
+
+/** The loudest sample of each `frameSeconds` frame of the mono mixdown: a click shows as one frame far above its neighbours. */
+export function peakTrack(data: WavData, frameSeconds = 0.002): { t: number; peak: number }[] {
+  const mono = mixdown(data)
+  const hop = Math.max(1, Math.round(data.sampleRate * frameSeconds))
+  const points: { t: number; peak: number }[] = []
+  for (let start = 0; start + hop <= mono.length; start += hop) {
+    let peak = 0
+    for (let i = start; i < start + hop; i++) {
+      const value = Math.abs(mono[i] as number)
+      if (value > peak) peak = value
+    }
+    points.push({ t: (start + hop / 2) / data.sampleRate, peak })
+  }
+  return points
+}

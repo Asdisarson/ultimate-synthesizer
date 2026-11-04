@@ -1,6 +1,6 @@
 /**
  * The mix's browser-safe logic (#83): channel strip state and the controls
- * each strip node is sent, the inserts' catalog, and the master section's settings. The renderer,
+ * each strip node is sent, the inserts' catalog, the returns and the master section's settings. The renderer,
  * main and the MCP share it.
  */
 
@@ -25,6 +25,29 @@ export {
   type MasterSection,
   masterPatchSchema,
 } from './master.js'
+export {
+  applyDelayPatch,
+  applyReverbPatch,
+  DEFAULT_RETURNS,
+  DELAY_DEF_NAME,
+  DELAY_MAX_SECONDS,
+  DELAY_MIN_SECONDS,
+  DELAY_RETURN,
+  type DelayPatch,
+  type DelayReturn,
+  delayPatchSchema,
+  delaySeconds,
+  RETURN_LEVEL_MAX_DB,
+  RETURN_LEVEL_MIN_DB,
+  REVERB_RETURN,
+  REVERB_TYPES,
+  type Returns,
+  type ReverbPatch,
+  type ReverbReturn,
+  type ReverbType,
+  reverbDefName,
+  reverbPatchSchema,
+} from './returns.js'
 export {
   applyStripPatch,
   DEFAULT_STRIP,

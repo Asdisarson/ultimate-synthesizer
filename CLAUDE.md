@@ -67,7 +67,14 @@ Where things are:
   and no node is rebuilt for a knob or a reorder (`/n_before` in one bundle). A removed insert
   is freed by a bundle timetagged `INSERT_FREE_AFTER_MS` after its fade — a schedule, not a
   readiness guess. The rack spawns every chain on each new tree (a new `usyn-master` id) and
-  frees its own on detach from a running one. A node that
+  frees its own on detach from a running one. The returns (#91) are two more Node-owned nodes
+  in RETURNS 999_990_009 (after STRIPS, before the master; `engines/returns.ts`): the reverb
+  (`usyn-return-freeverb` or `-gverb`; GVerb's room is a per-node constant, so a GVerb size
+  change crossfades a new node in, never modulates it) and the delay (`usyn-return-delay`, its
+  time lagged 100 ms so a tempo change glides). Each strip's two sends (post-fader, lagged)
+  `Out.ar` onto the return buses, the two stereo pairs `createSessionBuses` reserves right after
+  the engine buses (`returnBusFor`); the rack re-sends the delay's time on every
+  `clock.onChange`. A node that
   must hear every voice goes in STRIPS or later, never at an engine group's tail (voices are
   added there). Node's buses come from `BusAllocator` only, in the range
   `nodeAudioBusRange` derives from the boot's outputs, inputs and `maxLogins` (sclang, client

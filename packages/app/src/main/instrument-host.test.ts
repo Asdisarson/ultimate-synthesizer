@@ -6,7 +6,7 @@ import {
   type AudioOutput,
   BufnumAllocator,
   type ClockTimers,
-  createInsertNodeIdAllocator,
+  createEffectNodeIdAllocator,
   createSessionBuses,
   EngineStore,
   engineGroupId,
@@ -60,6 +60,31 @@ type BusesRequired = Omit<RackPort, 'buses'> extends RackPort ? 'optional' : 're
 const busesRequired: BusesRequired = 'required'
 void busesRequired
 
+type MockPort = { sNew: ReturnType<typeof vi.fn>; nSet: ReturnType<typeof vi.fn> }
+/** The voices' `/s_new` calls: the returns' (#91), spawned on every tree, are not them. */
+const voiceSpawns = (session: MockPort) =>
+  session.sNew.mock.calls.filter(([def]) => !String(def).startsWith('usyn-return-'))
+const returnNodeIds = (session: MockPort) =>
+  new Set(
+    session.sNew.mock.calls
+      .filter(([def]) => String(def).startsWith('usyn-return-'))
+      .map((call) => call[1] as number),
+  )
+/** The voices' `/n_set` calls: not the strips' (#88) nor the returns' (#91). */
+const voiceSets = (session: MockPort) => {
+  const returns = returnNodeIds(session)
+  return session.nSet.mock.calls.filter(
+    ([id]) => !returns.has(id as number) && !stripNodeIds().includes(id as number),
+  )
+}
+/** When the voice `nodeId` got its release, in the mock's call order. */
+const releaseOrder = (session: MockPort, nodeId: unknown) => {
+  const index = session.nSet.mock.calls.findIndex(
+    ([id, params]) => id === nodeId && (params as { gate?: number })?.gate === RELEASE_GATE,
+  )
+  return session.nSet.mock.invocationCallOrder[index] ?? Number.POSITIVE_INFINITY
+}
+
 class FakeSession extends TypedEmitter<ScSessionEvents> implements HostSession {
   state: SessionState = 'idle'
   scsynthPort = 57117
@@ -75,7 +100,7 @@ class FakeSession extends TypedEmitter<ScSessionEvents> implements HostSession {
   readonly bufnums = new BufnumAllocator()
   /** Its buses, as ScSession lays them out for a stereo scsynth. */
   readonly buses = createSessionBuses(2)
-  readonly insertNodeIds = createInsertNodeIdAllocator()
+  readonly effectNodeIds = createEffectNodeIdAllocator()
   /**
    * The rack's fast path to scsynth; like ScSession, it throws unless ready.
    * scsynth answers each `/s_new` with its `/n_go` (the scope tap polls from then).
@@ -739,8 +764,8 @@ describe('InstrumentHost engine commands', () => {
     await booted
     await host.engine({ op: 'noteOn', note: 60, velocity: 80, source: 'typing' }, 'ui')
 
-    expect(boot.session.sNew).toHaveBeenCalledOnce()
-    const [def, , , target, params] = boot.session.sNew.mock.calls[0] ?? []
+    expect(voiceSpawns(boot.session)).toHaveLength(1)
+    const [def, , , target, params] = voiceSpawns(boot.session)[0] ?? []
     expect(def).toBe('usyn-subtractive')
     expect(target).toBe(engineGroupId('subtractive'))
     expect(params).toMatchObject({ cutoff: 500 })
@@ -833,12 +858,12 @@ describe('InstrumentHost engine commands', () => {
   it('quit releases a held note on the live scsynth before disposing it — no stuck note', async () => {
     const { host, session } = await readyHost()
     await host.engine({ op: 'noteOn', note: 60, velocity: 80, source: 'typing' }, 'ui')
-    const nodeId = session.sNew.mock.calls[0]?.[1]
+    const nodeId = voiceSpawns(session)[0]?.[1]
 
     await host.quit()
 
     expect(session.nSet).toHaveBeenCalledWith(nodeId, { gate: RELEASE_GATE })
-    const released = session.nSet.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY
+    const released = releaseOrder(session, nodeId)
     expect(released).toBeLessThan(session.dispose.mock.invocationCallOrder[0] ?? 0)
     expect(host.getState().activeEngine).toBe('subtractive')
   })
@@ -846,12 +871,12 @@ describe('InstrumentHost engine commands', () => {
   it('dispose releases a held note before disposing the session, then refuses commands', async () => {
     const { host, session } = await readyHost()
     await host.engine({ op: 'noteOn', note: 64, velocity: 80, source: 'mcp' }, 'ui')
-    const nodeId = session.sNew.mock.calls[0]?.[1]
+    const nodeId = voiceSpawns(session)[0]?.[1]
 
     await host.dispose()
 
     expect(session.nSet).toHaveBeenCalledWith(nodeId, { gate: RELEASE_GATE })
-    const released = session.nSet.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY
+    const released = releaseOrder(session, nodeId)
     expect(released).toBeLessThan(session.dispose.mock.invocationCallOrder[0] ?? 0)
     await expect(host.engine({ op: 'select', engine: 'fm' }, 'ui')).rejects.toThrow(/disposed/)
   })
@@ -890,8 +915,8 @@ describe('InstrumentHost engine commands', () => {
     await rebooted
     await host.engine({ op: 'noteOn', note: 60, velocity: 80, source: 'typing' }, 'ui')
 
-    expect(first.session.sNew).not.toHaveBeenCalled()
-    expect(second.session.sNew).toHaveBeenCalledOnce()
+    expect(voiceSpawns(first.session)).toHaveLength(0)
+    expect(voiceSpawns(second.session)).toHaveLength(1)
     await host.dispose()
   })
 
@@ -1369,9 +1394,8 @@ describe('InstrumentHost clock (#55)', () => {
     // Stopped, sending nothing (CmdPeriod frees every node), and the latch is gone.
     time.advanceTo(101_000)
     expect(boot.session.sendBundle).toHaveBeenCalledOnce()
-    // The only /n_sets are the channel strips' state, sent to every new tree (#88).
-    const voiceSets = boot.session.nSet.mock.calls.filter(([id]) => !stripNodeIds().includes(id))
-    expect(voiceSets).toEqual([])
+    // The only /n_sets are the strips' state and the returns', sent to every new tree (#88, #91).
+    expect(voiceSets(boot.session)).toEqual([])
     await host.dispose()
   })
 

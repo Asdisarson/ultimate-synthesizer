@@ -39,6 +39,7 @@ import {
   engineSynthDefs,
   insertSynthDefs,
   MAX_SYNTHDEF_BYTES,
+  returnSynthDefs,
 } from '../packages/sc-core/dist/engines/synthdefs.js'
 import {
   checkRunOnTestDevice,
@@ -317,7 +318,7 @@ process.exit(failures === 0 ? 0 : 1)
  * (#53) grows every engine def; the inserts (#90) are small.
  */
 async function synthDefSizes() {
-  for (const def of [...engineSynthDefs(), ...insertSynthDefs()]) {
+  for (const def of [...engineSynthDefs(), ...insertSynthDefs(), ...returnSynthDefs()]) {
     const size = await call('sc_eval', { code: `(${def.code}).asBytes.size` })
     const bytes = Number(size.result)
     check(

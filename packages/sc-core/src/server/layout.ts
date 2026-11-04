@@ -30,6 +30,7 @@ export function createSessionBuses(numOut: number): AudioBusSet {
  *   │   ├─ …
  *   │   └─ physical    999_990_007
  *   ├─ STRIPS 999_990_008           right after ENGINES: one strip per engine (#87, #88)
+ *   │   (returns 999_990_009 follows: the reverb and the delay the strips send to, #91)
  *   │   ├─ (subtractive's inserts)  up to four, slot order, just before its strip (#90)
  *   │   ├─ subtractive 999_990_010  reads the engine's private bus, writes the mix (bus 0)
  *   │   ├─ …
@@ -79,14 +80,15 @@ export function engineGroupIds(): number[] {
 export const STRIPS_GROUP = 999_990_008
 
 /**
- * Kept free for the returns' group (#91), which goes right after STRIPS: the
- * strips' own nodes therefore start at STRIPS_GROUP + 2.
+ * The returns' group (#91), right after STRIPS and before the master: the
+ * reverb and the delay, Node-owned nodes the rack spawns on every new tree
+ * (engines/returns.ts). The strips' own nodes start right after it.
  */
-export const RETURNS_GROUP_RESERVED = 999_990_009
+export const RETURNS_GROUP = 999_990_009
 
 /** Engine's channel strip node in STRIPS_GROUP: its bus into the mix (#88). */
 export function stripNodeId(engine: EngineId): number {
-  return perEngineId(RETURNS_GROUP_RESERVED + 1, engine)
+  return perEngineId(RETURNS_GROUP + 1, engine)
 }
 
 /** Every strip node, in engine-rail order (the order they sit inside STRIPS_GROUP). */

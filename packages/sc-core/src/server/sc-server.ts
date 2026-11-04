@@ -84,6 +84,8 @@ export function nSetMessage(nodeId: number, params: Readonly<Record<string, numb
 
 export const ADD_TO_HEAD = 0
 export const ADD_TO_TAIL = 1
+/** `/s_new` add action: right before the target node, in its group. */
+export const ADD_BEFORE = 2
 /** `/s_new` add action: right after the target node, in its group. */
 export const ADD_AFTER = 3
 /** The default group sclang creates inside the root node; sources belong here. */

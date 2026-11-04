@@ -1,0 +1,102 @@
+/**
+ * The returns (#91): the reverb and the delay every channel strip sends to,
+ * mixed back in beside the strips. Global, not per preset (75.6). Each
+ * field is a control of the return's node under the same name, except the
+ * delay's division and the reverb's type, which the rack turns into a delay
+ * time (`delaySeconds`) and a SynthDef. Browser-safe: zod and the
+ * performance layer's divisions and tempo maths.
+ */
+import { z } from 'zod'
+import { type Division, divisionBeats, isDivision } from '../perform/divisions.js'
+import { msPerBeat } from '../perform/tempo.js'
+
+export const REVERB_TYPES = ['freeverb', 'gverb'] as const
+export type ReverbType = (typeof REVERB_TYPES)[number]
+
+/** The returns' order: their buses (`returnBusFor`), the strips' sends, the nodes. */
+export const REVERB_RETURN = 0
+export const DELAY_RETURN = 1
+
+/** The reverb's SynthDef for `type`, and the delay's: the names the install and the spawn share. */
+export function reverbDefName(type: ReverbType): string {
+  return `usyn-return-${type}`
+}
+export const DELAY_DEF_NAME = 'usyn-return-delay'
+
+export interface ReverbReturn {
+  /** FreeVerb (cheap, stable) or GVerb (richer; its room is set once per node, never modulated). */
+  readonly type: ReverbType
+  /** Room size 0..1. On GVerb a change rebuilds the node (crossfaded). */
+  readonly size: number
+  /** High-frequency damping 0..1. */
+  readonly damp: number
+  /** The return's level into the mix, dB. */
+  readonly levelDb: number
+}
+
+export interface DelayReturn {
+  /** The repeat time as a division of the clock's beat. */
+  readonly division: Division
+  readonly feedback: number
+  /** Repeats alternate sides. */
+  readonly pingPong: boolean
+  /** A low-pass on the repeats, Hz. */
+  readonly dampHz: number
+  readonly levelDb: number
+}
+
+export interface Returns {
+  readonly reverb: ReverbReturn
+  readonly delay: DelayReturn
+}
+
+export const RETURN_LEVEL_MIN_DB = -90
+export const RETURN_LEVEL_MAX_DB = 6
+
+export const DEFAULT_RETURNS: Returns = {
+  reverb: { type: 'freeverb', size: 0.6, damp: 0.5, levelDb: 0 },
+  delay: { division: '1/8', feedback: 0.4, pingPong: false, dampHz: 6000, levelDb: 0 },
+}
+
+const level = z.number().min(RETURN_LEVEL_MIN_DB).max(RETURN_LEVEL_MAX_DB).exactOptional()
+
+/** A change to the reverb return: omit a field to keep it (one sent as `undefined` is refused). */
+export const reverbPatchSchema = z
+  .object({
+    type: z.enum(REVERB_TYPES).exactOptional(),
+    size: z.number().min(0).max(1).exactOptional(),
+    damp: z.number().min(0).max(1).exactOptional(),
+    levelDb: level,
+  })
+  .strict()
+export type ReverbPatch = z.infer<typeof reverbPatchSchema>
+
+/** A change to the delay return. */
+export const delayPatchSchema = z
+  .object({
+    division: z.custom<Division>(isDivision, 'not a division').exactOptional(),
+    feedback: z.number().min(0).max(0.9).exactOptional(),
+    pingPong: z.boolean().exactOptional(),
+    dampHz: z.number().min(200).max(18000).exactOptional(),
+    levelDb: level,
+  })
+  .strict()
+export type DelayPatch = z.infer<typeof delayPatchSchema>
+
+export function applyReverbPatch(reverb: ReverbReturn, patch: ReverbPatch): ReverbReturn {
+  return { ...reverb, ...patch }
+}
+
+export function applyDelayPatch(delay: DelayReturn, patch: DelayPatch): DelayReturn {
+  return { ...delay, ...patch }
+}
+
+/** The longest delay the return holds (seconds): a bar at 60 BPM. A longer division is held here, off its grid. */
+export const DELAY_MAX_SECONDS = 4
+export const DELAY_MIN_SECONDS = 0.001
+
+/** The delay time, in seconds, of `division` at `bpm`, within the return's range. */
+export function delaySeconds(division: Division, bpm: number): number {
+  const seconds = (divisionBeats(division) * msPerBeat(bpm)) / 1000
+  return Math.min(DELAY_MAX_SECONDS, Math.max(DELAY_MIN_SECONDS, seconds))
+}
