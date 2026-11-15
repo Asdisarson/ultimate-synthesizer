@@ -8,3 +8,6 @@ recordings/
 .run/
 .DS_Store
 *.log
+
+# Browser-tool artifacts from agent runs
+.playwright-mcp/

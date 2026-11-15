@@ -34,25 +34,45 @@ function stageWeight(seconds: number): number {
   return Math.log1p(time / TIME_KNEE_S) + EPSILON
 }
 
-/** Start, peak, decay end, sustain end, release end — x monotonic, all inside the inset box. */
-export function adsrPoints(env: Adsr, box: EnvelopeBox): Point[] {
+/** Past this weight a stage is hours long: far beyond any param, and `expm1` stays finite. */
+const MAX_WEIGHT = 20
+
+/** The stage time a weight stands for: `stageWeight` backwards. */
+function stageSeconds(weight: number): number {
+  return TIME_KNEE_S * Math.expm1(Math.min(MAX_WEIGHT, Math.max(0, weight - EPSILON)))
+}
+
+/** The box's inner frame and what the envelope's stages share of it. */
+function frame(env: Adsr, box: EnvelopeBox) {
   const left = box.inset
   const top = box.inset
   const innerWidth = box.width - 2 * box.inset
   const innerHeight = box.height - 2 * box.inset
-  const bottom = top + innerHeight
+  const [attack = 0, decay = 0, release = 0] = [env.attack, env.decay, env.release].map(stageWeight)
+  return {
+    left,
+    top,
+    bottom: top + innerHeight,
+    innerWidth,
+    innerHeight,
+    /** The width the three timed stages share; the sustain plateau has the rest. */
+    timed: innerWidth * (1 - SUSTAIN_SHARE),
+    plateau: innerWidth * SUSTAIN_SHARE,
+    weights: { attack, decay, release },
+  }
+}
+
+/** Start, peak, decay end, sustain end, release end — x monotonic, all inside the inset box. */
+export function adsrPoints(env: Adsr, box: EnvelopeBox): Point[] {
+  const { left, top, bottom, innerWidth, innerHeight, timed, plateau, weights } = frame(env, box)
   const sustain = Math.min(1, Math.max(0, Number.isFinite(env.sustain) ? env.sustain : 0))
   const sustainY = bottom - sustain * innerHeight
 
-  const weights = [env.attack, env.decay, env.release].map(stageWeight)
-  const total = weights.reduce((sum, w) => sum + w, 0)
-  const timed = innerWidth * (1 - SUSTAIN_SHARE)
+  const total = weights.attack + weights.decay + weights.release
   // The release width is what's left, so the stages always span the box exactly.
-  const [a = 0, d = 0] = weights.map((w) => (w / total) * timed)
-
-  const xA = left + a
-  const xD = xA + d
-  const xS = xD + innerWidth * SUSTAIN_SHARE
+  const xA = left + (weights.attack / total) * timed
+  const xD = xA + (weights.decay / total) * timed
+  const xS = xD + plateau
   const xR = left + innerWidth
   return [
     { x: left, y: bottom },
@@ -61,6 +81,77 @@ export function adsrPoints(env: Adsr, box: EnvelopeBox): Point[] {
     { x: xS, y: sustainY },
     { x: xR, y: bottom },
   ]
+}
+
+/** The three dots of the drawing, in the order `adsrPoints` returns them after the start. */
+export const ADSR_NODES = ['peak', 'decayEnd', 'sustainEnd'] as const
+export type AdsrNode = (typeof ADSR_NODES)[number]
+
+/** Two dots this close (box units) count as one spot: the pointer's side picks between them. */
+const SAME_SPOT = 1
+
+/**
+ * The dot a press at `pointer` takes: the nearest one, so a dot whose touch
+ * area lies under a neighbour's can still be grabbed. Of two dots on one spot
+ * (a full sustain with a short decay), a press left of them takes the earlier
+ * and a press right of them the later.
+ */
+export function nearestNode(points: readonly Point[], pointer: Point): AdsrNode {
+  const dots = ADSR_NODES.map((node, index) => {
+    const at = points[index + 1] ?? { x: 0, y: 0 }
+    return { node, at, far: Math.hypot(pointer.x - at.x, pointer.y - at.y) }
+  }).sort((a, b) => a.far - b.far)
+  const [first, second] = dots
+  if (!first) return 'peak'
+  if (!second || Math.hypot(first.at.x - second.at.x, first.at.y - second.at.y) > SAME_SPOT) {
+    return first.node
+  }
+  const [earlier, later] =
+    ADSR_NODES.indexOf(first.node) < ADSR_NODES.indexOf(second.node)
+      ? [first, second]
+      : [second, first]
+  return pointer.x < (earlier.at.x + later.at.x) / 2 ? earlier.node : later.node
+}
+
+/**
+ * A dragged stage never takes the whole timed width, nor none of it: at either
+ * end its time would be infinite or the others' would have no share left.
+ */
+const MIN_SHARE = 0.002
+
+const share = (fraction: number) => Math.min(1 - MIN_SHARE, Math.max(MIN_SHARE, fraction))
+
+/**
+ * The envelope values that put `node` under `target` (a point in the box's
+ * units), `adsrPoints` backwards: the peak moves sideways for attack, the decay
+ * end sideways for decay, the sustain end sideways for release, and the last two
+ * up and down for sustain. Times are unclamped seconds, never negative; the
+ * caller clamps them to the params' ranges, so a dot at a range's end stops
+ * following the pointer. Only the dragged stage's values are returned: the
+ * other stages keep their times and take what share of the width is left.
+ */
+export function dragAdsr(
+  node: AdsrNode,
+  env: Adsr,
+  target: Point,
+  box: EnvelopeBox,
+): Partial<Adsr> {
+  const { left, bottom, innerHeight, timed, plateau, weights } = frame(env, box)
+  const { attack, decay, release } = weights
+  if (node === 'peak') {
+    // attack / (attack + decay + release) = at
+    const at = share((target.x - left) / timed)
+    return { attack: stageSeconds((at / (1 - at)) * (decay + release)) }
+  }
+  const sustain = Math.min(1, Math.max(0, (bottom - target.y) / innerHeight))
+  if (node === 'decayEnd') {
+    // (attack + decay) / (attack + decay + release) = at
+    const at = share((target.x - left) / timed)
+    return { decay: stageSeconds((at * (attack + release) - attack) / (1 - at)), sustain }
+  }
+  // The sustain end sits one plateau right of the decay end.
+  const at = share((target.x - left - plateau) / timed)
+  return { release: stageSeconds(((attack + decay) * (1 - at)) / at), sustain }
 }
 
 const round = (n: number) => Math.round(n * 100) / 100

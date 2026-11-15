@@ -1,5 +1,7 @@
 import { type Ref, type RefObject, useEffect, useId, useState } from 'react'
 import { outputOptions, pickedOutput, selectedOutputValue } from '../lib/audio-output.js'
+import { surface, useSurface } from '../state/app-stores.js'
+import { NO_IPADS, rememberedRows, selectRemembered } from '../state/surface-status.js'
 import type { AppSettings, AudioOutputList } from '../usyn-client.js'
 import { ChevronIcon } from './icons.js'
 import { Switch } from './Switch.js'
@@ -57,6 +59,7 @@ export function SettingsPopover({
   }, [listOutputs])
   const outputId = useId()
   const saved = settings?.audioOutput ?? null
+  const ipads = rememberedRows(useSurface(selectRemembered), Date.now())
 
   return (
     <div ref={ref} id={id} className="popover settings-popover">
@@ -106,6 +109,44 @@ export function SettingsPopover({
           </select>
           <ChevronIcon />
         </div>
+      </div>
+      <div className="setting-row setting-row-stacked">
+        <div className="setting-text">
+          <span className="setting-name">iPads</span>
+          {ipads.length === 0 && <span className="setting-hint">{NO_IPADS}</span>}
+        </div>
+        {ipads.length > 0 && (
+          <ul className="ipad-list">
+            {ipads.map((ipad) => (
+              <li key={ipad.id} className="ipad-row" data-ipad={ipad.id}>
+                <div className="setting-text">
+                  <span className="setting-name">{ipad.name}</span>
+                  <span className="setting-hint">Last used {ipad.lastUsed}</span>
+                </div>
+                <span className="ipad-always">
+                  <span className="setting-hint" aria-hidden="true">
+                    Always
+                  </span>
+                  <Switch
+                    checked={ipad.always}
+                    label={`Always use ${ipad.name}`}
+                    onChange={() => surface.send(ipad.setAlways)}
+                  />
+                </span>
+                <button
+                  type="button"
+                  className="device-notice-button"
+                  onClick={(event) => {
+                    event.currentTarget.blur()
+                    surface.send(ipad.forget)
+                  }}
+                >
+                  Forget
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
     </div>
   )

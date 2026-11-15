@@ -1,6 +1,6 @@
 import type { ClockState } from '@usyn/sc-core/engines'
 import { describe, expect, it, vi } from 'vitest'
-import type { IpcEvent, UiSnapshot } from '../../../shared/ipc-contract.js'
+import type { IpcEvent, ParamOrigin, UiSnapshot } from '../../../shared/ipc-contract.js'
 import { FakeFrames } from './fake-frames.js'
 import {
   applyEvent,
@@ -29,7 +29,8 @@ const RACK_PARAMS = {
   fm: { index: 2 },
 }
 
-function setup(send = vi.fn(async (_cmd: unknown) => ({}))) {
+/** `own`: the origin this page's echoes come back with — `ui` the Mac window's, `surface` the iPad's (#110). */
+function setup(send = vi.fn(async (_cmd: unknown) => ({})), own: ParamOrigin = 'ui') {
   const store = createStore<InstrumentState>(
     applySnapshot(INITIAL_INSTRUMENT_STATE, {
       seq: 1,
@@ -47,9 +48,9 @@ function setup(send = vi.fn(async (_cmd: unknown) => ({}))) {
   const editor = createParamEditor(store, send, frames)
   let seq = 1
   const fromMain = (event: IpcEvent) =>
-    store.update((state) => applyEvent(state, { ...event, seq: ++seq }))
+    store.update((state) => applyEvent(state, { ...event, seq: ++seq }, own))
   const echo = (engine: string, params: Record<string, number>) =>
-    fromMain({ kind: 'params', engine: engine as never, params, origin: 'ui' })
+    fromMain({ kind: 'params', engine: engine as never, params, origin: own })
   const shown = (engine: 'subtractive' | 'fm', id: string) =>
     selectParam(store.getState(), engine, id)
   return { store, frames, editor, send, echo, fromMain, shown }
@@ -165,4 +166,41 @@ describe('createParamEditor', () => {
     editor.flush()
     expect(send).toHaveBeenCalledWith({ op: 'setParams', engine: 'fm', params: { index: 5 } })
   })
+})
+
+describe('a held control over the other screen’s changes (#110)', () => {
+  const other = (fromMain: (event: IpcEvent) => void, origin: ParamOrigin, cutoff: number) =>
+    fromMain({ kind: 'params', engine: 'subtractive', params: { cutoff }, origin })
+
+  for (const [page, own, theirs] of [
+    ['the Mac window', 'ui', 'surface'],
+    ['the control surface', 'surface', 'ui'],
+  ] as const) {
+    it(`on ${page}, a drag ignores a change from ${theirs} and from Claude until it lets go, then the last move shows`, () => {
+      const { frames, editor, echo, fromMain, shown } = setup(undefined, own)
+      editor.drag('subtractive', 'cutoff', 500)
+      frames.frame()
+      editor.drag('subtractive', 'cutoff', 900)
+      other(fromMain, theirs, 2000)
+      other(fromMain, 'mcp', 3000)
+      expect(shown('subtractive', 'cutoff')).toBe(900)
+
+      editor.release('subtractive', 'cutoff')
+      echo('subtractive', { cutoff: 500 })
+      echo('subtractive', { cutoff: 900 })
+      expect(shown('subtractive', 'cutoff')).toBe(900)
+      // Main's last word after the drag's send is the other screen's move.
+      other(fromMain, theirs, 2500)
+      expect(shown('subtractive', 'cutoff')).toBe(2500)
+    })
+
+    it(`on ${page}, the other screen’s echo is not its own: the drag’s send still owes one`, () => {
+      const { frames, editor, store, fromMain } = setup(undefined, own)
+      editor.drag('subtractive', 'cutoff', 500)
+      frames.frame()
+      editor.release('subtractive', 'cutoff')
+      other(fromMain, theirs, 2000)
+      expect(store.getState().local['subtractive.cutoff']?.inFlight).toBe(1)
+    })
+  }
 })

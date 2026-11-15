@@ -533,8 +533,9 @@ export const ENGINES: readonly EngineDef[] = [
     params: [
       rootNote(),
       param('tune', 'Tune', 'source', { min: -24, max: 24, default: 0, step: 0.01, unit: 'st' }),
-      // PlayBuf reads its start position only when the voice starts.
-      amount('start', 'Start', 'source', 0, { scope: 'noteOn' }),
+      // What plays is from Start to End of the sample; with Loop on, that stretch repeats (#114).
+      amount('start', 'Start', 'source', 0),
+      amount('end', 'End', 'source', 1),
       param('loop', 'Loop', 'source', { kind: 'toggle', min: 0, max: 1, default: 0, step: 1 }),
       cutoff(12_000),
       resonance(0),

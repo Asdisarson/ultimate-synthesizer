@@ -1,0 +1,612 @@
+/*
+ * The control surface (#98): the page a wired iPad opens. Loaded by
+ * surface-main.tsx only, so nothing here reaches the Mac window; rules that
+ * restyle shared components are scoped to :root[data-surface].
+ */
+
+/* Not connected: the whole screen, no instrument behind it (#101). */
+.surface-connect {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 32px;
+  text-align: center;
+  background: var(--surface-0);
+  color: var(--text-primary);
+}
+
+.surface-connect h1 {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 600;
+}
+
+.surface-connect-detail {
+  margin: 0;
+  max-width: 34em;
+  font-size: 17px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.surface-code {
+  margin: 0;
+  font-size: 72px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.18em;
+  /* The tracking adds space after the last digit too: pull the block back to centre. */
+  margin-right: -0.18em;
+}
+
+.surface-cable {
+  width: 240px;
+  height: 80px;
+  fill: none;
+  stroke: var(--text-secondary);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.surface-connect[data-phase="answer"] .surface-cable {
+  stroke: var(--accent);
+}
+
+.surface-connect-action {
+  min-height: 44px;
+  padding: 0 24px;
+  font-size: 17px;
+  border-radius: 10px;
+  border: 1px solid var(--border-default);
+  background: transparent;
+  color: inherit;
+}
+
+.surface-sc-off {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+/* ======================================================================== */
+/* The instrument under a finger (#110). The design the user chose on their  */
+/* iPad (#101): "reflow, large". Landscape keeps the Mac's arrangement with  */
+/* bigger controls; portrait puts the engines in a row on top. Fixed:        */
+/* header, engine row/rail, performance strip. Scrolling: the engine panel   */
+/* and the mixer, when they are out of room. Everything is scoped to         */
+/* :root[data-surface], so the Mac window never sees any of it.              */
+/* ======================================================================== */
+
+/* ---------- The page ---------- */
+
+:root[data-surface] {
+  --header-height: 60px;
+  --surface-hit: 44px;
+  /* The page never zooms: Safari ignores the viewport's user-scalable=no, so a double-tap
+     on the envelope or any bare spot blew the page up (#114). Scrolling still works; a
+     control's own touch-action: none still takes the whole gesture. */
+  touch-action: pan-x pan-y;
+}
+
+:root[data-surface] body {
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* The URL bar and toolbar come and go on Safari: the page is as tall as what is visible. */
+:root[data-surface] .app {
+  height: 100dvh;
+}
+
+/* A finger never selects or calls out on a control; only the preset's name field takes text. */
+:root[data-surface] :is(button, select, [role="slider"], [role="switch"], .knob, .touch-fader),
+:root[data-surface] .param,
+:root[data-surface] :is(.rail-item, .rail-mixer) {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+:root[data-surface] input.preset-name {
+  height: var(--surface-hit);
+  font-size: 16px;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* ---------- Hit areas: 44 x 44 CSS px at least, whatever the drawn size ---------- */
+
+:root[data-surface] .knob {
+  position: relative;
+  touch-action: none;
+}
+
+/* A knob drawn under 44 px takes a 44 px area around its centre. */
+:root[data-surface] .knob::after {
+  content: "";
+  position: absolute;
+  inset: min(0px, calc((var(--knob-size) - var(--surface-hit)) / 2));
+}
+
+/* An envelope dot is 7 px: a finger takes the 44 px around it. The area is measured
+   from the dot's padding box, the 4 px inside its border. */
+:root[data-surface] .envelope-view[data-editable] .envelope-node::after {
+  inset: calc((4px - var(--surface-hit)) / 2);
+}
+
+:root[data-surface] .button,
+:root[data-surface] .ps-pill,
+:root[data-surface] .slot-chip,
+:root[data-surface] .stepper-button,
+:root[data-surface] .segment,
+:root[data-surface] .ps-cell,
+:root[data-surface] .mixer-button {
+  position: relative;
+}
+
+/* The drawn size is a comfortable 40; the area behind it is 44. */
+:root[data-surface] .button::after,
+:root[data-surface] .ps-pill:not(.ps-split)::after,
+:root[data-surface] .slot-chip::after,
+:root[data-surface] .stepper-button::after,
+:root[data-surface] .segment::after,
+:root[data-surface] .mixer-button::after {
+  content: "";
+  position: absolute;
+  inset: min(0px, calc((100% - var(--surface-hit)) / 2));
+}
+
+/* A switch is 32 x 18 drawn: a 44 x 44 area around it (its ::after is its thumb). */
+:root[data-surface] .switch {
+  position: relative;
+}
+
+:root[data-surface] .switch::before {
+  content: "";
+  position: absolute;
+  inset: -14px -7px;
+}
+
+/* The split Arp pill's Latch tag is 16 px tall: its area reaches the strip's edges. */
+:root[data-surface] .ps-split > button {
+  position: relative;
+}
+
+:root[data-surface] .ps-split > button::after {
+  content: "";
+  position: absolute;
+  inset: -6px 0;
+}
+
+:root[data-surface] .ps-split > button.ps-latch::after {
+  inset: -9px 0;
+}
+
+:root[data-surface] .ps-split > button.ps-split-label,
+:root[data-surface] .ps-split > button.ps-split-value {
+  min-width: var(--surface-hit);
+  justify-content: center;
+}
+
+:root[data-surface] .button,
+:root[data-surface] .preset-select select,
+:root[data-surface] .mixer-select select {
+  min-height: var(--surface-hit);
+  padding-inline: 14px;
+  font-size: var(--text-md);
+}
+
+:root[data-surface] .preset-select select,
+:root[data-surface] .mixer-select select {
+  height: var(--surface-hit);
+  padding-right: 34px;
+}
+
+:root[data-surface] .preset-select .icon {
+  right: 12px;
+}
+
+/* ---------- The finger's fader (surface/TouchFader.tsx) ---------- */
+
+:root[data-surface] .touch-fader {
+  position: relative;
+  flex: none;
+  width: clamp(120px, 14vw, 180px);
+  height: var(--surface-hit);
+  border-radius: var(--radius-sm);
+  touch-action: none;
+}
+
+/* The track and the thumb share one travel box, so the fill and the thumb agree. */
+:root[data-surface] .touch-fader-travel {
+  position: absolute;
+  inset: 0 11px;
+}
+
+:root[data-surface] .touch-fader-track {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  left: 0;
+  height: 4px;
+  margin-top: -2px;
+  border-radius: 2px;
+  background: linear-gradient(
+    90deg,
+    var(--text-secondary) 0 var(--fill),
+    var(--surface-4) var(--fill) 100%
+  );
+}
+
+:root[data-surface] .touch-fader-thumb {
+  position: absolute;
+  top: 50%;
+  left: var(--fill);
+  width: 22px;
+  height: 22px;
+  margin: -11px 0 0 -11px;
+  border-radius: 50%;
+  background: var(--text-primary);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.5);
+}
+
+:root[data-surface] .mixer-level .touch-fader {
+  flex: 1 1 auto;
+  width: auto;
+}
+
+/* ---------- Layout, landscape: the Mac's arrangement, larger ---------- */
+
+:root[data-surface] .header {
+  gap: var(--space-2);
+  padding-left: var(--space-4);
+}
+
+/* The wordmark has no text here; the master's label is the fader's name for a screen reader. */
+:root[data-surface] .master-label {
+  display: none;
+}
+
+:root[data-surface] .engine-panel {
+  --knob-size: clamp(64px, var(--knob-by-width), 84px);
+  --panel-gap: 16px;
+}
+
+:root[data-surface] .engine-panel .param-label,
+:root[data-surface] .engine-panel .param-value {
+  font-size: var(--text-md);
+}
+
+:root[data-surface] :is(.rail-item, .rail-mixer) {
+  min-height: 48px;
+  font-size: var(--text-lg);
+}
+
+:root[data-surface] .perform-strip {
+  height: 52px;
+}
+
+:root[data-surface] .ps-pill {
+  height: 40px;
+  padding-inline: 14px;
+  font-size: var(--text-md);
+}
+
+:root[data-surface] .ps-split {
+  padding: 0;
+}
+
+:root[data-surface] .ps-split > button.ps-split-label {
+  padding: 0 8px 0 14px;
+  font-size: var(--text-sm);
+}
+
+:root[data-surface] .ps-split > button.ps-split-value {
+  padding: 0 14px 0 6px;
+}
+
+:root[data-surface] .ps-split > button.ps-latch {
+  height: 26px;
+  padding: 0 10px;
+  font-size: var(--text-xs);
+}
+
+/* The pills scroll sideways when they do not fit (portrait), and their panels float over the page. */
+:root[data-surface] .ps-pills {
+  align-self: stretch;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+:root[data-surface] .ps-pills::-webkit-scrollbar {
+  display: none;
+}
+
+:root[data-surface] .ps-pills-end {
+  overflow: visible;
+}
+
+/* A scroller clips an absolutely placed panel: on the surface a panel is fixed over the strip. */
+:root[data-surface] .ps-anchor .ps-panel {
+  position: fixed;
+  right: var(--space-3);
+  bottom: calc(52px + var(--space-2));
+  left: auto;
+  max-width: calc(100vw - 2 * var(--space-3));
+  max-height: calc(100dvh - var(--header-height) - 52px - 2 * var(--space-3));
+  overflow-y: auto;
+}
+
+:root[data-surface] .ps-cell {
+  min-height: var(--surface-hit);
+  padding-inline: 10px;
+  font-size: var(--text-md);
+}
+
+:root[data-surface] .ps-grid-12 {
+  grid-template-columns: repeat(6, minmax(var(--surface-hit), 1fr));
+}
+
+:root[data-surface] .ps-range {
+  min-height: var(--surface-hit);
+}
+
+:root[data-surface] .stepper {
+  height: var(--surface-hit);
+}
+
+:root[data-surface] .stepper-button {
+  width: var(--surface-hit);
+}
+
+:root[data-surface] .segment {
+  min-width: var(--surface-hit);
+  min-height: 40px;
+  padding-inline: 14px;
+  font-size: var(--text-md);
+}
+
+/* The mixer: bigger knobs, whole-view scrolling. */
+:root[data-surface] .mixer {
+  --knob-size: 40px;
+  --knob-cell: 66px;
+  overflow-y: auto;
+}
+
+:root[data-surface] .mixer-table,
+:root[data-surface] .mixer-strips,
+:root[data-surface] .mod-tab {
+  flex: none;
+  overflow: visible;
+}
+
+:root[data-surface] .mixer-row {
+  grid-template-columns: 124px minmax(280px, 1fr) auto minmax(180px, 1fr) auto;
+  min-height: 68px;
+}
+
+/* The Mac's column captions would need the same widths as the larger controls: not shown. */
+:root[data-surface] .mixer-header {
+  display: none;
+}
+
+:root[data-surface] .mixer-master {
+  grid-template-columns: 124px 1fr;
+}
+
+:root[data-surface] .mixer-button,
+:root[data-surface] .slot-chip {
+  min-width: 40px;
+  min-height: 40px;
+  font-size: var(--text-sm);
+}
+
+:root[data-surface] .slot-chip {
+  padding-inline: 12px;
+}
+
+:root[data-surface] .mixer-ms .mixer-button,
+:root[data-surface] .button-icon.mixer-button {
+  width: 40px;
+}
+
+:root[data-surface] .mixer-ms {
+  gap: 6px;
+}
+
+:root[data-surface] .macro-bank {
+  --knob-size: 44px;
+  --knob-cell: 68px;
+}
+
+:root[data-surface] .macro-line {
+  min-height: 56px;
+}
+
+:root[data-surface] .effects-row,
+:root[data-surface] .macro-row {
+  height: auto;
+  min-height: 56px;
+}
+
+:root[data-surface] .macro-name,
+:root[data-surface] .macro-target {
+  white-space: nowrap;
+}
+
+:root[data-surface] .mixer-hint {
+  max-width: 28ch;
+}
+
+/* ---------- Layout, portrait: the engines on top ---------- */
+
+@media (orientation: portrait) {
+  :root[data-surface] .workspace {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  :root[data-surface] .rail {
+    /* One row: the engines in a strip that scrolls by itself, then the mixer beside it.
+       The mixer is outside the strip, so it stays put whatever the engines do (Safari
+       did not hold a sticky item here). */
+    flex-direction: row;
+    gap: 4px;
+    padding: 6px var(--space-2);
+    overflow: hidden;
+    border-right: 0;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  :root[data-surface] .rail-heading {
+    display: none;
+  }
+
+  :root[data-surface] .rail-list {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: row;
+    gap: 4px;
+    min-width: 0;
+    /* Room for the active marker under an item, inside the strip's own clip. */
+    margin-block: -6px;
+    padding-block: 6px;
+    overflow: auto hidden;
+    scrollbar-width: none;
+  }
+
+  :root[data-surface] .rail-mixer {
+    flex: none;
+  }
+
+  :root[data-surface] .rail-list > li {
+    flex: 1 0 auto;
+  }
+
+  :root[data-surface] :is(.rail-item, .rail-mixer) {
+    justify-content: center;
+    gap: 6px;
+    width: auto;
+    height: 48px;
+    padding-inline: 12px;
+  }
+
+  /* The active marker moves from the rail's edge to under the engine. */
+  :root[data-surface] :is(.rail-item, .rail-mixer)[aria-current="true"]::before {
+    inset: auto 10px -6px;
+    width: auto;
+    height: 3px;
+    border-radius: 3px 3px 0 0;
+  }
+
+  /* The preset bar wraps under the name; the macro line stacks. */
+  :root[data-surface] .engine-head {
+    flex-wrap: wrap;
+    row-gap: var(--space-3);
+  }
+
+  :root[data-surface] .engine-heading {
+    flex-basis: 100%;
+  }
+
+  :root[data-surface] .macro-line {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  /* Rows of modules wrap rather than squeeze a 64 px knob into a narrower cell. */
+  :root[data-surface] .group-row {
+    flex-wrap: wrap;
+  }
+
+  :root[data-surface] .group {
+    flex: var(--group-cells) 1 calc(var(--group-cells) * var(--knob-cell) + var(--module-chrome-x));
+  }
+
+  :root[data-surface] .group[data-group="amp"] {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: calc(var(--knob-cell) + var(--module-chrome-x));
+  }
+
+  :root[data-surface] .perform-strip {
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding-left: var(--space-3);
+  }
+
+  :root[data-surface] .ps-caption {
+    display: none;
+  }
+
+  /* The mixer: each strip on two lines, its inserts under the level. */
+  :root[data-surface] .mixer {
+    padding-inline: var(--space-3);
+  }
+
+  :root[data-surface] .mixer-header {
+    display: none;
+  }
+
+  :root[data-surface] .mixer-row {
+    grid-template-columns: 116px auto minmax(140px, 1fr) auto;
+    row-gap: 2px;
+    padding-block: 6px;
+  }
+
+  :root[data-surface] .mixer-row > :nth-child(2) {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+
+  :root[data-surface] .mixer-expand {
+    padding-left: 12px;
+  }
+
+  :root[data-surface] .mixer-master-knobs,
+  :root[data-surface] .macro-bank,
+  :root[data-surface] .macro-bank-knobs {
+    flex-wrap: wrap;
+  }
+
+  :root[data-surface] .mod-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  :root[data-surface] .master .meters {
+    display: none;
+  }
+}
+
+/* "Connected to borg": shown as the instrument appears, then gone (#101). */
+.surface-connected-note {
+  position: fixed;
+  left: 50%;
+  bottom: 76px;
+  transform: translateX(-50%);
+  padding: 10px 18px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-default);
+  color: var(--text-primary);
+  font-size: 15px;
+  pointer-events: none;
+  animation: surface-note-out 2.6s ease-in forwards;
+}
+
+@keyframes surface-note-out {
+  0%,
+  70% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    visibility: hidden;
+  }
+}

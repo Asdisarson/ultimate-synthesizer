@@ -54,7 +54,7 @@
  *                  press outside closes one; KeyA still plays with a panel
  *                  open; with the strip, every engine panel fits 1280×800 and
  *                  1600×1000 without scrolling. The mixer (app-smoke-mixer.mjs,
- *                  #96): the header's Mixer button swaps the panel for the
+ *                  #96): the rail's Mixer item swaps the panel for the
  *                  mixer (seven strips, two returns, master, macro bank, no
  *                  current engine on the rail); both tabs fit both sizes; a
  *                  real click on M mutes in main and a WS client's mix event;
@@ -103,6 +103,25 @@
  *                  picked with the mouse reboots SC onto it; gone from the
  *                  file, SC stops with "<name> disconnected"; Reboot boots it
  *                  again. No renderer errors.
+ *   ipad-surface   USYN_NO_AUTOBOOT=1, USYN_TEST_SURFACE_ADDRESS=127.0.0.1: main
+ *                  acts as if a "Test iPad" were on the cable, on a loopback
+ *                  address and an ephemeral port (app-smoke-surface.mjs, #111).
+ *                  The header's notice reads "iPad connected. Use it to control
+ *                  the instrument?" with [Yes] [Not now] and an "Always for this
+ *                  iPad" box, takes no focus, and KeyA still lights C4 while it
+ *                  is up; a real click on Yes leads to "Ready. Open the bookmark
+ *                  on the iPad." with the address as selectable text, and that
+ *                  port answers. Then, over real sockets as the iPad's page
+ *                  would open them (#113): another site's Origin is refused; an
+ *                  unknown browser's call is never answered; it pairs with the
+ *                  four digits both sides show and a real click on They match,
+ *                  and its claim sets the cookie once; with the cookie, Cutoff
+ *                  set from the page is on the Mac and one set on the Mac is
+ *                  heard by the page; eval, a note and sc:surface are refused.
+ *                  Stop takes the notice away, closes the page's socket with
+ *                  4410 and frees the port; Settings lists the remembered
+ *                  "Test iPad" and Forget empties it. No SC boots. No renderer
+ *                  errors.
  *   auto-boot      USYN_NO_AUTOBOOT=0. SC boots on launch with no click and the
  *                  header's session pill reaches data-state "ready", reading
  *                  "Ready"; a note sent over sc:engine becomes a voice (held,
@@ -193,6 +212,7 @@ import {
   teardownInstance,
 } from './app-instance.mjs'
 import { driveAudioOutput } from './app-smoke-audio.mjs'
+import { driveEnvelope } from './app-smoke-envelope.mjs'
 import { driveKnob } from './app-smoke-knob.mjs'
 import { driveMcpLive, driveMcpOff } from './app-smoke-mcp.mjs'
 import {
@@ -217,6 +237,8 @@ import {
 import { driveSampleDropLive, driveSampleDropOff } from './app-smoke-samples.mjs'
 import { driveScopeLive, driveScopeOff } from './app-smoke-scope.mjs'
 import { driveStripLive, driveStripOff, driveStripScale } from './app-smoke-strip.mjs'
+import { driveSurface } from './app-smoke-surface.mjs'
+import { driveWave } from './app-smoke-wave.mjs'
 import {
   checkRunOnTestDevice,
   requireTestAudioDevice,
@@ -559,6 +581,9 @@ async function launch(instance, { autoBoot, storeDebounceMs, env }) {
     env: {
       ...process.env,
       USYN_NO_AUTOBOOT: autoBoot ? '0' : '1',
+      // No cable watch: an iPad plugged in during the run must not raise its notice here.
+      // The ipad-surface scenario passes its own stand-in.
+      USYN_TEST_SURFACE_ADDRESS: 'none',
       ...(storeDebounceMs ? { USYN_STORE_DEBOUNCE_MS: String(storeDebounceMs) } : {}),
       ...env,
     },
@@ -920,7 +945,7 @@ async function drive(instance) {
   phase = 'drive: performance strip'
   for (const { label, ok, detail } of await drivePerformOff(app)) driveCheck(label, ok, detail)
 
-  // The mixer (#96), SC off: the header's Mixer button, both tabs fitting, a mute, a fader
+  // The mixer (#96), SC off: the rail's Mixer item, both tabs fitting, a mute, a fader
   // key, the inline slot editor, an assignment, macro learn, typing with it open, and the
   // engine panel's effects row (app-smoke-mixer.mjs).
   phase = 'drive: mixer'
@@ -941,6 +966,14 @@ async function drive(instance) {
   // The Cutoff knob under real keys, wheel and mouse (app-smoke-knob.mjs).
   phase = 'drive: knob'
   for (const { label, ok, detail } of await driveKnob(app)) driveCheck(label, ok, detail)
+
+  // The envelope's dots under a real mouse (app-smoke-envelope.mjs, #114).
+  phase = 'drive: envelope'
+  for (const { label, ok, detail } of await driveEnvelope(app)) driveCheck(label, ok, detail)
+
+  // The sample overview's marker under a real mouse (app-smoke-wave.mjs, #114).
+  phase = 'drive: sample marker'
+  for (const { label, ok, detail } of await driveWave(app)) driveCheck(label, ok, detail)
 
   phase = 'drive: dialog'
   const afterAlert = await app.eval('alert("app-smoke dialog"); "the renderer moved on"')
@@ -2342,6 +2375,23 @@ await scenario(
     await rm(fakeDir, { recursive: true, force: true })
   }
 }
+// Main's cable stand-in: a "Test iPad" on a loopback address (USYN_TEST_SURFACE_ADDRESS, app-smoke-surface.mjs).
+await scenario(
+  'ipad-surface',
+  { autoBoot: false, env: { USYN_TEST_SURFACE_ADDRESS: '127.0.0.1' } },
+  async (instance) => {
+    phase = 'ipad-surface: notice, link, stop'
+    for (const { label, ok, detail } of await driveSurface(instance.app)) {
+      driveCheck(label, ok, detail)
+    }
+    const errors = await instance.app.errors()
+    driveCheck(
+      'ipad-surface: no renderer errors',
+      Array.isArray(errors) && errors.length === 0,
+      JSON.stringify(errors),
+    )
+  },
+)
 await scenario('auto-boot', { autoBoot: true }, autoBoot)
 await scenario('quit-mid-boot', { autoBoot: true }, quitMidBoot)
 await finish()

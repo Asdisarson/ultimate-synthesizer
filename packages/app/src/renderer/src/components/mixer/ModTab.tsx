@@ -37,6 +37,7 @@ import {
   targetChoices,
   targetLabel,
 } from '../../lib/mixer-view.js'
+import { isSurface } from '../../lib/surface-mode.js'
 import { mixActions, useInstrument } from '../../state/app-stores.js'
 import { selectMix, selectModulation } from '../../state/instrument.js'
 import { CloseIcon } from '../icons.js'
@@ -182,7 +183,11 @@ function MacroSourcesRow({
     <section className="mod-row" data-source="macro" aria-label="Macro knobs">
       <div className="mod-source">
         <h3 className="mod-source-name">Macro knobs</h3>
-        <p className="mod-hint">M1–M8 in the bank below; right-click one to learn a controller.</p>
+        <p className="mod-hint">
+          {isSurface()
+            ? 'M1–M8 in the bank below; MIDI learn is done on the Mac.'
+            : 'M1–M8 in the bank below; right-click one to learn a controller.'}
+        </p>
       </div>
       <div className="mod-cords">
         {assignments.map((assignment) => (

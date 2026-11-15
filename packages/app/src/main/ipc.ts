@@ -2,7 +2,6 @@ import {
   arpSettingsPatchSchema,
   clockFollowSchema,
   clockHandshakeSchema,
-  clockSettingsPatchSchema,
   type EngineCommand,
   type EngineCommandInput,
   engineCommandSchema,
@@ -26,16 +25,15 @@ import {
   type IpcEvent,
   type SequencedEvent,
   SNAPSHOT_POST_LINES,
+  type SurfaceRequest,
+  type SurfaceStatus,
   type UiSnapshot,
 } from '../shared/ipc-contract.js'
+import { clockSetPatchSchema } from './clock-set-schema.js'
+import { EventSequencer } from './event-sequencer.js'
 import type { InstrumentHost } from './instrument-host.js'
 import type { SettingsStore } from './settings-store.js'
-
-/** A clock set must change something, as the WS and MCP `clock` set (clockParamsSchema). */
-const clockSetPatchSchema = clockSettingsPatchSchema.refine(
-  (patch) => patch.bpm !== undefined || patch.source !== undefined,
-  'a clock set needs bpm or source',
-)
+import { surfaceRequestSchema } from './surface/surface-controller.js'
 
 /** The slice of InstrumentHost the IPC handlers drive (tests pass a fake). */
 export interface IpcHost
@@ -128,7 +126,7 @@ function windowOrigin(origin: unknown): CommandOrigin {
  * test holds the two lists equal. Returns the renderer's note sources, so main
  * can release them if the renderer dies holding notes.
  *
- * Every pushed event carries a `seq`, counted here over every event the host
+ * Every pushed event carries a `seq`, counted by the sequencer over every event the host
  * emits (whether or not a window is open), and `sc:getSnapshot` answers with
  * the seq of the last one: both are read in one synchronous step, so the
  * window replays exactly the events its snapshot doesn't hold.
@@ -139,6 +137,10 @@ export function registerIpc(
   getWindow: () => BrowserWindow | null,
   /** Main's own open-file dialog for a sample (sample-picker.ts): the path, or null. */
   pickSampleFile: () => Promise<string | null>,
+  /** The host's one event numbering; main shares it with the surface server (#98). */
+  sequencer: EventSequencer = new EventSequencer(host),
+  /** The control surface's switch (#98); without one, no iPad is ever noticed. */
+  surface?: { request(request: SurfaceRequest): SurfaceStatus },
 ): RendererNotes {
   // Only the renderer's: MCP notes reach the host over the WS, never through here.
   const rendererSources = new Set<string>()
@@ -237,8 +239,13 @@ export function registerIpc(
   ipcMain.handle('sc:listAudioOutputs', () => host.audioOutputs())
   ipcMain.handle('sc:useDefaultOutputOnce', () => host.useDefaultOutputOnce())
   ipcMain.handle('sc:dismissDeviceNotice', () => host.dismissDeviceNotice())
+  // The control surface (#98): the window's answers, parsed (strict) before the controller runs.
+  ipcMain.handle(
+    'sc:surface',
+    (_event, request: unknown): SurfaceStatus =>
+      surface?.request(surfaceRequestSchema.parse(request)) ?? { notice: null, remembered: [] },
+  )
 
-  let seq = 0
   /** False from a renderer crash until its page loads again: nothing is sent to a dead frame. */
   let rendererLive = true
   /**
@@ -255,15 +262,14 @@ export function registerIpc(
   }
   ipcMain.handle(
     'sc:getSnapshot',
-    (): UiSnapshot => ({ seq, ...host.snapshot(SNAPSHOT_POST_LINES) }),
+    (): UiSnapshot => ({ seq: sequencer.seq, ...host.snapshot(SNAPSHOT_POST_LINES) }),
   )
-  host.on('event', (event) => {
-    seq += 1
+  sequencer.subscribe((event) => {
     if (!rendererLive) {
       if (whileGone) whileGone.heldBack += 1
       return
     }
-    send({ ...event, seq })
+    send(event)
   })
 
   return {

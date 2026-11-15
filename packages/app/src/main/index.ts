@@ -1,3 +1,5 @@
+import { EventEmitter } from 'node:events'
+import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { listAudioOutputs } from '@usyn/sc-core'
@@ -5,6 +7,7 @@ import { app, BrowserWindow, dialog, session } from 'electron'
 import { claimInstance, resolveAppEnv } from './app-paths.js'
 import { ControlServer } from './control-server.js'
 import { openEngineStore, reportStorageTo } from './engine-store-open.js'
+import { EventSequencer } from './event-sequencer.js'
 import { fileAudioOutputs } from './fake-audio-outputs.js'
 import { InstrumentHost } from './instrument-host.js'
 import { type RendererNotes, recoverWhenRendererGone, registerIpc } from './ipc.js'
@@ -13,6 +16,12 @@ import { quitOnce, runQuitSequence } from './quit-sequence.js'
 import { askToReload as promptReload } from './reload-prompt.js'
 import { samplePicker } from './sample-picker.js'
 import { autoBootEnabled, SettingsStore, settingsPath } from './settings-store.js'
+import { type CableState, CableWatcher, systemCableDeps } from './surface/cable-watcher.js'
+import { SurfaceController } from './surface/surface-controller.js'
+import { SurfaceDevices } from './surface/surface-devices.js'
+import { createSurfaceDispatch } from './surface/surface-dispatch.js'
+import { loadSurfaceFiles, SURFACE_INDEX } from './surface/surface-files.js'
+import { SURFACE_PORT, SurfaceServer } from './surface/surface-server.js'
 import { hardenWebContents } from './window-hardening.js'
 
 // Before the app is ready (Chromium reads its features at startup): plain Web MIDI asks
@@ -27,6 +36,8 @@ let host: InstrumentHost | null = null
 let settings: SettingsStore | null = null
 let controlServer: ControlServer | null = null
 let rendererNotes: RendererNotes | null = null
+let surface: SurfaceController | null = null
+let stopCableWatch: (() => void) | null = null
 let window: BrowserWindow | null = null
 /** Set once the app starts quitting: a renderer that goes now is not reloaded. */
 let quitting = false
@@ -85,6 +96,61 @@ function askToReload(contents: Electron.WebContents): Promise<void> {
     quitting: () => quitting,
     quit: () => app.quit(),
   })
+}
+
+/** The Mac's Bonjour name (`borg.local`), the name the iPad's bookmark uses; none if it has none. */
+function localNames(): string[] {
+  const name = hostname().toLowerCase()
+  return name.endsWith('.local') ? [name] : []
+}
+
+/**
+ * The control surface (#98): the cable watch, the remembered iPads and the
+ * controller that turns the surface server on for a plugged-in iPad the user
+ * said Yes to. Nothing listens until then. Its status reaches the window
+ * through the sequencer, like the host's events.
+ */
+function startSurface(surfaceHost: InstrumentHost, sequencer: EventSequencer): SurfaceController {
+  const devices = SurfaceDevices.open(join(appEnv.supportDir, 'surfaces.json'))
+  let cable: { state: CableState; on(event: 'change', l: (s: CableState) => void): unknown }
+  if (appEnv.testSurfaceAddress) {
+    // A smoke's stand-in for the cable (hermetic instances only): one iPad, already linked.
+    cable = Object.assign(new EventEmitter(), {
+      state: {
+        ipad: { serial: 'TEST-IPAD', name: 'Test iPad' },
+        address: appEnv.testSurfaceAddress,
+      },
+    })
+  } else if (!appEnv.watchCable) {
+    // A smoke that is not about the surface: no cable, whatever is plugged in.
+    cable = Object.assign(new EventEmitter(), { state: { ipad: null, address: null } })
+  } else {
+    const watcher = new CableWatcher(systemCableDeps((line) => console.error(`[usyn] ${line}`)))
+    watcher.start()
+    stopCableWatch = () => watcher.stop()
+    cable = watcher
+  }
+  const dispatch = createSurfaceDispatch(surfaceHost, () => sequencer.seq)
+  const controller = new SurfaceController({
+    cable,
+    devices,
+    startServer: async (start) => {
+      // The dev server's pages are not the built ones: the surface serves built files only.
+      if (devUrl) throw new Error('the control surface needs a built app (not `npm run dev`)')
+      return SurfaceServer.start({
+        ...start,
+        port: appEnv.testSurfaceAddress ? 0 : SURFACE_PORT,
+        hostNames: appEnv.testSurfaceAddress ? [] : localNames(),
+        files: loadSurfaceFiles(join(import.meta.dirname, '../renderer')),
+        indexPath: SURFACE_INDEX,
+        dispatch,
+        events: sequencer,
+        devices,
+      })
+    },
+  })
+  controller.on('change', (status) => sequencer.push({ kind: 'surface', surface: status }))
+  return controller
 }
 
 function reportSettingsLoad(path: string, store: SettingsStore): void {
@@ -150,7 +216,9 @@ if (!singleInstance) {
       },
       () => window,
     )
-    rendererNotes = registerIpc(host, settings, () => window, pickSampleFile)
+    const sequencer = new EventSequencer(host)
+    surface = startSurface(host, sequencer)
+    rendererNotes = registerIpc(host, settings, () => window, pickSampleFile, sequencer, surface)
     controlServer = await ControlServer.start(host, appEnv.runDir, appEnv.controlPort)
     createWindow()
     if (autoBootEnabled(settings.get())) {
@@ -191,6 +259,13 @@ const holdQuitForSequence = quitOnce(() =>
         },
       },
       { name: 'closing the control server', run: async () => controlServer?.close() },
+      {
+        name: 'turning the control surface off',
+        run: async () => {
+          stopCableWatch?.()
+          await surface?.dispose()
+        },
+      },
       {
         name: 'stopping SC and saving engine state',
         run: async () => {

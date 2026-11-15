@@ -77,10 +77,12 @@ export type AppSettingsPatch = Partial<Omit<AppSettings, 'version'>>
 /**
  * Who sent an engine command, as main tells it from the channel it arrived on:
  * the window's own controls (`ui`), its MIDI input (`midi`, which the renderer
- * names when it sends), or Claude over the control server (`mcp`). Never read
- * from the command itself: the command schema is shared with the MCP.
+ * names when it sends), Claude over the control server (`mcp`), or a control
+ * surface, the page on a wired iPad (`surface`, #98). Never read from the
+ * command itself: the command schema is shared with the MCP. A surface never
+ * sends as `ui`: the Mac window would take its moves for its own echoes.
  */
-export type CommandOrigin = 'ui' | 'midi' | 'mcp'
+export type CommandOrigin = 'ui' | 'midi' | 'mcp' | 'surface'
 
 /** Where a param change came from — a command's origin, or a preset load (`preset`). */
 export type ParamOrigin = CommandOrigin | 'preset'
@@ -172,6 +174,61 @@ export interface StorageNotice {
   readonly detail: string
 }
 
+/**
+ * What the Mac window shows about the control surface (#98): an iPad on the
+ * cable, and where its use stands. None takes focus (musical typing owns the
+ * keyboard). Null: no iPad is plugged in, or the user said "Not now".
+ * - `ask`: "iPad connected. Use it to control the instrument?" with Yes, Not
+ *   now and the **Always for this iPad** checkbox.
+ * - `linking`: Yes was given; the cable's link is still coming up (about 20 s).
+ * - `ready`: the surface is on. `url` is the address to bookmark on the iPad,
+ *   until that iPad has paired once (null from then on).
+ * - `pairing`: a browser on the iPad asks to be remembered; both screens show
+ *   `code`. "They match" approves it.
+ * - `connected`: the iPad's page is in use.
+ * - `failed`: the surface could not start (its port is taken).
+ */
+export type SurfaceNotice =
+  | { readonly kind: 'ask'; readonly ipad: string }
+  | { readonly kind: 'linking'; readonly ipad: string }
+  | { readonly kind: 'ready'; readonly ipad: string; readonly url: string | null }
+  | { readonly kind: 'pairing'; readonly ipad: string; readonly code: string }
+  | { readonly kind: 'connected'; readonly ipad: string }
+  | { readonly kind: 'failed'; readonly ipad: string; readonly reason: string }
+
+/** An iPad the Mac remembers, for the Settings list. */
+export interface RememberedIpad {
+  readonly id: string
+  readonly name: string
+  /** Plugging it in turns the surface on with no question. */
+  readonly always: boolean
+  readonly lastSeenAt: number
+}
+
+export interface SurfaceStatus {
+  readonly notice: SurfaceNotice | null
+  readonly remembered: readonly RememberedIpad[]
+}
+
+/** The Mac window's part in the control surface; every action answers with the status after it. */
+export type SurfaceRequest =
+  | { readonly action: 'get' }
+  /** Use the plugged-in iPad, until it is unplugged. */
+  | { readonly action: 'yes'; readonly always: boolean }
+  /** Not now: the notice goes away until the iPad is plugged in again. */
+  | { readonly action: 'no' }
+  /** Stop using the iPad: the surface goes off. */
+  | { readonly action: 'off' }
+  /**
+   * "They match" / "They don't": answer the pairing whose `code` the notice
+   * showed. Another pairing that started meanwhile is not answered by it.
+   */
+  | { readonly action: 'approve'; readonly code: string }
+  | { readonly action: 'deny'; readonly code: string }
+  | { readonly action: 'setAlways'; readonly id: string; readonly always: boolean }
+  /** Forget a remembered iPad: its browser pairs again next time. */
+  | { readonly action: 'forget'; readonly id: string }
+
 export interface IpcCommands {
   'sc:boot': () => Promise<AppUiState>
   'sc:quit': () => Promise<AppUiState>
@@ -256,6 +313,12 @@ export interface IpcCommands {
   'sc:useDefaultOutputOnce': () => Promise<AppUiState>
   /** Take the device notice down without doing anything else (#65). */
   'sc:dismissDeviceNotice': () => Promise<void>
+  /**
+   * The control surface (#98): read its status, answer the plug-in question or
+   * a pairing, manage the remembered iPads. The Mac window's alone: a surface
+   * can never switch itself on or approve itself.
+   */
+  'sc:surface': (request: SurfaceRequest) => Promise<SurfaceStatus>
 }
 
 export type IpcChannel = keyof IpcCommands
@@ -291,6 +354,7 @@ const IPC_CHANNEL_ALLOWLIST = {
   'sc:listAudioOutputs': true,
   'sc:useDefaultOutputOnce': true,
   'sc:dismissDeviceNotice': true,
+  'sc:surface': true,
 } as const satisfies Record<IpcChannel, true>
 
 export const IPC_CHANNELS = Object.keys(IPC_CHANNEL_ALLOWLIST) as readonly IpcChannel[]
@@ -318,6 +382,8 @@ export type IpcEvent =
   | { kind: 'storage'; storage: StorageNotice | null }
   /** The device notice changed since the snapshot (#65); null: it came down. The window's alone. */
   | { kind: 'deviceNotice'; deviceNotice: DeviceNotice | null }
+  /** The control surface's status changed (#98): the whole status, the last one wins. The window's alone. */
+  | { kind: 'surface'; surface: SurfaceStatus }
   /** The engine rack's state: active engine, every engine's params, wheels, pedal. */
   | { kind: 'engine'; state: RackState }
   /**

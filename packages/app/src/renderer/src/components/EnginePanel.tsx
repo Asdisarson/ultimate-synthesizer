@@ -27,11 +27,12 @@ import {
   type PresetChoiceDeps,
   savePreset,
 } from '../lib/preset-choice.js'
+import { isSurface } from '../lib/surface-mode.js'
 import { paramEditor, useInstrument } from '../state/app-stores.js'
 import { engineParamsSelector, selectMod } from '../state/instrument.js'
 import { useRenderCount } from '../use-render-count.js'
 import { usyn } from '../usyn-client.js'
-import { EnvelopeView } from './EnvelopeView.js'
+import { type EnvelopeEdit, EnvelopeView } from './EnvelopeView.js'
 import { ENGINE_DESCRIPTIONS, macroReach } from './engine-copy.js'
 import type { KnobMenuActions } from './KnobMenu.js'
 import { MacroRow } from './MacroRow.js'
@@ -39,6 +40,7 @@ import { EffectsRow } from './mixer/EffectsRow.js'
 import { ParamControl } from './ParamControl.js'
 import { type PresetActions, PresetBar } from './PresetBar.js'
 import { SampleDropZone } from './SampleDropZone.js'
+import type { WaveMarker } from './SampleWave.js'
 import { useDismissLayer } from './use-dismiss-layer.js'
 
 /** A module's horizontal chrome (padding + border) and the widest gap — for the width cap. */
@@ -54,6 +56,10 @@ function sendLearn(cmd: EngineCommandInput): void {
   })
 }
 
+/** The params the sample overview marks, in order across it. */
+const SAMPLER_MARKERS = ['start', 'end'] as const
+const GRANULAR_MARKERS = ['position'] as const
+
 /** Memoized: the app re-rendering (a volume change, a settings read) leaves the panel be. */
 export const EnginePanel = memo(function EnginePanel({ engine }: { engine: EngineDef }) {
   useRenderCount('panel')
@@ -68,7 +74,8 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
   // Escape, with no layer over it, stops a knob of this engine waiting for a controller (#93).
   const waiting = midiLearn?.learning
   const waitingHere = waiting?.kind === 'param' && waiting.engine === engine.id
-  useDismissLayer(waitingHere, () => sendLearn({ op: 'learn', target: null }))
+  // MIDI learn is the Mac's (#110): the surface never sends the command.
+  useDismissLayer(waitingHere && !isSurface(), () => sendLearn({ op: 'learn', target: null }))
   // Before main's snapshot lands, the catalog's defaults.
   const values = params ?? defaultParams(engine)
   const paramValue = (param: ParamDef) => values[param.id] ?? param.default
@@ -84,6 +91,37 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
   const editParam = (id: string, value: number, held: boolean) =>
     held ? paramEditor.drag(engine.id, id, value) : paramEditor.set(engine.id, id, value)
   const layout = panelLayout(engine)
+  // The envelope's dots drag the same four params as its knobs, held the same way (#114).
+  const envelopeEdit = useMemo<EnvelopeEdit | undefined>(() => {
+    const byId = (id: string) => engine.params.find((param) => param.id === id)
+    const [attack, decay, sustain, release] = ['attack', 'decay', 'sustain', 'release'].map(byId)
+    if (!attack || !decay || !sustain || !release) return undefined
+    return {
+      params: { attack, decay, sustain, release },
+      onDrag: (id, value) => paramEditor.drag(engine.id, id, value),
+      onRelease: (id) => paramEditor.release(engine.id, id),
+    }
+  }, [engine])
+
+  // The sample overview's markers drag their params, held like the knobs (#114): the
+  // sampler's Start and End, the granular Position.
+  const markerIds = engine.id === 'granular' ? GRANULAR_MARKERS : SAMPLER_MARKERS
+  const markerParams = useMemo(
+    () =>
+      markerIds.flatMap((id) => {
+        const param = engine.params.find((candidate) => candidate.id === id)
+        return param
+          ? [
+              {
+                param,
+                onDrag: (value: number) => paramEditor.drag(engine.id, id, value),
+                onRelease: () => paramEditor.release(engine.id, id),
+              },
+            ]
+          : []
+      }),
+    [engine, markerIds],
+  )
 
   const macroTarget = engine.macro.target
   const modFor = (param: ParamDef) =>
@@ -136,8 +174,10 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
       {layout.hasSample && (
         <SampleDropZone
           engine={engine}
-          marker={engine.id === 'granular' ? 'Position' : 'Start'}
-          markerAt={values[engine.id === 'granular' ? 'position' : 'start'] ?? 0}
+          markers={markerParams.map(
+            (marker): WaveMarker => ({ ...marker, value: paramValue(marker.param) }),
+          )}
+          loop={engine.id === 'sampler' ? (values.loop ?? 0) >= 0.5 : undefined}
         />
       )}
 
@@ -166,6 +206,7 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
                       sustain: values.sustain ?? 0,
                       release: values.release ?? 0,
                     }}
+                    edit={envelopeEdit}
                   />
                 )}
                 {group.params.map((param) => (

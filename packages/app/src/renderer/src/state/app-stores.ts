@@ -38,12 +38,16 @@ import { createMixEditor, type MixOverrides } from './mix-editor.js'
 import { createParamEditor } from './param-editor.js'
 import { shareEqual } from './share.js'
 import { createStore, useStore } from './store.js'
+import { createSurfaceStore, type SurfaceState } from './surface-status.js'
 import { syncWithMain } from './sync.js'
 import { createViewActions, INITIAL_VIEW_STATE, type ViewState } from './view.js'
 
 export const mirror = createMirrorStores()
 export const inputStore = createStore<InputState>(INITIAL_INPUT_STATE)
 export const inputActions = createInputActions(inputStore, usyn)
+
+/** The control surface's status (#98): the Mac window's alone, read in `startStores` only. */
+export const surface = createSurfaceStore(usyn)
 
 /** The engine panel or the mixer (#96): the window's own, never main's. */
 export const viewStore = createStore<ViewState>(INITIAL_VIEW_STATE)
@@ -162,6 +166,10 @@ export function useInstrument<T>(selector: (state: InstrumentState) => T): T {
   return useStore(mirror.instrument, selector)
 }
 
+export function useSurface<T>(selector: (state: SurfaceState) => T): T {
+  return useStore(surface.store, selector)
+}
+
 export function useInput<T>(selector: (state: InputState) => T): T {
   return useStore(inputStore, selector)
 }
@@ -197,9 +205,20 @@ export function useErrorCount(): number {
 
 /** Mirror main into the stores and read the settings — once, before the first render. */
 export function startStores(): void {
-  syncWithMain(usyn, storesTarget(mirror), (err) => {
-    console.error(`[usyn] could not read the instrument's state from main: ${errorText(err)}`)
-  })
+  const base = storesTarget(mirror)
+  syncWithMain(
+    usyn,
+    {
+      snapshot: base.snapshot,
+      // The surface's status is its own store's: the instrument's reducer never hears of it.
+      event: (event) =>
+        event.kind === 'surface' ? surface.apply(event.surface) : base.event(event),
+    },
+    (err) => {
+      console.error(`[usyn] could not read the instrument's state from main: ${errorText(err)}`)
+    },
+  )
+  void surface.load()
   inputActions.load().catch((err: unknown) => {
     console.error(`[usyn] could not read the settings: ${errorText(err)}`)
   })
@@ -207,6 +226,16 @@ export function startStores(): void {
   // switch): read it again each time the window comes back.
   void loadLayout()
   window.addEventListener('focus', () => void loadLayout())
+}
+
+/**
+ * The control surface's start (#98): mirror the Mac, and nothing else. It has
+ * no settings to read and no keyboard to play, so neither is asked for.
+ */
+export function startSurfaceStores(): void {
+  syncWithMain(usyn, storesTarget(mirror), (err) => {
+    console.error(`[usyn] could not read the instrument's state from the Mac: ${errorText(err)}`)
+  })
 }
 
 function errorText(err: unknown): string {

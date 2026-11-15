@@ -217,6 +217,145 @@
   background: var(--surface-4);
 }
 
+/*
+ * The iPad control surface's notice (#98, #111): the device notice's frame,
+ * in the same spot (the two never compete: an unplugged output is SC's, an
+ * iPad is the cable's). A sentence may wrap, and the address stays selectable.
+ */
+.surface-notice {
+  -webkit-app-region: no-drag;
+  position: absolute;
+  top: calc(100% + 12px);
+  left: 0;
+  z-index: 24;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: max-content;
+  max-width: min(820px, calc(100vw - 2 * var(--space-5)));
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-float);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  cursor: default;
+}
+
+/* At the rail's foot: in the flow, as wide as the rail, its button under the text. */
+.surface-notice[data-place="rail"] {
+  position: static;
+  flex-wrap: wrap;
+  width: auto;
+  max-width: none;
+  margin-top: auto;
+  overflow-wrap: anywhere;
+}
+
+.device-notice ~ .surface-notice {
+  /* Below an audio notice, not on top of it. */
+  top: calc(100% + 12px + 44px);
+}
+
+.surface-notice[data-tone="ok"] {
+  border-color: var(--ok);
+}
+
+.surface-notice[data-tone="warn"] {
+  border-color: var(--warn);
+}
+
+.surface-notice[data-tone="danger"] {
+  border-color: var(--danger);
+}
+
+.surface-notice .session-dot {
+  flex: none;
+}
+
+.surface-notice[data-tone="ok"] .session-dot {
+  background: var(--ok);
+}
+
+.surface-notice[data-tone="warn"] .session-dot {
+  background: var(--warn);
+}
+
+.surface-notice[data-tone="danger"] .session-dot {
+  background: var(--danger);
+}
+
+.surface-notice-body {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+  margin-right: var(--space-1);
+}
+
+.surface-notice-text {
+  font-weight: var(--weight-medium);
+}
+
+.surface-notice-hint {
+  color: var(--text-secondary);
+}
+
+.surface-notice-code {
+  margin: 0 var(--space-1);
+  font-size: var(--text-xl);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.12em;
+}
+
+.surface-notice-url {
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  word-break: break-all;
+}
+
+.surface-notice-always {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.surface-notice-button[data-quiet] {
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.ipad-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ipad-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.ipad-always {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
 @keyframes pulse {
   50% {
     opacity: 0.3;
@@ -340,6 +479,8 @@
 }
 
 .rail {
+  display: flex;
+  flex-direction: column;
   padding: var(--space-4) var(--space-2);
   overflow-y: auto;
   border-right: 1px solid var(--border-subtle);
@@ -354,6 +495,11 @@
   font-weight: var(--weight-semibold);
 }
 
+/* The second section's heading: a gap above it, after the engines. */
+.rail-heading-mix {
+  margin-top: var(--space-4);
+}
+
 .rail-list {
   display: grid;
   gap: 2px;
@@ -362,7 +508,7 @@
   list-style: none;
 }
 
-.rail-item {
+:is(.rail-item, .rail-mixer) {
   position: relative;
   display: flex;
   align-items: center;
@@ -380,26 +526,26 @@
   cursor: default;
 }
 
-.rail-item .icon {
+:is(.rail-item, .rail-mixer) .icon {
   color: var(--text-tertiary);
 }
 
-.rail-item:hover {
+:is(.rail-item, .rail-mixer):hover {
   background: var(--surface-2);
   color: var(--text-primary);
 }
 
-.rail-item[aria-current="true"] {
+:is(.rail-item, .rail-mixer)[aria-current="true"] {
   background: var(--surface-3);
   color: var(--text-primary);
 }
 
-.rail-item[aria-current="true"] .icon {
+:is(.rail-item, .rail-mixer)[aria-current="true"] .icon {
   color: var(--accent);
 }
 
 /* The active marker sits on the rail's left edge. */
-.rail-item[aria-current="true"]::before {
+:is(.rail-item, .rail-mixer)[aria-current="true"]::before {
   content: "";
   position: absolute;
   top: 10px;

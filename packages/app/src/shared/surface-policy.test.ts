@@ -1,0 +1,254 @@
+import { engineCommandSchema } from '@usyn/sc-core/engines'
+import { describe, expect, it } from 'vitest'
+import { IPC_CHANNELS, type IpcEvent, type UiSnapshot } from './ipc-contract'
+import {
+  projectEngineResult,
+  projectEvent,
+  projectSnapshot,
+  SURFACE_KINDS,
+  surfaceChannelRole,
+  surfaceEngineRole,
+  UNAVAILABLE_ON_SURFACE,
+} from './surface-policy'
+
+const cmd = (input: unknown) => engineCommandSchema.parse(input)
+
+describe('surface policy: channels', () => {
+  it('allows exactly the channels the map decided on', () => {
+    const allowed = IPC_CHANNELS.filter((c) => surfaceChannelRole(c) === 'surface').sort()
+    expect(allowed).toEqual(
+      [
+        'sc:getSnapshot',
+        'sc:getState',
+        'sc:mix',
+        'sc:mod',
+        'sc:perform',
+        'sc:setArp',
+        'sc:setClock',
+        'sc:setVolume',
+        'sc:stopAll',
+        'sc:tapClock',
+      ].sort(),
+    )
+  })
+
+  it('answers per op for the engine channel, never plainly allowed', () => {
+    expect(surfaceChannelRole('sc:engine')).toBe('perOp')
+  })
+
+  it('never lets code, the post log or the clock follower through', () => {
+    for (const channel of ['sc:eval', 'sc:postLog', 'sc:clockHandshake', 'sc:clockFollow']) {
+      expect(surfaceChannelRole(channel)).toBe('refused')
+    }
+  })
+
+  it('keeps boot, quit, record, settings, samples and the scope on the Mac', () => {
+    for (const channel of [
+      'sc:boot',
+      'sc:quit',
+      'sc:record',
+      'sc:getSettings',
+      'sc:setSettings',
+      'sc:pickSample',
+      'sc:scope',
+      'sc:listAudioOutputs',
+      'sc:useDefaultOutputOnce',
+      'sc:dismissDeviceNotice',
+    ]) {
+      expect(surfaceChannelRole(channel)).toBe('mac')
+    }
+  })
+
+  it('refuses what is not a channel, inherited keys included', () => {
+    for (const channel of [
+      'sc:nope',
+      'constructor',
+      '__proto__',
+      'toString',
+      '',
+      7,
+      null,
+      undefined,
+    ]) {
+      expect(surfaceChannelRole(channel)).toBe('refused')
+    }
+  })
+})
+
+describe('surface policy: engine commands', () => {
+  it('allows engine switching, params, the mod wheel and preset list, load, init and save', () => {
+    const allowed = [
+      { op: 'list' },
+      { op: 'select', engine: 'fm' },
+      { op: 'setParams', params: { cutoff: 800 } },
+      { op: 'mod', value: 0.5 },
+      { op: 'presets', action: 'list' },
+      { op: 'presets', action: 'load', name: 'Warm Pad' },
+      { op: 'presets', action: 'init' },
+      { op: 'presets', action: 'save', name: 'Mine' },
+    ]
+    for (const input of allowed) expect(surfaceEngineRole(cmd(input))).toBe('surface')
+  })
+
+  it('refuses notes, pitch bend, MIDI learn and sample paths', () => {
+    const refused = [
+      { op: 'noteOn', note: 60, velocity: 100, source: 'x' },
+      { op: 'noteOff', note: 60, source: 'x' },
+      { op: 'releaseSource', source: 'x' },
+      { op: 'sustain', on: true },
+      { op: 'allNotesOff' },
+      { op: 'playNotes', notes: [{ note: 60, start: 0, duration: 0.1 }] },
+      { op: 'bend', value: 0.2 },
+      { op: 'cc', channel: 1, controller: 7, value: 64 },
+      { op: 'learn', target: null },
+      { op: 'loadSample', path: '/etc/passwd' },
+    ]
+    for (const input of refused) expect(surfaceEngineRole(cmd(input))).toBe('refused')
+  })
+
+  it('keeps preset delete on the Mac', () => {
+    expect(surfaceEngineRole(cmd({ op: 'presets', action: 'delete', name: 'Mine' }))).toBe('mac')
+  })
+})
+
+describe('surface policy: events', () => {
+  it('hears the mirror, meters and clock beats, and nothing else', () => {
+    expect([...SURFACE_KINDS].sort()).toEqual(
+      [
+        'clock',
+        'engine',
+        'meter',
+        'mix',
+        'mod',
+        'params',
+        'perform',
+        'state',
+        'status',
+        'storage',
+        'voices',
+      ].sort(),
+    )
+  })
+
+  it('drops the post log, the scope and the device notice', () => {
+    expect(projectEvent({ kind: 'post', line: 'secret' })).toBeNull()
+    expect(projectEvent({ kind: 'scope', frame: {} as never })).toBeNull()
+    expect(projectEvent({ kind: 'deviceNotice', deviceNotice: null })).toBeNull()
+  })
+
+  it("strips the eval'd code from a state event", () => {
+    const event = { kind: 'state', state: { lastEval: '1+1', booted: true } as never } as IpcEvent
+    expect(projectEvent(event)).toEqual({ kind: 'state', state: { lastEval: null, booted: true } })
+  })
+
+  it('strips the path from a storage notice and passes a cleared one', () => {
+    expect(
+      projectEvent({ kind: 'storage', storage: { kind: 'unsaved', detail: '/Users/someone/x' } }),
+    ).toEqual({ kind: 'storage', storage: { kind: 'unsaved', detail: '' } })
+    expect(projectEvent({ kind: 'storage', storage: null })).toEqual({
+      kind: 'storage',
+      storage: null,
+    })
+  })
+
+  it('strips sample paths from an engine event and from a command result', () => {
+    const rack = {
+      activeEngine: 'sampler',
+      samples: { sampler: { name: 'kick.wav', path: '/Users/someone/kick.wav' } },
+      storedSamples: {},
+      unavailable: {},
+    } as never
+    const stripped = {
+      activeEngine: 'sampler',
+      samples: { sampler: { name: 'kick.wav', path: '' } },
+      storedSamples: {},
+      unavailable: {},
+    }
+    expect(projectEvent({ kind: 'engine', state: rack })).toEqual({
+      kind: 'engine',
+      state: stripped,
+    })
+    expect(
+      projectEngineResult({
+        state: { ...(rack as object), voices: [] } as never,
+        sample: {} as never,
+      }),
+    ).toEqual({ state: { ...stripped, voices: [] } })
+  })
+
+  it("strips a user preset's sample path from a preset listing", () => {
+    const result = projectEngineResult({
+      state: { samples: {}, storedSamples: {}, unavailable: {}, voices: [] } as never,
+      presets: {
+        engine: 'sampler',
+        factory: [{ name: 'Init' }],
+        user: [{ name: 'Mine', samplePath: '/Users/someone/kick.wav' }],
+        current: { name: null, dirty: false },
+      } as never,
+    })
+    expect(result.presets?.user).toEqual([{ name: 'Mine' }])
+    expect(result.presets?.factory).toEqual([{ name: 'Init' }])
+    expect(JSON.stringify(result)).not.toContain('/Users/')
+  })
+
+  it("replaces why an engine can't sound: the reason may carry a path", () => {
+    const event = projectEvent({
+      kind: 'engine',
+      state: {
+        samples: {},
+        storedSamples: {},
+        unavailable: { sampler: 'no sample loaded: ENOENT /Users/someone/x.wav' },
+      } as never,
+    })
+    expect(event).toMatchObject({ state: { unavailable: { sampler: UNAVAILABLE_ON_SURFACE } } })
+    expect(JSON.stringify(event)).not.toContain('/Users/')
+  })
+
+  it('passes a params event as it is', () => {
+    const event: IpcEvent = { kind: 'params', engine: 'fm', params: { index: 3 }, origin: 'ui' }
+    expect(projectEvent(event)).toBe(event)
+  })
+})
+
+describe('surface policy: snapshot', () => {
+  it("carries no post log, eval'd code, storage path or device notice", () => {
+    const snapshot = {
+      seq: 9,
+      state: { lastEval: 'x', booted: true },
+      engine: {
+        activeEngine: 'fm',
+        samples: { sampler: { name: 'kick.wav', path: '/Users/someone/kick.wav' } },
+        storedSamples: {
+          sampler: { name: 'kick.wav', path: '/Users/someone/kick.wav' },
+          granular: { name: 'a11wlk01.wav', path: null },
+        },
+        unavailable: {},
+      },
+      voices: [],
+      status: null,
+      postLog: ['a', 'b'],
+      storage: { kind: 'readOnly', detail: '/Users/someone/presets.json' },
+      clock: { bpm: 120 },
+      deviceNotice: { kind: 'degraded', detail: 'mic' },
+    } as unknown as UiSnapshot
+    expect(projectSnapshot(snapshot)).toEqual({
+      seq: 9,
+      state: { lastEval: null, booted: true },
+      engine: {
+        activeEngine: 'fm',
+        samples: { sampler: { name: 'kick.wav', path: '' } },
+        storedSamples: {
+          sampler: { name: 'kick.wav', path: '' },
+          granular: { name: 'a11wlk01.wav', path: null },
+        },
+        unavailable: {},
+      },
+      voices: [],
+      status: null,
+      postLog: [],
+      storage: { kind: 'readOnly', detail: '' },
+      clock: { bpm: 120 },
+      deviceNotice: null,
+    })
+  })
+})

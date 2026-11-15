@@ -381,7 +381,7 @@ describe('ENGINES', () => {
       fm: ['ratio', 'index', 'indexEnv', 'modDecay', 'feedback'],
       wavetable: ['position', 'lfoRate', 'lfoDepth', 'detune', 'cutoff', 'res'],
       additive: ['partials', 'tilt', 'evenLevel', 'stretch', 'shimmer'],
-      sampler: ['root', 'tune', 'start', 'loop', 'cutoff', 'res'],
+      sampler: ['root', 'tune', 'start', 'end', 'loop', 'cutoff', 'res'],
       granular: ['density', 'size', 'position', 'spray', 'scan', 'pitchJitter', 'spread', 'root'],
       // The table's resonator `decay` would collide with the ADSR `decay` control.
       physical: ['model', 'brightness', 'decayTime', 'damping', 'material', 'breath', 'noise'],

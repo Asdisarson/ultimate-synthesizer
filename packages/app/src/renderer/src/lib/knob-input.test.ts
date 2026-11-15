@@ -1,8 +1,12 @@
 import { fromNorm, getEngine, type ParamDef, quantize, toNorm } from '@usyn/sc-core/engines'
 import { describe, expect, it, vi } from 'vitest'
 import {
+  alongMove,
   applyMove,
   cancelOnBlur,
+  DOUBLE_TAP_MS,
+  DOUBLE_TAP_REACH_PX,
+  DoubleTap,
   DRAG_FULL_RANGE_PX,
   DragGesture,
   dragMove,
@@ -10,8 +14,13 @@ import {
   type KeyInput,
   type KnobMove,
   keyMove,
+  MOUSE_PROFILE,
   NormTracker,
   nudge,
+  offsetScale,
+  pageDragProfile,
+  TAP_SLOP_PX,
+  TOUCH_PROFILE,
   WHEEL_NOTCH_PX,
   type WheelInput,
   wheelMove,
@@ -330,5 +339,174 @@ describe('NormTracker (drag and wheel)', () => {
     expect(top).toBe(1)
     // Straight back down: no dead zone while an overshoot unwinds.
     expect(tracker.move(top, -0.01)).toBe(0.99)
+  })
+})
+
+describe('the touch profile (#110)', () => {
+  it('is the Mac’s drag by default: 200 px for the full range, no sideways fine', () => {
+    expect(MOUSE_PROFILE.travelPx).toBe(DRAG_FULL_RANGE_PX)
+    expect(dragMove(-100, false)).toBe(0.5)
+    // Sideways offset changes nothing on the Mac, however far the pointer is.
+    expect(dragMove(-100, false, MOUSE_PROFILE, 400)).toBe(0.5)
+    expect(offsetScale(MOUSE_PROFILE, 1000)).toBe(1)
+    expect(pageDragProfile()).toBe(MOUSE_PROFILE)
+  })
+
+  it('takes 320 px for the full range', () => {
+    expect(TOUCH_PROFILE.travelPx).toBe(320)
+    expect(dragMove(-320, false, TOUCH_PROFILE)).toBe(1)
+    expect(dragMove(160, false, TOUCH_PROFILE)).toBe(-0.5)
+  })
+
+  it('runs at full speed within 50 px of the press sideways, ×0.3 up to 130 px, ×0.1 beyond', () => {
+    expect(offsetScale(TOUCH_PROFILE, 0)).toBe(1)
+    expect(offsetScale(TOUCH_PROFILE, 50)).toBe(1)
+    expect(offsetScale(TOUCH_PROFILE, 50.5)).toBe(0.3)
+    expect(offsetScale(TOUCH_PROFILE, 130)).toBe(0.3)
+    expect(offsetScale(TOUCH_PROFILE, 131)).toBe(0.1)
+    // Left or right of the press is the same.
+    expect(offsetScale(TOUCH_PROFILE, -50)).toBe(1)
+    expect(offsetScale(TOUCH_PROFILE, -90)).toBe(0.3)
+    expect(offsetScale(TOUCH_PROFILE, -300)).toBe(0.1)
+  })
+
+  it('slows a drag by the offset and by Shift together', () => {
+    expect(dragMove(-32, false, TOUCH_PROFILE, 90)).toBeCloseTo(0.03, 12)
+    expect(dragMove(-32, false, TOUCH_PROFILE, 200)).toBeCloseTo(0.01, 12)
+    expect(dragMove(-32, true, TOUCH_PROFILE, 90)).toBeCloseTo(0.003, 12)
+  })
+
+  it('moves along any axis: alongMove is a fader’s horizontal drag as well', () => {
+    expect(alongMove(160, 0, false, TOUCH_PROFILE)).toBe(0.5)
+    expect(alongMove(-160, 0, false, TOUCH_PROFILE)).toBe(-0.5)
+    expect(alongMove(160, 90, false, TOUCH_PROFILE)).toBeCloseTo(0.15, 12)
+  })
+
+  describe('in a drag', () => {
+    const touch = () => new DragGesture(() => {}, TOUCH_PROFILE)
+    const down = (id: number, x: number, y: number) => ({
+      pointerId: id,
+      clientX: x,
+      clientY: y,
+      button: 0,
+    })
+    const to = (id: number, x: number, y: number) => ({
+      pointerId: id,
+      clientX: x,
+      clientY: y,
+      buttons: 1,
+      shiftKey: false,
+    })
+
+    it('measures the offset from where the drag began, not from the last move', () => {
+      const drag = touch()
+      drag.start(down(1, 100, 400))
+      // Straight up: full speed.
+      expect(drag.move(to(1, 100, 368))).toBeCloseTo(0.1, 12)
+      // 80 px off to the side at the press line's height: ×0.3 from here on.
+      expect(drag.move(to(1, 180, 336))).toBeCloseTo(0.1 * 0.3, 12)
+      // Back within 50 px: full speed again.
+      expect(drag.move(to(1, 140, 304))).toBeCloseTo(0.1, 12)
+    })
+
+    it('ignores a pointer that did not start it, so two fingers each drive their own control', () => {
+      const a = touch()
+      const b = touch()
+      a.start(down(1, 100, 400))
+      b.start(down(2, 500, 400))
+      expect(a.move(to(2, 500, 368))).toBeNull()
+      expect(a.move(to(1, 100, 368))).toBeCloseTo(0.1, 12)
+      expect(b.move(to(2, 500, 368))).toBeCloseTo(0.1, 12)
+      a.end(1)
+      expect(b.active).toBe(true)
+    })
+
+    it('without clientX (the Mac’s pointer events in the tests) reads no offset', () => {
+      const drag = touch()
+      drag.start({ pointerId: 1, clientY: 400, button: 0 })
+      expect(drag.move({ pointerId: 1, clientY: 368, buttons: 1, shiftKey: false })).toBeCloseTo(
+        0.1,
+        12,
+      )
+    })
+
+    it('drags a fader along the horizontal, the offset being the vertical', () => {
+      const drag = new DragGesture(() => {}, TOUCH_PROFILE, 'x')
+      drag.start(down(1, 100, 400))
+      expect(drag.move(to(1, 132, 400))).toBeCloseTo(0.1, 12)
+      expect(drag.move(to(1, 164, 470))).toBeCloseTo(0.1 * 0.3, 12)
+      expect(drag.move(to(1, 132, 400))).toBeCloseTo(-0.1, 12)
+    })
+  })
+})
+
+describe('DoubleTap', () => {
+  it('pairs two quick taps on the spot', () => {
+    const tap = new DoubleTap()
+    tap.down(100, 100, 1000)
+    expect(tap.up(100, 100, 1060)).toBe(false)
+    tap.down(102, 101, 1150)
+    expect(tap.up(102, 101, 1200)).toBe(true)
+  })
+
+  it('does not pair taps further apart in time than the window', () => {
+    const tap = new DoubleTap()
+    tap.down(0, 0, 1000)
+    tap.up(0, 0, 1050)
+    tap.down(0, 0, 1000 + DOUBLE_TAP_MS + 100)
+    expect(tap.up(0, 0, 1000 + DOUBLE_TAP_MS + 150)).toBe(false)
+    // …but the late tap starts a new pair.
+    tap.down(0, 0, 1500)
+    expect(tap.up(0, 0, 1550)).toBe(true)
+  })
+
+  it('does not pair taps that land far apart', () => {
+    const tap = new DoubleTap()
+    tap.down(0, 0, 1000)
+    tap.up(0, 0, 1050)
+    tap.down(DOUBLE_TAP_REACH_PX + 20, 0, 1100)
+    expect(tap.up(DOUBLE_TAP_REACH_PX + 20, 0, 1150)).toBe(false)
+  })
+
+  it('counts a press that moved as a drag, not a tap, and forgets the first tap', () => {
+    const tap = new DoubleTap()
+    tap.down(0, 0, 1000)
+    tap.up(0, 0, 1050)
+    tap.down(0, 0, 1100)
+    tap.move(TAP_SLOP_PX + 5, 0)
+    expect(tap.up(0, 0, 1150)).toBe(false)
+    tap.down(0, 0, 1200)
+    expect(tap.up(0, 0, 1250)).toBe(false)
+  })
+
+  it('lets a wobble within the slop be a tap', () => {
+    const tap = new DoubleTap()
+    tap.down(0, 0, 1000)
+    tap.move(TAP_SLOP_PX - 1, 0)
+    tap.up(0, 0, 1050)
+    tap.down(0, 0, 1100)
+    tap.move(0, TAP_SLOP_PX - 1)
+    expect(tap.up(0, 0, 1150)).toBe(true)
+  })
+
+  it('does not count a long press as a tap', () => {
+    const tap = new DoubleTap()
+    tap.down(0, 0, 1000)
+    tap.up(0, 0, 1000 + DOUBLE_TAP_MS + 1)
+    tap.down(0, 0, 1700)
+    expect(tap.up(0, 0, 1750)).toBe(false)
+  })
+
+  it('is reset by a cancelled press, and a third tap starts a new pair', () => {
+    const tap = new DoubleTap()
+    tap.down(0, 0, 1000)
+    tap.cancel()
+    expect(tap.up(0, 0, 1050)).toBe(false)
+    tap.down(0, 0, 1100)
+    tap.up(0, 0, 1150)
+    tap.down(0, 0, 1200)
+    expect(tap.up(0, 0, 1250)).toBe(true)
+    tap.down(0, 0, 1300)
+    expect(tap.up(0, 0, 1350)).toBe(false)
   })
 })

@@ -39,6 +39,7 @@ const STEADY = {
   root: A3,
   tune: 0,
   start: 0,
+  end: 1,
   loop: 0,
   cutoff: 18_000,
   res: 0,
@@ -60,6 +61,14 @@ beforeAll(async () => {
   }
   await write('tone-220.wav', sineWav({ freq: 220, seconds: 3, sampleRate: FIXTURE_RATE }))
   await write('tone-330.wav', sineWav({ freq: 330, seconds: 3, sampleRate: FIXTURE_RATE }))
+  // One second: 220 Hz for its first half, 330 Hz for its second. Each half is a whole
+  // number of cycles, so a loop over either half is seamless.
+  const half = FIXTURE_RATE / 2
+  const twoTone = new Float32Array(FIXTURE_RATE)
+  for (let i = 0; i < twoTone.length; i++) {
+    twoTone[i] = 0.5 * Math.sin((2 * Math.PI * (i < half ? 220 : 330) * i) / FIXTURE_RATE)
+  }
+  await write('two-tone.wav', encodeWav16(twoTone, FIXTURE_RATE))
   await write('not-audio.wav', 'this is a text file, not a sound file\n')
   const long = encodeWav16(new Float32Array(100), FIXTURE_RATE)
   new DataView(long.buffer).setUint32(40, 11 * 60 * FIXTURE_RATE * 2, true) // claims 11 min
@@ -157,6 +166,83 @@ describe('sampler engine (real SC)', () => {
     within((await hear('tune-fifth', A3, { tune: 7 })).f0Hz, 220 * 2 ** (7 / 12), 0.03)
   })
 
+  it('looped, the stretch from Start to End repeats and nothing outside it sounds (#114)', async () => {
+    await rack.execute({ op: 'loadSample', path: fixtures['two-tone.wav'] })
+    // Each half is 0.5 s. The recording starts after 0.7 s, so the stretch has already come
+    // round: a voice that did not loop is over (silence), one that ran past End is in the
+    // other half (the other tone).
+    const later = async (name: string, params: Record<string, number>) => {
+      rack.setParams({ ...STEADY, loop: 1, ...params })
+      const source = `hear:${name}`
+      expect(rack.noteOn(A3, 64, source)).not.toBeNull()
+      try {
+        await probe.sync()
+        await new Promise((resolve) => setTimeout(resolve, 700))
+        return (await session.record({ seconds: 0.5, name })).analysis
+      } finally {
+        rack.noteOff(A3, source)
+        await voicesUntil((voices) => voices.every((voice) => voice.source !== source))
+      }
+    }
+    const first = await later('loop-first-half', { start: 0, end: 0.5 })
+    expect(first.silent).toBe(false)
+    within(first.f0Hz, 220, 0.03)
+    const second = await later('loop-second-half', { start: 0.5, end: 1 })
+    expect(second.silent).toBe(false)
+    within(second.f0Hz, 330, 0.03)
+  })
+
+  it('a loop switched off mid-note plays on to End and stops there; Start at End still ends (#114)', async () => {
+    await rack.execute({ op: 'loadSample', path: fixtures['two-tone.wav'] })
+    const source = 'hear:loop-off'
+    rack.setParams({ ...STEADY, loop: 1, start: 0, end: 0.5 })
+    expect(rack.noteOn(A3, 64, source)).not.toBeNull()
+    try {
+      await probe.sync()
+      await new Promise((resolve) => setTimeout(resolve, 700)) // round at least once
+      expect(rack.snapshot().voices.some((voice) => voice.source === source)).toBe(true)
+      rack.setParams({ loop: 0 })
+      // Still held: it ends by itself within the half-second stretch it is in.
+      await voicesUntil((voices) => voices.every((voice) => voice.source !== source), 1500)
+    } finally {
+      rack.noteOff(A3, source)
+    }
+    // Start at End, once through: a sliver, and the held voice still ends by itself.
+    rack.setParams({ ...STEADY, start: 0.5, end: 0.5 })
+    expect(rack.noteOn(A3, 64, source)).not.toBeNull()
+    try {
+      await probe.sync()
+      await voicesUntil((voices) => voices.every((voice) => voice.source !== source), 1500)
+    } finally {
+      rack.noteOff(A3, source)
+    }
+  })
+
+  it('once through, a held voice ends by itself at End, long before the sample does (#114)', async () => {
+    await rack.execute({ op: 'loadSample', path: fixtures['tone-220.wav'] }) // 3 s
+    rack.setParams({ ...STEADY, start: 0, end: 0.1 }) // 0.3 s of it
+    const source = 'hear:one-shot-end'
+    expect(rack.noteOn(A3, 64, source)).not.toBeNull()
+    try {
+      await probe.sync()
+      // Still held: only the end of its stretch can have ended it.
+      await voicesUntil((voices) => voices.every((voice) => voice.source !== source), 1500)
+    } finally {
+      rack.noteOff(A3, source)
+    }
+    // And at End 1 the same held note is still sounding after that long.
+    rack.setParams({ ...STEADY, start: 0, end: 1 })
+    expect(rack.noteOn(A3, 64, source)).not.toBeNull()
+    try {
+      await probe.sync()
+      await new Promise((resolve) => setTimeout(resolve, 1500))
+      expect(rack.snapshot().voices.some((voice) => voice.source === source)).toBe(true)
+    } finally {
+      rack.noteOff(A3, source)
+      await voicesUntil((voices) => voices.every((voice) => voice.source !== source))
+    }
+  })
+
   it('a bad file is refused with an error, and the old buffer still plays', async () => {
     const before = rack.snapshot().samples.sampler
     expect(before?.name).toBe('tone-220.wav')
@@ -224,8 +310,8 @@ describe('sampler engine (real SC)', () => {
     const copies = (await readdir(join(audioDir, SAMPLES_DIR))).filter((f) =>
       /^[0-9a-f]{64}\./.test(f),
     )
-    // The default sample and the two tones; the refused files were never copied.
-    expect(copies).toHaveLength(3)
+    // The default sample, the two tones and the two-tone; the refused files were never copied.
+    expect(copies).toHaveLength(4)
     expect(existsSync(fixtures['tone-220.wav'] as string)).toBe(true)
   })
 

@@ -114,6 +114,8 @@ export function App() {
           engines={ENGINES}
           active={mixerOpen ? null : engineId}
           onSelect={selectEngine}
+          mixerOpen={mixerOpen}
+          onMixer={viewActions.toggleMixer}
         />
         {/* The drawer is a sheet over the panel: the covered panel is dimmed and inert,
             so Tab can't land on controls behind it. Musical typing stays global. */}

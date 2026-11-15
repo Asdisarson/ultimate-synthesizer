@@ -3,14 +3,25 @@
  * live while SC is off — main sets the level on every boot) and the
  * L/R peak meters fed by live meter frames. Meters move by transform only, and
  * read the meter store themselves: a 20 Hz frame re-renders the bars, nothing else.
+ * On the control surface (#110) the fader is the finger's own (a relative drag,
+ * a double-tap to 0 dB; surface/TouchFader.tsx) and holds its value over main's
+ * until the finger lets go and every send has answered, as the mixer's do.
  */
-import type { CSSProperties } from 'react'
+import { type CSSProperties, useRef, useState } from 'react'
+import { LEVEL_FADER } from '../lib/fader-input.js'
 import { faderFill, formatDb, MASTER_MAX_DB, MASTER_MIN_DB, meterPosition } from '../lib/meter.js'
+import { isSurface } from '../lib/surface-mode.js'
 import { useMeterFrame } from '../state/app-stores.js'
+import { TouchFader } from '../surface/TouchFader.js'
 import { useRenderCount } from '../use-render-count.js'
 
-export function MasterSection({ db, onChange }: { db: number; onChange: (db: number) => void }) {
-  return (
+/** What setting the level returns: the surface waits for its answer before main's value shows again. */
+type SetLevel = (db: number) => unknown
+
+export function MasterSection({ db, onChange }: { db: number; onChange: SetLevel }) {
+  return isSurface() ? (
+    <SurfaceMaster db={db} onChange={onChange} />
+  ) : (
     <div className="master">
       <label className="master-label" htmlFor="master-volume">
         Master
@@ -28,6 +39,51 @@ export function MasterSection({ db, onChange }: { db: number; onChange: (db: num
         onChange={(event) => onChange(Number(event.target.value))}
       />
       <span className="master-value">{formatDb(db)}</span>
+      <MeterBars />
+    </div>
+  )
+}
+
+/**
+ * The surface's master: the value a finger holds, over main's. It goes once
+ * the finger has let go and every send of the drag has answered — a change
+ * from the Mac meanwhile is ignored, and the last move from anywhere stands.
+ */
+function SurfaceMaster({ db, onChange }: { db: number; onChange: SetLevel }) {
+  const [local, setLocal] = useState<number | null>(null)
+  const hold = useRef({ held: false, inFlight: 0 })
+  const settle = () => {
+    if (!hold.current.held && hold.current.inFlight === 0) setLocal(null)
+  }
+  const shown = local ?? db
+  return (
+    <div className="master">
+      <span className="master-label" id="master-volume-label">
+        Master
+      </span>
+      <TouchFader
+        range={LEVEL_FADER}
+        value={shown}
+        defaultValue={0}
+        label="Master"
+        valueText={formatDb(shown)}
+        className="master-fader"
+        onChange={(next, held) => {
+          hold.current.held = held
+          hold.current.inFlight += 1
+          setLocal(next)
+          const done = () => {
+            hold.current.inFlight -= 1
+            settle()
+          }
+          Promise.resolve(onChange(next)).then(done, done)
+        }}
+        onRelease={() => {
+          hold.current.held = false
+          settle()
+        }}
+      />
+      <span className="master-value">{formatDb(shown)}</span>
       <MeterBars />
     </div>
   )

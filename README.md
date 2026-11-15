@@ -16,7 +16,7 @@ the MCP boots its own headless SC session.
 |---|---|
 | `packages/sc-core` | The SC connection layer: sclang process supervision, OSC codec (hand-rolled), eval protocol, recording + WAV and spectral analysis, WS control protocol schemas. Also the engines (`src/engines/`): catalog, SynthDefs, the rack and its voice manager, sample import, and the store for engine state and presets |
 | `packages/mcp` | MCP server (stdio): the `sc_*`, `app_*` and `synth_*` tools (see MCP below) |
-| `packages/app` | Electron app, the instrument: a header (session and storage pills, the audio-output notice, Boot/Quit SC, Panic, master fader and meters, Code and Settings buttons), the engine rail, the engine panel (presets, knobs, envelope view, the macro row with the one-line effects row beside it), the mixer view (a Mixer button in the header swaps it in for the engine panel: a Mix tab of seven channel-strip rows, the two returns and the master section, a Modulation tab, and the macro bank under both), the performance strip, the display-only keyboard strip, a live scope slot on large windows, and the Code drawer (eval box and post window). The scope's label is the trace's true peak in whole dBFS, or "silent" once that rounds below −90 dBFS (`lib/scope-view.ts`, `scopeLabel`). A selected segment carries a 2 px accent underline, so its state doesn't rest on the fill's contrast alone (`styles/base.css`). Graphite dark with azure accents, system font, 1280×800 minimum. Main runs the WS control server the MCP connects to |
+| `packages/app` | Electron app, the instrument: a header (session and storage pills, the audio-output notice, Boot/Quit SC, Panic, master fader and meters, Code and Settings buttons), the engine rail, the engine panel (presets, knobs, envelope view, the macro row with the one-line effects row beside it), the mixer view (the Mixer item on the rail swaps it in for the engine panel: a Mix tab of seven channel-strip rows, the two returns and the master section, a Modulation tab, and the macro bank under both), the performance strip, the display-only keyboard strip, a live scope slot on large windows, and the Code drawer (eval box and post window). The scope's label is the trace's true peak in whole dBFS, or "silent" once that rounds below −90 dBFS (`lib/scope-view.ts`, `scopeLabel`). A selected segment carries a 2 px accent underline, so its state doesn't rest on the fill's contrast alone (`styles/base.css`). Graphite dark with azure accents, system font, 1280×800 minimum. Main runs the WS control server the MCP connects to, and, for an iPad on a USB cable, the control surface's own server (README, Playing) |
 
 ## Requirements
 
@@ -57,7 +57,10 @@ instance.
 Environment: `USYN_SCLANG` (sclang's path), `USYN_APP_SUPPORT_DIR` (a hermetic support dir;
 see Where state lives), `USYN_NO_AUTOBOOT=1` (don't boot SC on launch, whatever the setting
 says), and, for the smokes, `USYN_SMOKE_DEADLINE_MS` and `USYN_STORE_DEBOUNCE_MS` (honoured
-only in a hermetic instance).
+only in a hermetic instance). `USYN_TEST_SURFACE_ADDRESS=127.0.0.1` is the smokes' stand-in for
+an iPad on the cable (hermetic instances only, loopback only, an ephemeral port), and `none`
+tells a hermetic instance there is no cable at all, so an iPad plugged in during a smoke raises
+no notice in it; never set it otherwise. `npm run dev` does not serve the control surface: it needs a built app.
 
 ## Engines
 
@@ -79,7 +82,7 @@ move.
 | fm | `usyn-fm` · 16 · index +8 | `ratio` (0.25–16), `feedback` (full knob = 0.95 rad), `index` (0–20), `indexEnv`, `modDecay` (0.01–10 s) | E-Piano, Bell, Growl Bass |
 | wavetable | `usyn-wavetable` · 16 · position +0.5 | `position`, `detune`, `cutoff`, `res`, `lfoRate` (0.01–20 Hz), `lfoDepth` | Morph Pad, Digital Pluck, Glass Lead |
 | additive | `usyn-additive` · 16 · tilt × (1 − mod) | `partials` (1–32), `stretch` (0–0.05), `tilt` (0–3; partial k at k^−tilt), `evenLevel`, `shimmer` | Organ, Hollow Clarinet, Shimmer Choir |
-| sampler | `usyn-sampler` · 16 · cutoff +4 oct | `root` (MIDI 24–96), `tune` (±24 st), `start` (read at note-on), `loop`, `cutoff`, `res` | Tape Voice, Looped Texture, Low Drone |
+| sampler | `usyn-sampler` · 16 · cutoff +4 oct | `root` (MIDI 24–96), `tune` (±24 st), `start` and `end` (what plays lies between them; both live), `loop` (that stretch repeats), `cutoff`, `res` | Tape Voice, Looped Texture, Low Drone |
 | granular | `usyn-granular` · 8 · spray +0.5 | `position`, `root`, `density` (1–200/s), `size` (0.01–0.5 s), `scan` (−1–1 × real time), `spray`, `pitchJitter` (0–12 st), `spread` | Cloud, Frozen, Stutter |
 | physical | `usyn-phys-string` / `-bar` / `-tube`, picked per note by `model` · 16 · brightness +0.5 | `model` (String, Bar, Tube; read at note-on), `material` (bar), `breath` (tube), `noise`, `brightness`, `decayTime` (0.1–10 s), `damping` | Nylon Pluck (string), Marimba (bar), Breathy Flute (tube) |
 
@@ -119,7 +122,7 @@ move.
   its old buffer can be freed under it and that voice goes silent.
 - **Granular pitch.** `GrainBuf` already applies the buffer's sample rate, so the grain rate
   is never multiplied by `BufRateScale`; only the scan `Phasor` uses it (`defs/granular.ts`).
-  The sampler's `PlayBuf` does need `BufRateScale`, and has it.
+  The sampler's reader (a `Phasor` into `BufRd`, from `start` to `end`) does need `BufRateScale`, and has it.
 - **Physical.** The tube's pitch is capped at 600 Hz: its loop runs through
   `LocalIn`/`LocalOut`, so one block is its shortest period. The string and the tube take
   their loss filter's phase delay off the delay time, which keeps them in tune
@@ -173,7 +176,7 @@ labels each key with what your layout types there.
   and the Clock pill's dot flashes on each beat (frozen, in amber, when MIDI clock is lost).
   Nothing on it takes letters, so the keys keep playing with a panel open. Every change goes
   through main, like `synth_perform` and `synth_clock`, so the strip and the MCP mirror each other.
-- **The mixer view** (#96) swaps in for the engine panel from the header's **Mixer** button (the
+- **The mixer view** (#96) swaps in for the engine panel from the **Mixer** item at the foot of the rail (the
   rail shows no current engine while it is open; a rail click brings the panel back). Its Mix
   tab is one row per engine in rail order: the four insert slot chips, the Reverb and Delay
   sends, Pan, a level fader with its own stereo meter under it (post-fader, from the strip's
@@ -254,6 +257,41 @@ and each button lets go of focus once clicked:
 | "Audio output disconnected" | in System default mode, the output stalled again soon after one follow-reboot | **Reboot** |
 | "Couldn't start <name>" | scsynth found the device but could not start it, every try | **Reboot** |
 | "Audio input may use the microphone" | SC plays, but found no safe zero-input device for its input side | **Dismiss** |
+
+### The iPad as a control surface
+
+An iPad on a USB cable can show the instrument and control its parameters by touch (#98). The
+Mac keeps making all the sound; the iPad plays no notes and runs no code.
+
+1. Plug the iPad into the Mac with the app open. The header asks **iPad connected. Use it to
+   control the instrument?** Click **Yes**. Tick **Always for this iPad** to skip the question
+   from then on. The notice never takes focus: typing still plays.
+2. The cable's network link takes about 20 seconds to come up ("Getting the link ready…").
+   Then the notice shows the address, `http://<this Mac>.local:47111/`. Open it in Safari on
+   the iPad and bookmark it; from then on, open the bookmark.
+3. The first time, the iPad and the Mac show the same four digits. Click **They match** on
+   the Mac. That browser is remembered (Settings → iPads lists and forgets them).
+4. Unplugging the iPad turns the surface off. Nothing listens while it is off.
+
+On the iPad: every engine's knobs, the engine macros, the mixer and its effects, the
+modulation tab, the performance strip, presets (load, Init, Save; Save asks before it
+overwrites) and engine switching, Stop all and the master level. Drag a knob or fader up and
+down (320 px for the full range), slide the finger sideways off it for fine steps, double-tap
+to reset. A control under your finger ignores changes from the Mac or the MCP until you let
+go; then the last move from anywhere stands.
+
+Not on the iPad: notes and the keyboard strip, Boot/Quit SC, the Code drawer, Settings,
+loading samples, deleting presets, MIDI learn, the output display. SuperCollider is booted on
+the Mac; while it is off the iPad says so.
+
+The page says where it stands, full screen, until the Mac is there: *Looking for the Mac*
+(cable out, or the link still coming up), *Answer on the Mac* (the pairing code), *The Mac app
+is closed*. It connects again by itself.
+
+Code: `packages/app/src/main/surface/` (the cable watch, the switch, the server, the
+remembered iPads), `packages/app/src/shared/surface-policy.ts` (what a surface may call and
+hear), `packages/app/src/renderer/src/surface/` and `surface.html` (the page). Security notes
+below say what is and isn't protected.
 
 ### The performance layer
 
@@ -349,6 +387,7 @@ ephemeral control port (`packages/app/src/main/app-paths.ts`, `packages/mcp/src/
 | `state.json` | the active engine, each engine's last params, preset, sample, performance block and effects block (its channel strip's inserts and sends, and the assignments onto the engine, #94), the global clock (`bpm`, `source`) and `transpose`, and the mix (`mix`: the strips' level, pan, mute and solo, the returns, the master section, the modulators, macro knobs and the assignments onto a strip's level or pan, and the MIDI learn mappings). Each block and each part of the mix is written only off its defaults. Shared by the app and headless MCP (`packages/sc-core/src/engines/store.ts`) |
 | `presets.json` | user presets, each with its performance block and its effects block. Loading a preset restores its processing and never moves the mix; an effect change marks it dirty. Factory presets live in the catalog, never on disk (a few carry an effects block: Warm Pad, Bell, Morph Pad, Shimmer Choir, Nylon Pluck) |
 | `settings.json` | app only: `autoBoot`, `midiInput`, `qwertyOctave`, `audioOutput` (`packages/app/src/main/settings-store.ts`) |
+| `surfaces.json` | app only, mode 0600: the remembered iPads of the control surface (#98), each with its USB serial, the SHA-256 of its browser's cookie, and whether it is **Always** (`packages/app/src/main/surface/surface-devices.ts`) |
 | `run/` | the app's run dir: `control.json` (the lockfile, with the WS port and token), `session.lock`, `pids.json`, `bootstrap.scd`, `eval.scd`, `sclang_conf.yaml`, `sclang-home/` |
 | `run-mcp-<pid>/` | each headless MCP server's own run dir (#40). At startup an MCP server deletes the run dirs of MCP servers that are gone, after stopping the SC each one left running (`packages/mcp/src/run-dirs.ts`) |
 | `audio/` | scsynth's only file dir (`-P`): `recordings/` and `samples/` |
@@ -480,7 +519,7 @@ with the real, built MCP server (`scripts/app-smoke-mcp.mjs`).
 3. Click the Arp pill's label on the performance strip and hold `A D G` (C, E, G): the notes
    step up in turn on the clock, the Arp pill's dots follow, and the Clock pill's dot flashes on
    each beat. Let go and the arp stops; click the label again to turn it off.
-4. Click **Mixer** in the header. Put a chorus in the first engine's slot 1 (its chip, then the
+4. Click **Mixer** in the rail. Put a chorus in the first engine's slot 1 (its chip, then the
    editor's select) and play: the sound thickens; turn its Reverb send up and the tail follows.
    On the Modulation tab, assign LFO 1 to the engine's cutoff and hear it sweep; right-click
    macro knob M1 → *Learn MIDI* and turn a controller to bind it. Click the engine in the rail
@@ -626,7 +665,9 @@ with the real, built MCP server (`scripts/app-smoke-mcp.mjs`).
   `USYN_APP_SUPPORT_DIR` instance listens on an ephemeral port only, leaving 47110 to the
   user's app), and the lockfile at
   `~/Library/Application Support/ultimate-synthesizer/run/control.json` is the source of
-  truth. WS upgrades require the lockfile token and reject any browser `Origin`.
+  truth. WS upgrades require the lockfile token and reject any browser `Origin`. The control
+  surface's server, while an iPad is in use, listens on **47111** on the cable's address only
+  (never another port; Security notes).
 - **Sessions side by side** (the app beside a headless MCP, two app instances, two test
   runs): each session leases its scsynth port, with a lock file per port kept until the
   session is disposed (`sc-core/src/server/port-lease.ts`). So two sessions never pick one
@@ -899,6 +940,62 @@ plugins dir, the last two inside SuperCollider.app. The probe files had names th
 nothing loads, and were removed. `codesign -d --entitlements -` lists
 `disable-library-validation` for scsynth. Booted with `-U` on a dir holding a plugin that
 carries only the linker's ad-hoc signature, scsynth ran that plugin's `load`.
+
+### The control surface (the iPad's page)
+
+The surface (#98) is a second server in the app's main process, separate from the MCP's
+control server, which is unchanged (`127.0.0.1`, header token, any `Origin` refused, no
+meters or clock beats). What it does and doesn't protect:
+
+- **Off means no listener.** The server exists only while an iPad is on the cable *and* you
+  said Yes on the Mac (or that iPad is remembered with **Always**). It closes when the iPad is
+  unplugged, when you click Stop, and at quit.
+- **One address, one port.** It listens on the cable's link-local IPv4 address only
+  (`169.254.x.x`, a point-to-point link between the Mac and that iPad), never `0.0.0.0`, on
+  port 47111. If the port is taken it does not try another: the notice says the link could not
+  start. The address is taken from the interface the USB registry lists under the iPad; when
+  the registry lists none, from the one link-local interface that appeared with the iPad, and
+  if that is ambiguous the surface does not start.
+- **Host and Origin are checked exactly.** Every request's `Host` must be that address or the
+  Mac's `.local` name, with the port. An `Origin`, when sent, must be the same origin; the
+  socket and the pairing claim require one. A page from another site, in Safari on the iPad or
+  in a browser on the Mac, is refused, and so is a DNS-rebinding name.
+- **A browser is known by a cookie.** Pairing sets an `HttpOnly`, `SameSite=Strict`,
+  host-only cookie holding 32 random bytes. The Mac stores only its SHA-256, in
+  `surfaces.json` (mode 0600, in the support dir, never the audio dir), next to the iPad's USB
+  serial. Forgetting an iPad in Settings closes its sockets at once.
+- **Pairing is approved on the Mac.** An unknown browser gets a pairing-only socket: no
+  state, no events, one request. It puts a 4-digit code on both screens and waits (60 s) for
+  **They match** on the Mac. Only one pairing runs at a time. The approval gives that socket
+  a single-use ticket, which the page trades for the cookie.
+- **An allowlist, enforced in main.** `surface-policy.ts` classifies every IPC channel, engine
+  op, preset action and event kind (`satisfies Record<…>`: a new one fails the typecheck until
+  it has a row). A surface reaches engine params, the mix, modulation, the performance strip,
+  the clock, presets (list, load, Init, save), engine select, Stop all, the mod wheel and the
+  master level. It never reaches `eval`, the post log, notes, pitch bend, MIDI learn, sample
+  paths, boot/quit, recording, settings or the surface's own switch. The server's host type
+  does not contain those methods.
+- **What crosses to the iPad is projected.** No eval'd code (`lastEval`), no post log, no
+  scope frames, no device notice. A storage notice keeps its kind and loses its path, the
+  rack's sample records keep the name and lose the path, and a host error's text never
+  crosses: the page hears "failed" and the detail goes to the app's log.
+- **Not protected: the link is plain `http` and `ws`.** Anything that can read the cable's
+  traffic reads the cookie and the parameters. That is accepted for a cable between two of
+  your own devices; it is why the surface never listens on Wi-Fi, which would need TLS and a
+  certificate installed on the iPad first.
+- **Not protected: code running as you, on either device.** A process on the Mac can read
+  `surfaces.json`'s hashes but not the tokens; it could, like any local process, connect to
+  the surface with a forged `Origin` and ask to pair. So can an app on the iPad. It then
+  holds the one pairing slot (the real page sees "busy") and the Mac shows *its* code. **Click
+  They match only when the iPad's Safari shows the same four digits.** A browser you approve
+  can do everything the allowlist allows, for as long as it is remembered.
+- **Cookies are not port-isolated.** Another server on the Mac, on the same address and a
+  different port, would be sent the cookie by Safari. Nothing else of this app listens on the
+  cable's address.
+
+Checked: `packages/app/src/main/surface/*.test.ts` (the refusals, the pairing's races, the
+file's mode and hash, the keepalive), `packages/app/src/shared/surface-policy.test.ts`, and
+`npm run smoke:app`'s surface clause.
 
 ## Roadmap
 

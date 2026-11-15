@@ -6,6 +6,7 @@
  */
 import { type ReactNode, useEffect, useRef } from 'react'
 import { ccLabel, type KnobLearn } from '../lib/midi-learn-view.js'
+import { isSurface } from '../lib/surface-mode.js'
 import { useDismissLayer } from './use-dismiss-layer.js'
 
 export interface KnobMenuActions {
@@ -21,7 +22,12 @@ export interface KnobMenuProps {
   readonly onClose: () => void
 }
 
-export function KnobMenu({ learn, actions, onClose }: KnobMenuProps) {
+/** The Mac's: the control surface (#110) has no MIDI learn, so it never opens one. */
+export function KnobMenu(props: KnobMenuProps) {
+  return isSurface() ? null : <LearnMenu {...props} />
+}
+
+function LearnMenu({ learn, actions, onClose }: KnobMenuProps) {
   const menu = useRef<HTMLDivElement>(null)
   useDismissLayer(true, onClose)
 

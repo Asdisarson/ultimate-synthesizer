@@ -1,0 +1,213 @@
+// Type-only imports, like ipc-contract.ts: the surface page bundles this module too.
+import type { EngineResult, RackState } from '@usyn/sc-core'
+import type { EngineCommand } from '@usyn/sc-core/engines'
+import type { AppUiState, IpcChannel, IpcEvent, UiSnapshot } from './ipc-contract'
+
+/**
+ * What a control surface (the instrument's page on a wired iPad, #98) may do
+ * with one thing the Mac window can do.
+ * - `surface`: allowed.
+ * - `refused`: never from a surface, by the map's decisions (no code, no notes,
+ *   no MIDI learn, no file paths).
+ * - `mac`: exists for the Mac window only; the surface page hides it.
+ *
+ * Main enforces it (`SurfaceServer`): anything but `surface` is answered with an
+ * error and never reaches the host. Every table is `satisfies Record<…>`, so a
+ * new channel, engine op, preset action or event kind fails the typecheck until
+ * it has a row here.
+ */
+export type SurfaceRole = 'surface' | 'refused' | 'mac'
+
+/**
+ * A channel's role. `perOp` is `sc:engine`'s alone: the channel says nothing
+ * until `surfaceEngineRole` has read the parsed command, so a caller that
+ * checks only the channel never lets a note or a sample path through.
+ */
+export type SurfaceChannelRole = SurfaceRole | 'perOp'
+
+const CHANNEL_ROLES = {
+  'sc:boot': 'mac',
+  'sc:quit': 'mac',
+  'sc:eval': 'refused',
+  // Stop all works from the iPad as it does on the Mac (#103).
+  'sc:stopAll': 'surface',
+  'sc:setVolume': 'surface',
+  'sc:record': 'mac',
+  'sc:getState': 'surface',
+  // The post log may carry anything eval'd code prints.
+  'sc:postLog': 'refused',
+  'sc:getSettings': 'mac',
+  'sc:setSettings': 'mac',
+  'sc:engine': 'perOp',
+  'sc:getSnapshot': 'surface',
+  'sc:pickSample': 'mac',
+  // The output display is hidden on the surface (#101), so it never watches.
+  'sc:scope': 'mac',
+  'sc:setClock': 'surface',
+  // Would overwrite main's offset to the Mac page's clock.
+  'sc:clockHandshake': 'refused',
+  // The Mac page's MIDI clock follower.
+  'sc:clockFollow': 'refused',
+  'sc:setArp': 'surface',
+  'sc:perform': 'surface',
+  'sc:mix': 'surface',
+  'sc:mod': 'surface',
+  'sc:tapClock': 'surface',
+  'sc:listAudioOutputs': 'mac',
+  'sc:useDefaultOutputOnce': 'mac',
+  'sc:dismissDeviceNotice': 'mac',
+  // A surface never switches itself on, approves itself or reads the remembered iPads.
+  'sc:surface': 'mac',
+} as const satisfies Record<IpcChannel, SurfaceChannelRole>
+
+type PresetAction = Extract<EngineCommand, { op: 'presets' }>['action']
+
+const ENGINE_OP_ROLES = {
+  list: 'surface',
+  select: 'surface',
+  setParams: 'surface',
+  // The iPad plays no notes (#98).
+  noteOn: 'refused',
+  noteOff: 'refused',
+  releaseSource: 'refused',
+  sustain: 'refused',
+  allNotesOff: 'refused',
+  playNotes: 'refused',
+  // A playing gesture; the mod wheel is allowed (#103).
+  bend: 'refused',
+  mod: 'surface',
+  // MIDI learn only on the Mac (#101).
+  cc: 'refused',
+  learn: 'refused',
+  unlearn: 'refused',
+  // Takes an absolute path on the Mac.
+  loadSample: 'refused',
+  // Per action: PRESET_ACTION_ROLES.
+  presets: 'surface',
+} as const satisfies Record<EngineCommand['op'], SurfaceRole>
+
+const PRESET_ACTION_ROLES = {
+  list: 'surface',
+  load: 'surface',
+  init: 'surface',
+  // The iPad saves presets (asking before it overwrites) and never deletes (#103).
+  save: 'surface',
+  delete: 'mac',
+} as const satisfies Record<PresetAction, SurfaceRole>
+
+const EVENT_ROLES = {
+  post: 'refused',
+  status: 'surface',
+  meter: 'surface',
+  scope: 'mac',
+  // Projected: no `lastEval`.
+  state: 'surface',
+  // Projected: the kind only.
+  storage: 'surface',
+  // Its actions (boot, Settings) are the Mac's.
+  deviceNotice: 'mac',
+  surface: 'mac',
+  engine: 'surface',
+  clock: 'surface',
+  voices: 'surface',
+  perform: 'surface',
+  mix: 'surface',
+  mod: 'surface',
+  params: 'surface',
+} as const satisfies Record<IpcEvent['kind'], SurfaceRole>
+
+function roleIn<R extends string>(table: Readonly<Record<string, R>>, key: unknown): R | 'refused' {
+  // Own keys only, so `constructor` or `__proto__` never pass.
+  return typeof key === 'string' && Object.hasOwn(table, key) ? (table[key] as R) : 'refused'
+}
+
+/** The role of an invoke channel; anything that is not a channel is `refused`. */
+export function surfaceChannelRole(channel: unknown): SurfaceChannelRole {
+  return roleIn(CHANNEL_ROLES, channel)
+}
+
+/**
+ * The role of one engine command. Call it with the command as
+ * `engineCommandSchema` parsed it, never the raw request: the op and action are
+ * read from the validated shape.
+ */
+export function surfaceEngineRole(cmd: EngineCommand): SurfaceRole {
+  const role = roleIn(ENGINE_OP_ROLES, cmd.op)
+  if (role !== 'surface' || cmd.op !== 'presets') return role
+  return roleIn(PRESET_ACTION_ROLES, cmd.action)
+}
+
+/** The event kinds a surface hears (`SURFACE_KINDS`); `ControlServer`'s `BROADCAST_KINDS` is the MCP's and separate. */
+export const SURFACE_KINDS: ReadonlySet<IpcEvent['kind']> = new Set(
+  (Object.keys(EVENT_ROLES) as IpcEvent['kind'][]).filter(
+    (kind) => EVENT_ROLES[kind] === 'surface',
+  ),
+)
+
+/**
+ * The rack's state as a surface sees it: each sample keeps its name and loses
+ * its path on the Mac (a path with the user's name).
+ */
+/** What a surface shows for an engine that can't sound; the reason stays on the Mac. */
+export const UNAVAILABLE_ON_SURFACE = 'Not available right now. The Mac says why.'
+
+export function projectRack<T extends RackState>(rack: T): T {
+  const samples = Object.fromEntries(
+    Object.entries(rack.samples).map(([engine, sample]) => [engine, { ...sample, path: '' }]),
+  )
+  const storedSamples = Object.fromEntries(
+    Object.entries(rack.storedSamples).map(([engine, sample]) => [
+      engine,
+      // Null stays null: it means SuperCollider's bundled default.
+      { ...sample, path: sample.path === null ? null : '' },
+    ]),
+  )
+  // Why an engine can't sound is the installer's or SuperCollider's own text, which may
+  // carry a path: the surface hears that it can't, not why.
+  const unavailable = Object.fromEntries(
+    Object.keys(rack.unavailable).map((engine) => [engine, UNAVAILABLE_ON_SURFACE]),
+  )
+  return { ...rack, samples, storedSamples, unavailable }
+}
+
+/** An engine command's result as a surface sees it: the rack projected, no loaded-sample record, no sample path in a preset listing. */
+export function projectEngineResult(result: EngineResult): EngineResult {
+  const { sample: _sample, presets, ...rest } = result
+  const projected: EngineResult = { ...rest, state: projectRack(result.state) }
+  if (!presets) return projected
+  // A user preset may remember the sample it was saved with: a path on the Mac.
+  const user = presets.user.map(({ samplePath: _path, ...entry }) => entry)
+  return { ...projected, presets: { ...presets, user } }
+}
+
+/** The app state as a surface sees it: without the last eval'd code. */
+export function projectState(state: AppUiState): AppUiState {
+  return { ...state, lastEval: null }
+}
+
+/**
+ * An event as a surface receives it, or null when it must not cross. `state`
+ * loses `lastEval`; the rack loses its sample paths; a storage notice keeps its kind and loses its detail (a
+ * path with the user's name).
+ */
+export function projectEvent<E extends IpcEvent>(event: E): E | null {
+  if (!SURFACE_KINDS.has(event.kind)) return null
+  if (event.kind === 'state') return { ...event, state: projectState(event.state) }
+  if (event.kind === 'engine') return { ...event, state: projectRack(event.state) }
+  if (event.kind === 'storage' && event.storage) {
+    return { ...event, storage: { kind: event.storage.kind, detail: '' } }
+  }
+  return event
+}
+
+/** The snapshot a surface mirrors from: no post log, no eval'd code, no paths, no device notice. */
+export function projectSnapshot(snapshot: UiSnapshot): UiSnapshot {
+  return {
+    ...snapshot,
+    state: projectState(snapshot.state),
+    engine: projectRack(snapshot.engine),
+    postLog: [],
+    storage: snapshot.storage ? { kind: snapshot.storage.kind, detail: '' } : null,
+    deviceNotice: null,
+  }
+}

@@ -9,6 +9,7 @@
 import type { EngineId } from '@usyn/sc-core/engines'
 import { useCallback, useRef, useState } from 'react'
 import { sendsSummary } from '../../lib/mixer-view.js'
+import { isSurface } from '../../lib/surface-mode.js'
 import { mixActions, useInstrument, viewActions } from '../../state/app-stores.js'
 import { selectMidiLearn, selectMix } from '../../state/instrument.js'
 import { ChevronIcon } from '../icons.js'
@@ -28,7 +29,8 @@ export function EffectsRow({ engine }: { engine: EngineId }) {
     )
     setOpen(null)
   }, [])
-  useDismissLayer(waiting?.kind === 'insert' && waiting.engine === engine, () =>
+  // MIDI learn is the Mac's (#110): an Escape on the surface never sends the command.
+  useDismissLayer(!isSurface() && waiting?.kind === 'insert' && waiting.engine === engine, () =>
     mixActions.learn({ op: 'learn', target: null }),
   )
   const strip = mix.strips[engine]

@@ -3,7 +3,10 @@
  * see instrument.ts), and goes to main through the frame coalescer — at most
  * one `setParams` per engine per frame however fast a knob is dragged; a
  * release sends what waits at once. Main stores, clamps and echoes it back as
- * a `ui` params event, which settles the local value.
+ * a params event with this page's own origin (`ui` on the Mac window, `surface`
+ * on the control surface, #110), which settles the local value. A change from
+ * anywhere else — Claude, the other screen — waits while a finger holds the
+ * param, and the last move stands once it lets go.
  */
 import {
   clampParam,
