@@ -10,7 +10,7 @@ How is the control surface served and secured: which server, which transport, wh
 
 - **Serving.** Use the same renderer source, built as a second HTML input (`surface.html`). That page installs a WS-backed `UsynBridge` as `window.usyn`, so `usyn-client.ts` and every component stay unchanged. Main serves only the built files, from an allowlist, with `node:http`. Use plain `http://` and `ws://` on the cable link. A `ws://` socket from an `http://` page is not mixed content, and the window uses no API that requires a secure context. TLS would need a certificate that `node:crypto` can't mint, plus a profile install and a full-trust switch on the iPad. TLS becomes a precondition only for a Wi-Fi fallback.
 - **Two servers.** Add a separate `SurfaceServer` with its own port, bind address, token space, method allowlist and event allowlist. Leave `ControlServer` byte-for-byte as it is: `127.0.0.1`, the `x-usyn-token` header, any `Origin` refused, `BROADCAST_KINDS` unchanged.
-- **Authentication.** Approval sets a per-device **HttpOnly cookie** from the server. Every HTTP request and WS upgrade must pass an exact **`Origin`** check and an exact **`Host`** check. Tokens in script storage are wiped after 7 days of Safari use without a visit, which breaks "approve once". A server-set cookie is not wiped that way. Because cookies ride the upgrade, the Origin and Host checks are mandatory. They are also the defence against CSRF and DNS rebinding.
+- **Authentication.** Approval sets a per-device **HttpOnly cookie** from the server. Every HTTP request must pass an exact **`Host`** check. The WS upgrade and the pairing POST must also pass an exact **`Origin`** check, and a GET carrying a mismatching `Origin` is refused. Tokens in script storage are wiped after 7 days of Safari use without a visit, which breaks "approve once". A server-set cookie is not wiped that way. Because cookies ride the upgrade, the Origin and Host checks are mandatory. They are also the defence against CSRF and DNS rebinding.
 - **Off by default, approve once.** While the setting is off there is no listener at all. Approval appears as an in-window notice with a match code shown on both screens. It never takes focus and denies by default after a timeout. The support dir keeps only token hashes, in `surfaces.json` (mode 0600). Revoking a device closes its sockets. An unknown or revoked iPad sees a pairing screen.
 - **What a surface may call.** Use a typed classification that fails typecheck until every WS method, engine op, `sc:*` channel and event kind is labelled `surface`, `refused` or `mac` (table below). Add a new `CommandOrigin`, `'surface'`. The surface's host type has no `eval`, `record` or `boot` at all.
 - **What the WS lacks.** It lacks a projected snapshot with `seq`, a separate `SURFACE_KINDS` allowlist (`params`, `meter`, `clock`, `scope` and projected `storage`/`deviceNotice` added; `post` removed), a scope watcher set, binary or downsampled scope frames, and latest-wins dropping for meter and scope under backpressure.
@@ -104,7 +104,7 @@ Transport options:
 - Responses carry:
   - `Content-Security-Policy: default-src 'self'; connect-src 'self' ws://<host>:<port>; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`. List `ws://` explicitly rather than relying on `'self'` covering it.
   - `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store` on the HTML.
-- Static files are served only to requests that pass the Host and Origin checks. They need no cookie, because they hold nothing secret.
+- Static files are served only to requests that pass the Host check and carry no mismatching `Origin`. A navigation and its same-origin GETs usually carry none [FETCH]. They need no cookie, because they hold nothing secret.
 - TLS (b or c) becomes a stated precondition of the Wi-Fi fallback, never of the cable.
 
 ## One server or two
@@ -129,11 +129,14 @@ Options:
 
 All four carriers travel in plaintext over `http`.
 
-**Recommendation: the cookie, plus two mandatory checks on every HTTP request and every upgrade.**
+**Recommendation: the cookie, plus a `Host` check on every request and an `Origin` check wherever a browser sends one.**
 - **The cookie.** Name `usyn_surface`, `HttpOnly`, `SameSite=Strict`, `Path=/`, host-only (no `Domain`), `Max-Age` of a year. Its value is 32 random bytes in base64url. It cannot be `Secure` on http [6265bis §5.7].
   - The server stores only `sha256(token)` and compares hashes with `crypto.timingSafeEqual`.
   - SameSite is defence in depth only: a different port on the same address is same-site [HTML-site], and cookies are not port-isolated [6265bis].
-- **The `Origin` check.** `Origin` must equal exactly `http://<allowed host>:<port>`. The allowed hosts are the bound IPv4 literal(s), plus the Mac's `.local` name if #99 confirms it resolves. The header must be present, because Safari always sends it [RFC6455 §4.1]. This stops cross-site pages, including a page in the **Mac's** own browser, which can reach the cable address too.
+- **The `Origin` check.** `Origin` must equal exactly `http://<allowed host>:<port>`. The allowed hosts are the bound IPv4 literal(s), plus the Mac's `.local` name if #99 confirms it resolves.
+  - **Required** on the WS upgrade and on `POST /pair/claim`. Fetch appends `Origin` for every `websocket`-mode request, and for every non-GET/HEAD request. For a `cors`-mode `fetch()`, the default, the referrer policy cannot null it [FETCH §3.2], and a browser MUST send it on the handshake [RFC6455 §4.1].
+  - On GET/HEAD, a **present** `Origin` that doesn't match is refused, and an absent one is allowed. A top-level navigation and its same-origin asset GETs are neither `cors`-tainted nor non-GET, so they normally carry no `Origin` [FETCH §3.2]. Requiring it there would refuse the page's own first load.
+  - This stops cross-site pages, including a page in the **Mac's** own browser, which can reach the cable address too.
 - **The `Host` check.** `Host` must equal one of the same `host:port` values. A rebound attacker domain arrives with its own name in `Host` and is refused [NODE-SEC]. The Origin check also catches it, since the attacker's origin differs.
 - **The pairing claim.** The WS cannot set a cookie after the upgrade, so pairing ends in a one-time **claim**:
   1. The WS sends a single-use ticket (random, valid for 60 s, bound to the pending socket).
@@ -281,14 +284,14 @@ The control surface, when enabled, lets an approved iPad on the cable link chang
 
 - **Off unless enabled.** Until Settings enables it, the app has no surface listener. Only the Mac window can enable it (`sc:setSettings` is not reachable from a surface).
 - **Bound to the cable only.** The surface server listens only on the cable interface's IPv4 address(es), and checks each connection's local and remote address again. It never binds `0.0.0.0`, Wi-Fi or Ethernet.
-- **Every request is checked for `Host` and `Origin`.** Each HTTP request and WS upgrade must name the bound address (or the confirmed `.local` name) and port exactly, in both headers. This refuses pages from other sites, rebound domains and other ports on the same address.
+- **Every request is checked for `Host`; upgrades and posts for `Origin` too.** Each HTTP request and WS upgrade must carry a `Host` that names the bound address (or the confirmed `.local` name) and port exactly. A WS upgrade and the pairing `POST` must also carry exactly that origin in `Origin`. A GET carrying any other `Origin` is refused. Together these refuse pages from other sites, rebound domains and other ports on the same address. Only the static page and its assets are served without an `Origin`, which a browser's own navigation does not send.
 - **Each device is approved on the Mac.** An unknown device gets a pairing-only socket. The Mac shows an in-window notice with a 4-digit code that the iPad shows too. Nothing is approved without a click on the Mac, and the notice denies itself after 60 s.
 - **Per-device tokens.** Approval sets a random 256-bit HttpOnly cookie. Main stores only its SHA-256, in `<support dir>/surfaces.json` (0600), never in the audio dir. Removing a device in Settings invalidates its token and closes its sockets.
 - **An allowlist, enforced in main.** A surface reaches only the methods, engine ops and events classified `surface`. It can never reach `eval`, notes, `record`, `boot`/`quit`, sample paths, settings, MIDI learn or the post log. The server's host type does not contain the refused methods.
 - **The MCP channel is unchanged.** The MCP server stays on `127.0.0.1` with its header token, any `Origin` refused, and its own event allowlist.
 - **Not protected: the link itself.** The surface speaks plaintext `http`/`ws`. Anyone who can capture packets on the cable interface can read the device cookie and replay it. On the Mac that takes root (`/dev/bpf*` is root-only, unless a tool such as ChmodBPF loosened it); on the iPad it takes a compromised device. The cookie gives parameter control only. A Wi-Fi link would need TLS first.
 - **Not protected: an approved iPad in other hands.** Whoever holds an approved, unlocked iPad controls every surface-allowed parameter until the device is removed in Settings.
-- **Not protected: pairing requests from the Mac itself.** Any local process, under any user, can reach the cable address and ask to pair, forging `Origin` and `Host`. A non-browser client can [RFC6455 §4.1]. Only the user's approval, matched against the code, stops it. So approve only a code your iPad shows.
+- **Not protected: pairing requests from the Mac itself.** Any local process, under any user, can reach the cable address and ask to pair, forging `Origin` and `Host`. A non-browser client can [RFC6455 §4.1]. Only the user's approval, matched against the code, stops it. So approve only a code your iPad shows. Because only one request may be pending at a time, such a process can also keep the prompt occupied so the real iPad can't get a turn. Pairing can be starved this way, but not forced.
 - **Not protected: cookies across ports.** Cookies are not isolated by port [6265bis]. Another server on the same Mac address can read the surface cookie if the iPad visits it. Run nothing else on the cable address.
 - **Not protected: sclang's port on the cable.** sclang listens on all interfaces (README, *sclang can't be bound to loopback*), so the iPad and anything on the link can reach it. It still acts only on Node's token from Node's own loopback socket, as before.
 - **Not protected: the browser's own state.** Safari keeps the cookie; whoever controls Safari on the iPad has it. A Home Screen web app may have a separate cookie jar and need its own approval (unverified).
@@ -316,6 +319,7 @@ The control surface, when enabled, lets an approved iPad on the cable link chang
 
 - [MDN-SC] MDN, *Secure contexts*: https://developer.mozilla.org/en-US/docs/Web/Security/Secure_Contexts
 - [WS] WHATWG, *WebSockets Standard*: https://websockets.spec.whatwg.org/
+- [FETCH] WHATWG, *Fetch Standard*, §3.2, *append a request `Origin` header*: https://fetch.spec.whatwg.org/#append-a-request-origin-header
 - [RFC6455] IETF RFC 6455, *The WebSocket Protocol*, §4.1: https://www.rfc-editor.org/rfc/rfc6455#section-4.1
 - [MIX] W3C, *Mixed Content*, §3.2, §4.3: https://www.w3.org/TR/mixed-content/
 - [SW] W3C, *Service Workers*, `ServiceWorkerContainer` `[SecureContext]`: https://www.w3.org/TR/service-workers/
