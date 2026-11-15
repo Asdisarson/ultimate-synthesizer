@@ -108,7 +108,7 @@
 /* A finger never selects or calls out on a control; only the preset's name field takes text. */
 :root[data-surface] :is(button, select, [role="slider"], [role="switch"], .knob, .touch-fader),
 :root[data-surface] .param,
-:root[data-surface] .rail-item {
+:root[data-surface] :is(.rail-item, .rail-mixer) {
   -webkit-touch-callout: none;
   -webkit-user-select: none;
   user-select: none;
@@ -278,7 +278,7 @@
   font-size: var(--text-md);
 }
 
-:root[data-surface] .rail-item {
+:root[data-surface] :is(.rail-item, .rail-mixer) {
   min-height: 48px;
   font-size: var(--text-lg);
 }
@@ -448,6 +448,9 @@
   }
 
   :root[data-surface] .rail {
+    /* One row: the engines, then the mixer at its end. */
+    flex-direction: row;
+    gap: 4px;
     padding: 6px var(--space-2);
     overflow: auto hidden;
     border-right: 0;
@@ -460,15 +463,25 @@
 
   :root[data-surface] .rail-list {
     display: flex;
+    flex: 1 0 auto;
     flex-direction: row;
     gap: 4px;
+  }
+
+  /* Pinned at the row's end: the engines scroll under it on a narrow iPad, the mixer
+     stays one tap away. */
+  :root[data-surface] .rail-mixer {
+    position: sticky;
+    right: 0;
+    flex: none;
+    background: var(--surface-1);
   }
 
   :root[data-surface] .rail-list > li {
     flex: 1 0 auto;
   }
 
-  :root[data-surface] .rail-item {
+  :root[data-surface] :is(.rail-item, .rail-mixer) {
     justify-content: center;
     gap: 6px;
     width: auto;
@@ -477,7 +490,7 @@
   }
 
   /* The active marker moves from the rail's edge to under the engine. */
-  :root[data-surface] .rail-item[aria-current="true"]::before {
+  :root[data-surface] :is(.rail-item, .rail-mixer)[aria-current="true"]::before {
     inset: auto 10px -6px;
     width: auto;
     height: 3px;

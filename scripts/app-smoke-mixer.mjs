@@ -4,7 +4,7 @@
  * events), never the renderer's own state.
  *
  *   driveMixerOff(app, client)   drive phase, SC off:
- *     open        a real click on the header's Mixer button swaps the engine
+ *     open        a real click on the rail's Mixer item swaps the engine
  *                 panel for the mixer (seven strip rows in rail order, the two
  *                 returns, the master row, the macro bank); the rail shows no
  *                 current engine while it is open
@@ -166,7 +166,7 @@ export async function driveMixerOff(app, client) {
   const levelBefore = before.strips.fm.levelDb
 
   try {
-    // Open: the header's button swaps the panel for the mixer; the rail has no current engine.
+    // Open: the rail's Mixer item swaps the panel for the mixer; the rail has no current engine.
     await click(app, TOGGLE)
     const opened = await waitFor(
       app,
@@ -174,7 +174,9 @@ export async function driveMixerOff(app, client) {
         const mixer = ${MIXER}
         if (!mixer) return null
         return {
-          pressed: ${TOGGLE}?.getAttribute('aria-pressed'),
+          pressed: ${TOGGLE}?.getAttribute('aria-current'),
+          inRail: Boolean(${TOGGLE}?.closest('.rail')),
+          inHeader: Boolean(document.querySelector('.header .mixer-toggle')),
           panel: Boolean(document.querySelector('.engine-panel')),
           strips: [...mixer.querySelectorAll('.mixer-strip')].map((row) => row.dataset.engine),
           returns: [...mixer.querySelectorAll('.mixer-return')].map((row) => row.dataset.return),
@@ -185,8 +187,10 @@ export async function driveMixerOff(app, client) {
       })()`,
     )
     check(
-      'the header Mixer button swaps the engine panel for the mixer: seven strips in rail order, two returns, the master row, eight macro knobs, no current engine on the rail',
+      "the rail's Mixer item (none in the header) swaps the engine panel for the mixer and is the rail's current item: seven strips in rail order, two returns, the master row, eight macro knobs, no current engine on the rail",
       opened?.pressed === 'true' &&
+        opened.inRail &&
+        !opened.inHeader &&
         !opened.panel &&
         opened.strips.join() === 'subtractive,fm,wavetable,additive,sampler,granular,physical' &&
         opened.returns.join() === 'reverb,delay' &&

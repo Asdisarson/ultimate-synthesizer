@@ -109,7 +109,7 @@ The fixed processing after every strip and return: EQ, then compressor, then the
 _Avoid_: Master chain, master bus, mastering
 
 **Mixer view**:
-The screen that swaps in for the engine panel from the header's Mixer button: a Mix tab with every channel strip as a row, the returns and the master section under them, a Modulation tab, and the macro bank under both.
+The screen that swaps in for the engine panel from the rail's Mixer item: a Mix tab with every channel strip as a row, the returns and the master section under them, a Modulation tab, and the macro bank under both.
 _Avoid_: Mixer window, console
 
 **Modulation tab**:

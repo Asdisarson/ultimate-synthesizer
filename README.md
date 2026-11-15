@@ -16,7 +16,7 @@ the MCP boots its own headless SC session.
 |---|---|
 | `packages/sc-core` | The SC connection layer: sclang process supervision, OSC codec (hand-rolled), eval protocol, recording + WAV and spectral analysis, WS control protocol schemas. Also the engines (`src/engines/`): catalog, SynthDefs, the rack and its voice manager, sample import, and the store for engine state and presets |
 | `packages/mcp` | MCP server (stdio): the `sc_*`, `app_*` and `synth_*` tools (see MCP below) |
-| `packages/app` | Electron app, the instrument: a header (session and storage pills, the audio-output notice, Boot/Quit SC, Panic, master fader and meters, Code and Settings buttons), the engine rail, the engine panel (presets, knobs, envelope view, the macro row with the one-line effects row beside it), the mixer view (a Mixer button in the header swaps it in for the engine panel: a Mix tab of seven channel-strip rows, the two returns and the master section, a Modulation tab, and the macro bank under both), the performance strip, the display-only keyboard strip, a live scope slot on large windows, and the Code drawer (eval box and post window). The scope's label is the trace's true peak in whole dBFS, or "silent" once that rounds below −90 dBFS (`lib/scope-view.ts`, `scopeLabel`). A selected segment carries a 2 px accent underline, so its state doesn't rest on the fill's contrast alone (`styles/base.css`). Graphite dark with azure accents, system font, 1280×800 minimum. Main runs the WS control server the MCP connects to, and, for an iPad on a USB cable, the control surface's own server (README, Playing) |
+| `packages/app` | Electron app, the instrument: a header (session and storage pills, the audio-output notice, Boot/Quit SC, Panic, master fader and meters, Code and Settings buttons), the engine rail, the engine panel (presets, knobs, envelope view, the macro row with the one-line effects row beside it), the mixer view (the Mixer item on the rail swaps it in for the engine panel: a Mix tab of seven channel-strip rows, the two returns and the master section, a Modulation tab, and the macro bank under both), the performance strip, the display-only keyboard strip, a live scope slot on large windows, and the Code drawer (eval box and post window). The scope's label is the trace's true peak in whole dBFS, or "silent" once that rounds below −90 dBFS (`lib/scope-view.ts`, `scopeLabel`). A selected segment carries a 2 px accent underline, so its state doesn't rest on the fill's contrast alone (`styles/base.css`). Graphite dark with azure accents, system font, 1280×800 minimum. Main runs the WS control server the MCP connects to, and, for an iPad on a USB cable, the control surface's own server (README, Playing) |
 
 ## Requirements
 
@@ -176,7 +176,7 @@ labels each key with what your layout types there.
   and the Clock pill's dot flashes on each beat (frozen, in amber, when MIDI clock is lost).
   Nothing on it takes letters, so the keys keep playing with a panel open. Every change goes
   through main, like `synth_perform` and `synth_clock`, so the strip and the MCP mirror each other.
-- **The mixer view** (#96) swaps in for the engine panel from the header's **Mixer** button (the
+- **The mixer view** (#96) swaps in for the engine panel from the **Mixer** item at the foot of the rail (the
   rail shows no current engine while it is open; a rail click brings the panel back). Its Mix
   tab is one row per engine in rail order: the four insert slot chips, the Reverb and Delay
   sends, Pan, a level fader with its own stereo meter under it (post-fader, from the strip's
@@ -519,7 +519,7 @@ with the real, built MCP server (`scripts/app-smoke-mcp.mjs`).
 3. Click the Arp pill's label on the performance strip and hold `A D G` (C, E, G): the notes
    step up in turn on the clock, the Arp pill's dots follow, and the Clock pill's dot flashes on
    each beat. Let go and the arp stops; click the label again to turn it off.
-4. Click **Mixer** in the header. Put a chorus in the first engine's slot 1 (its chip, then the
+4. Click **Mixer** in the rail. Put a chorus in the first engine's slot 1 (its chip, then the
    editor's select) and play: the sound thickens; turn its Reverb send up and the tail follows.
    On the Modulation tab, assign LFO 1 to the engine's cutoff and hear it sweep; right-click
    macro knob M1 → *Learn MIDI* and turn a controller to bind it. Click the engine in the rail

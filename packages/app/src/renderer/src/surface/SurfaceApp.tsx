@@ -35,6 +35,8 @@ export function SurfaceApp() {
           engines={ENGINES}
           active={mixerOpen ? null : engineId}
           onSelect={selectEngine}
+          mixerOpen={mixerOpen}
+          onMixer={viewActions.toggleMixer}
         />
         <main className="panel-area">
           {mixerOpen ? <MixerView /> : <EnginePanel key={engineId} engine={getEngine(engineId)} />}

@@ -1,4 +1,3 @@
-import { MixerToggle } from '../components/Header.js'
 import { LogoMark, StopIcon } from '../components/icons.js'
 import { MasterSection } from '../components/MasterSection.js'
 import { StoragePill } from '../components/StoragePill.js'
@@ -7,8 +6,8 @@ import { selectApp, selectStorage } from '../state/instrument.js'
 import { usyn } from '../usyn-client.js'
 
 /**
- * The surface's header (#101): the mark, Stop all, the mixer toggle and the
- * master level. Boot/Quit, Code, Settings, the session pill and the SR/CPU
+ * The surface's header (#101): the mark, Stop all and the master level (the
+ * mixer is on the rail). Boot/Quit, Code, Settings, the session pill and the SR/CPU
  * readouts are the Mac's; when SuperCollider is off the header says where to
  * start it, since the iPad can't.
  */
@@ -46,7 +45,6 @@ export function SurfaceHeader() {
           <StopIcon />
           Stop all
         </button>
-        <MixerToggle />
         <span className="header-divider" aria-hidden="true" />
         <MasterSection
           db={uiState.masterVolumeDb}
