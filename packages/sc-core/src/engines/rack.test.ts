@@ -39,6 +39,7 @@ import {
   velocityToAmp,
 } from './rack.js'
 import type { SynthDefFailure } from './synthdefs.js'
+import { trackSource } from './track-source.js'
 
 /**
  * EngineRack against a FakePort: the slice of ScSession the rack drives, with
@@ -2832,5 +2833,151 @@ describe('EngineRack: MIDI learn (#93)', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('EngineRack: multitimbral play (#126)', () => {
+  const T = 1_700_000_000_000.5
+  const LAYOUT = { numOut: 2, numIn: 0 }
+  const busOf = (engine: EngineId) => engineBusFor(LAYOUT, ENGINE_IDS.indexOf(engine))
+  /** The engines a FakePort can play: it has no audio dir and installs nothing, so the ones that need neither a sample nor tables. */
+  const PLAYABLE = ENGINE_IDS.filter((id) => getEngine(id).needs.length === 0)
+  const bundledSpawns = (port: FakePort) =>
+    port.bundles.flatMap((bundle) => bundle.messages.filter((m) => m.address === '/s_new'))
+
+  it("a scheduled note sounds on the engine it names, in that engine's group and on its bus, while a live key plays the active engine", () => {
+    const { rack, port } = playing()
+    expect(rack.scheduleNoteOn('fm', 60, 100, trackSource('fm'), T)).toBe(1000)
+    rack.noteOn(48, 100, 'kbd')
+    const { rack: twin, port: twinPort } = playing()
+    twin.select('fm')
+    twin.noteOn(60, 100, 'twin')
+    const live = twinPort.spawns()[0]
+    if (!live) throw new Error('the twin rack spawned nothing')
+    expect(live.target).toBe(GROUP.fm)
+    expect(live.params.out).toBe(busOf('fm'))
+    // The track's voice is the very voice a live key on that engine would start.
+    expect(port.bundles).toEqual([
+      {
+        timetag: ntpTimetag(T),
+        messages: [sNewMessage(live.def, 1000, live.addAction, live.target, live.params)],
+      },
+    ])
+    expect(port.spawns()).toMatchObject([
+      { def: 'usyn-subtractive', nodeId: 1001, target: GROUP.subtractive },
+    ])
+    expect(port.spawns()[0]?.params.out).toBe(busOf('subtractive'))
+    expect(rack.snapshot().activeEngine).toBe('subtractive')
+    expect(rack.snapshot().voices).toEqual([
+      { engine: 'subtractive', nodeId: 1001, source: 'kbd', note: 48, state: 'held' },
+      { engine: 'fm', nodeId: 1000, source: trackSource('fm'), note: 60, state: 'pending' },
+    ])
+  })
+
+  it('every track sounds at once, each under its own source and in its own group', () => {
+    const { rack, port } = playing()
+    for (const engine of PLAYABLE) rack.scheduleNoteOn(engine, 60, 100, trackSource(engine), T)
+    expect(bundledSpawns(port).map((m) => m.args[3])).toEqual(
+      PLAYABLE.map((engine) => GROUP[engine]),
+    )
+    expect(rack.snapshot().voices.map((voice) => [voice.engine, voice.source])).toEqual(
+      PLAYABLE.map((engine) => [engine, trackSource(engine)]),
+    )
+  })
+
+  it("a key-up on the active engine never cuts the track's note there, even on the same pitch", () => {
+    const { rack, port } = playing()
+    rack.select('fm')
+    rack.scheduleNoteOn('fm', 60, 100, trackSource('fm'), T)
+    port.startNode(1000)
+    rack.noteOn(60, 100, 'kbd')
+    rack.noteOff(60, 'kbd')
+    expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1001, params: RELEASE }])
+    rack.noteOn(62, 100, 'kbd')
+    rack.releaseSource('kbd')
+    expect(voiceStates(rack)).toEqual([
+      ['fm', 1000, 'held'],
+      ['fm', 1001, 'released'],
+      ['fm', 1002, 'released'],
+    ])
+  })
+
+  it("a key-up on the active engine never cuts another engine's scheduled note", () => {
+    const { rack, port } = playing()
+    rack.scheduleNoteOn('fm', 60, 100, trackSource('fm'), T)
+    port.startNode(1000)
+    rack.noteOn(60, 100, 'kbd')
+    rack.noteOff(60, 'kbd')
+    expect(voiceStates(rack)).toEqual([
+      ['subtractive', 1001, 'released'],
+      ['fm', 1000, 'held'],
+    ])
+    rack.scheduleNoteOff('fm', 60, trackSource('fm'), T + 100)
+    expect(voiceStates(rack)).toEqual([
+      ['subtractive', 1001, 'released'],
+      ['fm', 1000, 'released'],
+    ])
+  })
+
+  it("sustain stays per source: a key's pedal holds the key, never a track's step", () => {
+    const { rack, port } = playing()
+    rack.sustain(true, 'midi')
+    rack.noteOn(48, 100, 'midi')
+    rack.scheduleNoteOn('fm', 60, 100, trackSource('fm'), T)
+    rack.noteOff(48, 'midi')
+    rack.scheduleNoteOff('fm', 60, trackSource('fm'), T + 100)
+    expect(voiceStates(rack)).toEqual([
+      ['subtractive', 1000, 'sustained'],
+      ['fm', 1001, 'released'],
+    ])
+    expect(port.bundles.at(-1)).toEqual({
+      timetag: ntpTimetag(T + 100),
+      messages: [nSetMessage(1001, RELEASE)],
+    })
+    expect(rack.snapshot().sustain).toBe(true)
+  })
+
+  it("refuses a note, a release or a pedal sent as a track's source, and plays nothing", async () => {
+    const { rack, port } = playing()
+    const source = trackSource('subtractive')
+    const refused = /reserved for the sequencer's tracks/
+    await expect(rack.execute({ op: 'noteOn', note: 60, velocity: 100, source })).rejects.toThrow(
+      refused,
+    )
+    await expect(rack.execute({ op: 'noteOff', note: 60, source })).rejects.toThrow(refused)
+    await expect(rack.execute({ op: 'releaseSource', source })).rejects.toThrow(refused)
+    await expect(rack.execute({ op: 'sustain', on: true, source })).rejects.toThrow(refused)
+    expect(port.sent).toEqual([])
+    expect(port.bundles).toEqual([])
+    expect(rack.snapshot().voices).toEqual([])
+    expect(rack.snapshot().sustain).toBe(false)
+  })
+
+  it("a track's source plays its own engine only", () => {
+    const { rack, port } = playing()
+    expect(() => rack.scheduleNoteOn('fm', 60, 100, trackSource('subtractive'), T)).toThrow(
+      /track:subtractive.*'fm'/,
+    )
+    expect(() => rack.scheduleNoteOff('fm', 60, trackSource('subtractive'), T)).toThrow(
+      /track:subtractive.*'fm'/,
+    )
+    expect(port.bundles).toEqual([])
+    expect(rack.snapshot().voices).toEqual([])
+  })
+
+  it("the wheels are the active engine's: a voice on another engine starts unbent, with the mod wheel down", () => {
+    const { rack, port } = playing()
+    rack.bend(0.5)
+    rack.mod(0.75)
+    rack.scheduleNoteOn('fm', 60, 100, trackSource('fm'), T)
+    rack.scheduleNoteOn('subtractive', 60, 100, trackSource('subtractive'), T)
+    const wheels = bundledSpawns(port).map((m) => {
+      return { bend: m.args[m.args.indexOf('bend') + 1], mod: m.args[m.args.indexOf('mod') + 1] }
+    })
+    expect(wheels).toEqual([
+      { bend: 0, mod: 0 },
+      // A track on the active engine shares the engine with the hands, wheels and all (74.15).
+      { bend: 0.5, mod: 0.75 },
+    ])
   })
 })

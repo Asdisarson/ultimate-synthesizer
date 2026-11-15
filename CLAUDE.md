@@ -177,6 +177,12 @@ Where things are:
   the voices whose queued `/s_new` it drops (`VoiceManager.cmdPeriod`, `dropUnstarted`).
 - **`arp` is the arp's own source** (`ARP_SOURCE`): its step voices belong to it, so a key-up
   never cuts a step. No input may send notes as `arp`.
+- **Each track has a source of its own** (`trackSource(engine)`, `engines/track-source.ts`, #126):
+  the whole `track:` prefix is reserved, so no input may send notes or a pedal as one, and a
+  track's source plays its own engine only. A scheduled note sounds on the engine it names,
+  active or not; live keys and a track share an engine as two sources (74.15). No pedal holds a
+  step (`VoiceManager`), and the wheels are the active engine's: a voice on any other engine
+  starts with `bend` and `mod` at 0.
 - **The clock's beat events stay in the app** (`BROADCAST_KINDS`, `main/control-server.ts`): the
   MCP reads the clock with `synth_clock`, never a per-beat stream.
 - **Never multiply GrainBuf's rate by `BufRateScale`**: GrainBuf already applies the

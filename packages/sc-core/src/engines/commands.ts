@@ -6,6 +6,7 @@ import {
   MIDI_CHANNEL_MAX,
   MIDI_CHANNEL_MIN,
 } from './mix/midi-learn.js'
+import { isTrackSource, TRACK_SOURCE_PREFIX } from './track-source.js'
 
 /**
  * The engine command schema — every engine op the renderer (IPC `sc:engine`),
@@ -34,7 +35,9 @@ export const ARP_SOURCE = 'arp'
 /**
  * Who holds the note (`typing`, `midi:<port>`, `mcp`…), so one input can be
  * released alone. Never ARP_SOURCE: no input may play, hold a pedal or release
- * notes as the arp (the rack's arp reaches its voices past this schema).
+ * notes as the arp (the rack's arp reaches its voices past this schema). Never
+ * a track's source either (#126, track-source.ts): the sequencer's scheduled
+ * notes reach the rack past this schema too.
  */
 const source = z
   .string()
@@ -42,6 +45,9 @@ const source = z
   .max(64)
   .refine((value) => value !== ARP_SOURCE, {
     message: `source '${ARP_SOURCE}' is reserved for the arp's own step voices`,
+  })
+  .refine((value) => !isTrackSource(value), {
+    message: `sources under '${TRACK_SOURCE_PREFIX}' are reserved for the sequencer's tracks`,
   })
 /** A bare param id — the `engine.param` namespacing is resolved before a command is built. */
 const paramId = z.string().regex(/^[a-z][A-Za-z0-9]*$/)

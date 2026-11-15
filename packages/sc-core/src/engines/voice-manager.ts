@@ -1,5 +1,6 @@
 import { createVoiceNodeIdAllocator } from '../server/allocators.js'
 import type { VoiceMode } from './perform/voice-mode.js'
+import { isTrackSource } from './track-source.js'
 
 /**
  * `/n_set gate 0`: the envelope's own release — even one sent before the
@@ -138,7 +139,9 @@ interface HeldKey {
  * puts its own pedal down and up, and a note-off sustains while ANY pedal is
  * down — so a MIDI pedal-up never lifts a pedal the MCP put down. Sustained
  * voices are released when the last pedal comes up. A `sustain` without a
- * source works the one default pedal (DEFAULT_PEDAL_SOURCE).
+ * source works the one default pedal (DEFAULT_PEDAL_SOURCE). No pedal holds a
+ * track's step (#126): a track's note-off releases at its gate, as written,
+ * whatever pedal is down, and pedal-up leaves a step still sounding alone.
  *
  * Voice modes (#49): `poly` is all of the above. `mono` and `legato` play one
  * voice per engine from a stack of the keys physically held, across every
@@ -279,7 +282,7 @@ export class VoiceManager {
     const voices = (this.#owned.get(ownerKey(source, note)) ?? []).filter(
       (voice) => voice.state === 'held' || voice.state === 'pending',
     )
-    if (this.#pedals.size > 0) {
+    if (this.#pedalHolds(source)) {
       for (const voice of voices) voice.state = 'sustained'
       return []
     }
@@ -289,6 +292,11 @@ export class VoiceManager {
   /** Whether any source's pedal is down. */
   get sustained(): boolean {
     return this.#pedals.size > 0
+  }
+
+  /** Whether a pedal keeps a note of `source` after its note-off: any pedal down, but never a track's step (#126). */
+  #pedalHolds(source: string): boolean {
+    return this.#pedals.size > 0 && !isTrackSource(source)
   }
 
   /** `source`'s pedal down or up; sustained voices are released once no pedal is down. */
@@ -468,7 +476,7 @@ export class VoiceManager {
     if (top) return this.#play(top.source, top.key, top.note, top.velocity, at)
     const sounding = this.#sounding
     if (!sounding || !isKeyed(sounding)) return []
-    if (!force && this.#pedals.size > 0) {
+    if (!force && this.#pedalHolds(sounding.source)) {
       sounding.state = 'sustained'
       return []
     }
