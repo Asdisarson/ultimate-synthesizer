@@ -180,7 +180,8 @@ Where things are:
 - **The clock's beat events stay in the app** (`BROADCAST_KINDS`, `main/control-server.ts`): the
   MCP reads the clock with `synth_clock`, never a per-beat stream.
 - **Never multiply GrainBuf's rate by `BufRateScale`**: GrainBuf already applies the
-  buffer's sample rate (the #2 table was wrong; `defs/granular.ts`). PlayBuf does need it.
+  buffer's sample rate (the #2 table was wrong; `defs/granular.ts`). PlayBuf does need it, and so
+  does the sampler's own reader (a `Phasor` into `BufRd`, `defs/sampler.ts`).
 - **The control surface reaches parameters only, through `surface-policy.ts`.** A new IPC
   channel, engine op, preset action or event kind gets a row there (the typecheck fails
   without one): `refused` or `mac` unless the user decided otherwise. Never `eval`, the post

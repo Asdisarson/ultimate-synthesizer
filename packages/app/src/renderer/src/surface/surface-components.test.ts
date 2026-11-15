@@ -357,14 +357,100 @@ describe('the preset bar', () => {
   })
 })
 
+/** The sampler's Start and End markers with spies for their drags. */
+function samplerMarkers(values: { start: number; end: number }) {
+  const engine = getEngine('sampler')
+  return (['start', 'end'] as const).map((id) => ({
+    param: engine.params.find((param) => param.id === id) as ParamDef,
+    value: values[id],
+    onDrag: vi.fn<(value: number) => void>(),
+    onRelease: vi.fn<() => void>(),
+  }))
+}
+
+/** A touch on the overview at `x` of its 400 px (happy-dom lays nothing out, so the box is given). */
+function touch(plot: Element, type: string, x: number, y = 50): void {
+  const event = new Event(type, { bubbles: true, cancelable: true })
+  Object.assign(event, {
+    pointerId: 7,
+    pointerType: 'touch',
+    button: 0,
+    buttons: type === 'pointerup' ? 0 : 1,
+    clientX: x,
+    clientY: y,
+    ctrlKey: false,
+  })
+  act(() => {
+    plot.dispatchEvent(event)
+  })
+}
+
+describe('the sample overview under a finger (#114)', () => {
+  function overview(values = { start: 0.1, end: 0.9 }, loop = false) {
+    const markers = samplerMarkers(values)
+    act(() => {
+      root.render(createElement(SampleDropZone, { engine: getEngine('sampler'), markers, loop }))
+    })
+    const plot = host.querySelector('.sample-plot') as HTMLElement
+    plot.getBoundingClientRect = () => ({ left: 0, width: 400, top: 0, height: 100 }) as DOMRect
+    plot.setPointerCapture = () => {}
+    return { markers, plot }
+  }
+
+  it('shows Start and End, and tints the stretch between them only while Loop is on', () => {
+    overview({ start: 0.25, end: 0.75 }, false)
+    const flags = [...host.querySelectorAll('.sample-marker-label')].map((el) => el.textContent)
+    expect(flags).toEqual(['Start', 'End'])
+    expect(host.querySelector('.sample-loop')).toBeNull()
+    overview({ start: 0.25, end: 0.75 }, true)
+    const loop = host.querySelector('.sample-loop') as HTMLElement
+    expect(loop.style.left).toBe('25%')
+    expect(loop.style.width).toBe('50%')
+  })
+
+  it('a tap moves nothing', () => {
+    const { markers, plot } = overview()
+    touch(plot, 'pointerdown', 200)
+    touch(plot, 'pointerup', 200)
+    for (const marker of markers) {
+      expect(marker.onDrag).not.toHaveBeenCalled()
+      expect(marker.onRelease).not.toHaveBeenCalled()
+    }
+  })
+
+  it('a finger that slides sideways takes the nearest marker, which then follows it; lifting releases once', () => {
+    const { markers, plot } = overview()
+    const [start, end] = markers
+    touch(plot, 'pointerdown', 80) // 20% across: nearer Start (10%) than End (90%)
+    touch(plot, 'pointermove', 84) // within the slop: still nothing
+    expect(start?.onDrag).not.toHaveBeenCalled()
+    touch(plot, 'pointermove', 160) // 40% across
+    expect(start?.onDrag).toHaveBeenLastCalledWith(0.4)
+    expect(end?.onDrag).not.toHaveBeenCalled()
+    touch(plot, 'pointerup', 160)
+    expect(start?.onRelease).toHaveBeenCalledTimes(1)
+    expect(end?.onRelease).not.toHaveBeenCalled()
+  })
+
+  it('End follows a finger that starts nearer it, and never passes Start', () => {
+    const { markers, plot } = overview()
+    const [start, end] = markers
+    touch(plot, 'pointerdown', 340) // 85% across: End's
+    touch(plot, 'pointermove', 20) // dragged far left of Start (10%)
+    expect(end?.onDrag).toHaveBeenLastCalledWith(0.11)
+    expect(start?.onDrag).not.toHaveBeenCalled()
+    touch(plot, 'pointercancel', 20) // the browser took the touch
+    expect(end?.onRelease).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('the sample module', () => {
   it('only shows the sample: no Load sample, no built-in, no drop cue, and a drop is not taken', () => {
     act(() => {
       root.render(
         createElement(SampleDropZone, {
           engine: getEngine('sampler'),
-          marker: 'Start',
-          markerAt: 0,
+          markers: samplerMarkers({ start: 0, end: 1 }),
         }),
       )
     })

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { waveFraction, waveformPath } from './waveform.js'
+import { boundMarker, nearestMarker, waveFraction, waveformPath } from './waveform.js'
 
 /** Every "x y" pair in a path, in order. */
 function points(path: string): Array<[number, number]> {
@@ -67,5 +67,34 @@ describe('waveFraction', () => {
   it('is 0 for an overview with no width, or a pointer that is no number', () => {
     expect(waveFraction(300, 100, 0)).toBe(0)
     expect(waveFraction(Number.NaN, 100, 400)).toBe(0)
+  })
+})
+
+describe('nearestMarker', () => {
+  it('is the marker closest to the press', () => {
+    expect(nearestMarker([0.2, 0.8], 0.3)).toBe(0)
+    expect(nearestMarker([0.2, 0.8], 0.7)).toBe(1)
+    expect(nearestMarker([0.4], 0.99)).toBe(0)
+  })
+
+  it('half-way between two, takes the one the press is on the outside of, else the first', () => {
+    expect(nearestMarker([0, 1], 0.5)).toBe(0)
+    // Two markers on one spot: left of them is the first's, right of them the second's.
+    expect(nearestMarker([0.5, 0.5], 0.4)).toBe(0)
+    expect(nearestMarker([0.5, 0.5], 0.6)).toBe(1)
+  })
+})
+
+describe('boundMarker', () => {
+  it('keeps the first marker a gap before the second, and the second a gap after the first', () => {
+    expect(boundMarker(0, 0.9, [0.2, 0.5], 0.01)).toBeCloseTo(0.49)
+    expect(boundMarker(1, 0.1, [0.2, 0.5], 0.01)).toBeCloseTo(0.21)
+    expect(boundMarker(0, 0.3, [0.2, 0.5], 0.01)).toBe(0.3)
+    expect(boundMarker(1, 0.7, [0.2, 0.5], 0.01)).toBe(0.7)
+  })
+
+  it('leaves a lone marker free across the whole overview', () => {
+    expect(boundMarker(0, 0.97, [0.3], 0.01)).toBe(0.97)
+    expect(boundMarker(0, 0, [0.3], 0.01)).toBe(0)
   })
 })

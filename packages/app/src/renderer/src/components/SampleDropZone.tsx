@@ -1,8 +1,8 @@
 /**
  * The sample module of the sampler and granular panels (#31): the sample the
- * engine plays — its overview with the start (sampler) or grain position
- * (granular) marked and draggable (SampleWave), its name and facts — and the
- * ways to load another: drop
+ * engine plays — its overview with the start and end (sampler) or grain
+ * position (granular) marked and draggable (SampleWave), its name and facts —
+ * and the ways to load another: drop
  * a sound file anywhere on the module, or Load sample… (main's own file
  * dialog), or go back to the built-in sample.
  *
@@ -14,7 +14,7 @@
  * header — before anything is copied or scsynth reads it. A drop anywhere
  * else in the window does nothing (drop-guard.ts).
  *
- * On the control surface (#110) the marker drags as on the Mac, and the rest
+ * On the control surface (#110) the markers drag as on the Mac, and the rest
  * only shows: the sample's name and facts. Loading — a file dialog, a drop, the built-in — is the Mac's (a path
  * on the Mac), so there are no actions, no drop cue and no drop handlers.
  */
@@ -31,22 +31,21 @@ import {
 import { isSurface } from '../lib/surface-mode.js'
 import { useInstrument } from '../state/app-stores.js'
 import { usyn } from '../usyn-client.js'
-import { type MarkerEdit, SampleWave } from './SampleWave.js'
+import { SampleWave, type WaveMarker } from './SampleWave.js'
 
 /** A drag that carries files (not text or a link from a page). */
 const carriesFiles = (event: DragEvent): boolean => event.dataTransfer.types.includes('Files')
 
 export function SampleDropZone({
   engine,
-  marker,
-  markerAt,
-  markerEdit,
+  markers,
+  loop,
 }: {
   engine: EngineDef
-  marker: string
-  markerAt: number
-  /** Drags the marker's param (#114); without it the overview only shows. */
-  markerEdit?: MarkerEdit
+  /** The overview's markers (#114): the sampler's Start and End, or the granular Position. */
+  markers: readonly WaveMarker[]
+  /** The sampler's Loop: whether the stretch between Start and End repeats. */
+  loop?: boolean
 }) {
   const surface = isSurface()
   const sessionState = useInstrument((state) => state.app.sessionState)
@@ -140,13 +139,7 @@ export function SampleDropZone({
     >
       <h3 className="module-title">Sample</h3>
       <div className="sample-body">
-        <SampleWave
-          peaks={view.peaks}
-          marker={marker}
-          value={markerAt}
-          name={view.name}
-          edit={markerEdit}
-        >
+        <SampleWave peaks={view.peaks} markers={markers} loop={loop} name={view.name}>
           {dragOver && !surface && <span className="sample-drop-cue">Drop to load</span>}
           {message && (
             <span

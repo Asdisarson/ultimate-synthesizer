@@ -40,7 +40,7 @@ import { EffectsRow } from './mixer/EffectsRow.js'
 import { ParamControl } from './ParamControl.js'
 import { type PresetActions, PresetBar } from './PresetBar.js'
 import { SampleDropZone } from './SampleDropZone.js'
-import type { MarkerEdit } from './SampleWave.js'
+import type { WaveMarker } from './SampleWave.js'
 import { useDismissLayer } from './use-dismiss-layer.js'
 
 /** A module's horizontal chrome (padding + border) and the widest gap — for the width cap. */
@@ -55,6 +55,10 @@ function sendLearn(cmd: EngineCommandInput): void {
     console.error(`[usyn] MIDI learn: ${cmd.op} failed: ${reason}`)
   })
 }
+
+/** The params the sample overview marks, in order across it. */
+const SAMPLER_MARKERS = ['start', 'end'] as const
+const GRANULAR_MARKERS = ['position'] as const
 
 /** Memoized: the app re-rendering (a volume change, a settings read) leaves the panel be. */
 export const EnginePanel = memo(function EnginePanel({ engine }: { engine: EngineDef }) {
@@ -99,17 +103,25 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
     }
   }, [engine])
 
-  // The sample overview's marker drags its param, held like the knob (#114).
-  const markerParam = engine.id === 'granular' ? 'position' : 'start'
-  const markerEdit = useMemo<MarkerEdit | undefined>(() => {
-    const param = engine.params.find((candidate) => candidate.id === markerParam)
-    if (!param) return undefined
-    return {
-      param,
-      onDrag: (value) => paramEditor.drag(engine.id, markerParam, value),
-      onRelease: () => paramEditor.release(engine.id, markerParam),
-    }
-  }, [engine, markerParam])
+  // The sample overview's markers drag their params, held like the knobs (#114): the
+  // sampler's Start and End, the granular Position.
+  const markerIds = engine.id === 'granular' ? GRANULAR_MARKERS : SAMPLER_MARKERS
+  const markerParams = useMemo(
+    () =>
+      markerIds.flatMap((id) => {
+        const param = engine.params.find((candidate) => candidate.id === id)
+        return param
+          ? [
+              {
+                param,
+                onDrag: (value: number) => paramEditor.drag(engine.id, id, value),
+                onRelease: () => paramEditor.release(engine.id, id),
+              },
+            ]
+          : []
+      }),
+    [engine, markerIds],
+  )
 
   const macroTarget = engine.macro.target
   const modFor = (param: ParamDef) =>
@@ -162,9 +174,10 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
       {layout.hasSample && (
         <SampleDropZone
           engine={engine}
-          marker={engine.id === 'granular' ? 'Position' : 'Start'}
-          markerAt={values[markerParam] ?? 0}
-          markerEdit={markerEdit}
+          markers={markerParams.map(
+            (marker): WaveMarker => ({ ...marker, value: paramValue(marker.param) }),
+          )}
+          loop={engine.id === 'sampler' ? (values.loop ?? 0) >= 0.5 : undefined}
         />
       )}
 

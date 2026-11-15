@@ -1,22 +1,28 @@
 /**
- * The sample overview's marker under a real mouse (#114), SC off. On the Sampler
- * (Start) and on Granular (Position):
+ * The sample overview's markers under a real mouse (#114), SC off.
  *
- *   a press at 50% of the overview   the param is 0.5 in main and the marker is
- *                                    under the pointer
- *   dragged on to 80%                the param is 0.8; after the button is up a
- *                                    further move changes nothing
- *   a double-click on the overview   opens it over the whole window with the
- *                                    marker's name and the sample's, and leaves
- *                                    the marker where it was; a press there
- *                                    still moves the marker; Escape puts it back
- *   focus                            stays where it was
+ * On the Sampler, Start and End:
+ *   a press at 30% of the overview   takes Start (the nearer): 0.3 in main, the
+ *                                    marker under the pointer; dragged to 45% it
+ *                                    is 0.45; after the button is up a further
+ *                                    move changes nothing
+ *   a press at 85%                   takes End: 0.85; dragged left past Start it
+ *                                    stops just after it (0.46)
+ *   Loop on                          the stretch between the two is tinted
+ *   a double-click on the overview   opens it over the whole window with Start,
+ *                                    End, Loop and the sample named, and leaves
+ *                                    both markers where they were; a press there
+ *                                    still moves one; Escape puts it back
  *
- * Values are read from main (`sc:getSnapshot`), positions from the page.
+ * On Granular, Position: a press at 50% is 0.5, dragged to 80% it is 0.8, and
+ * the same double-click.
+ *
+ * Focus stays where it was throughout. Values are read from main
+ * (`sc:getSnapshot`), positions from the page.
  */
 
 const SETTLE = 'await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))'
-/** How far the marker may sit from the pointer: the param's step, in px. */
+/** How far a marker may sit from the pointer: the param's step, in px. */
 const FOLLOW_PX = 2
 
 const selectEngine = (app, label) =>
@@ -27,18 +33,25 @@ const selectEngine = (app, label) =>
     ${SETTLE}
   })()`)
 
-const read = (app, engine, param) =>
+const read = (app, engine) =>
   app.eval(`(async () => {
     ${SETTLE}
     const snapshot = await window.usyn.invoke('sc:getSnapshot')
-    const plot = document.querySelector('.sample-wave:not([aria-hidden]) .sample-plot')?.getBoundingClientRect()
-    const marker = document.querySelector('.sample-wave:not([aria-hidden]) .sample-marker')?.getBoundingClientRect()
+    const wave = document.querySelector('.sample-wave:not([aria-hidden])')
+    const plot = wave?.querySelector('.sample-plot')?.getBoundingClientRect()
     const large = document.querySelector('.sample-wave[data-large]')
     const box = large?.getBoundingClientRect()
+    const loop = wave?.querySelector('.sample-loop')?.getBoundingClientRect()
     return {
-      value: snapshot.engine.params.${engine}.${param},
+      params: snapshot.engine.params.${engine},
       plot: plot ? { x: plot.x, y: plot.y, width: plot.width, height: plot.height } : null,
-      markerX: marker ? marker.x : null,
+      markers: Object.fromEntries(
+        [...(wave?.querySelectorAll('.sample-marker') ?? [])].map((el) => [
+          el.dataset.marker,
+          el.getBoundingClientRect().x,
+        ]),
+      ),
+      loop: loop ? { x: loop.x, width: loop.width } : null,
       large: large
         ? {
             covers: box.width >= innerWidth - 1 && box.height >= innerHeight - 1,
@@ -65,76 +78,152 @@ export async function driveWave(app) {
     y: plot.y + plot.height * 0.7,
   })
   const close = (a, b, by = 0.011) => Math.abs(a - b) <= by
+  const under = (state, id, point) => Math.abs(state.markers[id] - point.x) <= FOLLOW_PX
+  const doubleClick = async (where) => {
+    for (const clickCount of [1, 2]) {
+      await press(where, clickCount)
+      await release(where, clickCount)
+    }
+  }
+  /** Press at `from`, read, drag to `to` in two moves, read, release. */
+  const dragMarker = async (engine, plot, from, to) => {
+    await press(at(plot, from))
+    const pressed = await read(app, engine)
+    await move(at(plot, (from + to) / 2), 1)
+    await move(at(plot, to), 1)
+    const dragged = await read(app, engine)
+    await release(at(plot, to))
+    return { pressed, dragged }
+  }
+  const focuses = []
 
   try {
-    for (const { label, engine, param, name } of [
-      { label: 'Sampler', engine: 'sampler', param: 'start', name: 'Start' },
-      { label: 'Granular', engine: 'granular', param: 'position', name: 'Position' },
-    ]) {
-      await selectEngine(app, label)
-      const start = await read(app, engine, param)
-      if (!start.plot) {
-        check(`${label}: the overview is shown`, false, JSON.stringify(start))
-        continue
-      }
-      const half = at(start.plot, 0.5)
-      await press(half)
-      const pressed = await read(app, engine, param)
-      const most = at(start.plot, 0.8)
-      await move(at(start.plot, 0.65), 1)
-      await move(most, 1)
-      const dragged = await read(app, engine, param)
-      await release(most)
-      await move(at(start.plot, 0.2), 0)
-      const after = await read(app, engine, param)
+    // ---- The Sampler: Start and End ----
+    await selectEngine(app, 'Sampler')
+    const start = await read(app, 'sampler')
+    focuses.push(start.focus)
+    if (!start.plot) {
+      check('Sampler: the overview is shown', false, JSON.stringify(start))
+    } else {
+      const plot = start.plot
+      const first = await dragMarker('sampler', plot, 0.3, 0.45)
+      await move(at(plot, 0.1), 0)
+      const afterUp = await read(app, 'sampler')
       check(
-        `${label}: a press at 50% of the overview puts ${name} at 0.5 in main and the marker under the pointer; dragged to 80% it is 0.8; after the button is up a move changes nothing`,
-        close(pressed.value, 0.5) &&
-          Math.abs(pressed.markerX - half.x) <= FOLLOW_PX &&
-          close(dragged.value, 0.8) &&
-          Math.abs(dragged.markerX - most.x) <= FOLLOW_PX &&
-          after.value === dragged.value,
-        `${start.value} → ${pressed.value} → ${dragged.value} → ${after.value}; marker ${pressed.markerX} at pointer ${half.x}, ${dragged.markerX} at ${most.x}`,
+        'Sampler: a press at 30% takes Start: 0.3 in main, its marker under the pointer, End untouched; dragged to 45% it is 0.45; after the button is up a move changes nothing',
+        close(first.pressed.params.start, 0.3) &&
+          under(first.pressed, 'start', at(plot, 0.3)) &&
+          first.pressed.params.end === 1 &&
+          close(first.dragged.params.start, 0.45) &&
+          under(first.dragged, 'start', at(plot, 0.45)) &&
+          afterUp.params.start === first.dragged.params.start,
+        JSON.stringify(
+          [first.pressed.params, first.dragged.params, afterUp.params].map((p) => [p.start, p.end]),
+        ),
       )
 
-      // A double-click opens the overview over the whole window; a press there still moves the marker.
-      const where = at(start.plot, 0.3)
-      for (const clickCount of [1, 2]) {
-        await press(where, clickCount)
-        await release(where, clickCount)
-      }
-      const opened = await read(app, engine, param)
-      if (label === 'Sampler') await app.screenshot('.run/screens/app-smoke-wave-large.png')
+      const second = await dragMarker('sampler', plot, 0.85, 0.2)
+      const startNow = second.dragged.params.start
+      check(
+        'Sampler: a press at 85% takes End: 0.85, Start untouched; dragged left past Start it stops just after it',
+        close(second.pressed.params.end, 0.85) &&
+          under(second.pressed, 'end', at(plot, 0.85)) &&
+          second.pressed.params.start === afterUp.params.start &&
+          close(second.dragged.params.end, startNow + 0.01, 0.002) &&
+          second.dragged.params.end > startNow,
+        JSON.stringify([second.pressed.params, second.dragged.params].map((p) => [p.start, p.end])),
+      )
+
+      // End back out to 80%, then Loop: the stretch between the two is tinted.
+      await dragMarker('sampler', plot, 0.47, 0.8)
+      const unlooped = await read(app, 'sampler')
+      await app.eval(
+        `window.usyn.invoke('sc:engine', { op: 'setParams', engine: 'sampler', params: { loop: 1 } })`,
+      )
+      const looped = await read(app, 'sampler')
+      check(
+        'Sampler: with Loop off nothing is tinted; with Loop on the stretch from Start to End is',
+        unlooped.loop === null &&
+          looped.loop !== null &&
+          Math.abs(looped.loop.x - looped.markers.start) <= FOLLOW_PX &&
+          Math.abs(looped.loop.x + looped.loop.width - looped.markers.end) <= FOLLOW_PX &&
+          looped.loop.width > 10,
+        JSON.stringify({ unlooped: unlooped.loop, looped: looped.loop, markers: looped.markers }),
+      )
+
+      await doubleClick(at(plot, 0.6))
+      const opened = await read(app, 'sampler')
+      await app.screenshot('.run/screens/app-smoke-wave-large.png')
       const inLarge = opened.plot ? at(opened.plot, 0.6) : null
       if (inLarge) {
         await press(inLarge)
         await release(inLarge)
       }
-      const moved = await read(app, engine, param)
+      const moved = await read(app, 'sampler')
       await app.key('Escape')
-      const closed = await read(app, engine, param)
+      const closed = await read(app, 'sampler')
       check(
-        `${label}: a double-click opens the overview over the whole window, naming ${name} and the sample, its place in the module held, and leaves ${name} at 0.8; a press at 60% there puts ${name} at 0.6; Escape puts it back`,
+        'Sampler: a double-click opens the overview over the whole window, naming Start, End, Loop and the sample, its place in the module held, and leaves both markers where they were; a press at 60% there moves Start, the nearer, to 0.6 and leaves End; Escape puts it back',
         opened.large?.covers &&
-          opened.value === after.value &&
-          opened.large.readout.join() === `${name},Sample` &&
+          opened.large.readout.join() === 'Start,End,Loop,Sample' &&
           opened.large.holders === 2 &&
-          close(moved.value, 0.6) &&
-          Math.abs(moved.markerX - inLarge.x) <= FOLLOW_PX &&
+          opened.params.start === looped.params.start &&
+          opened.params.end === looped.params.end &&
+          close(moved.params.start, 0.6) &&
+          moved.params.end === looped.params.end &&
           closed.large === null,
         JSON.stringify({
           opened: opened.large,
-          kept: opened.value,
-          moved: moved.value,
+          kept: [opened.params.start, opened.params.end],
+          moved: [moved.params.start, moved.params.end],
           closed: closed.large,
         }),
       )
-      check(
-        `${label}: the overview never takes focus`,
-        [pressed, dragged, opened, moved, closed].every((state) => state.focus === start.focus),
-        JSON.stringify([start.focus, pressed.focus, opened.focus, closed.focus]),
+      focuses.push(
+        first.pressed.focus,
+        second.dragged.focus,
+        opened.focus,
+        moved.focus,
+        closed.focus,
       )
     }
+
+    // ---- Granular: Position ----
+    await selectEngine(app, 'Granular')
+    const grain = await read(app, 'granular')
+    if (!grain.plot) {
+      check('Granular: the overview is shown', false, JSON.stringify(grain))
+    } else {
+      const plot = grain.plot
+      const drag = await dragMarker('granular', plot, 0.5, 0.8)
+      await doubleClick(at(plot, 0.3))
+      const opened = await read(app, 'granular')
+      await app.key('Escape')
+      const closed = await read(app, 'granular')
+      check(
+        'Granular: a press at 50% puts Position at 0.5 with its marker under the pointer; dragged to 80% it is 0.8; a double-click opens the overview large, naming Position and the sample, and leaves it at 0.8; Escape puts it back',
+        close(drag.pressed.params.position, 0.5) &&
+          under(drag.pressed, 'position', at(plot, 0.5)) &&
+          close(drag.dragged.params.position, 0.8) &&
+          opened.large?.covers &&
+          opened.large.readout.join() === 'Position,Sample' &&
+          opened.params.position === drag.dragged.params.position &&
+          closed.large === null,
+        JSON.stringify({
+          pressed: drag.pressed.params.position,
+          dragged: drag.dragged.params.position,
+          opened: opened.large,
+          kept: opened.params.position,
+        }),
+      )
+      focuses.push(drag.pressed.focus, opened.focus, closed.focus)
+    }
+
+    check(
+      'the overview never takes focus',
+      focuses.every((focus) => focus === focuses[0]),
+      JSON.stringify(focuses),
+    )
   } finally {
     // Back to where the checks after this one expect: both engines' presets, Subtractive on the rail.
     await app.eval(`(async () => {

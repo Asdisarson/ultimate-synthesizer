@@ -755,10 +755,10 @@ describe('EngineRack: live controls', () => {
 
   it('a note-on-scope param is stored for the next note but never sent to sounding voices', () => {
     const { rack, port } = playing()
-    rack.setParams({ start: 0.5 }, 'sampler')
+    rack.setParams({ model: 1 }, 'physical')
     vi.advanceTimersByTime(100)
     expect(port.sent).toEqual([])
-    expect(rack.snapshot().params.sampler.start).toBe(0.5)
+    expect(rack.snapshot().params.physical.model).toBe(1)
   })
 
   it('retunes the group of the engine the params belong to', () => {

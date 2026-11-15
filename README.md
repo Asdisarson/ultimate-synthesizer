@@ -82,7 +82,7 @@ move.
 | fm | `usyn-fm` · 16 · index +8 | `ratio` (0.25–16), `feedback` (full knob = 0.95 rad), `index` (0–20), `indexEnv`, `modDecay` (0.01–10 s) | E-Piano, Bell, Growl Bass |
 | wavetable | `usyn-wavetable` · 16 · position +0.5 | `position`, `detune`, `cutoff`, `res`, `lfoRate` (0.01–20 Hz), `lfoDepth` | Morph Pad, Digital Pluck, Glass Lead |
 | additive | `usyn-additive` · 16 · tilt × (1 − mod) | `partials` (1–32), `stretch` (0–0.05), `tilt` (0–3; partial k at k^−tilt), `evenLevel`, `shimmer` | Organ, Hollow Clarinet, Shimmer Choir |
-| sampler | `usyn-sampler` · 16 · cutoff +4 oct | `root` (MIDI 24–96), `tune` (±24 st), `start` (read at note-on), `loop`, `cutoff`, `res` | Tape Voice, Looped Texture, Low Drone |
+| sampler | `usyn-sampler` · 16 · cutoff +4 oct | `root` (MIDI 24–96), `tune` (±24 st), `start` and `end` (what plays lies between them; both live), `loop` (that stretch repeats), `cutoff`, `res` | Tape Voice, Looped Texture, Low Drone |
 | granular | `usyn-granular` · 8 · spray +0.5 | `position`, `root`, `density` (1–200/s), `size` (0.01–0.5 s), `scan` (−1–1 × real time), `spray`, `pitchJitter` (0–12 st), `spread` | Cloud, Frozen, Stutter |
 | physical | `usyn-phys-string` / `-bar` / `-tube`, picked per note by `model` · 16 · brightness +0.5 | `model` (String, Bar, Tube; read at note-on), `material` (bar), `breath` (tube), `noise`, `brightness`, `decayTime` (0.1–10 s), `damping` | Nylon Pluck (string), Marimba (bar), Breathy Flute (tube) |
 
@@ -122,7 +122,7 @@ move.
   its old buffer can be freed under it and that voice goes silent.
 - **Granular pitch.** `GrainBuf` already applies the buffer's sample rate, so the grain rate
   is never multiplied by `BufRateScale`; only the scan `Phasor` uses it (`defs/granular.ts`).
-  The sampler's `PlayBuf` does need `BufRateScale`, and has it.
+  The sampler's reader (a `Phasor` into `BufRd`, from `start` to `end`) does need `BufRateScale`, and has it.
 - **Physical.** The tube's pitch is capped at 600 Hz: its loop runs through
   `LocalIn`/`LocalOut`, so one block is its shortest period. The string and the tube take
   their loss filter's phase delay off the delay time, which keeps them in tune

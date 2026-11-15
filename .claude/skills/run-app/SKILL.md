@@ -45,9 +45,10 @@ headless run dir in the instance's dir:
   a Ctrl-wheel, double-click, drag, lost capture), drags the envelope's three dots with a real mouse
   (`scripts/app-smoke-envelope.mjs`, #114: the peak sideways moves Attack alone, the decay end moves
   Decay and Sustain, the sustain end moves Release, each dot ends under the pointer and none takes
-  focus), drags the sample overview's marker on the Sampler and Granular (`scripts/app-smoke-wave.mjs`:
-  a press at 50% is 0.5 in main, a drag to 80% is 0.8, a double-click opens the overview over the
-  whole window), then checks a setting changed just before quit is on disk
+  focus), drags the sample overview's markers (`scripts/app-smoke-wave.mjs`: on the Sampler a press takes
+  the nearer of Start and End, End stops just after Start, Loop tints the stretch between them; on
+  Granular a press at 50% puts Position at 0.5; a double-click opens the overview over the whole
+  window and leaves the markers where they were), then checks a setting changed just before quit is on disk
   (the `will-quit` flush). It also checks that a second launch into the live instance's dir is
   refused, with the first left untouched, and that an `alert()` opened by a command is dismissed.
   The engine command channel, SC off: an `sc:engine` select is mirrored to the renderer and to a

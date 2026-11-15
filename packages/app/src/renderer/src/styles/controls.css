@@ -603,7 +603,7 @@
   vector-effect: non-scaling-stroke;
 }
 
-/* Before the start / position marker the clip is dimmed: it won't play. */
+/* Outside what plays (before the start / position marker, after the end) the clip is dimmed. */
 .sample-shape-before {
   stop-color: var(--text-disabled);
 }
@@ -619,6 +619,15 @@
   border-left: 1.5px solid var(--accent);
 }
 
+/* The stretch that repeats while Loop is on (#114), behind the waveform. */
+.sample-loop {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: var(--accent-soft);
+  pointer-events: none;
+}
+
 /* A flag on the marker line, so it reads over any part of the waveform. */
 .sample-marker-label {
   position: absolute;
@@ -631,6 +640,14 @@
   font-size: var(--text-xs);
   font-weight: var(--weight-semibold);
   line-height: 1;
+}
+
+/* The end's flag hangs to the left of its line, inside the stretch it closes. */
+.sample-marker[data-side="end"] .sample-marker-label {
+  right: 0;
+  left: auto;
+  padding: 3px 5px 3px 6px;
+  border-radius: 0 0 0 var(--radius-xs);
 }
 
 .sample-info {

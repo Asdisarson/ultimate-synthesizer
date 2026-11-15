@@ -52,8 +52,33 @@ describe('the usyn-sampler SynthDef', () => {
       ),
     )
     expect(squash(SAMPLER_BODY)).toContain(
-      squash('PlayBuf.ar(1, buf, rate, 1, start * BufFrames.kr(buf), loop, doneAction: 2)'),
+      squash('BufRd.ar(1, buf, (start * frames) + phase, 0, 4)'),
     )
+  })
+
+  it('reads a stretch from start to end of the buffer, never shorter than eight samples of output', () => {
+    expect(squash(SAMPLER_BODY)).toContain(
+      squash('var span = ((end - start) * frames).max(rate * 8).max(8);'),
+    )
+    // From 0 to the stretch's length: its bounds never jump the phase out of the stretch.
+    expect(squash(SAMPLER_BODY)).toContain(squash('Phasor.ar(0, rate, 0, span)'))
+  })
+
+  it('looped, the stretch repeats; once through, the voice is silenced and freed at its first wrap', () => {
+    expect(squash(SAMPLER_BODY)).toContain(squash('var wrapped = (phase - Delay1.ar(phase)) < 0;'))
+    // Wraps count only while Loop is off: a loop switched off mid-note plays on to End.
+    expect(squash(SAMPLER_BODY)).toContain(squash('PulseCount.ar(wrapped * (loop < 1)) > 0'))
+    expect(squash(SAMPLER_BODY)).toContain(squash('FreeSelf.kr(A2K.kr(over));'))
+    expect(squash(SAMPLER_BODY)).toContain(squash('* (1 - over)'))
+    expect(SAMPLER_BODY).not.toContain('PlayBuf')
+  })
+
+  it('has an End param at the end of the sample by default, and Start retunes a sounding voice', () => {
+    const params = getEngine('sampler').params
+    const end = params.find((param) => param.id === 'end')
+    expect(end).toMatchObject({ label: 'End', min: 0, max: 1, default: 1, group: 'source' })
+    expect(end?.scope ?? 'live').toBe('live')
+    expect(params.find((param) => param.id === 'start')?.scope ?? 'live').toBe('live')
   })
 
   it('frees the voice through the gated ADSR; the mod wheel opens the cutoff 4 octaves', () => {
