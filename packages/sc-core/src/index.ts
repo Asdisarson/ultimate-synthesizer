@@ -111,6 +111,7 @@ export {
   STATE_FILE,
 } from './engines/store.js'
 export type { SynthDefFailure } from './engines/synthdefs.js'
+export { isTrackSource, TRACK_SOURCE_PREFIX, trackSource } from './engines/track-source.js'
 export {
   type NodeIdSource,
   RELEASE_GATE,

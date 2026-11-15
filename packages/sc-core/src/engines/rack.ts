@@ -170,6 +170,7 @@ import { type LoadedSample, SampleBank, type SampleBankOptions } from './sample-
 import { DEFAULT_SAMPLE_PATH } from './samples.js'
 import { EngineStore } from './store.js'
 import { engineSynthDefs, type SynthDefFailure } from './synthdefs.js'
+import { isTrackSource, trackSource } from './track-source.js'
 import {
   type NodeIdSource,
   type VoiceInfo,
@@ -539,6 +540,14 @@ function gridMoved(last: ClockState, state: ClockState, nowMs: number): boolean 
  * before then is scheduled at or after its start (voice-manager.ts). CmdPeriod
  * clears scsynth's queue, so every `master` event forgets the voices that
  * never started.
+ *
+ * Multitimbral play (#126): a scheduled note names its engine, so every engine
+ * can sound at once, each through its own voice manager and strip, while live
+ * notes go to the active engine. Each track plays as a source of its own
+ * (track-source.ts), which no input may use: live keys and a track share an
+ * engine as two sources (74.15), so neither's note-off reaches the other, and
+ * no pedal holds a step. The wheels are the active engine's: a voice on any
+ * other engine starts with bend and mod at rest.
  *
  * Voices end only by `/n_end` (Panic/CmdPeriod included). Releases go out the
  * moment they happen, however soon after the spawn: a note-off in the same
@@ -2159,6 +2168,11 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
    * within LOOKAHEAD_MS of now): its `/s_new` goes out now in a bundle scsynth
    * plays then, sample-exact. For the arp and other clock-driven players; live
    * notes use `noteOn`. Returns the voice's node id, or null if nothing will sound.
+   *
+   * Any engine, active or not (#126): the voice sounds in that engine's group,
+   * on its bus and through its strip, under that engine's voice mode and cap,
+   * while live keys keep playing the active one. A track plays as its own
+   * source (`trackSource(engine)`), on its own engine only.
    */
   scheduleNoteOn(
     engine: EngineId,
@@ -2169,6 +2183,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   ): number | null {
     getEngine(engine)
     assertTime(atMs)
+    assertSourcePlays(source, engine)
     return this.#noteOn(engine, note, velocity, source, atMs)
   }
 
@@ -2179,6 +2194,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   scheduleNoteOff(engine: EngineId, note: number, source: string, atMs: number): void {
     getEngine(engine)
     assertTime(atMs)
+    assertSourcePlays(source, engine)
     this.#apply(this.#router.noteOff(source, note, engine, atMs))
   }
 
@@ -2403,8 +2419,9 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       amp: velocityToAmp(velocity),
       glide: this.#store.performance(engine).glide,
       glideFrom: glideFrom === undefined ? 0 : midiToFreq(glideFrom),
-      bend: this.#voiceBend(engine, note),
-      mod: this.#mod,
+      // The wheels are the active engine's (#126): a track on another engine starts unbent.
+      bend: engine === this.#active ? this.#voiceBend(engine, note) : 0,
+      mod: engine === this.#active ? this.#mod : 0,
       out: this.#engineBus(engine),
     }
   }
@@ -2875,6 +2892,13 @@ function assertPad(degree: number, octave: number, velocity: number): void {
 
 /** The scale a stepped wheel steps in, or null for the smooth wheel (#170). */
 type SteppingScale = ReturnType<typeof steppingScale>
+
+/** A track's source plays its own engine only: one track per engine (74.1, #126). */
+function assertSourcePlays(source: string, engine: EngineId): void {
+  if (isTrackSource(source) && source !== trackSource(engine)) {
+    throw new Error(`source '${source}' is another track's: it can't play engine '${engine}'`)
+  }
+}
 
 function assertTime(atMs: number): void {
   if (!Number.isFinite(atMs)) throw new RangeError(`note time ${atMs} must be a finite number`)
