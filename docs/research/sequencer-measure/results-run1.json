@@ -1,0 +1,127 @@
+{
+  "device": "BlackHole 16ch",
+  "lookaheadMs": 50,
+  "engines": [
+    "subtractive",
+    "fm",
+    "wavetable",
+    "additive",
+    "sampler",
+    "granular",
+    "physical"
+  ],
+  "machine": "Apple M2 Pro",
+  "sampleRate": 48000.00000219206,
+  "order": {
+    "sameBundle": {
+      "trials": 100,
+      "started": 100,
+      "setApplied": 100,
+      "unread": 0,
+      "fails": 0,
+      "failSample": null
+    },
+    "newThenSet": {
+      "trials": 100,
+      "started": 100,
+      "setApplied": 100,
+      "unread": 0,
+      "fails": 0,
+      "failSample": null
+    },
+    "setThenNew": {
+      "trials": 100,
+      "started": 100,
+      "setApplied": 0,
+      "unread": 0,
+      "fails": 100,
+      "failSample": {
+        "to": "probe",
+        "args": [
+          "/n_set",
+          "Node 500000200 not found"
+        ]
+      }
+    },
+    "laterSetSentFirst": {
+      "trials": 100,
+      "started": 100,
+      "setApplied": 100,
+      "unread": 0,
+      "fails": 0,
+      "failSample": null
+    }
+  },
+  "cpu": {
+    "idle": {
+      "avg": 2.61,
+      "peak": 3.9,
+      "synths": 23
+    },
+    "held": {
+      "avg": 16.7,
+      "peak": 23.55,
+      "synths": 51
+    },
+    "voices": 28
+  },
+  "density": [
+    {
+      "bpm": 120,
+      "stepMs": 62.5,
+      "seconds": 6,
+      "steps": 96,
+      "notesAsked": 5376,
+      "spawned": 5376,
+      "refused": 0,
+      "started": 5376,
+      "scheduleErrors": 0,
+      "firstError": null,
+      "lateSchedules": 0,
+      "bundlesSent": 11424,
+      "datagrams": 11424,
+      "datagramsPerSecond": 1904,
+      "splitBundles": 0,
+      "maxMessagesInBundle": 8,
+      "lockDatagrams": 672,
+      "maxInFlight": 175,
+      "minLeadMs": 38.34,
+      "lockFails": 0,
+      "failsSample": null,
+      "cpu": {
+        "avg": 21.66,
+        "peak": 40.41,
+        "synths": 127
+      }
+    },
+    {
+      "bpm": 240,
+      "stepMs": 31.25,
+      "seconds": 6,
+      "steps": 192,
+      "notesAsked": 10752,
+      "spawned": 10752,
+      "refused": 0,
+      "started": 10752,
+      "scheduleErrors": 0,
+      "firstError": null,
+      "lateSchedules": 0,
+      "bundlesSent": 22848,
+      "datagrams": 22848,
+      "datagramsPerSecond": 3808,
+      "splitBundles": 0,
+      "maxMessagesInBundle": 8,
+      "lockDatagrams": 1344,
+      "maxInFlight": 274,
+      "minLeadMs": 39.31,
+      "lockFails": 0,
+      "failsSample": null,
+      "cpu": {
+        "avg": 22.75,
+        "peak": 42.69,
+        "synths": 183
+      }
+    }
+  ],
+  "finalSynths": 23
+}
