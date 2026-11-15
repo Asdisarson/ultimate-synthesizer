@@ -20,7 +20,8 @@
     "lint:fix": "biome check --write .",
     "mcp": "node packages/mcp/dist/index.js",
     "smoke": "node scripts/e2e-smoke.mjs",
-    "smoke:app": "node scripts/app-smoke.mjs"
+    "smoke:app": "node scripts/app-smoke.mjs",
+    "proto:ipad": "npm run build:libs && vite build -c packages/app/prototype-ipad/vite.config.ts && esbuild packages/app/prototype-ipad/server.ts --bundle --platform=node --format=esm --outfile=packages/app/prototype-ipad/dist/server/server.mjs --log-level=warning && node packages/app/prototype-ipad/dist/server/server.mjs"
   },
   "overrides": {
     "react": "19.2.8",

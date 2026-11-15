@@ -15,6 +15,37 @@
 import { clampValue, fromNorm, type ParamRange, quantize, toNorm } from '@usyn/sc-core/engines'
 
 export const DRAG_FULL_RANGE_PX = 200
+
+/**
+ * PROTOTYPE (#101, throwaway): the touch feel the iPad prototype switches
+ * between (prototype-ipad/touch.ts sets these). `travelPx` is the drag for the
+ * full range; `fine` is how a finger gets Shift's fine adjustment:
+ *   sideways  slide the finger sideways off the knob: the further, the finer
+ *   second    rest a second finger anywhere beside the controls
+ *   slow      a slow drag is fine by itself
+ */
+export const protoTouch = {
+  travelPx: DRAG_FULL_RANGE_PX,
+  fine: 'off' as 'off' | 'sideways' | 'second' | 'slow',
+  /** A finger rests beside the controls (touch.ts keeps it). */
+  secondFinger: false,
+}
+
+/** The fine factor of one drag move: `across` px off the drag's axis, `along` px in `dtMs`. */
+export function protoFine(across: number, along: number, dtMs: number): number {
+  switch (protoTouch.fine) {
+    case 'sideways':
+      return Math.abs(across) < 50 ? 1 : Math.abs(across) < 130 ? 0.3 : 0.1
+    case 'second':
+      return protoTouch.secondFinger ? FINE_SCALE : 1
+    case 'slow': {
+      const speed = Math.abs(along) / Math.max(1, dtMs) // px per ms
+      return speed < 0.12 ? 0.15 : speed < 0.35 ? 0.45 : 1
+    }
+    default:
+      return 1
+  }
+}
 /** Shift's fine factor. */
 export const FINE_SCALE = 0.1
 const ARROW_STEP = 0.01
@@ -97,7 +128,7 @@ export function wheelMove(event: WheelInput): number {
 
 /** The share of the travel a vertical drag of `dyPx` (screen pixels, down positive) moves. */
 export function dragMove(dyPx: number, shift: boolean): number {
-  return (-dyPx / DRAG_FULL_RANGE_PX) * fine(shift)
+  return (-dyPx / protoTouch.travelPx) * fine(shift)
 }
 
 /** The PointerEvent fields a drag reads. */
@@ -126,7 +157,7 @@ const PRIMARY_BUTTONS_BIT = 1
  * already up ends it — a release the knob never saw must not keep turning it.
  */
 export class DragGesture {
-  #drag: { readonly pointerId: number; lastY: number } | null = null
+  #drag: { readonly pointerId: number; lastY: number; startX: number; lastT: number } | null = null
   readonly #onEnd: () => void
 
   /** `onEnd` runs once whenever a running drag ends, however it ends. */
@@ -141,7 +172,12 @@ export class DragGesture {
   /** Starts a drag on a primary-button press, unless one is running; whether it started. */
   start(press: PointerPress): boolean {
     if (this.#drag || press.button !== PRIMARY_BUTTON) return false
-    this.#drag = { pointerId: press.pointerId, lastY: press.clientY }
+    this.#drag = {
+      pointerId: press.pointerId,
+      lastY: press.clientY,
+      startX: (press as { clientX?: number }).clientX ?? 0,
+      lastT: performance.now(),
+    }
     return true
   }
 
@@ -155,7 +191,12 @@ export class DragGesture {
     }
     const dy = event.clientY - drag.lastY
     drag.lastY = event.clientY
-    return dragMove(dy, event.shiftKey)
+    // PROTOTYPE (#101): the finger's fine adjustment.
+    const now = performance.now()
+    const across = ((event as { clientX?: number }).clientX ?? drag.startX) - drag.startX
+    const scale = protoFine(across, dy, now - drag.lastT)
+    drag.lastT = now
+    return dragMove(dy, event.shiftKey) * scale
   }
 
   /** Ends the drag — only when `pointerId` is the pointer that started it. */

@@ -1,0 +1,494 @@
+/* PROTOTYPE (#101, throwaway): the window under touch. Graphite tokens only (styles/tokens.css). */
+
+/* ---------- Always, on the iPad ---------- */
+
+html,
+body {
+  overscroll-behavior: none;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.app {
+  height: 100dvh;
+}
+
+/* The iPad plays no notes: the keys never take a finger. */
+.keyboard-strip {
+  pointer-events: none;
+}
+
+/* Hit targets of 44 pt, whatever the control's drawn size. */
+.knob {
+  position: relative;
+  touch-action: none;
+}
+.knob::after {
+  position: absolute;
+  inset: min(0px, (var(--knob-size) - 44px) / 2);
+  content: "";
+}
+input.fader {
+  box-sizing: content-box;
+  margin-block: -14px;
+  padding-block: 14px;
+  touch-action: none;
+}
+.button,
+.ps-pill,
+.mixer-button,
+.segment,
+.slot-chip,
+.stepper-button,
+.rail-item,
+.preset-select select {
+  position: relative;
+}
+.button::after,
+.ps-pill::after,
+.mixer-button::after,
+.slot-chip::after,
+.stepper-button::after {
+  position: absolute;
+  inset: min(0px, (100% - 44px) / 2) 0;
+  content: "";
+}
+.knob-menu-item {
+  min-height: 44px;
+  padding-inline: 16px;
+  font-size: var(--text-md);
+}
+
+/* ---------- 1. Layout ---------- */
+
+/* a) As on the Mac: the 11-inch landscape window, scaled like a picture to the screen's width. */
+html[data-layout="mac"] .app {
+  width: 1194px;
+  height: calc(100dvh / var(--proto-zoom, 1));
+  zoom: var(--proto-zoom, 1);
+}
+
+/* b) Reflow: same sizes; in portrait the engines move to a row on top, the panel scrolls. */
+html:not([data-layout="mac"]) .header {
+  gap: var(--space-2);
+  padding-left: var(--space-3);
+}
+html:not([data-layout="mac"]) .wordmark-text,
+html:not([data-layout="mac"]) .master-label,
+html:not([data-layout="mac"]) .readouts,
+.code-drawer,
+.drawer-scrim {
+  display: none;
+}
+
+@media (orientation: portrait) {
+  html:not([data-layout="mac"]) .workspace {
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
+  }
+  html:not([data-layout="mac"]) .rail {
+    overflow: auto hidden;
+    padding: 6px 8px;
+    border-right: 0;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+  html:not([data-layout="mac"]) .rail-heading {
+    display: none;
+  }
+  html:not([data-layout="mac"]) .rail-list {
+    display: flex;
+    flex-direction: row;
+    gap: 4px;
+  }
+  html:not([data-layout="mac"]) .rail-item {
+    flex: 1 0 auto;
+    width: auto;
+    height: 44px;
+    justify-content: center;
+    gap: 6px;
+    padding-inline: 8px;
+  }
+  html:not([data-layout="mac"]) .rail-item[aria-current="true"]::before {
+    inset: auto 10px -6px;
+    width: auto;
+    height: 3px;
+    border-radius: 3px 3px 0 0;
+  }
+  html:not([data-layout="mac"]) .drawer-scrim {
+    inset: 0;
+  }
+  html:not([data-layout="mac"]) .engine-head {
+    flex-wrap: wrap;
+    row-gap: var(--space-3);
+  }
+  html:not([data-layout="mac"]) .macro-line {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  html:not([data-layout="mac"]) .perform-strip {
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding-left: var(--space-3);
+  }
+  html:not([data-layout="mac"]) .ps-caption {
+    display: none;
+  }
+  html:not([data-layout="mac"]) .ps-pills {
+    overflow-x: auto;
+  }
+  /* The mixer: each strip on two lines, inserts under the level. */
+  html:not([data-layout="mac"]) .mixer {
+    padding-inline: 12px;
+    overflow-y: auto;
+  }
+  html:not([data-layout="mac"]) .mixer-row {
+    grid-template-columns: 116px auto minmax(140px, 1fr) 60px;
+    row-gap: 2px;
+    padding-block: 6px;
+  }
+  html:not([data-layout="mac"]) .mixer-row > :nth-child(2) {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+  html:not([data-layout="mac"]) .mixer-master-knobs {
+    flex-wrap: wrap;
+  }
+  html:not([data-layout="mac"]) .macro-bank {
+    flex-wrap: wrap;
+  }
+}
+
+/* c) Reflow, large: bigger knobs and rows; the panel scrolls when it has to, landscape too. */
+html[data-layout="large"] {
+  --header-height: 60px;
+}
+html[data-layout="large"] .engine-panel {
+  --knob-size: clamp(64px, var(--knob-by-width), 84px);
+  --panel-gap: 16px;
+}
+html[data-layout="large"] .param-label,
+html[data-layout="large"] .param-value {
+  font-size: var(--text-md);
+}
+html[data-layout="large"] .button,
+html[data-layout="large"] .preset-select select {
+  min-height: 44px;
+  padding-inline: 14px;
+  font-size: var(--text-md);
+}
+html[data-layout="large"] .rail-item {
+  min-height: 48px;
+  font-size: var(--text-lg);
+}
+html[data-layout="large"] .perform-strip {
+  height: 52px;
+}
+html[data-layout="large"] .ps-pill {
+  height: 40px;
+  padding-inline: 14px;
+  font-size: var(--text-md);
+}
+html[data-layout="large"] .mixer {
+  --knob-size: 40px;
+  --knob-cell: 66px;
+  overflow-y: auto;
+}
+html[data-layout="large"] .macro-bank {
+  --knob-size: 44px;
+  --knob-cell: 68px;
+}
+html[data-layout="large"] .mixer-row {
+  min-height: 68px;
+}
+html[data-layout="large"] .mixer-button,
+html[data-layout="large"] .slot-chip {
+  min-width: 40px;
+  min-height: 40px;
+}
+html[data-layout="large"] input.fader::-webkit-slider-thumb {
+  width: 22px;
+  height: 22px;
+  margin-top: -9px;
+}
+html[data-layout="large"] .segment {
+  min-height: 40px;
+}
+
+/* ---------- 3. MIDI learn ---------- */
+
+.mixer-hint {
+  font-size: 0;
+}
+html[data-learn="hold"] .mixer-hint::after {
+  font-size: var(--text-sm);
+  content: "Touch and hold any knob or fader to learn a MIDI controller";
+}
+html[data-learn="mode"] .mixer-hint::after {
+  font-size: var(--text-sm);
+  content: "Learn MIDI, then touch a knob or fader";
+}
+html[data-learn="mac"] .mixer-hint::after {
+  font-size: var(--text-sm);
+  content: "MIDI learn is on the Mac: right-click a knob there";
+}
+.proto-learn[aria-pressed="true"] {
+  border-color: var(--warn, #e0a23c);
+  color: var(--warn, #e0a23c);
+}
+html[data-learn-armed="true"] .knob,
+html[data-learn-armed="true"] input.fader {
+  border-radius: var(--radius-pill);
+  outline: 1px dashed var(--warn, #e0a23c);
+  outline-offset: 3px;
+}
+
+/* ---------- 4. The Mac-only parts ---------- */
+
+/* Hidden, by the user's word: no keyboard, simpler than the Mac.
+   Boot / Quit, Code, Settings (audio output), Load sample and the drop cue, preset Delete, MIDI input. */
+html[data-mac-only="hidden"] .session > .button,
+html[data-mac-only="hidden"] .code-toggle,
+html[data-mac-only="hidden"] .header-group > .popover-anchor,
+html[data-mac-only="hidden"] .sample-actions,
+html[data-mac-only="hidden"] .sample-drop-cue,
+html[data-mac-only="hidden"] .preset-bar > .button-danger,
+html[data-mac-only="hidden"] .keyboard-strip,
+html[data-mac-only="hidden"] .header-group > .header-divider,
+html[data-mac-only="hidden"] .session-pill,
+html[data-mac-only="hidden"] .scope-slot {
+  display: none;
+}
+
+/* ---------- 5. Connection ---------- */
+
+.conn {
+  position: fixed;
+  z-index: 200;
+  display: grid;
+  color: var(--text-primary);
+}
+.conn-body {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6, 24px);
+}
+.conn h1 {
+  margin: 0 0 6px;
+  font-size: var(--text-xl);
+  font-weight: var(--weight-semibold, 600);
+  letter-spacing: -0.01em;
+}
+.conn p {
+  max-width: 44ch;
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-lg);
+  line-height: 1.45;
+}
+
+/* a) Full screen: nothing of the window shows until the Mac is there. */
+.conn[data-style="cover"] {
+  inset: 0;
+  place-items: center;
+  background: var(--surface-0);
+}
+.conn[data-style="cover"] .conn-body {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 28px;
+}
+.conn[data-style="cover"] .conn-mark {
+  width: 260px;
+}
+
+/* b) A bar on top: the window stays as it last was, dimmed and out of reach. */
+.conn[data-style="banner"] {
+  inset: 0;
+  align-items: start;
+  background: rgb(16 17 19 / 0.62);
+}
+.conn[data-style="banner"] .conn-body {
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--border-default);
+  background: var(--surface-2);
+}
+.conn[data-style="banner"] .conn-mark {
+  flex: none;
+  width: 120px;
+}
+.conn[data-style="banner"] h1 {
+  margin-bottom: 2px;
+  font-size: var(--text-lg);
+}
+.conn[data-style="banner"] p {
+  max-width: none;
+  font-size: var(--text-md);
+}
+
+/* c) A card over the dimmed window. */
+.conn[data-style="card"] {
+  inset: 0;
+  place-items: center;
+  background: rgb(16 17 19 / 0.62);
+  backdrop-filter: blur(6px);
+}
+.conn[data-style="card"] .conn-body {
+  flex-direction: column;
+  align-items: flex-start;
+  max-width: 420px;
+  padding: 28px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  box-shadow: 0 24px 60px rgb(0 0 0 / 0.5);
+}
+.conn[data-style="card"] .conn-mark {
+  width: 200px;
+}
+
+.conn-device {
+  fill: var(--surface-3);
+  stroke: var(--border-strong);
+  stroke-width: 1.5;
+}
+.conn-screen {
+  fill: var(--surface-inset);
+}
+.conn-cable {
+  fill: none;
+  stroke: var(--text-tertiary);
+  stroke-linecap: round;
+  stroke-width: 2.5;
+}
+.conn-dot {
+  fill: none;
+}
+/* Looking: the cable is a moving dash. */
+.conn-mark[data-state="waiting"] .conn-cable {
+  stroke-dasharray: 3 9;
+  animation: conn-seek 1.1s linear infinite;
+}
+/* Asking: the cable is whole, the Mac's screen holds the question. */
+.conn-mark[data-state="approval"] .conn-cable {
+  stroke: var(--accent);
+}
+.conn-mark[data-state="approval"] .conn-dot {
+  fill: var(--accent);
+  animation: conn-ask 1.4s ease-in-out infinite;
+}
+/* Closed: the cable is whole, the Mac's screen is dark. */
+.conn-mark[data-state="closed"] .conn-screen:last-of-type {
+  fill: #0c0d0f;
+}
+@keyframes conn-seek {
+  to {
+    stroke-dashoffset: -24;
+  }
+}
+@keyframes conn-ask {
+  50% {
+    opacity: 0.25;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .conn-mark * {
+    animation: none !important;
+  }
+}
+
+.conn-toast {
+  position: fixed;
+  top: 64px;
+  left: 50%;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  color: var(--text-primary);
+  font-size: var(--text-md);
+  translate: -50% 0;
+}
+.conn-toast-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ok, #4cc38a);
+}
+
+/* ---------- The prototype's own switcher: loud on purpose, not part of the design ---------- */
+
+.proto-sheet {
+  position: fixed;
+  top: 4px;
+  left: 44px;
+  z-index: 300;
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: flex-start;
+  gap: 8px;
+  font-family: ui-monospace, Menlo, monospace;
+}
+.proto-toggle {
+  min-height: 44px;
+  padding: 0 16px;
+  border: 2px solid #ffd60a;
+  border-radius: 999px;
+  background: #1a1700;
+  color: #ffd60a;
+  font: inherit;
+  font-size: 13px;
+}
+.proto-panel {
+  width: min(560px, calc(100vw - 56px));
+  max-height: calc(100dvh - 90px);
+  overflow: auto;
+  padding: 14px 16px;
+  border: 2px solid #ffd60a;
+  border-radius: 14px;
+  background: #14130c;
+  color: #f1edd0;
+  font-size: 13px;
+}
+.proto-group h2 {
+  margin: 10px 0 6px;
+  color: #ffd60a;
+  font-size: 13px;
+}
+.proto-group:first-child h2 {
+  margin-top: 0;
+}
+.proto-row {
+  display: grid;
+  grid-template-columns: 130px 1fr;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.proto-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.proto-choices button {
+  min-height: 40px;
+  padding: 0 12px;
+  border: 1px solid #6b6431;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.proto-choices button[data-on="true"] {
+  border-color: #ffd60a;
+  background: #ffd60a;
+  color: #14130c;
+}
+.proto-note {
+  margin: 10px 0 0;
+  color: #a39c6b;
+}
