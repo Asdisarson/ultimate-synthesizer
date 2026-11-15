@@ -88,6 +88,9 @@ class SamplePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   /** Its buses, likewise fresh for each new scsynth. */
   buses = createSessionBuses(2)
   effectNodeIds = createEffectNodeIdAllocator()
+  async synthsIn(): Promise<readonly { node: number; def: string }[]> {
+    return []
+  }
 
   constructor(
     readonly audioDir: string,

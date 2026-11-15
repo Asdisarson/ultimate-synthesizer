@@ -5,13 +5,20 @@ import { type Clock, type ClockTimers, PerformanceClock } from '../perform/clock
 import { Scheduler } from '../perform/scheduler.js'
 import { type PerformState, performParamsSchema } from '../protocol/control.js'
 import { type AudioBusSet, BufnumAllocator } from '../server/allocators.js'
-import { engineGroupId, stripNodeId } from '../server/layout.js'
+import {
+  engineGroupId,
+  MODULATION_GROUP,
+  RETURNS_GROUP,
+  STRIPS_GROUP,
+  stripNodeId,
+} from '../server/layout.js'
 import {
   ADD_TO_TAIL,
   type BufferInfo,
   nMapMessage,
   nSetMessage,
   sNewMessage,
+  type TreeSynth,
 } from '../server/sc-server.js'
 import type { RecordingResult, RecordOptions, ScSessionEvents, SessionState } from '../session.js'
 import { TypedEmitter } from '../util/typed-emitter.js'
@@ -228,7 +235,13 @@ export interface RackPort {
    * kept by the session, never reused: a retired node's timetagged free can't
    * hit a node another rack spawned after it.
    */
-  readonly effectNodeIds: { alloc(): number }
+  readonly effectNodeIds: { alloc(): number; readonly start: number }
+  /**
+   * The synths in `group` right now, from scsynth's `/g_queryTree` reply: the
+   * rack asks after a rebuilt tree, to free an effect node the CmdPeriod
+   * missed (#97, `#freeStrays`).
+   */
+  synthsIn(group: number, timeoutMs?: number): Promise<readonly TreeSynth[]>
 }
 
 export interface InstallContext {
@@ -422,6 +435,20 @@ type InstallerStatus =
   | { readonly kind: 'running' }
   | { readonly kind: 'failed'; readonly error: string }
 
+/** A grid this far (in beats) from where the last one put the same moment has moved. */
+const GRID_MOVED_BEATS = 0.02
+
+/**
+ * Whether the clock's beat grid jumped between two of its states: where each
+ * puts `nowMs`, in beats. A tempo change keeps the beat continuous (the two
+ * agree at the moment of the change, whatever beat it falls in); a re-anchor
+ * doesn't, even one that lands on the same beat index.
+ */
+function gridMoved(last: ClockState, state: ClockState, nowMs: number): boolean {
+  const beatAt = (clock: ClockState) => clock.beat + ((nowMs - clock.beatAtMs) * clock.bpm) / 60_000
+  return Math.abs(beatAt(state) - beatAt(last)) > GRID_MOVED_BEATS
+}
+
 /**
  * The instrument's engine state and voices — the one place note and knob
  * commands become voices on the server.
@@ -539,6 +566,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   #restoring = false
   /** Everything of ours a tree holds (inserts, returns, modulation): rebuilt with it, gone with it. */
   readonly #treeNodes: { spawnAll(): void; treeGone(): void; forget(): void }[]
+  /** The effect node id taken when a CmdPeriod began: older ones still alive after the rebuild are strays (#97). */
+  #strayBefore: number | null = null
   #unsubscribeBeat: (() => void) | null = null
   /** The clock as it last announced itself: a moved beat or source means a moved grid. */
   #lastClock: ClockState | null = null
@@ -604,7 +633,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       const last = this.#lastClock
       if (
         !last ||
-        state.beat !== last.beat ||
+        gridMoved(last, state, this.#clock.now()) ||
         state.source !== last.source ||
         state.sync !== last.sync ||
         state.running !== last.running
@@ -2040,6 +2069,15 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     const arpHeld = this.#arp.holding
     this.#arp.clear({ release: false })
     this.#router.cmdPeriod()
+    // Every effect node so far has an id below this one: after the rebuild, one still alive is
+    // a stray (#freeStrays). Taken last: an allocator with no id left must not keep the arp running.
+    if (this.#live && this.#port) {
+      try {
+        this.#strayBefore = this.#port.effectNodeIds.alloc()
+      } catch {
+        // No id left: keep the last bound (older nodes are still strays), or none.
+      }
+    }
     if (arpHeld) console.error('[usyn] CmdPeriod: cleared the arp')
   }
 
@@ -2060,7 +2098,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     // master event names the tree the generation already spawned them on.
     if (this.#live && nodeId !== this.#insertTree) {
       this.#insertTree = nodeId
-      for (const nodes of this.#treeNodes) nodes.spawnAll()
+      this.#spawnTreeNodes()
+      void this.#freeStrays()
     }
     if (this.#router.dropUnstarted()) {
       this.#voiceEvents.request()
@@ -2074,10 +2113,65 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#stateEvents.request()
   }
 
+  /**
+   * After a CmdPeriod's rebuild: free any insert, return or modulation node
+   * from before the CmdPeriod that is still on the tree (#97). An `/s_new`
+   * the rack sent in the instant before it heard of the CmdPeriod can reach
+   * scsynth after sclang rebuilt the tree: it lands on the new tree, the rack
+   * has forgotten it, and `spawnAll` builds its slot again — two inserts in
+   * one slot until the next CmdPeriod. Effect node ids only grow, so every
+   * id below the one taken when the CmdPeriod began belongs to a node that
+   * should be gone; scsynth's own tree says which aren't. The query goes out
+   * on the socket the stray `/s_new` used, after it, so its reply sees it.
+   * Known limit: a query that times out (scsynth stalled for seconds) is not
+   * asked again, so a stray from that CmdPeriod stays until the next one.
+   */
+  async #freeStrays(): Promise<void> {
+    const port = this.#port
+    // Kept for the next rebuild too: with two CmdPeriods in a row, each rebuilt tree is
+    // checked against the latest bound (every id below it was freed by one of them).
+    const before = this.#strayBefore
+    if (!port || before === null) return
+    const generation = this.#generation
+    try {
+      for (const group of [MODULATION_GROUP, STRIPS_GROUP, RETURNS_GROUP]) {
+        const synths = await port.synthsIn(group)
+        if (this.#port !== port || !this.#live || generation !== this.#generation) return
+        for (const { node, def } of synths) {
+          if (node < port.effectNodeIds.start || node >= before) continue
+          console.error(`[usyn] CmdPeriod: freed a stray ${def} (node ${node}) on the rebuilt tree`)
+          port.nFree(node)
+        }
+      }
+    } catch (err) {
+      console.error(
+        `[usyn] CmdPeriod: could not check the rebuilt tree for stray effect nodes: ${err instanceof Error ? err.message : String(err)}`,
+      )
+    }
+  }
+
+  /**
+   * The inserts, the returns and the modulation onto a tree with none of them.
+   * One that can't be built (an id or a bus short, a send that throws) is
+   * logged and left out: the others, and the rest of the rebuild, go on.
+   */
+  #spawnTreeNodes(): void {
+    for (const nodes of this.#treeNodes) {
+      try {
+        nodes.spawnAll()
+      } catch (err) {
+        console.error(
+          `[usyn] could not rebuild the ${nodes.constructor.name} on the new tree: ${errorText(err)}`,
+        )
+      }
+    }
+  }
+
   #startGeneration(): void {
     const port = this.#port
     if (!port) return
     this.#live = true
+    this.#strayBefore = null
     const generation = ++this.#generation
     this.#router.reset()
     // A fresh view, not a reset: an install still running from the old
@@ -2094,7 +2188,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#sendStrips()
     this.#insertTree = port.masterNodeId
     this.#returns.setTempo(this.#clock.bpm)
-    for (const nodes of this.#treeNodes) nodes.spawnAll()
+    this.#spawnTreeNodes()
     this.#stateEvents.request()
     this.#voiceEvents.request()
     // Installers first: they take their bufnum blocks before any sample load awaits.

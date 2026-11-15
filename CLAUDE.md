@@ -73,12 +73,15 @@ Where things are:
   (`on` 0) and the rack sends every strip in full at each generation start and on each
   `master`, so a muted strip never sounds on a rebuilt tree. An engine's inserts (#90, up to
   four, `engines/inserts.ts`) are nodes in STRIPS just before its strip node, slot order, ids
-  from `createInsertNodeIdAllocator` (never reused); each reads and `ReplaceOut`s the engine
+  from `createEffectNodeIdAllocator` (never reused); each reads and `ReplaceOut`s the engine
   bus, crossfaded by `bypass` (20 ms), so an add, removal, replacement or bypass never clicks
   and no node is rebuilt for a knob or a reorder (`/n_before` in one bundle). A removed insert
   is freed by a bundle timetagged `INSERT_FREE_AFTER_MS` after its fade — a schedule, not a
   readiness guess. The rack spawns every chain on each new tree (a new `usyn-master` id) and
-  frees its own on detach from a running one. The returns (#91) are two more Node-owned nodes
+  frees its own on detach from a running one. After a CmdPeriod's rebuild it also frees any
+  effect node from before the CmdPeriod that is still on the tree (#97, `#freeStrays`: an id
+  below the one taken in `#onCmdPeriod`, found by `RackPort.synthsIn`), so **insert, return and
+  modulation node ids all come from `effectNodeIds` and only grow**. The returns (#91) are two more Node-owned nodes
   in RETURNS 999_990_009 (after STRIPS, before the master; `engines/returns.ts`): the reverb
   (`usyn-return-freeverb` or `-gverb`; GVerb's room is a per-node constant, so a GVerb size
   change crossfades a new node in, never modulates it) and the delay (`usyn-return-delay`, its
@@ -94,8 +97,12 @@ Where things are:
   node is rebuilt. **Never `/n_set` a mapped control** — it unmaps: the group retune, the strip
   send and the insert's knob send skip mapped params, and a knob on a mapped target moves the
   assignment's `base`. One assignment per target. Synced LFOs re-time on `clock.onChange` and
-  restart at phase 0 on the next `clock.onBeat` after any clock change (the clock re-anchors on
-  the first note after silence). **MIDI learn (#93)** is the rack's too (`engines/midi-learn.ts`,
+  restart at phase 0 on the next `clock.onBeat` after the grid moved (`gridMoved` in `rack.ts`:
+  a re-anchor on the first note after silence, a source or transport change; never a tempo
+  change, which keeps the beat continuous). The delay return's time is re-sent once it is
+  0.5 ms from the time last sent, so small tempo steps add up (`ReturnNodes.setTempo`). A rack
+  leaving a running scsynth keeps its control buses taken (`Modulation.freeAll`): a release
+  tail stays mapped to its bus. **MIDI learn (#93)** is the rack's too (`engines/midi-learn.ts`,
   `RackState.midiLearn`): the parser (`input/midi-parse.ts`) keeps every message's channel
   (1–16) and sends any controller but the wheel and the pedal as a `cc` engine command (once per
   frame per controller); the rack binds the knob waiting to learn (`learn`) to the next

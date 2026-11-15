@@ -173,6 +173,9 @@ class ReadyPort extends TypedEmitter<ScSessionEvents> implements RackPort {
   readonly bufnums = new BufnumAllocator()
   readonly buses = createSessionBuses(2)
   readonly effectNodeIds = createEffectNodeIdAllocator()
+  async synthsIn(): Promise<readonly { node: number; def: string }[]> {
+    return []
+  }
 
   constructor(readonly synthDefFailures: readonly SynthDefFailure[]) {
     super()

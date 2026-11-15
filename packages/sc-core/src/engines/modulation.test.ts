@@ -232,6 +232,16 @@ describe('Modulation nodes (#92)', () => {
     expect(mod.mappedInsertParams('fm', 1)).toEqual(new Set(['driveDb']))
   })
 
+  it('an LFO set free before the beat it was waiting for is not restarted', () => {
+    const { mod, port } = modulation()
+    mod.spawnAll()
+    mod.setLfo(1, { sync: '1/4' }) // waits for the next beat
+    mod.setLfo(1, { sync: null })
+    port.sent.length = 0
+    mod.beat(123_000)
+    expect(port.sent).toEqual([])
+  })
+
   it('LFO, follower and macro changes reach their nodes; a synced LFO follows the tempo and restarts on the beat', () => {
     const { mod, port } = modulation()
     mod.spawnAll()

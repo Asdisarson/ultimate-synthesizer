@@ -317,7 +317,7 @@ console.log(failures === 0 ? '[smoke] ALL GREEN' : `[smoke] ${failures} FAILURE(
 process.exit(failures === 0 ? 0 : 1)
 
 /**
- * Every engine and insert SynthDef's compiled size, printed: at
+ * Every engine, insert, return and modulation SynthDef's compiled size, printed: at
  * MAX_SYNTHDEF_BYTES or over, the session's installer refuses the def
  * (synthdefs.ts). Additive sits closest to the limit, and the glide preamble
  * (#53) grows every engine def; the inserts (#90) are small.

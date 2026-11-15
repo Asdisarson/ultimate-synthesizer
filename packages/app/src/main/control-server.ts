@@ -68,6 +68,9 @@ export interface ControlHost {
   on(event: 'event', listener: (event: IpcEvent) => void): unknown
 }
 
+/** The engine ops only the window may send: MIDI learn and the controllers it reads (#93, 75.8). */
+const HARDWARE_ONLY_OPS: ReadonlySet<string> = new Set(['cc', 'learn', 'unlearn'])
+
 /**
  * The host events WS clients receive. An allowlist, not a denylist: the 20 Hz
  * meter stream stays in the app (it would flood the MCP), and so does any kind
@@ -264,8 +267,17 @@ export class ControlServer {
         const { params: values } = setParamsParamsSchema.parse(params)
         return this.#setParams(host, values)
       }
-      case 'engine':
+      case 'engine': {
+        // MIDI learn belongs to the hardware (75.8): the window alone arms a knob,
+        // drops a mapping or feeds a controller in. Not over this channel.
+        const op = (params as { op?: unknown } | null | undefined)?.op
+        if (typeof op === 'string' && HARDWARE_ONLY_OPS.has(op)) {
+          throw new Error(
+            `engine op '${op}' is the window's alone (MIDI learn is not exposed here)`,
+          )
+        }
         return host.engine(params, 'mcp')
+      }
       case 'perform': {
         const request = performParamsSchema.parse(params)
         if (request.action === 'get') return host.perform(request.engine)

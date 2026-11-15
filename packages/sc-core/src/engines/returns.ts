@@ -55,6 +55,8 @@ export class ReturnNodes {
   #returns: Returns = DEFAULT_RETURNS
   #reverbNode: number | null = null
   #delayNode: number | null = null
+  /** The delay time the live delay node has (a tempo step under the epsilon isn't sent); null without a node. */
+  #delayTimeSent: number | null = null
   #bpm = 120
   #treeGone = false
   /** When the reverb node was last rebuilt, and a rebuild waiting for that fade to end. */
@@ -75,13 +77,14 @@ export class ReturnNodes {
   /** The clock's tempo, which sets the delay's time (sent when it moves the time). */
   setTempo(bpm: number): void {
     if (!Number.isFinite(bpm) || bpm <= 0 || bpm === this.#bpm) return
-    const division = this.#returns.delay.division
-    const was = delaySeconds(division, this.#bpm)
     this.#bpm = bpm
-    const now = delaySeconds(division, bpm)
-    if (Math.abs(now - was) < DELAY_TIME_EPSILON) return
     const port = this.#live()
-    if (port && this.#delayNode !== null) port.nSet(this.#delayNode, { delayTime: now })
+    if (!port || this.#delayNode === null || this.#delayTimeSent === null) return
+    // Against the time the node has, not the last tempo's: small steps add up.
+    const now = delaySeconds(this.#returns.delay.division, bpm)
+    if (Math.abs(now - this.#delayTimeSent) < DELAY_TIME_EPSILON) return
+    port.nSet(this.#delayNode, { delayTime: now })
+    this.#delayTimeSent = now
   }
 
   /** A tree with none of our nodes on it: spawn both returns (fading in). */
@@ -93,13 +96,14 @@ export class ReturnNodes {
       this.#reverbControls(),
       REVERB_RETURN,
     )
-    this.#delayNode = this.#spawn(DELAY_DEF_NAME, this.#delayControls(), DELAY_RETURN)
+    this.#spawnDelay()
   }
 
   forget(): void {
     this.#cancelRebuild()
     this.#reverbNode = null
     this.#delayNode = null
+    this.#delayTimeSent = null
   }
 
   /** A CmdPeriod freed every node: until the rebuilt tree arrives, a change only updates the state. */
@@ -160,7 +164,15 @@ export class ReturnNodes {
       // One new room per fade: a drag's later sizes wait for the fade, then the last one builds.
       const wait = this.#rebuiltAt + RETURN_FREE_AFTER_MS - this.#now()
       if (wait <= 0) this.#rebuildReverb(port)
-      else if (this.#rebuildTimer === null) {
+      else {
+        // The room waits for the fade; what the same patch did to the knobs doesn't.
+        const knobs = diff(
+          { damp: next.damp, levelDb: next.levelDb },
+          { damp: before.damp, levelDb: before.levelDb },
+        )
+        if (Object.keys(knobs).length > 0) port.nSet(this.#reverbNode, knobs)
+      }
+      if (wait > 0 && this.#rebuildTimer === null) {
         this.#rebuildTimer = setTimeout(() => {
           this.#rebuildTimer = null
           const live = this.#live()
@@ -190,16 +202,29 @@ export class ReturnNodes {
     this.#returns = { ...this.#returns, delay: next }
     if (!port) return next
     if (this.#delayNode === null) {
-      this.#delayNode = this.#spawn(DELAY_DEF_NAME, this.#delayControls(), DELAY_RETURN)
+      this.#spawnDelay()
     } else {
-      const changed = diff(this.#delayControls(), this.#delayControlsOf(before))
+      const controls = this.#delayControls()
+      const changed = diff(controls, {
+        ...this.#delayControlsOf(before),
+        delayTime: this.#delayTimeSent ?? Number.NaN,
+      })
       if (Object.keys(changed).length > 0) port.nSet(this.#delayNode, changed)
+      this.#delayTimeSent = controls.delayTime ?? null
     }
     return next
   }
 
+  /** Spawn the delay as it is now, at the clock's tempo. */
+  #spawnDelay(): void {
+    const controls = this.#delayControls()
+    this.#delayNode = this.#spawn(DELAY_DEF_NAME, controls, DELAY_RETURN)
+    this.#delayTimeSent = this.#delayNode === null ? null : (controls.delayTime ?? null)
+  }
+
   /** Spawn the reverb as it is now, crossfaded against the node there. */
   #rebuildReverb(port: ReturnPort): void {
+    this.#cancelRebuild() // this build is the one a waiting size change wanted
     const old = this.#reverbNode
     this.#reverbNode = this.#spawn(
       reverbDefName(this.#returns.reverb.type),

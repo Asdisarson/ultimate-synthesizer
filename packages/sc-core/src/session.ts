@@ -61,6 +61,7 @@ import {
   type MeterFrame,
   ScServer,
   type ServerStatus,
+  type TreeSynth,
 } from './server/sc-server.js'
 import { type HeldLock, holdFileLock, lockHolderState } from './util/file-lock.js'
 import { TypedEmitter } from './util/typed-emitter.js'
@@ -660,6 +661,14 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     const finalPath = await recorded
     const analysis = await analyzeWavFile(finalPath)
     return { path: finalPath, seconds, analysis }
+  }
+
+  /** The synths under `group` on scsynth's tree right now (`/g_queryTree`). */
+  async synthsIn(group: number, timeoutMs?: number): Promise<TreeSynth[]> {
+    this.#assertReady()
+    const server = this.#server
+    if (!server) throw new Error('server missing')
+    return server.synthsIn(group, timeoutMs)
   }
 
   async status(): Promise<ServerStatus> {

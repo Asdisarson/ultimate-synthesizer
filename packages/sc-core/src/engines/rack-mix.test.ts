@@ -32,6 +32,9 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   readonly bufnums = new BufnumAllocator()
   readonly buses = createSessionBuses(2)
   readonly effectNodeIds = createEffectNodeIdAllocator()
+  async synthsIn(): Promise<readonly { node: number; def: string }[]> {
+    return []
+  }
   masterNodeId: number | null = 1000
   /** `/n_set`s to strip nodes (#88), by node. */
   readonly stripSets: { nodeId: number; params: Record<string, number> }[] = []

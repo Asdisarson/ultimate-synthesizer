@@ -119,6 +119,17 @@ describe('ReturnNodes (#91)', () => {
     expect(port.sent).toEqual([{ op: '/n_set', node: 7001, params: { delayTime: 0.5 } }])
   })
 
+  it('small tempo steps add up: the delay time is sent once it has moved from the time last sent', () => {
+    const { nodes, port } = returns()
+    nodes.spawnAll()
+    port.sent.length = 0
+    // 120 → 125 BPM in 0.01 steps: each moves an eighth by ≈ 0.02 ms, under the jitter threshold.
+    for (let bpm = 120.01; bpm < 125.005; bpm += 0.01) nodes.setTempo(bpm)
+    const times = port.sent.map((s) => (s.op === '/n_set' ? s.params.delayTime : null))
+    expect(times.length).toBeGreaterThan(5)
+    expect(times.at(-1)).toBeCloseTo(60 / 125 / 2, 3)
+  })
+
   it('a reverb type change crossfades: the new node fades in, the old fades out and is freed after', () => {
     const { nodes, port } = returns()
     nodes.spawnAll()

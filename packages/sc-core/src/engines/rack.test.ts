@@ -8,7 +8,9 @@ import { BufnumAllocator, engineBusFor, MonotonicAllocator } from '../server/all
 import {
   createSessionBuses,
   ENGINES_GROUP,
+  MODULATION_GROUP,
   RETURNS_GROUP,
+  STRIPS_GROUP,
   stripNodeId,
   stripNodeIds,
 } from '../server/layout.js'
@@ -184,6 +186,18 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   /** scsynth's `/n_end`, as the session forwards it. */
   endNode(nodeId: number): void {
     this.emit('nodeEnd', nodeId)
+  }
+
+  /** What `/g_queryTree` finds in a group: the test puts strays here. */
+  readonly tree = new Map<number, { node: number; def: string }[]>()
+  /** Every group the rack asked for, in order. */
+  readonly treeQueries: number[] = []
+  treeError: Error | null = null
+
+  async synthsIn(group: number): Promise<readonly { node: number; def: string }[]> {
+    this.treeQueries.push(group)
+    if (this.treeError) throw this.treeError
+    return this.tree.get(group) ?? []
   }
 
   /** The tree's `usyn-master` (a CmdPeriod's rebuilt tree has a new one). */
@@ -2277,6 +2291,99 @@ describe('EngineRack: inserts (#90)', () => {
     ])
   })
 
+  describe('a stray effect node on a rebuilt tree (#97)', () => {
+    const frees = (port: FakePort) =>
+      [...port.sent, ...port.returnSent, ...port.modSent]
+        .filter((sent) => sent.op === '/n_free')
+        .map((sent) => sent.nodeId)
+
+    it('an insert whose /s_new landed on the rebuilt tree before the rack heard of the CmdPeriod is freed', async () => {
+      const { rack, port } = playing()
+      rack.setInsert('fm', 0, { type: 'drive' })
+      const stray = insertSpawns(port).at(-1)?.nodeId as number
+      port.emit('cmdPeriod', 1)
+      port.sent.length = 0
+      // scsynth ran that /s_new after the rebuild: the node lives on the new tree.
+      port.tree.set(STRIPS_GROUP, [{ node: stray, def: 'usyn-insert-drive' }])
+      port.master(1001)
+      const respawned = insertSpawns(port).at(-1)?.nodeId as number
+      // What the query really sees: the stray, then the insert the rack just spawned.
+      port.tree.get(STRIPS_GROUP)?.push({ node: respawned, def: 'usyn-insert-drive' })
+      await vi.waitFor(() => expect(frees(port)).toEqual([stray]))
+      expect(port.treeQueries).toEqual([MODULATION_GROUP, STRIPS_GROUP, RETURNS_GROUP])
+      expect(respawned).not.toBe(stray)
+    })
+
+    it('frees nothing on a clean rebuild: only nodes from before the CmdPeriod count as strays', async () => {
+      const { rack, port } = playing()
+      rack.setInsert('fm', 0, { type: 'drive' })
+      port.emit('cmdPeriod', 1)
+      port.sent.length = 0
+      port.master(1001)
+      const respawned = insertSpawns(port).at(-1)?.nodeId as number
+      // Strip nodes (constant ids) and the new insert are all the tree holds.
+      port.tree.set(STRIPS_GROUP, [
+        { node: respawned, def: 'usyn-insert-drive' },
+        { node: stripNodeIds()[0] as number, def: 'usyn-strip' },
+      ])
+      await vi.waitFor(() => expect(port.treeQueries).toHaveLength(3))
+      await Promise.resolve()
+      expect(frees(port)).toEqual([])
+    })
+
+    it('two CmdPeriods in a row: the second rebuilt tree is checked too, against the later bound', async () => {
+      const { rack, port } = playing()
+      rack.setInsert('fm', 0, { type: 'drive' })
+      port.emit('cmdPeriod', 1)
+      port.master(1001)
+      await vi.waitFor(() => expect(port.treeQueries).toHaveLength(3))
+      // Sent on the first rebuilt tree, then a second CmdPeriod it outlives.
+      rack.setInsert('fm', 1, { type: 'eq' })
+      const stray = insertSpawns(port).at(-1)?.nodeId as number
+      port.emit('cmdPeriod', 2)
+      port.sent.length = 0
+      port.tree.set(STRIPS_GROUP, [{ node: stray, def: 'usyn-insert-eq' }])
+      port.master(1002)
+      await vi.waitFor(() => expect(frees(port)).toEqual([stray]))
+      expect(port.treeQueries).toHaveLength(6)
+    })
+
+    it('an allocator with no id left does not throw out of the CmdPeriod, and the last bound still holds', async () => {
+      const { rack, port } = playing()
+      rack.setInsert('fm', 0, { type: 'drive' })
+      const stray = insertSpawns(port).at(-1)?.nodeId as number
+      port.emit('cmdPeriod', 1)
+      port.master(1001)
+      await vi.waitFor(() => expect(port.treeQueries).toHaveLength(3))
+      vi.spyOn(port.effectNodeIds, 'alloc').mockImplementationOnce(() => {
+        throw new Error('allocator exhausted (5000..5999)')
+      })
+      expect(() => port.emit('cmdPeriod', 2)).not.toThrow()
+      port.sent.length = 0
+      port.tree.set(STRIPS_GROUP, [{ node: stray, def: 'usyn-insert-drive' }])
+      port.master(1002)
+      await vi.waitFor(() => expect(frees(port)).toEqual([stray]))
+    })
+
+    it('asks nothing at boot, and a failed query frees nothing and breaks nothing', async () => {
+      const { rack, port } = playing()
+      port.master(1000)
+      expect(port.treeQueries).toEqual([])
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        port.treeError = new Error('no /g_queryTree.reply within 3000ms')
+        port.emit('cmdPeriod', 1)
+        port.master(1001)
+        await vi.waitFor(() => expect(error).toHaveBeenCalled())
+        expect(frees(port)).toEqual([])
+        rack.setInsert('fm', 0, { type: 'eq' })
+        expect(insertSpawns(port).at(-1)?.def).toBe('usyn-insert-eq')
+      } finally {
+        error.mockRestore()
+      }
+    })
+  })
+
   it('an insert set between a CmdPeriod and the rebuilt tree waits for the tree', () => {
     const { rack, port } = playing()
     port.emit('cmdPeriod', 1)
@@ -2478,6 +2585,76 @@ describe('EngineRack: modulation (#92)', () => {
     expect(() => rack.setMacro(9, 0)).toThrow()
     expect(rack.setMacro(3, 0.25)).toBe(0.25)
     expect(rack.modulation().macros[3]).toBe(0.25)
+  })
+
+  it('a tempo change beats after the last clock change restarts no synced LFO; a second re-anchor does', () => {
+    // The clock's time and timers, driven by hand.
+    let now = 1_000_000
+    const timers = new Map<number, { at: number; fn: () => void }>()
+    let handle = 0
+    const clock = new PerformanceClock({
+      now: () => now,
+      timers: {
+        setTimeout: (fn, ms) => {
+          timers.set(++handle, { at: now + Math.max(0, ms), fn })
+          return handle
+        },
+        clearTimeout: (id) => {
+          timers.delete(id as number)
+        },
+      },
+    })
+    const advance = (ms: number) => {
+      const to = now + ms
+      for (;;) {
+        const due = [...timers.entries()]
+          .filter(([, timer]) => timer.at <= to)
+          .sort((a, b) => a[1].at - b[1].at)[0]
+        if (!due) break
+        timers.delete(due[0])
+        now = Math.max(now, due[1].at)
+        due[1].fn()
+      }
+      now = to
+    }
+    const { rack, port } = playing({ clock })
+    /** The beat-timed LFO restarts sent so far. */
+    const restarts = () =>
+      port.bundles.filter((bundle) =>
+        bundle.messages.some((m) => m.address === '/n_set' && m.args.includes('reset')),
+      ).length
+    rack.setLfo(0, { sync: '1/1' })
+    clock.set({ bpm: 100 }) // the rack's first clock change
+    advance(2600) // beats pass: the restart the sync asked for has gone out
+    const before = restarts()
+    expect(before).toBeGreaterThan(0)
+    clock.set({ bpm: 121 }) // the grid stays continuous through a tempo change
+    advance(1100)
+    expect(restarts()).toBe(before)
+    // Two re-anchors in a row both land on beat 0: each moves the grid.
+    clock.anchor(now)
+    advance(600)
+    expect(restarts()).toBe(before + 1)
+    advance(130)
+    clock.anchor(now)
+    advance(600)
+    expect(restarts()).toBe(before + 2)
+  })
+
+  it('a slot that changes type drops the assignment without touching the old insert’s param', () => {
+    const { rack, port } = playing()
+    rack.setInsert('fm', 0, { type: 'eq' })
+    const old = port.spawns().at(-1)?.nodeId
+    rack.assign({
+      source: { kind: 'macro', index: 1 },
+      target: { kind: 'insert', engine: 'fm', slot: 0, param: 'lowHz' },
+      depth: 0.5,
+    })
+    port.sent.length = 0
+    rack.setInsert('fm', 0, { type: 'chorus' })
+    expect(rack.modulation().assignments).toEqual([])
+    // The fading EQ keeps its shelf where it was: no lowHz of 0 on its way out.
+    expect(port.sets().filter((sent) => sent.nodeId === old && 'lowHz' in sent.params)).toEqual([])
   })
 
   it('a mapped insert param is left out of the insert’s /n_set, and its knob moves the base', () => {

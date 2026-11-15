@@ -110,7 +110,7 @@ export function stripNodeIds(): number[] {
  * Insert slots per channel strip (75.2): four, in order. An insert's node sits
  * in STRIPS_GROUP just before its engine's strip node, slot order, so it
  * processes the engine bus before the strip reads it (#90). Its id comes from
- * the insert allocator (allocators.ts), never reused: a removed insert still
+ * the effect node allocator (allocators.ts), never reused: a removed insert still
  * fading out can't share an id with the one taking its slot.
  */
 export const INSERT_SLOTS = 4

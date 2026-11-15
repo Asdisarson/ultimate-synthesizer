@@ -145,7 +145,12 @@ export class Modulation {
     this.#treeGone = true
   }
 
-  /** Leaving a tree that keeps running: free every node of ours at once (control rate: nothing to fade). */
+  /**
+   * Leaving a tree that keeps running: free every node of ours at once
+   * (control rate: nothing to fade). Their buses are not given back: a voice
+   * still in its release tail there stays mapped to its bus, and must never
+   * find the next rack's assignment on it. They return with the scsynth.
+   */
   freeAll(): void {
     const port = this.#live()
     const nodes = [
@@ -158,10 +163,14 @@ export class Modulation {
           1n,
           nodes.map((node): OscMessage => ({ address: '/n_free', args: [node] })),
         )
-      } catch {
+      } catch (err) {
+        console.error(
+          `[usyn] could not free ${nodes.length} modulation node(s) in one bundle, freeing them one by one: ${err instanceof Error ? err.message : String(err)}`,
+        )
         for (const node of nodes) port.nFree(node)
       }
     }
+    this.#buses = null // kept taken in the session's set (see above)
     this.forget()
   }
 
@@ -334,6 +343,7 @@ export class Modulation {
     this.#resetCount += 1
     const resets: OscMessage[] = []
     for (const index of this.#resetPending) {
+      if (this.#state.lfos[index]?.sync === null) continue // set free since: its phase is its own
       const node = this.#sources.get(sourceKey({ kind: 'lfo', index }))?.node
       if (node !== null && node !== undefined) {
         resets.push(nSetMessage(node, { reset: this.#resetCount }))
@@ -586,7 +596,16 @@ export class Modulation {
     if (node === null) return
     const control = target.kind === 'strip' ? target.control : target.param
     port.sendBundle(1n, [nMapMessage(node, control, -1)])
+    // An insert that no longer has the param (its slot changed type, the old
+    // node still fading out) keeps what it had: there is no knob to read.
+    if (target.kind === 'insert' && !this.#insertHas(target)) return
     port.nSet(node, { [control]: this.#opts.baseOf(target) })
+  }
+
+  /** Whether the insert in the target's slot has the target's param. */
+  #insertHas(target: Extract<ModTarget, { kind: 'insert' }>): boolean {
+    const type = this.#opts.insertType(target.engine, target.slot)
+    return type !== null && insertParamSpecs(type).some((spec) => spec.id === target.param)
   }
 
   /**

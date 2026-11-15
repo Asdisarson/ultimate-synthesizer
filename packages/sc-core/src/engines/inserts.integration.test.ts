@@ -87,19 +87,7 @@ function voicesUntil(done: (voices: readonly RackVoice[]) => boolean, timeoutMs 
 
 /** The synth node ids in STRIPS_GROUP with their def names, in order, from `/g_queryTree`. */
 async function stripsTree(): Promise<{ node: number; def: string }[]> {
-  const reply = await probe.request(
-    { address: '/g_queryTree', args: [STRIPS_GROUP, 0] },
-    '/g_queryTree.reply',
-    3000,
-    (r) => r.args[1]?.value === STRIPS_GROUP,
-  )
-  const args = reply.args.map((arg) => arg.value)
-  const nodes: { node: number; def: string }[] = []
-  // [flag, group, count, (id, children(-1), def)…] for synths, without controls.
-  for (let i = 3; i + 2 < args.length; i += 3) {
-    if (args[i + 1] === -1) nodes.push({ node: args[i] as number, def: String(args[i + 2]) })
-  }
-  return nodes
+  return probe.synthsIn(STRIPS_GROUP)
 }
 
 /** Resolves once the subtractive strip's insert nodes are exactly `defs`, in order (polled by reply). */
@@ -110,10 +98,6 @@ async function insertNodesSettled(defs: readonly string[], timeoutMs = 3000): Pr
     await probe.sync()
     const tree = await stripsTree()
     const strip = tree.findIndex((entry) => entry.node === stripNodeId(ENGINE))
-    seen = tree
-      .slice(0, strip)
-      .filter((entry) => entry.def.startsWith('usyn-insert-'))
-      .map((entry) => entry.def)
     // Other engines' strips (and their inserts) come before; ours are the run right before its strip.
     const ours: string[] = []
     for (let i = strip - 1; i >= 0 && tree[i]?.def.startsWith('usyn-insert-'); i--) {

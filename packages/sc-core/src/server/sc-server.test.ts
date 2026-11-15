@@ -13,6 +13,7 @@ import {
   type MeterFrame,
   nSetMessage,
   parseMeter,
+  parseQueryTreeReply,
   parseStatusReply,
   ScServer,
   sNewMessage,
@@ -30,6 +31,39 @@ function msg(address: string, values: (number | string)[]): DecodedMessage {
     ),
   }
 }
+
+describe('parseQueryTreeReply', () => {
+  it('lists the synths under the group, in tree order, with their def names', () => {
+    const reply = msg('/g_queryTree.reply', [
+      0,
+      999990008,
+      3,
+      1400000004,
+      -1,
+      'usyn-insert-eq',
+      999990010,
+      -1,
+      'usyn-strip',
+      999990011,
+      -1,
+      'usyn-strip',
+    ])
+    expect(parseQueryTreeReply(reply)).toEqual([
+      { node: 1400000004, def: 'usyn-insert-eq' },
+      { node: 999990010, def: 'usyn-strip' },
+      { node: 999990011, def: 'usyn-strip' },
+    ])
+  })
+
+  it('walks into nested groups and answers an empty group with nothing', () => {
+    const nested = msg('/g_queryTree.reply', [0, 1, 2, 5, 1, 7, -1, 'a', 8, -1, 'b'])
+    expect(parseQueryTreeReply(nested)).toEqual([
+      { node: 7, def: 'a' },
+      { node: 8, def: 'b' },
+    ])
+    expect(parseQueryTreeReply(msg('/g_queryTree.reply', [0, 1, 0]))).toEqual([])
+  })
+})
 
 describe('parseStatusReply', () => {
   it('maps the /status.reply argument order', () => {

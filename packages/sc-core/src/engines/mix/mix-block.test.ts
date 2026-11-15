@@ -120,7 +120,7 @@ describe('normalizeMix (#94)', () => {
     ])
   })
 
-  it('midi: keeps the mappings the schema accepts whose knob exists, one per controller and per knob', () => {
+  it('midi: keeps the mappings the schema accepts whose knob exists, the last one per controller and per knob', () => {
     const cutoff = { kind: 'param', engine: 'subtractive', param: 'cutoff' }
     const mappings = normalizeMidiMappings([
       { channel: 1, controller: 74, target: cutoff },
@@ -143,8 +143,10 @@ describe('normalizeMix (#94)', () => {
       { channel: 1, controller: 11, target: { kind: 'strip', engine: 'fm', control: 'pan' } },
       'junk',
     ])
+    // The last one on a controller or a knob wins, as `MidiLearn.load` keeps them.
     expect(mappings).toEqual([
-      { channel: 1, controller: 74, target: cutoff },
+      { channel: 1, controller: 74, target: { kind: 'macro', index: 0 } },
+      { channel: 2, controller: 74, target: cutoff },
       {
         channel: 1,
         controller: 8,

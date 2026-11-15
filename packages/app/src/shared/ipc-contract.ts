@@ -241,7 +241,8 @@ export interface IpcCommands {
   /**
    * The WS `mod` method's request (#95): `get` the modulation — LFOs, follower,
    * macro knobs, assignments — or `set` part of it. Rejects (changing nothing)
-   * unless the whole request is valid.
+   * unless the whole request is valid; a control bus running out part-way
+   * through its assignments leaves the parts before it standing.
    */
   'sc:mod': (params: ModParams) => Promise<ModState>
   /** A tap of tap tempo (46.3); the clock's state after it. */

@@ -231,10 +231,12 @@ export {
   nMapMessage,
   nSetMessage,
   parseMeter,
+  parseQueryTreeReply,
   parseStatusReply,
   ScServer,
   type ServerStatus,
   sNewMessage,
+  type TreeSynth,
 } from './server/sc-server.js'
 export {
   SCOPE_POLL_MS,

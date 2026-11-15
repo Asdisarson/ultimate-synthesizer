@@ -300,6 +300,23 @@ describe('ControlServer protocol version', () => {
 })
 
 describe('ControlServer engine method', () => {
+  it('refuses the MIDI learn ops: learn, unlearn and cc never reach the host (75.8)', async () => {
+    const ws = await connect({ token: server.token })
+    const target = { kind: 'macro', index: 0 }
+    for (const cmd of [
+      { op: 'learn', target },
+      { op: 'unlearn', target },
+      { op: 'cc', channel: 1, controller: 74, value: 64 },
+    ]) {
+      const reply = await request(ws, 'engine', cmd)
+      expect((reply.error as Record<string, unknown>).message, cmd.op).toMatch(
+        /MIDI learn is not exposed/,
+      )
+    }
+    expect(host.engine).not.toHaveBeenCalled()
+    ws.close()
+  })
+
   it('dispatches the engine command to the host as sent and answers with its result', async () => {
     const ws = await connect({ token: server.token })
     const cmd = { op: 'select', engine: 'fm' }

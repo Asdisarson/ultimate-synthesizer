@@ -104,6 +104,9 @@ class FakeSession extends TypedEmitter<ScSessionEvents> implements HostSession {
   /** Its buses, as ScSession lays them out for a stereo scsynth. */
   readonly buses = createSessionBuses(2)
   readonly effectNodeIds = createEffectNodeIdAllocator()
+  async synthsIn(): Promise<readonly { node: number; def: string }[]> {
+    return []
+  }
   /**
    * The rack's fast path to scsynth; like ScSession, it throws unless ready.
    * scsynth answers each `/s_new` with its `/n_go` (the scope tap polls from then).

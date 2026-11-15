@@ -88,18 +88,7 @@ function voicesUntil(done: (voices: readonly RackVoice[]) => boolean, timeoutMs 
 
 /** The synths in a group: node id and def name, from `/g_queryTree`. */
 async function synthsIn(group: number): Promise<{ node: number; def: string }[]> {
-  const reply = await probe.request(
-    { address: '/g_queryTree', args: [group, 0] },
-    '/g_queryTree.reply',
-    3000,
-    (r) => r.args[1]?.value === group,
-  )
-  const args = reply.args.map((arg) => arg.value)
-  const nodes: { node: number; def: string }[] = []
-  for (let i = 3; i + 2 < args.length; i += 3) {
-    if (args[i + 1] === -1) nodes.push({ node: args[i] as number, def: String(args[i + 2]) })
-  }
-  return nodes
+  return probe.synthsIn(group)
 }
 
 /** A node's control, from `/s_get` (a mapped control answers with its own last value, not the bus). */

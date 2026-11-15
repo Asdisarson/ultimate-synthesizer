@@ -519,13 +519,13 @@ with the real, built MCP server (`scripts/app-smoke-mcp.mjs`).
   ```
   root 0
   ├─ sclang's default groups (1 is the default target for eval'd synths)
-  ├─ MODULATION 999_989_999        right before ENGINES: LFOs, follower, macros, assignments (#92)
+  ├─ MODULATION 999_989_999        right before ENGINES: LFOs, macros, assignments (#92; the follower sits in STRIPS)
   ├─ ENGINES 999_990_000           right after group 1
   │   ├─ subtractive 999_990_001   one child group per engine, in rail order
   │   ├─ …
   │   └─ physical    999_990_007
   ├─ STRIPS 999_990_008            after ENGINES: one channel strip per engine (#88); 009 kept for the returns
-  │   ├─ (each engine's inserts, up to 4, in slot order just before its strip; ids from the insert allocator)
+  │   ├─ (each engine's inserts, up to 4, in slot order just before its strip; ids from the effect node allocator)
   │   ├─ subtractive 999_990_010   its engine's private bus → level, pan, mute/solo → the mix (bus 0)
   │   ├─ …
   │   └─ physical    999_990_016
@@ -592,6 +592,19 @@ with the real, built MCP server (`scripts/app-smoke-mcp.mjs`).
   tree it forgets the marked ones that never started (`dropUnstarted`); one spawned after the mark
   still plays. Panic in the app stops the arp before its CmdPeriod, so no step lands between the
   `/clearSched` and the rebuild (`packages/app/src/main/instrument-host.ts`).
+- **CmdPeriod and the mix** (#97). CmdPeriod frees every insert, return and modulation node with
+  the rest of the tree. The rack keeps their state, so on the rebuilt tree (a new `usyn-master`
+  id) it spawns each strip's inserts in slot order, both returns, the modulators, the macro knobs and
+  every assignment again, re-sends the strips and the master section, and re-maps what an
+  assignment targets. An effect `/s_new` the rack sent just before it heard of the CmdPeriod can
+  still reach scsynth after the rebuild and land on the new tree, where the rack no longer knows
+  it. Effect node ids only grow, so the rack takes one when the CmdPeriod begins, asks scsynth
+  for the synths in MODULATION, STRIPS and RETURNS once the tree is back (`/g_queryTree`,
+  `RackPort.synthsIn`) and frees any effect node with an older id (`#freeStrays` in
+  `engines/rack.ts`). `engines/mix-proof.integration.test.ts` runs the whole mix at once: seven
+  strips with the four heaviest inserts each, the GVerb and ping-pong delay returns, the master
+  section and the modulation, a CmdPeriod under a held note, a stray insert, and scsynth's CPU
+  against the budget #85 measured.
 - **The clock** (`sc-core/src/perform/clock.ts`, #55). In the app, main owns one clock
   (`InstrumentHost`), the rack's arp steps on it, and its step times are on the scheduler's time
   base, so nothing is converted. The renderer only follows MIDI clock and sends main the fit

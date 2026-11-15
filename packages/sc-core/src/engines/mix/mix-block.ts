@@ -219,23 +219,23 @@ export function normalizeStoredModulation(raw: unknown): StoredModulation {
 /**
  * The mappings from what a file holds: each the mapping schema accepts whose
  * knob exists (a param that is a knob; an insert param is kept whatever the
- * slot holds, dormant as a learned one is), one per controller and per knob.
+ * slot holds, dormant as a learned one is), one per controller and per knob
+ * (the last one in the file).
  */
 export function normalizeMidiMappings(raw: unknown): readonly MidiMapping[] {
-  const mappings: MidiMapping[] = []
-  const controllers = new Set<string>()
-  const knobs = new Set<string>()
+  // The last mapping on a controller or a knob wins, as a learn would and as
+  // `MidiLearn.load` keeps them: a file loads the same through either.
+  const byController = new Map<string, MidiMapping>()
+  const byKnob = new Map<string, MidiMapping>()
   for (const item of list(raw)) {
     const parsed = midiMappingSchema.safeParse(item)
     if (!parsed.success || !isKnob(parsed.data.target)) continue
-    const controller = mappingKey(parsed.data.channel, parsed.data.controller)
-    const knob = learnTargetKey(parsed.data.target)
-    if (controllers.has(controller) || knobs.has(knob)) continue
-    controllers.add(controller)
-    knobs.add(knob)
-    mappings.push(parsed.data)
+    byController.set(mappingKey(parsed.data.channel, parsed.data.controller), parsed.data)
+    byKnob.set(learnTargetKey(parsed.data.target), parsed.data)
   }
-  return mappings
+  return [...byController.values()].filter(
+    (mapping) => byKnob.get(learnTargetKey(mapping.target)) === mapping,
+  )
 }
 
 /** What a MIDI mapping may move (midi-learn.ts): a continuous or whole-number param, any insert param, a strip control, a macro knob. */

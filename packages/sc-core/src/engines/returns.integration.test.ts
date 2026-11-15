@@ -114,18 +114,7 @@ async function returnsNodes(): Promise<{ node: number; def: string }[]> {
 
 /** The def names of the synths in the returns' group, sorted, from `/g_queryTree`. */
 async function returnsTree(): Promise<string[]> {
-  const reply = await probe.request(
-    { address: '/g_queryTree', args: [RETURNS_GROUP, 0] },
-    '/g_queryTree.reply',
-    3000,
-    (r) => r.args[1]?.value === RETURNS_GROUP,
-  )
-  const args = reply.args.map((arg) => arg.value)
-  const defs: string[] = []
-  for (let i = 3; i + 2 < args.length; i += 3) {
-    if (args[i + 1] === -1) defs.push(String(args[i + 2]))
-  }
-  return defs.sort()
+  return (await probe.synthsIn(RETURNS_GROUP)).map((synth) => synth.def).sort()
 }
 
 /** Resolves once the returns' group holds exactly `defs` (a retired node's free lands on its timetag). */

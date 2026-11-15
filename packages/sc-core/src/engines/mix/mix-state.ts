@@ -161,7 +161,14 @@ const insertChanges = z.partialRecord(
 export const insertMoveSchema = z.strictObject({ from: slotIndex, to: slotIndex })
 export type InsertMove = z.infer<typeof insertMoveSchema>
 
-const insertMoves = z.partialRecord(engineIdSchema, z.array(insertMoveSchema).min(1))
+/** A request's lists are bounded like its indexed parts: far above any real set, far below a flood. */
+const MAX_INSERT_MOVES = 16
+const MAX_ASSIGNMENT_CHANGES = 256
+
+const insertMoves = z.partialRecord(
+  engineIdSchema,
+  z.array(insertMoveSchema).min(1).max(MAX_INSERT_MOVES),
+)
 
 /** A mix `set`: the parts it names, each a partial patch; it must change something. */
 export const mixSetSchema = z
@@ -230,10 +237,11 @@ export const modSetSchema = z
     lfos: z.array(lfoChange).min(1).max(LFO_COUNT).exactOptional(),
     follower: followerPatchSchema.exactOptional(),
     macros: z.array(macroChange).min(1).max(MACRO_COUNT).exactOptional(),
-    assign: z.array(assignmentRequestSchema).min(1).exactOptional(),
+    assign: z.array(assignmentRequestSchema).min(1).max(MAX_ASSIGNMENT_CHANGES).exactOptional(),
     unassign: z
-      .array(z.union([z.string().min(1), modTargetSchema]))
+      .array(z.union([z.string().min(1).max(64), modTargetSchema]))
       .min(1)
+      .max(MAX_ASSIGNMENT_CHANGES)
       .exactOptional(),
   })
   .refine(

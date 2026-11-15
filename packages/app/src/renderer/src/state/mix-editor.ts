@@ -25,6 +25,7 @@ import type {
   ModTarget,
   StripModControl,
 } from '@usyn/sc-core/engines'
+import { targetKey } from '@usyn/sc-core/engines'
 import { FrameCoalescer, type FrameScheduler } from './frame-coalescer.js'
 import { type InstrumentState, withMix, withMod } from './instrument.js'
 import { createStore, type Store } from './store.js'
@@ -67,18 +68,7 @@ export function editKey(edit: MixEdit): string {
     case 'follower':
       return `follower:${edit.field}`
     case 'depth':
-      return `depth:${modKey(edit.target)}`
-  }
-}
-
-function modKey(target: ModTarget): string {
-  switch (target.kind) {
-    case 'param':
-      return `param:${target.engine}:${target.param}`
-    case 'insert':
-      return `insert:${target.engine}:${target.slot}:${target.param}`
-    case 'strip':
-      return `strip:${target.engine}:${target.control}`
+      return `depth:${targetKey(edit.target)}`
   }
 }
 

@@ -39,6 +39,9 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   readonly bufnums = new BufnumAllocator()
   readonly buses = createSessionBuses(2)
   readonly effectNodeIds = createEffectNodeIdAllocator()
+  async synthsIn(): Promise<readonly { node: number; def: string }[]> {
+    return []
+  }
 
   /** The returns', inserts' and modulation's nodes (#90-#92), spawned on every tree: not the voices this fake watches. */
   readonly #returnNodes = new Set<number>()

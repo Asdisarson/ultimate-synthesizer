@@ -67,6 +67,31 @@ export function parseStatusReply(msg: DecodedMessage): ServerStatus {
   }
 }
 
+/** A synth on scsynth's node tree: its node id and SynthDef name. */
+export interface TreeSynth {
+  readonly node: number
+  readonly def: string
+}
+
+/**
+ * Parse a `/g_queryTree.reply` asked without controls — [0, group, nChildren,
+ * then per node: id, nChildren (−1: a synth, followed by its def name)],
+ * depth first — into the synths under the group, in tree order.
+ */
+export function parseQueryTreeReply(msg: DecodedMessage): TreeSynth[] {
+  const args = msg.args.map((arg) => arg.value)
+  const synths: TreeSynth[] = []
+  for (let i = 3; i + 1 < args.length; ) {
+    if (args[i + 1] === -1) {
+      synths.push({ node: Number(args[i]), def: String(args[i + 2]) })
+      i += 3
+    } else {
+      i += 2 // a group: its children follow, flattened
+    }
+  }
+  return synths
+}
+
 /** Parse a SendPeakRMS reply: [nodeId, replyId, peak, rms, peak, rms, ...]. */
 export function parseMeter(msg: DecodedMessage): MeterFrame {
   const values = numericArgs(msg).slice(2)
@@ -141,6 +166,8 @@ export class ScServer extends TypedEmitter<ScServerEvents> {
   #pollTimer: NodeJS.Timeout | null = null
   #lastStatus: ServerStatus | null = null
   #nextSyncId = 1
+  /** The tail of the `/g_queryTree` queue (`synthsIn`). */
+  #treeQueries: Promise<unknown> = Promise.resolve()
   #notificationListener: (packet: DecodedPacket, from: OscSender) => void
   /** Fails a request in flight; dispose() calls every one. */
   #inFlight = new Set<(err: Error) => void>()
@@ -362,6 +389,25 @@ export class ScServer extends TypedEmitter<ScServerEvents> {
     const status = parseStatusReply(reply)
     this.#lastStatus = status
     return status
+  }
+
+  /**
+   * The synths under `group`, in tree order, from `/g_queryTree` (no controls).
+   * One query at a time: the reply names only its group, so two queries for
+   * one group in flight together would both take the first reply.
+   */
+  synthsIn(group: number, timeoutMs = 3000): Promise<TreeSynth[]> {
+    const query = this.#treeQueries.then(async () => {
+      const reply = await this.request(
+        { address: '/g_queryTree', args: [group, 0] },
+        '/g_queryTree.reply',
+        timeoutMs,
+        (r) => r.args[1]?.value === group,
+      )
+      return parseQueryTreeReply(reply)
+    })
+    this.#treeQueries = query.catch(() => {})
+    return query
   }
 
   get lastStatus(): ServerStatus | null {
