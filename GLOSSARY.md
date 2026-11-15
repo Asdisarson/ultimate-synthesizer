@@ -148,6 +148,18 @@ _Avoid_: Assignment, MIDI map, CC binding
 The part of a preset that carries the engine's processing: its channel strip's inserts, its send amounts and the assignments onto the engine. Loading a preset restores it; changing it makes the preset dirty.
 _Avoid_: FX preset, effects preset, chain
 
+**Control surface**:
+The instrument's page on an iPad wired to the Mac: it shows the instrument and controls its parameters by touch, while the Mac makes all the sound. It plays no notes and runs no code.
+_Avoid_: Remote, iPad app, second screen, web UI
+
+**Remembered iPad**:
+An iPad the Mac knows: its USB serial and the cookie of its browser, kept after one pairing. "Always for this iPad" lets it turn the control surface on with no question.
+_Avoid_: Paired device, trusted device, client
+
+**Pairing**:
+The one-time step that makes an iPad's browser remembered: both screens show the same four digits and the user clicks "They match" on the Mac.
+_Avoid_: Login, authentication, approval
+
 **Mix**:
 The global state every preset plays into: each channel strip's level, pan, mute and solo, the returns, the master section, the modulators, the macro knobs, the assignments onto a strip's level or pan, and the MIDI learn mappings. Loading a preset never moves it.
 _Avoid_: Mixer state, session, global preset

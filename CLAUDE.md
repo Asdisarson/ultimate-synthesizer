@@ -30,6 +30,11 @@ Where things are:
   meter id: the engine's rail index, then `RETURN_METER_IDS`), which `ScServer` folds into the
   master's frame (`MeterFrame.strips`): one meter event per frame, never one per strip. The
   smoke drives it in `scripts/app-smoke-mixer.mjs`.
+- The control surface (README, Playing; an iPad on a USB cable, parameters only): main's side
+  in `packages/app/src/main/surface/` (`cable-watcher.ts`, `surface-controller.ts`,
+  `surface-server.ts`, `surface-dispatch.ts`, `surface-devices.ts`), the allowlist in
+  `packages/app/src/shared/surface-policy.ts`, the page in `renderer/surface.html` and
+  `renderer/src/surface/` (`isSurface()` in `lib/surface-mode.ts`). Terms: `GLOSSARY.md`.
 - MCP tools: `packages/mcp/src/tools.ts` (`sc_*`, `app_*`) and `synth-tools.ts` (`synth_*`);
   app mode vs headless is decided per call in `backend-manager.ts`.
 
@@ -176,6 +181,17 @@ Where things are:
   MCP reads the clock with `synth_clock`, never a per-beat stream.
 - **Never multiply GrainBuf's rate by `BufRateScale`**: GrainBuf already applies the
   buffer's sample rate (the #2 table was wrong; `defs/granular.ts`). PlayBuf does need it.
+- **The control surface reaches parameters only, through `surface-policy.ts`.** A new IPC
+  channel, engine op, preset action or event kind gets a row there (the typecheck fails
+  without one): `refused` or `mac` unless the user decided otherwise. Never `eval`, the post
+  log, notes, MIDI learn, a file path or `sc:surface` from a surface, and nothing that crosses
+  to it carries code text or a path (`projectEvent`, `projectSnapshot`, `projectEngineResult`;
+  a host error's text stays in the log). A surface's commands have the origin `surface`, never `ui`.
+- **The surface server listens on the cable's address only, and only while switched on**
+  (`SurfaceController`): never `0.0.0.0`, never loopback outside a hermetic smoke
+  (`USYN_TEST_SURFACE_ADDRESS`, test-only), never a second port when 47111 is taken, no
+  listener before the user's Yes. `ControlServer` (the MCP's) stays as it is: no browser, no
+  `Origin`, no meters. The cable watch is event-driven (`route -n monitor`), not a timer.
 - **Musical typing owns the keyboard.** Nothing may take focus on its own (the Code drawer
   opens without focus), and a new control that takes letters must be a text field or sit
   inside `[data-typing-zone]` (`input/use-musical-typing.ts`).
