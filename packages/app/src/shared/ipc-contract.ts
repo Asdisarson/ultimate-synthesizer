@@ -77,10 +77,12 @@ export type AppSettingsPatch = Partial<Omit<AppSettings, 'version'>>
 /**
  * Who sent an engine command, as main tells it from the channel it arrived on:
  * the window's own controls (`ui`), its MIDI input (`midi`, which the renderer
- * names when it sends), or Claude over the control server (`mcp`). Never read
- * from the command itself: the command schema is shared with the MCP.
+ * names when it sends), Claude over the control server (`mcp`), or a control
+ * surface, the page on a wired iPad (`surface`, #98). Never read from the
+ * command itself: the command schema is shared with the MCP. A surface never
+ * sends as `ui`: the Mac window would take its moves for its own echoes.
  */
-export type CommandOrigin = 'ui' | 'midi' | 'mcp'
+export type CommandOrigin = 'ui' | 'midi' | 'mcp' | 'surface'
 
 /** Where a param change came from — a command's origin, or a preset load (`preset`). */
 export type ParamOrigin = CommandOrigin | 'preset'
