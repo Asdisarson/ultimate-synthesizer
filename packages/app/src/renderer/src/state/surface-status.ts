@@ -117,6 +117,19 @@ const act = (
 const OFF = act('off', 'Stop', { action: 'off' }, true)
 
 /** What the notice says and offers for each state of the link. */
+/**
+ * Where a notice shows. One that waits for an answer (the question, the pairing
+ * code, a failure) hangs under the header, beside the session pill. One that
+ * only says how things stand (the link coming up, ready, the iPad in use) may
+ * stay for the whole session, so it sits at the foot of the rail, where it
+ * covers no control.
+ */
+export function surfaceNoticePlace(notice: SurfaceNotice): 'header' | 'rail' {
+  return notice.kind === 'ask' || notice.kind === 'pairing' || notice.kind === 'failed'
+    ? 'header'
+    : 'rail'
+}
+
 export function surfaceNoticeView(notice: SurfaceNotice): SurfaceNoticeView {
   const make = (
     segments: readonly NoticeSegment[],

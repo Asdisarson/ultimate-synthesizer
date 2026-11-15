@@ -1,9 +1,11 @@
 /**
- * The iPad control surface's notice (#98, #111), beside the session pill and
- * hanging under the header like the audio output's (DeviceNotice): an iPad on
- * the cable and the question about it, the link coming up, the address to
- * bookmark, the pairing code to compare, the iPad in use, or why it could not
- * start. Main decides the state; the window renders it and sends the button's
+ * The iPad control surface's notice (#98, #111): an iPad on the cable and the
+ * question about it, the link coming up, the address to bookmark, the pairing
+ * code to compare, the iPad in use, or why it could not start. One that waits
+ * for an answer hangs under the header beside the session pill, like the audio
+ * output's (DeviceNotice); one that only says how things stand sits at the foot
+ * of the rail, where it can stay all session without covering a control
+ * (`surfaceNoticePlace`). Main decides the state; the window renders it and sends the button's
  * request back.
  *
  * Non-modal, and it never takes focus: buttons and a checkbox only, no
@@ -13,7 +15,12 @@
  */
 import { useState } from 'react'
 import type { SurfaceNotice as Notice, SurfaceRequest } from '../../../shared/ipc-contract.js'
-import { ALWAYS_LABEL, type NoticeSegment, surfaceNoticeView } from '../state/surface-status.js'
+import {
+  ALWAYS_LABEL,
+  type NoticeSegment,
+  surfaceNoticePlace,
+  surfaceNoticeView,
+} from '../state/surface-status.js'
 
 function Segments({ parts }: { parts: readonly NoticeSegment[] }) {
   return parts.map((part, index) => {
@@ -37,19 +44,23 @@ function Segments({ parts }: { parts: readonly NoticeSegment[] }) {
 
 export function SurfaceNotice({
   notice,
+  place,
   onRequest,
 }: {
   notice: Notice | null
+  /** Which of the notice's two places this is; it renders only the notices that belong there. */
+  place: 'header' | 'rail'
   onRequest: (request: SurfaceRequest) => void
 }) {
   // The checkbox is the notice's own, unchecked each time the question comes up.
   const [always, setAlways] = useState(false)
   if (always && notice?.kind !== 'ask') setAlways(false)
-  if (!notice) return null
+  if (!notice || surfaceNoticePlace(notice) !== place) return null
   const view = surfaceNoticeView(notice)
   return (
     <div
       className="surface-notice"
+      data-place={place}
       data-kind={notice.kind}
       data-tone={view.tone}
       role="status"

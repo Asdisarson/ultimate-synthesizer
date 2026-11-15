@@ -3,6 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SurfaceNotice as Notice, SurfaceRequest } from '../../../shared/ipc-contract.js'
+import { surfaceNoticePlace } from '../state/surface-status.js'
 import { SurfaceNotice } from './SurfaceNotice.js'
 
 /** The header's iPad notice (#111), rendered into happy-dom. */
@@ -28,8 +29,10 @@ afterEach(() => {
   host.remove()
 })
 
-function render(notice: Notice | null): HTMLElement | null {
-  act(() => root.render(createElement(SurfaceNotice, { notice, onRequest })))
+/** Rendered in the place the notice belongs to, as the app does (`place` to try the other). */
+function render(notice: Notice | null, place?: 'header' | 'rail'): HTMLElement | null {
+  const at = place ?? (notice ? surfaceNoticePlace(notice) : 'header')
+  act(() => root.render(createElement(SurfaceNotice, { notice, place: at, onRequest })))
   return host.querySelector('.surface-notice')
 }
 
@@ -39,6 +42,28 @@ const button = (label: string) => buttons().find((b) => b.textContent === label)
 const checkbox = () => host.querySelector('input[type="checkbox"]') as HTMLInputElement | null
 
 describe('SurfaceNotice', () => {
+  it('a notice that waits for an answer shows under the header only', () => {
+    for (const notice of [
+      { kind: 'ask', ipad: 'X' },
+      { kind: 'pairing', code: '1234' },
+      { kind: 'failed', reason: 'x' },
+    ] as Notice[]) {
+      expect(render(notice, 'header')?.dataset.place).toBe('header')
+      expect(render(notice, 'rail')).toBeNull()
+    }
+  })
+
+  it('a notice that only says how things stand shows in the rail only, covering no control', () => {
+    for (const notice of [
+      { kind: 'linking', ipad: 'X' },
+      { kind: 'ready', ipad: 'X', url: null },
+      { kind: 'connected', ipad: 'X' },
+    ] as Notice[]) {
+      expect(render(notice, 'rail')?.dataset.place).toBe('rail')
+      expect(render(notice, 'header')).toBeNull()
+    }
+  })
+
   it('shows nothing with no iPad', () => {
     expect(render(null)).toBeNull()
     expect(host.innerHTML).toBe('')

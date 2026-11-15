@@ -58,8 +58,9 @@ Environment: `USYN_SCLANG` (sclang's path), `USYN_APP_SUPPORT_DIR` (a hermetic s
 see Where state lives), `USYN_NO_AUTOBOOT=1` (don't boot SC on launch, whatever the setting
 says), and, for the smokes, `USYN_SMOKE_DEADLINE_MS` and `USYN_STORE_DEBOUNCE_MS` (honoured
 only in a hermetic instance). `USYN_TEST_SURFACE_ADDRESS=127.0.0.1` is the smokes' stand-in for
-an iPad on the cable (hermetic instances only, loopback only, an ephemeral port); never set it
-otherwise. `npm run dev` does not serve the control surface: it needs a built app.
+an iPad on the cable (hermetic instances only, loopback only, an ephemeral port), and `none`
+tells a hermetic instance there is no cable at all, so an iPad plugged in during a smoke raises
+no notice in it; never set it otherwise. `npm run dev` does not serve the control surface: it needs a built app.
 
 ## Engines
 

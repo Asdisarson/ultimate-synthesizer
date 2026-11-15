@@ -1,10 +1,22 @@
 import type { EngineDef, EngineId } from '@usyn/sc-core/engines'
-import { useInstrument } from '../state/app-stores.js'
+import { surface, useInstrument, useSurface } from '../state/app-stores.js'
 import { ringingEnginesSelector } from '../state/instrument.js'
+import { selectSurfaceNotice } from '../state/surface-status.js'
 import { EngineGlyph } from './icons.js'
+import { SurfaceNotice } from './SurfaceNotice.js'
 
 /** The window has one rail: one memoized selector for it. */
 const selectRinging = ringingEnginesSelector()
+
+/**
+ * How the iPad control surface stands (#98), at the rail's foot: read here, so
+ * a change re-renders nothing else. Nothing on the surface page itself.
+ */
+function RailSurfaceStatus() {
+  return (
+    <SurfaceNotice notice={useSurface(selectSurfaceNotice)} place="rail" onRequest={surface.send} />
+  )
+}
 
 /**
  * The seven engines in catalog order; one is active (none while the mixer
@@ -49,6 +61,7 @@ export function EngineRail({
           )
         })}
       </ul>
+      <RailSurfaceStatus />
     </nav>
   )
 }

@@ -121,6 +121,9 @@ function startSurface(surfaceHost: InstrumentHost, sequencer: EventSequencer): S
         address: appEnv.testSurfaceAddress,
       },
     })
+  } else if (!appEnv.watchCable) {
+    // A smoke that is not about the surface: no cable, whatever is plugged in.
+    cable = Object.assign(new EventEmitter(), { state: { ipad: null, address: null } })
   } else {
     const watcher = new CableWatcher(systemCableDeps((line) => console.error(`[usyn] ${line}`)))
     watcher.start()

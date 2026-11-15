@@ -243,6 +243,16 @@
   cursor: default;
 }
 
+/* At the rail's foot: in the flow, as wide as the rail, its button under the text. */
+.surface-notice[data-place="rail"] {
+  position: static;
+  flex-wrap: wrap;
+  width: auto;
+  max-width: none;
+  margin-top: auto;
+  overflow-wrap: anywhere;
+}
+
 .device-notice ~ .surface-notice {
   /* Below an audio notice, not on top of it. */
   top: calc(100% + 12px + 44px);
@@ -469,6 +479,8 @@
 }
 
 .rail {
+  display: flex;
+  flex-direction: column;
   padding: var(--space-4) var(--space-2);
   overflow-y: auto;
   border-right: 1px solid var(--border-subtle);

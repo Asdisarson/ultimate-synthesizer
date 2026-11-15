@@ -52,6 +52,12 @@ export interface AppEnv {
    * ephemeral port. Never set in production. Null: the real cable.
    */
   readonly testSurfaceAddress: string | null
+  /**
+   * False when `USYN_TEST_SURFACE_ADDRESS` is `none` in a hermetic instance: main
+   * watches no cable, so an iPad that happens to be plugged in during a smoke
+   * raises no notice in it. Never set in production.
+   */
+  readonly watchCable: boolean
 }
 
 /**
@@ -76,6 +82,7 @@ export function resolveAppEnv(env: NodeJS.ProcessEnv = process.env): AppEnv {
     testAudioDevice: (override && env.USYN_TEST_AUDIO_DEVICE) || null,
     testSurfaceAddress:
       override && env.USYN_TEST_SURFACE_ADDRESS === '127.0.0.1' ? '127.0.0.1' : null,
+    watchCable: !(override && env.USYN_TEST_SURFACE_ADDRESS === 'none'),
   }
 }
 

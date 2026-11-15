@@ -579,6 +579,9 @@ async function launch(instance, { autoBoot, storeDebounceMs, env }) {
     env: {
       ...process.env,
       USYN_NO_AUTOBOOT: autoBoot ? '0' : '1',
+      // No cable watch: an iPad plugged in during the run must not raise its notice here.
+      // The ipad-surface scenario passes its own stand-in.
+      USYN_TEST_SURFACE_ADDRESS: 'none',
       ...(storeDebounceMs ? { USYN_STORE_DEBOUNCE_MS: String(storeDebounceMs) } : {}),
       ...env,
     },

@@ -70,7 +70,13 @@ function DeviceStatus({ openSettings }: { openSettings: () => void }) {
 
 /** The iPad control surface's notice (#98) — read here, so a plug-in re-renders nothing else. */
 function SurfaceStatus() {
-  return <SurfaceNotice notice={useSurface(selectSurfaceNotice)} onRequest={surface.send} />
+  return (
+    <SurfaceNotice
+      notice={useSurface(selectSurfaceNotice)}
+      place="header"
+      onRequest={surface.send}
+    />
+  )
 }
 
 /** SR and CPU from the server's status (2 Hz) — read here, so they re-render nothing else. */

@@ -86,6 +86,10 @@
 :root[data-surface] {
   --header-height: 60px;
   --surface-hit: 44px;
+  /* The page never zooms: Safari ignores the viewport's user-scalable=no, so a double-tap
+     on the envelope or any bare spot blew the page up (#114). Scrolling still works; a
+     control's own touch-action: none still takes the whole gesture. */
+  touch-action: pan-x pan-y;
 }
 
 :root[data-surface] body {

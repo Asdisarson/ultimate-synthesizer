@@ -18,6 +18,7 @@ describe('resolveAppEnv', () => {
       audioOutputsFile: null,
       testAudioDevice: null,
       testSurfaceAddress: null,
+      watchCable: true,
     })
   })
 
@@ -33,6 +34,7 @@ describe('resolveAppEnv', () => {
       audioOutputsFile: null,
       testAudioDevice: null,
       testSurfaceAddress: null,
+      watchCable: true,
     })
   })
 
@@ -82,6 +84,17 @@ describe('resolveAppEnv', () => {
     expect(surface({ ...hermetic, USYN_TEST_SURFACE_ADDRESS: '0.0.0.0' })).toBeNull()
     expect(surface({ ...hermetic, USYN_TEST_SURFACE_ADDRESS: '192.168.1.5' })).toBeNull()
     expect(surface({ USYN_TEST_SURFACE_ADDRESS: '127.0.0.1' })).toBeNull()
+  })
+
+  it('watches the cable unless a hermetic instance is told there is none', () => {
+    const hermetic = { USYN_APP_SUPPORT_DIR: '/tmp/usyn-smoke' }
+    const watches = (env: NodeJS.ProcessEnv) => resolveAppEnv(env).watchCable
+    expect(watches({})).toBe(true)
+    expect(watches(hermetic)).toBe(true)
+    expect(watches({ ...hermetic, USYN_TEST_SURFACE_ADDRESS: 'none' })).toBe(false)
+    expect(watches({ ...hermetic, USYN_TEST_SURFACE_ADDRESS: '127.0.0.1' })).toBe(true)
+    // Outside a hermetic instance the variable does nothing: the user's app always watches.
+    expect(watches({ USYN_TEST_SURFACE_ADDRESS: 'none' })).toBe(true)
   })
 
   it('makes a relative USYN_APP_SUPPORT_DIR absolute (app.setPath throws on relative paths)', () => {
