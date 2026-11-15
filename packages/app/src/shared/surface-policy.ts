@@ -56,6 +56,8 @@ const CHANNEL_ROLES = {
   'sc:listAudioOutputs': 'mac',
   'sc:useDefaultOutputOnce': 'mac',
   'sc:dismissDeviceNotice': 'mac',
+  // A surface never switches itself on, approves itself or reads the remembered iPads.
+  'sc:surface': 'mac',
 } as const satisfies Record<IpcChannel, SurfaceChannelRole>
 
 type PresetAction = Extract<EngineCommand, { op: 'presets' }>['action']
@@ -104,6 +106,7 @@ const EVENT_ROLES = {
   storage: 'surface',
   // Its actions (boot, Settings) are the Mac's.
   deviceNotice: 'mac',
+  surface: 'mac',
   engine: 'surface',
   clock: 'surface',
   voices: 'surface',
@@ -145,6 +148,9 @@ export const SURFACE_KINDS: ReadonlySet<IpcEvent['kind']> = new Set(
  * The rack's state as a surface sees it: each sample keeps its name and loses
  * its path on the Mac (a path with the user's name).
  */
+/** What a surface shows for an engine that can't sound; the reason stays on the Mac. */
+export const UNAVAILABLE_ON_SURFACE = 'Not available right now. The Mac says why.'
+
 export function projectRack<T extends RackState>(rack: T): T {
   const samples = Object.fromEntries(
     Object.entries(rack.samples).map(([engine, sample]) => [engine, { ...sample, path: '' }]),
@@ -156,13 +162,22 @@ export function projectRack<T extends RackState>(rack: T): T {
       { ...sample, path: sample.path === null ? null : '' },
     ]),
   )
-  return { ...rack, samples, storedSamples }
+  // Why an engine can't sound is the installer's or SuperCollider's own text, which may
+  // carry a path: the surface hears that it can't, not why.
+  const unavailable = Object.fromEntries(
+    Object.keys(rack.unavailable).map((engine) => [engine, UNAVAILABLE_ON_SURFACE]),
+  )
+  return { ...rack, samples, storedSamples, unavailable }
 }
 
-/** An engine command's result as a surface sees it: the rack projected, no loaded-sample record. */
+/** An engine command's result as a surface sees it: the rack projected, no loaded-sample record, no sample path in a preset listing. */
 export function projectEngineResult(result: EngineResult): EngineResult {
-  const { sample: _sample, ...rest } = result
-  return { ...rest, state: projectRack(result.state) }
+  const { sample: _sample, presets, ...rest } = result
+  const projected: EngineResult = { ...rest, state: projectRack(result.state) }
+  if (!presets) return projected
+  // A user preset may remember the sample it was saved with: a path on the Mac.
+  const user = presets.user.map(({ samplePath: _path, ...entry }) => entry)
+  return { ...projected, presets: { ...presets, user } }
 }
 
 /** The app state as a surface sees it: without the last eval'd code. */

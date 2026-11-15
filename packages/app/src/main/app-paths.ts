@@ -45,6 +45,13 @@ export interface AppEnv {
    * set in production. Null: the real default output.
    */
   readonly testAudioDevice: string | null
+  /**
+   * The control surface for a smoke (#98), from `USYN_TEST_SURFACE_ADDRESS` —
+   * honoured in a hermetic instance only, and only for a loopback address:
+   * main then acts as if an iPad were on the cable with that address, on an
+   * ephemeral port. Never set in production. Null: the real cable.
+   */
+  readonly testSurfaceAddress: string | null
 }
 
 /**
@@ -67,6 +74,8 @@ export function resolveAppEnv(env: NodeJS.ProcessEnv = process.env): AppEnv {
     audioOutputsFile:
       override && env.USYN_FAKE_AUDIO_OUTPUTS ? resolve(env.USYN_FAKE_AUDIO_OUTPUTS) : null,
     testAudioDevice: (override && env.USYN_TEST_AUDIO_DEVICE) || null,
+    testSurfaceAddress:
+      override && env.USYN_TEST_SURFACE_ADDRESS === '127.0.0.1' ? '127.0.0.1' : null,
   }
 }
 

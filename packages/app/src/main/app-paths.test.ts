@@ -17,6 +17,7 @@ describe('resolveAppEnv', () => {
       storeDebounceMs: null,
       audioOutputsFile: null,
       testAudioDevice: null,
+      testSurfaceAddress: null,
     })
   })
 
@@ -31,6 +32,7 @@ describe('resolveAppEnv', () => {
       storeDebounceMs: null,
       audioOutputsFile: null,
       testAudioDevice: null,
+      testSurfaceAddress: null,
     })
   })
 
@@ -71,6 +73,15 @@ describe('resolveAppEnv', () => {
     expect(resolveAppEnv({ ...hermetic, USYN_TEST_AUDIO_DEVICE: '' }).testAudioDevice).toBeNull()
     // The user's own instance never boots on it.
     expect(resolveAppEnv({ USYN_TEST_AUDIO_DEVICE: 'BlackHole 16ch' }).testAudioDevice).toBeNull()
+  })
+
+  it('takes a test surface address in a hermetic instance only, and only loopback', () => {
+    const hermetic = { USYN_APP_SUPPORT_DIR: '/tmp/usyn-smoke' }
+    const surface = (env: NodeJS.ProcessEnv) => resolveAppEnv(env).testSurfaceAddress
+    expect(surface({ ...hermetic, USYN_TEST_SURFACE_ADDRESS: '127.0.0.1' })).toBe('127.0.0.1')
+    expect(surface({ ...hermetic, USYN_TEST_SURFACE_ADDRESS: '0.0.0.0' })).toBeNull()
+    expect(surface({ ...hermetic, USYN_TEST_SURFACE_ADDRESS: '192.168.1.5' })).toBeNull()
+    expect(surface({ USYN_TEST_SURFACE_ADDRESS: '127.0.0.1' })).toBeNull()
   })
 
   it('makes a relative USYN_APP_SUPPORT_DIR absolute (app.setPath throws on relative paths)', () => {

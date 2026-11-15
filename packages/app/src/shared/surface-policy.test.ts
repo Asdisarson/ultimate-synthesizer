@@ -8,6 +8,7 @@ import {
   SURFACE_KINDS,
   surfaceChannelRole,
   surfaceEngineRole,
+  UNAVAILABLE_ON_SURFACE,
 } from './surface-policy'
 
 const cmd = (input: unknown) => engineCommandSchema.parse(input)
@@ -155,11 +156,13 @@ describe('surface policy: events', () => {
       activeEngine: 'sampler',
       samples: { sampler: { name: 'kick.wav', path: '/Users/someone/kick.wav' } },
       storedSamples: {},
+      unavailable: {},
     } as never
     const stripped = {
       activeEngine: 'sampler',
       samples: { sampler: { name: 'kick.wav', path: '' } },
       storedSamples: {},
+      unavailable: {},
     }
     expect(projectEvent({ kind: 'engine', state: rack })).toEqual({
       kind: 'engine',
@@ -171,6 +174,34 @@ describe('surface policy: events', () => {
         sample: {} as never,
       }),
     ).toEqual({ state: { ...stripped, voices: [] } })
+  })
+
+  it("strips a user preset's sample path from a preset listing", () => {
+    const result = projectEngineResult({
+      state: { samples: {}, storedSamples: {}, unavailable: {}, voices: [] } as never,
+      presets: {
+        engine: 'sampler',
+        factory: [{ name: 'Init' }],
+        user: [{ name: 'Mine', samplePath: '/Users/someone/kick.wav' }],
+        current: { name: null, dirty: false },
+      } as never,
+    })
+    expect(result.presets?.user).toEqual([{ name: 'Mine' }])
+    expect(result.presets?.factory).toEqual([{ name: 'Init' }])
+    expect(JSON.stringify(result)).not.toContain('/Users/')
+  })
+
+  it("replaces why an engine can't sound: the reason may carry a path", () => {
+    const event = projectEvent({
+      kind: 'engine',
+      state: {
+        samples: {},
+        storedSamples: {},
+        unavailable: { sampler: 'no sample loaded: ENOENT /Users/someone/x.wav' },
+      } as never,
+    })
+    expect(event).toMatchObject({ state: { unavailable: { sampler: UNAVAILABLE_ON_SURFACE } } })
+    expect(JSON.stringify(event)).not.toContain('/Users/')
   })
 
   it('passes a params event as it is', () => {
@@ -191,6 +222,7 @@ describe('surface policy: snapshot', () => {
           sampler: { name: 'kick.wav', path: '/Users/someone/kick.wav' },
           granular: { name: 'a11wlk01.wav', path: null },
         },
+        unavailable: {},
       },
       voices: [],
       status: null,
@@ -209,6 +241,7 @@ describe('surface policy: snapshot', () => {
           sampler: { name: 'kick.wav', path: '' },
           granular: { name: 'a11wlk01.wav', path: null },
         },
+        unavailable: {},
       },
       voices: [],
       status: null,
