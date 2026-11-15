@@ -135,6 +135,12 @@
   inset: min(0px, calc((var(--knob-size) - var(--surface-hit)) / 2));
 }
 
+/* An envelope dot is 7 px: a finger takes the 44 px around it. The area is measured
+   from the dot's padding box, the 4 px inside its border. */
+:root[data-surface] .envelope-view[data-editable] .envelope-node::after {
+  inset: calc((4px - var(--surface-hit)) / 2);
+}
+
 :root[data-surface] .button,
 :root[data-surface] .ps-pill,
 :root[data-surface] .slot-chip,

@@ -212,6 +212,7 @@ import {
   teardownInstance,
 } from './app-instance.mjs'
 import { driveAudioOutput } from './app-smoke-audio.mjs'
+import { driveEnvelope } from './app-smoke-envelope.mjs'
 import { driveKnob } from './app-smoke-knob.mjs'
 import { driveMcpLive, driveMcpOff } from './app-smoke-mcp.mjs'
 import {
@@ -964,6 +965,10 @@ async function drive(instance) {
   // The Cutoff knob under real keys, wheel and mouse (app-smoke-knob.mjs).
   phase = 'drive: knob'
   for (const { label, ok, detail } of await driveKnob(app)) driveCheck(label, ok, detail)
+
+  // The envelope's dots under a real mouse (app-smoke-envelope.mjs, #114).
+  phase = 'drive: envelope'
+  for (const { label, ok, detail } of await driveEnvelope(app)) driveCheck(label, ok, detail)
 
   phase = 'drive: dialog'
   const afterAlert = await app.eval('alert("app-smoke dialog"); "the renderer moved on"')

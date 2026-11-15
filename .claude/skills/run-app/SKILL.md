@@ -42,7 +42,10 @@ headless run dir in the instance's dir:
   47110, writes `.run/screens/app-smoke.png`, exercises every driver command, checks every engine
   panel fits 1280×800 without scrolling, turns the Cutoff knob with real keys, wheel and mouse in
   exact real-unit steps (`scripts/app-smoke-knob.mjs`: `key ArrowUp` 2000 → 2132 Hz, a wheel notch,
-  a Ctrl-wheel, double-click, drag, lost capture), then checks a setting changed just before quit is on disk
+  a Ctrl-wheel, double-click, drag, lost capture), drags the envelope's three dots with a real mouse
+  (`scripts/app-smoke-envelope.mjs`, #114: the peak sideways moves Attack alone, the decay end moves
+  Decay and Sustain, the sustain end moves Release, each dot ends under the pointer and none takes
+  focus), then checks a setting changed just before quit is on disk
   (the `will-quit` flush). It also checks that a second launch into the live instance's dir is
   refused, with the first left untouched, and that an `alert()` opened by a command is dismissed.
   The engine command channel, SC off: an `sc:engine` select is mirrored to the renderer and to a

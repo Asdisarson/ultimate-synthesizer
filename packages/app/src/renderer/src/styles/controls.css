@@ -376,11 +376,66 @@
   background: var(--surface-inset);
 }
 
+/* The drawing and its dots: what the dots' percentages and a pointer are measured in. */
+.envelope-plot {
+  position: absolute;
+  inset: 0;
+}
+
 .envelope-view svg {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
+}
+
+/* Opened over the whole window by a double-click (#114): the same element, made large. */
+.envelope-view[data-large] {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  height: auto;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  /* The window's title bar drags the window; this layer's controls must take the pointer. */
+  -webkit-app-region: no-drag;
+}
+
+.envelope-view[data-large] .envelope-plot {
+  inset: calc(72px + env(safe-area-inset-top)) calc(32px + env(safe-area-inset-right))
+    calc(32px + env(safe-area-inset-bottom)) calc(32px + env(safe-area-inset-left));
+}
+
+.envelope-large-head {
+  position: absolute;
+  top: env(safe-area-inset-top);
+  right: calc(32px + env(safe-area-inset-right));
+  left: calc(32px + env(safe-area-inset-left));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  height: 72px;
+}
+
+.envelope-readout {
+  display: flex;
+  gap: var(--space-5, 24px);
+  margin: 0;
+}
+
+.envelope-readout dt {
+  color: var(--text-secondary, inherit);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.envelope-readout dd {
+  margin: 0;
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
 }
 
 .envelope-area {
@@ -410,6 +465,42 @@
   border: 1.5px solid var(--accent);
   border-radius: 50%;
   background: var(--surface-inset);
+}
+
+.envelope-view[data-large] .envelope-node {
+  width: 13px;
+  height: 13px;
+  margin: -6.5px 0 0 -6.5px;
+  border-width: 2px;
+}
+
+/* A dot drags its stage (#114). The area around it takes the pointer, not the 7 px dot. */
+.envelope-view[data-editable] .envelope-node {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.envelope-view[data-editable] .envelope-node::after {
+  content: "";
+  position: absolute;
+  inset: -9px;
+  border-radius: 50%;
+}
+
+.envelope-view[data-editable] .envelope-node:active {
+  background: var(--accent);
+}
+
+/* A mouse only: a finger's hover would stay on the dot after it lifts. */
+@media (hover: hover) {
+  .envelope-view[data-editable] .envelope-node:hover {
+    background: var(--accent);
+  }
+}
+
+.envelope-view[data-editable] .envelope-node:active {
+  cursor: grabbing;
 }
 
 /* ---------- Sample ---------- */

@@ -32,7 +32,7 @@ import { paramEditor, useInstrument } from '../state/app-stores.js'
 import { engineParamsSelector, selectMod } from '../state/instrument.js'
 import { useRenderCount } from '../use-render-count.js'
 import { usyn } from '../usyn-client.js'
-import { EnvelopeView } from './EnvelopeView.js'
+import { type EnvelopeEdit, EnvelopeView } from './EnvelopeView.js'
 import { ENGINE_DESCRIPTIONS, macroReach } from './engine-copy.js'
 import type { KnobMenuActions } from './KnobMenu.js'
 import { MacroRow } from './MacroRow.js'
@@ -86,6 +86,17 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
   const editParam = (id: string, value: number, held: boolean) =>
     held ? paramEditor.drag(engine.id, id, value) : paramEditor.set(engine.id, id, value)
   const layout = panelLayout(engine)
+  // The envelope's dots drag the same four params as its knobs, held the same way (#114).
+  const envelopeEdit = useMemo<EnvelopeEdit | undefined>(() => {
+    const byId = (id: string) => engine.params.find((param) => param.id === id)
+    const [attack, decay, sustain, release] = ['attack', 'decay', 'sustain', 'release'].map(byId)
+    if (!attack || !decay || !sustain || !release) return undefined
+    return {
+      params: { attack, decay, sustain, release },
+      onDrag: (id, value) => paramEditor.drag(engine.id, id, value),
+      onRelease: (id) => paramEditor.release(engine.id, id),
+    }
+  }, [engine])
 
   const macroTarget = engine.macro.target
   const modFor = (param: ParamDef) =>
@@ -168,6 +179,7 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
                       sustain: values.sustain ?? 0,
                       release: values.release ?? 0,
                     }}
+                    edit={envelopeEdit}
                   />
                 )}
                 {group.params.map((param) => (
