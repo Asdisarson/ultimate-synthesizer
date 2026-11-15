@@ -448,11 +448,13 @@
   }
 
   :root[data-surface] .rail {
-    /* One row: the engines, then the mixer at its end. */
+    /* One row: the engines in a strip that scrolls by itself, then the mixer beside it.
+       The mixer is outside the strip, so it stays put whatever the engines do (Safari
+       did not hold a sticky item here). */
     flex-direction: row;
     gap: 4px;
     padding: 6px var(--space-2);
-    overflow: auto hidden;
+    overflow: hidden;
     border-right: 0;
     border-bottom: 1px solid var(--border-subtle);
   }
@@ -463,18 +465,19 @@
 
   :root[data-surface] .rail-list {
     display: flex;
-    flex: 1 0 auto;
+    flex: 1 1 0;
     flex-direction: row;
     gap: 4px;
+    min-width: 0;
+    /* Room for the active marker under an item, inside the strip's own clip. */
+    margin-block: -6px;
+    padding-block: 6px;
+    overflow: auto hidden;
+    scrollbar-width: none;
   }
 
-  /* Pinned at the row's end: the engines scroll under it on a narrow iPad, the mixer
-     stays one tap away. */
   :root[data-surface] .rail-mixer {
-    position: sticky;
-    right: 0;
     flex: none;
-    background: var(--surface-1);
   }
 
   :root[data-surface] .rail-list > li {
