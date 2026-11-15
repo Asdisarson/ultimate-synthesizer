@@ -39,6 +39,14 @@ export {
   MAX_PRESET_NAME,
   splitEngineParams,
 } from './commands.js'
+export * from './mix/index.js'
+export {
+  clampValue,
+  fromNorm,
+  type ParamRange,
+  quantize,
+  toNorm,
+} from './param-math.js'
 export * from './perform/index.js'
 export {
   factoryLookalike,

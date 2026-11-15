@@ -16,9 +16,10 @@
  *   Shift     a tenth as far (also mid-drag)
  *   dbl-click back to the param's default
  */
-import type { ParamDef } from '@usyn/sc-core/engines'
+import { type ParamDef, quantize, toNorm } from '@usyn/sc-core/engines'
 import {
   type KeyboardEvent,
+  type MouseEvent,
   type PointerEvent,
   useCallback,
   useEffect,
@@ -37,7 +38,6 @@ import {
   wheelMove,
 } from '../lib/knob-input.js'
 import { zeroNorm } from '../lib/param-display.js'
-import { quantize, toNorm } from '../lib/param-math.js'
 import { KnobFace, type KnobFaceProps } from './KnobFace.js'
 
 export interface KnobProps {
@@ -52,9 +52,20 @@ export interface KnobProps {
   /** The drag that moved it ended. */
   readonly onRelease?: () => void
   readonly mod?: KnobFaceProps['mod']
+  /** A right-click (the knob's menu, #93). */
+  readonly onContextMenu?: (event: MouseEvent<HTMLDivElement>) => void
 }
 
-export function Knob({ param, value, valueText, labelledBy, onChange, onRelease, mod }: KnobProps) {
+export function Knob({
+  param,
+  value,
+  valueText,
+  labelledBy,
+  onChange,
+  onRelease,
+  mod,
+  onContextMenu,
+}: KnobProps) {
   const box = useRef<HTMLDivElement>(null)
   const tracker = useMemo(() => new NormTracker(param), [param])
 
@@ -105,6 +116,8 @@ export function Knob({ param, value, valueText, labelledBy, onChange, onRelease,
   }, [report])
 
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    // Ctrl-click is the context menu on macOS: the menu opens, no drag starts under it.
+    if (event.ctrlKey && onContextMenu) return
     if (!drag.start(event)) return // not the primary button, or a drag already runs
     event.currentTarget.focus()
     event.currentTarget.setPointerCapture(event.pointerId)
@@ -146,6 +159,7 @@ export function Knob({ param, value, valueText, labelledBy, onChange, onRelease,
       onLostPointerCapture={endDrag}
       onDoubleClick={() => report(quantize(param, param.default))}
       onKeyDown={onKeyDown}
+      onContextMenu={onContextMenu}
     >
       <KnobFace norm={toNorm(param, value)} origin={zeroNorm(param)} mod={mod} />
     </div>

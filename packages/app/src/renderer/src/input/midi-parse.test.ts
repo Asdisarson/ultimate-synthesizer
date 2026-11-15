@@ -4,40 +4,61 @@ import { type MidiMessage, parseMidi } from './midi-parse.js'
 describe('parseMidi', () => {
   it.each<[string, number[], MidiMessage | null]>([
     // Notes, on any channel (omni).
-    ['note-on', [0x90, 60, 100], { type: 'noteOn', note: 60, velocity: 100 }],
-    ['note-on, channel 16', [0x9f, 127, 1], { type: 'noteOn', note: 127, velocity: 1 }],
+    ['note-on', [0x90, 60, 100], { type: 'noteOn', channel: 1, note: 60, velocity: 100 }],
+    [
+      'note-on, channel 16',
+      [0x9f, 127, 1],
+      { type: 'noteOn', channel: 16, note: 127, velocity: 1 },
+    ],
     // Velocity 0 is a note-off (running-status keyboards send nothing else).
-    ['note-on at velocity 0 = note-off', [0x90, 60, 0], { type: 'noteOff', note: 60 }],
+    ['note-on at velocity 0 = note-off', [0x90, 60, 0], { type: 'noteOff', channel: 1, note: 60 }],
     // Its release velocity is dropped: the noteOff command has no velocity field.
-    ['note-off (release velocity dropped)', [0x80, 60, 64], { type: 'noteOff', note: 60 }],
-    ['note-off, channel 10', [0x89, 36, 0], { type: 'noteOff', note: 36 }],
+    [
+      'note-off (release velocity dropped)',
+      [0x80, 60, 64],
+      { type: 'noteOff', channel: 1, note: 60 },
+    ],
+    ['note-off, channel 10', [0x89, 36, 0], { type: 'noteOff', channel: 10, note: 36 }],
     // CC64 sustain: ≥ 64 is down.
-    ['CC64 127 = pedal down', [0xb0, 64, 127], { type: 'sustain', on: true }],
-    ['CC64 64 = pedal down', [0xb0, 64, 64], { type: 'sustain', on: true }],
-    ['CC64 63 = pedal up', [0xb0, 64, 63], { type: 'sustain', on: false }],
-    ['CC64 0 = pedal up', [0xb3, 64, 0], { type: 'sustain', on: false }],
+    ['CC64 127 = pedal down', [0xb0, 64, 127], { type: 'sustain', channel: 1, on: true }],
+    ['CC64 64 = pedal down', [0xb0, 64, 64], { type: 'sustain', channel: 1, on: true }],
+    ['CC64 63 = pedal up', [0xb0, 64, 63], { type: 'sustain', channel: 1, on: false }],
+    ['CC64 0 = pedal up, channel 4', [0xb3, 64, 0], { type: 'sustain', channel: 4, on: false }],
     // CC1 mod wheel → 0..1.
-    ['CC1 0', [0xb0, 1, 0], { type: 'mod', value: 0 }],
-    ['CC1 127', [0xb0, 1, 127], { type: 'mod', value: 1 }],
-    ['CC1 64', [0xb0, 1, 64], { type: 'mod', value: 64 / 127 }],
+    ['CC1 0', [0xb0, 1, 0], { type: 'mod', channel: 1, value: 0 }],
+    ['CC1 127', [0xb0, 1, 127], { type: 'mod', channel: 1, value: 1 }],
+    ['CC1 64', [0xb0, 1, 64], { type: 'mod', channel: 1, value: 64 / 127 }],
     // 14-bit pitch bend (LSB first) → −1..1, centre 8192 = 0, both ends reach ±1.
-    ['bend centre', [0xe0, 0x00, 0x40], { type: 'bend', value: 0 }],
-    ['bend full down', [0xe0, 0x00, 0x00], { type: 'bend', value: -1 }],
-    ['bend full up', [0xe0, 0x7f, 0x7f], { type: 'bend', value: 1 }],
-    ['bend half down', [0xe0, 0x00, 0x20], { type: 'bend', value: -0.5 }],
-    ['bend one step up', [0xe1, 0x01, 0x40], { type: 'bend', value: 1 / 8191 }],
+    ['bend centre', [0xe0, 0x00, 0x40], { type: 'bend', channel: 1, value: 0 }],
+    ['bend full down', [0xe0, 0x00, 0x00], { type: 'bend', channel: 1, value: -1 }],
+    ['bend full up', [0xe0, 0x7f, 0x7f], { type: 'bend', channel: 1, value: 1 }],
+    ['bend half down', [0xe0, 0x00, 0x20], { type: 'bend', channel: 1, value: -0.5 }],
+    [
+      'bend one step up, channel 2',
+      [0xe1, 0x01, 0x40],
+      { type: 'bend', channel: 2, value: 1 / 8191 },
+    ],
     // Channel-mode messages: all notes off (CC123), all sound off (CC120), and the
     // omni / mono / poly switches (124–127), which turn all notes off too.
-    ['CC123 all notes off', [0xb0, 123, 0], { type: 'allNotesOff' }],
-    ['CC120 all sound off', [0xb0, 120, 0], { type: 'allNotesOff' }],
-    ['CC124 omni off', [0xb0, 124, 0], { type: 'allNotesOff' }],
-    ['CC127 poly on', [0xb0, 127, 0], { type: 'allNotesOff' }],
-    ['CC121 reset all controllers', [0xb0, 121, 0], { type: 'resetControllers' }],
-    // Another controller: no command, but it is a message (activity).
-    ['CC7 volume', [0xb0, 7, 100], { type: 'other' }],
-    ['program change', [0xc0, 5], { type: 'other' }],
-    ['channel pressure', [0xd0, 90], { type: 'other' }],
-    ['poly aftertouch', [0xa0, 60, 90], { type: 'other' }],
+    ['CC123 all notes off', [0xb0, 123, 0], { type: 'allNotesOff', channel: 1 }],
+    ['CC120 all sound off', [0xb0, 120, 0], { type: 'allNotesOff', channel: 1 }],
+    ['CC124 omni off', [0xb0, 124, 0], { type: 'allNotesOff', channel: 1 }],
+    ['CC127 poly on', [0xb0, 127, 0], { type: 'allNotesOff', channel: 1 }],
+    ['CC121 reset all controllers', [0xb0, 121, 0], { type: 'resetControllers', channel: 1 }],
+    [
+      'CC122 local control: a mode message, never a knob',
+      [0xb0, 122, 0],
+      { type: 'other', channel: 1 },
+    ],
+    // Another controller: a cc, with its raw value, for a knob that learned it (#93).
+    ['CC7 volume', [0xb0, 7, 100], { type: 'cc', channel: 1, controller: 7, value: 100 }],
+    ['CC74 on channel 16', [0xbf, 74, 0], { type: 'cc', channel: 16, controller: 74, value: 0 }],
+    ['CC0 bank select', [0xb0, 0, 127], { type: 'cc', channel: 1, controller: 0, value: 127 }],
+    ['CC119', [0xb0, 119, 1], { type: 'cc', channel: 1, controller: 119, value: 1 }],
+    // Other channel messages: no command, but a message (activity).
+    ['program change', [0xc0, 5], { type: 'other', channel: 1 }],
+    ['channel pressure', [0xd0, 90], { type: 'other', channel: 1 }],
+    ['poly aftertouch, channel 3', [0xa2, 60, 90], { type: 'other', channel: 3 }],
     // System realtime and common: not a message the instrument reads, nor activity.
     ['clock', [0xf8], null],
     ['active sensing', [0xfe], null],
@@ -56,7 +77,12 @@ describe('parseMidi', () => {
   })
 
   it('reads a plain array too (what a test or a fake port hands over)', () => {
-    expect(parseMidi([0x90, 64, 90])).toEqual({ type: 'noteOn', note: 64, velocity: 90 })
+    expect(parseMidi([0x90, 64, 90])).toEqual({
+      type: 'noteOn',
+      channel: 1,
+      note: 64,
+      velocity: 90,
+    })
   })
 
   it('every bend value is inside −1..1', () => {

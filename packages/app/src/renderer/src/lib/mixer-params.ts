@@ -1,0 +1,275 @@
+/**
+ * The mixer's controls as the panel's knob draws them (#96): a ParamDef for
+ * each strip control, insert param, return and master field, LFO rate,
+ * follower time, macro knob and assignment depth, so ParamControl formats
+ * and curves them like an engine param. sc-core's specs carry ranges only;
+ * the labels, units and curves are the window's, here. A time in ms is shown
+ * in seconds (the formatter's ms↔s banding): its `scale` is 1000, and the
+ * knob's value is the raw one over it.
+ */
+import {
+  type InsertType,
+  insertParamSpecs,
+  LFO_RATE_MAX_HZ,
+  LFO_RATE_MIN_HZ,
+  type LfoShape,
+  MASTER_RANGES,
+  type MasterSection,
+  type ParamDef,
+  type ReverbType,
+  STRIP_LEVEL_MAX_DB,
+  STRIP_LEVEL_MIN_DB,
+  type StripModControl,
+} from '@usyn/sc-core/engines'
+
+/** A knob's def and the factor between the value main holds and the one the knob shows. */
+export interface MixerParam {
+  readonly def: ParamDef
+  readonly scale: number
+}
+
+type Unit = ParamDef['unit'] | 'ms'
+
+interface Info {
+  readonly label: string
+  readonly unit: Unit
+  readonly curve?: ParamDef['curve']
+  readonly kind?: ParamDef['kind']
+}
+
+function def(
+  id: string,
+  label: string,
+  min: number,
+  max: number,
+  fallback: number,
+  unit: Unit,
+  curve: ParamDef['curve'] = 'lin',
+  kind: ParamDef['kind'] = 'continuous',
+): MixerParam {
+  const scale = unit === 'ms' ? 1000 : 1
+  return {
+    scale,
+    def: {
+      id,
+      label,
+      group: 'tone',
+      kind,
+      min: min / scale,
+      max: max / scale,
+      default: fallback / scale,
+      step: kind === 'int' ? 1 : 0.001,
+      curve,
+      unit: unit === 'ms' ? 's' : unit,
+      scope: 'live',
+    },
+  }
+}
+
+export const INSERT_LABELS: Readonly<Record<InsertType, string>> = {
+  drive: 'Drive',
+  eq: 'EQ',
+  compressor: 'Compressor',
+  chorus: 'Chorus',
+  bitcrusher: 'Bitcrusher',
+  phaser: 'Phaser',
+  autofilter: 'Auto-filter',
+  tape: 'Tape',
+  gate: 'Gate',
+}
+
+/** The chip's word: short enough for four in a row. */
+export const INSERT_SHORT: Readonly<Record<InsertType, string>> = {
+  drive: 'Drive',
+  eq: 'EQ',
+  compressor: 'Comp',
+  chorus: 'Chorus',
+  bitcrusher: 'Crush',
+  phaser: 'Phaser',
+  autofilter: 'Filter',
+  tape: 'Tape',
+  gate: 'Gate',
+}
+
+const hz = (label: string): Info => ({ label, unit: 'Hz', curve: 'exp' })
+const db = (label: string): Info => ({ label, unit: 'dB' })
+const ms = (label: string): Info => ({ label, unit: 'ms', curve: 'exp' })
+const pct = (label: string): Info => ({ label, unit: '%' })
+
+/** Every insert param's label, unit and curve, by type and id (the ranges are sc-core's). */
+export const INSERT_PARAM_INFO: Readonly<Record<InsertType, Readonly<Record<string, Info>>>> = {
+  drive: { driveDb: db('Drive'), toneHz: hz('Tone'), outDb: db('Output') },
+  eq: {
+    lowDb: db('Low'),
+    lowHz: hz('Low freq'),
+    midDb: db('Mid'),
+    midHz: hz('Mid freq'),
+    highDb: db('High'),
+    highHz: hz('High freq'),
+  },
+  compressor: {
+    thresholdDb: db('Threshold'),
+    ratio: { label: 'Ratio', unit: 'x', curve: 'exp' },
+    attackMs: ms('Attack'),
+    releaseMs: ms('Release'),
+    makeupDb: db('Makeup'),
+  },
+  chorus: {
+    rateHz: hz('Rate'),
+    depthMs: { label: 'Depth', unit: 'ms' },
+    delayMs: ms('Delay'),
+    feedback: pct('Feedback'),
+    mix: pct('Mix'),
+  },
+  bitcrusher: {
+    bits: { label: 'Bits', unit: '', kind: 'int' },
+    rateHz: hz('Rate'),
+    mix: pct('Mix'),
+  },
+  phaser: { rateHz: hz('Rate'), depth: pct('Depth'), feedback: pct('Feedback'), mix: pct('Mix') },
+  autofilter: {
+    rateHz: hz('Rate'),
+    depthOct: { label: 'Depth', unit: 'oct' },
+    cutoffHz: hz('Cutoff'),
+    resonance: pct('Resonance'),
+    mix: pct('Mix'),
+  },
+  tape: { driveDb: db('Drive'), warmthHz: hz('Warmth'), wow: pct('Wow'), outDb: db('Output') },
+  gate: {
+    thresholdDb: db('Threshold'),
+    attackMs: ms('Attack'),
+    releaseMs: ms('Release'),
+    rangeDb: db('Range'),
+  },
+}
+
+/** An insert's params as knobs, in the spec's order. */
+export function insertParams(type: InsertType): readonly MixerParam[] {
+  return insertParamSpecs(type).map((spec) => {
+    const info = INSERT_PARAM_INFO[type][spec.id] ?? { label: spec.id, unit: '' as const }
+    return def(
+      spec.id,
+      info.label,
+      spec.min,
+      spec.max,
+      spec.default,
+      info.unit,
+      info.curve,
+      info.kind,
+    )
+  })
+}
+
+export function insertParam(type: InsertType, id: string): MixerParam | undefined {
+  return insertParams(type).find((param) => param.def.id === id)
+}
+
+const STRIP_INFO: Readonly<Record<StripModControl, MixerParam>> = {
+  levelDb: def('levelDb', 'Level', STRIP_LEVEL_MIN_DB, STRIP_LEVEL_MAX_DB, 0, 'dB'),
+  pan: def('pan', 'Pan', -1, 1, 0, '%'),
+  sendReverb: def('sendReverb', 'Reverb', 0, 1, 0, '%'),
+  sendDelay: def('sendDelay', 'Delay', 0, 1, 0, '%'),
+}
+
+export function stripParam(control: StripModControl): MixerParam {
+  return STRIP_INFO[control]
+}
+
+export const REVERB_LABELS: Readonly<Record<ReverbType, string>> = {
+  freeverb: 'FreeVerb',
+  gverb: 'GVerb',
+}
+
+const REVERB_INFO = {
+  size: def('size', 'Size', 0, 1, 0.6, '%'),
+  damp: def('damp', 'Damp', 0, 1, 0.5, '%'),
+  levelDb: def('levelDb', 'Level', STRIP_LEVEL_MIN_DB, STRIP_LEVEL_MAX_DB, 0, 'dB'),
+} as const
+
+export function reverbParam(field: keyof typeof REVERB_INFO): MixerParam {
+  return REVERB_INFO[field]
+}
+
+const DELAY_INFO = {
+  feedback: def('feedback', 'Fdbk', 0, 0.9, 0.4, '%'),
+  dampHz: def('dampHz', 'Damp', 200, 18000, 6000, 'Hz', 'exp'),
+  levelDb: def('levelDb', 'Level', STRIP_LEVEL_MIN_DB, STRIP_LEVEL_MAX_DB, 0, 'dB'),
+} as const
+
+export function delayParam(field: keyof typeof DELAY_INFO): MixerParam {
+  return DELAY_INFO[field]
+}
+
+const MASTER_INFO: Readonly<Record<keyof MasterSection, Info>> = {
+  lowDb: db('Low'),
+  lowHz: hz('Low Hz'),
+  midDb: db('Mid'),
+  midHz: hz('Mid Hz'),
+  highDb: db('High'),
+  highHz: hz('High Hz'),
+  compThresholdDb: db('Thresh'),
+  compRatio: { label: 'Ratio', unit: 'x', curve: 'exp' },
+  compAttackMs: ms('Attack'),
+  compReleaseMs: ms('Release'),
+  compMakeupDb: db('Makeup'),
+}
+
+/** The EQ's fields, then the compressor's, in the section's order. */
+export const MASTER_EQ_FIELDS = ['lowDb', 'lowHz', 'midDb', 'midHz', 'highDb', 'highHz'] as const
+export const MASTER_COMP_FIELDS = [
+  'compThresholdDb',
+  'compRatio',
+  'compAttackMs',
+  'compReleaseMs',
+  'compMakeupDb',
+] as const
+
+export function masterParam(field: keyof MasterSection, fallback: number): MixerParam {
+  const [min, max] = MASTER_RANGES[field]
+  const info = MASTER_INFO[field]
+  return def(field, info.label, min, max, fallback, info.unit, info.curve)
+}
+
+/** The shape segments' words (the full names are their titles). */
+export const LFO_SHAPE_LABELS: Readonly<Record<LfoShape, string>> = {
+  sine: 'Sin',
+  triangle: 'Tri',
+  saw: 'Saw',
+  square: 'Sqr',
+  random: 'Rnd',
+}
+
+export const LFO_SHAPE_NAMES: Readonly<Record<LfoShape, string>> = {
+  sine: 'Sine',
+  triangle: 'Triangle',
+  saw: 'Saw',
+  square: 'Square',
+  random: 'Random (sample and hold)',
+}
+
+export const LFO_RATE: MixerParam = def(
+  'rateHz',
+  'Rate',
+  LFO_RATE_MIN_HZ,
+  LFO_RATE_MAX_HZ,
+  1,
+  'Hz',
+  'exp',
+)
+
+const FOLLOWER_INFO = {
+  attackMs: def('attackMs', 'Attack', 0.1, 500, 10, 'ms', 'exp'),
+  releaseMs: def('releaseMs', 'Release', 1, 5000, 100, 'ms', 'exp'),
+} as const
+
+export function followerParam(field: keyof typeof FOLLOWER_INFO): MixerParam {
+  return FOLLOWER_INFO[field]
+}
+
+/** Macro knob `index` (0-based), labelled M1…M8. */
+export function macroParam(index: number): MixerParam {
+  return def(`macro${index + 1}`, `M${index + 1}`, 0, 1, 0, '%')
+}
+
+/** An assignment's depth: −100…+100 % of the target's range. */
+export const DEPTH: MixerParam = def('depth', 'Depth', -1, 1, 0, '%')

@@ -17,11 +17,39 @@ import {
   type EngineDef,
   type EngineId,
   getEngine,
+  isEngineId,
   type PresetDef,
   presetParams,
   presetPerformance,
 } from './catalog.js'
 import { MAX_PRESET_NAME } from './commands.js'
+import {
+  DEFAULT_EFFECTS,
+  type EffectsBlock,
+  isDefaultEffects,
+  normalizeEffects,
+  presetEffects,
+  sameEffects,
+} from './mix/effects-block.js'
+import type { MasterSection } from './mix/master.js'
+import type { MidiMapping } from './mix/midi-learn.js'
+import {
+  isDefaultMixPart,
+  isDefaultMixStrip,
+  MIX_PARTS,
+  type MixBlock,
+  type MixPart,
+  type MixStrip,
+  type MixStrips,
+  normalizeMasterSection,
+  normalizeMidiMappings,
+  normalizeMix,
+  normalizeMixStrip,
+  normalizeReturns,
+  normalizeStoredModulation,
+  type StoredModulation,
+} from './mix/mix-block.js'
+import type { Returns } from './mix/returns.js'
 import {
   CLOCK_SOURCES,
   type ClockSettings,
@@ -54,17 +82,21 @@ import {
  * restart, in sc-core so the app and headless MCP share it.
  *
  * - `state.json` `{version, activeEngine, engines: {id: {params, preset, samplePath?,
- *   performance?}}, clock?: {bpm, source}, transpose?}`: the active engine and each
- *   engine's last settings, and the global tempo, clock source and transpose (#50,
- *   50.5). Never the wheels or the pedal — those are performance gestures, not settings.
+ *   performance?, effects?}}, clock?: {bpm, source}, transpose?, mix?}`: the active
+ *   engine and each engine's last settings, the global tempo, clock source and
+ *   transpose (#50, 50.5), and the mix (#94, mix/mix-block.ts: strips, returns, master,
+ *   modulation, midi). Never the wheels or the pedal — those are performance gestures,
+ *   not settings.
  * - `presets.json` `{version, user: {engineId: [{name, params, samplePath?, performance?,
- *   updatedAt}]}}`: the user's presets. Factory presets live in the catalog, never on disk.
+ *   effects?, updatedAt}]}}`: the user's presets. Factory presets live in the catalog,
+ *   never on disk.
  *
- * The performance layer is additive (#50, 50.1): both files stay version 1. A
- * `performance` block (perform/schema.ts) is written only where it differs from
- * the defaults, `clock` and `transpose` only once set off theirs; absent = the
- * defaults, so a file from before the layer loads as it was and is not
- * rewritten until something changes.
+ * The performance layer (#50, 50.1) and the effects (#94) are additive: both files
+ * stay version 1. A `performance` block (perform/schema.ts), an `effects` block
+ * (mix/effects-block.ts: the strip's inserts, sends and the assignments onto the
+ * engine) and each part of `mix` are written only where they differ from the
+ * defaults, `clock` and `transpose` only once set off theirs; absent = the defaults,
+ * so a file from before loads as it was and is not rewritten until something changes.
  *
  * Loading is tolerant of the catalog drifting under a saved file: unknown
  * engines and params are dropped, values clamped into today's ranges, missing
@@ -100,11 +132,12 @@ import {
  *   only another store had written, and this one never read, is then in the
  *   bad file's `.corrupt-<ts>` copy alone.
  * - state.json: a write replaces only the engines (and the active engine)
- *   this store changed since its last write; everything else stays as the
- *   file has it. Two stores changing the same engine: the last to write holds
- *   that engine's whole slot, so its params never mix with the other's.
- *   A store never takes in another's state: its rack plays its own sound,
- *   from what it loaded at open and has changed since.
+ *   this store changed since its last write, and of the mix only the parts it
+ *   changed (the strips engine by engine); everything else stays as the file
+ *   has it. Two stores changing the same engine (or the same part): the last
+ *   to write holds that engine's whole slot, so its params never mix with the
+ *   other's. A store never takes in another's state: its rack plays its own
+ *   sound, from what it loaded at open and has changed since.
  *
  * A holder that may sit idle while another process owns the instrument (the
  * headless MCP between two tool calls, while the user runs the app) asks
@@ -119,6 +152,9 @@ export const PRESETS_FILE = 'presets.json'
 export const MAX_SAMPLE_PATH = 4096
 
 const EPOCH = new Date(0).toISOString()
+/** The mix's parts written and merged whole; the strips go engine by engine. */
+type WholeMixPart = Exclude<MixPart, 'strips'>
+const WHOLE_MIX_PARTS: readonly WholeMixPart[] = ['returns', 'master', 'modulation', 'midi']
 const DEFAULT_ENGINE: EngineId = ENGINE_IDS[0]
 
 export interface EngineStoreOptions {
@@ -145,6 +181,7 @@ interface EngineSlot {
   preset: string | null
   samplePath: string | null
   performance: PerformanceBlock
+  effects: EffectsBlock
 }
 
 interface UserPreset {
@@ -152,6 +189,7 @@ interface UserPreset {
   readonly params: Readonly<Record<string, number>>
   readonly samplePath?: string
   readonly performance: PerformanceBlock
+  readonly effects: EffectsBlock
   readonly updatedAt: string
 }
 
@@ -181,6 +219,7 @@ const stateFileSchema = z.object({
   engines: z.unknown().optional(),
   clock: z.unknown().optional(),
   transpose: z.unknown().optional(),
+  mix: z.unknown().optional(),
 })
 const presetsFileSchema = z.object({
   version: z.literal(1).optional(),
@@ -198,6 +237,7 @@ const storedEngineSchema = z.object({
   preset: z.string().nullable().catch(null),
   samplePath: samplePathSchema.optional().catch(undefined),
   performance: z.unknown().optional(),
+  effects: z.unknown().optional(),
 })
 
 /** One user preset in presets.json; a preset without a usable name is dropped. */
@@ -206,6 +246,7 @@ const storedPresetSchema = z.object({
   params: looseRecord.catch({}),
   samplePath: samplePathSchema.optional().catch(undefined),
   performance: z.unknown().optional(),
+  effects: z.unknown().optional(),
   updatedAt: z.iso.datetime().catch(EPOCH),
 })
 
@@ -235,6 +276,18 @@ export class EngineStore {
   #clockChange = 0
   #transpose: number
   #transposeChange = 0
+  /**
+   * The mix (#94): each whole part with its latest unwritten change (0 =
+   * none), and the strips per engine (a strip is one engine's, like its slot).
+   */
+  #mix: MixBlock
+  readonly #mixChanges: Record<WholeMixPart, number> = {
+    returns: 0,
+    master: 0,
+    modulation: 0,
+    midi: 0,
+  }
+  readonly #stripChanges = new Map<EngineId, number>()
   #disposing: Promise<void> | null = null
   /** Each file's fingerprint (fileFingerprint) as this store last read or wrote it. */
   readonly #seen = { state: 'missing', presets: 'missing' }
@@ -264,6 +317,7 @@ export class EngineStore {
     this.#active = isEngineId(init.state.activeEngine) ? init.state.activeEngine : DEFAULT_ENGINE
     this.#clock = normalizeClock(init.state.clock)
     this.#transpose = normalizeTranspose(init.state.transpose)
+    this.#mix = normalizeMix(init.state.mix)
     // Presets that could not be read are no proof a reference is stale (#41):
     // a slot keeps naming its user preset, and the next state write keeps it.
     // Nor are presets in a bad file the load set aside: they are in its copy.
@@ -402,6 +456,65 @@ export class EngineStore {
     this.#stateWriter?.save(null)
   }
 
+  /** The engine's effects block (#94): its strip's inserts, sends and assignments. */
+  effects(engine: EngineId): EffectsBlock {
+    return this.#slot(engine).effects
+  }
+
+  /** Replace the engine's effects block, normalized as a load would (the rack's holders see it). */
+  setEffects(engine: EngineId, block: EffectsBlock): void {
+    this.#assertOpen()
+    this.#slot(engine).effects = normalizeEffects(getEngine(engine), block)
+    this.#saveState(engine)
+  }
+
+  /**
+   * The mix (#94): the strips' level, pan, mute and solo, the returns, the
+   * master section, the modulation and the MIDI mappings.
+   */
+  mix(): MixBlock {
+    return this.#mix
+  }
+
+  /** Replace `engine`'s strip: level, pan, mute and solo (its sends are its preset's). */
+  setMixStrip(engine: EngineId, strip: MixStrip): void {
+    this.#assertOpen()
+    getEngine(engine)
+    this.#mix = {
+      ...this.#mix,
+      strips: { ...this.#mix.strips, [engine]: normalizeMixStrip(strip) },
+    }
+    this.#stripChanges.set(engine, ++this.#changes)
+    this.#stateWriter?.save(null)
+  }
+
+  setReturns(returns: Returns): void {
+    this.#setMixPart('returns', normalizeReturns(returns))
+  }
+
+  setMasterSection(section: MasterSection): void {
+    this.#setMixPart('master', normalizeMasterSection(section))
+  }
+
+  /**
+   * The modulators, the macro knobs and the assignments onto a strip's level or
+   * pan (the preset's assignments go in its effects block).
+   */
+  setModulation(modulation: StoredModulation): void {
+    this.#setMixPart('modulation', normalizeStoredModulation(modulation))
+  }
+
+  setMidiMappings(mappings: readonly MidiMapping[]): void {
+    this.#setMixPart('midi', normalizeMidiMappings(mappings))
+  }
+
+  #setMixPart<P extends WholeMixPart>(part: P, value: MixBlock[P]): void {
+    this.#assertOpen()
+    this.#mix = { ...this.#mix, [part]: value }
+    this.#mixChanges[part] = ++this.#changes
+    this.#stateWriter?.save(null)
+  }
+
   setActiveEngine(engine: EngineId): void {
     this.#assertOpen()
     getEngine(engine)
@@ -439,7 +552,8 @@ export class EngineStore {
       dirty:
         sampleMoved ||
         !sameParams(def, slot.params, entry.params) ||
-        !samePerformance(slot.performance, entry.performance),
+        !samePerformance(slot.performance, entry.performance) ||
+        !sameEffects(slot.effects, entry.effects),
     }
   }
 
@@ -538,6 +652,7 @@ export class EngineStore {
     const slot = this.#slot(engine)
     slot.params = { ...entry.params }
     slot.performance = entry.performance
+    slot.effects = entry.effects
     if (entry.samplePath !== undefined) slot.samplePath = entry.samplePath
     slot.preset = entry.name
     this.#saveState(engine)
@@ -545,17 +660,19 @@ export class EngineStore {
   }
 
   /**
-   * Init: every param of the engine back to its default, and no current
-   * preset — the engine's zero point, which the store holds no preset for. One
-   * change, so no reader ever sees the defaults still named after the preset
-   * loaded before (which a later Save would then overwrite). A sample engine
-   * keeps its sample: Init resets the knobs, not what is loaded.
+   * Init: every param of the engine back to its default, its performance and
+   * effects blocks too, and no current preset — the engine's zero point, which
+   * the store holds no preset for. One change, so no reader ever sees the
+   * defaults still named after the preset loaded before (which a later Save
+   * would then overwrite). A sample engine keeps its sample: Init resets the
+   * knobs, not what is loaded.
    */
   loadInit(engine: EngineId): void {
     this.#assertOpen()
     const slot = this.#slot(engine)
     slot.params = normalizeParams(getEngine(engine), {})
     slot.performance = DEFAULT_PERFORMANCE
+    slot.effects = DEFAULT_EFFECTS
     slot.preset = null
     this.#saveState(engine)
   }
@@ -596,6 +713,7 @@ export class EngineStore {
       params: { ...slot.params },
       ...(playsSamples(def) && slot.samplePath !== null ? { samplePath: slot.samplePath } : {}),
       performance: slot.performance,
+      effects: slot.effects,
       // Never older than the preset it replaces, so the merge keeps this save over it.
       updatedAt: latest(this.#now().toISOString(), replaced?.updatedAt),
     }
@@ -724,6 +842,8 @@ export class EngineStore {
     let activeChange = 0
     let clockChange = 0
     let transposeChange = 0
+    let mixChanges: Record<WholeMixPart, number> = { ...this.#mixChanges }
+    let stripChanges = new Map<EngineId, number>()
     await mergeJsonFile(
       path,
       stateFileSchema,
@@ -736,6 +856,8 @@ export class EngineStore {
         activeChange = this.#activeChange
         clockChange = this.#clockChange
         transposeChange = this.#transposeChange
+        mixChanges = { ...this.#mixChanges }
+        stripChanges = new Map(this.#stripChanges)
         const onDisk = storedSlots(current.engines)
         const active =
           activeChange === 0 && isEngineId(current.activeEngine)
@@ -745,12 +867,27 @@ export class EngineStore {
         const clock = clockChange === 0 ? normalizeClock(current.clock) : this.#clock
         const transpose =
           transposeChange === 0 ? normalizeTranspose(current.transpose) : this.#transpose
+        const onDiskMix = normalizeMix(current.mix)
+        const part = <P extends WholeMixPart>(name: P): MixBlock[P] =>
+          mixChanges[name] === 0 ? onDiskMix[name] : this.#mix[name]
         return stateFileValue(
           active,
           (engine) =>
             changed.has(engine) ? this.#slot(engine) : (onDisk[engine] ?? this.#slot(engine)),
           clock,
           transpose,
+          {
+            strips: Object.fromEntries(
+              ENGINE_IDS.map((engine) => [
+                engine,
+                stripChanges.has(engine) ? this.#mix.strips[engine] : onDiskMix.strips[engine],
+              ]),
+            ) as MixStrips,
+            returns: part('returns'),
+            master: part('master'),
+            modulation: part('modulation'),
+            midi: part('midi'),
+          },
         )
       },
       async () => {
@@ -761,14 +898,16 @@ export class EngineStore {
         if (this.#activeChange === activeChange) this.#activeChange = 0
         if (this.#clockChange === clockChange) this.#clockChange = 0
         if (this.#transposeChange === transposeChange) this.#transposeChange = 0
+        for (const part of WHOLE_MIX_PARTS) {
+          if (this.#mixChanges[part] === mixChanges[part]) this.#mixChanges[part] = 0
+        }
+        for (const [engine, change] of stripChanges) {
+          if (this.#stripChanges.get(engine) === change) this.#stripChanges.delete(engine)
+        }
         this.#seen.state = await fileFingerprint(path)
       },
     )
   }
-}
-
-function isEngineId(value: unknown): value is EngineId {
-  return (ENGINE_IDS as readonly unknown[]).includes(value)
 }
 
 function playsSamples(engine: EngineDef): boolean {
@@ -781,6 +920,7 @@ function factoryEntry(engine: EngineDef, preset: PresetDef): PresetEntry {
     factory: true,
     params: normalizeParams(engine, presetParams(engine, preset)),
     performance: presetPerformance(preset),
+    effects: presetEffects(engine, preset),
   }
 }
 
@@ -790,6 +930,7 @@ function userEntry(preset: UserPreset): PresetEntry {
     factory: false,
     params: { ...preset.params },
     performance: preset.performance,
+    effects: preset.effects,
     ...(preset.samplePath !== undefined ? { samplePath: preset.samplePath } : {}),
     updatedAt: preset.updatedAt,
   }
@@ -800,6 +941,7 @@ function stateFileValue(
   slotOf: (engine: EngineId) => EngineSlot,
   clock: ClockSettings,
   transpose: number,
+  mix: MixBlock,
 ): StateFile {
   const isDefaultClock =
     clock.bpm === DEFAULT_CLOCK_SETTINGS.bpm && clock.source === DEFAULT_CLOCK_SETTINGS.source
@@ -808,7 +950,7 @@ function stateFileValue(
     activeEngine: active,
     engines: Object.fromEntries(
       ENGINE_IDS.map((engine) => {
-        const { params, preset, samplePath, performance } = slotOf(engine)
+        const { params, preset, samplePath, performance, effects } = slotOf(engine)
         return [
           engine,
           {
@@ -816,18 +958,47 @@ function stateFileValue(
             preset,
             ...(samplePath !== null ? { samplePath } : {}),
             ...performanceField(performance),
+            ...effectsField(effects),
           },
         ]
       }),
     ),
     ...(isDefaultClock ? {} : { clock: { bpm: clock.bpm, source: clock.source } }),
     ...(transpose === 0 ? {} : { transpose }),
+    ...mixField(mix),
   }
 }
 
 /** The block as a file stores it: only where it differs from the defaults (absent = the defaults). */
 function performanceField(block: PerformanceBlock): { performance?: PerformanceBlock } {
   return isDefaultPerformance(block) ? {} : { performance: block }
+}
+
+/** The block as a file stores it: only when it holds something (absent = none). */
+function effectsField(block: EffectsBlock): { effects?: EffectsBlock } {
+  return isDefaultEffects(block) ? {} : { effects: block }
+}
+
+/**
+ * The mix as a file stores it (#94): each part only where it differs from
+ * the defaults, the strips only the engines whose strip does; no `mix` at
+ * all when every part is at the defaults.
+ */
+function mixField(mix: MixBlock): { mix?: Partial<MixBlock> } {
+  const parts: Partial<Record<MixPart, unknown>> = {}
+  for (const part of MIX_PARTS) {
+    if (isDefaultMixPart(mix, part)) continue
+    parts[part] =
+      part === 'strips'
+        ? Object.fromEntries(
+            ENGINE_IDS.filter((engine) => !isDefaultMixStrip(mix.strips[engine])).map((engine) => [
+              engine,
+              mix.strips[engine],
+            ]),
+          )
+        : mix[part]
+  }
+  return Object.keys(parts).length === 0 ? {} : { mix: parts as Partial<MixBlock> }
 }
 
 /** state.json's `clock`, tolerantly: each field on its own, the tempo clamped into 20-300. */
@@ -858,10 +1029,11 @@ function presetsFileValue(user: Readonly<UserPresets>): PresetsFile {
     user: Object.fromEntries(
       ENGINE_IDS.filter((engine) => user[engine].length > 0).map((engine) => [
         engine,
-        user[engine].map(({ performance, ...preset }) => ({
+        user[engine].map(({ performance, effects, ...preset }) => ({
           ...preset,
           params: { ...preset.params },
           ...performanceField(performance),
+          ...effectsField(effects),
         })),
       ]),
     ),
@@ -907,6 +1079,7 @@ function storedSlots(raw: unknown): Partial<Record<EngineId, EngineSlot>> {
       preset: entry.data.preset,
       samplePath: playsSamples(engine) ? (entry.data.samplePath ?? null) : null,
       performance: normalizePerformance(entry.data.performance),
+      effects: normalizeEffects(engine, entry.data.effects),
     }
   }
   return slots
@@ -937,6 +1110,7 @@ function normalizeSlots(
         (opts.presetsUnread ? name : null),
       samplePath: slot?.samplePath ?? null,
       performance: slot?.performance ?? DEFAULT_PERFORMANCE,
+      effects: slot?.effects ?? DEFAULT_EFFECTS,
     }
   }
   return slots
@@ -1035,6 +1209,7 @@ function normalizeUserPresets(raw: unknown): NormalizedUserPresets {
           params: normalizeParams(engine, parsed.data.params),
           ...(playsSamples(engine) && samplePath !== undefined ? { samplePath } : {}),
           performance: normalizePerformance(parsed.data.performance),
+          effects: normalizeEffects(engine, parsed.data.effects),
           updatedAt,
         },
       }

@@ -1,0 +1,146 @@
+import {
+  INSERT_TYPES,
+  insertParamSpecs,
+  LFO_RATE_MAX_HZ,
+  LFO_RATE_MIN_HZ,
+  MASTER_RANGES,
+  type MasterSection,
+  STRIP_LEVEL_MAX_DB,
+  STRIP_LEVEL_MIN_DB,
+  toNorm,
+} from '@usyn/sc-core/engines'
+import { describe, expect, it } from 'vitest'
+import {
+  DEPTH,
+  followerParam,
+  INSERT_LABELS,
+  INSERT_PARAM_INFO,
+  INSERT_SHORT,
+  insertParam,
+  insertParams,
+  LFO_RATE,
+  MASTER_COMP_FIELDS,
+  MASTER_EQ_FIELDS,
+  macroParam,
+  masterParam,
+  stripParam,
+} from './mixer-params.js'
+import { formatParamValue } from './param-display.js'
+
+describe('mixer params', () => {
+  it('labels every insert type and every one of its spec params', () => {
+    for (const type of INSERT_TYPES) {
+      expect(INSERT_LABELS[type], type).toBeTruthy()
+      expect(INSERT_SHORT[type], type).toBeTruthy()
+      for (const spec of insertParamSpecs(type)) {
+        expect(INSERT_PARAM_INFO[type][spec.id]?.label, `${type}.${spec.id}`).toBeTruthy()
+      }
+    }
+  })
+
+  it('keeps the spec order and range of an insert, scaled back by the knob factor', () => {
+    for (const type of INSERT_TYPES) {
+      const specs = insertParamSpecs(type)
+      const params = insertParams(type)
+      expect(params.map((p) => p.def.id)).toEqual(specs.map((s) => s.id))
+      specs.forEach((spec, i) => {
+        const param = params[i]
+        if (!param) throw new Error('missing param')
+        expect(param.def.min * param.scale, `${type}.${spec.id} min`).toBeCloseTo(spec.min, 9)
+        expect(param.def.max * param.scale, `${type}.${spec.id} max`).toBeCloseTo(spec.max, 9)
+        expect(param.def.default * param.scale, `${type}.${spec.id} default`).toBeCloseTo(
+          spec.default,
+          9,
+        )
+      })
+    }
+  })
+
+  it('shows a ms param in seconds with scale 1000 so the formatter reads milliseconds', () => {
+    const attack = insertParam('compressor', 'attackMs')
+    if (!attack) throw new Error('no attack')
+    expect(attack.scale).toBe(1000)
+    expect(attack.def.unit).toBe('s')
+    expect(formatParamValue(attack.def, 10 / 1000)).toBe('10 ms')
+  })
+
+  it('formats a Hz param as Hz below 1000 and kHz above', () => {
+    const tone = insertParam('drive', 'toneHz')
+    if (!tone) throw new Error('no tone')
+    expect(tone.scale).toBe(1)
+    expect(tone.def.unit).toBe('Hz')
+    expect(formatParamValue(tone.def, 440)).toBe('440 Hz')
+    expect(formatParamValue(tone.def, 2500)).toBe('2.50 kHz')
+  })
+
+  it('gives every exp def a positive min so toNorm maps its default and both ends', () => {
+    const fields = Object.keys(MASTER_RANGES) as (keyof MasterSection)[]
+    const defs = [
+      ...INSERT_TYPES.flatMap((type) => insertParams(type)),
+      ...fields.map((field) => masterParam(field, MASTER_RANGES[field][0])),
+      followerParam('attackMs'),
+      followerParam('releaseMs'),
+      LFO_RATE,
+    ].filter((param) => param.def.curve === 'exp')
+    expect(defs.length).toBeGreaterThan(10)
+    for (const { def } of defs) {
+      expect(def.min, def.id).toBeGreaterThan(0)
+      expect(() => toNorm(def, def.default), def.id).not.toThrow()
+      expect(toNorm(def, def.min), def.id).toBe(0)
+      expect(toNorm(def, def.max), def.id).toBe(1)
+    }
+  })
+
+  it('makes bitcrusher bits an integer knob with step 1', () => {
+    const bits = insertParam('bitcrusher', 'bits')
+    expect(bits?.def.kind).toBe('int')
+    expect(bits?.def.step).toBe(1)
+  })
+
+  it('spans the strip controls over their documented ranges and units', () => {
+    expect([STRIP_LEVEL_MIN_DB, STRIP_LEVEL_MAX_DB]).toEqual([-90, 6])
+    const level = stripParam('levelDb').def
+    expect([level.min, level.max, level.unit]).toEqual([-90, 6, 'dB'])
+    const pan = stripParam('pan').def
+    expect([pan.min, pan.max, pan.unit]).toEqual([-1, 1, '%'])
+    for (const send of ['sendReverb', 'sendDelay'] as const) {
+      const d = stripParam(send).def
+      expect([d.min, d.max]).toEqual([0, 1])
+    }
+  })
+
+  it('takes a master field range from MASTER_RANGES and the given fallback, scaling ms fields', () => {
+    const gain = masterParam('lowDb', 3)
+    expect([gain.def.min, gain.def.max, gain.def.default, gain.scale]).toEqual([-15, 15, 3, 1])
+    const release = masterParam('compReleaseMs', 100)
+    expect(release.scale).toBe(1000)
+    expect(release.def.min).toBeCloseTo(0.01, 9)
+    expect(release.def.max).toBeCloseTo(1, 9)
+    expect(release.def.default).toBeCloseTo(0.1, 9)
+  })
+
+  it('covers every master field in exactly the EQ and compressor field lists', () => {
+    const listed = [...MASTER_EQ_FIELDS, ...MASTER_COMP_FIELDS]
+    expect(new Set(listed).size).toBe(listed.length)
+    expect(new Set<string>(listed)).toEqual(new Set(Object.keys(MASTER_RANGES)))
+  })
+
+  it('labels macro knobs M1.. with ids macro1.., and fixes the depth and LFO rate ranges', () => {
+    expect(macroParam(0).def.label).toBe('M1')
+    expect(macroParam(0).def.id).toBe('macro1')
+    expect(macroParam(7).def.id).toBe('macro8')
+    expect([DEPTH.def.min, DEPTH.def.max, DEPTH.def.default, DEPTH.def.unit]).toEqual([
+      -1,
+      1,
+      0,
+      '%',
+    ])
+    expect([LFO_RATE_MIN_HZ, LFO_RATE_MAX_HZ]).toEqual([0.01, 20])
+    expect([LFO_RATE.def.min, LFO_RATE.def.max, LFO_RATE.def.unit, LFO_RATE.def.curve]).toEqual([
+      0.01,
+      20,
+      'Hz',
+      'exp',
+    ])
+  })
+})

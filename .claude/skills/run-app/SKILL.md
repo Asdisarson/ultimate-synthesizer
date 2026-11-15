@@ -70,7 +70,21 @@ headless run dir in the instance's dir:
   pills Voice, Scale, Chord, Arp, Transpose and Clock in that order; real clicks on the Arp label and its Latch tag toggle the arp and latch in main; a pill
   opens its panel, one at a time, Esc closes it with focus back on the pill, and a press outside
   closes one; `key KeyA` still plays with a panel open; with the strip, every engine panel fits
-  1280×800 and 1600×1000. In auto-boot, with the arp on (`sc:setArp`: up, 1/8, 2 octaves), typing
+  1280×800 and 1600×1000. The mixer (`scripts/app-smoke-mixer.mjs`, #96): a real click on the
+  header's Mixer button swaps the panel for the mixer (seven strips in rail order, two returns,
+  the master row, the macro bank, no current engine on the rail); both tabs fit 1280×800 and
+  1600×1000 with the strip list not scrolling; a real click on FM's M mutes in main (`mix get`)
+  and a WS client's `mix` event; ArrowUp on its level fader moves main one step; a chip opens
+  the inline slot editor with the returns, master and bank still in view, a type picked in its
+  select (`pickWithMouse`) puts a chorus in, Later moves it to slot 1 and the editor follows,
+  Bypassed and Clear work, Esc closes it; the Modulation tab's Assign to… adds an assignment
+  and its × removes it; a real right-click on macro knob M1 opens the learn menu without focus,
+  Learn MIDI arms main and Esc disarms; `key KeyA` still plays with the mixer open; back on the
+  engine panel the effects row shows four chips and the sends, a chip opens a popover without
+  taking focus, Esc closes it, and its Mixer button opens the mixer. In auto-boot, with the
+  mixer open, a note held on the rail's engine (`sc:engine` noteOn) uncovers both bars of that
+  strip's meter and none of another's, the frames re-render neither the mixer, App nor the
+  Header, and the meter falls silent once released. In auto-boot, with the arp on (`sc:setArp`: up, 1/8, 2 octaves), typing
   a C-E-G chord lights the upper octave's C, E and G on the keyboard strip in turn and nothing
   once the keys are up (#56), and the strip's step dots move one on per arp step and go dark
   after (#60).

@@ -53,7 +53,23 @@
  *                  time, and Esc closes it with focus back on the pill; a
  *                  press outside closes one; KeyA still plays with a panel
  *                  open; with the strip, every engine panel fits 1280×800 and
- *                  1600×1000 without scrolling. Scale shading on the keyboard
+ *                  1600×1000 without scrolling. The mixer (app-smoke-mixer.mjs,
+ *                  #96): the header's Mixer button swaps the panel for the
+ *                  mixer (seven strips, two returns, master, macro bank, no
+ *                  current engine on the rail); both tabs fit both sizes; a
+ *                  real click on M mutes in main and a WS client's mix event;
+ *                  ArrowUp moves a fader one step; a chip opens the inline slot
+ *                  editor (returns and master still in view), a type picked in
+ *                  its select puts a chorus in, Later moves it, Bypassed and
+ *                  Clear work, Esc closes it; the Modulation tab's Assign to…
+ *                  adds an assignment and × removes it; a right-click on macro
+ *                  M1 opens the learn menu without focus and Learn arms main;
+ *                  KeyA still plays; the engine panel's effects row opens a
+ *                  popover without focus and its Mixer button opens the mixer.
+ *                  In auto-boot a note held on the rail's engine moves its
+ *                  strip's stereo meter in the mixer and no other's, with the
+ *                  mixer, App and Header never re-rendered.
+ *                  Scale shading on the keyboard
  *                  strip (app-smoke-strip.mjs, #64): D major set through
  *                  sc:perform shades exactly the out-of-scale keys and marks
  *                  every D; held C4 (shaded) and D4 fill alike; a user mask
@@ -185,6 +201,7 @@ import {
   holdPedalForCrash,
   pedalResetAfterCrash,
 } from './app-smoke-midi.mjs'
+import { driveMixerLive, driveMixerOff } from './app-smoke-mixer.mjs'
 import { click, driveLivePanel, KNOB, RAIL, TITLE } from './app-smoke-panel.mjs'
 import { drivePerformOff } from './app-smoke-perform.mjs'
 import { drivePostWindow, writeFakeSclang } from './app-smoke-post.mjs'
@@ -902,6 +919,19 @@ async function drive(instance) {
   // opens and Esc closes it, typing still plays, and every engine fits with it (app-smoke-perform.mjs).
   phase = 'drive: performance strip'
   for (const { label, ok, detail } of await drivePerformOff(app)) driveCheck(label, ok, detail)
+
+  // The mixer (#96), SC off: the header's Mixer button, both tabs fitting, a mute, a fader
+  // key, the inline slot editor, an assignment, macro learn, typing with it open, and the
+  // engine panel's effects row (app-smoke-mixer.mjs).
+  phase = 'drive: mixer'
+  const mixerClient = await controlClient(paths.lockfile)
+  try {
+    for (const { label, ok, detail } of await driveMixerOff(app, mixerClient)) {
+      driveCheck(label, ok, detail)
+    }
+  } finally {
+    mixerClient.close()
+  }
 
   // Scale shading on the keyboard strip (48.8, #64), SC off: main's scale shades the
   // out-of-scale keys and marks the root; lit keys still read; chromatic clears it (app-smoke-strip.mjs).
@@ -1815,7 +1845,7 @@ async function driveLiveSession(instance) {
       `(Number(${CODE_BADGE}) || 0) > ${badgeBefore} && ${CODE_BADGE}`,
       CALL_TIMEOUT_MS,
     )
-    const codeButton = `document.querySelector('.header button[aria-pressed]')`
+    const codeButton = `document.querySelector('.header .code-toggle')`
     await app.eval(`${codeButton}.click()`)
     const readOnOpen = await waitFor(
       app,
@@ -1981,6 +2011,10 @@ async function autoBoot(instance) {
 
   await driveVoices(instance)
   await driveMeters(instance)
+
+  // The mixer's strip meters (#96), SC up (app-smoke-mixer.mjs).
+  phase = 'auto-boot: mixer meters'
+  for (const { label, ok, detail } of await driveMixerLive(app)) driveCheck(label, ok, detail)
 
   // The live display slot (#38), SC up: a held note shows, then goes quiet (app-smoke-scope.mjs).
   phase = 'auto-boot: display slot'

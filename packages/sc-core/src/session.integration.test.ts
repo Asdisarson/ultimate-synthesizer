@@ -10,7 +10,7 @@ import { ugenPluginsDirFor } from './find-sc.js'
 import { encodePacket } from './osc/encode.js'
 import { numericArgs, type OscArg } from './osc/types.js'
 import { OscUdpPort } from './osc/udp.js'
-import { ENGINES_GROUP, engineGroupId, engineGroupIds } from './server/layout.js'
+import { ENGINES_GROUP, engineGroupId, engineGroupIds, MODULATION_GROUP } from './server/layout.js'
 import { ADD_TO_HEAD, type MeterFrame, ScServer } from './server/sc-server.js'
 import { isPidAlive, ScSession } from './session.js'
 
@@ -98,7 +98,9 @@ const childIds = (node: TreeNode | undefined) => (node?.children ?? []).map((chi
 async function expectEngineTree(master: number): Promise<TreeNode> {
   const root = await queryTree()
   const top = childIds(root)
-  expect(top[top.indexOf(1) + 1]).toBe(ENGINES_GROUP)
+  // After group 1: MODULATION (#92), then ENGINES, then the rest (layout.ts).
+  expect(top[top.indexOf(1) + 1]).toBe(MODULATION_GROUP)
+  expect(top[top.indexOf(1) + 2]).toBe(ENGINES_GROUP)
   expect(top.indexOf(master)).toBeGreaterThan(top.indexOf(ENGINES_GROUP))
   const engines = root.children?.find((node) => node.id === ENGINES_GROUP)
   expect(childIds(engines)).toEqual(engineGroupIds())
@@ -134,7 +136,7 @@ describe('ScSession against real SuperCollider', () => {
     expect(session.synthDefFailures).toEqual([])
   })
 
-  it('announces the boot-time tree, and builds it: group 1 → ENGINES → master at the root tail', async () => {
+  it('announces the boot-time tree, and builds it: group 1 → MODULATION → ENGINES → master at the root tail', async () => {
     expect(masters).toHaveLength(1)
     const root = await expectEngineTree(masters[0] as number)
     expect(childIds(root).at(-1)).toBe(masters[0])

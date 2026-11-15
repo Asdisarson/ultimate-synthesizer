@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import type { OscMessage } from '../osc/types.js'
-import { BufnumAllocator } from '../server/allocators.js'
+import { BufnumAllocator, createEffectNodeIdAllocator } from '../server/allocators.js'
+import { createSessionBuses } from '../server/layout.js'
 import type { BufferInfo } from '../server/sc-server.js'
 import type { RecordingResult, ScSessionEvents, SessionState } from '../session.js'
 import { TypedEmitter } from '../util/typed-emitter.js'
 import { getEngine, synthDefNames } from './catalog.js'
 import { BAR_BODY, FREE_BAR_RATIOS, STRING_BODY, TUBE_BODY, TUBE_MAX_HZ } from './defs/physical.js'
+import { DEFAULT_MASTER_SECTION, type MasterPatch, type MasterSection } from './mix/master.js'
 import { EngineRack, type RackPort } from './rack.js'
 import { engineSynthDefs, type SynthDefFailure } from './synthdefs.js'
 
@@ -169,12 +171,22 @@ class ReadyPort extends TypedEmitter<ScSessionEvents> implements RackPort {
   readonly state: SessionState = 'ready'
   readonly spawned: string[] = []
   readonly bufnums = new BufnumAllocator()
+  readonly buses = createSessionBuses(2)
+  readonly effectNodeIds = createEffectNodeIdAllocator()
+  async synthsIn(): Promise<readonly { node: number; def: string }[]> {
+    return []
+  }
 
   constructor(readonly synthDefFailures: readonly SynthDefFailure[]) {
     super()
   }
 
   sNew(def: string): void {
+    if (
+      def.startsWith('usyn-return-') ||
+      ['usyn-lfo', 'usyn-follower', 'usyn-macro', 'usyn-assign'].includes(def)
+    )
+      return // the returns and the modulation (#91, #92): not the voices
     this.spawned.push(def)
   }
 
@@ -186,6 +198,10 @@ class ReadyPort extends TypedEmitter<ScSessionEvents> implements RackPort {
 
   record(): Promise<RecordingResult> {
     return Promise.reject(new Error('no recorder here'))
+  }
+
+  setMasterSection(patch: MasterPatch): MasterSection {
+    return { ...DEFAULT_MASTER_SECTION, ...patch }
   }
 
   /** The rack's default wavetable install: every buffer command settles as on an instant `/done`. */

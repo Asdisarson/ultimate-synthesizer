@@ -5,6 +5,7 @@ import { EnginePanel } from './components/EnginePanel.js'
 import { EngineRail } from './components/EngineRail.js'
 import { Header } from './components/Header.js'
 import { KeyboardStrip } from './components/KeyboardStrip.js'
+import { MixerView } from './components/mixer/MixerView.js'
 import { PerformStrip } from './components/PerformStrip.js'
 import { ScopeSlot } from './components/ScopeSlot.js'
 import { handBackFocus, useDismissLayer } from './components/use-dismiss-layer.js'
@@ -17,9 +18,12 @@ import {
   showTypingHeld,
   useInput,
   useInstrument,
+  useView,
+  viewActions,
 } from './state/app-stores.js'
 import { selectSettings, selectTypingOctave } from './state/input.js'
 import { selectActiveEngine, selectApp } from './state/instrument.js'
+import { selectMixerOpen } from './state/view.js'
 import { useRenderCount } from './use-render-count.js'
 import { usyn } from './usyn-client.js'
 
@@ -45,14 +49,18 @@ export function App() {
   const engineId = useInstrument(selectActiveEngine)
   const settings = useInput(selectSettings)
   const typingOctave = useInput(selectTypingOctave)
+  // The mixer view (#96) in place of the engine panel; the rail's engine still plays.
+  const mixerOpen = useView(selectMixerOpen)
   const [busy, setBusy] = useState(false)
   const [codeOpen, setCodeOpen] = useState(false)
   const codeButton = useRef<HTMLButtonElement>(null)
   const drawer = useRef<HTMLElement>(null)
 
   // The rail shows the engine main plays, so a switch made elsewhere (an MCP
-  // select) moves it too; a click selects in main, which reports it at once.
+  // select) moves it too; a click selects in main, which reports it at once —
+  // and brings its panel back if the mixer was up.
   const selectEngine = useCallback((engine: EngineId) => {
+    viewActions.closeMixer()
     usyn.engine({ op: 'select', engine }).catch((err: unknown) => {
       console.error(`[usyn] could not select ${engine}: ${errorText(err)}`)
     })
@@ -102,14 +110,24 @@ export function App() {
         onAudioOutput={(output) => void inputActions.setAudioOutput(output)}
       />
       <div className="workspace">
-        <EngineRail engines={ENGINES} active={engineId} onSelect={selectEngine} />
+        <EngineRail
+          engines={ENGINES}
+          active={mixerOpen ? null : engineId}
+          onSelect={selectEngine}
+        />
         {/* The drawer is a sheet over the panel: the covered panel is dimmed and inert,
             so Tab can't land on controls behind it. Musical typing stays global. */}
         <main className="panel-area" inert={codeOpen}>
-          <EnginePanel key={engineId} engine={getEngine(engineId)} />
-          {/* The room the panel leaves on a big window: a live spectrum / scope (#38).
-              Outside the keyed panel, so an engine switch keeps it (and its watch). */}
-          <ScopeSlot />
+          {mixerOpen ? (
+            <MixerView />
+          ) : (
+            <>
+              <EnginePanel key={engineId} engine={getEngine(engineId)} />
+              {/* The room the panel leaves on a big window: a live spectrum / scope (#38).
+                  Outside the keyed panel, so an engine switch keeps it (and its watch). */}
+              <ScopeSlot />
+            </>
+          )}
         </main>
         <div className="drawer-scrim" data-open={codeOpen} aria-hidden="true" />
         <CodeDrawer

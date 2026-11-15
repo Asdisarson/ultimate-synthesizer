@@ -6,6 +6,8 @@ import {
   type AudioOutput,
   BufnumAllocator,
   type ClockTimers,
+  createEffectNodeIdAllocator,
+  createSessionBuses,
   EngineStore,
   engineGroupId,
   ntpTimetag,
@@ -23,9 +25,18 @@ import {
   type SessionState,
   type SynthDefFailure,
   sineWav,
+  stripNodeIds,
   TypedEmitter,
 } from '@usyn/sc-core'
-import { DEFAULT_PERFORMANCE, defaultParams, getEngine, presetParams } from '@usyn/sc-core/engines'
+import {
+  DEFAULT_MASTER_SECTION,
+  DEFAULT_MODULATION,
+  DEFAULT_PERFORMANCE,
+  defaultMixState,
+  defaultParams,
+  getEngine,
+  presetParams,
+} from '@usyn/sc-core/engines'
 import { appStateSchema } from '@usyn/sc-core/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import type { IpcEvent } from '../shared/ipc-contract.js'
@@ -46,6 +57,36 @@ import {
 type BufnumsRequired = Omit<RackPort, 'bufnums'> extends RackPort ? 'optional' : 'required'
 const bufnumsRequired: BufnumsRequired = 'required'
 void bufnumsRequired
+/** Likewise its buses (#87): a voice's `out` must be the bus its scsynth's channel strip reads. */
+type BusesRequired = Omit<RackPort, 'buses'> extends RackPort ? 'optional' : 'required'
+const busesRequired: BusesRequired = 'required'
+void busesRequired
+
+type MockPort = { sNew: ReturnType<typeof vi.fn>; nSet: ReturnType<typeof vi.fn> }
+/** The voices' `/s_new` calls: the returns' (#91), spawned on every tree, are not them. */
+const EFFECT_DEF = /^usyn-(return-|lfo$|follower$|macro$|assign$)/
+const voiceSpawns = (session: MockPort) =>
+  session.sNew.mock.calls.filter(([def]) => !EFFECT_DEF.test(String(def)))
+const returnNodeIds = (session: MockPort) =>
+  new Set(
+    session.sNew.mock.calls
+      .filter(([def]) => EFFECT_DEF.test(String(def)))
+      .map((call) => call[1] as number),
+  )
+/** The voices' `/n_set` calls: not the strips' (#88) nor the returns' (#91). */
+const voiceSets = (session: MockPort) => {
+  const returns = returnNodeIds(session)
+  return session.nSet.mock.calls.filter(
+    ([id]) => !returns.has(id as number) && !stripNodeIds().includes(id as number),
+  )
+}
+/** When the voice `nodeId` got its release, in the mock's call order. */
+const releaseOrder = (session: MockPort, nodeId: unknown) => {
+  const index = session.nSet.mock.calls.findIndex(
+    ([id, params]) => id === nodeId && (params as { gate?: number })?.gate === RELEASE_GATE,
+  )
+  return session.nSet.mock.invocationCallOrder[index] ?? Number.POSITIVE_INFINITY
+}
 
 class FakeSession extends TypedEmitter<ScSessionEvents> implements HostSession {
   state: SessionState = 'idle'
@@ -54,11 +95,18 @@ class FakeSession extends TypedEmitter<ScSessionEvents> implements HostSession {
   eval = vi.fn(async () => ({ ok: true as const, result: '', durationMs: 0 }))
   stopAll = vi.fn(async () => {})
   setMasterVolume = vi.fn()
+  setMasterSection = vi.fn()
   record = vi.fn(async () => ({ path: '/tmp/r.wav', seconds: 1, analysis: {} }) as never)
   dispose = vi.fn(async () => this.setState('disposed'))
   synthDefFailures: readonly SynthDefFailure[] = []
   /** This session's scsynth bufnums (one session, one scsynth). */
   readonly bufnums = new BufnumAllocator()
+  /** Its buses, as ScSession lays them out for a stereo scsynth. */
+  readonly buses = createSessionBuses(2)
+  readonly effectNodeIds = createEffectNodeIdAllocator()
+  async synthsIn(): Promise<readonly { node: number; def: string }[]> {
+    return []
+  }
   /**
    * The rack's fast path to scsynth; like ScSession, it throws unless ready.
    * scsynth answers each `/s_new` with its `/n_go` (the scope tap polls from then).
@@ -665,6 +713,34 @@ describe('InstrumentHost performance state in the store (#57)', () => {
   })
 })
 
+describe('InstrumentHost master section in the store (#94)', () => {
+  it('starts from the stored master section and writes every change; without a store it starts flat', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'usyn-host-master-'))
+    try {
+      const opts = { debounceMs: 60_000, onError: () => {} }
+      const first = new InstrumentHost({
+        createSession: hangingBoot().createSession,
+        store: await EngineStore.open(dir, opts),
+      })
+      expect(first.masterSection).toEqual(DEFAULT_MASTER_SECTION)
+      first.setMasterSection({ highDb: -6, compRatio: 4 })
+      await first.dispose()
+
+      const second = new InstrumentHost({
+        createSession: hangingBoot().createSession,
+        store: await EngineStore.open(dir, opts),
+      })
+      expect(second.masterSection).toEqual({ ...DEFAULT_MASTER_SECTION, highDb: -6, compRatio: 4 })
+      await second.dispose()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+    const bare = new InstrumentHost({ createSession: hangingBoot().createSession })
+    expect(bare.masterSection).toEqual(DEFAULT_MASTER_SECTION)
+    await bare.dispose()
+  })
+})
+
 describe('InstrumentHost engine commands', () => {
   it('reports the active engine in its state, in exactly the WS protocol shape', () => {
     const host = new InstrumentHost({ createSession: hangingBoot().createSession })
@@ -722,8 +798,8 @@ describe('InstrumentHost engine commands', () => {
     await booted
     await host.engine({ op: 'noteOn', note: 60, velocity: 80, source: 'typing' }, 'ui')
 
-    expect(boot.session.sNew).toHaveBeenCalledOnce()
-    const [def, , , target, params] = boot.session.sNew.mock.calls[0] ?? []
+    expect(voiceSpawns(boot.session)).toHaveLength(1)
+    const [def, , , target, params] = voiceSpawns(boot.session)[0] ?? []
     expect(def).toBe('usyn-subtractive')
     expect(target).toBe(engineGroupId('subtractive'))
     expect(params).toMatchObject({ cutoff: 500 })
@@ -750,6 +826,43 @@ describe('InstrumentHost engine commands', () => {
     next.succeed()
     await again
     expect(host.getState().masterVolumeDb).toBe(-90)
+    await host.dispose()
+  })
+
+  it('gives every ready session the whole master section, with any change made while it booted (#89, #95)', async () => {
+    const first = controlledBoot()
+    let next = first
+    const host = new InstrumentHost({ createSession: (attach) => next.createSession(attach) })
+    expect(host.setMasterSection({ highDb: -6 })).toMatchObject({ highDb: -6, lowDb: 0 })
+    const booted = host.boot()
+    await first.attached
+    // A change during the boot: the section lands whole, with it, once the session is ready.
+    host.setMasterSection({ compRatio: 4 })
+    expect(first.session.setMasterSection).not.toHaveBeenCalled()
+    first.succeed()
+    await booted
+    expect(first.session.setMasterSection).toHaveBeenCalledExactlyOnceWith({
+      ...DEFAULT_MASTER_SECTION,
+      highDb: -6,
+      compRatio: 4,
+    })
+    host.setMasterSection({ compMakeupDb: 2 })
+    expect(first.session.setMasterSection).toHaveBeenLastCalledWith({ compMakeupDb: 2 })
+
+    await host.quit()
+    next = controlledBoot()
+    const again = host.boot()
+    await next.attached
+    next.succeed()
+    await again
+    expect(next.session.setMasterSection).toHaveBeenCalledExactlyOnceWith({
+      ...DEFAULT_MASTER_SECTION,
+      highDb: -6,
+      compRatio: 4,
+      compMakeupDb: 2,
+    })
+    expect(() => host.setMasterSection({ compRatio: 0 })).toThrow()
+    expect(host.masterSection.compRatio).toBe(4)
     await host.dispose()
   })
 
@@ -787,12 +900,12 @@ describe('InstrumentHost engine commands', () => {
   it('quit releases a held note on the live scsynth before disposing it — no stuck note', async () => {
     const { host, session } = await readyHost()
     await host.engine({ op: 'noteOn', note: 60, velocity: 80, source: 'typing' }, 'ui')
-    const nodeId = session.sNew.mock.calls[0]?.[1]
+    const nodeId = voiceSpawns(session)[0]?.[1]
 
     await host.quit()
 
     expect(session.nSet).toHaveBeenCalledWith(nodeId, { gate: RELEASE_GATE })
-    const released = session.nSet.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY
+    const released = releaseOrder(session, nodeId)
     expect(released).toBeLessThan(session.dispose.mock.invocationCallOrder[0] ?? 0)
     expect(host.getState().activeEngine).toBe('subtractive')
   })
@@ -800,12 +913,12 @@ describe('InstrumentHost engine commands', () => {
   it('dispose releases a held note before disposing the session, then refuses commands', async () => {
     const { host, session } = await readyHost()
     await host.engine({ op: 'noteOn', note: 64, velocity: 80, source: 'mcp' }, 'ui')
-    const nodeId = session.sNew.mock.calls[0]?.[1]
+    const nodeId = voiceSpawns(session)[0]?.[1]
 
     await host.dispose()
 
     expect(session.nSet).toHaveBeenCalledWith(nodeId, { gate: RELEASE_GATE })
-    const released = session.nSet.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY
+    const released = releaseOrder(session, nodeId)
     expect(released).toBeLessThan(session.dispose.mock.invocationCallOrder[0] ?? 0)
     await expect(host.engine({ op: 'select', engine: 'fm' }, 'ui')).rejects.toThrow(/disposed/)
   })
@@ -844,8 +957,8 @@ describe('InstrumentHost engine commands', () => {
     await rebooted
     await host.engine({ op: 'noteOn', note: 60, velocity: 80, source: 'typing' }, 'ui')
 
-    expect(first.session.sNew).not.toHaveBeenCalled()
-    expect(second.session.sNew).toHaveBeenCalledOnce()
+    expect(voiceSpawns(first.session)).toHaveLength(0)
+    expect(voiceSpawns(second.session)).toHaveLength(1)
     await host.dispose()
   })
 
@@ -967,6 +1080,24 @@ describe('InstrumentHost param events', () => {
 
     expect(paramEvents(events)).toEqual([
       { kind: 'params', engine: 'fm', params: { index: 3 }, origin: 'midi' },
+    ])
+    await host.dispose()
+  })
+
+  it('reports a learned controller’s move as a params event from midi; a CC that moved nothing is no event (#93)', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+    const cutoff = { kind: 'param', engine: 'subtractive', param: 'cutoff' } as const
+    await host.engine({ op: 'learn', target: cutoff }, 'ui')
+    await host.engine({ op: 'cc', channel: 1, controller: 74, value: 64 }, 'midi') // binds, under the knob
+    await host.engine({ op: 'cc', channel: 1, controller: 74, value: 127 }, 'midi') // crosses it
+    await host.engine({ op: 'cc', channel: 1, controller: 75, value: 0 }, 'midi') // unmapped
+
+    expect(paramEvents(events)).toEqual([
+      { kind: 'params', engine: 'subtractive', params: { cutoff: 18_000 }, origin: 'midi' },
+    ])
+    expect(host.snapshot(0).engine.midiLearn.mappings).toEqual([
+      { channel: 1, controller: 74, target: cutoff },
     ])
     await host.dispose()
   })
@@ -1323,7 +1454,8 @@ describe('InstrumentHost clock (#55)', () => {
     // Stopped, sending nothing (CmdPeriod frees every node), and the latch is gone.
     time.advanceTo(101_000)
     expect(boot.session.sendBundle).toHaveBeenCalledOnce()
-    expect(boot.session.nSet).not.toHaveBeenCalled()
+    // The only /n_sets are the strips' state and the returns', sent to every new tree (#88, #91).
+    expect(voiceSets(boot.session)).toEqual([])
     await host.dispose()
   })
 
@@ -1642,6 +1774,99 @@ function deviceHost(opts: {
     notices: () => events.flatMap((e) => (e.kind === 'deviceNotice' ? [e.deviceNotice] : [])),
   }
 }
+
+describe('InstrumentHost mix and mod (#95)', () => {
+  const mixEvents = (events: IpcEvent[]) => events.flatMap((e) => (e.kind === 'mix' ? [e.mix] : []))
+  const modEvents = (events: IpcEvent[]) => events.flatMap((e) => (e.kind === 'mod' ? [e.mod] : []))
+
+  it('reports the mix and the modulation in its state, in exactly the WS protocol shape', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const state = host.getState()
+    expect(state.mix).toEqual(defaultMixState())
+    expect(state.mod).toEqual(DEFAULT_MODULATION)
+    expect(appStateSchema.strict().parse(state)).toEqual(state)
+    await host.dispose()
+  })
+
+  it('mix get changes nothing and sends nothing; a set answers with the mix after and sends one mix event', async () => {
+    vi.useFakeTimers()
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+    expect(host.mix({ action: 'get' })).toEqual(defaultMixState())
+    expect(mixEvents(events)).toEqual([])
+    const after = host.mix({
+      action: 'set',
+      strips: { fm: { levelDb: -6 } },
+      inserts: { fm: [{ slot: 0, type: 'drive' }] },
+      master: { highDb: -3 },
+    })
+    expect(after.strips.fm.levelDb).toBe(-6)
+    expect(after.inserts.fm[0]?.type).toBe('drive')
+    expect(after.master.highDb).toBe(-3)
+    expect(host.masterSection.highDb).toBe(-3)
+    // The rack's trailing, throttled state event brings no second mix event.
+    await vi.advanceTimersByTimeAsync(RACK_EVENT_WINDOW_MS * 2)
+    expect(mixEvents(events)).toEqual([after])
+    expect(host.getState().mix).toEqual(after)
+    await host.dispose()
+    vi.useRealTimers()
+  })
+
+  it('a bad mix set throws and changes nothing', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+    expect(() =>
+      host.mix({ action: 'set', strips: { fm: { levelDb: -6 } }, master: { compRatio: 0 } }),
+    ).toThrow()
+    expect(host.getState().mix).toEqual(defaultMixState())
+    expect(mixEvents(events)).toEqual([])
+    await host.dispose()
+  })
+
+  it('mod set answers with the modulation after and sends one mod event; a preset load with a block sends mix and mod', async () => {
+    vi.useFakeTimers()
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+    const after = host.mod({
+      action: 'set',
+      macros: [{ index: 0, value: 0.5 }],
+      assign: [
+        {
+          source: { kind: 'macro', index: 0 },
+          target: { kind: 'strip', engine: 'fm', control: 'pan' },
+          depth: 1,
+        },
+      ],
+    })
+    expect(after.macros[0]).toBe(0.5)
+    expect(after.assignments).toHaveLength(1)
+    expect(modEvents(events)).toEqual([after])
+    expect(host.getState().mod).toEqual(after)
+    // Morph Pad's block: a chorus-free insert list, a reverb send and an LFO assignment (#94).
+    await host.engine(
+      { op: 'presets', action: 'load', engine: 'wavetable', name: 'Morph Pad' },
+      'ui',
+    )
+    await vi.advanceTimersByTimeAsync(RACK_EVENT_WINDOW_MS * 2)
+    expect(mixEvents(events).at(-1)?.strips.wavetable.sendReverb).toBe(0.3)
+    expect(modEvents(events).at(-1)?.assignments).toHaveLength(2)
+    await host.dispose()
+    vi.useRealTimers()
+  })
+
+  it('setMasterSection sends a mix event too; the same section twice sends one', async () => {
+    vi.useFakeTimers()
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+    host.setMasterSection({ highDb: -6 })
+    host.setMasterSection({ highDb: -6 })
+    await vi.advanceTimersByTimeAsync(RACK_EVENT_WINDOW_MS * 2)
+    expect(mixEvents(events)).toHaveLength(1)
+    expect(mixEvents(events)[0]?.master.highDb).toBe(-6)
+    await host.dispose()
+    vi.useRealTimers()
+  })
+})
 
 describe('InstrumentHost audio output: the pin reaches the session (#65)', () => {
   it('boots on the pinned device, or null (system default) when none is pinned', async () => {

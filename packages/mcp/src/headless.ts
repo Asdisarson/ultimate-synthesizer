@@ -13,6 +13,12 @@ import {
   type ClockStatus,
   clockParamsSchema,
   clockStatus,
+  type MixParams,
+  type MixState,
+  type ModParams,
+  type ModState,
+  mixParamsSchema,
+  modParamsSchema,
   type PerformParams,
   type PerformState,
   performParamsSchema,
@@ -77,6 +83,14 @@ export class HeadlessBackend implements Backend {
 
   clock(params: ClockParams): Promise<ClockStatus> {
     return this.manager.clock(params)
+  }
+
+  mix(params: MixParams): Promise<MixState> {
+    return this.manager.mix(params)
+  }
+
+  mod(params: ModParams): Promise<ModState> {
+    return this.manager.mod(params)
   }
 }
 
@@ -227,6 +241,25 @@ export class HeadlessManager implements EngineBackend {
         return clockStatus(clock.set(patch))
       }
     }
+  }
+
+  /**
+   * The mix request on the headless rack (#95; untrusted: the rack checks it
+   * whole). The same mix as the app's: the rack restores it from the shared
+   * store and hands the master section to every session it attaches to.
+   */
+  async mix(params: MixParams): Promise<MixState> {
+    // Checked before the engines open: a refused request opens no store.
+    const request = mixParamsSchema.parse(params)
+    const { rack } = await this.#currentEngines()
+    return rack.mix(request)
+  }
+
+  /** The modulation request on the headless rack (#95; untrusted: the rack checks it whole). */
+  async mod(params: ModParams): Promise<ModState> {
+    const request = modParamsSchema.parse(params)
+    const { rack } = await this.#currentEngines()
+    return rack.modulate(request)
   }
 
   /**

@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { analyzeWavData, analyzeWavFile } from './analyze.js'
+import { analyzeWavData, analyzeWavFile, channelRmsDb } from './analyze.js'
 import { decodeWav } from './wav.js'
 
 function buildWav(opts: {
@@ -203,5 +203,24 @@ describe('analyzeWavFile', () => {
     const analysis = await analyzeWavFile(path, { f0Hz: 220 })
     expect(analysis.spectrum?.harmonicity as number).toBeGreaterThan(0.9)
     expect(analysis.spectrum?.evenOddRatio as number).toBeLessThan(0.05)
+  })
+})
+
+describe('channelRmsDb (#88: a strip’s pan shows as a left/right difference)', () => {
+  it('gives each channel’s RMS in dB, from interleaved frames', () => {
+    const frames = 1000
+    const samples = new Float32Array(frames * 2)
+    for (let i = 0; i < frames; i++) {
+      samples[i * 2] = i % 2 === 0 ? 0.5 : -0.5 // left: a square at 0.5 → −6.02 dB
+      samples[i * 2 + 1] = 0 // right: silent
+    }
+    const [left, right] = channelRmsDb({ sampleRate: 48000, channels: 2, frames, samples })
+    expect(left).toBeCloseTo(-6.02, 1)
+    expect(right).toBe(Number.NEGATIVE_INFINITY)
+  })
+
+  it('gives one value per channel, however many the take has', () => {
+    const samples = new Float32Array(16 * 10).fill(0.25)
+    expect(channelRmsDb({ sampleRate: 48000, channels: 16, frames: 10, samples })).toHaveLength(16)
   })
 })

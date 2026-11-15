@@ -1,0 +1,86 @@
+import { describe, expect, it } from 'vitest'
+import {
+  applyInsertPatch,
+  defaultInsertParams,
+  INSERT_TYPES,
+  insertDefName,
+  insertParamSpecs,
+  newInsert,
+} from './inserts.js'
+
+describe('insert catalog (#90)', () => {
+  it('has the nine inserts of 75.2, each with its own def', () => {
+    expect(INSERT_TYPES).toEqual([
+      'drive',
+      'eq',
+      'compressor',
+      'chorus',
+      'bitcrusher',
+      'phaser',
+      'autofilter',
+      'tape',
+      'gate',
+    ])
+    expect(new Set(INSERT_TYPES.map(insertDefName)).size).toBe(9)
+    expect(insertDefName('drive')).toBe('usyn-insert-drive')
+  })
+
+  it('every param has a range holding its default, and never a reserved name', () => {
+    for (const type of INSERT_TYPES) {
+      const specs = insertParamSpecs(type)
+      expect(specs.length).toBeGreaterThan(0)
+      for (const spec of specs) {
+        expect(spec.min).toBeLessThan(spec.max)
+        expect(spec.default).toBeGreaterThanOrEqual(spec.min)
+        expect(spec.default).toBeLessThanOrEqual(spec.max)
+        expect(['bus', 'bypass']).not.toContain(spec.id)
+      }
+    }
+  })
+
+  it('a new insert starts on, at its defaults', () => {
+    expect(newInsert('drive')).toEqual({
+      type: 'drive',
+      bypass: false,
+      params: defaultInsertParams('drive'),
+    })
+  })
+})
+
+describe('insert patches (#90)', () => {
+  it('changes params and bypass, keeping the rest', () => {
+    const next = applyInsertPatch(newInsert('drive'), { params: { driveDb: 24 }, bypass: true })
+    expect(next).toEqual({
+      type: 'drive',
+      bypass: true,
+      params: { ...defaultInsertParams('drive'), driveDb: 24 },
+    })
+  })
+
+  it('a new type starts at that type’s defaults, with the patch’s params on top', () => {
+    const next = applyInsertPatch(newInsert('drive'), {
+      type: 'gate',
+      params: { thresholdDb: -30 },
+    })
+    expect(next).toEqual({
+      type: 'gate',
+      bypass: false,
+      params: { ...defaultInsertParams('gate'), thresholdDb: -30 },
+    })
+  })
+
+  it('an empty slot takes a patch only with a type', () => {
+    expect(applyInsertPatch(null, { type: 'eq' })).toEqual(newInsert('eq'))
+    expect(() => applyInsertPatch(null, { bypass: true })).toThrow(/empty/)
+  })
+
+  it('refuses a param the type does not have, one out of range, or an unknown type', () => {
+    expect(() => applyInsertPatch(newInsert('drive'), { params: { thresholdDb: -10 } })).toThrow()
+    expect(() => applyInsertPatch(newInsert('drive'), { params: { driveDb: 99 } })).toThrow()
+    expect(() =>
+      applyInsertPatch(newInsert('drive'), { params: { driveDb: Number.NaN } }),
+    ).toThrow()
+    expect(() => applyInsertPatch(null, { type: 'reverb' as never })).toThrow()
+    expect(() => applyInsertPatch(newInsert('drive'), { out: 0 } as never)).toThrow()
+  })
+})

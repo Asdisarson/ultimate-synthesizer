@@ -20,6 +20,16 @@ Where things are:
   `PerformanceBlock` for the preset. The strip is `components/PerformStrip.tsx`; MIDI clock in is
   `input/midi-clock.ts`. Terms: `GLOSSARY.md`.
 - Musical typing and Web MIDI: `packages/app/src/renderer/src/input/` (README, Playing).
+- The mixer view (#96): `packages/app/src/renderer/src/components/mixer/` (`MixerView` with the
+  Mix and Modulation tabs, `MixTable` rows, `InsertEditor`, `ModTab`, `MacroBank`, `EffectsRow`
+  for the engine panel's line beside the mod wheel), its state in `state/mix-editor.ts` (a held
+  knob's override and a frame's edits coalesced into one `sc:mix` / `sc:mod` set) and
+  `state/view.ts` (which panel shows), its words in `lib/mixer-params.ts` and `lib/mixer-view.ts`,
+  its styles in `styles/mixer.css`. Every change goes through main; the view keeps no mix of its
+  own. A strip's meter is its own `SendPeakRMS` (`/usyn/meter/strip`, replyID = the strip's
+  meter id: the engine's rail index, then `RETURN_METER_IDS`), which `ScServer` folds into the
+  master's frame (`MeterFrame.strips`): one meter event per frame, never one per strip. The
+  smoke drives it in `scripts/app-smoke-mixer.mjs`.
 - MCP tools: `packages/mcp/src/tools.ts` (`sc_*`, `app_*`) and `synth-tools.ts` (`synth_*`);
   app mode vs headless is decided per call in `backend-manager.ts`.
 
@@ -54,6 +64,83 @@ Where things are:
   frees every block it holds. README, Architecture notes.
 - **Engine nodes go in the constant groups of `server/layout.ts`** (ENGINES 999_990_000, one
   child per engine), with ids from `allocators.ts`. Voice ids are never reused.
+- **A voice writes its engine's private bus, never bus 0** (#87). The rack sets `out` last in
+  `#spawnParams` and never retunes it. Each engine's node in STRIPS 999_990_008 (right after
+  ENGINES, ids 999_990_010…016, built by `~usynSpawnTree`) is its channel strip `usyn-strip`
+  (#88): it reads that bus into the mix with level, pan and an `on` the rack folds mute and
+  solo into. Strip state is the rack's: level, pan, mute and solo are the mix's, global; the
+  two sends are the engine's preset's (#94, below); the nodes are built silent
+  (`on` 0) and the rack sends every strip in full at each generation start and on each
+  `master`, so a muted strip never sounds on a rebuilt tree. An engine's inserts (#90, up to
+  four, `engines/inserts.ts`) are nodes in STRIPS just before its strip node, slot order, ids
+  from `createEffectNodeIdAllocator` (never reused); each reads and `ReplaceOut`s the engine
+  bus, crossfaded by `bypass` (20 ms), so an add, removal, replacement or bypass never clicks
+  and no node is rebuilt for a knob or a reorder (`/n_before` in one bundle). A removed insert
+  is freed by a bundle timetagged `INSERT_FREE_AFTER_MS` after its fade — a schedule, not a
+  readiness guess. The rack spawns every chain on each new tree (a new `usyn-master` id) and
+  frees its own on detach from a running one. After a CmdPeriod's rebuild it also frees any
+  effect node from before the CmdPeriod that is still on the tree (#97, `#freeStrays`: an id
+  below the one taken in `#onCmdPeriod`, found by `RackPort.synthsIn`), so **insert, return and
+  modulation node ids all come from `effectNodeIds` and only grow**. The returns (#91) are two more Node-owned nodes
+  in RETURNS 999_990_009 (after STRIPS, before the master; `engines/returns.ts`): the reverb
+  (`usyn-return-freeverb` or `-gverb`; GVerb's room is a per-node constant, so a GVerb size
+  change crossfades a new node in, never modulates it) and the delay (`usyn-return-delay`, its
+  time lagged 100 ms so a tempo change glides). Each strip's two sends (post-fader, lagged)
+  `Out.ar` onto the return buses, the two stereo pairs `createSessionBuses` reserves right after
+  the engine buses (`returnBusFor`); the rack re-sends the delay's time on every
+  `clock.onChange`. **Modulation (#92)** is Node-owned too: the sources (4 `usyn-lfo`, a
+  `usyn-follower` right after the engine's strip, 8 `usyn-macro`) and one `usyn-assign` per
+  assignment are control-rate nodes in MODULATION 999_989_999 (before ENGINES), each writing a
+  control bus from the session's control set (`buses.control`, a view per tree). A target reads
+  its assignment's bus via `/n_map`: a voice in the same bundle as its `/s_new` (never a bare
+  `/s_new` plus a later map), a strip or insert node when the assignment lands and whenever the
+  node is rebuilt. **Never `/n_set` a mapped control** — it unmaps: the group retune, the strip
+  send and the insert's knob send skip mapped params, and a knob on a mapped target moves the
+  assignment's `base`. One assignment per target. Synced LFOs re-time on `clock.onChange` and
+  restart at phase 0 on the next `clock.onBeat` after the grid moved (`gridMoved` in `rack.ts`:
+  a re-anchor on the first note after silence, a source or transport change; never a tempo
+  change, which keeps the beat continuous). The delay return's time is re-sent once it is
+  0.5 ms from the time last sent, so small tempo steps add up (`ReturnNodes.setTempo`). A rack
+  leaving a running scsynth keeps its control buses taken (`Modulation.freeAll`): a release
+  tail stays mapped to its bus. **MIDI learn (#93)** is the rack's too (`engines/midi-learn.ts`,
+  `RackState.midiLearn`): the parser (`input/midi-parse.ts`) keeps every message's channel
+  (1–16) and sends any controller but the wheel and the pedal as a `cc` engine command (once per
+  frame per controller); the rack binds the knob waiting to learn (`learn`) to the next
+  learnable controller, and a learned controller moves its knob through the knob's own setter
+  (`setParams`, `setStrip`, `setInsert`, `setMacro`), so a modulated param moves its base. Pickup:
+  a controller never jumps a knob; it takes over once it reaches or crosses the knob's value,
+  and again after any other hand moved it. CC1, CC64 and CC120+ are never learnable (the parser
+  types them, the schema refuses them). One mapping per (channel, controller) and per knob; a
+  mapping to an insert param stays dormant while the slot has no such param. Mappings are the
+  hardware setup's, never a preset's. **Persistence (#94, 75.6)** splits all of this in two,
+  both additive and tolerant like the performance block (store version stays 1): an engine's
+  **effects block** (`mix/effects-block.ts`: its strip's four inserts, its two sends, the
+  assignments onto its params, inserts or sends) travels with its preset (a slot in
+  `state.json`, a user preset, optionally a factory `PresetDef.effects`), and the **mix**
+  (`mix/mix-block.ts`, `state.json` `mix`, five parts: `strips` level/pan/mute/solo, `returns`,
+  `master`, `modulation` LFOs/follower/macros/global assignments, `midi` mappings) is global,
+  each part merged on its own so two stores never overwrite each other's. The rack restores both
+  at construction through its holders, writing nothing (`#restore`, `#restoring`), and every
+  setter syncs its part back (`#syncEffects`, `#syncStrips`…); a preset load or Init applies the
+  block through the holders (`#takeStoredEffects`: the engine's assignments go, inserts and
+  sends follow, the block's assignments come in, ids regenerated) and never moves the mix. An
+  effect change marks the preset dirty (`sameEffects`); a strip level, a return or an LFO
+  never does. **The master section is the rack's** (#95): `setMasterSection` on the rack, in
+  `RackState.master`, sent whole to every port on `attach` (`RackPort.setMasterSection`) and as
+  a patch on change; the host and headless never keep a copy. **One request each for the mix
+  and the modulation** (#95, `mix/mix-state.ts`): `rack.mix` and `rack.modulate` take the WS
+  `mix` / `mod` request (`mixParamsSchema`, `modParamsSchema`; the MCP's `synth_mix` /
+  `synth_mod`, the window's `sc:mix` / `sc:mod`), checked whole before anything moves — the
+  schema, then every insert change against its slot (`InsertChains.prepare`), the returns
+  (`checkReverb`, `checkDelay`) and every assignment (`assertAssignable`: the target, the source's
+  node, the assign def) against this scsynth, as the setters check; only a control bus running
+  out mid-set stops a set with the parts before it standing — and the host sends one `mix` /
+  `mod` event per request, on change (`#mixRequest`). A node that
+  must hear every voice goes in STRIPS or later, never at an engine group's tail (voices are
+  added there). Node's buses come from `BusAllocator` only, in the range
+  `nodeAudioBusRange` derives from the boot's outputs, inputs and `maxLogins` (sclang, client
+  0, owns the first share); the engine buses are reserved first (`createSessionBuses`), the
+  same numbers the bootstrap writes. Never hard-code a bus.
 - **Sustain is per source** (`engines/voice-manager.ts`, #29): a note-off sustains while
   any source's pedal is down. MIDI's CC64 is the `midi` pedal, a WS `sustain` without a source
   is `mcp` (`main/control-server.ts`), any other call without one is the default pedal. A new

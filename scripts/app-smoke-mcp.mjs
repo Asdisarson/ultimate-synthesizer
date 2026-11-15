@@ -7,14 +7,18 @@
  *   SC off (drive)        synth_select_engine fm → the rail and the panel
  *                         follow; synth_set_params fm.index → the Index knob
  *                         shows the stored value; synth_presets list answers
- *                         from the app's store
+ *                         from the app's store; synth_mix and synth_mod move a
+ *                         strip, an insert, the master section, a macro and an
+ *                         assignment, and app_get_state carries them (#95)
  *   SC up (auto-boot)     synth_play_notes holds C4 → its key lights while it
  *                         plays and goes dark after; with capture it is heard
  *                         (the master lifted to −20 dB for it; the recording
  *                         is in the instance's audio dir); synth_perform turns
  *                         the arp on and the app's state says so, synth_note
  *                         holds C-E-G and the strip lights the arp's upper-octave
- *                         steps in turn, release and nothing stays lit (#58)
+ *                         steps in turn, release and nothing stays lit (#58);
+ *                         synth_mix takes 20 dB off a strip and the capture
+ *                         through the app's SC is 20 dB quieter (#95)
  *
  * Safety: every clause first asks sc_status, which never boots, and goes on
  * only if it says `mode: 'app'`. Were the lockfile missed, a tool that boots
@@ -126,6 +130,55 @@ export async function driveMcpOff(app, supportDir) {
       detail: JSON.stringify(listed.current),
     })
 
+    // The mix and the modulation (#95): the app's state (what the window mirrors) carries them.
+    const PAN = { kind: 'strip', engine: 'fm', control: 'pan' }
+    const mixed = await mcp.call('synth_mix', {
+      action: 'set',
+      strips: { fm: { levelDb: -12 } },
+      inserts: { fm: [{ slot: 0, type: 'chorus' }] },
+      master: { highDb: -3 },
+    })
+    const modded = await mcp.call('synth_mod', {
+      action: 'set',
+      macros: [{ index: 0, value: 0.5 }],
+      assign: [{ source: { kind: 'macro', index: 0 }, target: PAN, depth: 1 }],
+    })
+    const mixState = await mcp.call('app_get_state')
+    results.push({
+      label: `${prefix}: synth_mix and synth_mod → the app's state carries the strip, the insert, the master section, the macro and the assignment`,
+      ok:
+        mixed.mode === 'app' &&
+        mixed.strips?.fm?.levelDb === -12 &&
+        modded.mode === 'app' &&
+        modded.assignments?.length === 1 &&
+        mixState.mix?.strips?.fm?.levelDb === -12 &&
+        mixState.mix?.inserts?.fm?.[0]?.type === 'chorus' &&
+        mixState.mix?.master?.highDb === -3 &&
+        mixState.mod?.macros?.[0] === 0.5 &&
+        mixState.mod?.assignments?.[0]?.target?.control === 'pan',
+      detail: `mix ${JSON.stringify(mixed.error ?? mixState.mix?.strips?.fm)}, mod ${JSON.stringify(modded.error ?? mixState.mod?.assignments)}`,
+    })
+    const unmixed = await mcp.call('synth_mod', {
+      action: 'set',
+      macros: [{ index: 0, value: 0 }],
+      unassign: [PAN],
+    })
+    const reset = await mcp.call('synth_mix', {
+      action: 'set',
+      strips: { fm: { levelDb: 0 } },
+      inserts: { fm: [{ slot: 0, clear: true }] },
+      master: { highDb: 0 },
+    })
+    results.push({
+      label: `${prefix}: synth_mod unassigns by target and synth_mix clears the slot: the mix is back at its defaults`,
+      ok:
+        unmixed.assignments?.length === 0 &&
+        reset.strips?.fm?.levelDb === 0 &&
+        reset.inserts?.fm?.[0] === null &&
+        reset.master?.highDb === 0,
+      detail: JSON.stringify(reset.error ?? unmixed.error ?? reset.inserts?.fm),
+    })
+
     // Leave the instrument as the other clauses expect it.
     await mcp.call('synth_presets', { action: 'init', engine: 'fm' })
     await mcp.call('synth_select_engine', { engine: 'subtractive' })
@@ -190,6 +243,7 @@ export async function driveMcpLive(app, supportDir) {
         heard.recording.path.startsWith(join(supportDir, 'audio')),
       detail: heard.error ?? `rms ${analysis?.rmsDb} dB, ${heard.recording?.path}`,
     })
+    results.push(await mcpLevel(mcp.call, prefix, analysis?.rmsDb, before))
     results.push(await mcpArp(app, mcp.call, prefix))
     noHeadless(supportDir, results, prefix)
   } catch (err) {
@@ -202,6 +256,38 @@ export async function driveMcpLive(app, supportDir) {
     await mcp.close()
   }
   return results
+}
+
+/**
+ * The mix heard through the app's SC (#95): synth_mix takes 20 dB off the
+ * subtractive strip, and the same A3 captured at the same master level reads
+ * 20 dB (±3) under `unityRms`, the capture just before. The master is lifted
+ * to CAPTURE_MASTER_DB for it and put back to `masterBefore` after.
+ */
+async function mcpLevel(call, prefix, unityRms, masterBefore) {
+  const DROP_DB = 20
+  let quieter = null
+  try {
+    await call('sc_set_volume', { db: CAPTURE_MASTER_DB })
+    await call('synth_mix', { action: 'set', strips: { subtractive: { levelDb: -DROP_DB } } })
+    quieter = await call('synth_play_notes', {
+      engine: 'subtractive',
+      notes: [{ note: 'A3', duration: 0.6, velocity: 60 }],
+      capture: true,
+    })
+  } finally {
+    await call('synth_mix', { action: 'set', strips: { subtractive: { levelDb: 0 } } })
+    await call('sc_set_volume', { db: typeof masterBefore === 'number' ? masterBefore : -90 })
+  }
+  const rms = quieter?.recording?.analysis?.rmsDb
+  const drop = typeof unityRms === 'number' && typeof rms === 'number' ? unityRms - rms : null
+  return {
+    label: `${prefix}: synth_mix subtractive level −${DROP_DB} dB → the capture through the app's SC is ${DROP_DB} dB quieter (±3)`,
+    ok: quieter?.mode === 'app' && drop !== null && Math.abs(drop - DROP_DB) <= 3,
+    detail:
+      quieter?.error ??
+      `unity ${unityRms} dB, at −${DROP_DB}: ${rms} dB (drop ${drop?.toFixed(1)} dB)`,
+  }
 }
 
 /** MIDI notes the keyboard strip lights as held, as a page expression. */

@@ -4,9 +4,22 @@ import { Arpeggiator } from '../perform/arp.js'
 import { type Clock, type ClockTimers, PerformanceClock } from '../perform/clock.js'
 import { Scheduler } from '../perform/scheduler.js'
 import { type PerformState, performParamsSchema } from '../protocol/control.js'
-import { BufnumAllocator } from '../server/allocators.js'
-import { engineGroupId } from '../server/layout.js'
-import { ADD_TO_TAIL, type BufferInfo, nSetMessage, sNewMessage } from '../server/sc-server.js'
+import { type AudioBusSet, BufnumAllocator } from '../server/allocators.js'
+import {
+  engineGroupId,
+  MODULATION_GROUP,
+  RETURNS_GROUP,
+  STRIPS_GROUP,
+  stripNodeId,
+} from '../server/layout.js'
+import {
+  ADD_TO_TAIL,
+  type BufferInfo,
+  nMapMessage,
+  nSetMessage,
+  sNewMessage,
+  type TreeSynth,
+} from '../server/sc-server.js'
 import type { RecordingResult, RecordOptions, ScSessionEvents, SessionState } from '../session.js'
 import { TypedEmitter } from '../util/typed-emitter.js'
 import {
@@ -33,7 +46,56 @@ import {
   type EngineCommandInput,
   engineCommandSchema,
 } from './commands.js'
-
+import { InsertChains } from './inserts.js'
+import { type ControlChangeOutcome, MidiLearn } from './midi-learn.js'
+import {
+  type EffectsBlock,
+  isGlobalTarget,
+  isPresetTarget,
+  storedAssignment,
+} from './mix/effects-block.js'
+import type { Insert, InsertPatch } from './mix/inserts.js'
+import {
+  applyMasterPatch,
+  DEFAULT_MASTER_SECTION,
+  type MasterPatch,
+  type MasterSection,
+  masterPatchSchema,
+} from './mix/master.js'
+import type { LearnTarget, MidiLearnState } from './mix/midi-learn.js'
+import { mixStripOf, storedModulationOf } from './mix/mix-block.js'
+import {
+  type InsertMove,
+  type InsertSlotChange,
+  type MixSet,
+  type MixState,
+  type ModSet,
+  mixParamsSchema,
+  modParamsSchema,
+} from './mix/mix-state.js'
+import type {
+  Assignment,
+  AssignmentRequest,
+  FollowerPatch,
+  FollowerSettings,
+  LfoPatch,
+  LfoSettings,
+  ModTarget,
+  ModulationState,
+} from './mix/modulation.js'
+import { targetKey } from './mix/modulation.js'
+import type { DelayPatch, DelayReturn, Returns, ReverbPatch, ReverbReturn } from './mix/returns.js'
+import {
+  applyStripPatch,
+  defaultStrips,
+  type StripControls,
+  type StripPatch,
+  type StripState,
+  type Strips,
+  stripControls,
+  stripPatchSchema,
+} from './mix/strip.js'
+import { Modulation } from './modulation.js'
 import { ParamCoalescer } from './param-coalescer.js'
 import {
   type ArpSettings,
@@ -41,6 +103,7 @@ import {
   applyArpPatch,
   arpSettingsPatchSchema,
 } from './perform/arp.js'
+import type { ClockState } from './perform/clock-schema.js'
 import {
   applyScaleChordPatch,
   liveNotes,
@@ -61,6 +124,7 @@ import {
   voiceModeSettingsPatchSchema,
 } from './perform/voice-mode.js'
 import type { PresetListing, PresetStatus } from './presets.js'
+import { ReturnNodes } from './returns.js'
 import { type LoadedSample, SampleBank, type SampleBankOptions } from './sample-bank.js'
 import { DEFAULT_SAMPLE_PATH } from './samples.js'
 import { EngineStore } from './store.js'
@@ -131,6 +195,12 @@ export interface RackPort {
   sendBundle(timetag: bigint, messages: readonly OscMessage[]): number
   /** The node tree's `usyn-master`; null until the session knows it. */
   readonly masterNodeId: number | null
+  /**
+   * The master section (#89) on this session's tree, and on every tree it
+   * rebuilds: the rack sends the whole section when it attaches and each
+   * change after (#95: the section is the mix's, kept by the rack).
+   */
+  setMasterSection(patch: MasterPatch): MasterSection
   record(opts: RecordOptions): Promise<RecordingResult>
   /** An async buffer command (bufnum first): resolves on scsynth's `/done`, rejects on its `/fail`. */
   bufferCommand(msg: OscMessage, timeoutMs?: number): Promise<void>
@@ -154,6 +224,24 @@ export interface RackPort {
    * (#33 review, L5): a port without them would leave the rack its own set.
    */
   readonly bufnums: BufnumAllocator
+  /**
+   * The buses of the scsynth running now, kept by the session (one set per
+   * scsynth): engine i's voices write `engineBuses[i]`, the bus the
+   * bootstrap's channel strip node for that engine reads (#87, #88).
+   */
+  readonly buses: AudioBusSet
+  /**
+   * Effect node ids (inserts #90, returns #91) on the scsynth running now,
+   * kept by the session, never reused: a retired node's timetagged free can't
+   * hit a node another rack spawned after it.
+   */
+  readonly effectNodeIds: { alloc(): number; readonly start: number }
+  /**
+   * The synths in `group` right now, from scsynth's `/g_queryTree` reply: the
+   * rack asks after a rebuilt tree, to free an effect node the CmdPeriod
+   * missed (#97, `#freeStrays`).
+   */
+  synthsIn(group: number, timeoutMs?: number): Promise<readonly TreeSynth[]>
 }
 
 export interface InstallContext {
@@ -240,6 +328,18 @@ export interface RackState {
    * SC off too, so a UI can name it before anything plays.
    */
   readonly storedSamples: Readonly<Partial<Record<EngineId, StoredSample>>>
+  /** Each engine's channel strip: level, pan, mute and solo (#88). Global, not per preset. */
+  readonly strips: Strips
+  /** Each engine's four insert slots, in order (null: empty) (#90). */
+  readonly inserts: Readonly<Record<EngineId, readonly (Insert | null)[]>>
+  /** The reverb and the delay return (#91). Global, not per preset. */
+  readonly returns: Returns
+  /** The master section (#89): EQ and glue compressor on everything. Global, in the mix (#94). */
+  readonly master: MasterSection
+  /** The LFOs, the follower, the macro knobs and the assignments (#92). */
+  readonly modulation: ModulationState
+  /** The MIDI learn mappings and the knob waiting to learn (#93). The hardware setup's, never a preset's. */
+  readonly midiLearn: MidiLearnState
 }
 
 /** A sample engine's remembered sample. */
@@ -282,6 +382,8 @@ export interface EngineResult {
   readonly presets?: PresetListing
   /** `loadSample`: the sample the engine now plays (none for a back-to-default with SC off). */
   readonly sample?: LoadedSample
+  /** `cc`: the engine param a learned controller moved (none for a strip, insert or macro knob). */
+  readonly moved?: { readonly engine: EngineId; readonly params: Readonly<Record<string, number>> }
 }
 
 export interface EngineRackEvents {
@@ -332,6 +434,20 @@ class Throttle {
 type InstallerStatus =
   | { readonly kind: 'running' }
   | { readonly kind: 'failed'; readonly error: string }
+
+/** A grid this far (in beats) from where the last one put the same moment has moved. */
+const GRID_MOVED_BEATS = 0.02
+
+/**
+ * Whether the clock's beat grid jumped between two of its states: where each
+ * puts `nowMs`, in beats. A tempo change keeps the beat continuous (the two
+ * agree at the moment of the change, whatever beat it falls in); a re-anchor
+ * doesn't, even one that lands on the same beat index.
+ */
+function gridMoved(last: ClockState, state: ClockState, nowMs: number): boolean {
+  const beatAt = (clock: ClockState) => clock.beat + ((nowMs - clock.beatAtMs) * clock.bpm) / 60_000
+  return Math.abs(beatAt(state) - beatAt(last)) > GRID_MOVED_BEATS
+}
 
 /**
  * The instrument's engine state and voices — the one place note and knob
@@ -430,6 +546,34 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   #installerStatus = new Map<EngineInstaller, InstallerStatus>()
   #voiceControls = new Map<EngineId, Readonly<Record<string, number>>>()
   #bufnums = new BufnumAllocator()
+  /** This generation's engine buses (the session's for its scsynth), in ENGINE_IDS order. */
+  #engineBuses: readonly number[] = []
+  /** The channel strips' state (#88); the strip nodes get it on every new tree. */
+  #strips: Strips = defaultStrips()
+  /** The master section (#89): the attached session keeps it on every tree; the mix's (#94, #95). */
+  #masterSection: MasterSection = DEFAULT_MASTER_SECTION
+  /** The inserts (#90): their slots, and their nodes on the live tree. */
+  readonly #inserts: InsertChains
+  /** The returns (#91): their state, and their nodes on the live tree. */
+  readonly #returns: ReturnNodes
+  /** The modulation (#92): sources, assignments and the maps that bind targets to them. */
+  readonly #modulation: Modulation
+  readonly #midiLearn: MidiLearn
+  /**
+   * The holders are being set from the store (#94: the restore at construction,
+   * a preset's block on load): the store already holds it, so nothing is written back.
+   */
+  #restoring = false
+  /** Everything of ours a tree holds (inserts, returns, modulation): rebuilt with it, gone with it. */
+  readonly #treeNodes: { spawnAll(): void; treeGone(): void; forget(): void }[]
+  /** The effect node id taken when a CmdPeriod began: older ones still alive after the rebuild are strays (#97). */
+  #strayBefore: number | null = null
+  #unsubscribeBeat: (() => void) | null = null
+  /** The clock as it last announced itself: a moved beat or source means a moved grid. */
+  #lastClock: ClockState | null = null
+  /** The `usyn-master` of the tree our inserts and returns were spawned on: a new one means a rebuilt tree. */
+  #insertTree: number | null = null
+  #unsubscribeTempo: (() => void) | null = null
   /** The live generation's installs; aborted the moment it ends. */
   #installs = new AbortController()
   #coalescers = new Map<EngineId, ParamCoalescer>()
@@ -444,10 +588,68 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     // The rack's own clock (headless) starts at the stored tempo and source (50.5).
     this.#ownClock = opts.clock ? null : new PerformanceClock({ settings: this.#store.clock() })
     this.#clock = opts.clock ?? (this.#ownClock as PerformanceClock)
+    this.#returns = new ReturnNodes({ port: () => this.#readyPort() })
     this.#active = this.#store.activeEngine
     this.#params = Object.fromEntries(
       ENGINES.map((engine) => [engine.id, this.#store.params(engine.id)]),
     ) as Record<EngineId, Record<string, number>>
+    this.#inserts = new InsertChains({
+      port: () => this.#readyPort(),
+      bus: (engine) => this.#engineBus(engine),
+      onSpawn: (engine, slot, node) => this.#modulation.insertSpawned(engine, slot, node),
+      onRetype: (engine, slot) => this.#modulation.insertRetyped(engine, slot),
+      mapped: (engine, slot) => this.#modulation.mappedInsertParams(engine, slot),
+      onBase: (engine, slot, param, value) =>
+        this.#modulation.baseChanged({ kind: 'insert', engine, slot, param }, value),
+      onClear: (engine, slot) => this.#modulation.insertCleared(engine, slot),
+      onMove: (engine, from, to) => this.#modulation.insertsMoved(engine, from, to),
+    })
+    this.#modulation = new Modulation({
+      port: () => this.#readyPort(),
+      bus: (engine) => this.#engineBus(engine),
+      insertNode: (engine, slot) => this.#inserts.nodeOf(engine, slot),
+      insertType: (engine, slot) => this.#inserts.slots(engine)[slot]?.type ?? null,
+      paramRange: (engine, param) => {
+        const spec = getEngine(engine).params.find((candidate) => candidate.id === param)
+        return spec && spec.kind === 'continuous' ? [spec.min, spec.max] : null
+      },
+      baseOf: (target) => this.#baseOf(target),
+      bpm: () => this.#clock.bpm,
+    })
+    this.#treeNodes = [this.#inserts, this.#returns, this.#modulation]
+    this.#midiLearn = new MidiLearn({
+      valueOf: (target) => this.#knobValue(target),
+      apply: (target, value) => this.#moveKnob(target, value),
+      insertType: (engine, slot) => this.#inserts.slots(engine)[slot]?.type ?? null,
+    })
+    this.#restore()
+    // The delay return follows the tempo (#91): its time is re-sent on every change.
+    this.#unsubscribeTempo = this.#clock.onChange((state) => {
+      this.#returns.setTempo(state.bpm)
+      this.#modulation.setTempo(state.bpm)
+      // Synced LFOs re-align when the grid moved (a re-anchor, a source or
+      // transport change), not on a tempo change: the beat stays continuous
+      // through one, and a MIDI follower refines its tempo all the time.
+      const last = this.#lastClock
+      if (
+        !last ||
+        gridMoved(last, state, this.#clock.now()) ||
+        state.source !== last.source ||
+        state.sync !== last.sync ||
+        state.running !== last.running
+      ) {
+        this.#modulation.realign()
+      }
+      this.#lastClock = state
+    })
+    // A beat boundary restarts a synced LFO that was (re)started (#92).
+    this.#unsubscribeBeat = this.#clock.onBeat((state) => {
+      try {
+        this.#modulation.beat(state.beatAtMs)
+      } catch (err) {
+        console.error(`[usyn] LFO beat reset failed: ${errorText(err)}`)
+      }
+    })
     this.#router = new VoiceRouter({
       maxVoices: Object.fromEntries(ENGINES.map((engine) => [engine.id, engine.voiceCap])),
       nodeIds: opts.nodeIds,
@@ -525,6 +727,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     port.on('nodeGo', this.#onNodeGo)
     port.on('master', this.#onMaster)
     port.on('cmdPeriod', this.#onCmdPeriod)
+    // The whole section: the session keeps it and restores it on every rebuilt tree.
+    port.setMasterSection(this.#masterSection)
     if (port.state === 'ready') this.#startGeneration()
   }
 
@@ -551,6 +755,14 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     // Its step voices are released with the rest, just below.
     this.#arp.clear({ release: false })
     if (running) this.#apply(this.#router.releaseAll())
+    // The tree keeps running: our inserts fade out of it (the voices' tails still sound).
+    if (running) {
+      this.#inserts.retireAll()
+      this.#returns.retireAll()
+      this.#modulation.freeAll()
+    } else {
+      for (const nodes of this.#treeNodes) nodes.forget()
+    }
     const bufnums = this.#bufnums
     this.#endGeneration()
     this.#port = null
@@ -563,6 +775,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.detach()
     this.#disposed = true
     this.#unsubscribeClock()
+    this.#unsubscribeTempo?.()
+    this.#unsubscribeBeat?.()
     this.#arp.dispose()
     this.#ownClock?.dispose()
     this.#stateEvents.dispose()
@@ -622,6 +836,20 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       case 'allNotesOff':
         this.allNotesOff()
         break
+      case 'cc': {
+        const outcome = this.controlChange(cmd.channel, cmd.controller, cmd.value)
+        if (outcome.kind === 'moved' && outcome.target.kind === 'param') {
+          const { engine, param } = outcome.target
+          return { state: this.snapshot(), moved: { engine, params: { [param]: outcome.value } } }
+        }
+        break
+      }
+      case 'learn':
+        this.learnMidi(cmd.target)
+        break
+      case 'unlearn':
+        this.unlearnMidi(cmd.target)
+        break
       case 'playNotes': {
         const played = await this.#playNotes(cmd.notes, cmd.capture === true)
         return { state: this.snapshot(), played }
@@ -645,6 +873,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     // The arp plays the new engine from its next step (47.6), with its settings;
     // the old engine's sounding step ends by its gate (#62).
     this.#arp.engineSwitched()
+    // A knob of the old engine waiting to learn has lost its panel (#93): a CC must not bind it unseen.
+    this.#midiLearn.disarmUnless(engine)
     this.#stateEvents.request()
   }
 
@@ -671,6 +901,13 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     }
     this.#store.setParams(engine, applied)
     Object.assign(this.#params[engine], applied)
+    // A param an assignment holds keeps its map: the knob is the modulation's new base (#92).
+    const mapped = this.#modulation.mappedParams(engine)
+    for (const id of Object.keys(applied)) {
+      if (!mapped.has(id)) continue
+      delete live[id]
+      this.#modulation.baseChanged({ kind: 'param', engine, param: id }, applied[id] as number)
+    }
     this.#retune(engine, live)
     this.#stateEvents.request()
     return applied
@@ -701,6 +938,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         const before = this.#store.performance(engine)
         this.#store.loadPreset(engine, cmd.name)
         this.#takeStoredParams(engine)
+        this.#takeStoredEffects(engine)
         this.#performanceChanged(engine, before)
         await this.#loadPresetSample(engine, previousSample, cmd.name)
         break
@@ -709,6 +947,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         const before = this.#store.performance(engine)
         this.#store.loadInit(engine)
         this.#takeStoredParams(engine)
+        this.#takeStoredEffects(engine)
         this.#performanceChanged(engine, before)
         break
       }
@@ -728,10 +967,14 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     const params = this.#store.params(engine)
     this.#params[engine] = params
     const live = getEngine(engine).params.filter((param) => param.scope === 'live')
-    this.#retune(
-      engine,
-      Object.fromEntries(live.map((param) => [param.id, params[param.id] as number])),
-    )
+    const values = Object.fromEntries(live.map((param) => [param.id, params[param.id] as number]))
+    // A loaded preset's value for a mapped param is the modulation's new base (#92).
+    for (const id of this.#modulation.mappedParams(engine)) {
+      if (id in values) {
+        this.#modulation.baseChanged({ kind: 'param', engine, param: id }, values[id] as number)
+      }
+    }
+    this.#retune(engine, values)
   }
 
   /**
@@ -956,6 +1199,518 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   setTranspose(semitones: number): number {
     this.#store.setTranspose(transposeSchema.parse(semitones))
     return this.#store.transpose
+  }
+
+  /** Each engine's channel strip (#88). */
+  strips(): Strips {
+    return this.#strips
+  }
+
+  /**
+   * Change `engine`'s channel strip: level (dB), pan (a balance), mute, solo.
+   * Sent at once to every strip node it changes (a solo reaches the rest),
+   * and again to each new tree. A bad patch throws and changes nothing.
+   * Returns the strip now in force.
+   */
+  setStrip(engine: EngineId, patch: StripPatch): StripState {
+    getEngine(engine)
+    const change = stripPatchSchema.parse(patch)
+    const before = this.#strips
+    this.#strips = { ...before, [engine]: applyStripPatch(before[engine], change) }
+    this.#sendStrips(stripControls(before))
+    // A mapped control's knob is its modulation's new base (#92).
+    for (const [control, value] of Object.entries(change)) {
+      if (typeof value !== 'number') continue
+      const target = { kind: 'strip', engine, control } as ModTarget
+      if (this.#modulation.isMapped(target)) this.#modulation.baseChanged(target, value)
+    }
+    // The sends are the engine's preset's, the rest the mix's (#94).
+    if (change.sendReverb !== undefined || change.sendDelay !== undefined) this.#syncEffects(engine)
+    if (
+      Object.keys(change).some((control) => control !== 'sendReverb' && control !== 'sendDelay')
+    ) {
+      this.#syncStrip(engine)
+    }
+    this.#stateEvents.request()
+    return this.#strips[engine]
+  }
+
+  // ---- the store (#94): the mix and each engine's effects block
+
+  /**
+   * Start from the store: the mix (the strips, the returns, the modulators,
+   * the macro knobs, the global assignments, the MIDI mappings) and each
+   * engine's effects block (its inserts, sends and assignments), into the
+   * holders — no tree yet, so nothing is sent, and nothing is written back.
+   * An assignment or a mapping the holders refuse is logged and left out.
+   */
+  #restore(): void {
+    const mix = this.#store.mix()
+    // Each step on its own: what a holder refuses is logged and left at its
+    // default, never a rack that fails to construct over a stored value.
+    const restore = (what: string, step: () => void): void => {
+      try {
+        step()
+      } catch (err) {
+        console.error(`[usyn] could not restore ${what}: ${errorText(err)}`)
+      }
+    }
+    this.#restoring = true
+    try {
+      this.#strips = Object.fromEntries(
+        ENGINE_IDS.map((engine) => {
+          const { sends } = this.#store.effects(engine)
+          return [
+            engine,
+            { ...mix.strips[engine], sendReverb: sends.reverb, sendDelay: sends.delay },
+          ]
+        }),
+      ) as Record<EngineId, StripState>
+      for (const engine of ENGINE_IDS) {
+        this.#store.effects(engine).inserts.forEach((insert, slot) => {
+          if (insert) {
+            restore(`${engine}'s insert ${slot + 1}`, () => this.#inserts.set(engine, slot, insert))
+          }
+        })
+      }
+      restore('the reverb', () => this.#returns.setReverb(mix.returns.reverb))
+      restore('the delay', () => this.#returns.setDelay(mix.returns.delay))
+      this.#masterSection = mix.master
+      mix.modulation.lfos.forEach((lfo, index) => {
+        restore(`LFO ${index + 1}`, () => this.#modulation.setLfo(index, lfo))
+      })
+      restore('the follower', () => this.#modulation.setFollower(mix.modulation.follower))
+      mix.modulation.macros.forEach((value, index) => {
+        restore(`macro ${index + 1}`, () => this.#modulation.setMacro(index, value))
+      })
+      for (const request of mix.modulation.assignments) this.#assignStored(request)
+      for (const engine of ENGINE_IDS) {
+        for (const request of this.#store.effects(engine).assignments) this.#assignStored(request)
+      }
+      restore('the MIDI mappings', () => this.#midiLearn.load(mix.midi))
+    } finally {
+      this.#restoring = false
+    }
+  }
+
+  /** An assignment from a stored block: the store's load vouched for it, so a refusal is logged, never thrown. */
+  #assignStored(request: AssignmentRequest): void {
+    try {
+      this.#modulation.assign(request)
+    } catch (err) {
+      console.error(`[usyn] could not restore an assignment: ${errorText(err)}`)
+    }
+  }
+
+  /**
+   * The engine's effects block replaced from the store (a preset load, Init):
+   * the assignments onto the engine go, its inserts and sends follow the
+   * block, and the block's assignments come in — through the holders, so a
+   * live tree hears it. The mix never moves. What the holders took is written
+   * back last: the block, less anything they refused.
+   */
+  #takeStoredEffects(engine: EngineId): void {
+    const block = this.#store.effects(engine)
+    this.#restoring = true
+    try {
+      for (const assignment of this.#modulation.state().assignments) {
+        if (isPresetTarget(engine, assignment.target)) this.#modulation.unassign(assignment.id)
+      }
+      block.inserts.forEach((insert, slot) => {
+        try {
+          if (insert) this.#inserts.set(engine, slot, insert)
+          else if (this.#inserts.slots(engine)[slot]) this.#inserts.clear(engine, slot)
+        } catch (err) {
+          console.error(`[usyn] could not load the preset's insert ${slot + 1}: ${errorText(err)}`)
+          // Never the insert from before: the slot is emptied, and the block
+          // written back below says so (the preset shows dirty).
+          if (this.#inserts.slots(engine)[slot]) this.#inserts.clear(engine, slot)
+        }
+      })
+      this.setStrip(engine, { sendReverb: block.sends.reverb, sendDelay: block.sends.delay })
+      for (const request of block.assignments) this.#assignStored(request)
+    } finally {
+      this.#restoring = false
+    }
+    this.#syncEffects(engine)
+  }
+
+  #effectsOf(engine: EngineId): EffectsBlock {
+    const strip = this.#strips[engine]
+    return {
+      inserts: this.#inserts.slots(engine),
+      sends: { reverb: strip.sendReverb, delay: strip.sendDelay },
+      assignments: this.#modulation
+        .state()
+        .assignments.filter((assignment) => isPresetTarget(engine, assignment.target))
+        .map(storedAssignment),
+    }
+  }
+
+  /** The engine's effects block into the store: a change in its processing marks its preset dirty. */
+  #syncEffects(engine: EngineId): void {
+    if (this.#restoring) return
+    this.#store.setEffects(engine, this.#effectsOf(engine))
+  }
+
+  #syncStrip(engine: EngineId): void {
+    if (this.#restoring) return
+    this.#store.setMixStrip(engine, mixStripOf(this.#strips[engine]))
+  }
+
+  #syncReturns(): void {
+    if (this.#restoring) return
+    this.#store.setReturns(this.#returns.state())
+  }
+
+  #syncMaster(): void {
+    if (this.#restoring) return
+    this.#store.setMasterSection(this.#masterSection)
+  }
+
+  #syncModulation(): void {
+    if (this.#restoring) return
+    this.#store.setModulation(storedModulationOf(this.#modulation.state()))
+  }
+
+  #syncAssignment(target: ModTarget): void {
+    if (isGlobalTarget(target)) this.#syncModulation()
+    else this.#syncEffects(target.engine)
+  }
+
+  #syncMidi(): void {
+    if (this.#restoring) return
+    this.#store.setMidiMappings(this.#midiLearn.state().mappings)
+  }
+
+  /**
+   * `/n_set` each strip node whose controls differ from `was`; without `was`,
+   * every strip node. A tree's strip nodes start silent (`on` 0), and one the
+   * rack attaches to may hold another rack's state, so a new generation and
+   * every rebuilt tree get every strip in full.
+   */
+  #sendStrips(was?: Record<EngineId, StripControls>): void {
+    const port = this.#readyPort()
+    if (!port) return
+    const now = stripControls(this.#strips)
+    for (const engine of ENGINE_IDS) {
+      const controls = now[engine]
+      const old = was?.[engine]
+      if (
+        old &&
+        (Object.keys(controls) as (keyof StripControls)[]).every((k) => old[k] === controls[k])
+      ) {
+        continue
+      }
+      // A control an assignment holds is never /n_set: that would unmap it (#92).
+      const mapped = this.#modulation.mappedStripControls(engine)
+      const send = Object.fromEntries(Object.entries(controls).filter(([k]) => !mapped.has(k)))
+      port.nSet(stripNodeId(engine), send)
+    }
+  }
+
+  /** The knob's current value for a modulation target: the base its assignment swings around (#92). */
+  #baseOf(target: ModTarget): number {
+    switch (target.kind) {
+      case 'param':
+        return this.#params[target.engine][target.param] ?? 0
+      case 'insert':
+        return this.#inserts.slots(target.engine)[target.slot]?.params[target.param] ?? 0
+      case 'strip':
+        return this.#strips[target.engine][target.control]
+    }
+  }
+
+  /** The knob's value as a MIDI learn mapping reads it (#93); null while the knob isn't there. */
+  #knobValue(target: LearnTarget): number | null {
+    switch (target.kind) {
+      case 'param':
+        return this.#params[target.engine][target.param] ?? null
+      case 'insert':
+        return this.#inserts.slots(target.engine)[target.slot]?.params[target.param] ?? null
+      case 'strip':
+        return this.#strips[target.engine][target.control]
+      case 'macro':
+        return this.#modulation.state().macros[target.index] ?? null
+    }
+  }
+
+  /** A learned controller moves a knob the way any hand does (#93): through the knob's own setter. */
+  #moveKnob(target: LearnTarget, value: number): number {
+    switch (target.kind) {
+      case 'param':
+        return this.setParams({ [target.param]: value }, target.engine)[target.param] ?? value
+      case 'insert':
+        return (
+          this.setInsert(target.engine, target.slot, { params: { [target.param]: value } }).params[
+            target.param
+          ] ?? value
+        )
+      case 'strip':
+        return this.setStrip(target.engine, { [target.control]: value })[target.control]
+      case 'macro':
+        return this.setMacro(target.index, value)
+    }
+  }
+
+  /** The MIDI learn mappings and the knob waiting to learn (#93). */
+  midiLearn(): MidiLearnState {
+    return this.#midiLearn.state()
+  }
+
+  /** Arm `target` to learn the next controller (#93); null stops waiting. What isn't a knob throws. */
+  learnMidi(target: LearnTarget | null): void {
+    this.#midiLearn.learn(target)
+    this.#stateEvents.request()
+  }
+
+  /** Drop the mapping that moves `target` (#93). */
+  unlearnMidi(target: LearnTarget): void {
+    this.#midiLearn.unlearn(target)
+    this.#syncMidi()
+    this.#stateEvents.request()
+  }
+
+  /** Replace every MIDI learn mapping; a bad one throws and changes nothing. */
+  loadMidiMappings(mappings: readonly unknown[]): void {
+    this.#midiLearn.load(mappings)
+    this.#syncMidi()
+    this.#stateEvents.request()
+  }
+
+  /**
+   * A control change on a MIDI channel (#93): binds the knob waiting to
+   * learn, or moves the knob mapped to it once the controller has picked
+   * the knob up. Anything else is nothing.
+   */
+  controlChange(channel: number, controller: number, value: number): ControlChangeOutcome {
+    const outcome = this.#midiLearn.controlChange(channel, controller, value)
+    if (outcome.kind === 'bound') {
+      this.#syncMidi()
+      this.#stateEvents.request()
+    }
+    return outcome
+  }
+
+  /** Each engine's four insert slots (#90). */
+  inserts(): Readonly<Record<EngineId, readonly (Insert | null)[]>> {
+    return this.#inserts.all()
+  }
+
+  /** The reverb and the delay return (#91). */
+  returns(): Returns {
+    return this.#returns.state()
+  }
+
+  /** Change the reverb return (#91): a type (or a GVerb size) crossfades a new node in. A bad patch throws and changes nothing. */
+  setReverb(patch: ReverbPatch): ReverbReturn {
+    const reverb = this.#returns.setReverb(patch)
+    this.#syncReturns()
+    this.#stateEvents.request()
+    return reverb
+  }
+
+  /** The LFOs, the follower, the macro knobs and the assignments (#92). */
+  modulation(): ModulationState {
+    return this.#modulation.state()
+  }
+
+  /** Change LFO `index` (0–3): shape, free rate, or a division to sync to (#92). */
+  setLfo(index: number, patch: LfoPatch): LfoSettings {
+    const lfo = this.#modulation.setLfo(index, patch)
+    this.#syncModulation()
+    this.#stateEvents.request()
+    return lfo
+  }
+
+  /** Change the envelope follower: the engine it listens to, attack, release (#92). */
+  setFollower(patch: FollowerPatch): FollowerSettings {
+    const follower = this.#modulation.setFollower(patch)
+    this.#syncModulation()
+    this.#stateEvents.request()
+    return follower
+  }
+
+  /** Move macro knob `index` (0–7) to `value`, 0..1 (#92). */
+  setMacro(index: number, value: number): number {
+    const macro = this.#modulation.setMacro(index, value)
+    this.#syncModulation()
+    this.#stateEvents.request()
+    return macro
+  }
+
+  /**
+   * Assign a source to a target with a depth (#92): the knob keeps its place,
+   * the modulation swings around it. One per target; a new one replaces it.
+   * A bad request, or a target that can't be modulated, throws and changes nothing.
+   */
+  assign(request: AssignmentRequest): Assignment {
+    const assignment = this.#modulation.assign(request)
+    this.#syncAssignment(assignment.target)
+    this.#stateEvents.request()
+    return assignment
+  }
+
+  /** Remove an assignment: its target goes back to its knob (#92). */
+  unassign(id: string): void {
+    const target = this.#modulation.state().assignments.find((a) => a.id === id)?.target
+    this.#modulation.unassign(id)
+    if (target) this.#syncAssignment(target)
+    this.#stateEvents.request()
+  }
+
+  /** Change the delay return (#91): its division is a time at the clock's tempo. A bad patch throws and changes nothing. */
+  setDelay(patch: DelayPatch): DelayReturn {
+    const delay = this.#returns.setDelay(patch)
+    this.#syncReturns()
+    this.#stateEvents.request()
+    return delay
+  }
+
+  /** The master section's EQ and compressor settings (#89). */
+  masterSection(): MasterSection {
+    return this.#masterSection
+  }
+
+  /**
+   * Change the master section (#89): the attached session takes the change at
+   * once and keeps it for every rebuilt tree; a session attached later gets
+   * the whole section. In the store's mix (#94). A bad patch throws and
+   * changes nothing.
+   */
+  setMasterSection(patch: MasterPatch): MasterSection {
+    const change = masterPatchSchema.parse(patch)
+    this.#masterSection = applyMasterPatch(this.#masterSection, change)
+    this.#port?.setMasterSection(change)
+    this.#syncMaster()
+    this.#stateEvents.request()
+    return this.#masterSection
+  }
+
+  // ---- the mix and the modulation as one request each (#95)
+
+  /** The mix: every strip, every insert slot, the returns and the master section. */
+  mixState(): MixState {
+    return {
+      strips: this.#strips,
+      inserts: this.#inserts.all(),
+      returns: this.#returns.state(),
+      master: this.#masterSection,
+    }
+  }
+
+  /**
+   * The mix request (#95: the MCP's `synth_mix`, the WS and IPC `mix`),
+   * untrusted: `get` the mix, or `set` part of it. A set is checked whole
+   * first — the schema, then every insert change against the slot it lands
+   * in and the returns against this scsynth's installed defs, as the
+   * setters check — so a bad field changes nothing. Answers with the mix after.
+   */
+  mix(params: unknown): MixState {
+    const request = mixParamsSchema.parse(params)
+    if (request.action === 'set') this.#applyMixSet(request)
+    return this.mixState()
+  }
+
+  #applyMixSet(set: MixSet): void {
+    const strips = Object.entries(set.strips ?? {}) as [EngineId, StripPatch][]
+    const inserts = Object.entries(set.inserts ?? {}) as [EngineId, InsertSlotChange[]][]
+    // Every insert change against its slot, in order, and the returns, before
+    // anything moves: a param the slot's type lacks, or a def this boot
+    // couldn't install, refuses the whole set.
+    for (const [engine, changes] of inserts) {
+      getEngine(engine)
+      const slots = [...this.#inserts.slots(engine)]
+      for (const { slot, clear, ...patch } of changes) {
+        slots[slot] = clear ? null : this.#inserts.prepare(slots[slot] ?? null, patch)
+      }
+    }
+    if (set.returns?.reverb) this.#returns.checkReverb(set.returns.reverb)
+    if (set.returns?.delay) this.#returns.checkDelay(set.returns.delay)
+    for (const [engine, patch] of strips) if (patch) this.setStrip(engine, patch)
+    for (const [engine, changes] of inserts) {
+      for (const { slot, clear, ...patch } of changes) {
+        if (!clear) this.setInsert(engine, slot, patch)
+        else if (this.#inserts.slots(engine)[slot]) this.clearInsert(engine, slot)
+      }
+    }
+    // After the slot changes: a set can put an insert in and place it.
+    for (const [engine, moves] of Object.entries(set.moves ?? {}) as [EngineId, InsertMove[]][]) {
+      for (const { from, to } of moves) this.moveInsert(engine, from, to)
+    }
+    if (set.returns?.reverb) this.setReverb(set.returns.reverb)
+    if (set.returns?.delay) this.setDelay(set.returns.delay)
+    if (set.master) this.setMasterSection(set.master)
+  }
+
+  /**
+   * The modulation request (#95: the MCP's `synth_mod`, the WS and IPC
+   * `mod`; `mod` here is the wheel), untrusted: `get` the LFOs, the follower,
+   * the macro knobs and the assignments, or `set` part of it. Checked whole
+   * first — the schema, every removal names an assignment, every addition is
+   * one this tree can take
+   * (a target that can be modulated, a source with a node, the assign def
+   * installed) — so a bad field changes nothing; a control bus running out
+   * mid-set is the one refusal found only as it lands. Removals run before
+   * additions, so one set can move an assignment. Answers with the state after.
+   */
+  modulate(params: unknown): ModulationState {
+    const request = modParamsSchema.parse(params)
+    if (request.action === 'set') this.#applyModSet(request)
+    return this.modulation()
+  }
+
+  #applyModSet(set: ModSet): void {
+    const assignments = this.#modulation.state().assignments
+    const removals = new Set(
+      (set.unassign ?? []).map((which) => {
+        const found =
+          typeof which === 'string'
+            ? assignments.find((a) => a.id === which)
+            : assignments.find((a) => targetKey(a.target) === targetKey(which))
+        if (!found) {
+          throw new Error(
+            `no assignment ${typeof which === 'string' ? `'${which}'` : `on ${targetKey(which)}`}`,
+          )
+        }
+        return found.id
+      }),
+    )
+    for (const request of set.assign ?? []) this.#modulation.assertAssignable(request)
+    for (const { index, ...patch } of set.lfos ?? []) this.setLfo(index, patch)
+    if (set.follower) this.setFollower(set.follower)
+    for (const { index, value } of set.macros ?? []) this.setMacro(index, value)
+    for (const id of removals) this.unassign(id)
+    for (const request of set.assign ?? []) this.assign(request)
+  }
+
+  /**
+   * Put an insert in `engine`'s `slot` (0–3), or change the one there: a new
+   * type, bypass, or params (#90). It fades in, a replaced one fades out.
+   * Throws, changing nothing, on a bad engine, slot or patch.
+   */
+  setInsert(engine: EngineId, slot: number, patch: InsertPatch): Insert {
+    getEngine(engine)
+    const insert = this.#inserts.set(engine, slot, patch)
+    this.#syncEffects(engine)
+    this.#stateEvents.request()
+    return insert
+  }
+
+  /** Empty `engine`'s `slot`: its insert fades out (#90). */
+  clearInsert(engine: EngineId, slot: number): void {
+    getEngine(engine)
+    this.#inserts.clear(engine, slot)
+    this.#syncEffects(engine)
+    this.#stateEvents.request()
+  }
+
+  /** Move `engine`'s insert from slot `from` to `to`; the ones between shift over (#90). */
+  moveInsert(engine: EngineId, from: number, to: number): void {
+    getEngine(engine)
+    this.#inserts.move(engine, from, to)
+    this.#syncEffects(engine)
+    this.#stateEvents.request()
   }
 
   /** Pitch wheel, normalized −1..1 (clamped); retunes the active engine's voices. */
@@ -1184,8 +1939,18 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       const def = synthDefFor(getEngine(engine), this.#params[engine])
       const group = engineGroupId(engine)
       const params = this.#spawnParams(engine, intent.note, intent.velocity, intent.glideFrom)
+      // A mapped param reads its assignment's bus: the /n_maps ride in the voice's own bundle (#92).
+      const maps = this.#modulation
+        .voiceMaps(engine)
+        .map((m) => nMapMessage(intent.nodeId, m.param, m.bus))
       if (intent.at === undefined) {
-        port.sNew(def, intent.nodeId, ADD_TO_TAIL, group, params)
+        if (maps.length === 0) port.sNew(def, intent.nodeId, ADD_TO_TAIL, group, params)
+        else {
+          port.sendBundle(1n, [
+            sNewMessage(def, intent.nodeId, ADD_TO_TAIL, group, params),
+            ...maps,
+          ])
+        }
         this.#samples.voiceSpawned(engine, intent.nodeId)
       } else {
         queue(
@@ -1193,6 +1958,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
           intent.at,
           intent,
           sNewMessage(def, intent.nodeId, ADD_TO_TAIL, group, params),
+          ...maps,
         )
       }
     }
@@ -1218,7 +1984,9 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
 
   /**
    * A new voice's controls: the engine's current params, its voice controls,
-   * pitch, amp, glide (from `glideFrom`'s pitch; 0 = from its own) and the wheels.
+   * pitch, amp, glide (from `glideFrom`'s pitch; 0 = from its own), the wheels,
+   * and — last, so nothing above can override it — `out`, the engine's private
+   * bus (#87). `out` is set only here: a retune never moves a voice's bus.
    */
   #spawnParams(
     engine: EngineId,
@@ -1236,7 +2004,15 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       glideFrom: glideFrom === undefined ? 0 : midiToFreq(glideFrom),
       bend: this.#bend,
       mod: this.#mod,
+      out: this.#engineBus(engine),
     }
+  }
+
+  /** Engine's private bus on this generation's scsynth. */
+  #engineBus(engine: EngineId): number {
+    const bus = this.#engineBuses[ENGINE_IDS.indexOf(engine)]
+    if (bus === undefined) throw new Error(`no engine bus for ${engine} on this scsynth`)
+    return bus
   }
 
   /** `/n_set` the engine group (coalesced to ≤ 60 Hz) — every voice in it retunes. */
@@ -1245,7 +2021,12 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     let coalescer = this.#coalescers.get(engine)
     if (!coalescer) {
       const group = engineGroupId(engine)
-      coalescer = new ParamCoalescer((merged) => this.#readyPort()?.nSet(group, merged))
+      // A mapped param is never /n_set on the group: that would unmap every voice (#92).
+      coalescer = new ParamCoalescer((merged) => {
+        const mapped = this.#modulation.mappedParams(engine)
+        const rest = Object.fromEntries(Object.entries(merged).filter(([id]) => !mapped.has(id)))
+        if (Object.keys(rest).length > 0) this.#readyPort()?.nSet(group, rest)
+      })
       this.#coalescers.set(engine, coalescer)
     }
     coalescer.set(params)
@@ -1282,10 +2063,21 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
 
   /** A CmdPeriod began: the voices scheduled so far are the ones its `/clearSched` drops (#54 review). */
   #onCmdPeriod = (): void => {
+    // CmdPeriod frees our insert, return and modulation nodes; the rebuilt tree gets them again (#onMaster).
+    for (const nodes of this.#treeNodes) nodes.treeGone()
     // Panic stops the arp (47.4), sending nothing: CmdPeriod frees every node.
     const arpHeld = this.#arp.holding
     this.#arp.clear({ release: false })
     this.#router.cmdPeriod()
+    // Every effect node so far has an id below this one: after the rebuild, one still alive is
+    // a stray (#freeStrays). Taken last: an allocator with no id left must not keep the arp running.
+    if (this.#live && this.#port) {
+      try {
+        this.#strayBefore = this.#port.effectNodeIds.alloc()
+      } catch {
+        // No id left: keep the last bound (older nodes are still strays), or none.
+      }
+    }
     if (arpHeld) console.error('[usyn] CmdPeriod: cleared the arp')
   }
 
@@ -1299,7 +2091,16 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
    * come for them) — but not one scheduled after it began (`cmdPeriod`), which
    * still plays; the started ones leave on their `/n_end` as before (#54).
    */
-  #onMaster = (): void => {
+  #onMaster = (nodeId: number): void => {
+    // The tree is new: its strip nodes start silent until they hear from us.
+    this.#sendStrips()
+    // A new master is a rebuilt tree: our inserts aren't on it. The boot's own
+    // master event names the tree the generation already spawned them on.
+    if (this.#live && nodeId !== this.#insertTree) {
+      this.#insertTree = nodeId
+      this.#spawnTreeNodes()
+      void this.#freeStrays()
+    }
     if (this.#router.dropUnstarted()) {
       this.#voiceEvents.request()
       const dropped = this.#router.droppedCount
@@ -1312,22 +2113,82 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#stateEvents.request()
   }
 
+  /**
+   * After a CmdPeriod's rebuild: free any insert, return or modulation node
+   * from before the CmdPeriod that is still on the tree (#97). An `/s_new`
+   * the rack sent in the instant before it heard of the CmdPeriod can reach
+   * scsynth after sclang rebuilt the tree: it lands on the new tree, the rack
+   * has forgotten it, and `spawnAll` builds its slot again — two inserts in
+   * one slot until the next CmdPeriod. Effect node ids only grow, so every
+   * id below the one taken when the CmdPeriod began belongs to a node that
+   * should be gone; scsynth's own tree says which aren't. The query goes out
+   * on the socket the stray `/s_new` used, after it, so its reply sees it.
+   * Known limit: a query that times out (scsynth stalled for seconds) is not
+   * asked again, so a stray from that CmdPeriod stays until the next one.
+   */
+  async #freeStrays(): Promise<void> {
+    const port = this.#port
+    // Kept for the next rebuild too: with two CmdPeriods in a row, each rebuilt tree is
+    // checked against the latest bound (every id below it was freed by one of them).
+    const before = this.#strayBefore
+    if (!port || before === null) return
+    const generation = this.#generation
+    try {
+      for (const group of [MODULATION_GROUP, STRIPS_GROUP, RETURNS_GROUP]) {
+        const synths = await port.synthsIn(group)
+        if (this.#port !== port || !this.#live || generation !== this.#generation) return
+        for (const { node, def } of synths) {
+          if (node < port.effectNodeIds.start || node >= before) continue
+          console.error(`[usyn] CmdPeriod: freed a stray ${def} (node ${node}) on the rebuilt tree`)
+          port.nFree(node)
+        }
+      }
+    } catch (err) {
+      console.error(
+        `[usyn] CmdPeriod: could not check the rebuilt tree for stray effect nodes: ${err instanceof Error ? err.message : String(err)}`,
+      )
+    }
+  }
+
+  /**
+   * The inserts, the returns and the modulation onto a tree with none of them.
+   * One that can't be built (an id or a bus short, a send that throws) is
+   * logged and left out: the others, and the rest of the rebuild, go on.
+   */
+  #spawnTreeNodes(): void {
+    for (const nodes of this.#treeNodes) {
+      try {
+        nodes.spawnAll()
+      } catch (err) {
+        console.error(
+          `[usyn] could not rebuild the ${nodes.constructor.name} on the new tree: ${errorText(err)}`,
+        )
+      }
+    }
+  }
+
   #startGeneration(): void {
     const port = this.#port
     if (!port) return
     this.#live = true
+    this.#strayBefore = null
     const generation = ++this.#generation
     this.#router.reset()
     // A fresh view, not a reset: an install still running from the old
     // generation keeps its own. The view is of the session's set for this
     // scsynth, so bufnums another rack left occupied (frees unconfirmed) stay taken.
     this.#bufnums = port.bufnums.view()
+    this.#engineBuses = port.buses.engineBuses
     this.#installs = new AbortController()
     this.#voiceControls.clear()
     this.#defFailures = new Map(port.synthDefFailures.map(({ def, error }) => [def, error]))
     this.#installerStatus = new Map(
       this.#installers.map((installer) => [installer, { kind: 'running' }]),
     )
+    this.#sendStrips()
+    this.#insertTree = port.masterNodeId
+    this.#returns.setTempo(this.#clock.bpm)
+    this.#spawnTreeNodes()
     this.#stateEvents.request()
     this.#voiceEvents.request()
     // Installers first: they take their bufnum blocks before any sample load awaits.
@@ -1383,6 +2244,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     const wasLive = this.#live
     this.#live = false
     this.#generation += 1
+    this.#insertTree = null
     this.#installs.abort()
     this.#router.reset()
     for (const coalescer of this.#coalescers.values()) coalescer.dispose()
@@ -1473,6 +2335,12 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
           return [engine, { path, name: path === null ? DEFAULT_SAMPLE_NAME : basename(path) }]
         }),
       ),
+      strips: this.#strips,
+      inserts: this.#inserts.all(),
+      returns: this.#returns.state(),
+      master: this.#masterSection,
+      modulation: this.#modulation.state(),
+      midiLearn: this.#midiLearn.state(),
     }
   }
 
@@ -1506,18 +2374,22 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
-/** Add `message` (for `intent`) to the bundle at `at`, keeping intent order. */
+/**
+ * Add `message` (for `intent`) to the bundle at `at`, keeping intent order;
+ * `more` ride right behind it (a voice's `/n_map`s, #92) under the one intent.
+ */
 function queue(
   bundles: Map<number, { messages: OscMessage[]; intents: VoiceIntent[] }>,
   at: number,
   intent: VoiceIntent,
   message: OscMessage,
+  ...more: OscMessage[]
 ): void {
   const bundle = bundles.get(at)
   if (bundle) {
-    bundle.messages.push(message)
+    bundle.messages.push(message, ...more)
     bundle.intents.push(intent)
-  } else bundles.set(at, { messages: [message], intents: [intent] })
+  } else bundles.set(at, { messages: [message, ...more], intents: [intent] })
 }
 
 function assertNote(note: number, velocity: number): void {

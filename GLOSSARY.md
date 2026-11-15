@@ -85,3 +85,69 @@ _Avoid_: Portamento, slide
 **Performance strip**:
 The row of summary pills over the keyboard strip that shows and changes the active engine's performance block, the transpose and the clock.
 _Avoid_: Perform bar, toolbar, arp lane
+
+### The mix and modulation
+
+**Channel strip**:
+One engine's path from its voices to the mix: its inserts in order, then its level, pan, mute and solo, and its sends.
+_Avoid_: Channel, track, effects chain
+
+**Insert**:
+An effect in one of a channel strip's four ordered slots, processing all of that engine's sound.
+_Avoid_: Plugin, FX unit, processor
+
+**Send**:
+A channel strip's amount of its signal fed to a return.
+_Avoid_: Aux, bus
+
+**Return**:
+A shared effect, the reverb or the delay, that every channel strip can send to, mixed back in beside the strips.
+_Avoid_: Aux effect, send effect, bus
+
+**Master section**:
+The fixed processing after every strip and return: EQ, then compressor, then the master volume and the limiter.
+_Avoid_: Master chain, master bus, mastering
+
+**Mixer view**:
+The screen that swaps in for the engine panel from the header's Mixer button: a Mix tab with every channel strip as a row, the returns and the master section under them, a Modulation tab, and the macro bank under both.
+_Avoid_: Mixer window, console
+
+**Modulation tab**:
+The mixer view's tab that lists every modulator and the macro knobs with their assignments beside them.
+_Avoid_: Mod page, matrix, routing page
+
+**Effects row**:
+The engine panel's one line beside the mod wheel that shows the engine's four insert slots and its sends, and opens the mixer view.
+_Avoid_: FX strip, effects panel
+
+**Macro bank**:
+The row of the eight macro knobs along the bottom of the mixer view, under both tabs.
+_Avoid_: Macro row, macro strip
+
+**Modulator**:
+A source that moves params over time on its own: an LFO or the envelope follower.
+_Avoid_: Mod source, automation
+
+**Macro knob**:
+One of eight global knobs that each move any params they are assigned to, by a depth per assignment.
+_Avoid_: Macro, engine macro, controller
+
+**Engine macro**:
+The single fixed target each engine gives the mod wheel and its macro row, built into the engine's sound.
+_Avoid_: Macro knob, macro
+
+**Assignment**:
+One link from a modulator or macro knob to a param, with its depth.
+_Avoid_: Route, mapping, modulation slot
+
+**MIDI learn mapping**:
+A link from one controller on one MIDI channel to one knob, kept with the hardware setup rather than with any preset.
+_Avoid_: Assignment, MIDI map, CC binding
+
+**Effects block**:
+The part of a preset that carries the engine's processing: its channel strip's inserts, its send amounts and the assignments onto the engine. Loading a preset restores it; changing it makes the preset dirty.
+_Avoid_: FX preset, effects preset, chain
+
+**Mix**:
+The global state every preset plays into: each channel strip's level, pan, mute and solo, the returns, the master section, the modulators, the macro knobs, the assignments onto a strip's level or pan, and the MIDI learn mappings. Loading a preset never moves it.
+_Avoid_: Mixer state, session, global preset

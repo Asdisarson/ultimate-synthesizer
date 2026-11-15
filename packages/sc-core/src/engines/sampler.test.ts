@@ -4,13 +4,18 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { sineWav } from '../audio/wav.js'
 import type { OscMessage } from '../osc/types.js'
-import { BufnumAllocator, MonotonicAllocator } from '../server/allocators.js'
-import { engineGroupId } from '../server/layout.js'
+import {
+  BufnumAllocator,
+  createEffectNodeIdAllocator,
+  MonotonicAllocator,
+} from '../server/allocators.js'
+import { createSessionBuses, engineGroupId } from '../server/layout.js'
 import type { BufferInfo } from '../server/sc-server.js'
 import type { RecordingResult, ScSessionEvents, SessionState } from '../session.js'
 import { TypedEmitter } from '../util/typed-emitter.js'
 import { getEngine } from './catalog.js'
 import { SAMPLER_BODY } from './defs/sampler.js'
+import { DEFAULT_MASTER_SECTION, type MasterPatch, type MasterSection } from './mix/master.js'
 import { EngineRack, type EngineRackOptions, isPreparing, type RackPort } from './rack.js'
 import { REAP_GRACE_MS, SAMPLES_DIR } from './samples.js'
 import { EngineStore } from './store.js'
@@ -80,6 +85,12 @@ class SamplePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   answer: (msg: OscMessage) => Promise<void> = async (msg) => this.scsynth(msg)
   /** This scsynth's bufnums, as the session keeps them: a fresh set for each new scsynth. */
   bufnums = new BufnumAllocator()
+  /** Its buses, likewise fresh for each new scsynth. */
+  buses = createSessionBuses(2)
+  effectNodeIds = createEffectNodeIdAllocator()
+  async synthsIn(): Promise<readonly { node: number; def: string }[]> {
+    return []
+  }
 
   constructor(
     readonly audioDir: string,
@@ -89,6 +100,11 @@ class SamplePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   }
 
   sNew(def: string, _id: number, _add: number, target: number, params = {}): void {
+    if (
+      def.startsWith('usyn-return-') ||
+      ['usyn-lfo', 'usyn-follower', 'usyn-macro', 'usyn-assign'].includes(def)
+    )
+      return // the returns and the modulation (#91, #92): not the voices
     this.spawns.push({ def, target, params: { ...params } })
   }
 
@@ -100,6 +116,10 @@ class SamplePort extends TypedEmitter<ScSessionEvents> implements RackPort {
 
   record(): Promise<RecordingResult> {
     return Promise.reject(new Error('no recorder in this fake'))
+  }
+
+  setMasterSection(patch: MasterPatch): MasterSection {
+    return { ...DEFAULT_MASTER_SECTION, ...patch }
   }
 
   async bufferCommand(msg: OscMessage): Promise<void> {
@@ -123,7 +143,11 @@ class SamplePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   }
 
   setState(state: SessionState): void {
-    if (state === 'ready' && this.state !== 'ready') this.bufnums = new BufnumAllocator()
+    if (state === 'ready' && this.state !== 'ready') {
+      this.bufnums = new BufnumAllocator()
+      this.buses = createSessionBuses(2)
+      this.effectNodeIds = createEffectNodeIdAllocator()
+    }
     this.state = state
     this.emit('state', state)
   }

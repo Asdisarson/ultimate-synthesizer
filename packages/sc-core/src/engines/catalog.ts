@@ -8,6 +8,9 @@
  * A param id IS the SynthDef control name: `/n_set` on an engine group with
  * `{ cutoff: 800 }` retunes every voice, with no mapping table to drift.
  */
+
+import type { InsertType } from './mix/inserts.js'
+import type { AssignmentRequest } from './mix/modulation.js'
 import {
   applyPerformancePatch,
   DEFAULT_PERFORMANCE,
@@ -104,6 +107,28 @@ export interface PresetDef {
   readonly params: Readonly<Record<string, number>>
   /** Its performance block's changes from the defaults (50.4); absent = the defaults. */
   readonly performance?: PerformancePatch
+  /** Its effects block (#94): inserts, sends and assignments onto the engine; absent = none. */
+  readonly effects?: FactoryEffects
+}
+
+/** An insert in a factory preset's block: its type, at its defaults but for `params`. */
+export interface FactoryInsert {
+  readonly type: InsertType
+  readonly bypass?: boolean
+  readonly params?: Readonly<Record<string, number>>
+}
+
+/**
+ * A factory preset's effects block (#94, 75.6): what its channel strip's
+ * four slots hold (absent or short = empty), its send amounts (absent = 0)
+ * and the assignments onto the engine (`mix/effects-block.ts`,
+ * `presetEffects`). The modulators the assignments name are the mix's,
+ * global: a preset says "LFO 1 moves my cutoff", not what LFO 1 does.
+ */
+export interface FactoryEffects {
+  readonly inserts?: readonly (FactoryInsert | null)[]
+  readonly sends?: { readonly reverb?: number; readonly delay?: number }
+  readonly assignments?: readonly AssignmentRequest[]
 }
 
 export interface EngineDef {
@@ -244,6 +269,10 @@ export const ENGINES: readonly EngineDef[] = [
           release: 2.5,
           level: -3,
         },
+        effects: {
+          inserts: [{ type: 'chorus', params: { rateHz: 0.3, depthMs: 4, mix: 0.4 } }],
+          sends: { reverb: 0.35 },
+        },
       },
       {
         name: 'Acid Bass',
@@ -333,6 +362,7 @@ export const ENGINES: readonly EngineDef[] = [
           sustain: 0,
           release: 3,
         },
+        effects: { sends: { reverb: 0.4, delay: 0.15 } },
       },
       {
         name: 'Growl Bass',
@@ -388,6 +418,16 @@ export const ENGINES: readonly EngineDef[] = [
           decay: 2,
           sustain: 0.8,
           release: 3,
+        },
+        effects: {
+          sends: { reverb: 0.3 },
+          assignments: [
+            {
+              source: { kind: 'lfo', index: 0 },
+              target: { kind: 'param', engine: 'wavetable', param: 'position' },
+              depth: 0.3,
+            },
+          ],
         },
       },
       {
@@ -474,6 +514,10 @@ export const ENGINES: readonly EngineDef[] = [
           decay: 1,
           sustain: 0.85,
           release: 2,
+        },
+        effects: {
+          inserts: [{ type: 'phaser', params: { rateHz: 0.15, depth: 0.6, mix: 0.4 } }],
+          sends: { reverb: 0.5 },
         },
       },
     ],
@@ -650,6 +694,7 @@ export const ENGINES: readonly EngineDef[] = [
       {
         name: 'Nylon Pluck',
         params: { model: 0, brightness: 0.45, decayTime: 3, damping: 0.4 },
+        effects: { sends: { reverb: 0.25, delay: 0.2 } },
       },
       {
         name: 'Marimba',
@@ -688,6 +733,10 @@ export function defaultParams(engine: EngineDef): Record<string, number> {
 export function clampParam(param: ParamDef, value: number): number {
   const clamped = Math.min(param.max, Math.max(param.min, value))
   return param.kind === 'continuous' ? clamped : Math.round(clamped)
+}
+
+export function isEngineId(value: unknown): value is EngineId {
+  return (ENGINE_IDS as readonly unknown[]).includes(value)
 }
 
 /** A preset's full param set: its overrides on top of the engine defaults. */

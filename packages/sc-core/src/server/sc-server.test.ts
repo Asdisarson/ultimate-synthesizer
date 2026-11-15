@@ -13,6 +13,7 @@ import {
   type MeterFrame,
   nSetMessage,
   parseMeter,
+  parseQueryTreeReply,
   parseStatusReply,
   ScServer,
   sNewMessage,
@@ -30,6 +31,39 @@ function msg(address: string, values: (number | string)[]): DecodedMessage {
     ),
   }
 }
+
+describe('parseQueryTreeReply', () => {
+  it('lists the synths under the group, in tree order, with their def names', () => {
+    const reply = msg('/g_queryTree.reply', [
+      0,
+      999990008,
+      3,
+      1400000004,
+      -1,
+      'usyn-insert-eq',
+      999990010,
+      -1,
+      'usyn-strip',
+      999990011,
+      -1,
+      'usyn-strip',
+    ])
+    expect(parseQueryTreeReply(reply)).toEqual([
+      { node: 1400000004, def: 'usyn-insert-eq' },
+      { node: 999990010, def: 'usyn-strip' },
+      { node: 999990011, def: 'usyn-strip' },
+    ])
+  })
+
+  it('walks into nested groups and answers an empty group with nothing', () => {
+    const nested = msg('/g_queryTree.reply', [0, 1, 2, 5, 1, 7, -1, 'a', 8, -1, 'b'])
+    expect(parseQueryTreeReply(nested)).toEqual([
+      { node: 7, def: 'a' },
+      { node: 8, def: 'b' },
+    ])
+    expect(parseQueryTreeReply(msg('/g_queryTree.reply', [0, 1, 0]))).toEqual([])
+  })
+})
 
 describe('parseStatusReply', () => {
   it('maps the /status.reply argument order', () => {
@@ -125,6 +159,38 @@ describe('ScServer accepts packets only from the scsynth port', () => {
     )
     await genuine
     expect(frames).toEqual([{ peaks: [0.25], rms: [0.125] }])
+  })
+
+  it("folds the strips' meters into the master's next frame, by id, and drops a stray id (#96)", async () => {
+    const frames: MeterFrame[] = []
+    const two = new Promise<void>((resolve) => {
+      server.on('meter', (frame) => {
+        frames.push(frame)
+        if (frames.length === 2) resolve()
+      })
+    })
+    const send = (address: string, args: number[]) =>
+      scsynth.send({ address, args }, { port: session.port })
+    // Before any strip reported: the master's frame alone.
+    // Values a float32 carries exactly.
+    send('/usyn/meter', [1000, 3, 0.5, 0.25])
+    setTimeout(() => {
+      send('/usyn/meter/strip', [999_990_011, 1, 0.75, 0.375, 0.875, 0.125])
+      send('/usyn/meter/strip', [999_990_099, 64, 0.5, 0.5]) // past MAX_STRIP_METERS: dropped
+      send('/usyn/meter/strip', [999_990_098, -1, 0.5, 0.5]) // not an id
+      send('/usyn/meter', [1000, 3, 0.625, 0.3125])
+    }, 20)
+    await two
+    expect(frames[0]).toEqual({ peaks: [0.5], rms: [0.25] })
+    expect(frames[1]).toEqual({
+      peaks: [0.625],
+      rms: [0.3125],
+      // Strip 0 never reported: silent, so index 1 is FM's.
+      strips: [
+        { peaks: [], rms: [] },
+        { peaks: [0.75, 0.875], rms: [0.375, 0.125] },
+      ],
+    })
   })
 
   it('dispose() fails a pending request at once, so a later reply from the old port is never taken', async () => {

@@ -16,14 +16,21 @@
  *   driveMidiLive(app, client)   auto-boot, SC up (master at −90 dB):
  *     fake MIDI, notes, pedal, wheels, CC123, unplug mid-note (with the
  *     pedal down, typing must still release), blur, choosing one input,
- *     the LED re-rendering nothing. Leaves one fake input plugged
+ *     the LED re-rendering nothing. MIDI learn (#93): a real
+ *     right-click on the Cutoff knob opens its menu; Learn MIDI
+ *     arms it (typing still plays, the pedal and the wheel bind
+ *     nothing); the next CC binds it without moving it, moves
+ *     it once it crosses the knob (pickup), and the badge shows
+ *     the controller; Unlearn frees it; Escape stops a knob
+ *     waiting. Leaves one fake input plugged
  *     (`smoke-keys`), every note released and the pedal up.
  *
  *   holdPedalForCrash(app) / pedalAfterCrash(client)   for the renderer-crash clause.
  *
  * Each drive* returns one { label, ok, detail } per check.
  */
-import { pickWithMouse, until, waitFor } from './app-smoke-panel.mjs'
+import { fromNorm, getEngine } from '@usyn/sc-core/engines'
+import { centerOf, click, KNOB, pickWithMouse, until, waitFor } from './app-smoke-panel.mjs'
 
 const TIMEOUT_MS = 10_000
 /** Long enough for many 30 Hz voices frames — proving a note did NOT start. */
@@ -441,6 +448,139 @@ export async function driveMidiLive(app, client) {
     'auto-boot: 200 MIDI messages blink the activity LED without re-rendering App, the Header, the engine panel or the MIDI indicator',
     burst === 200 && same,
     JSON.stringify({ burst, before, after }),
+  )
+
+  // MIDI learn (#93): the Cutoff knob learns CC 74 on channel 1.
+  const CUTOFF = KNOB('cutoff')
+  const PARAM = `document.querySelector('.engine-panel [data-param="cutoff"]')`
+  const MENU_ITEMS = `[...document.querySelectorAll('.knob-menu [role="menuitem"]')].map((b) => b.textContent)`
+  const cutoffShown = () => app.eval(`${CUTOFF}?.getAttribute('aria-valuenow') ?? null`)
+  const learnState = async () => (await rack())?.midiLearn
+  const rightClick = async (element) => {
+    const at = await centerOf(app, element)
+    await app.mouse({ type: 'mouseMoved', ...at })
+    await app.mouse({ type: 'mousePressed', ...at, button: 'right', buttons: 2, clickCount: 1 })
+    await app.mouse({ type: 'mouseReleased', ...at, button: 'right', buttons: 0, clickCount: 1 })
+  }
+  await client.request('engine', {
+    op: 'setParams',
+    engine: 'subtractive',
+    params: { cutoff: 2000 },
+  })
+  await waitFor(app, `${CUTOFF}?.getAttribute('aria-valuenow') === '2000'`)
+  await rightClick(CUTOFF)
+  const menuItems = await waitFor(
+    app,
+    `(() => { const items = ${MENU_ITEMS}; return items.length > 0 && items })()`,
+  )
+  // The menu takes no focus: the press focused the knob (as a left press does), nothing more.
+  const noFocus = await app.eval(
+    `!document.querySelector('.knob-menu')?.contains(document.activeElement) && (document.activeElement === document.body || document.activeElement === ${CUTOFF})`,
+  )
+  await click(app, `document.querySelector('.knob-menu [data-action="learn"]')`)
+  const armed = await waitFor(
+    app,
+    `${PARAM}?.dataset.learning === 'true' && !document.querySelector('.knob-menu')`,
+  )
+  // The keyboard rule: a key still plays while the knob waits.
+  await app.key('KeyA', 'down')
+  const typed = await until(() => (lastTyping() ?? []).length > 0)
+  await app.key('KeyA', 'up')
+  await until(() => (lastTyping() ?? []).length === 0)
+  // The pedal and the wheel do their own jobs; neither binds.
+  await play(PRIMARY, 0xb0, 64, 127)
+  await play(PRIMARY, 0xb0, 1, 127)
+  await play(PRIMARY, 0xb0, 64, 0)
+  await play(PRIMARY, 0xb0, 1, 0)
+  await sleep(100)
+  const stillWaiting = await learnState()
+  check(
+    'auto-boot: MIDI learn: a right-click on Cutoff opens its menu (Learn MIDI; the menu takes no focus); Learn arms the knob, typing still plays, and the pedal and the wheel bind nothing (#93)',
+    JSON.stringify(menuItems) === '["Learn MIDI"]' &&
+      noFocus &&
+      armed &&
+      typed &&
+      stillWaiting?.learning?.param === 'cutoff' &&
+      stillWaiting.mappings.length === 0,
+    JSON.stringify({ menuItems, noFocus, armed, typed, stillWaiting }),
+  )
+
+  // The next CC binds it, below the knob: no jump.
+  await play(PRIMARY, 0xb0, 74, 64)
+  const bound = await until(async () => {
+    const state = await learnState()
+    return (
+      state?.learning === null &&
+      state.mappings.some(
+        (m) => m.channel === 1 && m.controller === 74 && m.target.param === 'cutoff',
+      )
+    )
+  })
+  const badge = await waitFor(
+    app,
+    `${PARAM}?.dataset.midi === 'CC 74 · ch 1' && ${PARAM}?.querySelector('.knob-midi')?.textContent === '74' && !${PARAM}?.dataset.learning`,
+  )
+  const noJump =
+    (await cutoffShown()) === '2000' && (await rack())?.params.subtractive.cutoff === 2000
+  // Past the knob: it follows; then it tracks the controller along the log scale.
+  await play(PRIMARY, 0xb0, 74, 127)
+  const followed = await waitFor(app, `${CUTOFF}?.getAttribute('aria-valuenow') === '18000'`)
+  await play(PRIMARY, 0xb0, 74, 100)
+  const expected = fromNorm(
+    getEngine('subtractive').params.find((p) => p.id === 'cutoff'),
+    100 / 127,
+  )
+  const tracked = await until(async () => Math.abs(Number(await cutoffShown()) - expected) < 0.5)
+  check(
+    'auto-boot: MIDI learn: CC 74 binds Cutoff without moving it (pickup), the badge reads CC 74 · ch 1; once the controller crosses the knob it follows, on the log scale',
+    bound && badge && noJump && followed && tracked,
+    JSON.stringify({
+      bound,
+      badge,
+      noJump,
+      followed,
+      tracked,
+      expected,
+      shown: await cutoffShown(),
+    }),
+  )
+
+  // Unlearn from the menu: the controller moves nothing after.
+  await rightClick(CUTOFF)
+  const mappedItems = await waitFor(
+    app,
+    `(() => { const items = ${MENU_ITEMS}; return items.length > 1 && items })()`,
+  )
+  await click(app, `document.querySelector('.knob-menu [data-action="unlearn"]')`)
+  const unlearned = await until(async () => (await learnState())?.mappings.length === 0)
+  const cutoffBefore = await cutoffShown()
+  await play(PRIMARY, 0xb0, 74, 0)
+  await sleep(150)
+  const unmoved = (await cutoffShown()) === cutoffBefore
+  const badgeGone = await waitFor(
+    app,
+    `!${PARAM}?.dataset.midi && !${PARAM}?.querySelector('.knob-midi')`,
+  )
+  // Escape stops a knob waiting (no menu open).
+  await rightClick(CUTOFF)
+  await waitFor(app, `document.querySelector('.knob-menu [data-action="learn"]') !== null`)
+  await click(app, `document.querySelector('.knob-menu [data-action="learn"]')`)
+  await waitFor(app, `${PARAM}?.dataset.learning === 'true'`)
+  await app.key('Escape')
+  const cancelled = await until(async () => (await learnState())?.learning === null)
+  await client.request('engine', {
+    op: 'setParams',
+    engine: 'subtractive',
+    params: { cutoff: 2000 },
+  })
+  check(
+    'auto-boot: MIDI learn: the menu of a mapped knob offers Learn another and Unlearn; Unlearn drops the mapping and the badge, the controller moves nothing after; Escape stops a waiting knob',
+    JSON.stringify(mappedItems) === '["Learn another","Unlearn CC 74 · ch 1"]' &&
+      unlearned &&
+      unmoved &&
+      badgeGone &&
+      cancelled,
+    JSON.stringify({ mappedItems, unlearned, unmoved, badgeGone, cancelled }),
   )
 
   const errors = await app.errors()

@@ -74,6 +74,13 @@ describe('@usyn/sc-core/engines subpath', () => {
         'src/engines/perform/arp.ts',
         'src/engines/perform/follower.ts',
         'src/engines/perform/clock-schema.ts',
+        // The mix's channel strip state (#88).
+        'src/engines/mix/index.ts',
+        'src/engines/mix/strip.ts',
+        'src/engines/mix/master.ts',
+        'src/engines/mix/inserts.ts',
+        'src/engines/mix/returns.ts',
+        'src/engines/mix/modulation.ts',
       ]),
     )
     expect(imports.filter((edge) => isNodeBuiltin(edge.specifier))).toEqual([])

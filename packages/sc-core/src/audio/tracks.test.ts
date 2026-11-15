@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { levelTrack, pitchTrack } from './tracks.js'
+import { levelTrack, peakTrack, pitchTrack } from './tracks.js'
 import type { WavData } from './wav.js'
 
 const RATE = 48_000
@@ -56,5 +56,19 @@ describe('levelTrack', () => {
     expect(track[10]?.db).toBeCloseTo(20 * Math.log10(0.1 / Math.SQRT2), 0)
     expect(near(track, 0.31).db).toBe(Number.NEGATIVE_INFINITY)
     expect(near(track, 0.5).db).toBeCloseTo(track[10]?.db as number, 0)
+  })
+})
+
+describe('peakTrack (#91: a click is one frame far above its neighbours)', () => {
+  it('gives each 2 ms frame’s loudest sample, centred in time', () => {
+    const sampleRate = 48000
+    const frames = sampleRate / 10
+    const samples = new Float32Array(frames).fill(0.1)
+    samples[Math.round(sampleRate * 0.05)] = 0.9
+    const track = peakTrack({ sampleRate, channels: 1, frames, samples })
+    expect(track).toHaveLength(50)
+    const spike = track.find((point) => point.peak > 0.5)
+    expect(spike?.t).toBeCloseTo(0.051, 2)
+    expect(track.filter((point) => point.peak > 0.5)).toHaveLength(1)
   })
 })

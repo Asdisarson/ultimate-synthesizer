@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest'
-import { ENGINES_GROUP, engineGroupIds } from '../server/layout.js'
+import { ENGINE_IDS } from '../engines/catalog.js'
+import { DEFAULT_MASTER_SECTION } from '../engines/mix/master.js'
+import { engineBusFor, MAX_LOGINS, returnBusFor } from '../server/allocators.js'
+import {
+  BOOT_INPUT_CHANNELS,
+  ENGINES_GROUP,
+  engineGroupIds,
+  MODULATION_GROUP,
+  RETURNS_GROUP,
+  STRIPS_GROUP,
+  stripNodeIds,
+} from '../server/layout.js'
 import { buildBootstrap, buildDeviceBlock, buildSclangConf } from './bootstrap.js'
 import { EVAL_REPLY_STATUS, escapeScString } from './eval-protocol.js'
 
@@ -13,6 +24,13 @@ function sclangFunction(code: string, name: string): string {
     else if (code[i] === '}' && --depth === 0) return code.slice(start, i + 1)
   }
   throw new Error(`${name} is unterminated`)
+}
+
+/** A SynthDef's source in the generated sclang, from `SynthDef("name"` to its `}).add;`. */
+function defOf(code: string, name: string): string {
+  const start = code.indexOf(`SynthDef("${name}"`)
+  expect(start).toBeGreaterThan(-1)
+  return code.slice(start, code.indexOf('}).add;', start))
 }
 
 describe('buildBootstrap', () => {
@@ -136,8 +154,108 @@ describe('buildBootstrap', () => {
       .map((id) => `, ${id}, 1, ${ENGINES_GROUP}`)
       .join('')
     expect(sclangFunction(code, '~usynSpawnTree')).toContain(
-      `server.sendMsg('/g_new', ${ENGINES_GROUP}, 3, 1${children});`,
+      `server.sendMsg('/g_new', ${ENGINES_GROUP}, 3, 1${children}, ${STRIPS_GROUP}, 3, ${ENGINES_GROUP}, ${RETURNS_GROUP}, 3, ${STRIPS_GROUP}, ${MODULATION_GROUP}, 2, ${ENGINES_GROUP});`,
     )
+  })
+
+  it('routes each engine’s private bus to the mix through its channel strip node in the strips group, in rail order (#87, #88)', () => {
+    const tree = sclangFunction(code, '~usynSpawnTree')
+    const nodes = stripNodeIds()
+    ENGINE_IDS.forEach((_, i) => {
+      const bus = engineBusFor({ numOut: 2, numIn: BOOT_INPUT_CHANNELS }, i)
+      expect(tree).toContain(
+        `server.sendMsg('/s_new', "usyn-strip", ${nodes[i]}, 1, ${STRIPS_GROUP}, \\bus, ${bus}, \\on, 0, \\meterId, ${i});`,
+      )
+    })
+    const order = stripNodeIds().map((id) => tree.indexOf(`"usyn-strip", ${id},`))
+    expect(order).toEqual([...order].sort((a, b) => a - b))
+    // The strips exist, silent until the rack sends their state, before /usyn/master says the tree is built.
+    expect(Math.max(...order)).toBeLessThan(tree.indexOf('server.sync;'))
+    expect(tree.indexOf("server.sendMsg('/g_new'")).toBeLessThan(Math.min(...order))
+  })
+
+  it('a strip reads its engine bus and adds it to bus 0 with Out (summing the engines), never ReplaceOut (#87, #88)', () => {
+    const def = defOf(code, 'usyn-strip')
+    expect(def).toContain(
+      '|bus = 0, levelDb = 0, pan = 0, on = 1, sendReverb = 0, sendDelay = 0, meterId = 0|',
+    )
+    // Its meter (#96): the post-fader signal, its replyID the strip's meter id.
+    expect(def).toContain("SendPeakRMS.kr(sig, 20, 3, '/usyn/meter/strip', meterId)")
+    expect(def).toContain('In.ar(bus, 2)')
+    expect(def).toContain('Out.ar(0, sig)')
+    expect(def).not.toContain('ReplaceOut')
+    expect(code).not.toContain('usyn-pass')
+    expect(code.indexOf('SynthDef("usyn-strip"')).toBeLessThan(
+      code.indexOf('~usynSpawnTree.value;'),
+    )
+  })
+
+  it('a strip balances (unity at the centre, the far side fading out) and scales by its level and on, both lagged (#88)', () => {
+    const def = defOf(code, 'usyn-strip')
+    expect(def).toContain('var balance = pan.lag(0.02);')
+    expect(def).toContain('[(1 - balance).min(1), (1 + balance).min(1)]')
+    expect(def).toContain('(levelDb.dbamp * on).lag(0.02)')
+  })
+
+  it('a strip sends post-fader to the reverb and delay return buses, stereo on any output (#91)', () => {
+    const def = defOf(code, 'usyn-strip')
+    const layout = { numOut: 2, numIn: BOOT_INPUT_CHANNELS }
+    const reverb = returnBusFor(layout, ENGINE_IDS.length, 0)
+    const delay = returnBusFor(layout, ENGINE_IDS.length, 1)
+    expect(reverb).toBe(271)
+    expect(def).toContain(`Out.ar(${reverb}, sig * sendReverb.lag(0.02));`)
+    expect(def).toContain(`Out.ar(${delay}, sig * sendDelay.lag(0.02));`)
+    expect(def.indexOf('sendReverb.lag')).toBeLessThan(def.indexOf('Out.ar(0, sig)'))
+  })
+
+  it('on a mono output, a strip sums to bus 0 and never writes bus 1 (sclang’s first private bus) (#87 review)', () => {
+    const mono = buildBootstrap({
+      nodePort: 50123,
+      scsynthPort: 57117,
+      numOutputChannels: 1,
+      token: 't',
+      evalFilePath: '/tmp/e.scd',
+      restrictedDir: '/tmp/a',
+      ugenPluginsDir: '/Applications/SuperCollider.app/Contents/Resources/plugins',
+      outputDevice: null,
+    })
+    expect(defOf(mono, 'usyn-strip')).toContain('Out.ar(0, Mix(sig))')
+  })
+
+  it('the master section runs EQ, compressor, volume, limiter, then meters and replaces bus 0 (#89)', () => {
+    const def = defOf(code, 'usyn-master')
+    const order = [
+      'In.ar(0, numOut)',
+      'BLowShelf.ar(',
+      'BPeakEQ.ar(',
+      'BHiShelf.ar(',
+      'Compander.ar(',
+      'volumeDb.dbamp',
+      'Limiter.ar(sig, 0.99)',
+      "SendPeakRMS.kr(sig, 20, 3, '/usyn/meter')",
+      'ReplaceOut.ar(0, sig)',
+    ].map((part) => def.indexOf(part))
+    expect(order.every((at) => at > -1)).toBe(true)
+    expect(order).toEqual([...order].sort((a, b) => a - b))
+  })
+
+  it('every master section setting is a control of the master node, at its transparent default (#89)', () => {
+    const def = defOf(code, 'usyn-master')
+    const head = def.slice(def.indexOf('|'), def.indexOf('|', def.indexOf('|') + 1) + 1)
+    expect(head).toContain('volumeDb = 0')
+    for (const [key, value] of Object.entries(DEFAULT_MASTER_SECTION)) {
+      expect(head).toContain(`${key} = ${value}`)
+    }
+  })
+
+  it('the compressor is stereo-linked: one gain from the louder channel (#89)', () => {
+    const def = defOf(code, 'usyn-master')
+    expect(def).toContain('sig.abs.reduce(\\max)')
+  })
+
+  it('boots with the input and login counts Node derives its bus range from (#87)', () => {
+    expect(code).toContain(`opts.numInputBusChannels = ${BOOT_INPUT_CHANNELS};`)
+    expect(code).toContain(`opts.maxLogins = ${MAX_LOGINS};`)
   })
 
   it('reports the tree only after scsynth has it: groups, master at the root tail, sync, /usyn/master', () => {

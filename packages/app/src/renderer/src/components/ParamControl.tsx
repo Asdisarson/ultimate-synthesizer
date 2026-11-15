@@ -3,14 +3,18 @@
  * switch for a toggle, a segmented control for a choice — each over its label
  * and formatted value. Every control reports through `onChange`: a knob drag
  * as `held` until `onRelease`, everything else (a click, a key, the wheel) as
- * a one-off.
+ * a one-off. A knob also shows its MIDI learn state (#93): a badge with the
+ * controller that moves it, a pulse while it waits for one, and a right-click
+ * menu to learn or unlearn.
  */
 import type { ParamDef } from '@usyn/sc-core/engines'
-import { type CSSProperties, useId } from 'react'
+import { type CSSProperties, type MouseEvent, useCallback, useId, useState } from 'react'
+import { ccLabel, type KnobLearn, UNLEARNED } from '../lib/midi-learn-view.js'
 import { cellsFor } from '../lib/panel-layout.js'
 import { formatParamValue } from '../lib/param-display.js'
 import { Knob } from './Knob.js'
 import type { KnobFaceProps } from './KnobFace.js'
+import { KnobMenu, type KnobMenuActions } from './KnobMenu.js'
 import { Switch } from './Switch.js'
 
 export interface ParamControlProps {
@@ -20,19 +24,40 @@ export interface ParamControlProps {
   readonly onChange: (value: number, held: boolean) => void
   readonly onRelease: () => void
   readonly mod?: KnobFaceProps['mod']
+  /** The knob's MIDI learn state and what its menu does (#93); a switch or a choice has none. */
+  readonly learn?: KnobLearn
+  readonly learnActions?: KnobMenuActions
 }
 
-export function ParamControl({ param, value, onChange, onRelease, mod }: ParamControlProps) {
+export function ParamControl({
+  param,
+  value,
+  onChange,
+  onRelease,
+  mod,
+  learn = UNLEARNED,
+  learnActions,
+}: ParamControlProps) {
   const labelId = useId()
   const text = formatParamValue(param, value)
   const isKnob = param.kind === 'continuous' || param.kind === 'int'
+  const [menu, setMenu] = useState(false)
+  const closeMenu = useCallback(() => setMenu(false), [])
+  const onContextMenu = (event: MouseEvent) => {
+    event.preventDefault()
+    setMenu(true)
+  }
+  const hint = param.scope === 'noteOn' ? `${param.label} applies from the next note` : null
+  const midi = learn.mapped ? ccLabel(learn.mapped) : null
   return (
     <div
       className="param"
       data-kind={param.kind}
       data-param={param.id}
+      data-midi={midi ?? undefined}
+      data-learning={learn.learning || undefined}
       style={{ '--cells': cellsFor(param) } as CSSProperties}
-      title={param.scope === 'noteOn' ? `${param.label} applies from the next note` : undefined}
+      title={[hint, midi && `${midi} moves it`].filter(Boolean).join('. ') || undefined}
     >
       <div className="param-control">
         {isKnob ? (
@@ -44,6 +69,7 @@ export function ParamControl({ param, value, onChange, onRelease, mod }: ParamCo
             onChange={onChange}
             onRelease={onRelease}
             mod={mod}
+            onContextMenu={learnActions && onContextMenu}
           />
         ) : param.kind === 'toggle' ? (
           <Switch
@@ -53,6 +79,14 @@ export function ParamControl({ param, value, onChange, onRelease, mod }: ParamCo
           />
         ) : (
           <Segmented param={param} value={value} labelledBy={labelId} onChange={onChange} />
+        )}
+        {learn.mapped && (
+          <span className="knob-midi" aria-hidden="true">
+            {learn.mapped.controller}
+          </span>
+        )}
+        {menu && learnActions && (
+          <KnobMenu learn={learn} actions={learnActions} onClose={closeMenu} />
         )}
       </div>
       <span className="param-label" id={labelId}>

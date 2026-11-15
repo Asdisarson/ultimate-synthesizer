@@ -11,6 +11,8 @@ import {
 } from '@usyn/sc-core/engines'
 import {
   evalParamsSchema,
+  mixParamsSchema,
+  modParamsSchema,
   performParamsSchema,
   postLogParamsSchema,
   recordParamsSchema,
@@ -58,6 +60,8 @@ export interface IpcHost
     | 'stopArp'
     | 'perform'
     | 'setPerform'
+    | 'mix'
+    | 'mod'
     | 'tapClock'
     | 'audioOutputs'
     | 'useDefaultOutputOnce'
@@ -225,6 +229,9 @@ export function registerIpc(
     const { action: _set, ...set } = request
     return host.setPerform(set)
   })
+  // The mix and the modulation (#95): the WS methods' schemas, checked whole; the rack checks again.
+  ipcMain.handle('sc:mix', (_event, params: unknown) => host.mix(mixParamsSchema.parse(params)))
+  ipcMain.handle('sc:mod', (_event, params: unknown) => host.mod(modParamsSchema.parse(params)))
   ipcMain.handle('sc:tapClock', () => host.tapClock())
   // The audio output (#65): none takes an argument from the renderer.
   ipcMain.handle('sc:listAudioOutputs', () => host.audioOutputs())

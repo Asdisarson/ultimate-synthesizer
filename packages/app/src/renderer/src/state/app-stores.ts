@@ -11,9 +11,16 @@
  *   midi        Web MIDI: its status and the connected inputs (the MIDI indicator)
  *   midiHeld    the notes MIDI holds down now (the strip lights them at once)
  *   layout      what the user's keyboard layout types on each typing key (strip labels)
+ *   view        what the panel area shows: the engine panel, or the mixer and its tab (#96)
  */
 import type { MeterFrame } from '@usyn/sc-core'
-import type { ClockState } from '@usyn/sc-core/engines'
+import {
+  type ClockState,
+  type EngineCommandInput,
+  type MixSet,
+  type ModSet,
+  mappingFor,
+} from '@usyn/sc-core/engines'
 import { type KeyboardLayout, readLayout } from '../input/keyboard-layout.js'
 import type { MidiStatus, WebMidiSinks } from '../input/use-web-midi.js'
 import type { MidiDevice } from '../input/web-midi.js'
@@ -27,14 +34,42 @@ import {
 } from './input.js'
 import type { InstrumentState } from './instrument.js'
 import { createMirrorStores, storesTarget } from './mirror.js'
+import { createMixEditor, type MixOverrides } from './mix-editor.js'
 import { createParamEditor } from './param-editor.js'
 import { shareEqual } from './share.js'
 import { createStore, useStore } from './store.js'
 import { syncWithMain } from './sync.js'
+import { createViewActions, INITIAL_VIEW_STATE, type ViewState } from './view.js'
 
 export const mirror = createMirrorStores()
 export const inputStore = createStore<InputState>(INITIAL_INPUT_STATE)
 export const inputActions = createInputActions(inputStore, usyn)
+
+/** The engine panel or the mixer (#96): the window's own, never main's. */
+export const viewStore = createStore<ViewState>(INITIAL_VIEW_STATE)
+export const viewActions = createViewActions(viewStore)
+
+/** Mixer knob and fader edits: shown at once, one `mix` and one `mod` set per frame at most (#96). */
+export const mixEditor = createMixEditor(mirror.instrument, {
+  mix: (set: MixSet) => usyn.mix(set),
+  mod: (set: ModSet) => usyn.mod(set),
+})
+
+/** A change main refused or could not take: logged; the mixer keeps showing main's state. */
+function sent(what: string, promise: Promise<unknown>): void {
+  promise.catch((err: unknown) => {
+    console.error(`[usyn] could not set the ${what}: ${err instanceof Error ? err.message : err}`)
+  })
+}
+
+/** The mixer's one-off changes (a toggle, a pick, an assignment, a learn): fire and forget. */
+export const mixActions = {
+  mix: (set: Omit<MixSet, 'action'>): void => sent('mix', usyn.mix({ action: 'set', ...set })),
+  mod: (set: Omit<ModSet, 'action'>): void =>
+    sent('modulation', usyn.mod({ action: 'set', ...set })),
+  /** A MIDI learn command (#93): learn (null disarms), unlearn. */
+  learn: (cmd: EngineCommandInput): void => sent(`MIDI learn (${cmd.op})`, usyn.engine(cmd)),
+}
 
 /**
  * The notes musical typing holds, in pitch order: the strip lights them the
@@ -94,6 +129,12 @@ export const midiSinks: WebMidiSinks = {
     const shared = shareEqual(state.devices, devices)
     if (shared !== state.devices) midiStore.set({ ...state, devices: shared })
   },
+  // A controller crosses to main only for a knob that learned it, or while one waits (#93);
+  // before the snapshot, every one does (nothing is known yet).
+  ccWanted: (channel, controller) => {
+    const learn = mirror.instrument.getState().rack?.midiLearn
+    return !learn || learn.learning !== null || mappingFor(learn, channel, controller) !== undefined
+  },
   onActivity: () => {
     for (const listener of [...midiActivityListeners]) listener()
   },
@@ -123,6 +164,15 @@ export function useInstrument<T>(selector: (state: InstrumentState) => T): T {
 
 export function useInput<T>(selector: (state: InputState) => T): T {
   return useStore(inputStore, selector)
+}
+
+export function useView<T>(selector: (state: ViewState) => T): T {
+  return useStore(viewStore, selector)
+}
+
+/** The value the mixer shows for an edit key: the window's own while a drag holds it, else undefined. */
+export function useMixOverride(key: string): number | undefined {
+  return useStore(mixEditor.overrides, (overrides: MixOverrides) => overrides[key])
 }
 
 const itself = <T>(value: T): T => value

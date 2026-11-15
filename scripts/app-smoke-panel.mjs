@@ -56,7 +56,7 @@ export async function until(predicate, timeoutMs = TIMEOUT_MS) {
 }
 
 /** The center of an element, as a page expression's bounding box. */
-async function centerOf(app, element) {
+export async function centerOf(app, element) {
   return app.eval(`(() => {
     const box = ${element}?.getBoundingClientRect()
     return box ? { x: box.x + box.width / 2, y: box.y + box.height / 2 } : null

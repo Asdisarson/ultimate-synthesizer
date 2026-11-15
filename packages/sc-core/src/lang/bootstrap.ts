@@ -1,4 +1,22 @@
-import { ENGINES_GROUP, engineGroupIds } from '../server/layout.js'
+import { ENGINE_IDS } from '../engines/catalog.js'
+import { DEFAULT_MASTER_SECTION } from '../engines/mix/master.js'
+import { DELAY_RETURN, REVERB_RETURN } from '../engines/mix/returns.js'
+import {
+  ENGINE_BUS_CHANNELS,
+  engineBusFor,
+  MAX_LOGINS,
+  returnBusFor,
+} from '../server/allocators.js'
+import {
+  BOOT_INPUT_CHANNELS,
+  ENGINES_GROUP,
+  engineGroupIds,
+  MODULATION_GROUP,
+  RETURNS_GROUP,
+  STRIPS_GROUP,
+  stripNodeIds,
+} from '../server/layout.js'
+import { STRIP_METER_ADDRESS } from '../server/sc-server.js'
 import { EVAL_REPLY_STATUS, escapeScString } from './eval-protocol.js'
 
 /**
@@ -211,11 +229,34 @@ export function buildBootstrap(params: BootstrapParams): string {
     params.restrictedDir.endsWith('/') ? params.restrictedDir : `${params.restrictedDir}/`,
   )
   const ugenPluginsPath = escapeScString(ugenPluginsPathForSclang(params.ugenPluginsDir))
-  // One /g_new: the parent after group 1 (addAfter = 3), each engine group at its tail (1).
+  // One /g_new: the parent after group 1 (addAfter = 3), each engine group at
+  // its tail (1), the strips' and returns' groups after it (#87, #91), and the
+  // modulation group right before it (addBefore = 2, #92).
   const treeGroups = [
     `${ENGINES_GROUP}, 3, 1`,
     ...engineGroupIds().map((id) => `${id}, 1, ${ENGINES_GROUP}`),
+    `${STRIPS_GROUP}, 3, ${ENGINES_GROUP}`,
+    `${RETURNS_GROUP}, 3, ${STRIPS_GROUP}`,
+    `${MODULATION_GROUP}, 2, ${ENGINES_GROUP}`,
   ].join(', ')
+  // Each engine's channel strip, one node per engine at the strips' tail, in
+  // rail order, reading the bus Node sends as every voice's `out`. A strip
+  // starts silent (on 0): the rack sends every strip its state once the tree
+  // is built, so a muted one never sounds on a rebuilt tree (#88).
+  const layout = { numOut: numOutputChannels, numIn: BOOT_INPUT_CHANNELS }
+  const strips = stripNodeIds()
+    .map(
+      (id, i) =>
+        `  server.sendMsg('/s_new', "usyn-strip", ${id}, 1, ${STRIPS_GROUP}, \\bus, ${engineBusFor(layout, i)}, \\on, 0, \\meterId, ${i});`,
+    )
+    .join('\n')
+  const stripOut = numOutputChannels < ENGINE_BUS_CHANNELS ? 'Mix(sig)' : 'sig'
+  // The returns' buses (#91), constants of the strip def like numOut.
+  const reverbBus = returnBusFor(layout, ENGINE_IDS.length, REVERB_RETURN)
+  const delayBus = returnBusFor(layout, ENGINE_IDS.length, DELAY_RETURN)
+  const masterControls = Object.entries(DEFAULT_MASTER_SECTION)
+    .map(([name, value]) => `${name} = ${value}`)
+    .join(', ')
   return `(
 var nodeAddr = NetAddr("127.0.0.1", ${nodePort});
 var token = "${token}";
@@ -288,6 +329,7 @@ OSCdef(\\usynShutdown, { |msg|
   var era = CmdPeriod.era;
   var server = Server.default;
   server.sendMsg('/g_new', ${treeGroups});
+${strips}
   ~usynMaster = Synth.tail(RootNode(server), "usyn-master", [\\volumeDb, ~usynVolumeDb]);
   server.sync;
   nodeAddr.sendMsg('/usyn/master', token, ~usynMaster.nodeID, era);
@@ -295,8 +337,8 @@ OSCdef(\\usynShutdown, { |msg|
 
 opts = ServerOptions.new;
 opts.numOutputBusChannels = numOut;
-opts.numInputBusChannels = 0;
-opts.maxLogins = 4;
+opts.numInputBusChannels = ${BOOT_INPUT_CHANNELS};
+opts.maxLogins = ${MAX_LOGINS};
 // Additive's 32 partials outgrow the default 64 wire buffers; delay lines need RT memory (KB).
 opts.numWireBufs = 256;
 opts.memSize = 65536;
@@ -382,14 +424,48 @@ if(s.pid.notNil) { nodeAddr.sendMsg('/usyn/scsynthpid', token, s.pid) };
 
 s.doWhenBooted({
   if(s.pid.isNil) { ~usynBootFailed.value } { fork {
-    SynthDef("usyn-master", { |volumeDb = 0|
-      var sig = In.ar(0, numOut);
+    // The master section (#89): a 3-band EQ and a glue compressor, stereo-linked
+    // (one gain, from the louder channel), then the volume and the limiter. The
+    // meter reads after all of it: what is heard and recorded. Every setting
+    // starts transparent (flat EQ, ratio 1); Node sends the rest on each tree.
+    SynthDef("usyn-master", { |volumeDb = 0, ${masterControls}|
+      var sig = In.ar(0, numOut).asArray;
+      // A corner never nears Nyquist, whatever rate the device runs at.
+      var maxHz = SampleRate.ir * 0.45;
+      sig = BLowShelf.ar(sig, lowHz.lag(0.05).min(maxHz), 1, lowDb.lag(0.05));
+      sig = BPeakEQ.ar(sig, midHz.lag(0.05).min(maxHz), 1, midDb.lag(0.05));
+      sig = BHiShelf.ar(sig, highHz.lag(0.05).min(maxHz), 1, highDb.lag(0.05));
+      sig = Compander.ar(sig, sig.abs.reduce(\\max), compThresholdDb.lag(0.05).dbamp, 1,
+        compRatio.lag(0.05).reciprocal, compAttackMs * 0.001, compReleaseMs * 0.001)
+        * compMakeupDb.lag(0.05).dbamp;
       sig = sig * volumeDb.dbamp;
       // Speaker/ear protection. Ceiling 0.99 sits below the analyzer's clip
       // threshold, so master-path recordings never report clipped — by design.
       sig = Limiter.ar(sig, 0.99);
       SendPeakRMS.kr(sig, 20, 3, '/usyn/meter');
       ReplaceOut.ar(0, sig);
+    }).add;
+    // A channel strip (#87, #88): an engine's private bus into the mix. Out,
+    // not ReplaceOut, so the engines sum on bus 0. It runs after every voice
+    // (STRIPS after ENGINES), so the voices' OffsetOut onsets reach the mix
+    // sample-exact. An unwritten bus reads as silence: In.ar zeroes data from
+    // the previous block. Pan is a balance: unity on both sides at the centre,
+    // the far side fading out. on is 0 for a muted strip (or one silenced by
+    // another's solo). Level, balance and on are lagged so a change never
+    // clicks. On a mono output it sums to bus 0: bus 1 is then sclang's first
+    // private bus, never the speakers.
+    // Its sends (#91) are post-fader: what the mix hears, times each send, onto
+    // that return's bus (Out sums the strips there), stereo whatever the output.
+    // Its meter (#96) reads the same post-fader signal, its replyID the strip's
+    // meter id (the engine's rail index), folded by Node into the master's frame.
+    SynthDef("usyn-strip", { |bus = 0, levelDb = 0, pan = 0, on = 1, sendReverb = 0, sendDelay = 0, meterId = 0|
+      var balance = pan.lag(0.02);
+      var sig = In.ar(bus, ${ENGINE_BUS_CHANNELS}) * [(1 - balance).min(1), (1 + balance).min(1)]
+        * (levelDb.dbamp * on).lag(0.02);
+      SendPeakRMS.kr(sig, 20, 3, '${STRIP_METER_ADDRESS}', meterId);
+      Out.ar(${reverbBus}, sig * sendReverb.lag(0.02));
+      Out.ar(${delayBus}, sig * sendDelay.lag(0.02));
+      Out.ar(0, ${stripOut});
     }).add;
     SynthDef("usyn-test-tone", { |freq = 440, amp = 0.2, gate = 1, pan = 0|
       var env = EnvGen.kr(Env.asr(0.01, 1, 0.3), gate, doneAction: 2);

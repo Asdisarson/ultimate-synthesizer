@@ -21,6 +21,12 @@ import {
   DEFAULT_CONTROL_PORT,
   evalParamsSchema,
   helloSchema,
+  type MixParams,
+  type MixState,
+  type ModParams,
+  type ModState,
+  mixParamsSchema,
+  modParamsSchema,
   type PerformSet,
   type PerformState,
   PROTOCOL_VERSION,
@@ -55,8 +61,15 @@ export interface ControlHost {
   clockStatus(): ClockStatus
   setClock(patch: ClockSettingsPatch): ClockState
   tapClock(): ClockState
+  /** The mix request (#95), checked here; the host's rack checks it whole again. */
+  mix(request: MixParams): MixState
+  /** The modulation request (#95), likewise. */
+  mod(request: ModParams): ModState
   on(event: 'event', listener: (event: IpcEvent) => void): unknown
 }
+
+/** The engine ops only the window may send: MIDI learn and the controllers it reads (#93, 75.8). */
+const HARDWARE_ONLY_OPS: ReadonlySet<string> = new Set(['cc', 'learn', 'unlearn'])
 
 /**
  * The host events WS clients receive. An allowlist, not a denylist: the 20 Hz
@@ -72,6 +85,9 @@ const BROADCAST_KINDS: ReadonlySet<IpcEvent['kind']> = new Set([
   // The active engine's performance block and transpose, on change (50.9). The
   // clock's beat events stay in the app (46.7): the MCP reads the clock on demand.
   'perform',
+  // The mix and the modulation, each on change (#95).
+  'mix',
+  'mod',
 ])
 
 /**
@@ -251,8 +267,17 @@ export class ControlServer {
         const { params: values } = setParamsParamsSchema.parse(params)
         return this.#setParams(host, values)
       }
-      case 'engine':
+      case 'engine': {
+        // MIDI learn belongs to the hardware (75.8): the window alone arms a knob,
+        // drops a mapping or feeds a controller in. Not over this channel.
+        const op = (params as { op?: unknown } | null | undefined)?.op
+        if (typeof op === 'string' && HARDWARE_ONLY_OPS.has(op)) {
+          throw new Error(
+            `engine op '${op}' is the window's alone (MIDI learn is not exposed here)`,
+          )
+        }
         return host.engine(params, 'mcp')
+      }
       case 'perform': {
         const request = performParamsSchema.parse(params)
         if (request.action === 'get') return host.perform(request.engine)
@@ -266,6 +291,10 @@ export class ControlServer {
         const { action: _set, ...patch } = request
         return clockStatus(host.setClock(patch))
       }
+      case 'mix':
+        return host.mix(mixParamsSchema.parse(params))
+      case 'mod':
+        return host.mod(modParamsSchema.parse(params))
       default:
         throw new Error(`unknown method ${method}`)
     }

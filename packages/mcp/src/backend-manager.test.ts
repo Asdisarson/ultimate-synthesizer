@@ -792,6 +792,14 @@ describe('BackendManager perform and clock in app mode (#58)', () => {
         received.push({ method: frame.method, params: frame.params })
         return { bpm: 99, source: 'internal', locked: true, running: true, sync: 'internal' }
       },
+      mix: (frame) => {
+        received.push({ method: frame.method, params: frame.params })
+        return { strips: { fm: { levelDb: -6 } } }
+      },
+      mod: (frame) => {
+        received.push({ method: frame.method, params: frame.params })
+        return { macros: [0.5] }
+      },
     })
     try {
       await writeLockfile(runDir, lockfileFor(app.port))
@@ -801,9 +809,14 @@ describe('BackendManager perform and clock in app mode (#58)', () => {
       const set = { action: 'set', engine: 'fm', transpose: 3 } as const
       expect((await backend.perform(set)).transpose).toBe(3)
       expect((await backend.clock({ action: 'tap' })).bpm).toBe(99)
+      const mixSet = { action: 'set', strips: { fm: { levelDb: -6 } } } as const
+      expect((await backend.mix(mixSet)).strips.fm.levelDb).toBe(-6)
+      expect((await backend.mod({ action: 'get' })).macros[0]).toBe(0.5)
       expect(received).toEqual([
         { method: 'perform', params: set },
         { method: 'clock', params: { action: 'tap' } },
+        { method: 'mix', params: mixSet },
+        { method: 'mod', params: { action: 'get' } },
       ])
       expect(ScSession.create).not.toHaveBeenCalled()
       await manager.dispose()

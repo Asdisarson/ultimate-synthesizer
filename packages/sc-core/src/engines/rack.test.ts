@@ -4,12 +4,25 @@ import type { OscMessage } from '../osc/types.js'
 import { ARP_START_LEAD_MS } from '../perform/arp.js'
 import { type ClockTimers, PerformanceClock } from '../perform/clock.js'
 import { MAX_SCHEDULED_BUNDLES } from '../perform/scheduler.js'
-import { BufnumAllocator, MonotonicAllocator } from '../server/allocators.js'
-import { ENGINES_GROUP } from '../server/layout.js'
+import { BufnumAllocator, engineBusFor, MonotonicAllocator } from '../server/allocators.js'
+import {
+  createSessionBuses,
+  ENGINES_GROUP,
+  MODULATION_GROUP,
+  RETURNS_GROUP,
+  STRIPS_GROUP,
+  stripNodeId,
+  stripNodeIds,
+} from '../server/layout.js'
 import { type BufferInfo, nSetMessage, sNewMessage } from '../server/sc-server.js'
 import type { RecordingResult, RecordOptions, ScSessionEvents, SessionState } from '../session.js'
 import { TypedEmitter } from '../util/typed-emitter.js'
 import { defaultParams, ENGINE_IDS, type EngineId, getEngine } from './catalog.js'
+import { DEFAULT_MASTER_SECTION, type MasterPatch, type MasterSection } from './mix/master.js'
+import { DEFAULT_MIDI_LEARN } from './mix/midi-learn.js'
+import { DEFAULT_MODULATION } from './mix/modulation.js'
+import { DEFAULT_RETURNS } from './mix/returns.js'
+import { DEFAULT_STRIP, defaultStrips, stripControls } from './mix/strip.js'
 import { DEFAULT_ARP_SETTINGS } from './perform/arp.js'
 import {
   ARP_SOURCE,
@@ -43,11 +56,23 @@ type Sent =
       readonly params: Record<string, number>
     }
   | { readonly op: '/n_set'; readonly nodeId: number; readonly params: Record<string, number> }
+  | { readonly op: '/n_free'; readonly nodeId: number }
+
+const MOD_DEFS = new Set(['usyn-lfo', 'usyn-follower', 'usyn-macro', 'usyn-assign'])
 
 class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   state: SessionState = 'idle'
   synthDefFailures: readonly SynthDefFailure[] = []
   readonly sent: Sent[] = []
+  /** The `/n_set`s to channel strip nodes (#88), apart: every generation sends all seven. */
+  readonly stripSent: Sent[] = []
+  /** The returns' (#91) and the modulation's (#92) traffic, apart: every generation spawns them. */
+  readonly returnSent: Sent[] = []
+  readonly modSent: Sent[] = []
+  readonly #modNodes = new Set<number>()
+  readonly returnBundles: { timetag: bigint; messages: readonly OscMessage[] }[] = []
+  readonly modBundles: { timetag: bigint; messages: readonly OscMessage[] }[] = []
+  readonly #returnNodes = new Set<number>()
   readonly recordings: RecordOptions[] = []
 
   sNew(
@@ -58,12 +83,36 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
     params: Record<string, number> = {},
   ): void {
     this.#assertReady()
-    this.sent.push({ op: '/s_new', def, nodeId, addAction, target, params: { ...params } })
+    const to = def.startsWith('usyn-return-')
+      ? this.returnSent
+      : MOD_DEFS.has(def)
+        ? this.modSent
+        : this.sent
+    if (to === this.returnSent) this.#returnNodes.add(nodeId)
+    if (to === this.modSent) this.#modNodes.add(nodeId)
+    to.push({ op: '/s_new', def, nodeId, addAction, target, params: { ...params } })
   }
 
   nSet(nodeId: number, params: Record<string, number>): void {
     this.#assertReady()
-    this.sent.push({ op: '/n_set', nodeId, params: { ...params } })
+    const to = stripNodeIds().includes(nodeId)
+      ? this.stripSent
+      : this.#returnNodes.has(nodeId)
+        ? this.returnSent
+        : this.#modNodes.has(nodeId)
+          ? this.modSent
+          : this.sent
+    to.push({ op: '/n_set', nodeId, params: { ...params } })
+  }
+
+  nFree(nodeId: number): void {
+    this.#assertReady()
+    const to = this.#returnNodes.has(nodeId)
+      ? this.returnSent
+      : this.#modNodes.has(nodeId)
+        ? this.modSent
+        : this.sent
+    to.push({ op: '/n_free', nodeId })
   }
 
   /** Every bundle sent, in order (one datagram each). */
@@ -75,7 +124,18 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   sendBundle(timetag: bigint, messages: readonly OscMessage[]): number {
     this.#assertReady()
     if (this.bundleError) throw this.bundleError
-    this.bundles.push({ timetag, messages })
+    const returns = messages.every(
+      (m) => m.address === '/n_free' && this.#returnNodes.has(m.args[0] as number),
+    )
+    const mod = messages.every(
+      (m) =>
+        m.address === '/n_map' ||
+        (m.address === '/n_free' && this.#modNodes.has(m.args[0] as number)),
+    )
+    ;(returns ? this.returnBundles : mod ? this.modBundles : this.bundles).push({
+      timetag,
+      messages,
+    })
     return 1
   }
 
@@ -83,6 +143,10 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   readonly buffers: OscMessage[] = []
   /** The session's bufnums for its scsynth: a fresh set for each new scsynth, as the session keeps them. */
   bufnums = new BufnumAllocator()
+  /** The session's buses for its scsynth (stereo out): engine buses 257, 259, … */
+  buses = createSessionBuses(2)
+  /** Insert node ids for this scsynth (#90); from 5000 so expectations stay readable. */
+  effectNodeIds = new MonotonicAllocator(5000, 5999)
 
   async bufferCommand(msg: OscMessage): Promise<void> {
     this.#assertReady()
@@ -110,7 +174,11 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   }
 
   setState(state: SessionState): void {
-    if (state === 'ready' && this.state !== 'ready') this.bufnums = new BufnumAllocator()
+    if (state === 'ready' && this.state !== 'ready') {
+      this.bufnums = new BufnumAllocator()
+      this.buses = createSessionBuses(2)
+      this.effectNodeIds = new MonotonicAllocator(5000, 5999)
+    }
     this.state = state
     this.emit('state', state)
   }
@@ -120,7 +188,31 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
     this.emit('nodeEnd', nodeId)
   }
 
+  /** What `/g_queryTree` finds in a group: the test puts strays here. */
+  readonly tree = new Map<number, { node: number; def: string }[]>()
+  /** Every group the rack asked for, in order. */
+  readonly treeQueries: number[] = []
+  treeError: Error | null = null
+
+  async synthsIn(group: number): Promise<readonly { node: number; def: string }[]> {
+    this.treeQueries.push(group)
+    if (this.treeError) throw this.treeError
+    return this.tree.get(group) ?? []
+  }
+
+  /** The tree's `usyn-master` (a CmdPeriod's rebuilt tree has a new one). */
+  masterNodeId: number | null = 1000
+
+  /** Every master section patch the rack sent (#89, #95), in order. */
+  readonly masterSections: MasterPatch[] = []
+
+  setMasterSection(patch: MasterPatch): MasterSection {
+    this.masterSections.push({ ...patch })
+    return { ...DEFAULT_MASTER_SECTION, ...patch }
+  }
+
   master(nodeId = 1000): void {
+    this.masterNodeId = nodeId
     this.emit('master', nodeId)
   }
 
@@ -280,6 +372,7 @@ describe('EngineRack: attach', () => {
           glideFrom: 0,
           bend: 0,
           mod: 0,
+          out: 257, // the engine's private bus (#87)
         },
       },
     ])
@@ -480,6 +573,30 @@ describe('EngineRack: notes', () => {
     const params = port.spawns()[0]?.params ?? {}
     expect(params).toMatchObject({ ...defaultParams(getEngine('fm')), index: 7 })
     expect(params).not.toHaveProperty('cutoff')
+  })
+
+  it('sends every voice to its engine’s private bus, never bus 0 (#87)', () => {
+    const { rack, port } = playing({ synthDefs: ['usyn-subtractive', 'usyn-fm'] })
+    rack.noteOn(60, 100, 'kbd')
+    rack.select('fm')
+    rack.noteOn(62, 100, 'kbd')
+    const outs = port.spawns().map((s) => s.params.out)
+    const layout = { numOut: 2, numIn: 0 }
+    expect(outs).toEqual([
+      engineBusFor(layout, ENGINE_IDS.indexOf('subtractive')),
+      engineBusFor(layout, ENGINE_IDS.indexOf('fm')),
+    ])
+    expect(outs[0]).toBe(257) // the stereo app's first Node bus, after sclang's 2–256
+  })
+
+  it('sets out last: no param, voice control or retune can move a voice off its bus (#87)', () => {
+    const { rack, port } = playing({ synthDefs: ['usyn-subtractive'] })
+    expect(() => rack.setParams({ out: 0 })).toThrow()
+    rack.noteOn(60, 100, 'kbd')
+    rack.mod(0.5)
+    rack.bend(0.2)
+    expect(port.spawns()[0]?.params.out).toBe(257)
+    for (const set of port.sets()) expect(set.params).not.toHaveProperty('out')
   })
 
   it('refuses a note on an engine whose SynthDef is not installed', () => {
@@ -2015,5 +2132,705 @@ describe('EngineRack: the arp (#56)', () => {
     expect(rack.noteOn(60, 100, 'kbd')).toBeNull()
     expect(() => rack.noteOn(128, 100, 'kbd')).toThrow(/0–127/)
     expect(() => rack.noteOn(60, 0, 'kbd')).toThrow(/1–127/)
+  })
+})
+
+describe('EngineRack: channel strips (#88)', () => {
+  const stripSets = (port: FakePort) => port.stripSent
+
+  it('starts every strip at its default, in its state and snapshot', () => {
+    const rack = makeRack()
+    expect(rack.strips()).toEqual(defaultStrips())
+    expect(rack.snapshot().strips).toEqual(defaultStrips())
+  })
+
+  it('sends a strip change to that strip node at once, as its level, pan and on', () => {
+    const { rack, port } = playing()
+    port.stripSent.length = 0
+    expect(rack.setStrip('fm', { levelDb: -6, pan: -1 })).toEqual({
+      ...DEFAULT_STRIP,
+      levelDb: -6,
+      pan: -1,
+    })
+    expect(stripSets(port)).toEqual([
+      {
+        op: '/n_set',
+        nodeId: stripNodeId('fm'),
+        params: { levelDb: -6, pan: -1, on: 1, sendReverb: 0, sendDelay: 0 },
+      },
+    ])
+    expect(rack.strips().fm).toEqual({ ...DEFAULT_STRIP, levelDb: -6, pan: -1 })
+  })
+
+  it('a solo reaches every other strip, and lifting it turns them back on', () => {
+    const { rack, port } = playing()
+    port.stripSent.length = 0
+    rack.setStrip('fm', { solo: true })
+    const silenced = stripSets(port)
+    expect(silenced.map((sent) => sent.nodeId).sort()).toEqual(
+      stripNodeIds()
+        .filter((id) => id !== stripNodeId('fm'))
+        .sort(),
+    )
+    expect(silenced.every((sent) => sent.params.on === 0)).toBe(true)
+    port.stripSent.length = 0
+    rack.setStrip('fm', { solo: false })
+    expect(stripSets(port)).toHaveLength(ENGINE_IDS.length - 1)
+    expect(stripSets(port).every((sent) => sent.params.on === 1)).toBe(true)
+  })
+
+  it('sends nothing for a change that leaves every strip node as it was', () => {
+    const { rack, port } = playing()
+    rack.setStrip('fm', { mute: true })
+    port.stripSent.length = 0
+    rack.setStrip('subtractive', { solo: false })
+    rack.setStrip('fm', { mute: true })
+    expect(stripSets(port)).toEqual([])
+  })
+
+  /** Every strip node's full controls, as the rack sends them to a tree. */
+  const everyStrip = (strips = defaultStrips()) => {
+    const controls = stripControls(strips)
+    return ENGINE_IDS.map((engine) => ({
+      op: '/n_set',
+      nodeId: stripNodeId(engine),
+      params: { ...controls[engine] },
+    }))
+  }
+
+  it('sends every strip node its full controls when a generation starts (they spawn silent)', () => {
+    const rack = makeRack()
+    rack.setStrip('physical', { mute: true })
+    const port = new FakePort()
+    rack.attach(port)
+    expect(stripSets(port)).toEqual([])
+    port.setState('ready')
+    expect(stripSets(port)).toEqual(everyStrip(rack.strips()))
+    expect(stripSets(port).find((s) => s.nodeId === stripNodeId('physical'))?.params.on).toBe(0)
+  })
+
+  it('a rack attaching to a running tree overrides the strip state another rack left there', () => {
+    const { rack: first, port } = playing()
+    first.setStrip('fm', { mute: true })
+    first.dispose()
+    port.stripSent.length = 0
+    const second = makeRack()
+    second.attach(port)
+    expect(stripSets(port)).toEqual(everyStrip())
+    expect(stripSets(port).find((s) => s.nodeId === stripNodeId('fm'))?.params.on).toBe(1)
+  })
+
+  it('re-sends every strip after the tree is rebuilt (CmdPeriod)', () => {
+    const { rack, port } = playing()
+    rack.setStrip('fm', { levelDb: -12 })
+    port.stripSent.length = 0
+    port.master()
+    expect(stripSets(port)).toEqual(everyStrip(rack.strips()))
+  })
+
+  it('refuses an unknown engine or a bad patch and changes nothing', () => {
+    const { rack, port } = playing()
+    port.stripSent.length = 0
+    expect(() => rack.setStrip('nope' as EngineId, { mute: true })).toThrow()
+    expect(() => rack.setStrip('fm', { levelDb: 7 })).toThrow()
+    expect(() => rack.setStrip('fm', { out: 0 } as never)).toThrow()
+    expect(rack.strips()).toEqual(defaultStrips())
+    expect(stripSets(port)).toEqual([])
+  })
+
+  it('emits its state when a strip changes', () => {
+    vi.useFakeTimers()
+    try {
+      const rack = makeRack()
+      const states: RackState[] = []
+      rack.on('state', (state) => states.push(state))
+      rack.setStrip('fm', { pan: 0.5 })
+      vi.advanceTimersByTime(RACK_EVENT_WINDOW_MS)
+      expect(states.at(-1)?.strips.fm.pan).toBe(0.5)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('EngineRack: inserts (#90)', () => {
+  const insertSpawns = (port: FakePort) =>
+    port.spawns().filter((sent) => sent.def.startsWith('usyn-insert-'))
+
+  it('starts with every slot empty, in its state', () => {
+    const rack = makeRack()
+    expect(rack.inserts().fm).toEqual([null, null, null, null])
+    expect(rack.snapshot().inserts.fm).toEqual([null, null, null, null])
+  })
+
+  it('puts an insert before the engine’s strip node and shows it in its state', () => {
+    const { rack, port } = playing()
+    expect(rack.setInsert('fm', 0, { type: 'drive' })).toMatchObject({ type: 'drive' })
+    expect(insertSpawns(port)).toEqual([
+      expect.objectContaining({
+        def: 'usyn-insert-drive',
+        addAction: 2,
+        target: stripNodeId('fm'),
+      }),
+    ])
+    expect(rack.snapshot().inserts.fm[0]).toMatchObject({ type: 'drive', bypass: false })
+  })
+
+  it('rebuilds every chain on the tree a CmdPeriod rebuilt, but not twice on the boot’s own tree', () => {
+    const { rack, port } = playing()
+    rack.setInsert('fm', 0, { type: 'drive' })
+    rack.setInsert('fm', 1, { type: 'eq' })
+    port.sent.length = 0
+    port.master(1000) // the tree the generation started on
+    expect(insertSpawns(port)).toEqual([])
+    port.emit('cmdPeriod', 1)
+    port.master(1001)
+    expect(insertSpawns(port).map((sent) => sent.def)).toEqual([
+      'usyn-insert-eq',
+      'usyn-insert-drive',
+    ])
+  })
+
+  describe('a stray effect node on a rebuilt tree (#97)', () => {
+    const frees = (port: FakePort) =>
+      [...port.sent, ...port.returnSent, ...port.modSent]
+        .filter((sent) => sent.op === '/n_free')
+        .map((sent) => sent.nodeId)
+
+    it('an insert whose /s_new landed on the rebuilt tree before the rack heard of the CmdPeriod is freed', async () => {
+      const { rack, port } = playing()
+      rack.setInsert('fm', 0, { type: 'drive' })
+      const stray = insertSpawns(port).at(-1)?.nodeId as number
+      port.emit('cmdPeriod', 1)
+      port.sent.length = 0
+      // scsynth ran that /s_new after the rebuild: the node lives on the new tree.
+      port.tree.set(STRIPS_GROUP, [{ node: stray, def: 'usyn-insert-drive' }])
+      port.master(1001)
+      const respawned = insertSpawns(port).at(-1)?.nodeId as number
+      // What the query really sees: the stray, then the insert the rack just spawned.
+      port.tree.get(STRIPS_GROUP)?.push({ node: respawned, def: 'usyn-insert-drive' })
+      await vi.waitFor(() => expect(frees(port)).toEqual([stray]))
+      expect(port.treeQueries).toEqual([MODULATION_GROUP, STRIPS_GROUP, RETURNS_GROUP])
+      expect(respawned).not.toBe(stray)
+    })
+
+    it('frees nothing on a clean rebuild: only nodes from before the CmdPeriod count as strays', async () => {
+      const { rack, port } = playing()
+      rack.setInsert('fm', 0, { type: 'drive' })
+      port.emit('cmdPeriod', 1)
+      port.sent.length = 0
+      port.master(1001)
+      const respawned = insertSpawns(port).at(-1)?.nodeId as number
+      // Strip nodes (constant ids) and the new insert are all the tree holds.
+      port.tree.set(STRIPS_GROUP, [
+        { node: respawned, def: 'usyn-insert-drive' },
+        { node: stripNodeIds()[0] as number, def: 'usyn-strip' },
+      ])
+      await vi.waitFor(() => expect(port.treeQueries).toHaveLength(3))
+      await Promise.resolve()
+      expect(frees(port)).toEqual([])
+    })
+
+    it('two CmdPeriods in a row: the second rebuilt tree is checked too, against the later bound', async () => {
+      const { rack, port } = playing()
+      rack.setInsert('fm', 0, { type: 'drive' })
+      port.emit('cmdPeriod', 1)
+      port.master(1001)
+      await vi.waitFor(() => expect(port.treeQueries).toHaveLength(3))
+      // Sent on the first rebuilt tree, then a second CmdPeriod it outlives.
+      rack.setInsert('fm', 1, { type: 'eq' })
+      const stray = insertSpawns(port).at(-1)?.nodeId as number
+      port.emit('cmdPeriod', 2)
+      port.sent.length = 0
+      port.tree.set(STRIPS_GROUP, [{ node: stray, def: 'usyn-insert-eq' }])
+      port.master(1002)
+      await vi.waitFor(() => expect(frees(port)).toEqual([stray]))
+      expect(port.treeQueries).toHaveLength(6)
+    })
+
+    it('an allocator with no id left does not throw out of the CmdPeriod, and the last bound still holds', async () => {
+      const { rack, port } = playing()
+      rack.setInsert('fm', 0, { type: 'drive' })
+      const stray = insertSpawns(port).at(-1)?.nodeId as number
+      port.emit('cmdPeriod', 1)
+      port.master(1001)
+      await vi.waitFor(() => expect(port.treeQueries).toHaveLength(3))
+      vi.spyOn(port.effectNodeIds, 'alloc').mockImplementationOnce(() => {
+        throw new Error('allocator exhausted (5000..5999)')
+      })
+      expect(() => port.emit('cmdPeriod', 2)).not.toThrow()
+      port.sent.length = 0
+      port.tree.set(STRIPS_GROUP, [{ node: stray, def: 'usyn-insert-drive' }])
+      port.master(1002)
+      await vi.waitFor(() => expect(frees(port)).toEqual([stray]))
+    })
+
+    it('asks nothing at boot, and a failed query frees nothing and breaks nothing', async () => {
+      const { rack, port } = playing()
+      port.master(1000)
+      expect(port.treeQueries).toEqual([])
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        port.treeError = new Error('no /g_queryTree.reply within 3000ms')
+        port.emit('cmdPeriod', 1)
+        port.master(1001)
+        await vi.waitFor(() => expect(error).toHaveBeenCalled())
+        expect(frees(port)).toEqual([])
+        rack.setInsert('fm', 0, { type: 'eq' })
+        expect(insertSpawns(port).at(-1)?.def).toBe('usyn-insert-eq')
+      } finally {
+        error.mockRestore()
+      }
+    })
+  })
+
+  it('an insert set between a CmdPeriod and the rebuilt tree waits for the tree', () => {
+    const { rack, port } = playing()
+    port.emit('cmdPeriod', 1)
+    rack.setInsert('fm', 0, { type: 'drive' })
+    expect(insertSpawns(port)).toEqual([])
+    port.master(1001)
+    expect(insertSpawns(port).map((sent) => sent.def)).toEqual(['usyn-insert-drive'])
+  })
+
+  it('a rack leaving a running tree fades its inserts out there and frees them after the fade', () => {
+    const { rack, port } = playing()
+    rack.setInsert('fm', 0, { type: 'drive' })
+    const node = insertSpawns(port)[0]?.nodeId as number
+    rack.detach()
+    expect(port.stripSent.length + port.sent.length).toBeGreaterThan(0)
+    expect(port.sets().at(-1)).toEqual({ op: '/n_set', nodeId: node, params: { bypass: 1 } })
+    expect(port.bundles.at(-1)?.messages).toEqual([{ address: '/n_free', args: [node] }])
+  })
+
+  it('moves and clears inserts, and refuses an unknown engine', () => {
+    const { rack } = playing()
+    rack.setInsert('fm', 0, { type: 'drive' })
+    rack.setInsert('fm', 1, { type: 'gate' })
+    rack.moveInsert('fm', 1, 0)
+    expect(rack.inserts().fm.map((slot) => slot?.type ?? null)).toEqual([
+      'gate',
+      'drive',
+      null,
+      null,
+    ])
+    rack.clearInsert('fm', 1)
+    expect(rack.inserts().fm.map((slot) => slot?.type ?? null)).toEqual(['gate', null, null, null])
+    expect(() => rack.setInsert('nope' as EngineId, 0, { type: 'drive' })).toThrow()
+  })
+})
+
+describe('EngineRack: returns (#91)', () => {
+  const returnSpawns = (port: FakePort) =>
+    port.returnSent.flatMap((sent) => (sent.op === '/s_new' ? [sent] : []))
+  const returnSets = (port: FakePort) =>
+    port.returnSent.flatMap((sent) => (sent.op === '/n_set' ? [sent] : []))
+
+  it('starts with the default returns in its state, and spawns both on a generation’s tree', () => {
+    const rack = makeRack()
+    expect(rack.returns()).toEqual(DEFAULT_RETURNS)
+    const port = readyPort()
+    rack.attach(port)
+    expect(returnSpawns(port).map((s) => [s.def, s.target])).toEqual([
+      ['usyn-return-freeverb', RETURNS_GROUP],
+      ['usyn-return-delay', RETURNS_GROUP],
+    ])
+    expect(rack.snapshot().returns).toEqual(DEFAULT_RETURNS)
+  })
+
+  it('the delay’s time follows the rack’s clock: 1/8 at the stored tempo, re-sent on a tempo change', () => {
+    const { rack, port } = playing()
+    const delay = returnSpawns(port).find((s) => s.def === 'usyn-return-delay')
+    expect(delay?.params.delayTime).toBeCloseTo(60 / rack.clock.bpm / 2)
+    port.returnSent.length = 0
+    ;(rack.clock as PerformanceClock).set({ bpm: 60 })
+    expect(returnSets(port).filter((s) => s.nodeId === delay?.nodeId)).toEqual([
+      { op: '/n_set', nodeId: delay?.nodeId, params: { delayTime: 0.5 } },
+    ])
+  })
+
+  it('setReverb and setDelay reach the nodes and the state; a bad patch throws', () => {
+    const { rack, port } = playing()
+    port.returnSent.length = 0
+    expect(rack.setDelay({ division: '1/4d', feedback: 0.6 })).toMatchObject({ division: '1/4d' })
+    expect(rack.setReverb({ type: 'gverb' }).type).toBe('gverb')
+    expect(returnSpawns(port).map((s) => s.def)).toEqual(['usyn-return-gverb'])
+    expect(() => rack.setDelay({ feedback: 2 })).toThrow()
+    expect(rack.snapshot().returns.delay.feedback).toBe(0.6)
+  })
+
+  it('rebuilds both returns on the tree a CmdPeriod rebuilt', () => {
+    const { rack, port } = playing()
+    port.returnSent.length = 0
+    port.emit('cmdPeriod', 1)
+    port.master(1001)
+    expect(returnSpawns(port).map((s) => s.def)).toEqual([
+      'usyn-return-freeverb',
+      'usyn-return-delay',
+    ])
+    rack.dispose()
+  })
+})
+
+describe('EngineRack: modulation (#92)', () => {
+  const modSpawns = (port: FakePort) => port.modSent.flatMap((s) => (s.op === '/s_new' ? [s] : []))
+  const CUTOFF = { kind: 'param', engine: 'subtractive', param: 'cutoff' } as const
+
+  it('starts with the default modulation and spawns its sources on a generation’s tree', () => {
+    const rack = makeRack()
+    expect(rack.modulation()).toEqual(DEFAULT_MODULATION)
+    const port = readyPort()
+    rack.attach(port)
+    expect(modSpawns(port)).toHaveLength(13)
+    expect(rack.snapshot().modulation).toEqual(DEFAULT_MODULATION)
+  })
+
+  it('a voice of an engine with a mapped param spawns in one bundle: its /s_new, then its /n_map', () => {
+    const { rack, port } = playing()
+    const a = rack.assign({ source: { kind: 'lfo', index: 0 }, target: CUTOFF, depth: 0.5 })
+    const bus = modSpawns(port).at(-1)?.params.bus
+    rack.noteOn(60, 100, 'kbd')
+    expect(port.spawns()).toEqual([]) // not a bare /s_new
+    const bundle = port.bundles.at(-1)
+    expect(bundle?.messages.map((m) => m.address)).toEqual(['/s_new', '/n_map'])
+    expect(bundle?.messages[1]?.args).toEqual([1000, 'cutoff', bus])
+    rack.unassign(a.id)
+    rack.noteOn(62, 100, 'kbd')
+    expect(port.spawns()).toHaveLength(1) // unmapped again: a bare /s_new
+  })
+
+  it('a scheduled voice carries its /n_map in the same timetagged bundle', () => {
+    const { rack, port } = playing()
+    rack.assign({ source: { kind: 'macro', index: 0 }, target: CUTOFF, depth: 1 })
+    rack.scheduleNoteOn('subtractive', 60, 100, 'arp', 5_000)
+    const bundle = port.bundles.at(-1)
+    expect(bundle?.messages.map((m) => m.address)).toEqual(['/s_new', '/n_map'])
+  })
+
+  it('a knob on a mapped param never retunes the group for it, and moves the assignment’s base', () => {
+    vi.useFakeTimers()
+    try {
+      const { rack, port } = playing()
+      rack.assign({ source: { kind: 'lfo', index: 0 }, target: CUTOFF, depth: 0.5 })
+      const assignNode = modSpawns(port).at(-1)?.nodeId
+      port.sent.length = 0
+      port.modSent.length = 0
+      rack.setParams({ cutoff: 900, res: 0.4 })
+      vi.advanceTimersByTime(50)
+      expect(port.sets()).toEqual([
+        { op: '/n_set', nodeId: ENGINES_GROUP + 1, params: { res: 0.4 } },
+      ])
+      expect(port.modSent).toContainEqual({
+        op: '/n_set',
+        nodeId: assignNode,
+        params: { base: 900 },
+      })
+      expect(rack.snapshot().params.subtractive.cutoff).toBe(900)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a mapped strip control is left out of the strip’s /n_set, and its knob moves the base', () => {
+    const { rack, port } = playing()
+    rack.assign({
+      source: { kind: 'lfo', index: 1 },
+      target: { kind: 'strip', engine: 'fm', control: 'pan' },
+      depth: 1,
+    })
+    const assignNode = modSpawns(port).at(-1)?.nodeId
+    port.stripSent.length = 0
+    port.modSent.length = 0
+    rack.setStrip('fm', { pan: 0.5, levelDb: -3 })
+    expect(port.stripSent).toEqual([
+      {
+        op: '/n_set',
+        nodeId: stripNodeId('fm'),
+        params: { levelDb: -3, on: 1, sendReverb: 0, sendDelay: 0 },
+      },
+    ])
+    expect(port.modSent).toContainEqual({ op: '/n_set', nodeId: assignNode, params: { base: 0.5 } })
+  })
+
+  it('rebuilds the sources, assignments and maps on the tree a CmdPeriod rebuilt', () => {
+    const { rack, port } = playing()
+    rack.assign({
+      source: { kind: 'follower' },
+      target: { kind: 'strip', engine: 'fm', control: 'levelDb' },
+      depth: -0.5,
+    })
+    port.modSent.length = 0
+    port.modBundles.length = 0
+    port.emit('cmdPeriod', 1)
+    port.master(1001)
+    expect(modSpawns(port)).toHaveLength(14)
+    expect(port.modBundles.at(-1)?.messages[0]?.address).toBe('/n_map')
+    rack.dispose()
+  })
+
+  it('synced LFOs follow the rack’s clock; a tempo change re-rates them but only a moved grid restarts them', () => {
+    const { rack, port } = playing()
+    rack.setLfo(0, { sync: '1/4' })
+    const lfo = modSpawns(port)[0]?.nodeId
+    port.modSent.length = 0
+    port.modBundles.length = 0
+    ;(rack.clock as PerformanceClock).set({ bpm: 60 })
+    expect(port.modSent).toContainEqual({ op: '/n_set', nodeId: lfo, params: { rateHz: 1 } })
+    // The sync itself asked for a restart; the tempo change alone would not have.
+    port.modBundles.length = 0
+    const beats = port.modBundles.length
+    ;(rack.clock as PerformanceClock).anchor(rack.clock.now())
+    expect(rack.modulation().lfos[0]?.sync).toBe('1/4')
+    expect(port.modBundles.length).toBe(beats) // the restart waits for the next beat
+    expect(() => rack.setMacro(9, 0)).toThrow()
+    expect(rack.setMacro(3, 0.25)).toBe(0.25)
+    expect(rack.modulation().macros[3]).toBe(0.25)
+  })
+
+  it('a tempo change beats after the last clock change restarts no synced LFO; a second re-anchor does', () => {
+    // The clock's time and timers, driven by hand.
+    let now = 1_000_000
+    const timers = new Map<number, { at: number; fn: () => void }>()
+    let handle = 0
+    const clock = new PerformanceClock({
+      now: () => now,
+      timers: {
+        setTimeout: (fn, ms) => {
+          timers.set(++handle, { at: now + Math.max(0, ms), fn })
+          return handle
+        },
+        clearTimeout: (id) => {
+          timers.delete(id as number)
+        },
+      },
+    })
+    const advance = (ms: number) => {
+      const to = now + ms
+      for (;;) {
+        const due = [...timers.entries()]
+          .filter(([, timer]) => timer.at <= to)
+          .sort((a, b) => a[1].at - b[1].at)[0]
+        if (!due) break
+        timers.delete(due[0])
+        now = Math.max(now, due[1].at)
+        due[1].fn()
+      }
+      now = to
+    }
+    const { rack, port } = playing({ clock })
+    /** The beat-timed LFO restarts sent so far. */
+    const restarts = () =>
+      port.bundles.filter((bundle) =>
+        bundle.messages.some((m) => m.address === '/n_set' && m.args.includes('reset')),
+      ).length
+    rack.setLfo(0, { sync: '1/1' })
+    clock.set({ bpm: 100 }) // the rack's first clock change
+    advance(2600) // beats pass: the restart the sync asked for has gone out
+    const before = restarts()
+    expect(before).toBeGreaterThan(0)
+    clock.set({ bpm: 121 }) // the grid stays continuous through a tempo change
+    advance(1100)
+    expect(restarts()).toBe(before)
+    // Two re-anchors in a row both land on beat 0: each moves the grid.
+    clock.anchor(now)
+    advance(600)
+    expect(restarts()).toBe(before + 1)
+    advance(130)
+    clock.anchor(now)
+    advance(600)
+    expect(restarts()).toBe(before + 2)
+  })
+
+  it('a slot that changes type drops the assignment without touching the old insert’s param', () => {
+    const { rack, port } = playing()
+    rack.setInsert('fm', 0, { type: 'eq' })
+    const old = port.spawns().at(-1)?.nodeId
+    rack.assign({
+      source: { kind: 'macro', index: 1 },
+      target: { kind: 'insert', engine: 'fm', slot: 0, param: 'lowHz' },
+      depth: 0.5,
+    })
+    port.sent.length = 0
+    rack.setInsert('fm', 0, { type: 'chorus' })
+    expect(rack.modulation().assignments).toEqual([])
+    // The fading EQ keeps its shelf where it was: no lowHz of 0 on its way out.
+    expect(port.sets().filter((sent) => sent.nodeId === old && 'lowHz' in sent.params)).toEqual([])
+  })
+
+  it('a mapped insert param is left out of the insert’s /n_set, and its knob moves the base', () => {
+    const { rack, port } = playing()
+    rack.setInsert('fm', 0, { type: 'drive' })
+    rack.assign({
+      source: { kind: 'macro', index: 1 },
+      target: { kind: 'insert', engine: 'fm', slot: 0, param: 'driveDb' },
+      depth: 0.5,
+    })
+    const assignNode = modSpawns(port).at(-1)?.nodeId
+    const insertNode = port.spawns().at(-1)?.nodeId
+    port.sent.length = 0
+    port.modSent.length = 0
+    rack.setInsert('fm', 0, { params: { driveDb: 20, toneHz: 4000 } })
+    expect(port.sets().filter((s) => s.nodeId === insertNode)).toEqual([
+      { op: '/n_set', nodeId: insertNode, params: { toneHz: 4000 } },
+    ])
+    expect(port.modSent).toContainEqual({ op: '/n_set', nodeId: assignNode, params: { base: 20 } })
+    rack.clearInsert('fm', 0)
+    expect(rack.modulation().assignments).toEqual([])
+  })
+})
+
+describe('EngineRack: MIDI learn (#93)', () => {
+  const CUTOFF = { kind: 'param', engine: 'subtractive', param: 'cutoff' } as const
+  const cc = (rack: EngineRack, controller: number, value: number, channel = 1) =>
+    rack.execute({ op: 'cc', channel, controller, value })
+
+  it('starts with no mappings; learn arms a knob, the next CC binds it, and the state says so', async () => {
+    const rack = makeRack()
+    expect(rack.midiLearn()).toEqual(DEFAULT_MIDI_LEARN)
+    expect(rack.snapshot().midiLearn).toEqual(DEFAULT_MIDI_LEARN)
+    await rack.execute({ op: 'learn', target: CUTOFF })
+    expect(rack.midiLearn().learning).toEqual(CUTOFF)
+    const { state, moved } = await cc(rack, 74, 64)
+    expect(moved).toBeUndefined()
+    expect(state.midiLearn).toEqual({
+      mappings: [{ channel: 1, controller: 74, target: CUTOFF }],
+      learning: null,
+    })
+    // The binding CC never jumps the knob.
+    expect(state.params.subtractive.cutoff).toBe(2000)
+  })
+
+  it('a learned CC moves the knob once it crosses it, along the param’s curve, and answers with what moved', async () => {
+    vi.useFakeTimers()
+    try {
+      const { rack, port } = playing()
+      rack.learnMidi(CUTOFF)
+      await cc(rack, 74, 64) // ≈ 750 Hz, under the knob at 2000
+      expect((await cc(rack, 74, 80)).moved).toBeUndefined() // ≈ 1.7 kHz: still under
+      const top = await cc(rack, 74, 127)
+      expect(top.moved).toEqual({ engine: 'subtractive', params: { cutoff: 18_000 } })
+      expect(top.state.params.subtractive.cutoff).toBe(18_000)
+      // It is a knob move like any other: the group is retuned.
+      vi.advanceTimersByTime(16)
+      expect(port.sets().at(-1)).toEqual({
+        op: '/n_set',
+        nodeId: ENGINES_GROUP + 1,
+        params: { cutoff: 18_000 },
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('on a modulated param, a learned CC moves the assignment’s base (never the mapped control)', async () => {
+    vi.useFakeTimers()
+    try {
+      const { rack, port } = playing()
+      rack.setParams({ cutoff: 30 })
+      rack.assign({ source: { kind: 'lfo', index: 0 }, target: CUTOFF, depth: 0.5 })
+      const assignNode = port.modSent.flatMap((s) => (s.op === '/s_new' ? [s] : [])).at(-1)?.nodeId
+      rack.learnMidi(CUTOFF)
+      port.sent.length = 0
+      port.modSent.length = 0
+      await cc(rack, 74, 0) // binds at the bottom = the knob: caught
+      await cc(rack, 74, 127)
+      vi.advanceTimersByTime(16)
+      expect(port.modSent).toContainEqual({
+        op: '/n_set',
+        nodeId: assignNode,
+        params: { base: 18_000 },
+      })
+      expect(port.sets().some((s) => s.nodeId === ENGINES_GROUP + 1)).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('the wheel and the pedal keep their jobs while a knob waits; an unlearnable CC binds nothing', async () => {
+    const rack = makeRack()
+    rack.learnMidi({ kind: 'macro', index: 0 })
+    await rack.execute({ op: 'mod', value: 0.5 })
+    await rack.execute({ op: 'sustain', on: true })
+    await cc(rack, 123, 0)
+    expect(rack.midiLearn()).toEqual({ mappings: [], learning: { kind: 'macro', index: 0 } })
+    expect(rack.snapshot()).toMatchObject({ mod: 0.5, sustain: true })
+    await expect(cc(rack, 128, 0)).rejects.toThrow()
+    await expect(rack.execute({ op: 'cc', channel: 0, controller: 7, value: 0 })).rejects.toThrow()
+  })
+
+  it('strip, macro and insert knobs learn too, moving through the rack’s own setters', async () => {
+    const rack = makeRack()
+    rack.learnMidi({ kind: 'strip', engine: 'fm', control: 'levelDb' })
+    await cc(rack, 7, 127) // +6 dB is above 0: waits
+    await cc(rack, 7, 0) // crosses 0 on the way to −90
+    expect(rack.strips().fm.levelDb).toBe(-90)
+    rack.learnMidi({ kind: 'macro', index: 3 })
+    await cc(rack, 8, 0)
+    await cc(rack, 8, 127)
+    expect(rack.modulation().macros[3]).toBe(1)
+    rack.setInsert('fm', 0, { type: 'drive' }) // driveDb 0..36, default 12
+    rack.learnMidi({ kind: 'insert', engine: 'fm', slot: 0, param: 'driveDb' })
+    await cc(rack, 9, 0)
+    await cc(rack, 9, 127)
+    expect(rack.inserts().fm[0]?.params.driveDb).toBe(36)
+    expect(rack.midiLearn().mappings).toHaveLength(3)
+    // A dormant mapping: the insert is gone, the CC moves nothing, the mapping stays.
+    rack.clearInsert('fm', 0)
+    await cc(rack, 9, 0)
+    expect(rack.midiLearn().mappings).toHaveLength(3)
+  })
+
+  it('learn refuses what is not a knob, unlearn drops a mapping, and learn null disarms', async () => {
+    const rack = makeRack()
+    await expect(
+      rack.execute({ op: 'learn', target: { kind: 'param', engine: 'physical', param: 'model' } }),
+    ).rejects.toThrow(/not a knob/)
+    await expect(
+      rack.execute({
+        op: 'learn',
+        target: { kind: 'insert', engine: 'fm', slot: 0, param: 'driveDb' },
+      }),
+    ).rejects.toThrow(/no param/)
+    rack.learnMidi(CUTOFF)
+    await rack.execute({ op: 'learn', target: null })
+    expect(rack.midiLearn().learning).toBeNull()
+    rack.learnMidi(CUTOFF)
+    await cc(rack, 74, 0)
+    await rack.execute({ op: 'unlearn', target: CUTOFF })
+    expect(rack.midiLearn().mappings).toEqual([])
+  })
+
+  it('an engine switch stops a knob of the old engine waiting: no CC binds it unseen', async () => {
+    const rack = makeRack()
+    rack.learnMidi(CUTOFF)
+    rack.select('fm')
+    expect(rack.midiLearn().learning).toBeNull()
+    await cc(rack, 74, 0)
+    expect(rack.midiLearn().mappings).toEqual([])
+    rack.learnMidi({ kind: 'param', engine: 'fm', param: 'index' })
+    rack.select('fm')
+    expect(rack.midiLearn().learning).toEqual({ kind: 'param', engine: 'fm', param: 'index' })
+  })
+
+  it('every learn, bind and unlearn reaches the state event', async () => {
+    vi.useFakeTimers()
+    try {
+      const rack = makeRack()
+      const states: unknown[] = []
+      rack.on('state', (state) => states.push(state.midiLearn))
+      rack.learnMidi(CUTOFF)
+      vi.advanceTimersByTime(100)
+      await cc(rack, 74, 0)
+      vi.advanceTimersByTime(100)
+      rack.unlearnMidi(CUTOFF)
+      vi.advanceTimersByTime(100)
+      expect(states).toEqual([
+        { mappings: [], learning: CUTOFF },
+        { mappings: [{ channel: 1, controller: 74, target: CUTOFF }], learning: null },
+        { mappings: [], learning: null },
+      ])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

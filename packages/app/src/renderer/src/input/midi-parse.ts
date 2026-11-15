@@ -1,6 +1,7 @@
 /**
- * Web MIDI's messages, read (pure). Every channel plays (omni). What the
- * instrument does with each is web-midi.ts's job; this only says what a
+ * Web MIDI's messages, read (pure). Every channel plays (omni); each message
+ * still carries its channel (1–16), which only MIDI learn reads (#93). What
+ * the instrument does with each is web-midi.ts's job; this only says what a
  * message is:
  *
  *   note-on, velocity 1–127      noteOn
@@ -12,21 +13,28 @@
  *   CC120, CC123, CC124–127      allNotesOff (all sound off, all notes off,
  *                                and the mode switches, which imply it)
  *   CC121                        resetControllers
+ *   CC122 (local control)        other: a channel-mode message, not a knob
+ *   any other CC                 cc: the controller and its raw 0–127 value,
+ *                                for a knob that learned it
  *   any other channel message    other (it is still activity)
  *
  * System messages (clock, active sensing, SysEx — never asked for) and
  * malformed ones are null: no command, no activity.
  */
 
-export type MidiMessage =
+import { CC_CHANNEL_MODE_FIRST, CC_MOD_WHEEL, CC_SUSTAIN } from '@usyn/sc-core/engines'
+
+export type MidiMessage = { readonly channel: number } & (
   | { readonly type: 'noteOn'; readonly note: number; readonly velocity: number }
   | { readonly type: 'noteOff'; readonly note: number }
   | { readonly type: 'sustain'; readonly on: boolean }
   | { readonly type: 'bend'; readonly value: number }
   | { readonly type: 'mod'; readonly value: number }
+  | { readonly type: 'cc'; readonly controller: number; readonly value: number }
   | { readonly type: 'allNotesOff' }
   | { readonly type: 'resetControllers' }
   | { readonly type: 'other' }
+)
 
 const NOTE_OFF = 0x80
 const NOTE_ON = 0x90
@@ -36,11 +44,8 @@ const PROGRAM_CHANGE = 0xc0
 const CHANNEL_PRESSURE = 0xd0
 const PITCH_BEND = 0xe0
 
-const CC_MOD = 1
-const CC_SUSTAIN = 64
-const CC_ALL_SOUND_OFF = 120
 const CC_RESET_CONTROLLERS = 121
-const CC_ALL_NOTES_OFF = 123
+const CC_LOCAL_CONTROL = 122
 
 const BEND_CENTRE = 8192
 
@@ -59,6 +64,7 @@ export function parseMidi(data: ArrayLike<number>): MidiMessage | null {
   const status = data[0]
   if (status === undefined || status < 0x80 || status >= 0xf0) return null
   const kind = status & 0xf0
+  const channel = (status & 0x0f) + 1
   const needed = DATA_BYTES[kind] ?? 0
   if (data.length < 1 + needed) return null
   for (let i = 1; i <= needed; i++) {
@@ -70,26 +76,34 @@ export function parseMidi(data: ArrayLike<number>): MidiMessage | null {
 
   switch (kind) {
     case NOTE_ON:
-      return b === 0 ? { type: 'noteOff', note: a } : { type: 'noteOn', note: a, velocity: b }
+      return b === 0
+        ? { type: 'noteOff', channel, note: a }
+        : { type: 'noteOn', channel, note: a, velocity: b }
     case NOTE_OFF:
-      return { type: 'noteOff', note: a }
+      return { type: 'noteOff', channel, note: a }
     case PITCH_BEND: {
       const centred = (a | (b << 7)) - BEND_CENTRE
-      return { type: 'bend', value: centred / (centred < 0 ? BEND_CENTRE : BEND_CENTRE - 1) }
+      return {
+        type: 'bend',
+        channel,
+        value: centred / (centred < 0 ? BEND_CENTRE : BEND_CENTRE - 1),
+      }
     }
     case CONTROL_CHANGE:
-      return controlChange(a, b)
+      return controlChange(channel, a, b)
     default:
-      return { type: 'other' }
+      return { type: 'other', channel }
   }
 }
 
-function controlChange(controller: number, value: number): MidiMessage {
-  if (controller === CC_SUSTAIN) return { type: 'sustain', on: value >= 64 }
-  if (controller === CC_MOD) return { type: 'mod', value: value / 127 }
-  if (controller === CC_RESET_CONTROLLERS) return { type: 'resetControllers' }
-  if (controller === CC_ALL_SOUND_OFF || controller >= CC_ALL_NOTES_OFF) {
-    return { type: 'allNotesOff' }
+function controlChange(channel: number, controller: number, value: number): MidiMessage {
+  if (controller === CC_SUSTAIN) return { type: 'sustain', channel, on: value >= 64 }
+  if (controller === CC_MOD_WHEEL) return { type: 'mod', channel, value: value / 127 }
+  if (controller >= CC_CHANNEL_MODE_FIRST) {
+    // Channel-mode messages (120–127): none is a knob.
+    if (controller === CC_RESET_CONTROLLERS) return { type: 'resetControllers', channel }
+    if (controller === CC_LOCAL_CONTROL) return { type: 'other', channel }
+    return { type: 'allNotesOff', channel }
   }
-  return { type: 'other' }
+  return { type: 'cc', channel, controller, value }
 }

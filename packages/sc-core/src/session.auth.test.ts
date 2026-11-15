@@ -6,7 +6,13 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ScDeviceError } from './audio/devices.js'
-import { engineSynthDefs, INSTALL_REPLY_PREFIX } from './engines/synthdefs.js'
+import {
+  engineSynthDefs,
+  INSTALL_REPLY_PREFIX,
+  insertSynthDefs,
+  modulationSynthDefs,
+  returnSynthDefs,
+} from './engines/synthdefs.js'
 import { EVAL_REPLY_STATUS, PendingEvals } from './lang/eval-protocol.js'
 import { decodePacket } from './osc/decode.js'
 import { encodePacket } from './osc/encode.js'
@@ -699,7 +705,12 @@ describe('ScSession authenticates sclang→Node OSC', () => {
  * same fake sclang/scsynth (no SC).
  */
 describe('ScSession boot: SynthDef install, node tree, recording', () => {
-  const installedDefs = engineSynthDefs().map((def) => def.name)
+  const installedDefs = [
+    ...engineSynthDefs(),
+    ...insertSynthDefs(),
+    ...returnSynthDefs(),
+    ...modulationSynthDefs(),
+  ].map((def) => def.name)
 
   it('installs the engine SynthDefs in one eval, then /sync, before it reports ready', async () => {
     const scsynth = await new FakeScsynth().open()

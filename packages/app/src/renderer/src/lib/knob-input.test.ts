@@ -1,4 +1,4 @@
-import { getEngine, type ParamDef } from '@usyn/sc-core/engines'
+import { fromNorm, getEngine, type ParamDef, quantize, toNorm } from '@usyn/sc-core/engines'
 import { describe, expect, it, vi } from 'vitest'
 import {
   applyMove,
@@ -16,7 +16,6 @@ import {
   type WheelInput,
   wheelMove,
 } from './knob-input.js'
-import { fromNorm, quantize, toNorm } from './param-math.js'
 
 function paramOf(engineId: Parameters<typeof getEngine>[0], id: string): ParamDef {
   const param = getEngine(engineId).params.find((p) => p.id === id)

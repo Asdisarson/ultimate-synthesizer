@@ -650,3 +650,57 @@ describe('musical typing under a MIDI sustain pedal (#29 / #23 review)', () => {
     expect(rack.stateOf(TYPING_SOURCE, 64)).toEqual(['released'])
   })
 })
+
+describe('attachWebMidi — other controllers (MIDI learn, #93)', () => {
+  it('sends any other controller as a cc on its channel, once per frame per controller, last value wins', () => {
+    const { access, midi, sent, clock } = setup()
+    const keys = access.plug(new FakeInput('in-1'))
+    midi.select(null)
+    keys.play(0xb0, 74, 10)
+    keys.play(0xb0, 74, 20)
+    keys.play(0xb3, 74, 30) // channel 4: its own key
+    keys.play(0xb0, 7, 100)
+    expect(sent).toEqual([]) // nothing before the frame
+    clock.tick()
+    expect(sent).toEqual([
+      { op: 'cc', channel: 1, controller: 74, value: 20 },
+      { op: 'cc', channel: 4, controller: 74, value: 30 },
+      { op: 'cc', channel: 1, controller: 7, value: 100 },
+    ])
+  })
+
+  it('the wheel and the pedal stay mod and sustain: never a cc', () => {
+    const { access, midi, sent, clock } = setup()
+    const keys = access.plug(new FakeInput('in-1'))
+    midi.select(null)
+    keys.play(0xb0, 1, 127)
+    keys.play(0xb0, 64, 127)
+    keys.play(0xb0, 123, 0)
+    clock.tick()
+    expect(sent.map((cmd) => cmd.op)).toEqual(['mod', 'sustain'])
+  })
+
+  it('sends only the controllers the instrument wants, when told which (a learned one, or any while a knob waits)', () => {
+    const { access, midi, sent, clock, activity } = setup({
+      ccWanted: (channel, controller) => channel === 1 && controller === 74,
+    })
+    const keys = access.plug(new FakeInput('in-1'))
+    midi.select(null)
+    keys.play(0xb0, 7, 100)
+    keys.play(0xb1, 74, 1)
+    keys.play(0xb0, 74, 2)
+    clock.tick()
+    expect(sent).toEqual([{ op: 'cc', channel: 1, controller: 74, value: 2 }])
+    expect(activity()).toBe(3) // an unwanted controller is still activity
+  })
+
+  it('a detach drops a cc still waiting for its frame', () => {
+    const { access, midi, sent, clock } = setup()
+    const keys = access.plug(new FakeInput('in-1'))
+    midi.select(null)
+    keys.play(0xb0, 74, 10)
+    midi.detach()
+    clock.tick()
+    expect(sent.some((cmd) => cmd.op === 'cc')).toBe(false)
+  })
+})

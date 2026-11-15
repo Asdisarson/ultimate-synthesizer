@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { defaultMixState } from '../engines/mix/mix-state.js'
+import { DEFAULT_MODULATION } from '../engines/mix/modulation.js'
 import { DEFAULT_PERFORMANCE } from '../engines/perform/schema.js'
 import {
   appStateSchema,
@@ -18,19 +20,21 @@ const APP_STATE = {
   activeEngine: 'fm',
   perform: { engine: 'fm', performance: DEFAULT_PERFORMANCE, transpose: 0 },
   clock: { bpm: 120, source: 'internal', locked: true, running: true, sync: 'internal' },
+  mix: defaultMixState(),
+  mod: DEFAULT_MODULATION,
 }
 
-describe('control protocol v3', () => {
-  it('speaks protocol version 3 (perform and clock are not wire-compatible with v2)', () => {
-    expect(PROTOCOL_VERSION).toBe(3)
+describe('control protocol v4', () => {
+  it('speaks protocol version 4 (mix and mod are not wire-compatible with v3)', () => {
+    expect(PROTOCOL_VERSION).toBe(4)
   })
 
-  it.each(['engine', 'perform', 'clock'])('has a %s method', (method) => {
+  it.each(['engine', 'perform', 'clock', 'mix', 'mod'])('has a %s method', (method) => {
     expect(controlMethodSchema.safeParse(method).success).toBe(true)
   })
 
   // The MCP's AppClient drops any frame serverFrameSchema rejects.
-  it.each(['engine', 'voices', 'perform', 'clock'])(
+  it.each(['engine', 'voices', 'perform', 'clock', 'mix', 'mod'])(
     'passes %s event frames through serverFrameSchema',
     (event) => {
       const frame = { event, data: { kind: event } }
@@ -42,12 +46,14 @@ describe('control protocol v3', () => {
     expect(serverFrameSchema.safeParse({ event: 'bogus', data: {} }).success).toBe(false)
   })
 
-  it('carries the active engine, its performance block with transpose, and the clock in the app state', () => {
+  it('carries the active engine, its performance block with transpose, the clock, the mix and the modulation in the app state', () => {
     expect(appStateSchema.parse(APP_STATE)).toEqual(APP_STATE)
     expect(appStateSchema.safeParse({ ...APP_STATE, activeEngine: undefined }).success).toBe(false)
     expect(appStateSchema.safeParse({ ...APP_STATE, activeEngine: 'theremin' }).success).toBe(false)
     expect(appStateSchema.safeParse({ ...APP_STATE, perform: undefined }).success).toBe(false)
     expect(appStateSchema.safeParse({ ...APP_STATE, clock: undefined }).success).toBe(false)
+    expect(appStateSchema.safeParse({ ...APP_STATE, mix: undefined }).success).toBe(false)
+    expect(appStateSchema.safeParse({ ...APP_STATE, mod: undefined }).success).toBe(false)
   })
 })
 

@@ -34,7 +34,7 @@ const LOG_TEXT = `(${LOG}?.textContent ?? '')`
 /** The log is scrolled to its end (post-log.ts isPinnedToBottom's slack). */
 const AT_END = `(() => { const el = ${LOG}; return !!el && el.scrollHeight - el.scrollTop - el.clientHeight <= 24 })()`
 const OVERFLOWS = `(() => { const el = ${LOG}; return !!el && el.scrollHeight > el.clientHeight + 100 })()`
-const CODE_BUTTON = `document.querySelector('.header button[aria-pressed]')`
+const CODE_BUTTON = `document.querySelector('.header .code-toggle')`
 const BOOT_BUTTON = `[...document.querySelectorAll('.header button')].find((el) => el.textContent.trim() === 'Boot SC')`
 const lastLine = (batch) => `smoke-post ${batch} line ${LINES_PER_BATCH}`
 const shows = (text) => `${LOG_TEXT}.includes(${JSON.stringify(text)})`

@@ -201,6 +201,7 @@
 }
 
 .param-control {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -294,6 +295,73 @@
   fill: var(--text-primary);
   stroke: var(--surface-1);
   stroke-width: 1;
+}
+
+/* ---------- MIDI learn (#93) ---------- */
+
+/* The controller that moves the knob: a small tag at the face's shoulder. */
+.knob-midi {
+  position: absolute;
+  top: -3px;
+  right: -8px;
+  padding: 0 4px;
+  border: 1px solid var(--accent-line);
+  border-radius: 999px;
+  background: var(--surface-1);
+  color: var(--accent);
+  font-size: 9px;
+  font-weight: var(--weight-medium);
+  line-height: 13px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+/* Waiting for a controller: the knob breathes amber until one arrives. */
+.param[data-learning] .knob {
+  box-shadow: 0 0 0 2px var(--warn);
+  animation: knob-learning 1.2s ease-in-out infinite;
+}
+
+@keyframes knob-learning {
+  50% {
+    box-shadow: 0 0 0 5px var(--warn-soft);
+  }
+}
+
+.knob-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 50%;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  min-width: 150px;
+  padding: 4px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-float);
+  transform: translateX(-50%);
+}
+
+.knob-menu-item {
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-primary);
+  font: var(--text-sm) / 20px var(--font-ui);
+  text-align: left;
+  white-space: nowrap;
+  appearance: none;
+}
+
+.knob-menu-item:hover {
+  background: var(--surface-3);
+}
+
+.knob-menu-item[data-action="unlearn"]:hover {
+  color: var(--danger);
 }
 
 /* ---------- Envelope view ---------- */

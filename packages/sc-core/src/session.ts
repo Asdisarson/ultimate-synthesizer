@@ -8,9 +8,20 @@ import { analyzeWavFile, type WavAnalysis } from './audio/analyze.js'
 import { type AudioDeviceEvent, AudioDeviceMonitor } from './audio/device-monitor.js'
 import { defaultOutputName, deviceFailureLine, ScDeviceError } from './audio/devices.js'
 import {
+  applyMasterPatch,
+  DEFAULT_MASTER_SECTION,
+  isDefaultMasterSection,
+  type MasterPatch,
+  type MasterSection,
+  masterPatchSchema,
+} from './engines/mix/master.js'
+import {
   buildInstallCode,
   engineSynthDefs,
+  insertSynthDefs,
+  modulationSynthDefs,
   parseInstallReply,
+  returnSynthDefs,
   type SynthDefFailure,
 } from './engines/synthdefs.js'
 import { classLibraryDirFor, findSclang, ugenPluginsDirFor } from './find-sc.js'
@@ -27,7 +38,15 @@ import {
   type TaggedOscArg,
 } from './osc/types.js'
 import { type OscSender, OscUdpPort } from './osc/udp.js'
-import { type BlockAllocator, BufnumAllocator, createNodeIdAllocator } from './server/allocators.js'
+import {
+  type AudioBusSet,
+  type BlockAllocator,
+  BufnumAllocator,
+  createEffectNodeIdAllocator,
+  createNodeIdAllocator,
+  type MonotonicAllocator,
+} from './server/allocators.js'
+import { createSessionBuses } from './server/layout.js'
 import {
   defaultPortLeaseDir,
   isUdpPortFree,
@@ -42,6 +61,7 @@ import {
   type MeterFrame,
   ScServer,
   type ServerStatus,
+  type TreeSynth,
 } from './server/sc-server.js'
 import { type HeldLock, holdFileLock, lockHolderState } from './util/file-lock.js'
 import { TypedEmitter } from './util/typed-emitter.js'
@@ -266,6 +286,10 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
   #synthDefFailures: readonly SynthDefFailure[] = []
   #resourceDir: string | null = null
   #bufnums = new BufnumAllocator()
+  /** Set in the constructor, once the output channel count is known. */
+  #buses: AudioBusSet
+  /** Effect node ids (inserts #90, returns #91) for the scsynth running now: never reused, a fresh range per scsynth. */
+  #effectNodeIds: MonotonicAllocator = createEffectNodeIdAllocator()
   /**
    * This boot's scsynth: recorded once sclang reports starting it and the
    * session has checked it is in sclang's process group (/usyn/scsynthpid),
@@ -277,6 +301,8 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
   /** The check of the last /usyn/scsynthpid, in flight; reaping awaits it, so it can't miss its pid. */
   #scsynthReport: Promise<void> = Promise.resolve()
   #desiredVolumeDb = 0
+  /** The master section's settings (#89): kept for this session's life, restored on every tree. */
+  #masterSection: MasterSection = DEFAULT_MASTER_SECTION
   #rebootAttempts = 0
   #disposed = false
   #evalQueue: Promise<unknown> = Promise.resolve()
@@ -357,6 +383,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     }
     this.sclangPath = findSclang(opts.sclangPath)
     this.numOutputChannels = opts.numOutputChannels ?? 2
+    this.#buses = this.#newBuses()
     this.runDir = opts.runDir ?? join(defaultAppSupportDir(), 'run')
     this.audioDir = opts.audioDir ?? join(defaultAppSupportDir(), 'audio')
     this.recordingsDir = join(this.audioDir, 'recordings')
@@ -408,6 +435,11 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     return this.#desiredVolumeDb
   }
 
+  /** The master section's EQ and compressor settings (#89). */
+  get masterSection(): MasterSection {
+    return this.#masterSection
+  }
+
   /** Engine SynthDefs this boot could not install (empty = every engine is playable). */
   get synthDefFailures(): readonly SynthDefFailure[] {
     return this.#synthDefFailures
@@ -420,6 +452,25 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
    */
   get bufnums(): BufnumAllocator {
     return this.#bufnums
+  }
+
+  /**
+   * The buses of the scsynth this session runs now (#87): Node's share of the
+   * audio and control buses, with each engine's private stereo bus reserved
+   * first — the numbers the bootstrap's channel strip nodes read.
+   */
+  get buses(): AudioBusSet {
+    return this.#buses
+  }
+
+  /** Effect node ids (inserts, returns) on the scsynth running now, never reused (one range per scsynth). */
+  get effectNodeIds(): MonotonicAllocator {
+    return this.#effectNodeIds
+  }
+
+  /** A fresh bus set for a new scsynth, from the layout this session boots it with. */
+  #newBuses(): AudioBusSet {
+    return createSessionBuses(this.numOutputChannels)
   }
 
   /** SuperCollider's resource dir (`Platform.resourceDir`) — `sounds/a11wlk01.wav` lives here. */
@@ -486,6 +537,21 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     if (this.#server && this.#masterNodeId !== null) {
       this.#server.nSet(this.#masterNodeId, { volumeDb: clamped })
     }
+  }
+
+  /**
+   * Change the master section (#89): the EQ and the glue compressor ahead of
+   * the volume and the limiter. Sent at once to the master node, kept, and
+   * sent again to every rebuilt tree. A bad patch throws and changes nothing.
+   * Returns the settings now in force.
+   */
+  setMasterSection(patch: MasterPatch): MasterSection {
+    const change = masterPatchSchema.parse(patch)
+    this.#masterSection = applyMasterPatch(this.#masterSection, change)
+    if (this.#server && this.#masterNodeId !== null && Object.keys(change).length > 0) {
+      this.#server.nSet(this.#masterNodeId, { ...change })
+    }
+    return this.#masterSection
   }
 
   /** `/s_new` over the direct OSC fast path (scsynth answers with `/n_go`, or a `/fail`). */
@@ -595,6 +661,14 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     const finalPath = await recorded
     const analysis = await analyzeWavFile(finalPath)
     return { path: finalPath, seconds, analysis }
+  }
+
+  /** The synths under `group` on scsynth's tree right now (`/g_queryTree`). */
+  async synthsIn(group: number, timeoutMs?: number): Promise<TreeSynth[]> {
+    this.#assertReady()
+    const server = this.#server
+    if (!server) throw new Error('server missing')
+    return server.synthsIn(group, timeoutMs)
   }
 
   async status(): Promise<ServerStatus> {
@@ -1002,8 +1076,10 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     }
     this.#scsynthPid = scsynthPid
     this.#scsynthAdoptedMs = Date.now()
-    // A new scsynth holds no buffers: its bufnums start empty.
+    // A new scsynth holds no buffers: its bufnums start empty, its buses too.
     this.#bufnums = new BufnumAllocator()
+    this.#buses = this.#newBuses()
+    this.#effectNodeIds = createEffectNodeIdAllocator()
     this.#masterNodeId = masterNodeId ?? null
     this.#treeEra = 0
     const resourceDir = ready[3]?.value
@@ -1061,7 +1137,13 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
    * that fails comes back by name; the boot carries on to ready either way.
    */
   async #installSynthDefs(server: ScServer): Promise<SynthDefFailure[]> {
-    const defs = engineSynthDefs()
+    // The engines' defs, the inserts' (#90) and the returns' (#91), in one install eval.
+    const defs = [
+      ...engineSynthDefs(),
+      ...insertSynthDefs(),
+      ...returnSynthDefs(this.numOutputChannels),
+      ...modulationSynthDefs(),
+    ]
     if (defs.length === 0) return []
     const names = defs.map((def) => def.name)
     const failAll = (error: string) => names.map((def) => ({ def, error }))
@@ -1099,11 +1181,15 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     this.#deviceMonitor.stop()
   }
 
-  /** A (re)built node tree: track its master, restore the volume, and announce it. */
+  /** A (re)built node tree: track its master, restore the volume and the master section, and announce it. */
   #applyMaster(nodeId: number): void {
     this.#masterNodeId = nodeId
     if (this.#desiredVolumeDb !== 0) {
       this.#server?.nSet(nodeId, { volumeDb: this.#desiredVolumeDb })
+    }
+    // The new master node starts transparent: restore the section unless it is.
+    if (!isDefaultMasterSection(this.#masterSection)) {
+      this.#server?.nSet(nodeId, { ...this.#masterSection })
     }
     this.emit('master', nodeId)
   }

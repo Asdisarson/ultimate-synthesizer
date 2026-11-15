@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type EngineResult, readLockfile, TypedEmitter } from '@usyn/sc-core'
-import { DEFAULT_PERFORMANCE } from '@usyn/sc-core/engines'
+import { DEFAULT_MODULATION, DEFAULT_PERFORMANCE, defaultMixState } from '@usyn/sc-core/engines'
 import { type PerformState, PROTOCOL_VERSION, serverFrameSchema } from '@usyn/sc-core/protocol'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import WebSocket from 'ws'
@@ -31,8 +31,12 @@ class FakeHost extends TypedEmitter<{ event: (event: IpcEvent) => void }> implem
     activeEngine: 'subtractive',
     perform: { engine: 'subtractive', performance: DEFAULT_PERFORMANCE, transpose: 0 },
     clock: { bpm: 120, source: 'internal', locked: true, running: true, sync: 'internal' },
+    mix: defaultMixState(),
+    mod: DEFAULT_MODULATION,
   }
   getState = () => this.state
+  mix = vi.fn((_request: unknown) => this.state.mix)
+  mod = vi.fn((_request: unknown) => this.state.mod)
   perform = vi.fn(
     (engine = 'subtractive'): PerformState => ({ ...this.state.perform, engine: engine as never }),
   )
@@ -296,6 +300,23 @@ describe('ControlServer protocol version', () => {
 })
 
 describe('ControlServer engine method', () => {
+  it('refuses the MIDI learn ops: learn, unlearn and cc never reach the host (75.8)', async () => {
+    const ws = await connect({ token: server.token })
+    const target = { kind: 'macro', index: 0 }
+    for (const cmd of [
+      { op: 'learn', target },
+      { op: 'unlearn', target },
+      { op: 'cc', channel: 1, controller: 74, value: 64 },
+    ]) {
+      const reply = await request(ws, 'engine', cmd)
+      expect((reply.error as Record<string, unknown>).message, cmd.op).toMatch(
+        /MIDI learn is not exposed/,
+      )
+    }
+    expect(host.engine).not.toHaveBeenCalled()
+    ws.close()
+  })
+
   it('dispatches the engine command to the host as sent and answers with its result', async () => {
     const ws = await connect({ token: server.token })
     const cmd = { op: 'select', engine: 'fm' }
@@ -524,6 +545,70 @@ describe('ControlServer perform and clock methods (#58, 50.7)', () => {
     const reply = await request(ws, 'clock', params)
     expect((reply.error as Record<string, unknown>).code).toBe('EBADREQUEST')
     expect(host.setClock).not.toHaveBeenCalled()
+    ws.close()
+  })
+
+  it('mix and mod get and set reach the host checked, and answer with its state (#95)', async () => {
+    const ws = await connect({ token: server.token })
+    expect((await request(ws, 'mix', { action: 'get' })).result).toEqual(host.state.mix)
+    expect(host.mix).toHaveBeenLastCalledWith({ action: 'get' })
+    const mixSet = { action: 'set', strips: { fm: { levelDb: -6 } }, master: { highDb: -3 } }
+    await request(ws, 'mix', mixSet)
+    expect(host.mix).toHaveBeenLastCalledWith(mixSet)
+    expect((await request(ws, 'mod', { action: 'get' })).result).toEqual(host.state.mod)
+    const modSet = { action: 'set', macros: [{ index: 0, value: 0.5 }] }
+    await request(ws, 'mod', modSet)
+    expect(host.mod).toHaveBeenLastCalledWith(modSet)
+    ws.close()
+  })
+
+  it.each([
+    ['mix', 'no action', {}],
+    ['mix', 'a set that changes nothing', { action: 'set' }],
+    ['mix', 'a strip level past +6 dB', { action: 'set', strips: { fm: { levelDb: 7 } } }],
+    [
+      'mix',
+      'an insert type the strip lacks',
+      { action: 'set', inserts: { fm: [{ slot: 0, type: 'plate' }] } },
+    ],
+    ['mod', 'a set that changes nothing', { action: 'set' }],
+    ['mod', 'a macro past 7', { action: 'set', macros: [{ index: 8, value: 0 }] }],
+    [
+      'mod',
+      'a depth past ±1',
+      {
+        action: 'set',
+        assign: [
+          {
+            source: { kind: 'follower' },
+            target: { kind: 'strip', engine: 'fm', control: 'pan' },
+            depth: 2,
+          },
+        ],
+      },
+    ],
+  ])('answers a %s with %s as EBADREQUEST, running nothing', async (method, _what, params) => {
+    const ws = await connect({ token: server.token })
+    const reply = await request(ws, method, params)
+    expect((reply.error as Record<string, unknown>).code).toBe('EBADREQUEST')
+    expect(host.mix).not.toHaveBeenCalled()
+    expect(host.mod).not.toHaveBeenCalled()
+    ws.close()
+  })
+
+  it('broadcasts mix and mod events to the MCP, in frames it accepts (#95)', async () => {
+    const ws = await connect({ token: server.token })
+    const received = nextEvents(ws, 2)
+    const mix: IpcEvent = { kind: 'mix', mix: host.state.mix }
+    const mod: IpcEvent = { kind: 'mod', mod: host.state.mod }
+    host.trigger(mix)
+    host.trigger(mod)
+    const frames = await received
+    expect(frames).toEqual([
+      { event: 'mix', data: mix },
+      { event: 'mod', data: mod },
+    ])
+    for (const frame of frames) expect(serverFrameSchema.safeParse(frame).success).toBe(true)
     ws.close()
   })
 

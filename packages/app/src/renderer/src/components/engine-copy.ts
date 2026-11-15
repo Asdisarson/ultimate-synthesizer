@@ -3,8 +3,7 @@
  * a one-line description for the panel header, and how far the mod wheel
  * pushes the macro target (drawn as the ring around that knob).
  */
-import type { EngineDef, EngineId } from '@usyn/sc-core/engines'
-import { toNorm } from '../lib/param-math.js'
+import { type EngineDef, type EngineId, toNorm } from '@usyn/sc-core/engines'
 
 export const ENGINE_DESCRIPTIONS: Readonly<Record<EngineId, string>> = {
   subtractive: 'Two detuned oscillators and a sub, shaped by a resonant low-pass filter.',

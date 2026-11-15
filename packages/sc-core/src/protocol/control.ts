@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { EngineId } from '../engines/catalog.js'
 import { engineIdSchema } from '../engines/commands.js'
+import { mixStateSchema, modStateSchema } from '../engines/mix/mix-state.js'
 import {
   CLOCK_SOURCES,
   type ClockSource,
@@ -20,8 +21,20 @@ import {
  * speaks one validated language.
  *
  * v3 (#58): the `perform` and `clock` methods and events, and both in the app state (50.9).
+ * v4 (#95): the `mix` and `mod` methods and events, and both in the app state.
  */
-export const PROTOCOL_VERSION = 3
+export const PROTOCOL_VERSION = 4
+
+export {
+  type MixParams,
+  type MixSet,
+  type MixState,
+  type ModParams,
+  type ModSet,
+  type ModState,
+  mixParamsSchema,
+  modParamsSchema,
+} from '../engines/mix/mix-state.js'
 
 /** Well-known control port the app tries first; the lockfile is the source of truth. */
 export const DEFAULT_CONTROL_PORT = 47110
@@ -49,6 +62,10 @@ export const controlMethodSchema = z.enum([
   'perform',
   /** Get the clock's status, set its tempo and source, or tap the tempo (`clockParamsSchema`). */
   'clock',
+  /** Get the mix, or set part of it: strips, insert slots, returns, master section (`mixParamsSchema`, #95). */
+  'mix',
+  /** Get the modulation, or set part of it: LFOs, follower, macro knobs, assignments (`modParamsSchema`, #95). */
+  'mod',
 ])
 export type ControlMethod = z.infer<typeof controlMethodSchema>
 
@@ -75,7 +92,8 @@ export const eventSchema = z.object({
   /**
    * `engine` = the rack's state (active engine, params, wheels, pedal); `voices` = its full voice set;
    * `perform` = the active engine's performance block and the transpose, on change; `clock` = the
-   * clock (46.7) — which the app keeps off its broadcast to the MCP (the MCP reads it through status).
+   * clock (46.7) — which the app keeps off its broadcast to the MCP (the MCP reads it through status);
+   * `mix` = the mix and `mod` = the modulation, each on change (#95).
    */
   event: z.enum([
     'post',
@@ -87,6 +105,8 @@ export const eventSchema = z.object({
     'voices',
     'perform',
     'clock',
+    'mix',
+    'mod',
   ]),
   data: z.unknown(),
 })
@@ -146,6 +166,10 @@ export const appStateSchema = z.object({
   perform: performStateSchema,
   /** The clock's status when the state was read (50.9); the window follows the `clock` event. */
   clock: clockStatusSchema,
+  /** The mix: strips, insert slots, returns and the master section (#95); the `mix` event follows it. */
+  mix: mixStateSchema,
+  /** The modulation: LFOs, follower, macro knobs and assignments (#95); the `mod` event follows it. */
+  mod: modStateSchema,
 })
 export type AppState = z.infer<typeof appStateSchema>
 
