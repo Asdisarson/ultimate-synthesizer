@@ -35,6 +35,8 @@ import type {
   IpcEvent,
   SequencedEvent,
   StorageNotice,
+  SurfaceRequest,
+  SurfaceStatus,
   UiSnapshot,
   UsynBridge,
 } from '../../shared/ipc-contract.js'
@@ -97,6 +99,9 @@ export const usyn = {
   bootDefaultOnce: (): Promise<AppUiState> => window.usyn.invoke('sc:useDefaultOutputOnce'),
   /** Take the device notice down (a degraded warning's Dismiss). */
   dismissDeviceNotice: (): Promise<void> => window.usyn.invoke('sc:dismissDeviceNotice'),
+  /** The control surface (#98): its status, the plug-in question, a pairing, the remembered iPads. The Mac window's alone: main refuses the iPad's page. */
+  surface: (request: SurfaceRequest): Promise<SurfaceStatus> =>
+    window.usyn.invoke('sc:surface', request),
   /** The path of a dropped file, for `loadSample` ('' for one that is not on disk). */
   pathForFile: (file: File): string => window.usyn.pathForFile(file),
   onEvent: (callback: (event: SequencedEvent) => void): (() => void) =>

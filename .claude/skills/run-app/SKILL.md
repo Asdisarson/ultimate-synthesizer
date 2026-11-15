@@ -24,8 +24,8 @@ SC can't boot there.
 npm run build && npm run smoke:app
 ```
 
-Six scenarios, one after another in this order: drive, post-window, presets, audio-output,
-auto-boot, quit-mid-boot. Each is a hermetic launch through `app-instance.mjs` (presets
+Seven scenarios, one after another in this order: drive, post-window, presets, audio-output,
+ipad-surface, auto-boot, quit-mid-boot. Each is a hermetic launch through `app-instance.mjs` (presets
 relaunches once into its own dir), torn down and checked that nothing is left. Drive and
 auto-boot also spawn the real, built MCP server over stdio, pointed at the instance's dir, so it
 relays in app mode (`scripts/app-smoke-mcp.mjs`, #25). With SC off, `synth_select_engine fm`
@@ -119,6 +119,21 @@ headless run dir in the instance's dir:
   which a hermetic instance given `USYN_TEST_AUDIO_DEVICE` boots on that device: BlackHole 16ch)
   and keeps the pin. BlackHole 16ch, picked with the mouse, reboots SC onto it; dropped from the
   file, SC stops with "<name> disconnected"; Reboot boots it again.
+- **ipad-surface** (`USYN_NO_AUTOBOOT=1`, `USYN_TEST_SURFACE_ADDRESS=127.0.0.1`,
+  `scripts/app-smoke-surface.mjs`, #111): a hermetic-only seam makes main act as if a "Test iPad"
+  were on the cable, on a loopback address and an ephemeral port, so no hardware is needed and no
+  SC boots. The header's notice reads "iPad connected. Use it to control the instrument?" with
+  Yes, Not now and an unchecked "Always for this iPad" box, takes no focus, and KeyA still lights
+  C4 while it is up; a real click on Yes leads to "Ready. Open the bookmark on the iPad." with the
+  address as selectable text, and that port answers. Then the smoke is the iPad's page, over
+  real sockets (`ws`, with the `Origin` a browser sends): another site's Origin is refused; an
+  unknown browser gets a pairing-only socket whose call is never answered; it asks to pair, the
+  socket and the Mac's notice show the same four digits, a real click on They match gives it a
+  ticket and its claim sets the HttpOnly cookie, once; with the cookie, Cutoff set from the page
+  is in main and one set on the Mac reaches the page as a `params` event; `sc:eval`, a `noteOn`
+  and `sc:surface` are refused and nothing ran. Stop takes the notice away, closes the page's
+  socket with 4410 and frees the port; Settings lists the remembered "Test iPad" and Forget
+  empties the list.
 - **auto-boot**: boots **real SC** on launch with no click until the header's session pill
   (`.session-pill[data-state="ready"]`) reads `Ready` (`.run/screens/app-smoke-ready.png`); one
   note sent over `sc:engine` is a voice (held, released, gone after `/n_end`) in the renderer and

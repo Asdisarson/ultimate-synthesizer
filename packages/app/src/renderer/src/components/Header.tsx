@@ -5,9 +5,17 @@
  * control opts out of dragging in CSS.
  */
 import { type RefObject, useCallback, useRef, useState } from 'react'
-import { useErrorCount, useInstrument, useView, viewActions } from '../state/app-stores.js'
+import {
+  surface,
+  useErrorCount,
+  useInstrument,
+  useSurface,
+  useView,
+  viewActions,
+} from '../state/app-stores.js'
 import { runDeviceAction } from '../state/device-actions.js'
 import { selectDeviceNotice, selectStatus, selectStorage } from '../state/instrument.js'
+import { selectSurfaceNotice } from '../state/surface-status.js'
 import { selectMixerOpen } from '../state/view.js'
 import { useRenderCount } from '../use-render-count.js'
 import { type AppSettings, type AppUiState, usyn } from '../usyn-client.js'
@@ -16,6 +24,7 @@ import { CodeIcon, LogoMark, MixerIcon, PowerIcon, SlidersIcon, StopIcon } from 
 import { MasterSection } from './MasterSection.js'
 import { SettingsPopover } from './SettingsPopover.js'
 import { StoragePill } from './StoragePill.js'
+import { SurfaceNotice } from './SurfaceNotice.js'
 import { handBackFocus, useDismissLayer } from './use-dismiss-layer.js'
 
 const SETTINGS_ID = 'settings-popover'
@@ -57,6 +66,11 @@ function DeviceStatus({ openSettings }: { openSettings: () => void }) {
       onAction={(action) => void runDeviceAction(action, usyn, openSettings)}
     />
   )
+}
+
+/** The iPad control surface's notice (#98) — read here, so a plug-in re-renders nothing else. */
+function SurfaceStatus() {
+  return <SurfaceNotice notice={useSurface(selectSurfaceNotice)} onRequest={surface.send} />
 }
 
 /** SR and CPU from the server's status (2 Hz) — read here, so they re-render nothing else. */
@@ -123,7 +137,7 @@ function CodeToggle({
 }
 
 /** The mixer view's toggle (#96) — read here, so a view change re-renders this button alone. */
-function MixerToggle() {
+export function MixerToggle() {
   const open = useView(selectMixerOpen)
   return (
     <button
@@ -196,6 +210,7 @@ export function Header(props: HeaderProps) {
           </button>
           <StorageStatus />
           <DeviceStatus openSettings={openSettings} />
+          <SurfaceStatus />
         </div>
         <Readouts />
       </div>

@@ -103,6 +103,25 @@
  *                  picked with the mouse reboots SC onto it; gone from the
  *                  file, SC stops with "<name> disconnected"; Reboot boots it
  *                  again. No renderer errors.
+ *   ipad-surface   USYN_NO_AUTOBOOT=1, USYN_TEST_SURFACE_ADDRESS=127.0.0.1: main
+ *                  acts as if a "Test iPad" were on the cable, on a loopback
+ *                  address and an ephemeral port (app-smoke-surface.mjs, #111).
+ *                  The header's notice reads "iPad connected. Use it to control
+ *                  the instrument?" with [Yes] [Not now] and an "Always for this
+ *                  iPad" box, takes no focus, and KeyA still lights C4 while it
+ *                  is up; a real click on Yes leads to "Ready. Open the bookmark
+ *                  on the iPad." with the address as selectable text, and that
+ *                  port answers. Then, over real sockets as the iPad's page
+ *                  would open them (#113): another site's Origin is refused; an
+ *                  unknown browser's call is never answered; it pairs with the
+ *                  four digits both sides show and a real click on They match,
+ *                  and its claim sets the cookie once; with the cookie, Cutoff
+ *                  set from the page is on the Mac and one set on the Mac is
+ *                  heard by the page; eval, a note and sc:surface are refused.
+ *                  Stop takes the notice away, closes the page's socket with
+ *                  4410 and frees the port; Settings lists the remembered
+ *                  "Test iPad" and Forget empties it. No SC boots. No renderer
+ *                  errors.
  *   auto-boot      USYN_NO_AUTOBOOT=0. SC boots on launch with no click and the
  *                  header's session pill reaches data-state "ready", reading
  *                  "Ready"; a note sent over sc:engine becomes a voice (held,
@@ -217,6 +236,7 @@ import {
 import { driveSampleDropLive, driveSampleDropOff } from './app-smoke-samples.mjs'
 import { driveScopeLive, driveScopeOff } from './app-smoke-scope.mjs'
 import { driveStripLive, driveStripOff, driveStripScale } from './app-smoke-strip.mjs'
+import { driveSurface } from './app-smoke-surface.mjs'
 import {
   checkRunOnTestDevice,
   requireTestAudioDevice,
@@ -2342,6 +2362,23 @@ await scenario(
     await rm(fakeDir, { recursive: true, force: true })
   }
 }
+// Main's cable stand-in: a "Test iPad" on a loopback address (USYN_TEST_SURFACE_ADDRESS, app-smoke-surface.mjs).
+await scenario(
+  'ipad-surface',
+  { autoBoot: false, env: { USYN_TEST_SURFACE_ADDRESS: '127.0.0.1' } },
+  async (instance) => {
+    phase = 'ipad-surface: notice, link, stop'
+    for (const { label, ok, detail } of await driveSurface(instance.app)) {
+      driveCheck(label, ok, detail)
+    }
+    const errors = await instance.app.errors()
+    driveCheck(
+      'ipad-surface: no renderer errors',
+      Array.isArray(errors) && errors.length === 0,
+      JSON.stringify(errors),
+    )
+  },
+)
 await scenario('auto-boot', { autoBoot: true }, autoBoot)
 await scenario('quit-mid-boot', { autoBoot: true }, quitMidBoot)
 await finish()
