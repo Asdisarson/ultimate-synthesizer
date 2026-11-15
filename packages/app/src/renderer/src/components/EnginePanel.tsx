@@ -27,6 +27,7 @@ import {
   type PresetChoiceDeps,
   savePreset,
 } from '../lib/preset-choice.js'
+import { isSurface } from '../lib/surface-mode.js'
 import { paramEditor, useInstrument } from '../state/app-stores.js'
 import { engineParamsSelector, selectMod } from '../state/instrument.js'
 import { useRenderCount } from '../use-render-count.js'
@@ -68,7 +69,8 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
   // Escape, with no layer over it, stops a knob of this engine waiting for a controller (#93).
   const waiting = midiLearn?.learning
   const waitingHere = waiting?.kind === 'param' && waiting.engine === engine.id
-  useDismissLayer(waitingHere, () => sendLearn({ op: 'learn', target: null }))
+  // MIDI learn is the Mac's (#110): the surface never sends the command.
+  useDismissLayer(waitingHere && !isSurface(), () => sendLearn({ op: 'learn', target: null }))
   // Before main's snapshot lands, the catalog's defaults.
   const values = params ?? defaultParams(engine)
   const paramValue = (param: ParamDef) => values[param.id] ?? param.default

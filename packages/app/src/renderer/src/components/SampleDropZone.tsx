@@ -12,6 +12,10 @@
  * main's rack checks it — absolute, a regular file, size, extension against
  * header — before anything is copied or scsynth reads it. A drop anywhere
  * else in the window does nothing (drop-guard.ts).
+ *
+ * On the control surface (#110) it only shows: the sample's overview, name and
+ * facts. Loading — a file dialog, a drop, the built-in — is the Mac's (a path
+ * on the Mac), so there are no actions, no drop cue and no drop handlers.
  */
 import type { EngineDef } from '@usyn/sc-core/engines'
 import { type DragEvent, useEffect, useId, useRef, useState } from 'react'
@@ -23,6 +27,7 @@ import {
   formatDuration,
   sampleView,
 } from '../lib/sample-view.js'
+import { isSurface } from '../lib/surface-mode.js'
 import { waveformPath } from '../lib/waveform.js'
 import { useInstrument } from '../state/app-stores.js'
 import { usyn } from '../usyn-client.js'
@@ -42,6 +47,7 @@ export function SampleDropZone({
   marker: string
   markerAt: number
 }) {
+  const surface = isSurface()
   const sessionState = useInstrument((state) => state.app.sessionState)
   const loaded = useInstrument((state) => state.rack?.samples[engine.id])
   const stored = useInstrument((state) => state.rack?.storedSamples?.[engine.id])
@@ -128,10 +134,10 @@ export function SampleDropZone({
       className="module sample-area"
       aria-label="Sample"
       data-drag-over={dragOver}
-      onDragEnter={onDragEnter}
-      onDragOver={onDragOver}
-      onDragLeave={onDragLeave}
-      onDrop={onDrop}
+      onDragEnter={surface ? undefined : onDragEnter}
+      onDragOver={surface ? undefined : onDragOver}
+      onDragLeave={surface ? undefined : onDragLeave}
+      onDrop={surface ? undefined : onDrop}
     >
       <h3 className="module-title">Sample</h3>
       <div className="sample-body">
@@ -167,7 +173,7 @@ export function SampleDropZone({
           <span className="sample-marker" style={{ left: `${at * 100}%` }}>
             <span className="sample-marker-label">{marker}</span>
           </span>
-          {dragOver && <span className="sample-drop-cue">Drop to load</span>}
+          {dragOver && !surface && <span className="sample-drop-cue">Drop to load</span>}
           {message && (
             <span
               className="sample-message"
@@ -200,35 +206,37 @@ export function SampleDropZone({
               <dd>{view.facts ? `${(view.facts.sampleRate / 1000).toFixed(1)} kHz` : '–'}</dd>
             </div>
           </dl>
-          <div className="sample-actions">
-            <button
-              type="button"
-              className="button"
-              disabled={!view.canLoad || busy}
-              title={view.canLoad ? undefined : 'Boot SuperCollider to load a sample'}
-              onClick={() =>
-                void run(async () => {
-                  await usyn.pickSample(engine.id)
-                })
-              }
-            >
-              Load sample…
-            </button>
-            {view.canReset && (
+          {!surface && (
+            <div className="sample-actions">
               <button
                 type="button"
                 className="button"
-                disabled={busy}
-                title="Back to SuperCollider’s bundled sample (a11wlk01.wav)"
+                disabled={!view.canLoad || busy}
+                title={view.canLoad ? undefined : 'Boot SuperCollider to load a sample'}
                 onClick={() =>
-                  void run(() => usyn.engine({ op: 'loadSample', engine: engine.id, path: null }))
+                  void run(async () => {
+                    await usyn.pickSample(engine.id)
+                  })
                 }
               >
-                Use built-in
+                Load sample…
               </button>
-            )}
-            {!view.canReset && <span className="hint">or drop a sound file here</span>}
-          </div>
+              {view.canReset && (
+                <button
+                  type="button"
+                  className="button"
+                  disabled={busy}
+                  title="Back to SuperCollider’s bundled sample (a11wlk01.wav)"
+                  onClick={() =>
+                    void run(() => usyn.engine({ op: 'loadSample', engine: engine.id, path: null }))
+                  }
+                >
+                  Use built-in
+                </button>
+              )}
+              {!view.canReset && <span className="hint">or drop a sound file here</span>}
+            </div>
+          )}
         </div>
       </div>
     </section>

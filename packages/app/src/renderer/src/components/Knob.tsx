@@ -11,10 +11,13 @@
  *
  *   drag      pointer-captured vertical drag, the full range in 200 px; one
  *             pointer at a time, and a move with the button up ends it
+ *             (on the control surface, #110: a finger, 320 px, slowed by
+ *             sliding sideways off the knob; two knobs under two fingers at
+ *             once, each keeps its own pointer)
  *   wheel     1% per notch — a native non-passive listener, so the page can't scroll
  *   keys      arrows ±1%, PgUp/PgDn ±10%, Home/End; ⌘/Ctrl/Alt chords pass through
  *   Shift     a tenth as far (also mid-drag)
- *   dbl-click back to the param's default
+ *   dbl-click back to the param's default (a double-tap on the surface)
  */
 import { type ParamDef, quantize, toNorm } from '@usyn/sc-core/engines'
 import {
@@ -31,13 +34,16 @@ import {
 import {
   applyMove,
   cancelOnBlur,
+  DoubleTap,
   DragGesture,
   holdsParam,
   keyMove,
   NormTracker,
+  pageDragProfile,
   wheelMove,
 } from '../lib/knob-input.js'
 import { zeroNorm } from '../lib/param-display.js'
+import { isSurface } from '../lib/surface-mode.js'
 import { KnobFace, type KnobFaceProps } from './KnobFace.js'
 
 export interface KnobProps {
@@ -55,6 +61,8 @@ export interface KnobProps {
   /** A right-click (the knob's menu, #93). */
   readonly onContextMenu?: (event: MouseEvent<HTMLDivElement>) => void
 }
+
+const suppress = (event: MouseEvent) => event.preventDefault()
 
 export function Knob({
   param,
@@ -76,8 +84,13 @@ export function Knob({
     latest.current = { value, onChange, onRelease, tracker }
   })
 
+  // The surface page takes a finger (#110): its own travel and sideways fine, and a double-tap.
+  const surface = isSurface()
   // State, not a memo: React may drop a memo, and the gesture must live as long as the knob.
-  const [drag] = useState(() => new DragGesture(() => latest.current.onRelease?.()))
+  const [drag] = useState(
+    () => new DragGesture(() => latest.current.onRelease?.(), pageDragProfile()),
+  )
+  const [tap] = useState(() => new DoubleTap())
 
   // `fromDrag`: a drag's move. A one-off made mid-drag stays held (holdsParam).
   const report = useCallback(
@@ -121,15 +134,31 @@ export function Knob({
     if (!drag.start(event)) return // not the primary button, or a drag already runs
     event.currentTarget.focus()
     event.currentTarget.setPointerCapture(event.pointerId)
+    if (surface) tap.down(event.clientX, event.clientY, event.timeStamp)
   }
 
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
     const by = drag.move(event)
+    if (surface && drag.active) tap.move(event.clientX, event.clientY)
     if (!by) return
     report(tracker.move(latest.current.value, by), true)
   }
 
-  const endDrag = (event: PointerEvent<HTMLDivElement>) => drag.end(event.pointerId)
+  const endDrag = (event: PointerEvent<HTMLDivElement>) => {
+    drag.end(event.pointerId)
+    if (surface && !drag.active) tap.cancel()
+  }
+
+  // A finger lifting: a second quick tap resets, like the Mac's double-click. The drag ends
+  // first, so the reset is a one-off and not held over main's echoes.
+  const onPointerUp = (event: PointerEvent<HTMLDivElement>) => {
+    const owned = drag.active
+    drag.end(event.pointerId)
+    if (!surface || !owned || drag.active) return
+    if (tap.up(event.clientX, event.clientY, event.timeStamp)) {
+      report(quantize(param, param.default))
+    }
+  }
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const move = keyMove(event)
@@ -154,12 +183,13 @@ export function Knob({
       aria-valuetext={valueText}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
-      onPointerUp={endDrag}
+      onPointerUp={onPointerUp}
       onPointerCancel={endDrag}
       onLostPointerCapture={endDrag}
       onDoubleClick={() => report(quantize(param, param.default))}
       onKeyDown={onKeyDown}
-      onContextMenu={onContextMenu}
+      // A press-and-hold is no menu on the surface: no MIDI learn there, no callout either.
+      onContextMenu={surface ? suppress : onContextMenu}
     >
       <KnobFace norm={toNorm(param, value)} origin={zeroNorm(param)} mod={mod} />
     </div>

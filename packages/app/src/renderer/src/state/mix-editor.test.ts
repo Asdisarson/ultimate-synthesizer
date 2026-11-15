@@ -11,7 +11,12 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { UiSnapshot } from '../../../shared/ipc-contract.js'
 import { FakeFrames } from './fake-frames.js'
-import { applySnapshot, INITIAL_INSTRUMENT_STATE, type InstrumentState } from './instrument.js'
+import {
+  applyEvent,
+  applySnapshot,
+  INITIAL_INSTRUMENT_STATE,
+  type InstrumentState,
+} from './instrument.js'
 import {
   buildMixSet,
   buildModSet,
@@ -210,6 +215,64 @@ describe('createMixEditor', () => {
     answer.resolve(mixAnswer(-6))
     await settle()
     expect(editor.overrides.getState()).toEqual({})
+  })
+})
+
+describe('a held control over the other screen’s changes (#110)', () => {
+  /** What the mixer shows for the level: the editor's override over main's state. */
+  const shown = (
+    editor: ReturnType<typeof setup>['editor'],
+    store: ReturnType<typeof setup>['store'],
+  ) => editor.overrides.getState()[LEVEL_KEY] ?? store.getState().app.mix.strips.fm.levelDb
+  /** The `mix` event main broadcasts whoever made the change (it carries no origin). */
+  const remote = (store: ReturnType<typeof setup>['store'], levelDb: number, seq: number) =>
+    store.update((state) => applyEvent(state, { kind: 'mix', mix: mixAnswer(levelDb), seq }))
+
+  it('shows the finger’s value while a remote change lands, and the last move once it lets go', async () => {
+    const { editor, frames, store } = setup()
+    editor.drag(LEVEL, -6)
+    frames.frame()
+    await settle()
+    remote(store, -20, 100)
+    // The remote value is main's now, but the held fader keeps showing the finger's.
+    expect(store.getState().app.mix.strips.fm.levelDb).toBe(-20)
+    expect(shown(editor, store)).toBe(-6)
+
+    editor.drag(LEVEL, -4)
+    expect(shown(editor, store)).toBe(-4)
+
+    editor.release(LEVEL)
+    frames.frame()
+    await settle()
+    // Every send answered: the override is gone and main's value shows. The editor's own
+    // answer (-6, from the stub) was the last word main spoke.
+    expect(editor.overrides.getState()).toEqual({})
+    expect(shown(editor, store)).toBe(store.getState().app.mix.strips.fm.levelDb)
+  })
+
+  it('shows a remote change made after the release at once', async () => {
+    const { editor, frames, store } = setup()
+    editor.drag(LEVEL, -6)
+    frames.frame()
+    editor.release(LEVEL)
+    await settle()
+    remote(store, -30, 100)
+    expect(shown(editor, store)).toBe(-30)
+  })
+
+  it('holds a knob the same way: a macro dragged ignores the other screen’s value until release', async () => {
+    const { editor, frames, store } = setup()
+    const macro: MixEdit = { kind: 'macro', index: 0 }
+    editor.drag(macro, 0.9)
+    frames.frame()
+    await settle()
+    store.update((state) =>
+      applyEvent(state, { kind: 'mod', mod: { ...DEFAULT_MODULATION, macros: [0.1] }, seq: 100 }),
+    )
+    expect(editor.overrides.getState()['macro:0']).toBe(0.9)
+    editor.release(macro)
+    expect(editor.overrides.getState()).toEqual({})
+    expect(store.getState().app.mod.macros[0]).toBe(0.1)
   })
 })
 

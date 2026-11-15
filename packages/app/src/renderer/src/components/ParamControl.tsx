@@ -5,13 +5,15 @@
  * as `held` until `onRelease`, everything else (a click, a key, the wheel) as
  * a one-off. A knob also shows its MIDI learn state (#93): a badge with the
  * controller that moves it, a pulse while it waits for one, and a right-click
- * menu to learn or unlearn.
+ * menu to learn or unlearn — on the Mac only: the control surface (#110) has no
+ * learn UI at all.
  */
 import type { ParamDef } from '@usyn/sc-core/engines'
 import { type CSSProperties, type MouseEvent, useCallback, useId, useState } from 'react'
 import { ccLabel, type KnobLearn, UNLEARNED } from '../lib/midi-learn-view.js'
 import { cellsFor } from '../lib/panel-layout.js'
 import { formatParamValue } from '../lib/param-display.js'
+import { isSurface } from '../lib/surface-mode.js'
 import { Knob } from './Knob.js'
 import type { KnobFaceProps } from './KnobFace.js'
 import { KnobMenu, type KnobMenuActions } from './KnobMenu.js'
@@ -35,9 +37,12 @@ export function ParamControl({
   onChange,
   onRelease,
   mod,
-  learn = UNLEARNED,
-  learnActions,
+  learn: macLearn = UNLEARNED,
+  learnActions: macActions,
 }: ParamControlProps) {
+  const surface = isSurface()
+  const learn = surface ? UNLEARNED : macLearn
+  const learnActions = surface ? undefined : macActions
   const labelId = useId()
   const text = formatParamValue(param, value)
   const isKnob = param.kind === 'continuous' || param.kind === 'int'

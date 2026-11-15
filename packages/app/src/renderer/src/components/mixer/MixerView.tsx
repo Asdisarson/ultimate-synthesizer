@@ -6,6 +6,8 @@
  * a strip, insert or macro knob waiting for a controller (#93), as the engine
  * panel does for its own knobs.
  */
+
+import { isSurface } from '../../lib/surface-mode.js'
 import { mixActions, useInstrument, useView, viewActions } from '../../state/app-stores.js'
 import { selectMidiLearn } from '../../state/instrument.js'
 import { type MixerTab, selectMixerTab } from '../../state/view.js'
@@ -24,8 +26,10 @@ export function MixerView() {
   useRenderCount('mixer')
   const tab = useView(selectMixerTab)
   const waiting = useInstrument(selectMidiLearn)?.learning
-  useDismissLayer(waiting !== null && waiting !== undefined && waiting.kind !== 'param', () =>
-    mixActions.learn({ op: 'learn', target: null }),
+  // MIDI learn is the Mac's (#110): an Escape on the surface never sends the command.
+  useDismissLayer(
+    !isSurface() && waiting !== null && waiting !== undefined && waiting.kind !== 'param',
+    () => mixActions.learn({ op: 'learn', target: null }),
   )
   return (
     <section className="mixer" aria-label="Mixer" data-tab={tab}>

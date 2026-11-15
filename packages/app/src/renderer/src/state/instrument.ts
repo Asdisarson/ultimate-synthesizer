@@ -15,8 +15,10 @@
  * (drag-echo suppression): while a knob is dragged, the echoes of its earlier
  * sends — and main's throttled engine events, which lag behind the drag —
  * must not pull it back. An entry stays until the drag is released, nothing
- * waits to be sent, and main has echoed every send (a `params` event from the
- * `ui` naming it, or a refusal); then main's value shows again.
+ * waits to be sent, and main has echoed every send (a `params` event from this
+ * page's own origin naming it, or a refusal); then main's value shows again.
+ * The Mac window's own origin is `ui`, the control surface's (#98) is `surface`:
+ * each page hears the other's moves, and Claude's, as someone else's.
  */
 import type { RackState, RackVoice, ServerStatus } from '@usyn/sc-core'
 import {
@@ -30,11 +32,13 @@ import {
 import type {
   AppUiState,
   DeviceNotice,
+  ParamOrigin,
   SequencedEvent,
   StorageNotice,
   UiSnapshot,
 } from '../../../shared/ipc-contract.js'
 import { type ArpStep, INITIAL_ARP_STEP, nextArpStep } from '../lib/perform-strip.js'
+import { isSurface } from '../lib/surface-mode.js'
 import { shareEqual } from './share.js'
 
 /** The window's own value for one param, over main's. */
@@ -112,7 +116,25 @@ export function applySnapshot(state: InstrumentState, snapshot: UiSnapshot): Ins
   }
 }
 
-export function applyEvent(state: InstrumentState, event: SequencedEvent): InstrumentState {
+/**
+ * The origin this page's own param edits come back with: `ui` for the Mac
+ * window, `surface` for the control surface (a surface never sends as `ui`:
+ * the Mac would take its moves for its own echoes).
+ */
+export function ownOrigin(): ParamOrigin {
+  return isSurface() ? 'surface' : 'ui'
+}
+
+/**
+ * `own` is the origin that settles the page's own sends; the page's default.
+ * An echo from the other screen, Claude or a preset never does: it is someone
+ * else's change, held off while a finger holds the param.
+ */
+export function applyEvent(
+  state: InstrumentState,
+  event: SequencedEvent,
+  own: ParamOrigin = ownOrigin(),
+): InstrumentState {
   if (event.seq <= state.seq) return state
   const { seq } = event
   switch (event.kind) {
@@ -155,7 +177,7 @@ export function applyEvent(state: InstrumentState, event: SequencedEvent): Instr
         rack:
           rack && shareEqual(rack, { ...rack, params: { ...rack.params, [event.engine]: params } }),
         local:
-          event.origin === 'ui'
+          event.origin === own
             ? settle(state.local, Object.keys(event.params), event.engine)
             : state.local,
       }

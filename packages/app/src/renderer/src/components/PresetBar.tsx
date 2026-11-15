@@ -12,6 +12,9 @@
  *   Enter saves, Esc cancels. A user preset's name asks to replace it first;
  *   a factory name or a bad one is refused inline.
  * - Delete asks once more, inline, before it deletes.
+ * - On the control surface (#110) there is no Delete (the Mac's), and Save on
+ *   a user preset asks first too, with the same inline confirm Save as… uses
+ *   for a taken name: an iPad is easy to tap by mistake.
  * - Esc cancels the replace and delete confirms too, as the topmost Escape
  *   layer (use-dismiss-layer.ts), so it never closes the Code drawer behind.
  *
@@ -36,6 +39,7 @@ import {
   shownPreset,
   takePick,
 } from '../lib/preset-choice.js'
+import { isSurface } from '../lib/surface-mode.js'
 import { ChevronIcon } from './icons.js'
 import { useDismissLayer } from './use-dismiss-layer.js'
 
@@ -64,6 +68,7 @@ export function PresetBar({
   actions: PresetActions
 }) {
   const [mode, setMode] = useState<Mode>(IDLE)
+  const surface = isSurface()
   const nameField = useRef<HTMLInputElement>(null)
   const naming = mode.kind === 'naming'
   // The field takes focus when it opens (it opens on a click that asked for it).
@@ -176,22 +181,28 @@ export function PresetBar({
                 ? `Overwrite “${target}” with the knobs as they are`
                 : 'Factory presets and Init can’t be overwritten — saves a new preset'
             }
-            onClick={() => (target ? run(() => actions.save(target)) : openNaming())}
+            onClick={() => {
+              if (!target) openNaming()
+              else if (surface) setMode({ kind: 'replace', existing: target })
+              else run(() => actions.save(target))
+            }}
           >
             Save
           </button>
           <button type="button" className="button" disabled={busy} onClick={openNaming}>
             Save as…
           </button>
-          <button
-            type="button"
-            className="button button-danger"
-            disabled={busy || target === null}
-            title={target ? undefined : 'Only your own presets can be deleted'}
-            onClick={() => target && setMode({ kind: 'delete', name: target })}
-          >
-            Delete
-          </button>
+          {!surface && (
+            <button
+              type="button"
+              className="button button-danger"
+              disabled={busy || target === null}
+              title={target ? undefined : 'Only your own presets can be deleted'}
+              onClick={() => target && setMode({ kind: 'delete', name: target })}
+            >
+              Delete
+            </button>
+          )}
           {failure && (
             <span className="preset-message" role="alert" title={failure}>
               {failure}

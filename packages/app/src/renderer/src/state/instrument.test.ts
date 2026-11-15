@@ -21,6 +21,7 @@ import {
   INITIAL_INSTRUMENT_STATE,
   type InstrumentState,
   keyboardNotesSelector,
+  ownOrigin,
   paramKey,
   paramsFailed,
   paramsSent,
@@ -639,5 +640,77 @@ describe('performance strip selectors (#60)', () => {
     // Another engine's arp voice is not this engine's step.
     state = applyEvent(state, at(14, { kind: 'voices', voices: [arpVoice(3, 67, 'fm')] }))
     expect(steps(state).step).toBeNull()
+  })
+})
+
+describe('own origin, per page (#110)', () => {
+  const echo = (origin: 'ui' | 'surface' | 'mcp' | 'midi' | 'preset', cutoff = 900): IpcEvent => ({
+    kind: 'params',
+    engine: 'subtractive',
+    params: { cutoff },
+    origin,
+  })
+  /** One send of a dragged value, still to be echoed. */
+  function sent(): InstrumentState {
+    let state = synced(10)
+    state = editParam(state, 'subtractive', 'cutoff', 900, false)
+    return paramsSent(state, [paramKey('subtractive', 'cutoff')])
+  }
+
+  it('on the Mac page the `ui` echo is its own and settles the send', () => {
+    const state = applyEvent(sent(), at(11, echo('ui')), 'ui')
+    expect(state.local).toEqual({})
+  })
+
+  it('on the Mac page the surface’s, Claude’s, MIDI’s and a preset’s moves are someone else’s', () => {
+    for (const origin of ['surface', 'mcp', 'midi', 'preset'] as const) {
+      const state = applyEvent(sent(), at(11, echo(origin, 2000)), 'ui')
+      // The send is still owed its echo, and the local value still shows.
+      expect(state.local['subtractive.cutoff']?.inFlight).toBe(1)
+      expect(cutoff(state)).toBe(900)
+    }
+  })
+
+  it('on the surface page the `surface` echo is its own and settles the send', () => {
+    const state = applyEvent(sent(), at(11, echo('surface')), 'surface')
+    expect(state.local).toEqual({})
+  })
+
+  it('on the surface page the Mac’s `ui` moves, Claude’s and a preset’s are someone else’s', () => {
+    for (const origin of ['ui', 'mcp', 'midi', 'preset'] as const) {
+      const state = applyEvent(sent(), at(11, echo(origin, 2000)), 'surface')
+      expect(state.local['subtractive.cutoff']?.inFlight).toBe(1)
+      expect(cutoff(state)).toBe(900)
+    }
+  })
+
+  it('a held param on the surface ignores the Mac’s change until the finger lets go', () => {
+    let state = synced(10)
+    state = editParam(state, 'subtractive', 'cutoff', 900, true)
+    state = paramsSent(state, [paramKey('subtractive', 'cutoff')])
+    state = applyEvent(state, at(11, echo('surface', 900)), 'surface')
+    state = applyEvent(state, at(12, echo('ui', 2000)), 'surface')
+    expect(cutoff(state)).toBe(900)
+
+    state = releaseParam(state, 'subtractive', 'cutoff')
+    // Released and echoed: the last move from anywhere is main's, and shows.
+    expect(state.local).toEqual({})
+    expect(cutoff(state)).toBe(2000)
+  })
+
+  it('a held param on the Mac ignores the surface’s change until the hand lets go', () => {
+    let state = synced(10)
+    state = editParam(state, 'subtractive', 'cutoff', 900, true)
+    state = paramsSent(state, [paramKey('subtractive', 'cutoff')])
+    state = applyEvent(state, at(11, echo('ui', 900)), 'ui')
+    state = applyEvent(state, at(12, echo('surface', 2000)), 'ui')
+    expect(cutoff(state)).toBe(900)
+
+    state = releaseParam(state, 'subtractive', 'cutoff')
+    expect(cutoff(state)).toBe(2000)
+  })
+
+  it('names the page’s own origin: `ui` unless the document says it is the surface', () => {
+    expect(ownOrigin()).toBe('ui')
   })
 })
