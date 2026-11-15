@@ -77,7 +77,7 @@ headless run dir in the instance's dir:
   opens its panel, one at a time, Esc closes it with focus back on the pill, and a press outside
   closes one; `key KeyA` still plays with a panel open; with the strip, every engine panel fits
   1280×800 and 1600×1000. The mixer (`scripts/app-smoke-mixer.mjs`, #96): a real click on the
-  header's Mixer button swaps the panel for the mixer (seven strips in rail order, two returns,
+  rail's Mixer item swaps the panel for the mixer (seven strips in rail order, two returns,
   the master row, the macro bank, no current engine on the rail); both tabs fit 1280×800 and
   1600×1000 with the strip list not scrolling; a real click on FM's M mutes in main (`mix get`)
   and a WS client's `mix` event; ArrowUp on its level fader moves main one step; a chip opens

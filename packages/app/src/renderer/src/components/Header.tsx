@@ -5,22 +5,14 @@
  * control opts out of dragging in CSS.
  */
 import { type RefObject, useCallback, useRef, useState } from 'react'
-import {
-  surface,
-  useErrorCount,
-  useInstrument,
-  useSurface,
-  useView,
-  viewActions,
-} from '../state/app-stores.js'
+import { surface, useErrorCount, useInstrument, useSurface } from '../state/app-stores.js'
 import { runDeviceAction } from '../state/device-actions.js'
 import { selectDeviceNotice, selectStatus, selectStorage } from '../state/instrument.js'
 import { selectSurfaceNotice } from '../state/surface-status.js'
-import { selectMixerOpen } from '../state/view.js'
 import { useRenderCount } from '../use-render-count.js'
 import { type AppSettings, type AppUiState, usyn } from '../usyn-client.js'
 import { DeviceNotice } from './DeviceNotice.js'
-import { CodeIcon, LogoMark, MixerIcon, PowerIcon, SlidersIcon, StopIcon } from './icons.js'
+import { CodeIcon, LogoMark, PowerIcon, SlidersIcon, StopIcon } from './icons.js'
 import { MasterSection } from './MasterSection.js'
 import { SettingsPopover } from './SettingsPopover.js'
 import { StoragePill } from './StoragePill.js'
@@ -142,27 +134,6 @@ function CodeToggle({
   )
 }
 
-/** The mixer view's toggle (#96) — read here, so a view change re-renders this button alone. */
-export function MixerToggle() {
-  const open = useView(selectMixerOpen)
-  return (
-    <button
-      type="button"
-      className="button mixer-toggle"
-      aria-pressed={open}
-      title={
-        open
-          ? 'Back to the engine panel'
-          : 'The mixer: every strip, the returns, the master section'
-      }
-      onClick={viewActions.toggleMixer}
-    >
-      <MixerIcon />
-      Mixer
-    </button>
-  )
-}
-
 export interface HeaderProps {
   uiState: AppUiState
   busy: boolean
@@ -232,7 +203,6 @@ export function Header(props: HeaderProps) {
           <StopIcon />
           Panic
         </button>
-        <MixerToggle />
 
         <span className="header-divider" aria-hidden="true" />
         {/* Live while SC is off too: main keeps the level and sets it on every boot. */}

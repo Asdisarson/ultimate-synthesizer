@@ -495,6 +495,11 @@
   font-weight: var(--weight-semibold);
 }
 
+/* The second section's heading: a gap above it, after the engines. */
+.rail-heading-mix {
+  margin-top: var(--space-4);
+}
+
 .rail-list {
   display: grid;
   gap: 2px;
@@ -503,7 +508,7 @@
   list-style: none;
 }
 
-.rail-item {
+:is(.rail-item, .rail-mixer) {
   position: relative;
   display: flex;
   align-items: center;
@@ -521,26 +526,26 @@
   cursor: default;
 }
 
-.rail-item .icon {
+:is(.rail-item, .rail-mixer) .icon {
   color: var(--text-tertiary);
 }
 
-.rail-item:hover {
+:is(.rail-item, .rail-mixer):hover {
   background: var(--surface-2);
   color: var(--text-primary);
 }
 
-.rail-item[aria-current="true"] {
+:is(.rail-item, .rail-mixer)[aria-current="true"] {
   background: var(--surface-3);
   color: var(--text-primary);
 }
 
-.rail-item[aria-current="true"] .icon {
+:is(.rail-item, .rail-mixer)[aria-current="true"] .icon {
   color: var(--accent);
 }
 
 /* The active marker sits on the rail's left edge. */
-.rail-item[aria-current="true"]::before {
+:is(.rail-item, .rail-mixer)[aria-current="true"]::before {
   content: "";
   position: absolute;
   top: 10px;

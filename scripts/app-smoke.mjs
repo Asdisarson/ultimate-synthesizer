@@ -54,7 +54,7 @@
  *                  press outside closes one; KeyA still plays with a panel
  *                  open; with the strip, every engine panel fits 1280×800 and
  *                  1600×1000 without scrolling. The mixer (app-smoke-mixer.mjs,
- *                  #96): the header's Mixer button swaps the panel for the
+ *                  #96): the rail's Mixer item swaps the panel for the
  *                  mixer (seven strips, two returns, master, macro bank, no
  *                  current engine on the rail); both tabs fit both sizes; a
  *                  real click on M mutes in main and a WS client's mix event;
@@ -945,7 +945,7 @@ async function drive(instance) {
   phase = 'drive: performance strip'
   for (const { label, ok, detail } of await drivePerformOff(app)) driveCheck(label, ok, detail)
 
-  // The mixer (#96), SC off: the header's Mixer button, both tabs fitting, a mute, a fader
+  // The mixer (#96), SC off: the rail's Mixer item, both tabs fitting, a mute, a fader
   // key, the inline slot editor, an assignment, macro learn, typing with it open, and the
   // engine panel's effects row (app-smoke-mixer.mjs).
   phase = 'drive: mixer'
