@@ -521,12 +521,80 @@
   background: var(--surface-inset);
 }
 
+/* The overview and its marker: what a pointer is measured against. */
+.sample-plot {
+  position: absolute;
+  inset: 0;
+}
+
+/* A press puts the marker under the pointer and it follows sideways (#114); up and
+   down still scrolls the panel under a finger. */
+.sample-wave[data-editable] .sample-plot {
+  cursor: ew-resize;
+  touch-action: pan-y;
+  user-select: none;
+}
+
 .sample-wave svg {
   position: absolute;
   top: 8px;
   left: 0;
   width: 100%;
   height: calc(100% - 16px);
+}
+
+/* Opened over the whole window by a double-click (#114): the same element, made large. */
+.sample-wave[data-large] {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  height: auto;
+  border: 0;
+  border-radius: 0;
+  /* The window's title bar drags the window; this layer's controls must take the pointer. */
+  -webkit-app-region: no-drag;
+}
+
+.sample-wave[data-large] .sample-plot {
+  inset: calc(72px + env(safe-area-inset-top)) calc(32px + env(safe-area-inset-right))
+    calc(32px + env(safe-area-inset-bottom)) calc(32px + env(safe-area-inset-left));
+  /* Nothing to scroll behind it: the whole gesture is the marker's. */
+  touch-action: none;
+}
+
+.sample-large-head {
+  position: absolute;
+  top: env(safe-area-inset-top);
+  right: calc(32px + env(safe-area-inset-right));
+  left: calc(32px + env(safe-area-inset-left));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  height: 72px;
+}
+
+.sample-readout {
+  display: flex;
+  gap: var(--space-5);
+  min-width: 0;
+  margin: 0;
+}
+
+.sample-readout dt {
+  color: var(--text-secondary);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.sample-readout dd {
+  overflow: hidden;
+  margin: 0;
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .sample-axis {

@@ -1,7 +1,8 @@
 /**
  * The sample module of the sampler and granular panels (#31): the sample the
  * engine plays — its overview with the start (sampler) or grain position
- * (granular) marked, its name and facts — and the ways to load another: drop
+ * (granular) marked and draggable (SampleWave), its name and facts — and the
+ * ways to load another: drop
  * a sound file anywhere on the module, or Load sample… (main's own file
  * dialog), or go back to the built-in sample.
  *
@@ -13,12 +14,12 @@
  * header — before anything is copied or scsynth reads it. A drop anywhere
  * else in the window does nothing (drop-guard.ts).
  *
- * On the control surface (#110) it only shows: the sample's overview, name and
- * facts. Loading — a file dialog, a drop, the built-in — is the Mac's (a path
+ * On the control surface (#110) the marker drags as on the Mac, and the rest
+ * only shows: the sample's name and facts. Loading — a file dialog, a drop, the built-in — is the Mac's (a path
  * on the Mac), so there are no actions, no drop cue and no drop handlers.
  */
 import type { EngineDef } from '@usyn/sc-core/engines'
-import { type DragEvent, useEffect, useId, useRef, useState } from 'react'
+import { type DragEvent, useEffect, useRef, useState } from 'react'
 import { commandError } from '../lib/preset-choice.js'
 import {
   droppedFile,
@@ -28,12 +29,9 @@ import {
   sampleView,
 } from '../lib/sample-view.js'
 import { isSurface } from '../lib/surface-mode.js'
-import { waveformPath } from '../lib/waveform.js'
 import { useInstrument } from '../state/app-stores.js'
 import { usyn } from '../usyn-client.js'
-
-/** The overview's own units; the SVG stretches to the box. */
-const WAVE_BOX = { width: 1000, height: 100 }
+import { type MarkerEdit, SampleWave } from './SampleWave.js'
 
 /** A drag that carries files (not text or a link from a page). */
 const carriesFiles = (event: DragEvent): boolean => event.dataTransfer.types.includes('Files')
@@ -42,10 +40,13 @@ export function SampleDropZone({
   engine,
   marker,
   markerAt,
+  markerEdit,
 }: {
   engine: EngineDef
   marker: string
   markerAt: number
+  /** Drags the marker's param (#114); without it the overview only shows. */
+  markerEdit?: MarkerEdit
 }) {
   const surface = isSurface()
   const sessionState = useInstrument((state) => state.app.sessionState)
@@ -125,8 +126,6 @@ export function SampleDropZone({
     void loadPath(path)
   }
 
-  const at = Math.min(1, Math.max(0, markerAt))
-  const tint = useId()
   const message = error ?? (busy ? 'Loading…' : view.status)
   const messageRole = error ? 'alert' : 'status'
   return (
@@ -141,38 +140,13 @@ export function SampleDropZone({
     >
       <h3 className="module-title">Sample</h3>
       <div className="sample-body">
-        <div className="sample-wave">
-          <svg
-            viewBox={`0 0 ${WAVE_BOX.width} ${WAVE_BOX.height}`}
-            preserveAspectRatio="none"
-            aria-hidden="true"
-          >
-            {/* Dimmed before the marker, full after it: one hard stop at the marker. */}
-            <defs>
-              <linearGradient
-                id={tint}
-                gradientUnits="userSpaceOnUse"
-                x1={0}
-                x2={WAVE_BOX.width}
-                y1={0}
-                y2={0}
-              >
-                <stop className="sample-shape-before" offset={at} />
-                <stop className="sample-shape-after" offset={at} />
-              </linearGradient>
-            </defs>
-            <line
-              className="sample-axis"
-              x1={0}
-              x2={WAVE_BOX.width}
-              y1={WAVE_BOX.height / 2}
-              y2={WAVE_BOX.height / 2}
-            />
-            {view.peaks && <path d={waveformPath(view.peaks, WAVE_BOX)} fill={`url(#${tint})`} />}
-          </svg>
-          <span className="sample-marker" style={{ left: `${at * 100}%` }}>
-            <span className="sample-marker-label">{marker}</span>
-          </span>
+        <SampleWave
+          peaks={view.peaks}
+          marker={marker}
+          value={markerAt}
+          name={view.name}
+          edit={markerEdit}
+        >
           {dragOver && !surface && <span className="sample-drop-cue">Drop to load</span>}
           {message && (
             <span
@@ -184,7 +158,7 @@ export function SampleDropZone({
               {message}
             </span>
           )}
-        </div>
+        </SampleWave>
         <div className="sample-info">
           <div className="sample-name">
             <span className="sample-file" title={view.path ?? view.name}>

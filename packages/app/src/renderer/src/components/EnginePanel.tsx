@@ -40,6 +40,7 @@ import { EffectsRow } from './mixer/EffectsRow.js'
 import { ParamControl } from './ParamControl.js'
 import { type PresetActions, PresetBar } from './PresetBar.js'
 import { SampleDropZone } from './SampleDropZone.js'
+import type { MarkerEdit } from './SampleWave.js'
 import { useDismissLayer } from './use-dismiss-layer.js'
 
 /** A module's horizontal chrome (padding + border) and the widest gap — for the width cap. */
@@ -98,6 +99,18 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
     }
   }, [engine])
 
+  // The sample overview's marker drags its param, held like the knob (#114).
+  const markerParam = engine.id === 'granular' ? 'position' : 'start'
+  const markerEdit = useMemo<MarkerEdit | undefined>(() => {
+    const param = engine.params.find((candidate) => candidate.id === markerParam)
+    if (!param) return undefined
+    return {
+      param,
+      onDrag: (value) => paramEditor.drag(engine.id, markerParam, value),
+      onRelease: () => paramEditor.release(engine.id, markerParam),
+    }
+  }, [engine, markerParam])
+
   const macroTarget = engine.macro.target
   const modFor = (param: ParamDef) =>
     param.id === macroTarget
@@ -150,7 +163,8 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
         <SampleDropZone
           engine={engine}
           marker={engine.id === 'granular' ? 'Position' : 'Start'}
-          markerAt={values[engine.id === 'granular' ? 'position' : 'start'] ?? 0}
+          markerAt={values[markerParam] ?? 0}
+          markerEdit={markerEdit}
         />
       )}
 

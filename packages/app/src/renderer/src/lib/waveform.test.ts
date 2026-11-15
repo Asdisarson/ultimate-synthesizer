@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { waveformPath } from './waveform.js'
+import { waveFraction, waveformPath } from './waveform.js'
 
 /** Every "x y" pair in a path, in order. */
 function points(path: string): Array<[number, number]> {
@@ -49,5 +49,23 @@ describe('waveformPath', () => {
   it('handles a single slice by spanning the width with it', () => {
     const pts = points(waveformPath([0.4], box))
     expect(pts.map(([x]) => x)).toEqual([0, 100, 100, 0])
+  })
+})
+
+describe('waveFraction', () => {
+  it('is how far across the overview the pointer is', () => {
+    expect(waveFraction(100, 100, 400)).toBe(0)
+    expect(waveFraction(300, 100, 400)).toBe(0.5)
+    expect(waveFraction(500, 100, 400)).toBe(1)
+  })
+
+  it('stops at the ends when the pointer leaves the overview', () => {
+    expect(waveFraction(-50, 100, 400)).toBe(0)
+    expect(waveFraction(9000, 100, 400)).toBe(1)
+  })
+
+  it('is 0 for an overview with no width, or a pointer that is no number', () => {
+    expect(waveFraction(300, 100, 0)).toBe(0)
+    expect(waveFraction(Number.NaN, 100, 400)).toBe(0)
   })
 })

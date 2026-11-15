@@ -28,3 +28,13 @@ export function waveformPath(peaks: readonly number[], box: WaveformBox): string
     .reverse()
   return `M${top.join(' L')} L${bottom.join(' L')} Z`
 }
+
+/**
+ * How far across the overview a pointer is, 0 at its left edge to 1 at its
+ * right, stopping at the ends: where a press or a drag puts the start /
+ * position marker. `left` and `width` are the overview's own, on screen.
+ */
+export function waveFraction(clientX: number, left: number, width: number): number {
+  if (!(width > 0) || !Number.isFinite(clientX)) return 0
+  return Math.min(1, Math.max(0, (clientX - left) / width))
+}

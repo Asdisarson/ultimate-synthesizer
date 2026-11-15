@@ -238,6 +238,7 @@ import { driveSampleDropLive, driveSampleDropOff } from './app-smoke-samples.mjs
 import { driveScopeLive, driveScopeOff } from './app-smoke-scope.mjs'
 import { driveStripLive, driveStripOff, driveStripScale } from './app-smoke-strip.mjs'
 import { driveSurface } from './app-smoke-surface.mjs'
+import { driveWave } from './app-smoke-wave.mjs'
 import {
   checkRunOnTestDevice,
   requireTestAudioDevice,
@@ -969,6 +970,10 @@ async function drive(instance) {
   // The envelope's dots under a real mouse (app-smoke-envelope.mjs, #114).
   phase = 'drive: envelope'
   for (const { label, ok, detail } of await driveEnvelope(app)) driveCheck(label, ok, detail)
+
+  // The sample overview's marker under a real mouse (app-smoke-wave.mjs, #114).
+  phase = 'drive: sample marker'
+  for (const { label, ok, detail } of await driveWave(app)) driveCheck(label, ok, detail)
 
   phase = 'drive: dialog'
   const afterAlert = await app.eval('alert("app-smoke dialog"); "the renderer moved on"')
