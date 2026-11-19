@@ -82,6 +82,8 @@ const ENGINE_OP_ROLES = {
   unlearn: 'refused',
   // Takes an absolute path on the Mac.
   loadSample: 'refused',
+  // Cutting the Sampler's slices is the Mac's (#132): the surface shows them and never moves one.
+  slices: 'mac',
   // Per action: PRESET_ACTION_ROLES.
   presets: 'surface',
 } as const satisfies Record<EngineCommand['op'], SurfaceRole>

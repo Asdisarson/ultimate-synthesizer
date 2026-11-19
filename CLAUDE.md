@@ -10,6 +10,12 @@ Where things are:
   macros and 21 factory presets (README, Engines); `defs/*.ts` are the SynthDef bodies;
   `rack.ts` plays them; `voice-manager.ts` does polyphony and stealing; `store.ts` writes
   `state.json` / `presets.json`.
+- The Sampler's slices (#132; README, Engines): the pure, browser-safe model in
+  `sc-core/src/engines/slices.ts` (the points, each slice's note, the block a preset carries);
+  onset detection and a decoded sample's overview in `sc-core/src/audio/onsets.ts`; the `slices`
+  engine op in `engines/commands.ts`, run by the rack (`#slices`), which reads the slices from the
+  store for every voice (`#sliceControls`). The overview's slice lines and the Slices row are
+  `components/SampleWave.tsx`, `SampleDropZone.tsx` and `lib/slice-view.ts`. Terms: `GLOSSARY.md`.
 - Node tree and ids: `sc-core/src/server/layout.ts` (groups) and `server/allocators.ts`
   (node ids, bufnums). The tree is built by `~usynSpawnTree` in `sc-core/src/lang/bootstrap.ts`.
 - The performance layer (README, Playing): the pure, browser-safe stages and settings in
@@ -188,6 +194,19 @@ Where things are:
 - **Never multiply GrainBuf's rate by `BufRateScale`**: GrainBuf already applies the
   buffer's sample rate (the #2 table was wrong; `defs/granular.ts`). PlayBuf does need it, and so
   does the sampler's own reader (a `Phasor` into `BufRd`, `defs/sampler.ts`).
+- **A slice reaches a voice at its `/s_new`, never by a def change or a group set** (#132). A
+  Sampler with slices is a kit: `#spawnParams` lays the note's slice over the knobs (`start`,
+  `end`, `root` as the note itself so the rate is 1, `glideFrom` 0) for live, phrase, scheduled
+  and arp notes alike, and a note outside the kit plays nothing (`#noteOn`; `#send` for the steps
+  that skip it). While there are slices, the group retune and a voice's `/n_map`s leave
+  `SLICE_CONTROLS` alone and a legato retune sends no `freq`: no knob, assignment or key moves a
+  sounding slice. A live key on a kit skips transpose, scale lock and chord mode. The slices are
+  the store's (one copy, read per voice, like the performance block) and the sampler's alone
+  (`SLICE_ENGINE`: `playsSamples()` is true for granular too), an optional, tolerant `slices`
+  block in its `state.json` slot and its user presets; the store's version stays 1. Onsets and a
+  sample's overview are decoded in Node from the file the user picked (`sample.path`), never
+  the audio dir's copy: WAV only, at most `SLICE_DECODE_MAX_BYTES`, and never a reason for a
+  load to fail.
 - **The control surface reaches parameters only, through `surface-policy.ts`.** A new IPC
   channel, engine op, preset action or event kind gets a row there (the typecheck fails
   without one): `refused` or `mac` unless the user decided otherwise. Never `eval`, the post

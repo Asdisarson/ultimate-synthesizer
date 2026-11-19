@@ -610,7 +610,9 @@ export function registerSynthTools(server: McpServer, manager: BackendManager): 
         const cmd = engineCommandSchema.parse({ op: 'loadSample', path, engine: target })
         const backend = await engineSide(manager, true)
         const { sample } = await backend.engine(cmd)
-        return ok({ mode: backend.mode, engine: target, sample })
+        // The sample's facts; its overview's 256 peaks (#132) are the window's to draw.
+        const facts = sample && { ...sample, peaks: undefined }
+        return ok({ mode: backend.mode, engine: target, sample: facts })
       } catch (err) {
         return fail(err)
       }

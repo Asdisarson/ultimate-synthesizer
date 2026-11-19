@@ -2,6 +2,7 @@ import { clampParam, type EngineDef, type EngineId, type PresetDef } from './cat
 import { MAX_PRESET_NAME } from './commands.js'
 import type { EffectsBlock } from './mix/effects-block.js'
 import type { PerformanceBlock } from './perform/schema.js'
+import type { SliceBlock } from './slices.js'
 
 /**
  * Preset rules and shapes shared by the engine store, the rack and the
@@ -15,9 +16,9 @@ export interface PresetStatus {
   readonly name: string | null
   readonly factory: boolean
   /**
-   * The params, the performance block or the effects block differ from that
-   * preset's — or, for a user preset that carries a sample, another sample is
-   * loaded. Always false when `name` is null.
+   * The params, the performance block, the effects block or the Sampler's
+   * slices differ from that preset's — or, for a user preset that carries a
+   * sample, another sample is loaded. Always false when `name` is null.
    */
   readonly dirty: boolean
 }
@@ -32,6 +33,8 @@ export interface PresetEntry {
   readonly performance: PerformanceBlock
   /** The effects block the preset loads (#94): empty where it stored none. */
   readonly effects: EffectsBlock
+  /** A Sampler preset saved as a kit: its slices (#132). Absent: the preset holds none. */
+  readonly slices?: SliceBlock
   /** User presets on sample engines: the sample that was loaded when it was saved. */
   readonly samplePath?: string
   /** User presets: when it was last saved (ISO 8601). */

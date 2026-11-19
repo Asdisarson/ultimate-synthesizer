@@ -61,7 +61,7 @@ beforeEach(async () => {
       if (cmd.op === 'loadSample') {
         return {
           state: rack.snapshot(),
-          sample: { name: 'x.wav', path: cmd.path } as EngineResult['sample'],
+          sample: { name: 'x.wav', path: cmd.path, peaks: [0.5, 0.25] } as EngineResult['sample'],
         }
       }
       return rack.execute(cmd)
@@ -282,6 +282,17 @@ describe('synth_load_sample', () => {
       { op: 'loadSample', path: '/Users/someone/kick.wav', engine: 'sampler' },
     ])
     expect(payload).toMatchObject({ engine: 'sampler', sample: { name: 'x.wav' } })
+  })
+
+  it('answers with the sample’s facts, not the waveform the window draws (#132)', async () => {
+    const { payload } = await call('synth_load_sample', {
+      path: '/Users/someone/kick.wav',
+      engine: 'sampler',
+    })
+    expect((payload as { sample: object }).sample).toEqual({
+      name: 'x.wav',
+      path: '/Users/someone/kick.wav',
+    })
   })
 
   it('path null goes back to SuperCollider’s bundled default sample (#31)', async () => {

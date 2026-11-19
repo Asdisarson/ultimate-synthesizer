@@ -60,4 +60,23 @@ export {
   sameName,
   sameParams,
 } from './presets.js'
+export {
+  SLICE_BASE_NOTE,
+  SLICE_CONTROLS,
+  SLICE_ENGINE,
+  SLICE_MAX,
+  SLICE_MIN_GAP,
+  SLICE_NONE,
+  type SliceBlock,
+  type SliceSpan,
+  sliceBlockFrom,
+  sliceEqualPoints,
+  sliceIsKit,
+  sliceNote,
+  sliceOfNote,
+  slicePoints,
+  sliceSame,
+  sliceSpans,
+  sliceStale,
+} from './slices.js'
 export { isTrackSource, TRACK_SOURCE_PREFIX, trackSource } from './track-source.js'

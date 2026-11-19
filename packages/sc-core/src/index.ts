@@ -24,6 +24,13 @@ export {
   type ScDeviceErrorReason,
 } from './audio/devices.js'
 export {
+  SLICE_DECODE_MAX_BYTES,
+  SLICE_PEAK_COLUMNS,
+  sliceDecodeFile,
+  sliceOnsetPoints,
+  sliceWavePeaks,
+} from './audio/onsets.js'
+export {
   type FrameSpectrum,
   frameRms,
   frameSpectrum,

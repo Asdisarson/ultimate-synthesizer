@@ -1,4 +1,5 @@
 import { basename } from 'node:path'
+import { sliceDecodeFile, sliceOnsetPoints } from '../audio/onsets.js'
 import type { OscMessage } from '../osc/types.js'
 import { Arpeggiator } from '../perform/arp.js'
 import { type Clock, type ClockTimers, PerformanceClock } from '../perform/clock.js'
@@ -127,6 +128,17 @@ import type { PresetListing, PresetStatus } from './presets.js'
 import { ReturnNodes } from './returns.js'
 import { type LoadedSample, SampleBank, type SampleBankOptions } from './sample-bank.js'
 import { DEFAULT_SAMPLE_PATH } from './samples.js'
+import {
+  SLICE_CONTROLS,
+  SLICE_ENGINE,
+  SLICE_NONE,
+  type SliceBlock,
+  sliceEqualPoints,
+  sliceIsKit,
+  sliceOfNote,
+  slicePoints,
+  sliceSame,
+} from './slices.js'
 import { EngineStore } from './store.js'
 import { engineSynthDefs, type SynthDefFailure } from './synthdefs.js'
 import { isTrackSource, trackSource } from './track-source.js'
@@ -329,6 +341,11 @@ export interface RackState {
    * SC off too, so a UI can name it before anything plays.
    */
   readonly storedSamples: Readonly<Partial<Record<EngineId, StoredSample>>>
+  /**
+   * The Sampler's slices (#132, slices.ts): with any, it is a kit, each slice on
+   * its note from C1. The sampler's alone; they travel with its preset.
+   */
+  readonly slices: Readonly<Partial<Record<EngineId, SliceBlock>>>
   /** Each engine's channel strip: level, pan, mute and solo (#88). Global, not per preset. */
   readonly strips: Strips
   /** Each engine's four insert slots, in order (null: empty) (#90). */
@@ -871,6 +888,9 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         const sample = await this.loadSample(cmd.path, cmd.engine)
         return { state: this.snapshot(), ...(sample ? { sample } : {}) }
       }
+      case 'slices':
+        await this.#slices(cmd)
+        break
     }
     return { state: this.snapshot() }
   }
@@ -1050,6 +1070,103 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       this.#stateEvents.request()
       throw new Error(`preset '${preset}' loaded, but not its sample: ${errorText(err)}`)
     }
+  }
+
+  /**
+   * The `slices` op (#132): cut the Sampler's sample into a kit, in equal
+   * parts, at its onsets or where the points were dragged, or clear the
+   * slices. The store holds them, as it holds the performance block: they
+   * travel with the preset, and every new voice reads them there
+   * (#sliceControls). Nothing is sent: voices already sounding play on as they
+   * were. Equal division, `set` and `clear` work with SC off; `detect` reads
+   * the loaded sample.
+   */
+  async #slices(cmd: Extract<EngineCommand, { op: 'slices' }>): Promise<void> {
+    const engine = SLICE_ENGINE
+    switch (cmd.action) {
+      case 'equal':
+        // An equal division fits any sample: it carries no sample length.
+        this.#store.setSlices(engine, { points: sliceEqualPoints(cmd.count), frames: null })
+        break
+      case 'detect':
+        this.#store.setSlices(engine, await this.#detectSlices(engine))
+        break
+      case 'set': {
+        const points = slicePoints(cmd.points)
+        if (points.length === 0) throw new Error('no slice can start at the end of the sample')
+        const before = this.#store.slices(engine)
+        // Nothing moved (a press that dragged nowhere): an equal division stays one.
+        if (sliceSame(before, { points, frames: before.frames })) break
+        // Placed on the sample loaded now; with SC off, on the one they were on.
+        const frames = this.#samples.current(engine)?.frames ?? before.frames
+        this.#store.setSlices(engine, { points, frames })
+        break
+      }
+      case 'clear':
+        this.#store.setSlices(engine, SLICE_NONE)
+        break
+    }
+    this.#stateEvents.request()
+  }
+
+  /**
+   * The loaded sample cut at its onsets (audio/onsets.ts). The audio is read
+   * from the file the user picked, never scsynth's copy in the audio dir
+   * (samples.ts: anyone can write there), and only a WAV decodes in Node, so
+   * anything else rejects, saying what still works; the slices stay as they were.
+   */
+  async #detectSlices(engine: EngineId): Promise<SliceBlock> {
+    const sample = this.#samples.current(engine)
+    if (!sample) {
+      throw new Error(
+        this.#readyPort()
+          ? `engine '${engine}' can't play: ${this.#unavailableReason(engine)}`
+          : 'SuperCollider is not running',
+      )
+    }
+    const instead = 'cut it by equal division, or drag the slices'
+    if (sample.format !== 'wav') {
+      const kind = `${sample.format === 'flac' ? 'a' : 'an'} ${sample.format.toUpperCase()}`
+      throw new Error(
+        `${sample.name} is ${kind} file, and only a WAV file can be cut by its onsets: ${instead}`,
+      )
+    }
+    const data = await sliceDecodeFile(sample.path).catch((err: unknown) => {
+      throw new Error(`${errorText(err)}: ${instead}`)
+    })
+    if (this.#samples.current(engine) !== sample) {
+      throw new Error('another sample loaded while the onsets were being found')
+    }
+    if (data.frames !== sample.frames) {
+      throw new Error(`${sample.name} changed since it was loaded: load it again to cut it`)
+    }
+    const points = sliceOnsetPoints(data)
+    if (points.length < 2) {
+      throw new Error(`found no onsets to cut ${sample.name} at: ${instead}`)
+    }
+    return { points, frames: sample.frames }
+  }
+
+  /** Whether `engine` is a kit (#132): the Sampler with slices. */
+  #isKit(engine: EngineId): boolean {
+    return sliceIsKit(this.#store.slices(engine))
+  }
+
+  /** Whether `note` is one a kit has no slice for: it plays nothing (#132). False without slices. */
+  #outsideKit(engine: EngineId, note: number): boolean {
+    const slices = this.#store.slices(engine)
+    return sliceIsKit(slices) && sliceOfNote(slices, note) === null
+  }
+
+  /**
+   * What a kit's voice gets from its note's slice (#132): where it plays, and
+   * `root` as the note itself, so its rate is 1 (the sample's own speed, with
+   * Tune and the pitch wheel on top) whatever the Root knob holds. No glide
+   * bends it. Nothing for an engine without slices.
+   */
+  #sliceControls(engine: EngineId, note: number): Record<string, number> | undefined {
+    const slice = sliceOfNote(this.#store.slices(engine), note)
+    return slice ? { start: slice.start, end: slice.end, root: note, glideFrom: 0 } : undefined
   }
 
   /** `engine`'s (default: the active one's) voice mode and glide. */
@@ -1748,13 +1865,20 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
    * poly (D4; mono and legato play the one note, 49.6) — and the key owns
    * every voice it sounds. Returns the lowest voice's node id, or null if
    * nothing sounded (SC off, or a key the pipeline moved out of MIDI 0–127).
+   *
+   * On a kit (#132) the key skips transpose, scale lock and chord mode: it
+   * plays its own slice, and a key with no slice plays nothing. Voice mode and
+   * the arp still apply; a kit wants poly, since mono and legato let one slice
+   * sound at a time and a legato key-over-key plays nothing new.
    */
   noteOn(note: number, velocity: number, source: string): number | null {
     const engine = this.#active
     const performance = this.#store.performance(engine)
-    const notes = liveNotes(note, this.#store.transpose, performance, {
-      chord: performance.voiceMode === 'poly',
-    })
+    const notes = this.#isKit(engine)
+      ? [note]
+      : liveNotes(note, this.#store.transpose, performance, {
+          chord: performance.voiceMode === 'poly',
+        })
     if (!performance.arp.on) return this.#noteOn(engine, note, velocity, source, undefined, notes)
     // The arp (D4: after chord expansion): the key joins the held set; its
     // steps are voices of their own (source `arp`), so nothing sounds now.
@@ -1900,6 +2024,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   ): number | null {
     assertNote(note, velocity)
     if (!this.#readyPort() || this.#unavailableReason(engine)) return null
+    // No slice, no voice (#132): nothing is stolen for it. Steps that skip this meet #send's rule.
+    if (notes.every((sounding) => this.#outsideKit(engine, sounding))) return null
     const intents = this.#router.chordOn(engine, source, note, notes, velocity, atMs)
     this.#apply(intents)
     return intents.find((intent) => intent.type !== 'release')?.nodeId ?? null
@@ -1946,18 +2072,28 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         : [intent.nodeId, { freq: midiToFreq(intent.note) }]
     for (const intent of intents) {
       if (intent.type !== 'spawn') {
+        // A slice voice keeps its slice and its speed: a legato retune never repitches one (#132).
+        if (intent.type === 'retune' && this.#isKit(intent.engine as EngineId)) continue
         const [nodeId, params] = message(intent)
         if (intent.at === undefined) port.nSet(nodeId, params)
         else queue(bundles, intent.at, intent, nSetMessage(nodeId, params))
         continue
       }
       const engine = intent.engine as EngineId
+      // A note outside the kit plays nothing (#132): its voice is forgotten, as if never played.
+      if (this.#outsideKit(engine, intent.note)) {
+        this.#router.abandon(intent.nodeId)
+        continue
+      }
       const def = synthDefFor(getEngine(engine), this.#params[engine])
       const group = engineGroupId(engine)
       const params = this.#spawnParams(engine, intent.note, intent.velocity, intent.glideFrom)
       // A mapped param reads its assignment's bus: the /n_maps ride in the voice's own bundle (#92).
+      // Never a slice voice's own controls (#132): its slice is not the knobs' to move.
+      const kit = this.#isKit(engine)
       const maps = this.#modulation
         .voiceMaps(engine)
+        .filter((m) => !(kit && SLICE_CONTROLS.has(m.param)))
         .map((m) => nMapMessage(intent.nodeId, m.param, m.bus))
       if (intent.at === undefined) {
         if (maps.length === 0) port.sNew(def, intent.nodeId, ADD_TO_TAIL, group, params)
@@ -2001,8 +2137,9 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   /**
    * A new voice's controls: the engine's current params, its voice controls,
    * pitch, amp, glide (from `glideFrom`'s pitch; 0 = from its own), the wheels,
-   * and — last, so nothing above can override it — `out`, the engine's private
-   * bus (#87). `out` is set only here: a retune never moves a voice's bus.
+   * a kit's slice for the note over all of those (#132, #sliceControls), and —
+   * last, so nothing above can override it — `out`, the engine's private bus
+   * (#87). `out` is set only here: a retune never moves a voice's bus.
    */
   #spawnParams(
     engine: EngineId,
@@ -2021,6 +2158,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       // The wheels are the active engine's (#126): a track on another engine starts unbent.
       bend: engine === this.#active ? this.#bend : 0,
       mod: engine === this.#active ? this.#mod : 0,
+      ...this.#sliceControls(engine, note),
       out: this.#engineBus(engine),
     }
   }
@@ -2039,9 +2177,15 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     if (!coalescer) {
       const group = engineGroupId(engine)
       // A mapped param is never /n_set on the group: that would unmap every voice (#92).
+      // Nor, on a kit, what a voice has from its slice (#132): the knob would move every slice.
       coalescer = new ParamCoalescer((merged) => {
         const mapped = this.#modulation.mappedParams(engine)
-        const rest = Object.fromEntries(Object.entries(merged).filter(([id]) => !mapped.has(id)))
+        const kit = this.#isKit(engine)
+        const rest = Object.fromEntries(
+          Object.entries(merged).filter(
+            ([id]) => !mapped.has(id) && !(kit && SLICE_CONTROLS.has(id)),
+          ),
+        )
         if (Object.keys(rest).length > 0) this.#readyPort()?.nSet(group, rest)
       })
       this.#coalescers.set(engine, coalescer)
@@ -2352,6 +2496,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
           return [engine, { path, name: path === null ? DEFAULT_SAMPLE_NAME : basename(path) }]
         }),
       ),
+      slices: { [SLICE_ENGINE]: this.#store.slices(SLICE_ENGINE) },
       strips: this.#strips,
       inserts: this.#inserts.all(),
       returns: this.#returns.state(),

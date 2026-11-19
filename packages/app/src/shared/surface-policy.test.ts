@@ -109,6 +109,16 @@ describe('surface policy: engine commands', () => {
   it('keeps preset delete on the Mac', () => {
     expect(surfaceEngineRole(cmd({ op: 'presets', action: 'delete', name: 'Mine' }))).toBe('mac')
   })
+
+  it('keeps cutting the Sampler’s slices on the Mac, whichever way they are cut (#132)', () => {
+    const cuts = [
+      { op: 'slices', action: 'equal', count: 8 },
+      { op: 'slices', action: 'detect' },
+      { op: 'slices', action: 'set', points: [0, 0.5] },
+      { op: 'slices', action: 'clear' },
+    ]
+    for (const input of cuts) expect(surfaceEngineRole(cmd(input))).toBe('mac')
+  })
 })
 
 describe('surface policy: events', () => {
@@ -189,6 +199,35 @@ describe('surface policy: events', () => {
     expect(result.presets?.user).toEqual([{ name: 'Mine' }])
     expect(result.presets?.factory).toEqual([{ name: 'Init' }])
     expect(JSON.stringify(result)).not.toContain('/Users/')
+  })
+
+  it('carries the slices and a sample’s overview as the plain numbers they are (#132)', () => {
+    const slices = { sampler: { points: [0, 0.25, 0.5], frames: 88_200 } }
+    const event = projectEvent({
+      kind: 'engine',
+      state: {
+        samples: {
+          sampler: { name: 'break.wav', path: '/Users/someone/break.wav', peaks: [0.1, 0.9] },
+        },
+        storedSamples: {},
+        slices,
+        unavailable: {},
+      } as never,
+    })
+    expect(event).toMatchObject({
+      state: { slices, samples: { sampler: { name: 'break.wav', path: '', peaks: [0.1, 0.9] } } },
+    })
+    const result = projectEngineResult({
+      state: { samples: {}, storedSamples: {}, slices, unavailable: {}, voices: [] } as never,
+      presets: {
+        engine: 'sampler',
+        factory: [],
+        user: [{ name: 'Kit', samplePath: '/Users/someone/break.wav', slices: slices.sampler }],
+        current: { name: null, dirty: false },
+      } as never,
+    })
+    expect(result.presets?.user).toEqual([{ name: 'Kit', slices: slices.sampler }])
+    expect(JSON.stringify([event, result])).not.toContain('/Users/')
   })
 
   it("replaces why an engine can't sound: the reason may carry a path", () => {

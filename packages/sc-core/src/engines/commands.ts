@@ -6,6 +6,7 @@ import {
   MIDI_CHANNEL_MAX,
   MIDI_CHANNEL_MIN,
 } from './mix/midi-learn.js'
+import { SLICE_MAX } from './slices.js'
 import { isTrackSource, TRACK_SOURCE_PREFIX } from './track-source.js'
 
 /**
@@ -103,6 +104,29 @@ const presetsCommand = z.discriminatedUnion('action', [
   }),
 ])
 
+/**
+ * The Sampler's slices (#132, slices.ts): cut its sample into a kit of up to
+ * sixteen, or clear them. Always the sampler's: no other engine has slices.
+ */
+const slicesCommand = z.discriminatedUnion('action', [
+  /** That many slices of one length. Works with SC off. */
+  z.strictObject({
+    op: z.literal('slices'),
+    action: z.literal('equal'),
+    count: z.number().int().min(1).max(SLICE_MAX),
+  }),
+  /** Cut at the loaded sample's onsets (a WAV file only; needs SC running). */
+  z.strictObject({ op: z.literal('slices'), action: z.literal('detect') }),
+  /** Each slice's start, 0..1 of the sample: where a drag left them. The rack puts them in order. */
+  z.strictObject({
+    op: z.literal('slices'),
+    action: z.literal('set'),
+    points: z.array(z.number().min(0).max(1)).min(1).max(SLICE_MAX),
+  }),
+  /** No slices: the Sampler plays its sample whole again. */
+  z.strictObject({ op: z.literal('slices'), action: z.literal('clear') }),
+])
+
 export const engineCommandSchema = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('list') }),
   z.strictObject({ op: z.literal('select'), engine: engineIdSchema }),
@@ -152,6 +176,7 @@ export const engineCommandSchema = z.discriminatedUnion('op', [
     engine: sampleEngine.optional(),
     path: z.string().min(1).max(4096).nullable(),
   }),
+  slicesCommand,
   presetsCommand,
 ])
 
