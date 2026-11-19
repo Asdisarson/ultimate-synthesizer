@@ -99,7 +99,7 @@ const COPY_CHUNK = 1024 * 1024
 
 /** Probe a sound file on disk by its header (a few small reads, never the whole file). */
 export async function probeFile(path: string): Promise<SoundFileInfo> {
-  const handle = await openFile(path)
+  const handle = await openRegularFile(path)
   try {
     const { size } = await handle.stat()
     return await probeSoundFile(handleSource(handle, size))
@@ -119,7 +119,7 @@ export async function importSample(
     throw new Error(`a sample path must be absolute: ${sourcePath}`)
   }
   const name = basename(sourcePath)
-  const source = await openFile(sourcePath)
+  const source = await openRegularFile(sourcePath)
   try {
     const stats = await source.stat()
     if (!stats.isFile()) throw new Error(`${name} is not a regular file`)
@@ -180,7 +180,7 @@ async function holdsBytes(path: string, size: number, digest: string): Promise<b
   try {
     const link = await lstat(path)
     if (!link.isFile() || link.size !== size) return false
-    const handle = await openFile(path)
+    const handle = await openRegularFile(path)
     try {
       const stats = await handle.stat()
       if (stats.ino !== link.ino || stats.size !== size) return false
@@ -295,7 +295,7 @@ async function probeNamed(
  * exiting. So refuse non-files before opening, open non-blocking in case the
  * path is swapped for one in between, and check the handle again.
  */
-async function openFile(path: string): Promise<FileHandle> {
+export async function openRegularFile(path: string): Promise<FileHandle> {
   const name = basename(path)
   let handle: FileHandle
   try {

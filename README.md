@@ -169,6 +169,24 @@ move.
   `/s_new` scsynth failed) stops holding it (`VOICE_START_TIMEOUT_MS`). That is an expiry, not
   a readiness check, and the one timer there: if the `/n_go` of a voice that did start is lost,
   its old buffer can be freed under it and that voice goes silent.
+- **Slices (sampler).** The Sampler's sample can be cut into up to sixteen slices, each on its
+  own key from C1 up: a kit. The Slices row at the top of the Sample module cuts it in equal
+  parts (**Cut in N**) or where its hits start (**Cut at onsets**), and **Clear** takes the
+  slices away; on the overview a line marks where each slice starts, flagged with its note, in
+  place of Start and End, and a drag moves it (sent when the drag ends). A
+  slice runs to the next one's start, the last to the end of the sample. A slice plays at the
+  speed it was recorded, whatever its key: Tune and the pitch wheel still shift it, Loop repeats
+  it, and Start, End and Root rest while there are slices. A key with no slice plays nothing. On
+  a kit, live keys skip transpose, scale lock and chord mode, so a key always plays its own
+  slice; voice mode still applies, and a kit wants poly (in mono and legato one slice sounds at
+  a time, and a legato key over a held one plays nothing new). The slices are saved with the
+  Sampler's preset and stay when another sample loads; slices found in, or dragged on, a
+  sample of another length show as **Cut from another sample**. Init clears them and keeps the
+  sample. **Cut at onsets** reads the file you picked, in Node (a spectral-flux pass,
+  `audio/onsets.ts`), and only a WAV of at most 64 MiB decodes there: for AIFF, FLAC or RF64 it
+  says so and changes nothing, and equal parts and dragging still work. The same decode draws
+  the waveform of your own WAV files; other formats load and play with no waveform
+  (`engines/slices.ts`). There is no MCP tool for slices yet.
 - **Granular pitch.** `GrainBuf` already applies the buffer's sample rate, so the grain rate
   is never multiplied by `BufRateScale`; only the scan `Phasor` uses it (`defs/granular.ts`).
   The sampler's reader (a `Phasor` into `BufRd`, from `start` to `end`) does need `BufRateScale`, and has it.
@@ -466,7 +484,8 @@ to reset. A control under your finger ignores changes from the Mac or the MCP un
 go; then the last move from anywhere stands.
 
 Not on the iPad: notes and the keyboard strip, Boot/Quit SC, the Code drawer, Settings,
-loading samples, deleting presets, MIDI learn and the velocity curve, the output display. SuperCollider is booted on
+loading samples, cutting or moving the Sampler's slices (they show, and stay put), deleting
+presets, MIDI learn and the velocity curve, the output display. SuperCollider is booted on
 the Mac; while it is off the iPad says so.
 
 The page says where it stands, full screen, until the Mac is there: *Looking for the Mac*
@@ -629,8 +648,8 @@ ephemeral control port (`packages/app/src/main/app-paths.ts`, `packages/mcp/src/
 
 | Path | What |
 |---|---|
-| `state.json` | the active engine, each engine's last params, preset, sample, performance block and effects block (its channel strip's inserts and sends, and the assignments onto the engine, #94), the global clock (`bpm`, `source`) and `transpose`, and the mix (`mix`: the strips' level, pan, mute and solo, the three returns, the master section, the returns' and the master's insert chains (`inserts`, #190), the modulators, macro knobs and the assignments onto a strip's level or pan or onto one of those chains' inserts, the MIDI learn mappings, and `velocity`: the velocity curve, its fixed velocity and the soft pedal's depth, #168, #169). Each block and each part of the mix is written only off its defaults. Shared by the app and headless MCP (`packages/sc-core/src/engines/store.ts`) |
-| `presets.json` | user presets, each with its performance block and its effects block. Loading a preset restores its processing and never moves the mix; an effect change marks it dirty. Factory presets live in the catalog, never on disk (some carry an effects block: Warm Pad, Bell, Morph Pad, Shimmer Choir, Nylon Pluck, the Vowel's and the Organ's three, Tight Kit, Tine Piano, Glass Bells) |
+| `state.json` | the active engine, each engine's last params, preset, sample, performance block, effects block (its channel strip's inserts and sends, and the assignments onto the engine, #94) and, for the sampler, its slices (#132), the global clock (`bpm`, `source`) and `transpose`, and the mix (`mix`: the strips' level, pan, mute and solo, the three returns, the master section, the returns' and the master's insert chains (`inserts`, #190), the modulators, macro knobs and the assignments onto a strip's level or pan or onto one of those chains' inserts, the MIDI learn mappings, and `velocity`: the velocity curve, its fixed velocity and the soft pedal's depth, #168, #169). Each block and each part of the mix is written only off its defaults. Shared by the app and headless MCP (`packages/sc-core/src/engines/store.ts`) |
+| `presets.json` | user presets, each with its performance block, its effects block and, on the sampler, its slices. Loading a preset restores its processing and never moves the mix; an effect change marks it dirty, and so does a moved slice. Factory presets live in the catalog, never on disk (some carry an effects block: Warm Pad, Bell, Morph Pad, Shimmer Choir, Nylon Pluck, the Vowel's and the Organ's three, Tight Kit, Tine Piano, Glass Bells) |
 | `settings.json` | app only: `autoBoot`, `midiInput`, `qwertyOctave`, `typingVelocity` (a rung of the typing ladder, default 100, #163), `typingLayout` (`piano`, `wicki` or `fourths`, #166), `audioOutput`, `rollLocks` (the groups each engine's rolls leave alone, #142), `ui` (the window's own block, read tolerantly: `railNarrow`, `scale`, `density`, `engineView` (`knobs`, `sliders` or `performance`), `seenTour`, `favourites`, `recents`, `tags`; `packages/app/src/shared/ui-prefs.ts`) (`packages/app/src/main/settings-store.ts`) |
 | `surfaces.json` | app only, mode 0600: the remembered iPads of the control surface (#98), each with its USB serial, the SHA-256 of its browser's cookie, and whether it is **Always** (`packages/app/src/main/surface/surface-devices.ts`) |
 | `run/` | the app's run dir: `control.json` (the lockfile, with the WS port and token), `session.lock`, `pids.json`, `bootstrap.scd`, `eval.scd`, `sclang_conf.yaml`, `sclang-home/` |
@@ -640,9 +659,10 @@ ephemeral control port (`packages/app/src/main/app-paths.ts`, `packages/mcp/src/
 The port leases live outside that tree, in `~/Library/Caches/ultimate-synthesizer/port-leases`
 (see Architecture notes); `USYN_APP_SUPPORT_DIR` doesn't move them.
 
-A performance block is written only where it differs from the defaults, and `clock` and
-`transpose` only once they are set off theirs (120 BPM, internal, 0). Both files stay version
-1: a file from before the performance layer loads as it was.
+A performance block is written only where it differs from the defaults, the sampler's slices
+only when there are any, and `clock` and `transpose` only once they are set off theirs (120
+BPM, internal, 0). Both files stay version 1: a file from before the performance layer, or
+from before slices, loads as it was.
 
 The stores write atomically, after a debounce, and flush on quit. A file that isn't JSON, or
 is of another version, is set aside as `<file>.corrupt-<ts>` (`util/json-file.ts`). When the
@@ -1232,11 +1252,13 @@ meters or clock beats). What it does and doesn't protect:
   it has a row). A surface reaches engine params, the mix, modulation, the performance strip,
   the clock, presets (list, load, Init, save), engine select, Stop all, the mod wheel and the
   master level. It never reaches `eval`, the post log, notes, pitch bend, MIDI learn, sample
-  paths, boot/quit, recording, settings or the surface's own switch. The server's host type
+  paths, the Sampler's slices (the `slices` op is the Mac's), boot/quit, recording, settings or
+  the surface's own switch. The server's host type
   does not contain those methods.
 - **What crosses to the iPad is projected.** No eval'd code (`lastEval`), no post log, no
   scope frames, no device notice. A storage notice keeps its kind and loses its path, the
-  rack's sample records keep the name and lose the path, and a host error's text never
+  rack's sample records keep the name (and a waveform's peaks, plain numbers) and lose the
+  path, the Sampler's slices cross as the numbers they are, and a host error's text never
   crosses: the page hears "failed" and the detail goes to the app's log.
 - **Not protected: the link is plain `http` and `ws`.** Anything that can read the cable's
   traffic reads the cookie and the parameters. That is accepted for a cable between two of

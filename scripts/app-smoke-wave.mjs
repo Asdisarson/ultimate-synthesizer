@@ -14,6 +14,17 @@
  *                                    both markers where they were; a press there
  *                                    still moves one; Escape puts it back
  *
+ * On the Sampler as a kit (#132), its slices:
+ *   Cut in 8                         eight slices in main, a line for each on the
+ *                                    overview flagged from C1, and no Start or End
+ *   a press at 30%                   takes the nearest slice point (25%): it
+ *                                    follows the pointer, and main has it once the
+ *                                    button is up; dragged past the next point it
+ *                                    stops short of it; Start and End stay put
+ *   Clear                            no slices in main, Start and End back; the
+ *                                    overview is where and as wide as it was
+ *                                    throughout, kit or not
+ *
  * On Granular, Position: a press at 50% is 0.5, dragged to 80% it is 0.8, and
  * the same double-click.
  *
@@ -52,6 +63,11 @@ const read = (app, engine) =>
         ]),
       ),
       loop: loop ? { x: loop.x, width: loop.width } : null,
+      slices: snapshot.engine.slices?.sampler ?? null,
+      sliceLines: [...(wave?.querySelectorAll('.sample-slice') ?? [])].map((el) => ({
+        x: el.getBoundingClientRect().x,
+        label: el.textContent,
+      })),
       large: large
         ? {
             covers: box.width >= innerWidth - 1 && box.height >= innerHeight - 1,
@@ -61,6 +77,28 @@ const read = (app, engine) =>
         : null,
       focus: document.activeElement?.tagName ?? null,
     }
+  })()`)
+
+/** Click a button of the Slices row by its text. */
+const clickSlices = (app, text) =>
+  app.eval(`(async () => {
+    const button = [...document.querySelectorAll('.sample-slices button')].find(
+      (el) => el.textContent.trim() === ${JSON.stringify(text)},
+    )
+    button?.click()
+    ${SETTLE}
+    return Boolean(button)
+  })()`)
+
+/** Wait (a frame at a time, a second at most) until main's slice points pass `test` (an expression over points). */
+const untilSlices = (app, test) =>
+  app.eval(`(async () => {
+    for (let i = 0; i < 60; i++) {
+      const points = (await window.usyn.invoke('sc:getSnapshot')).engine.slices?.sampler?.points ?? []
+      if (${test}) return true
+      ${SETTLE}
+    }
+    return false
   })()`)
 
 export async function driveWave(app) {
@@ -186,6 +224,81 @@ export async function driveWave(app) {
         moved.focus,
         closed.focus,
       )
+    }
+
+    // ---- The Sampler as a kit: its slices (#132) ----
+    const before = await read(app, 'sampler')
+    if (before.plot) {
+      const clicked = await clickSlices(app, 'Cut in 8')
+      await untilSlices(app, 'points.length === 8')
+      const cut = await read(app, 'sampler')
+      const plot = cut.plot
+      await app.screenshot('.run/screens/app-smoke-wave-kit.png')
+      check(
+        'Sampler: Cut in 8 makes eight slices of one length in main, a line for each on the overview flagged from C1, the first at its left edge, and Start and End stand down',
+        clicked &&
+          cut.slices?.points.length === 8 &&
+          cut.slices.frames === null &&
+          close(cut.slices.points[2], 0.25, 1e-9) &&
+          cut.sliceLines.length === 8 &&
+          cut.sliceLines[0].label === 'C1' &&
+          cut.sliceLines[7].label === 'G1' &&
+          Math.abs(cut.sliceLines[0].x - plot.x) <= FOLLOW_PX &&
+          Object.keys(cut.markers).length === 0 &&
+          // The Slices row and the kit's summary take no room: the overview has not moved.
+          JSON.stringify(cut.plot) === JSON.stringify(before.plot),
+        JSON.stringify({ slices: cut.slices, lines: cut.sliceLines, markers: cut.markers }),
+      )
+
+      // A press at 30%: the third point (25%) is the nearest. It follows the pointer at once;
+      // main has it when the button is up.
+      await press(at(plot, 0.3))
+      const pressed = await read(app, 'sampler')
+      await move(at(plot, 0.33), 1)
+      const dragging = await read(app, 'sampler')
+      await release(at(plot, 0.33))
+      await untilSlices(app, 'Math.abs(points[2] - 0.33) < 0.006')
+      const dropped = await read(app, 'sampler')
+      // Dragged far right, it stops short of the next point (37.5%).
+      await press(at(plot, 0.33))
+      await move(at(plot, 0.6), 1)
+      await move(at(plot, 0.9), 1)
+      await release(at(plot, 0.9))
+      await untilSlices(app, 'points[2] > 0.36')
+      const bounded = await read(app, 'sampler')
+      check(
+        'Sampler: a press at 30% takes the nearest slice point, which follows the pointer; main has it once the button is up; dragged past the next point it stops short of it; the other points, Start and End stay put',
+        Math.abs(pressed.sliceLines[2].x - at(plot, 0.3).x) <= FOLLOW_PX &&
+          Math.abs(dragging.sliceLines[2].x - at(plot, 0.33).x) <= FOLLOW_PX &&
+          close(dragging.slices.points[2], 0.25, 1e-9) &&
+          close(dropped.slices.points[2], 0.33, 0.006) &&
+          close(bounded.slices.points[2], 0.37, 0.002) &&
+          bounded.slices.points[2] < bounded.slices.points[3] &&
+          bounded.slices.points.length === 8 &&
+          close(bounded.slices.points[1], 0.125, 1e-9) &&
+          close(bounded.slices.points[3], 0.375, 1e-9) &&
+          bounded.params.start === before.params.start &&
+          bounded.params.end === before.params.end,
+        JSON.stringify({
+          pressed: pressed.sliceLines[2],
+          dragging: [dragging.sliceLines[2], dragging.slices.points[2]],
+          dropped: dropped.slices.points,
+          bounded: bounded.slices.points,
+        }),
+      )
+
+      await clickSlices(app, 'Clear')
+      await untilSlices(app, 'points.length === 0')
+      const cleared = await read(app, 'sampler')
+      check(
+        'Sampler: Clear leaves no slices in main or on the overview, Start and End are back, and the overview is where it was',
+        cleared.slices?.points.length === 0 &&
+          cleared.sliceLines.length === 0 &&
+          Object.keys(cleared.markers).join() === 'start,end' &&
+          JSON.stringify(cleared.plot) === JSON.stringify(before.plot),
+        JSON.stringify({ slices: cleared.slices, markers: cleared.markers }),
+      )
+      focuses.push(pressed.focus, dropped.focus, cleared.focus)
     }
 
     // ---- Granular: Position ----

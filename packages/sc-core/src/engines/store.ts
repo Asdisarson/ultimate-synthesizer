@@ -85,27 +85,36 @@ import {
   sameName,
   sameParams,
 } from './presets.js'
+import {
+  SLICE_ENGINE,
+  SLICE_NONE,
+  type SliceBlock,
+  sliceBlockFrom,
+  sliceIsKit,
+  sliceSame,
+} from './slices.js'
 
 /**
  * Engine state and user presets on disk — what makes a sound survive a
  * restart, in sc-core so the app and headless MCP share it.
  *
  * - `state.json` `{version, activeEngine, engines: {id: {params, preset, samplePath?,
- *   performance?, effects?}}, clock?: {bpm, source}, transpose?, mix?}`: the active
+ *   performance?, effects?, slices?}}, clock?: {bpm, source}, transpose?, mix?}`: the active
  *   engine and each engine's last settings, the global tempo, clock source and
  *   transpose (#50, 50.5), and the mix (#94, mix/mix-block.ts: strips, returns, master,
  *   modulation, midi). Never the wheels or the pedal — those are performance gestures,
  *   not settings.
  * - `presets.json` `{version, user: {engineId: [{name, params, samplePath?, performance?,
- *   effects?, updatedAt}]}}`: the user's presets. Factory presets live in the catalog,
- *   never on disk.
+ *   effects?, slices?, updatedAt}]}}`: the user's presets. Factory presets live in the
+ *   catalog, never on disk.
  *
- * The performance layer (#50, 50.1) and the effects (#94) are additive: both files
- * stay version 1. A `performance` block (perform/schema.ts), an `effects` block
- * (mix/effects-block.ts: the strip's inserts, sends and the assignments onto the
- * engine) and each part of `mix` are written only where they differ from the
- * defaults, `clock` and `transpose` only once set off theirs; absent = the defaults,
- * so a file from before loads as it was and is not rewritten until something changes.
+ * The performance layer (#50, 50.1), the effects (#94) and the Sampler's slices (#132)
+ * are additive: both files stay version 1. A `performance` block (perform/schema.ts), an
+ * `effects` block (mix/effects-block.ts: the strip's inserts, sends and the assignments
+ * onto the engine), a `slices` block (slices.ts; the sampler's alone) and each part of
+ * `mix` are written only where they differ from the defaults, `clock` and `transpose`
+ * only once set off theirs; absent = the defaults, so a file from before loads as it was
+ * and is not rewritten until something changes.
  *
  * Loading is tolerant of the catalog drifting under a saved file: unknown
  * engines and params are dropped, values clamped into today's ranges, missing
@@ -204,6 +213,8 @@ interface EngineSlot {
   samplePath: string | null
   performance: PerformanceBlock
   effects: EffectsBlock
+  /** The Sampler's slices (#132); SLICE_NONE on every other engine. */
+  slices: SliceBlock
 }
 
 interface UserPreset {
@@ -212,6 +223,7 @@ interface UserPreset {
   readonly samplePath?: string
   readonly performance: PerformanceBlock
   readonly effects: EffectsBlock
+  readonly slices: SliceBlock
   readonly updatedAt: string
 }
 
@@ -260,6 +272,7 @@ const storedEngineSchema = z.object({
   samplePath: samplePathSchema.optional().catch(undefined),
   performance: z.unknown().optional(),
   effects: z.unknown().optional(),
+  slices: z.unknown().optional(),
 })
 
 /** One user preset in presets.json; a preset without a usable name is dropped. */
@@ -269,6 +282,7 @@ const storedPresetSchema = z.object({
   samplePath: samplePathSchema.optional().catch(undefined),
   performance: z.unknown().optional(),
   effects: z.unknown().optional(),
+  slices: z.unknown().optional(),
   updatedAt: z.iso.datetime().catch(EPOCH),
 })
 
@@ -515,6 +529,19 @@ export class EngineStore {
     this.#saveState(engine)
   }
 
+  /** The Sampler's slices (#132, slices.ts); none for every other engine. */
+  slices(engine: EngineId): SliceBlock {
+    return this.#slot(engine).slices
+  }
+
+  /** Replace the Sampler's slices, normalized as a load would (SLICE_NONE: none). Only the sampler has them. */
+  setSlices(engine: EngineId, block: SliceBlock): void {
+    this.#assertOpen()
+    if (!hasSlices(getEngine(engine))) throw new Error(`engine '${engine}' has no slices`)
+    this.#slot(engine).slices = sliceBlockFrom(block)
+    this.#saveState(engine)
+  }
+
   /**
    * The mix (#94): the strips' level, pan, mute and solo, the returns, the
    * master section, the modulation and the MIDI mappings.
@@ -610,7 +637,8 @@ export class EngineStore {
         sampleMoved ||
         !sameParams(def, slot.params, entry.params) ||
         !samePerformance(slot.performance, entry.performance) ||
-        !sameEffects(slot.effects, entry.effects),
+        !sameEffects(slot.effects, entry.effects) ||
+        !sliceSame(slot.slices, entry.slices ?? SLICE_NONE),
     }
   }
 
@@ -698,8 +726,9 @@ export class EngineStore {
 
   /**
    * Make `name` (any case) the engine's current preset: its full param set
-   * replaces the engine's (no merge), and a user preset that carries a sample
-   * brings it back. Throws if the engine has no such preset.
+   * replaces the engine's (no merge), its blocks too (the Sampler's slices
+   * among them: a preset without slices leaves none), and a user preset that
+   * carries a sample brings it back. Throws if the engine has no such preset.
    */
   loadPreset(engine: EngineId, name: string): PresetEntry {
     this.#assertOpen()
@@ -710,6 +739,7 @@ export class EngineStore {
     slot.params = { ...entry.params }
     slot.performance = entry.performance
     slot.effects = entry.effects
+    slot.slices = entry.slices ?? SLICE_NONE
     if (entry.samplePath !== undefined) slot.samplePath = entry.samplePath
     slot.preset = entry.name
     this.#saveState(engine)
@@ -722,7 +752,8 @@ export class EngineStore {
    * the store holds no preset for. One change, so no reader ever sees the
    * defaults still named after the preset loaded before (which a later Save
    * would then overwrite). A sample engine keeps its sample: Init resets the
-   * knobs, not what is loaded.
+   * knobs, not what is loaded. The Sampler's slices go (#132): it plays that
+   * sample whole again.
    */
   loadInit(engine: EngineId): void {
     this.#assertOpen()
@@ -730,6 +761,7 @@ export class EngineStore {
     slot.params = normalizeParams(getEngine(engine), {})
     slot.performance = DEFAULT_PERFORMANCE
     slot.effects = DEFAULT_EFFECTS
+    slot.slices = SLICE_NONE
     slot.preset = null
     this.#saveState(engine)
   }
@@ -771,6 +803,7 @@ export class EngineStore {
       ...(playsSamples(def) && slot.samplePath !== null ? { samplePath: slot.samplePath } : {}),
       performance: slot.performance,
       effects: slot.effects,
+      slices: slot.slices,
       // Never older than the preset it replaces, so the merge keeps this save over it.
       updatedAt: latest(this.#now().toISOString(), replaced?.updatedAt),
     }
@@ -977,6 +1010,11 @@ function playsSamples(engine: EngineDef): boolean {
   return engine.needs.includes('sample')
 }
 
+/** Only the sampler has slices (#132): the granular engine plays a sample too, never as a kit. */
+function hasSlices(engine: EngineDef): boolean {
+  return engine.id === SLICE_ENGINE
+}
+
 function factoryEntry(engine: EngineDef, preset: PresetDef): PresetEntry {
   return {
     name: preset.name,
@@ -994,6 +1032,7 @@ function userEntry(preset: UserPreset): PresetEntry {
     params: { ...preset.params },
     performance: preset.performance,
     effects: preset.effects,
+    ...slicesField(preset.slices),
     ...(preset.samplePath !== undefined ? { samplePath: preset.samplePath } : {}),
     updatedAt: preset.updatedAt,
   }
@@ -1013,7 +1052,7 @@ function stateFileValue(
     activeEngine: active,
     engines: Object.fromEntries(
       ENGINE_IDS.map((engine) => {
-        const { params, preset, samplePath, performance, effects } = slotOf(engine)
+        const { params, preset, samplePath, performance, effects, slices } = slotOf(engine)
         return [
           engine,
           {
@@ -1022,6 +1061,7 @@ function stateFileValue(
             ...(samplePath !== null ? { samplePath } : {}),
             ...performanceField(performance),
             ...effectsField(effects),
+            ...slicesField(slices),
           },
         ]
       }),
@@ -1040,6 +1080,11 @@ function performanceField(block: PerformanceBlock): { performance?: PerformanceB
 /** The block as a file stores it: only when it holds something (absent = none). */
 function effectsField(block: EffectsBlock): { effects?: EffectsBlock } {
   return isDefaultEffects(block) ? {} : { effects: block }
+}
+
+/** The block as a file (and a preset listing) holds it: only when there are slices (absent = none). */
+function slicesField(block: SliceBlock): { slices?: SliceBlock } {
+  return sliceIsKit(block) ? { slices: block } : {}
 }
 
 /**
@@ -1094,11 +1139,12 @@ function presetsFileValue(user: Readonly<UserPresets>): PresetsFile {
     user: Object.fromEntries(
       ENGINE_IDS.filter((engine) => user[engine].length > 0).map((engine) => [
         engine,
-        user[engine].map(({ performance, effects, ...preset }) => ({
+        user[engine].map(({ performance, effects, slices, ...preset }) => ({
           ...preset,
           params: { ...preset.params },
           ...performanceField(performance),
           ...effectsField(effects),
+          ...slicesField(slices),
         })),
       ]),
     ),
@@ -1145,6 +1191,7 @@ function storedSlots(raw: unknown): Partial<Record<EngineId, EngineSlot>> {
       samplePath: playsSamples(engine) ? (entry.data.samplePath ?? null) : null,
       performance: normalizePerformance(entry.data.performance),
       effects: normalizeEffects(engine, entry.data.effects),
+      slices: hasSlices(engine) ? sliceBlockFrom(entry.data.slices) : SLICE_NONE,
     }
   }
   return slots
@@ -1176,6 +1223,7 @@ function normalizeSlots(
       samplePath: slot?.samplePath ?? null,
       performance: slot?.performance ?? DEFAULT_PERFORMANCE,
       effects: slot?.effects ?? DEFAULT_EFFECTS,
+      slices: slot?.slices ?? SLICE_NONE,
     }
   }
   return slots
@@ -1275,6 +1323,7 @@ function normalizeUserPresets(raw: unknown): NormalizedUserPresets {
           ...(playsSamples(engine) && samplePath !== undefined ? { samplePath } : {}),
           performance: normalizePerformance(parsed.data.performance),
           effects: normalizeEffects(engine, parsed.data.effects),
+          slices: hasSlices(engine) ? sliceBlockFrom(parsed.data.slices) : SLICE_NONE,
           updatedAt,
         },
       }

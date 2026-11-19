@@ -1166,6 +1166,88 @@
   border-radius: 0 0 0 var(--radius-xs);
 }
 
+/* A kit's slices (#132): a line where each starts, its note on a flag. Thinner than a
+   marker, and never .sample-marker: Start and End are the markers. */
+.sample-slice {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: 1px solid var(--accent);
+  pointer-events: none;
+}
+
+.sample-slice-label {
+  position: absolute;
+  top: 0;
+  left: -1px;
+  padding: 2px 4px 2px 3px;
+  border-radius: 0 0 var(--radius-xs) 0;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+/* Cut from another sample than the one loaded: the lines no longer mean its hits. */
+.sample-slice[data-stale] {
+  border-left: 1px dashed var(--text-tertiary);
+}
+
+.sample-slice[data-stale] .sample-slice-label {
+  background: var(--surface-4);
+  color: var(--text-secondary);
+}
+
+/* The Sampler's slices (#132) on the module's title line, at its right: the kit summed up,
+   then the Slices row. Out of the flow, centred on the title, so the module is the size it
+   was without it and the overview keeps its width. */
+.sample-area {
+  position: relative;
+}
+
+.sample-tools {
+  position: absolute;
+  top: calc(var(--module-pad-top) + 8px - 14px);
+  right: var(--module-pad-x);
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  /* Never over the title, however narrow the panel: the summary gives way first. */
+  max-width: calc(100% - 2 * var(--module-pad-x) - 72px);
+  height: 28px;
+}
+
+.sample-kit {
+  flex: 0 1 auto;
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sample-tools .tag {
+  flex: none;
+}
+
+/* The Slices row: how many, then the ways to cut. */
+.sample-slices {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.sample-slices-title {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.sample-slices-count {
+  min-width: 32px;
+}
+
 .sample-info {
   display: flex;
   flex-direction: column;

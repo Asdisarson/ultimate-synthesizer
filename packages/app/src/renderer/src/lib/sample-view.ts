@@ -22,7 +22,10 @@ export interface SampleView {
   readonly builtIn: boolean
   /** Null until scsynth has loaded it. */
   readonly facts: SampleFacts | null
-  /** The overview to draw: the built-in sample's real peaks; null for any other file. */
+  /**
+   * The overview to draw: the peaks main decoded from a WAV of the user's
+   * (#132), the built-in sample's from its table; null for any other file.
+   */
   readonly peaks: readonly number[] | null
   /** Why nothing (or not the remembered sample) plays: SC off, still loading, a fallback… */
   readonly status: string | null
@@ -59,7 +62,7 @@ export function sampleView({
         channels: loaded.channels,
         sampleRate: loaded.sampleRate,
       },
-      peaks: loaded.isDefault ? DEFAULT_SAMPLE_PEAKS : null,
+      peaks: loaded.peaks ?? (loaded.isDefault ? DEFAULT_SAMPLE_PEAKS : null),
       status: loaded.notice ?? null,
       canLoad: ready,
       canReset: !loaded.isDefault || (stored !== undefined && stored.path !== null),

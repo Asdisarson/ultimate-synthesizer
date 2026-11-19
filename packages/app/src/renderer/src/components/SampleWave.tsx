@@ -18,6 +18,12 @@
  * written out; Done, Escape or a second double-click puts it back. The
  * double-click itself leaves the markers where they were. It is the same
  * element made large, like the envelope's (EnvelopeView).
+ *
+ * A kit (#132): given the Sampler's slices, the overview shows a line where
+ * each one starts, flagged with its note, in place of the markers (Start and
+ * End do not move a slice voice), and a pointer drags the nearest slice point
+ * the same way. A drag reports the whole list of points, the dragged one short
+ * of its neighbours (`sliceDragged`).
  */
 import { fromNorm, type ParamDef, quantize, toNorm } from '@usyn/sc-core/engines'
 import {
@@ -31,6 +37,7 @@ import {
 } from 'react'
 import { cancelOnBlur, DOUBLE_TAP_MS, DoubleTap, TAP_SLOP_PX } from '../lib/knob-input.js'
 import { formatParamValue } from '../lib/param-display.js'
+import { type SliceLine, sliceDragged } from '../lib/slice-view.js'
 import { isSurface } from '../lib/surface-mode.js'
 import { boundMarker, nearestMarker, waveFraction, waveformPath } from '../lib/waveform.js'
 import { useDismissLayer } from './use-dismiss-layer.js'
@@ -50,10 +57,24 @@ export interface WaveMarker {
   readonly onRelease?: () => void
 }
 
+/** A kit's slices on the overview (#132). */
+export interface WaveSlices {
+  /** A line where each slice starts, in order, with the note that plays it. */
+  readonly lines: readonly SliceLine[]
+  /** Cut from another sample than the one loaded: drawn as such. */
+  readonly stale?: boolean
+  /** A drag moved a slice point: every point, the dragged one in its new place. Without both, they only show. */
+  readonly onDrag?: (points: number[]) => void
+  /** The drag that moved it ended. */
+  readonly onRelease?: () => void
+}
+
 export interface SampleWaveProps {
   readonly peaks: readonly number[] | null
   /** One marker (a position), or two in order (a start and an end: what plays is between them). */
   readonly markers: readonly WaveMarker[]
+  /** With any line, the overview is a kit's: the slices show and drag, the markers do not. */
+  readonly slices?: WaveSlices
   /** With two markers: whether the stretch between them repeats. */
   readonly loop?: boolean
   /** The sample's name, shown when the overview is large. */
@@ -65,7 +86,54 @@ export interface SampleWaveProps {
 const fraction = (marker: WaveMarker) =>
   Math.min(1, Math.max(0, toNorm(marker.param, marker.value)))
 
-export function SampleWave({ peaks, markers, loop, name, children }: SampleWaveProps) {
+/**
+ * What a pointer drags on the overview, whichever it is: the markers, each a
+ * param's value, or a kit's slice points, each already a place across it.
+ */
+interface Handles {
+  readonly editable: boolean
+  /** Each handle's value as the props give it. */
+  readonly values: number[]
+  /** Where each handle is, 0–1 across the overview, for these values. */
+  positions(values: readonly number[]): number[]
+  /** The value handle `index` takes when a pointer asks it to go to `at`. */
+  valueAt(index: number, at: number, values: readonly number[]): number
+  /** Handle `index` moved: `values` is every handle's now. */
+  drag(index: number, values: readonly number[]): void
+  release(index: number): void
+}
+
+function markerHandles(markers: readonly WaveMarker[]): Handles {
+  const positions = (values: readonly number[]) =>
+    markers.map((marker, index) => toNorm(marker.param, values[index] ?? marker.value))
+  return {
+    editable: markers.some((marker) => marker.onDrag),
+    values: markers.map((marker) => marker.value),
+    positions,
+    valueAt(index, at, values) {
+      const marker = markers[index]
+      // A marker that only shows stays where it is.
+      if (!marker?.onDrag) return values[index] ?? at
+      const bounded = boundMarker(index, at, positions(values), MARKER_GAP)
+      return quantize(marker.param, fromNorm(marker.param, bounded))
+    },
+    drag: (index, values) => markers[index]?.onDrag?.(values[index] as number),
+    release: (index) => markers[index]?.onRelease?.(),
+  }
+}
+
+function sliceHandles(slices: WaveSlices): Handles {
+  return {
+    editable: slices.onDrag !== undefined,
+    values: slices.lines.map((line) => line.at),
+    positions: (values) => [...values],
+    valueAt: (index, at, values) => sliceDragged(values, index, at)[index] as number,
+    drag: (_index, values) => slices.onDrag?.([...values]),
+    release: () => slices.onRelease?.(),
+  }
+}
+
+export function SampleWave({ peaks, markers, slices, loop, name, children }: SampleWaveProps) {
   const plot = useRef<HTMLDivElement>(null)
   /**
    * The pointer on the overview: the marker it took and where it went down,
@@ -79,7 +147,10 @@ export function SampleWave({ peaks, markers, loop, name, children }: SampleWaveP
     following: boolean
     moved: boolean
   } | null>(null)
-  const editable = markers.some((marker) => marker.onDrag)
+  // A kit's overview: its slices take the markers' place, on screen and under the pointer.
+  const kit = slices !== undefined && slices.lines.length > 0
+  const handles = kit ? sliceHandles(slices) : markerHandles(markers)
+  const editable = handles.editable
   const [large, setLarge] = useState(false)
   useDismissLayer(large, () => setLarge(false))
   // A finger has no double-click that every browser reports (#110).
@@ -87,7 +158,7 @@ export function SampleWave({ peaks, markers, loop, name, children }: SampleWaveP
   const [tap] = useState(() => new DoubleTap())
 
   // Handlers read the props through this: pointer events can arrive faster than React re-renders.
-  const latest = useRef({ markers, values: markers.map((marker) => marker.value) })
+  const latest = useRef({ handles, values: handles.values })
   /**
    * The values before the press that may turn out to be a double-click's first,
    * when that press was, and whether it went on to drag: a press right after a
@@ -103,11 +174,11 @@ export function SampleWave({ peaks, markers, loop, name, children }: SampleWaveP
     const ended = drag.current
     if (!ended) return
     drag.current = null
-    if (ended.moved) latest.current.markers[ended.index]?.onRelease?.()
+    if (ended.moved) latest.current.handles.release(ended.index)
   }
   const end = useRef(endDrag)
   useLayoutEffect(() => {
-    latest.current = { markers, values: markers.map((marker) => marker.value) }
+    latest.current = { handles, values: handles.values }
     end.current = endDrag
   })
 
@@ -125,12 +196,13 @@ export function SampleWave({ peaks, markers, loop, name, children }: SampleWaveP
   const toggleLarge = () => {
     setLarge((on) => !on)
     const now = latest.current
-    now.markers.forEach((marker, index) => {
+    if (!now.handles.editable) return
+    now.values.forEach((value, index) => {
       const was = before.current.values[index]
-      if (was === undefined || was === now.values[index] || !marker.onDrag) return
+      if (was === undefined || was === value) return
       now.values[index] = was
-      marker.onDrag(was)
-      marker.onRelease?.()
+      now.handles.drag(index, now.values)
+      now.handles.release(index)
     })
   }
 
@@ -140,22 +212,17 @@ export function SampleWave({ peaks, markers, loop, name, children }: SampleWaveP
     return rect ? waveFraction(event.clientX, rect.left, rect.width) : 0
   }
 
-  /** The dragged marker goes under the pointer, short of its neighbour. */
+  /** The dragged marker (or slice point) goes under the pointer, short of its neighbour. */
   const follow = (event: PointerEvent) => {
     const now = latest.current
     const active = drag.current
-    const marker = active ? now.markers[active.index] : undefined
-    if (!active || !marker?.onDrag) return
-    const positions = now.markers.map((each, index) =>
-      toNorm(each.param, now.values[index] ?? each.value),
-    )
-    const at = boundMarker(active.index, across(event), positions, MARKER_GAP)
-    const next = quantize(marker.param, fromNorm(marker.param, at))
+    if (!active || !now.handles.editable || now.values[active.index] === undefined) return
+    const next = now.handles.valueAt(active.index, across(event), now.values)
     if (next === now.values[active.index]) return
     // Until the parent re-renders, the next move builds on this value, not a stale prop.
     now.values[active.index] = next
     active.moved = true
-    marker.onDrag(next)
+    now.handles.drag(active.index, now.values)
   }
 
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
@@ -169,10 +236,7 @@ export function SampleWave({ peaks, markers, loop, name, children }: SampleWaveP
     if (before.current.dragged || event.timeStamp - before.current.at > DOUBLE_TAP_MS) {
       before.current = { values: [...now.values], at: event.timeStamp, dragged: false }
     }
-    const index = nearestMarker(
-      now.markers.map((each, at) => toNorm(each.param, now.values[at] ?? each.value)),
-      across(event),
-    )
+    const index = nearestMarker(now.handles.positions(now.values), across(event))
     const mouse = event.pointerType === 'mouse'
     drag.current = {
       pointerId: event.pointerId,
@@ -209,9 +273,9 @@ export function SampleWave({ peaks, markers, loop, name, children }: SampleWaveP
     if (drag.current?.pointerId === event.pointerId) endDrag()
   }
 
-  const at = markers.map(fraction)
-  // What plays: from the first marker on, and with a second one only up to it.
-  const from = at[0] ?? 0
+  const at = kit ? [] : markers.map(fraction)
+  // What plays: from the first marker on, and with a second one only up to it; of a kit, from its first slice on.
+  const from = kit ? (slices.lines[0]?.at ?? 0) : (at[0] ?? 0)
   const to = at.length > 1 ? (at[1] ?? 1) : 1
   const tint = useId()
   return (
@@ -226,12 +290,19 @@ export function SampleWave({ peaks, markers, loop, name, children }: SampleWaveP
         {large && (
           <div className="sample-large-head">
             <dl className="sample-readout">
-              {markers.map((marker) => (
-                <div key={marker.param.id}>
-                  <dt>{marker.param.label}</dt>
-                  <dd>{formatParamValue(marker.param, marker.value)}</dd>
+              {kit ? (
+                <div>
+                  <dt>Slices</dt>
+                  <dd>{slices.lines.length}</dd>
                 </div>
-              ))}
+              ) : (
+                markers.map((marker) => (
+                  <div key={marker.param.id}>
+                    <dt>{marker.param.label}</dt>
+                    <dd>{formatParamValue(marker.param, marker.value)}</dd>
+                  </div>
+                ))
+              )}
               {loop !== undefined && (
                 <div>
                   <dt>Loop</dt>
@@ -260,7 +331,7 @@ export function SampleWave({ peaks, markers, loop, name, children }: SampleWaveP
           onDoubleClick={editable && !surface ? toggleLarge : undefined}
         >
           {/* The stretch that repeats, tinted behind the waveform. */}
-          {loop && markers.length > 1 && (
+          {loop && at.length > 1 && (
             <span
               className="sample-loop"
               style={{ left: `${from * 100}%`, width: `${Math.max(0, to - from) * 100}%` }}
@@ -296,7 +367,21 @@ export function SampleWave({ peaks, markers, loop, name, children }: SampleWaveP
             />
             {peaks && <path d={waveformPath(peaks, WAVE_BOX)} fill={`url(#${tint})`} />}
           </svg>
-          {markers.map((marker, index) => (
+          {/* A kit's slices: a line where each starts. Start and End are the markers; these are not. */}
+          {kit &&
+            slices.lines.map((line, index) => (
+              <span
+                // biome-ignore lint/suspicious/noArrayIndexKey: a slice is its place in the kit, and a drag never reorders them
+                key={index}
+                className="sample-slice"
+                data-slice={index}
+                data-stale={slices.stale ? '' : undefined}
+                style={{ left: `${line.at * 100}%` }}
+              >
+                <span className="sample-slice-label">{line.label}</span>
+              </span>
+            ))}
+          {(kit ? [] : markers).map((marker, index) => (
             <span
               key={marker.param.id}
               className="sample-marker"

@@ -7,8 +7,8 @@ import { MAX_SCHEDULED_BUNDLES } from '../perform/scheduler.js'
 import { BufnumAllocator, engineBusFor, MonotonicAllocator } from '../server/allocators.js'
 import {
   createSessionBuses,
-  engineGroupId,
   ENGINES_GROUP,
+  engineGroupId,
   MASTER_INSERTS_GROUP,
   MODULATION_GROUP,
   RETURNS_GROUP,
