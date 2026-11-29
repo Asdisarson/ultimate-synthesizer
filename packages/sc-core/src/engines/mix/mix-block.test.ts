@@ -70,6 +70,19 @@ describe('normalizeMix (#94)', () => {
     expect(isDefaultMixPart(mix, 'master')).toBe(false)
   })
 
+  it('modulation: a wander shape survives the file; a shape this build doesn’t know reads as sine (#140)', () => {
+    const modulation = normalizeStoredModulation({
+      lfos: [
+        { shape: 'lorenz' },
+        { shape: 'drift', sync: '1/2' },
+        { shape: 'smooth' },
+        { shape: 'wobble' },
+      ],
+    })
+    expect(modulation.lfos.map((lfo) => lfo.shape)).toEqual(['lorenz', 'drift', 'smooth', 'sine'])
+    expect(modulation.lfos[1]?.sync).toBe('1/2')
+  })
+
   it('modulation: four LFOs and eight macros whatever the file holds, a follower on a known engine', () => {
     const modulation = normalizeStoredModulation({
       lfos: [{ shape: 'square', rateHz: 100, sync: '1/4' }, { sync: '1/9' }],

@@ -78,14 +78,22 @@ move.
 
 | Engine | SynthDef · voices · mod wheel | Params (besides envelope and level) | Factory presets |
 |---|---|---|---|
-| subtractive | `usyn-subtractive` · 16 · cutoff +4 oct | `shape` (saw → pulse), `pw`, `detune` (ct), `sub`, `noise`, `cutoff` (30 Hz–18 kHz), `res`, `envAmt` (−1–1, ×5 oct), `keyTrack` | Warm Pad, Acid Bass, Bright Lead |
+| subtractive | `usyn-subtractive`, or `-u1`, `-u3`…`-u7` by `unison` · 16 · cutoff +4 oct | `shape` (saw → pulse), `pw`, `detune` (ct), `unison` (1–7; read at note-on), `spread`, `sub`, `noise`, `cutoff` (30 Hz–18 kHz), `res`, `envAmt` (−1–1, ×5 oct), `keyTrack` | Warm Pad, Acid Bass, Bright Lead |
 | fm | `usyn-fm` · 16 · index +8 | `ratio` (0.25–16), `feedback` (full knob = 0.95 rad), `index` (0–20), `indexEnv`, `modDecay` (0.01–10 s) | E-Piano, Bell, Growl Bass |
-| wavetable | `usyn-wavetable` · 16 · position +0.5 | `position`, `detune`, `cutoff`, `res`, `lfoRate` (0.01–20 Hz), `lfoDepth` | Morph Pad, Digital Pluck, Glass Lead |
+| wavetable | `usyn-wavetable`, or `-u1`, `-u3`…`-u7` by `unison` · 16 · position +0.5 | `position`, `detune`, `unison` (1–7; read at note-on), `spread`, `cutoff`, `res`, `lfoRate` (0.01–20 Hz), `lfoDepth` | Morph Pad, Digital Pluck, Glass Lead |
 | additive | `usyn-additive` · 16 · tilt × (1 − mod) | `partials` (1–32), `stretch` (0–0.05), `tilt` (0–3; partial k at k^−tilt), `evenLevel`, `shimmer` | Organ, Hollow Clarinet, Shimmer Choir |
 | sampler | `usyn-sampler` · 16 · cutoff +4 oct | `root` (MIDI 24–96), `tune` (±24 st), `start` and `end` (what plays lies between them; both live), `loop` (that stretch repeats), `cutoff`, `res` | Tape Voice, Looped Texture, Low Drone |
 | granular | `usyn-granular` · 8 · spray +0.5 | `position`, `root`, `density` (1–200/s), `size` (0.01–0.5 s), `scan` (−1–1 × real time), `spray`, `pitchJitter` (0–12 st), `spread` | Cloud, Frozen, Stutter |
 | physical | `usyn-phys-string` / `-bar` / `-tube`, picked per note by `model` · 16 · brightness +0.5 | `model` (String, Bar, Tube; read at note-on), `material` (bar), `breath` (tube), `noise`, `brightness`, `decayTime` (0.1–10 s), `damping` | Nylon Pluck (string), Marimba (bar), Breathy Flute (tube) |
 
+- **Unison** (#140). A subtractive or wavetable voice stacks `unison` copies of its oscillator,
+  spread evenly over ±`detune`/2 cents and, by `spread`, across the stereo field (0 keeps them all
+  in the middle). Two copies with no spread is what both engines always were, so no preset
+  changed. Each count is its own SynthDef, so a voice only runs the copies it sounds; the price
+  is that a `unison` change takes the next note, like the physical engine's `model`. The gain is
+  1/√(2n), level in power whatever the count. Sixteen voices of seven copies measure about 20 %
+  of scsynth's CPU on the subtractive engine and less on the wavetable one
+  (`engines/defs/unison.ts`, `unison.integration.test.ts`).
 - **Voices.** At an engine's cap, a new note steals the oldest released voice first, then the
   oldest pedal-sustained one, then the oldest held one. The stolen voice gets a 20 ms forced
   release (`engines/voice-manager.ts`). A chord (chord mode) spawns lowest note first; one wider
@@ -184,7 +192,12 @@ labels each key with what your layout types there.
   return rows (metered the same way) and the Master row (EQ and compressor), which never
   scroll away. A chip opens the slot's editor under the row:
   its effect, On/Bypassed, Earlier/Later (a reorder, no node rebuilt), Clear and its knobs, Esc
-  closes it. The Modulation tab is one row per source (the four LFOs, the follower, the macro
+  closes it. The ten effects are Drive, EQ, Compressor, Chorus, Bitcrusher, Phaser, Auto-filter,
+  Tape, Gate and the Waveshaper (#140): drive and a bias into one of five curves (fold, rectify,
+  tube, Chebyshev, hard clip), DC removed, then a tone low-pass. Its Curve is a pick, not a
+  knob: a select in the editor, never a modulation target or a MIDI-learned knob (an LFO on its
+  Bias is what animates a fold). It is not oversampled, so a hard drive into the fold aliases.
+  The Modulation tab is one row per source (the four LFOs, the follower, the macro
   knobs) with its assignments beside it, each with its depth knob and polarity, and an
   *Assign to…* pick that adds one onto any strip control, continuous engine param or filled
   slot's param (one per target). The eight macro knobs sit in a bank along the bottom of both
@@ -491,7 +504,10 @@ client's notes on the same source ring on.
 **The mix over the MCP** (#95). `synth_mix` reads and patches the whole mix in one request — the
 channel strips, the insert slots (a slot change is `clear: true`, or a type at its defaults plus
 bypass and params; changes to one engine's slots apply in order), the two returns and the master
-section — and `synth_mod` the modulation: the four LFOs and eight macro knobs by index, the
+section — and `synth_mod` the modulation: the four LFOs (eight shapes: sine, triangle, saw, square,
+random, and the wander shapes of #140, which never repeat — `smooth` glides to a new random value
+each cycle, `drift` is a bounded random walk, `lorenz` is the x of a Lorenz system, which has no
+phase, so a sync restart doesn't move it) and eight macro knobs by index, the
 follower, and the assignments (`assign` adds, one per target; `unassign` removes by id or by
 target; removals run first, so one call moves an assignment). Both are checked whole before
 anything moves, the semantics included (a param the insert lacks, a target that can't be

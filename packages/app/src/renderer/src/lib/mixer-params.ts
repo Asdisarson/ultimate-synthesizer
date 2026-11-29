@@ -254,6 +254,9 @@ export const LFO_SHAPE_LABELS: Readonly<Record<LfoShape, string>> = {
   saw: 'Saw',
   square: 'Sqr',
   random: 'Rnd',
+  smooth: 'Smth',
+  drift: 'Drft',
+  lorenz: 'Lrnz',
 }
 
 export const LFO_SHAPE_NAMES: Readonly<Record<LfoShape, string>> = {
@@ -262,6 +265,9 @@ export const LFO_SHAPE_NAMES: Readonly<Record<LfoShape, string>> = {
   saw: 'Saw',
   square: 'Square',
   random: 'Random (sample and hold)',
+  smooth: 'Smooth random (glides to a new value each cycle)',
+  drift: 'Drift (a random walk)',
+  lorenz: 'Lorenz (chaos)',
 }
 
 export const LFO_RATE: MixerParam = def(

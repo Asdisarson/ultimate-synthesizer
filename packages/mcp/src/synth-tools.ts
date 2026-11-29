@@ -425,7 +425,12 @@ const lfoInput = z
       .min(0)
       .max(LFO_COUNT - 1)
       .describe(`LFO 1–${LFO_COUNT} as 0–${LFO_COUNT - 1}`),
-    shape: z.enum(LFO_SHAPES).optional(),
+    shape: z
+      .enum(LFO_SHAPES)
+      .optional()
+      .describe(
+        'random steps to a new value each cycle; smooth glides to one; drift is a random walk; lorenz is chaos, with no phase to restart. Those four never repeat',
+      ),
     rateHz: z
       .number()
       .min(LFO_RATE_MIN_HZ)

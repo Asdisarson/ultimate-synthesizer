@@ -266,6 +266,22 @@ describe('Modulation nodes (#92)', () => {
     expect(port.sent).toEqual([])
   })
 
+  it('a shape is sent as its place in LFO_SHAPES: the wander shapes are 5, 6 and 7 (#140)', () => {
+    const { mod, port } = modulation()
+    mod.spawnAll()
+    const lfo0 = port.spawns()[0]?.node as number
+    for (const [shape, index] of [
+      ['random', 4],
+      ['smooth', 5],
+      ['drift', 6],
+      ['lorenz', 7],
+    ] as const) {
+      port.sent.length = 0
+      mod.setLfo(0, { shape })
+      expect(port.sent).toEqual([{ op: '/n_set', node: lfo0, params: { shape: index, rateHz: 1 } }])
+    }
+  })
+
   it('LFO, follower and macro changes reach their nodes; a synced LFO follows the tempo and restarts on the beat', () => {
     const { mod, port } = modulation()
     mod.spawnAll()

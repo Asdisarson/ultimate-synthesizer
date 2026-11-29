@@ -168,6 +168,13 @@ Where things are:
   conversion. Never `Date.now()` (it quantizes a timetag by up to 1 ms). The renderer's MIDI
   stamps are on the page's `performance.now()` and reach main only through the clock-offset
   handshake (`input/midi-clock.ts`, `ClockHandshake`).
+- **Unison is one SynthDef per count** (#140, `engines/defs/unison.ts`): `unison` picks the def
+  per note (`unisonDefs` in the catalog; two copies keep the plain name), so no body reads it and
+  a voice never runs copies it doesn't sound. Don't turn it into one def with gated copies.
+- **An insert param with `choices` is a pick, not a knob** (`InsertParamSpec.choices`, the
+  waveshaper's `curve`): a whole index, read unlagged, refused as a modulation target and by MIDI
+  learn, drawn as a select. **`LFO_SHAPES` only grows at the end**: the index is what is stored
+  and sent.
 - **Every engine def writes its bus with `OffsetOut.ar`** (sample-exact scheduled onsets;
   `synthdefs.test.ts`) and compiles under `MAX_SYNTHDEF_BYTES` (16 383; `npm run smoke` checks
   each def's size).

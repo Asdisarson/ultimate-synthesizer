@@ -15,7 +15,20 @@ import { msPerBeat } from '../perform/tempo.js'
 
 export const LFO_COUNT = 4
 export const MACRO_COUNT = 8
-export const LFO_SHAPES = ['sine', 'triangle', 'saw', 'square', 'random'] as const
+/**
+ * In the order of the `usyn-lfo` def's shapes: the index is what is sent, so
+ * a new shape goes at the end. The last three wander and never repeat (#140).
+ */
+export const LFO_SHAPES = [
+  'sine',
+  'triangle',
+  'saw',
+  'square',
+  'random',
+  'smooth',
+  'drift',
+  'lorenz',
+] as const
 export type LfoShape = (typeof LFO_SHAPES)[number]
 export const LFO_RATE_MIN_HZ = 0.01
 export const LFO_RATE_MAX_HZ = 20
@@ -89,7 +102,12 @@ const engineSchema = z.enum(ENGINE_IDS as unknown as [EngineId, ...EngineId[]])
 
 export const lfoPatchSchema = z
   .object({
-    shape: z.enum(LFO_SHAPES).exactOptional(),
+    shape: z
+      .enum(LFO_SHAPES)
+      .describe(
+        'random steps to a new value each cycle; smooth glides to one; drift is a random walk; lorenz is chaos, with no phase to restart. Those four never repeat',
+      )
+      .exactOptional(),
     rateHz: z.number().min(LFO_RATE_MIN_HZ).max(LFO_RATE_MAX_HZ).exactOptional(),
     sync: z.custom<Division>(isDivision, 'not a division').nullable().exactOptional(),
   })

@@ -6,6 +6,7 @@ import { SUBTRACTIVE_BODY } from './defs/subtractive.js'
 import { MAX_UNISON, unisonPositions, unisonStack } from './defs/unison.js'
 import { WAVETABLE_BODY } from './defs/wavetable.js'
 import { INSERT_TYPES, insertDefName, insertParamSpecs } from './mix/inserts.js'
+import { LFO_SHAPES } from './mix/modulation.js'
 import {
   buildInstallCode,
   controlPreamble,
@@ -436,11 +437,28 @@ describe('modulation SynthDefs (#92)', () => {
     }
   })
 
-  it('the LFO is a resettable phasor (a trigger aligns it to a beat) with five shapes', () => {
+  it('the LFO is a resettable phasor (a trigger aligns it to a beat) with one shape per LFO_SHAPES entry', () => {
     const lfo = modulationSynthDefs()[0]?.code ?? ''
-    expect(lfo).toContain('Phasor.kr(Changed.kr(reset), rateHz.lag(0.05) * ControlDur.ir, 0, 1, 0)')
+    expect(lfo).toContain('var rate = rateHz.lag(0.05);')
+    expect(lfo).toContain('Phasor.kr(Changed.kr(reset), rate * ControlDur.ir, 0, 1, 0)')
     expect(lfo).toContain('Select.kr(shape, shapes)')
     expect(lfo).toContain('((phase * 4) - 1).fold(-1, 1)')
+    const shapes = lfo.slice(lfo.indexOf('var shapes = ['), lfo.indexOf('];'))
+    expect(shapes.split('\n').filter((line) => line.startsWith('    '))).toHaveLength(
+      LFO_SHAPES.length,
+    )
+    expect(balanced(lfo)).toBe(true)
+  })
+
+  it('the wander shapes step on the phasor, and the Lorenz one stays in −1..1 (#140)', () => {
+    const lfo = modulationSynthDefs()[0]?.code ?? ''
+    expect(lfo).toContain('glide.(TRand.kr(-1, 1, step))')
+    expect(lfo).toContain('glide.(Demand.kr(step, 0, Dbrown(-1, 1, 0.35)))')
+    expect(lfo).toContain('(A2K.kr(lorenz) * 1.2).clip(-1, 1)')
+    // It starts near the origin whatever the bus number: far off the attractor the steps can run away.
+    expect(lfo).toContain('0.1 + ((bus % 16) * 0.05))')
+    // Its rate follows the LFO's, capped well below the sample rate.
+    expect(lfo).toContain('LorenzL.ar((rate * 50).min(SampleRate.ir * 0.25)')
   })
 
   it('an assignment is base + depth × (hi − lo) × source, clipped to the range', () => {
