@@ -1,5 +1,5 @@
 import { type EngineId, getEngine } from './catalog.js'
-import { type InsertType, insertParamSpecs } from './mix/inserts.js'
+import { type InsertType, insertParamSpecs, isPick } from './mix/inserts.js'
 import {
   DEFAULT_MIDI_LEARN,
   isLearnable,
@@ -70,7 +70,7 @@ export class MidiLearn {
    * Replace every mapping (a load): pickups start over. A bad mapping (a
    * param that isn't a knob) throws, changing nothing; a mapping to an insert
    * param is kept whatever the slot holds now — it sits dormant until the
-   * insert is back, as a learned one does.
+   * insert is back, as a learned one does (and for good if the param is a pick).
    */
   load(mappings: readonly unknown[]): void {
     const parsed = mappings.map((m) => midiMappingSchema.parse(m))
@@ -164,6 +164,8 @@ export class MidiLearn {
   #move(mapping: MidiMapping, value: number): number | null {
     const current = this.#opts.valueOf(mapping.target)
     if (current === null) return null // dormant: the knob isn't there right now
+    // A loaded mapping onto a pick (load keeps insert targets unchecked) stays dormant too: no throw on a controller's path.
+    if (this.#onPick(mapping.target)) return null
     const range = this.#rangeOf(mapping.target)
     const key = mappingKey(mapping.channel, mapping.controller)
     const incoming = fromNorm(range, Math.min(MIDI_CC_MAX, Math.max(0, value)) / MIDI_CC_MAX)
@@ -175,6 +177,14 @@ export class MidiLearn {
     const wrote = this.#opts.apply(mapping.target, next.value)
     this.#pickups.set(key, { ...next.state, wrote })
     return wrote
+  }
+
+  /** Whether the target is an insert's pick in the slot as it is now. */
+  #onPick(target: LearnTarget): boolean {
+    if (target.kind !== 'insert') return false
+    const type = this.#opts.insertType(target.engine, target.slot)
+    const spec = type && insertParamSpecs(type).find((p) => p.id === target.param)
+    return !!spec && isPick(spec)
   }
 
   /** The knob's range (a controller travels it along the param's curve); throws for what isn't a knob. */
@@ -194,6 +204,11 @@ export class MidiLearn {
         if (!spec) {
           throw new Error(
             `${target.engine}'s insert ${target.slot} has no param '${target.param}' right now`,
+          )
+        }
+        if (isPick(spec)) {
+          throw new Error(
+            `${target.engine}'s insert ${target.slot} param '${target.param}' is a pick, not a knob`,
           )
         }
         return linear(spec.min, spec.max, spec.default)

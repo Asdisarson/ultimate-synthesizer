@@ -1,6 +1,6 @@
 /**
- * Inserts (#90): the nine effects of 75.2 that go in a channel strip's four
- * slots, any one in any slot. Each is its own SynthDef (`usyn-insert-<type>`,
+ * Inserts (#90): the nine effects of 75.2, and the waveshaper (#140), that go
+ * in a channel strip's four slots, any one in any slot. Each is its own SynthDef (`usyn-insert-<type>`,
  * engines/defs/inserts.ts) whose controls are these params, under the same
  * names, plus `bus` and `bypass`. Ranges and defaults are this ticket's,
  * informed by the CPU measurements (#85): every insert is affordable in every
@@ -18,6 +18,7 @@ export const INSERT_TYPES = [
   'autofilter',
   'tape',
   'gate',
+  'shaper',
 ] as const
 export type InsertType = (typeof INSERT_TYPES)[number]
 
@@ -27,7 +28,24 @@ export interface InsertParamSpec {
   readonly min: number
   readonly max: number
   readonly default: number
+  /**
+   * A pick, not a knob (#140): the value is an index into these words, 0-based,
+   * always whole. It can't be modulated or MIDI-learned, and its control is
+   * read unlagged.
+   */
+  readonly choices?: readonly string[]
 }
+
+/** The waveshaper's curves, in the order of its def's `Select`. */
+export const SHAPER_CURVES = ['fold', 'rectify', 'tube', 'chebyshev', 'clip'] as const
+
+const pick = (id: string, choices: readonly string[], def: number): InsertParamSpec => ({
+  id,
+  min: 0,
+  max: choices.length - 1,
+  default: def,
+  choices,
+})
 
 const p = (id: string, min: number, max: number, def: number): InsertParamSpec => ({
   id,
@@ -95,6 +113,25 @@ const PARAMS: Readonly<Record<InsertType, readonly InsertParamSpec[]>> = {
     p('releaseMs', 5, 1000, 100),
     p('rangeDb', -90, 0, -90),
   ],
+  // The driven signal plus a bias through one of five curves, DC removed, then a tone low-pass.
+  // A voice sits near −20 dB on its bus, and the fold and the clip only bite at 0 dB: hence the drive.
+  shaper: [
+    p('driveDb', 0, 48, 24),
+    pick('curve', SHAPER_CURVES, 0),
+    p('bias', -1, 1, 0),
+    p('toneHz', 500, 18000, 8000),
+    p('outDb', -36, 6, -12),
+  ],
+}
+
+/** Whether the param is a pick (see `InsertParamSpec.choices`): every rule about picks asks here. */
+export function isPick(spec: InsertParamSpec): boolean {
+  return spec.choices !== undefined
+}
+
+/** A value as the param stores it: a pick's is a whole index, a knob's is itself. */
+export function insertValue(spec: InsertParamSpec, value: number): number {
+  return isPick(spec) ? Math.round(value) : value
 }
 
 export function insertParamSpecs(type: InsertType): readonly InsertParamSpec[] {
@@ -133,7 +170,8 @@ export type InsertPatch = z.infer<typeof insertPatchSchema>
 /**
  * `current` (null: an empty slot) with `patch` applied. A new type starts at
  * its defaults. Throws, changing nothing, on a patch to an empty slot without
- * a type, or a param the type doesn't have or out of its range.
+ * a type, or a param the type doesn't have or out of its range. A pick's
+ * value is rounded to a whole index.
  */
 export function applyInsertPatch(current: Insert | null, patch: InsertPatch): Insert {
   const change = insertPatchSchema.parse(patch)
@@ -149,7 +187,7 @@ export function applyInsertPatch(current: Insert | null, patch: InsertPatch): In
         `param '${id}' of insert '${type}' must be ${spec.min}..${spec.max}, got ${value}`,
       )
     }
-    params[id] = value
+    params[id] = insertValue(spec, value)
   }
   return { type, bypass: change.bypass ?? base?.bypass ?? false, params }
 }

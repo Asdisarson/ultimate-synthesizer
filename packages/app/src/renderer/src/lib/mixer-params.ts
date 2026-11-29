@@ -35,6 +35,8 @@ interface Info {
   readonly unit: Unit
   readonly curve?: ParamDef['curve']
   readonly kind?: ParamDef['kind']
+  /** A pick's words, in the order of the spec's `choices`. */
+  readonly choices?: readonly string[]
 }
 
 function def(
@@ -46,6 +48,7 @@ function def(
   unit: Unit,
   curve: ParamDef['curve'] = 'lin',
   kind: ParamDef['kind'] = 'continuous',
+  choices?: readonly string[],
 ): MixerParam {
   const scale = unit === 'ms' ? 1000 : 1
   return {
@@ -58,10 +61,11 @@ function def(
       min: min / scale,
       max: max / scale,
       default: fallback / scale,
-      step: kind === 'int' ? 1 : 0.001,
+      step: kind === 'int' || kind === 'choice' ? 1 : 0.001,
       curve,
       unit: unit === 'ms' ? 's' : unit,
       scope: 'live',
+      ...(choices ? { choices } : {}),
     },
   }
 }
@@ -76,6 +80,7 @@ export const INSERT_LABELS: Readonly<Record<InsertType, string>> = {
   autofilter: 'Auto-filter',
   tape: 'Tape',
   gate: 'Gate',
+  shaper: 'Waveshaper',
 }
 
 /** The chip's word: short enough for four in a row. */
@@ -89,7 +94,11 @@ export const INSERT_SHORT: Readonly<Record<InsertType, string>> = {
   autofilter: 'Filter',
   tape: 'Tape',
   gate: 'Gate',
+  shaper: 'Shaper',
 }
+
+/** The waveshaper's curves as the editor words them, in sc-core's `SHAPER_CURVES` order. */
+export const SHAPER_CURVE_LABELS = ['Fold', 'Rectify', 'Tube', 'Chebyshev', 'Hard clip'] as const
 
 const hz = (label: string): Info => ({ label, unit: 'Hz', curve: 'exp' })
 const db = (label: string): Info => ({ label, unit: 'dB' })
@@ -141,6 +150,13 @@ export const INSERT_PARAM_INFO: Readonly<Record<InsertType, Readonly<Record<stri
     releaseMs: ms('Release'),
     rangeDb: db('Range'),
   },
+  shaper: {
+    driveDb: db('Drive'),
+    curve: { label: 'Curve', unit: '', kind: 'choice', choices: SHAPER_CURVE_LABELS },
+    bias: { label: 'Bias', unit: '' },
+    toneHz: hz('Tone'),
+    outDb: db('Output'),
+  },
 }
 
 /** An insert's params as knobs, in the spec's order. */
@@ -156,6 +172,7 @@ export function insertParams(type: InsertType): readonly MixerParam[] {
       info.unit,
       info.curve,
       info.kind,
+      info.choices,
     )
   })
 }

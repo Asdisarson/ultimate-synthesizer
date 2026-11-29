@@ -5,6 +5,7 @@ import {
   LFO_RATE_MIN_HZ,
   MASTER_RANGES,
   type MasterSection,
+  SHAPER_CURVES,
   STRIP_LEVEL_MAX_DB,
   STRIP_LEVEL_MIN_DB,
   toNorm,
@@ -23,6 +24,7 @@ import {
   MASTER_EQ_FIELDS,
   macroParam,
   masterParam,
+  SHAPER_CURVE_LABELS,
   stripParam,
 } from './mixer-params.js'
 import { formatParamValue } from './param-display.js'
@@ -36,6 +38,24 @@ describe('mixer params', () => {
         expect(INSERT_PARAM_INFO[type][spec.id]?.label, `${type}.${spec.id}`).toBeTruthy()
       }
     }
+  })
+
+  it('words every pick: one label per choice of the spec, in its order (#140)', () => {
+    for (const type of INSERT_TYPES) {
+      for (const spec of insertParamSpecs(type)) {
+        const param = insertParam(type, spec.id)
+        if (!spec.choices) {
+          expect(param?.def.choices, `${type}.${spec.id}`).toBeUndefined()
+          continue
+        }
+        expect(param?.def.kind, `${type}.${spec.id}`).toBe('choice')
+        expect(param?.def.choices, `${type}.${spec.id}`).toHaveLength(spec.choices.length)
+        expect(param?.def.step).toBe(1)
+      }
+    }
+    expect(SHAPER_CURVE_LABELS.map((label) => label.toLowerCase().split(' ').at(-1))).toEqual([
+      ...SHAPER_CURVES,
+    ])
   })
 
   it('keeps the spec order and range of an insert, scaled back by the knob factor', () => {

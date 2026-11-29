@@ -8,7 +8,7 @@ import {
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { insertParams } from '../../lib/mixer-params.js'
+import { insertParams, SHAPER_CURVE_LABELS } from '../../lib/mixer-params.js'
 import { mirror } from '../../state/app-stores.js'
 import { INITIAL_INSTRUMENT_STATE } from '../../state/instrument.js'
 import { InsertEditor } from './InsertEditor.js'
@@ -156,6 +156,25 @@ describe('InsertEditor', () => {
       expect(host.querySelectorAll('.insert-knobs .param').length).toBe(insertParams(type).length)
       expect(host.querySelector('.insert-title')?.textContent).not.toBe('Slot 1')
     }
+  })
+
+  it('the waveshaper’s curve is a select among its knobs: a pick sends the index and lets go of focus (#140)', () => {
+    render(2, insert('shaper'))
+    expect(host.querySelectorAll('.insert-knobs .param').length).toBe(4)
+    const curve = host.querySelector('.insert-pick select') as HTMLSelectElement
+    expect(curve.getAttribute('aria-label')).toBe('Curve')
+    expect([...curve.options].map((option) => option.textContent)).toEqual([...SHAPER_CURVE_LABELS])
+    expect(curve.value).toBe('0')
+    curve.focus()
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set
+    act(() => {
+      setter?.call(curve, '3')
+      curve.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(sent()).toEqual([
+      ['sc:mix', { action: 'set', inserts: { fm: [{ slot: 2, params: { curve: 3 } }] } }],
+    ])
+    expect(document.activeElement).toBe(document.body)
   })
 
   it('floating renders as a popover, marked data-floating', () => {

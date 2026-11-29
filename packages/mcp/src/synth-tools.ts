@@ -304,7 +304,11 @@ const ranged = ([min, max]: readonly [number, number]) => z.number().min(min).ma
 const INSERT_CATALOG = INSERT_TYPES.map(
   (type) =>
     `${type} (${insertParamSpecs(type)
-      .map((spec) => `${spec.id} ${spec.min}–${spec.max}`)
+      .map((spec) =>
+        spec.choices
+          ? `${spec.id} ${spec.choices.map((word, index) => `${index} ${word}`).join(' / ')}`
+          : `${spec.id} ${spec.min}–${spec.max}`,
+      )
       .join(', ')})`,
 ).join('; ')
 
@@ -458,7 +462,7 @@ const assignInput = z
       `{ kind: lfo, index 0–${LFO_COUNT - 1} } (swings −1..1), { kind: follower } or { kind: macro, index 0–${MACRO_COUNT - 1} } (0..1)`,
     ),
     target: modTargetSchema.describe(
-      '{ kind: param, engine, param } (a continuous engine param), { kind: insert, engine, slot, param } or { kind: strip, engine, control: levelDb | pan | sendReverb | sendDelay }',
+      '{ kind: param, engine, param } (a continuous engine param), { kind: insert, engine, slot, param } (a knob of the insert, never a pick such as the shaper’s curve) or { kind: strip, engine, control: levelDb | pan | sendReverb | sendDelay }',
     ),
     depth: z
       .number()

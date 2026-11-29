@@ -8,6 +8,8 @@ import {
   ENGINES,
   type EngineId,
   getEngine,
+  insertParamSpecs,
+  isPick,
   type MixState,
   type ModSource,
   type ModTarget,
@@ -80,7 +82,7 @@ export interface TargetChoice {
   readonly target: ModTarget
 }
 
-/** Every target an assignment can take now, engine by engine: its strip's four controls, its continuous params, its filled slots' params. */
+/** Every target an assignment can take now, engine by engine: its strip's four controls, its continuous params, its filled slots' knobs. */
 export function targetChoices(mix: MixState): readonly TargetChoice[] {
   const choices: TargetChoice[] = []
   const add = (target: ModTarget) =>
@@ -92,8 +94,9 @@ export function targetChoices(mix: MixState): readonly TargetChoice[] {
     }
     mix.inserts[engine.id].forEach((insert, slot) => {
       if (!insert) return
-      for (const id of Object.keys(insert.params)) {
-        add({ kind: 'insert', engine: engine.id, slot, param: id })
+      // A pick (the waveshaper's curve) is not a target: the rack refuses it.
+      for (const spec of insertParamSpecs(insert.type)) {
+        if (!isPick(spec)) add({ kind: 'insert', engine: engine.id, slot, param: spec.id })
       }
     })
   }

@@ -6,10 +6,11 @@ import {
   insertDefName,
   insertParamSpecs,
   newInsert,
+  SHAPER_CURVES,
 } from './inserts.js'
 
 describe('insert catalog (#90)', () => {
-  it('has the nine inserts of 75.2, each with its own def', () => {
+  it('has the nine inserts of 75.2 and the waveshaper (#140), each with its own def', () => {
     expect(INSERT_TYPES).toEqual([
       'drive',
       'eq',
@@ -20,8 +21,9 @@ describe('insert catalog (#90)', () => {
       'autofilter',
       'tape',
       'gate',
+      'shaper',
     ])
-    expect(new Set(INSERT_TYPES.map(insertDefName)).size).toBe(9)
+    expect(new Set(INSERT_TYPES.map(insertDefName)).size).toBe(10)
     expect(insertDefName('drive')).toBe('usyn-insert-drive')
   })
 
@@ -82,5 +84,24 @@ describe('insert patches (#90)', () => {
     ).toThrow()
     expect(() => applyInsertPatch(null, { type: 'reverb' as never })).toThrow()
     expect(() => applyInsertPatch(newInsert('drive'), { out: 0 } as never)).toThrow()
+  })
+
+  it('the waveshaper’s curve is a pick: one whole index per word, rounded on the way in (#140)', () => {
+    const curve = insertParamSpecs('shaper').find((spec) => spec.id === 'curve')
+    expect(curve).toMatchObject({ min: 0, max: SHAPER_CURVES.length - 1, default: 0 })
+    expect(curve?.choices).toEqual(SHAPER_CURVES)
+    // Only the curve: every other insert param anywhere is a knob.
+    const picks = INSERT_TYPES.flatMap((type) =>
+      insertParamSpecs(type)
+        .filter((spec) => spec.choices)
+        .map((spec) => `${type}.${spec.id}`),
+    )
+    expect(picks).toEqual(['shaper.curve'])
+    expect(applyInsertPatch(newInsert('shaper'), { params: { curve: 2.6 } }).params.curve).toBe(3)
+    expect(() => applyInsertPatch(newInsert('shaper'), { params: { curve: 5 } })).toThrow(
+      RangeError,
+    )
+    // A knob keeps its fraction.
+    expect(applyInsertPatch(newInsert('shaper'), { params: { bias: 0.25 } }).params.bias).toBe(0.25)
   })
 })

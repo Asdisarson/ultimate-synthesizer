@@ -29,6 +29,9 @@ export {
   insertDefName,
   insertParamSpecs,
   insertPatchSchema,
+  insertValue,
+  isPick,
+  SHAPER_CURVES,
 } from './inserts.js'
 export {
   applyMasterPatch,

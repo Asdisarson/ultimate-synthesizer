@@ -103,6 +103,17 @@ describe('MidiLearn (#93)', () => {
     expect(learn.state().learning).toBeNull()
   })
 
+  it('refuses an insert’s pick (the waveshaper’s curve); its knobs learn as any insert knob (#140)', () => {
+    const { learn, inserts } = rack()
+    inserts.set('fm:1', 'shaper')
+    expect(() => learn.learn({ kind: 'insert', engine: 'fm', slot: 1, param: 'curve' })).toThrow(
+      /not a knob/,
+    )
+    expect(learn.state().learning).toBeNull()
+    learn.learn({ kind: 'insert', engine: 'fm', slot: 1, param: 'bias' })
+    expect(learn.state().learning).toEqual({ kind: 'insert', engine: 'fm', slot: 1, param: 'bias' })
+  })
+
   it('a bound controller moves its knob along the param’s curve, after pickup', () => {
     const { learn, applied } = rack({ 'param:subtractive:cutoff': 2000 })
     learn.learn(cutoff)
@@ -201,6 +212,16 @@ describe('MidiLearn (#93)', () => {
     inserts.set('fm:1', 'drive')
     expect(learn.controlChange(1, 11, 0).kind).toBe('moved')
     expect(applied.at(-1)?.value).toBe(0)
+  })
+
+  it('a loaded mapping onto an insert’s pick stays dormant: a controller never throws on it (#140)', () => {
+    const { learn, inserts, values, applied } = rack()
+    inserts.set('fm:1', 'shaper')
+    const curve = { kind: 'insert', engine: 'fm', slot: 1, param: 'curve' } as const
+    values.set(learnTargetKey(curve), 0)
+    learn.load([{ channel: 1, controller: 20, target: curve }])
+    expect(learn.controlChange(1, 20, 127)).toEqual({ kind: 'none' })
+    expect(applied).toEqual([])
   })
 
   it('load replaces every mapping, the last on a controller or a knob winning, and refuses a bad one', () => {

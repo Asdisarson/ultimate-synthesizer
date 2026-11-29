@@ -1,7 +1,7 @@
 import type { InsertType } from '../mix/inserts.js'
 
 /**
- * The inserts' bodies (#90), core UGens only. Each is an sclang function body
+ * The inserts' bodies (#90; the waveshaper #140), core UGens only. Each is an sclang function body
  * that reads `dry` (the engine bus, stereo) and the insert's params as
  * controls of the same name, and returns the processed stereo signal; the
  * shared wrapper (synthdefs.ts `insertSynthDefs`) crossfades it against `dry`
@@ -59,4 +59,21 @@ wobble * outDb.lag(0.05).dbamp`,
   gate: String.raw`var level = Amplitude.ar(dry.abs.reduce(\max), 0.001, 0.01);
 var open = (level > thresholdDb.lag(0.05).dbamp).lagud((attackMs * 0.001).lag(0.05), (releaseMs * 0.001).lag(0.05));
 dry * open.linlin(0, 1, rangeDb.lag(0.05).dbamp, 1)`,
+
+  // The waveshaper (#140). Every curve stays within ±1 whatever the drive, and
+  // all five run: `curve` (a pick, read unlagged) only chooses which is heard.
+  // The bias and the rectifier add DC, which LeakDC takes out again. Chebyshev
+  // is T3 in closed form, so no Shaper buffer. Not oversampled: a hard drive
+  // into the fold aliases.
+  shaper: `var x = (dry * driveDb.lag(0.05).dbamp) + bias.lag(0.05);
+var clipped = x.clip2(1);
+var curves = [
+  x.fold2(1),
+  x.abs.min(1),
+  x.max(0).tanh + (x.min(0) * 0.5).tanh,
+  (4 * clipped * clipped * clipped) - (3 * clipped),
+  clipped
+];
+var shaped = curves.flop.collect { |channel| Select.ar(curve, channel) };
+LPF.ar(LeakDC.ar(shaped), toneHz.lag(0.05).min(SampleRate.ir * 0.45)) * outDb.lag(0.05).dbamp`,
 }

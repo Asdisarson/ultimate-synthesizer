@@ -116,6 +116,15 @@ describe('mixer view targets and assignments', () => {
     expect(inserts.every((c) => c.target.engine === 'fm')).toBe(true)
   })
 
+  it('offers an insert’s knobs but never its pick: the waveshaper’s curve is no target (#140)', () => {
+    const state = defaultMixState()
+    const fm = [...state.inserts.fm]
+    fm[0] = { type: 'shaper', bypass: false, params: defaultInsertParams('shaper') }
+    const choices = targetChoices({ ...state, inserts: { ...state.inserts, fm } })
+    const params = choices.flatMap((c) => (c.target.kind === 'insert' ? [c.target.param] : []))
+    expect(params).toEqual(['driveDb', 'bias', 'toneHz', 'outDb'])
+  })
+
   it('finds the assignment by target, not by id, and nothing for an unassigned target', () => {
     expect(assignmentOn(mod, { ...onIndex })).toBe(a1)
     expect(assignmentOn(mod, onRate)).toBe(a2)
