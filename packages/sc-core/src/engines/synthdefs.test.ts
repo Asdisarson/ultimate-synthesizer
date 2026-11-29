@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { ENGINES, type EngineDef, getEngine } from './catalog.js'
+import { ENGINES, type EngineDef, getEngine, synthDefNames } from './catalog.js'
 import { ADDITIVE_BODY } from './defs/additive.js'
 import { FM_BODY } from './defs/fm.js'
 import { SUBTRACTIVE_BODY } from './defs/subtractive.js'
+import { MAX_UNISON, unisonPositions, unisonStack } from './defs/unison.js'
 import { WAVETABLE_BODY } from './defs/wavetable.js'
 import { INSERT_TYPES, insertDefName, insertParamSpecs } from './mix/inserts.js'
 import {
@@ -168,7 +169,10 @@ describe('engineSynthDefs', () => {
 describe('the subtractive body', () => {
   it('uses every param and the bend, mod, gate, amp, pan and out controls — no dead knob', () => {
     const ids = [...getEngine('subtractive').params.map((p) => p.id), ...ALWAYS_RESERVED]
-    for (const id of ids) expect(SUBTRACTIVE_BODY).toMatch(word(id))
+    // `unison` picks the def (one per count), so no body reads it.
+    for (const id of ids.filter((id) => id !== 'unison')) {
+      expect(SUBTRACTIVE_BODY).toMatch(word(id))
+    }
     expect(SUBTRACTIVE_BODY).toMatch(word('bendRange'))
   })
 
@@ -199,12 +203,16 @@ describe('the wavetable body', () => {
       'numTables',
       'bendRange',
     ]
-    for (const id of ids) expect(WAVETABLE_BODY).toMatch(word(id))
+    // `unison` picks the def (one per count), so no body reads it.
+    for (const id of ids.filter((id) => id !== 'unison')) {
+      expect(WAVETABLE_BODY).toMatch(word(id))
+    }
     expect(WAVETABLE_BODY).not.toContain('\\')
   })
 
-  it('scans two detuned VOscs through a resonant low-pass clipped below Nyquist', () => {
-    expect(WAVETABLE_BODY.match(/VOsc\.ar\(/g)).toHaveLength(2)
+  it('scans a stack of detuned VOscs through a resonant low-pass clipped below Nyquist', () => {
+    expect(WAVETABLE_BODY).toMatch(/\[-1, 1\]\.collect/)
+    expect(WAVETABLE_BODY).toMatch(/VOsc\.ar\(bufpos, pitch \* ratio\)/)
     expect(WAVETABLE_BODY).toMatch(/RLPF\.ar\(/)
     expect(WAVETABLE_BODY).toMatch(/\.clip\(20, SampleRate\.ir \* 0\.45\)/)
   })
@@ -441,4 +449,36 @@ describe('modulation SynthDefs (#92)', () => {
       '(base.lag(0.02) + (depth.lag(0.02) * (hi - lo) * signal)).clip(lo, hi)',
     )
   })
+})
+
+describe('unison (#140)', () => {
+  it('places the copies evenly over −1..1, a single copy in the middle', () => {
+    expect(unisonPositions(1)).toEqual([0])
+    expect(unisonPositions(2)).toEqual([-1, 1])
+    expect(unisonPositions(3)).toEqual([-1, 0, 1])
+    expect(unisonPositions(7)).toHaveLength(7)
+    expect(unisonPositions(7)[3]).toBe(0)
+    expect(() => unisonPositions(0)).toThrow(RangeError)
+    expect(() => unisonPositions(8)).toThrow(RangeError)
+    expect(() => unisonPositions(2.5)).toThrow(RangeError)
+  })
+
+  it('keeps two copies at half gain each, as before, and the power level for other counts', () => {
+    expect(unisonStack(2, 'x')).toContain('.sum * 0.5)')
+    expect(unisonStack(1, 'x')).toContain(`.sum * ${1 / Math.sqrt(2)})`)
+    expect(unisonStack(7, 'x')).toContain(`.sum * ${1 / Math.sqrt(14)})`)
+  })
+
+  it.each(['subtractive', 'wavetable'] as const)(
+    '%s: installs one def per count, each stacking that many copies',
+    (id) => {
+      const defs = engineSynthDefs().filter((def) => def.engine === id)
+      expect(defs.map((def) => def.name)).toEqual(synthDefNames(getEngine(id)))
+      expect(defs).toHaveLength(MAX_UNISON)
+      for (const [index, def] of defs.entries()) {
+        expect(def.code, def.name).toContain(`[${unisonPositions(index + 1).join(', ')}].collect`)
+        expect(def.code, def.name).toMatch(/Balance2\.ar\(sig\[0\], sig\[1\], pan\)/)
+      }
+    },
+  )
 })

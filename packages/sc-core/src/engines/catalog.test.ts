@@ -32,7 +32,7 @@ const RESERVED = [
 const REQUIRED = ['attack', 'decay', 'sustain', 'release', 'level']
 /** Valid as a JS identifier, an `engine.param` path segment and an sclang `\symbol`. */
 const IDENTIFIER = /^[a-z][A-Za-z0-9]*$/
-const DEF_NAME = /^usyn-[a-z]+(-[a-z]+)*$/
+const DEF_NAME = /^usyn-[a-z]+(-[a-z][a-z0-9]*)*$/
 
 /**
  * Every invariant the ticket's acceptance list names, as readable issues
@@ -102,10 +102,17 @@ function catalogIssues(engines: readonly EngineDef[]): string[] {
     } else {
       const { byParam, defs } = engine.synthDef
       const selector = byId.get(byParam)
-      if (selector?.kind !== 'choice' || selector.scope !== 'noteOn') {
-        issues.push(`${e}: SynthDef selector ${byParam} must be a noteOn choice param`)
-      } else if (defs.length !== selector.choices?.length) {
-        issues.push(`${e}: one SynthDef per ${byParam} choice`)
+      // A choice indexes the defs; an int (the unison count) is its own index, 0..max.
+      const values =
+        selector?.kind === 'choice'
+          ? selector.choices?.length
+          : selector?.kind === 'int'
+            ? selector.max + 1
+            : undefined
+      if (values === undefined || selector?.scope !== 'noteOn') {
+        issues.push(`${e}: SynthDef selector ${byParam} must be a noteOn choice or int param`)
+      } else if (defs.length !== values) {
+        issues.push(`${e}: one SynthDef per ${byParam} value`)
       }
       if (!defs.every((def) => DEF_NAME.test(def))) issues.push(`${e}: bad SynthDef name`)
     }
@@ -335,7 +342,7 @@ describe('catalog invariant checks', () => {
         params: [physicalModel, ...e.params],
         synthDef: { byParam: 'model', defs: ['usyn-a', 'usyn-b'] },
       }),
-      /one SynthDef per model choice/,
+      /one SynthDef per model value/,
     ],
     [
       'a SynthDef selected by a missing param',
@@ -377,9 +384,21 @@ describe('ENGINES', () => {
   it('builds each engine from the param set in the design table', () => {
     const env = ['attack', 'decay', 'sustain', 'release', 'level']
     const expected: Record<EngineId, string[]> = {
-      subtractive: ['shape', 'pw', 'detune', 'sub', 'noise', 'cutoff', 'res', 'envAmt', 'keyTrack'],
+      subtractive: [
+        'shape',
+        'pw',
+        'detune',
+        'unison',
+        'spread',
+        'sub',
+        'noise',
+        'cutoff',
+        'res',
+        'envAmt',
+        'keyTrack',
+      ],
       fm: ['ratio', 'index', 'indexEnv', 'modDecay', 'feedback'],
-      wavetable: ['position', 'lfoRate', 'lfoDepth', 'detune', 'cutoff', 'res'],
+      wavetable: ['position', 'lfoRate', 'lfoDepth', 'detune', 'unison', 'spread', 'cutoff', 'res'],
       additive: ['partials', 'tilt', 'evenLevel', 'stretch', 'shimmer'],
       sampler: ['root', 'tune', 'start', 'end', 'loop', 'cutoff', 'res'],
       granular: ['density', 'size', 'position', 'spray', 'scan', 'pitchJitter', 'spread', 'root'],
@@ -530,6 +549,37 @@ describe('synthDefFor / synthDefNames', () => {
   it('lists every SynthDef a modelled engine installs', () => {
     expect(synthDefNames(modelled())).toEqual(['usyn-test-a', 'usyn-test-b', 'usyn-test-c'])
   })
+
+  it.each(['subtractive', 'wavetable'] as const)(
+    '%s: one SynthDef per unison count (#140); two voices keep the plain name',
+    (id) => {
+      const engine = getEngine(id)
+      const base = `usyn-${id}`
+      expect(synthDefFor(engine, {})).toBe(base)
+      expect(synthDefFor(engine, { unison: 2 })).toBe(base)
+      expect(synthDefFor(engine, { unison: 1 })).toBe(`${base}-u1`)
+      expect(synthDefFor(engine, { unison: 5 })).toBe(`${base}-u5`)
+      expect(synthDefFor(engine, { unison: 7 })).toBe(`${base}-u7`)
+      // Below the range a stray value still plays one voice.
+      expect(synthDefFor(engine, { unison: 0 })).toBe(`${base}-u1`)
+      expect(synthDefNames(engine)).toEqual([
+        `${base}-u1`,
+        base,
+        `${base}-u3`,
+        `${base}-u4`,
+        `${base}-u5`,
+        `${base}-u6`,
+        `${base}-u7`,
+      ])
+      const unison = engine.params.find((p) => p.id === 'unison')
+      expect(unison).toMatchObject({ kind: 'int', min: 1, max: 7, default: 2, scope: 'noteOn' })
+      expect(engine.params.find((p) => p.id === 'spread')).toMatchObject({
+        min: 0,
+        max: 1,
+        default: 0,
+      })
+    },
+  )
 
   it('maps the physical models onto the string, bar and tube SynthDefs', () => {
     const physical = getEngine('physical')

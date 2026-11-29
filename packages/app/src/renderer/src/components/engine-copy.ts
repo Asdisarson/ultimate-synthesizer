@@ -6,7 +6,7 @@
 import { type EngineDef, type EngineId, toNorm } from '@usyn/sc-core/engines'
 
 export const ENGINE_DESCRIPTIONS: Readonly<Record<EngineId, string>> = {
-  subtractive: 'Two detuned oscillators and a sub, shaped by a resonant low-pass filter.',
+  subtractive: 'A stack of detuned oscillators and a sub, shaped by a resonant low-pass filter.',
   fm: 'A feedback modulator bends a sine carrier, with its own decaying index.',
   wavetable: 'Sweeps through eight single-cycle tables, from pure sine to formant.',
   additive: 'Up to 32 sine partials, with tilt, stretch and shimmer.',

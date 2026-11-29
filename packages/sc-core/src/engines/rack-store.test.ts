@@ -111,6 +111,8 @@ const SUBTRACTIVE_DEFAULTS = {
   shape: 0,
   pw: 0.5,
   detune: 7,
+  unison: 2,
+  spread: 0,
   sub: 0.3,
   noise: 0,
   cutoff: 2000,
@@ -300,7 +302,9 @@ describe('EngineRack.execute presets', () => {
     expect(state.presets.subtractive).toEqual({ name: 'Acid Bass', factory: true, dirty: false })
     vi.advanceTimersByTime(100)
     const retuned = Object.assign({}, ...port.groupSets('subtractive').map((s) => s.params))
-    expect(retuned).toEqual(ACID_BASS)
+    // `unison` picks the SynthDef (#140), so it waits for the next note: no retune carries it.
+    const { unison: _nextNote, ...live } = ACID_BASS
+    expect(retuned).toEqual(live)
     // Acid Bass arpeggiates since #57 (50.4): with its arp off, the key sounds at once.
     rack.setArpSettings({ on: false })
     rack.noteOn(45, 64, 'kbd')
@@ -318,6 +322,24 @@ describe('EngineRack.execute presets', () => {
     rack.select('physical')
     rack.noteOn(60, 64, 'kbd')
     expect(port.spawns().at(-1)?.def).toBe('usyn-phys-bar')
+  })
+
+  it('a unison change picks the next note’s SynthDef and never retunes the voices sounding (#140)', async () => {
+    vi.useFakeTimers()
+    const { rack, port } = playing({
+      store: await openStore(),
+      synthDefs: [...ALL_DEFS, 'usyn-subtractive-u5'],
+    })
+    rack.noteOn(60, 64, 'kbd')
+    expect(port.spawns().at(-1)?.def).toBe('usyn-subtractive')
+    port.sent.length = 0
+    rack.setParams({ unison: 5, spread: 0.8 })
+    vi.advanceTimersByTime(100)
+    const sent = port.groupSets('subtractive').flatMap((s) => Object.keys(s.params))
+    expect(sent).toEqual(['spread'])
+    rack.noteOn(64, 64, 'kbd')
+    expect(port.spawns().at(-1)?.def).toBe('usyn-subtractive-u5')
+    expect(port.spawns().at(-1)?.params).toMatchObject({ unison: 5, spread: 0.8 })
   })
 
   it('save keeps the current knobs as a user preset and makes it current; a knob move makes it dirty', async () => {
