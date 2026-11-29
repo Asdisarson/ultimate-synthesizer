@@ -1,5 +1,11 @@
 import { join } from 'node:path'
 import { type DebouncedJsonWriter, type JsonLoadOutcome, openJsonFile } from '@usyn/sc-core'
+import {
+  ENGINE_IDS,
+  normalizeRollLocks,
+  PARAM_GROUP_IDS,
+  type ParamGroup,
+} from '@usyn/sc-core/engines'
 import { z } from 'zod'
 import {
   type AppSettings,
@@ -14,6 +20,10 @@ const fields = {
   midiInput: z.string().min(1).nullable(),
   qwertyOctave: z.number().int().min(QWERTY_OCTAVE_MIN).max(QWERTY_OCTAVE_MAX),
   audioOutput: z.string().min(1).nullable(),
+  rollLocks: z.partialRecord(
+    z.enum(ENGINE_IDS),
+    z.array(z.enum(PARAM_GROUP_IDS as [ParamGroup, ...ParamGroup[]])).max(PARAM_GROUP_IDS.length),
+  ),
 }
 
 /** On disk: a field an older file lacks takes its default; a wrong value sets the file aside. */
@@ -24,6 +34,9 @@ const settingsSchema: z.ZodType<AppSettings> = z.object({
   qwertyOctave: fields.qwertyOctave.default(QWERTY_OCTAVE_DEFAULT),
   // #65: a file from before the output picker plays on the system default.
   audioOutput: fields.audioOutput.default(null),
+  // #142: read tolerantly (an engine or a group this build doesn't know is dropped), so a
+  // file from a build with other engines or groups is never set aside for its locks.
+  rollLocks: z.unknown().optional().transform(normalizeRollLocks),
 })
 
 /**
@@ -36,6 +49,7 @@ const patchSchema = z.strictObject({
   midiInput: fields.midiInput.exactOptional(),
   qwertyOctave: fields.qwertyOctave.exactOptional(),
   audioOutput: fields.audioOutput.exactOptional(),
+  rollLocks: fields.rollLocks.exactOptional(),
 })
 
 function defaultSettings(): AppSettings {
@@ -45,6 +59,7 @@ function defaultSettings(): AppSettings {
     midiInput: null,
     qwertyOctave: QWERTY_OCTAVE_DEFAULT,
     audioOutput: null,
+    rollLocks: {},
   }
 }
 

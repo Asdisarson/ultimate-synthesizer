@@ -168,6 +168,59 @@
   line-height: 16px;
 }
 
+/* The roll bar (#142): a Spread pick and three buttons, before the preset bar. A fieldset only to disable it whole. */
+.roll-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+/* A group's title and its roll lock on one line. */
+.module-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+
+.module-head .module-title {
+  margin-bottom: 0;
+}
+
+.group-lock {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  opacity: 0.55;
+}
+
+.group-lock:hover:not(:disabled) {
+  opacity: 1;
+}
+
+.group-lock[aria-pressed="true"] {
+  color: var(--accent);
+  opacity: 1;
+}
+
+.group-lock:disabled {
+  cursor: default;
+  opacity: 0.3;
+}
+
 /* Two fixed rows (the sound, then its shape). Within a row each group grows by
    its knob cells, so every knob in the row sits on the same column pitch. */
 .group-row {
@@ -1447,4 +1500,10 @@ button.ps-pill:hover {
   max-width: 360px;
   color: var(--text-tertiary);
   font-size: var(--text-xs);
+}
+
+/* The roll bar's Spread pick: narrower than the preset select it shares its look with (base.css). Last, after every plainer select rule. */
+.roll-bar .roll-spread select {
+  width: 96px;
+  min-width: 0;
 }

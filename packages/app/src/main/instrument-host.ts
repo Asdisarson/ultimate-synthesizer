@@ -33,7 +33,9 @@ import type {
   EngineId,
   MasterPatch,
   MasterSection,
+  ParamGroup,
 } from '@usyn/sc-core/engines'
+import { ENGINE_IDS } from '@usyn/sc-core/engines'
 import {
   type ClockStatus,
   clockStatus,
@@ -182,6 +184,11 @@ export interface InstrumentHostOptions {
    */
   readonly audioOutput?: () => string | null
   /**
+   * The groups an engine's rolls leave alone (#142, `settings.rollLocks`), read
+   * at each roll that names none. Absent: such a roll takes the rack's defaults.
+   */
+  readonly rollLocks?: (engine: EngineId) => readonly ParamGroup[]
+  /**
    * How the host sees the machine's outputs (#65): `list` for the picker, the
    * fallback a missing pin offers, and the 3 s watch while SC is booted —
    * which runs on `timers` (default: real ones). Without `list` nothing is
@@ -254,6 +261,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   /** A mix or mod request is running: its parts land one by one, and one event follows the whole. */
   #inMixRequest = false
   readonly #audioOutput: () => string | null
+  readonly #rollLocks: ((engine: EngineId) => readonly ParamGroup[]) | undefined
   readonly #listOutputs: (() => Promise<readonly AudioOutput[]>) | null
   readonly #timers: DeviceTimers
   /** What the window shows about the audio output (#65); null: nothing wrong. */
@@ -294,6 +302,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     this.#changed('mix', this.#lastMix)
     this.#changed('mod', this.#lastMod)
     this.#audioOutput = opts.audioOutput ?? (() => null)
+    this.#rollLocks = opts.rollLocks
     this.#listOutputs = opts.audioDevices?.list ?? null
     this.#timers = opts.audioDevices?.timers ?? realTimers
     this.#createSession =
@@ -657,7 +666,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
    */
   async engine(cmd: unknown, origin: CommandOrigin): Promise<EngineResult> {
     if (this.#disposed) throw new Error('the instrument is disposed')
-    const result = await this.#rack.execute(cmd)
+    const result = await this.#rack.execute(this.#withRollLocks(cmd))
     if (this.#disposed) return result
     if (this.#rack.activeEngine !== this.#reportedEngine) this.#emitState()
     // The rack accepted it, so it is a valid command, and the fields read here
@@ -665,6 +674,20 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     const change = paramChange(cmd as EngineCommandInput, result, origin)
     if (change) this.emit('event', change)
     return result
+  }
+
+  /**
+   * A roll that names no locks rolls under the owner's (#142): the window's,
+   * the iPad's and the MCP's alike, since only main reads `settings.json`. A
+   * command that isn't such a roll goes through untouched, for the rack to judge.
+   */
+  #withRollLocks(cmd: unknown): unknown {
+    if (!this.#rollLocks || typeof cmd !== 'object' || cmd === null) return cmd
+    const roll = cmd as { op?: unknown; mode?: unknown; engine?: unknown; locked?: unknown }
+    if (roll.op !== 'randomize' || roll.mode === 'back' || roll.locked !== undefined) return cmd
+    const engine = roll.engine ?? this.#rack.activeEngine
+    if (!(ENGINE_IDS as readonly unknown[]).includes(engine)) return cmd
+    return { ...cmd, locked: [...this.#rollLocks(engine as EngineId)] }
   }
 
   /**
@@ -1134,6 +1157,12 @@ function paramChange(
   // A learned controller that moved an engine param (#93): the knob follows at once.
   if (cmd.op === 'cc' && result.moved) {
     return { kind: 'params', engine: result.moved.engine, params: result.moved.params, origin }
+  }
+  // A roll (#142): the knobs it moved follow at once, a step back's too. Like a preset load it is
+  // no page's knob send, so it never settles one (a knob sent just after would flicker).
+  if (cmd.op === 'randomize' && result.rolled && Object.keys(result.rolled.params).length > 0) {
+    const { engine, params } = result.rolled
+    return { kind: 'params', engine, params, origin: 'preset' }
   }
   // A preset load and Init replace the engine's whole param set.
   if (cmd.op === 'presets' && (cmd.action === 'load' || cmd.action === 'init') && result.presets) {

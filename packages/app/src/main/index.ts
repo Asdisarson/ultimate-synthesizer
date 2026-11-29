@@ -3,6 +3,7 @@ import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { listAudioOutputs } from '@usyn/sc-core'
+import { rollLocksFor } from '@usyn/sc-core/engines'
 import { app, BrowserWindow, dialog, session } from 'electron'
 import { claimInstance, resolveAppEnv } from './app-paths.js'
 import { ControlServer } from './control-server.js'
@@ -200,6 +201,8 @@ if (!singleInstance) {
       // #65: the pinned output, read at each boot (null: the system default),
       // and the machine's outputs for the picker and the watch while booted.
       audioOutput: () => settings?.get().audioOutput ?? null,
+      // #142: the groups a roll leaves alone, the user's per engine.
+      rollLocks: (engine) => rollLocksFor(settings?.get().rollLocks ?? {}, engine),
       // A hermetic smoke's default-mode boots go to its test device (BlackHole 16ch, 65.7).
       testAudioDevice: appEnv.testAudioDevice,
       // A hermetic instance may list a file's outputs instead (the app smoke's seam).

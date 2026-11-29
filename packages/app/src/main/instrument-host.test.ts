@@ -1071,6 +1071,45 @@ describe('InstrumentHost param events', () => {
     await host.dispose()
   })
 
+  it('a roll that names no locks rolls under the owner’s, and its knobs follow at once (#142)', async () => {
+    const asked: string[] = []
+    const host = new InstrumentHost({
+      createSession: hangingBoot().createSession,
+      rollLocks: (engine) => {
+        asked.push(engine)
+        return ['source', 'motion', 'env', 'amp']
+      },
+    })
+    const events = recordEvents(host)
+    const groupOf = (id: string) => getEngine('fm').params.find((p) => p.id === id)?.group
+
+    const owner = await host.engine(
+      { op: 'randomize', mode: 'randomize', engine: 'fm', seed: 3 },
+      'surface',
+    )
+    const moved = Object.keys(owner.rolled?.params ?? {})
+    expect(moved.length).toBeGreaterThan(0)
+    expect(new Set(moved.map(groupOf))).toEqual(new Set(['tone']))
+    expect(asked).toEqual(['fm'])
+    expect(paramEvents(events)).toEqual([
+      { kind: 'params', engine: 'fm', params: owner.rolled?.params, origin: 'preset' },
+    ])
+
+    // Locks the command names are the command's; a step back asks for none.
+    const open = await host.engine(
+      { op: 'randomize', mode: 'randomize', engine: 'fm', seed: 3, locked: [] },
+      'mcp',
+    )
+    expect(Object.keys(open.rolled?.params ?? {}).map(groupOf)).toContain('source')
+    await host.engine({ op: 'randomize', mode: 'back', engine: 'fm' }, 'ui')
+    expect(asked).toEqual(['fm'])
+    expect(paramEvents(events).at(-1)).toMatchObject({ engine: 'fm', origin: 'preset' })
+
+    // A bad command still fails as the rack words it, locks or no locks.
+    await expect(host.engine({ op: 'randomize', mode: 'shuffle' }, 'ui')).rejects.toThrow()
+    await host.dispose()
+  })
+
   it('names the engine a setParams changed even when the command left it to the active one', async () => {
     const host = new InstrumentHost({ createSession: hangingBoot().createSession })
     const events = recordEvents(host)

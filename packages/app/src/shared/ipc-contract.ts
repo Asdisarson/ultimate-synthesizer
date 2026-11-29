@@ -20,6 +20,7 @@ import type {
   ClockState,
   EngineCommandInput,
   EngineId,
+  RollLocks,
 } from '@usyn/sc-core/engines'
 import type {
   AppState,
@@ -66,6 +67,11 @@ export interface AppSettings {
    * reboots SC onto it when SC is running.
    */
   readonly audioOutput: string | null
+  /**
+   * The groups each engine's rolls leave alone (#142); an engine absent here
+   * has the defaults (`DEFAULT_ROLL_LOCKS`). A patch replaces the whole record.
+   */
+  readonly rollLocks: RollLocks
 }
 
 /**

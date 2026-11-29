@@ -4,6 +4,7 @@
  * (`settings.json`), so the octave the keys play and the one saved are one value. Settings have no
  * event channel: the window reads them once at start and writes its changes.
  */
+import type { RollLocks } from '@usyn/sc-core/engines'
 import {
   type AppSettings,
   type AppSettingsPatch,
@@ -35,6 +36,10 @@ export const selectMidiInput = (state: InputState): string | null | undefined =>
 export const selectAudioOutput = (state: InputState): string | null | undefined =>
   state.settings === null ? undefined : state.settings.audioOutput
 
+/** The groups each engine's rolls leave alone (#142): the record, or undefined until the settings load. */
+export const selectRollLocks = (state: InputState): RollLocks | undefined =>
+  state.settings?.rollLocks
+
 /** The slice of the usyn client the actions use. */
 export interface SettingsSource {
   getSettings(): Promise<AppSettings>
@@ -58,19 +63,23 @@ export interface InputActions {
    * it answers. Main moves SC onto it (a reboot) without waiting (#65).
    */
   setAudioOutput(output: string | null): Promise<void>
+  /** Replace the roll locks (the whole record): shown at once, then saved. Ignored until the settings load. */
+  setRollLocks(locks: RollLocks): void
 }
 
 export function createInputActions(store: Store<InputState>, main: SettingsSource): InputActions {
   const show = (settings: AppSettings) => store.set({ ...store.getState(), settings })
   // A refused patch changes nothing in main — show what main actually holds.
+  // The answer can be older than roll locks shown since (they are shown at once and replaced
+  // whole in main): the window keeps the ones it shows, or its next toggle would drop one.
   const confirm = async (patch: AppSettingsPatch, what: string) => {
-    show(
-      await main.setSettings(patch).catch((err: unknown) => {
-        const reason = err instanceof Error ? err.message : String(err)
-        console.error(`[usyn] could not save ${what}: ${reason}`)
-        return main.getSettings()
-      }),
-    )
+    const answer = await main.setSettings(patch).catch((err: unknown) => {
+      const reason = err instanceof Error ? err.message : String(err)
+      console.error(`[usyn] could not save ${what}: ${reason}`)
+      return main.getSettings()
+    })
+    const shown = store.getState().settings
+    show(shown ? { ...answer, rollLocks: shown.rollLocks } : answer)
   }
   return {
     async load() {
@@ -99,6 +108,15 @@ export function createInputActions(store: Store<InputState>, main: SettingsSourc
     },
     async setAudioOutput(audioOutput) {
       await confirm({ audioOutput }, 'the audio output')
+    },
+    setRollLocks(rollLocks) {
+      const { settings } = store.getState()
+      if (!settings) return
+      show({ ...settings, rollLocks })
+      main.setSettings({ rollLocks }).catch((err: unknown) => {
+        const reason = err instanceof Error ? err.message : String(err)
+        console.error(`[usyn] could not save the roll locks: ${reason}`)
+      })
     },
   }
 }
