@@ -74,6 +74,7 @@ const EXPECTED_TOOLS = [
   'synth_perform',
   'synth_play_notes',
   'synth_presets',
+  'synth_randomize',
   'synth_select_engine',
   'synth_set_params',
 ]
@@ -370,6 +371,24 @@ async function synthWithScOff() {
     typeof badSet.error === 'string',
     badSet.error,
   )
+
+  // A roll (#142): seeded, so it repeats; back restores; nothing boots for it. A mutate moves
+  // each knob from where it is, so the same seed giving the same values proves back restored them.
+  const mutate = { mode: 'mutate', engine: 'fm', seed: 4242, spread: 0.3 }
+  const rollOne = await call('synth_randomize', mutate)
+  const rollBack = await call('synth_randomize', { mode: 'back', engine: 'fm' })
+  const rollTwo = await call('synth_randomize', mutate)
+  const movedIds = Object.keys(rollOne.moved ?? {})
+  check(
+    'synth_randomize: a seeded roll moves knobs, back puts them back, and the same seed then rolls the same',
+    movedIds.length > 2 &&
+      rollOne.seed === 4242 &&
+      movedIds.every((id) => rollBack.params?.[id] !== rollOne.params?.[id]) &&
+      rollBack.canGoBack === false &&
+      JSON.stringify(rollTwo.moved) === JSON.stringify(rollOne.moved),
+    `moved ${JSON.stringify(rollOne.moved)}; back ${JSON.stringify(rollBack.params)}; again ${JSON.stringify(rollTwo.moved)}`,
+  )
+  await call('synth_randomize', { mode: 'back', engine: 'fm' })
 
   const saved = await call('synth_presets', { action: 'save', engine: 'fm', name: 'Smoke Keep' })
   check(

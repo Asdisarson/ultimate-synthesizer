@@ -6,6 +6,7 @@ import {
   MIDI_CHANNEL_MAX,
   MIDI_CHANNEL_MIN,
 } from './mix/midi-learn.js'
+import { PARAM_GROUP_IDS, ROLL_MODES, ROLL_SEED_MAX } from './randomize.js'
 
 /**
  * The engine command schema — every engine op the renderer (IPC `sc:engine`),
@@ -97,7 +98,27 @@ const presetsCommand = z.discriminatedUnion('action', [
   }),
 ])
 
+/**
+ * A roll of `engine`'s knobs (default: the active engine) (#142): `mutate`
+ * nudges them by `spread` of their travel, `randomize` throws them anywhere
+ * safe, `back` puts back what the last roll replaced. `locked` groups stay
+ * put (absent: the owner's default); the same `seed` on the same params is
+ * the same roll (absent: one is drawn, and the result names it).
+ */
+const randomizeCommand = z.strictObject({
+  op: z.literal('randomize'),
+  engine: engineIdSchema.optional(),
+  mode: z.enum([...ROLL_MODES, 'back']),
+  spread: z.number().min(0).max(1).optional(),
+  seed: z.int().min(0).max(ROLL_SEED_MAX).optional(),
+  locked: z
+    .array(z.enum(PARAM_GROUP_IDS as [string, ...string[]]))
+    .max(PARAM_GROUP_IDS.length)
+    .optional(),
+})
+
 export const engineCommandSchema = z.discriminatedUnion('op', [
+  randomizeCommand,
   z.strictObject({ op: z.literal('list') }),
   z.strictObject({ op: z.literal('select'), engine: engineIdSchema }),
   /** Params of `engine` (default: the active engine); stored even while SC is off. */

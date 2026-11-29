@@ -37,6 +37,7 @@ import {
   type EngineDef,
   type EngineId,
   getEngine,
+  type ParamGroup,
   synthDefFor,
   synthDefNames,
 } from './catalog.js'
@@ -124,6 +125,7 @@ import {
   voiceModeSettingsPatchSchema,
 } from './perform/voice-mode.js'
 import type { PresetListing, PresetStatus } from './presets.js'
+import { ROLL_SEED_MAX, type RollMode, rollParams } from './randomize.js'
 import { ReturnNodes } from './returns.js'
 import { type LoadedSample, SampleBank, type SampleBankOptions } from './sample-bank.js'
 import { DEFAULT_SAMPLE_PATH } from './samples.js'
@@ -300,6 +302,8 @@ export interface EngineRackOptions {
   readonly clock?: Clock
   /** The arp's timers and `random` mode's draws (tests). */
   readonly arp?: { readonly timers?: ClockTimers; readonly random?: () => number }
+  /** Draws the seed of a roll that names none (#142; tests). Default `Math.random`. */
+  readonly random?: () => number
 }
 
 /** Everything the rack holds except its voices — what a UI mirrors. */
@@ -340,6 +344,8 @@ export interface RackState {
   readonly modulation: ModulationState
   /** The MIDI learn mappings and the knob waiting to learn (#93). The hardware setup's, never a preset's. */
   readonly midiLearn: MidiLearnState
+  /** The engines whose last roll can be taken back (#142). */
+  readonly rollBack: readonly EngineId[]
 }
 
 /** A sample engine's remembered sample. */
@@ -384,6 +390,16 @@ export interface EngineResult {
   readonly sample?: LoadedSample
   /** `cc`: the engine param a learned controller moved (none for a strip, insert or macro knob). */
   readonly moved?: { readonly engine: EngineId; readonly params: Readonly<Record<string, number>> }
+  /** `randomize`: what the roll did (#142). */
+  readonly rolled?: Roll
+}
+
+/** One roll of an engine's knobs: the params it changed, as stored. `back` has no seed. */
+export interface Roll {
+  readonly engine: EngineId
+  readonly mode: RollMode | 'back'
+  readonly seed?: number
+  readonly params: Readonly<Record<string, number>>
 }
 
 export interface EngineRackEvents {
@@ -535,6 +551,9 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   readonly #router: VoiceRouter
   readonly #installers: readonly EngineInstaller[]
   readonly #installedDefs: ReadonlySet<string>
+  /** Each engine's params from before its last roll (#142): what `back` restores. Never stored. */
+  readonly #beforeRoll: Partial<Record<EngineId, Record<string, number>>> = {}
+  readonly #random: () => number
   readonly #samples: SampleBank
   /**
    * Per engine, bumped by every user or preset sample load before it queues. A
@@ -679,6 +698,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       () => this.emit('voices', this.#voices()),
       RACK_EVENT_WINDOW_MS,
     )
+    this.#random = opts.random ?? Math.random
     this.#arp = new Arpeggiator({
       clock: this.#clock,
       ...opts.arp,
@@ -799,6 +819,41 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   }
 
   /**
+   * Roll `engine`'s knobs (default: the active engine) (#142). The new values
+   * go through `setParams`, so a modulated knob moves its assignment's base, a
+   * note-on param waits for the next note and the preset turns dirty. The
+   * params from before the roll are kept, one step deep: `back` puts them all
+   * back, whatever was turned since, and forgets them; with none kept it
+   * changes nothing. A preset load or Init forgets them too.
+   */
+  roll(request: {
+    readonly mode: RollMode | 'back'
+    readonly engine?: EngineId | undefined
+    readonly spread?: number | undefined
+    readonly seed?: number | undefined
+    readonly locked?: readonly string[] | undefined
+  }): Roll {
+    const engine = request.engine ?? this.#active
+    if (request.mode === 'back') {
+      const before = this.#beforeRoll[engine]
+      if (!before) return { engine, mode: 'back', params: {} }
+      delete this.#beforeRoll[engine]
+      return { engine, mode: 'back', params: this.setParams(before, engine) }
+    }
+    const seed = request.seed ?? Math.floor(this.#random() * (ROLL_SEED_MAX + 1))
+    const current = { ...this.#params[engine] }
+    const rolled = rollParams(getEngine(engine), current, {
+      mode: request.mode,
+      seed,
+      ...(request.spread === undefined ? {} : { spread: request.spread }),
+      ...(request.locked === undefined ? {} : { locked: request.locked as ParamGroup[] }),
+    })
+    if (Object.keys(rolled).length === 0) return { engine, mode: request.mode, seed, params: {} }
+    this.#beforeRoll[engine] = current
+    return { engine, mode: request.mode, seed, params: this.setParams(rolled, engine) }
+  }
+
+  /**
    * Validate an engine command (the shared zod union, `EngineCommandInput`)
    * and run it. Note commands while SC is off are dropped, like the fast paths
    * (`state.unavailable` says why); `playNotes` and `loadSample` reject
@@ -843,6 +898,10 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
           return { state: this.snapshot(), moved: { engine, params: { [param]: outcome.value } } }
         }
         break
+      }
+      case 'randomize': {
+        const rolled = this.roll(cmd)
+        return { state: this.snapshot(), rolled }
       }
       case 'learn':
         this.learnMidi(cmd.target)
@@ -937,6 +996,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         const previousSample = this.#store.samplePath(engine)
         const before = this.#store.performance(engine)
         this.#store.loadPreset(engine, cmd.name)
+        delete this.#beforeRoll[engine]
         this.#takeStoredParams(engine)
         this.#takeStoredEffects(engine)
         this.#performanceChanged(engine, before)
@@ -946,6 +1006,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       case 'init': {
         const before = this.#store.performance(engine)
         this.#store.loadInit(engine)
+        delete this.#beforeRoll[engine]
         this.#takeStoredParams(engine)
         this.#takeStoredEffects(engine)
         this.#performanceChanged(engine, before)
@@ -2341,6 +2402,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       master: this.#masterSection,
       modulation: this.#modulation.state(),
       midiLearn: this.#midiLearn.state(),
+      rollBack: ENGINE_IDS.filter((engine) => this.#beforeRoll[engine] !== undefined),
     }
   }
 

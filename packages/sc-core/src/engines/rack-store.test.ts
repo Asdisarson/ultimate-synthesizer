@@ -342,6 +342,69 @@ describe('EngineRack.execute presets', () => {
     expect(port.spawns().at(-1)?.params).toMatchObject({ unison: 5, spread: 0.8 })
   })
 
+  it('a roll is one set: stored, sent live but for the note-on params, dirty, and named by its seed (#142)', async () => {
+    vi.useFakeTimers()
+    const { rack, port } = playing({ store: await openStore(), random: () => 0.5 })
+    await rack.execute({ op: 'presets', action: 'load', name: 'Warm Pad' })
+    const pad = rack.snapshot().params.subtractive
+    rack.setArpSettings({ on: false })
+    rack.noteOn(60, 64, 'kbd')
+    vi.advanceTimersByTime(100)
+    port.sent.length = 0
+    const { rolled, state } = await rack.execute({ op: 'randomize', mode: 'randomize', seed: 11 })
+    if (!rolled) throw new Error('no roll')
+    expect(rolled).toMatchObject({ engine: 'subtractive', mode: 'randomize', seed: 11 })
+    expect(Object.keys(rolled.params).length).toBeGreaterThan(3)
+    expect(state.params.subtractive).toMatchObject(rolled.params)
+    // The envelope and the amp are locked unless the command says otherwise.
+    const { attack, decay, sustain, release, level } = pad
+    expect(state.params.subtractive).toMatchObject({ attack, decay, sustain, release, level })
+    expect(state.presets.subtractive.dirty).toBe(true)
+    expect(state.rollBack).toEqual(['subtractive'])
+    vi.advanceTimersByTime(100)
+    const sent = Object.assign({}, ...port.groupSets('subtractive').map((s) => s.params))
+    const { unison: _nextNote, ...live } = rolled.params
+    expect(sent).toEqual(live)
+    // The same seed on the same params is the same roll.
+    await rack.execute({ op: 'randomize', mode: 'back' })
+    const again = await rack.execute({ op: 'randomize', mode: 'randomize', seed: 11 })
+    expect(again.rolled?.params).toEqual(rolled.params)
+  })
+
+  it('back puts every param back as it was before the roll, once; a preset load forgets the step (#142)', async () => {
+    const { rack } = playing({ store: await openStore(), random: () => 0.25 })
+    rack.setParams({ cutoff: 900 })
+    const before = rack.snapshot().params.subtractive
+    const first = await rack.execute({ op: 'randomize', mode: 'mutate', locked: [] })
+    expect(first.rolled?.seed).toBe(2 ** 30)
+    rack.setParams({ shape: 0.9 }) // a knob turned after the roll goes back with it
+    const back = await rack.execute({ op: 'randomize', mode: 'back' })
+    expect(back.state.params.subtractive).toEqual(before)
+    expect(back.state.rollBack).toEqual([])
+    // Nothing kept: back changes nothing.
+    const none = await rack.execute({ op: 'randomize', mode: 'back' })
+    expect(none.rolled).toEqual({ engine: 'subtractive', mode: 'back', params: {} })
+    expect(none.state.params.subtractive).toEqual(before)
+
+    await rack.execute({ op: 'randomize', mode: 'randomize', engine: 'fm', seed: 3 })
+    expect(rack.snapshot().rollBack).toEqual(['fm'])
+    await rack.execute({ op: 'presets', action: 'load', engine: 'fm', name: 'Bell' })
+    expect(rack.snapshot().rollBack).toEqual([])
+  })
+
+  it('a roll with every group locked changes nothing and keeps no step back (#142)', async () => {
+    const { rack } = playing({ store: await openStore() })
+    const { rolled, state } = await rack.execute({
+      op: 'randomize',
+      mode: 'randomize',
+      seed: 1,
+      locked: ['source', 'tone', 'motion', 'env', 'amp'],
+    })
+    expect(rolled?.params).toEqual({})
+    expect(state.rollBack).toEqual([])
+    expect(state.presets.subtractive.dirty).toBe(false)
+  })
+
   it('save keeps the current knobs as a user preset and makes it current; a knob move makes it dirty', async () => {
     const store = await openStore()
     const rack = makeRack({ store })

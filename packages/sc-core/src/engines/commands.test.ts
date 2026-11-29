@@ -7,6 +7,12 @@ describe('engineCommandSchema', () => {
   const valid: Array<[string, Record<string, unknown>]> = [
     ['list', { op: 'list' }],
     ['select', { op: 'select', engine: 'fm' }],
+    ['randomize: a mutate with its defaults', { op: 'randomize', mode: 'mutate' }],
+    [
+      'randomize: seeded, on a named engine, with a spread and locks',
+      { op: 'randomize', mode: 'randomize', engine: 'fm', spread: 0.3, seed: 7, locked: ['env'] },
+    ],
+    ['randomize: back', { op: 'randomize', mode: 'back' }],
     ['setParams on the active engine', { op: 'setParams', params: { cutoff: 800 } }],
     ['setParams on a named engine', { op: 'setParams', engine: 'fm', params: { index: 3 } }],
     ['noteOn', { op: 'noteOn', note: 60, velocity: 100, source: 'typing' }],
@@ -41,6 +47,12 @@ describe('engineCommandSchema', () => {
 
   const invalid: Array<[string, Record<string, unknown>]> = [
     ['an unknown op', { op: 'panic' }],
+    ['randomize without a mode', { op: 'randomize' }],
+    ['randomize in an unknown mode', { op: 'randomize', mode: 'shuffle' }],
+    ['randomize with a spread past 1', { op: 'randomize', mode: 'mutate', spread: 1.5 }],
+    ['randomize with a fractional seed', { op: 'randomize', mode: 'mutate', seed: 1.5 }],
+    ['randomize locking an unknown group', { op: 'randomize', mode: 'mutate', locked: ['fx'] }],
+    ['randomize with a misspelt field', { op: 'randomize', mode: 'mutate', sede: 3 }],
     ['cc on channel 0', { op: 'cc', channel: 0, controller: 74, value: 0 }],
     ['cc on channel 17', { op: 'cc', channel: 17, controller: 74, value: 0 }],
     ['cc 128', { op: 'cc', channel: 1, controller: 128, value: 0 }],

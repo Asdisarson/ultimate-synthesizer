@@ -11,6 +11,8 @@ import {
   CHORD_SHAPES,
   CHROMATIC_MASK,
   CLOCK_SOURCES,
+  DEFAULT_ROLL_LOCKS,
+  DEFAULT_ROLL_SPREAD,
   DELAY_RANGES,
   DIVISIONS,
   type Division,
@@ -35,10 +37,13 @@ import {
   MAX_PRESET_NAME,
   modSourceSchema,
   modTargetSchema,
+  PARAM_GROUP_IDS,
   RETURN_LEVEL_MAX_DB,
   RETURN_LEVEL_MIN_DB,
   REVERB_RANGES,
   REVERB_TYPES,
+  ROLL_MODES,
+  ROLL_SEED_MAX,
   SCALE_NAMES,
   SPREAD_MAX,
   STRIP_LEVEL_MAX_DB,
@@ -512,6 +517,48 @@ export function registerSynthTools(server: McpServer, manager: BackendManager): 
         const backend = await engineSide(manager, false)
         const { state } = await backend.engine({ op: 'select', engine })
         return ok({ mode: backend.mode, ...engineState(state, engine) })
+      } catch (err) {
+        return fail(err)
+      }
+    },
+  )
+
+  server.registerTool(
+    'synth_randomize',
+    {
+      title: 'Roll the engine knobs',
+      description: `Find a sound without turning every knob. mutate nudges the engine's knobs around where they are, by up to \`spread\` of each knob's travel (default ${DEFAULT_ROLL_SPREAD}); randomize throws them anywhere in a safe range (and the selectors with them: the physical model, the unison count, the sampler's loop); back puts the engine's params back to how they were before the last roll (one step: knobs turned since go back too; forgotten on a preset load or Init; with nothing kept it changes nothing and answers moved {} and canGoBack false). Knobs in a locked group stay put: groups are ${PARAM_GROUP_IDS.join(', ')}; with no \`locked\`, the app's own locks apply (headless: ${DEFAULT_ROLL_LOCKS.join(' and ')}), and \`locked: []\` rolls everything. Root and tune never roll. The reply gives the seed, what moved and the engine's params: the same seed on the same params is the same roll, so keep the seed of a roll you like. In app mode the knobs move. Works with SC off; never boots it. Play it with synth_play_notes.`,
+      inputSchema: z.strictObject({
+        mode: z.enum([...ROLL_MODES, 'back']),
+        engine: engineId.optional().describe('default: the active engine'),
+        spread: z.number().min(0).max(1).optional().describe('mutate only: 0–1 of the knob travel'),
+        seed: z.int().min(0).max(ROLL_SEED_MAX).optional().describe('repeat a roll'),
+        locked: z
+          .array(z.enum(PARAM_GROUP_IDS as [string, ...string[]]))
+          .max(PARAM_GROUP_IDS.length)
+          .optional(),
+      }),
+    },
+    async ({ mode, engine, spread, seed, locked }) => {
+      try {
+        const backend = await engineSide(manager, false)
+        const { state, rolled } = await backend.engine({
+          op: 'randomize',
+          mode,
+          ...(engine === undefined ? {} : { engine }),
+          ...(spread === undefined ? {} : { spread }),
+          ...(seed === undefined ? {} : { seed }),
+          ...(locked === undefined ? {} : { locked }),
+        })
+        const target = rolled?.engine ?? engine ?? state.activeEngine
+        return ok({
+          mode: backend.mode,
+          rolled: rolled?.mode ?? mode,
+          seed: rolled?.seed ?? null,
+          moved: rolled?.params ?? {},
+          canGoBack: state.rollBack?.includes(target) ?? false,
+          ...engineState(state, target),
+        })
       } catch (err) {
         return fail(err)
       }
