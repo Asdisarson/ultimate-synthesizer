@@ -35,7 +35,7 @@ import type {
   MasterSection,
   ParamGroup,
 } from '@usyn/sc-core/engines'
-import { ENGINE_IDS } from '@usyn/sc-core/engines'
+import { ENGINE_IDS, pedalMappingNotice } from '@usyn/sc-core/engines'
 import {
   type ClockStatus,
   clockStatus,
@@ -296,6 +296,9 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
       clock: this.#clock,
     })
     this.#reportedEngine = this.#rack.activeEngine
+    // Mappings on CC66/CC67, pedals since #169: the store dropped them, the post log says so once.
+    const dropped = opts.store?.droppedPedalMappings ?? 0
+    if (dropped > 0) this.#post(pedalMappingNotice(dropped))
     this.#changed('perform', this.perform())
     this.#lastMix = this.#rack.mixState()
     this.#lastMod = this.#rack.modulation()

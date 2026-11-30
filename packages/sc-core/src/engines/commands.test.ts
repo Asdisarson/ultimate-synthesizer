@@ -22,6 +22,12 @@ describe('engineCommandSchema', () => {
     ['releaseSource', { op: 'releaseSource', source: 'midi:IAC Bus 1' }],
     ['sustain', { op: 'sustain', on: true }],
     ['sustain from a source', { op: 'sustain', on: false, source: 'mcp' }],
+    ['sostenuto', { op: 'sostenuto', on: true }],
+    ['sostenuto from a source', { op: 'sostenuto', on: false, source: 'midi' }],
+    ['soft', { op: 'soft', on: true }],
+    ['soft from a source', { op: 'soft', on: false, source: 'midi' }],
+    ['a velocity curve with a soft depth', { op: 'velocityCurve', curve: 'hard', softDepth: 0.5 }],
+    ['a soft depth alone', { op: 'velocityCurve', softDepth: 1 }],
     ['bend at full down', { op: 'bend', value: -1 }],
     ['mod at full', { op: 'mod', value: 1 }],
     ['allNotesOff', { op: 'allNotesOff' }],
@@ -74,6 +80,11 @@ describe('engineCommandSchema', () => {
     ['an empty source', { op: 'releaseSource', source: '' }],
     ['a non-boolean sustain', { op: 'sustain', on: 1 }],
     ['a sustain with an empty source', { op: 'sustain', on: true, source: '' }],
+    ['a non-boolean sostenuto', { op: 'sostenuto', on: 'yes' }],
+    ['a soft with an empty source', { op: 'soft', on: true, source: '' }],
+    ['a soft depth below 0.1', { op: 'velocityCurve', softDepth: 0.05 }],
+    ['a soft depth above 1', { op: 'velocityCurve', softDepth: 1.2 }],
+    ['a velocity curve patch with no field', { op: 'velocityCurve' }],
     ['bend past +1', { op: 'bend', value: 1.01 }],
     ['bend past -1', { op: 'bend', value: -1.01 }],
     ['mod below 0', { op: 'mod', value: -0.01 }],
@@ -108,6 +119,8 @@ describe('engineCommandSchema', () => {
       ['noteOff', { op: 'noteOff', note: 60, source: ARP_SOURCE }],
       ['releaseSource', { op: 'releaseSource', source: ARP_SOURCE }],
       ['sustain', { op: 'sustain', on: true, source: ARP_SOURCE }],
+      ['sostenuto', { op: 'sostenuto', on: true, source: ARP_SOURCE }],
+      ['soft', { op: 'soft', on: true, source: ARP_SOURCE }],
     ]
 
     it.each(spoofed)('rejects a %s from it, saying why', (_, command) => {

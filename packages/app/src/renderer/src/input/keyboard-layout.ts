@@ -6,13 +6,21 @@
  * `navigator.keyboard.getLayoutMap()`. That API can be missing or refuse
  * (it is async and may reject); then the strip shows the US labels.
  */
-import { TYPING_KEYS } from './qwerty.js'
+import { ALL_TYPING_KEYS } from './qwerty.js'
 
-/** The codes the strip labels: the 17 playing keys, then Z / X (octave down / up). */
+/**
+ * The codes the strip labels: every key some typing layout plays (#166), then Z / X
+ * (octave), C / V (velocity, #163), and backslash / backquote (Hold and tap tempo, #165:
+ * the Hold tag's tooltip).
+ */
 export const LAYOUT_CODES: readonly string[] = [
-  ...TYPING_KEYS.map(({ code }) => code),
+  ...ALL_TYPING_KEYS.map(({ code }) => code),
   'KeyZ',
   'KeyX',
+  'KeyC',
+  'KeyV',
+  'Backslash',
+  'Backquote',
 ]
 
 /** What the layout types for each code in LAYOUT_CODES — a plain object, so it shares by value. */

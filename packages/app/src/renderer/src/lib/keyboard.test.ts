@@ -4,8 +4,12 @@ import {
   edgeNotes,
   isBlackKey,
   keyLabel,
+  keyState,
   litNotes,
+  PRESS_VELOCITY_MAX,
+  PRESS_VELOCITY_MIN,
   pianoKeys,
+  pressVelocity,
   scaleKeyMark,
   typingLabels,
 } from './keyboard.js'
@@ -97,6 +101,49 @@ describe('typingLabels with a layout', () => {
     expect(labels.get(62)).toBe('S')
     expect(labels.get(76)).toBe('M')
     expect(labels.get(64)).toBe('D') // not in the map: US
+  })
+})
+
+describe('typingLabels per typing layout (#166)', () => {
+  it('Piano, given by name, labels as before', () => {
+    expect(typingLabels(4, null, 'piano')).toEqual(typingLabels(4))
+  })
+
+  it('Wicki-Hayden: the A row on the whole tones from C, the Q row on the odd notes from F', () => {
+    const labels = typingLabels(4, null, 'wicki')
+    expect([60, 62, 64, 66, 68, 70, 72, 74, 76, 78, 80].map((note) => labels.get(note))).toEqual([
+      ...'ASDFGHJKL;',
+      "'",
+    ])
+    expect(
+      [65, 67, 69, 71, 73, 75, 77, 79, 81, 83, 85, 87].map((note) => labels.get(note)).join(''),
+    ).toBe('QWERTYUIOP[]')
+    // No key plays C♯4, D♯4, or the whole tones past the A row's end.
+    for (const note of [61, 63, 82, 84, 86]) expect(labels.has(note)).toBe(false)
+    expect(labels.size).toBe(23)
+  })
+
+  it('fourths: a note two keys play shows the A-row key; past the A row, the Q row', () => {
+    const labels = typingLabels(4, null, 'fourths')
+    expect(Array.from({ length: 17 }, (_, i) => labels.get(60 + i)).join('')).toBe(
+      "ASDFGHJKL;'UIOP[]",
+    )
+    expect(labels.size).toBe(17)
+  })
+
+  it('names each key by what the user’s own keyboard types there', () => {
+    const labels = typingLabels(4, { KeyW: 'z', BracketLeft: 'ð', Quote: 'æ' }, 'wicki')
+    expect(labels.get(67)).toBe('Z')
+    expect(labels.get(85)).toBe('Ð')
+    expect(labels.get(80)).toBe('Æ')
+  })
+
+  it('labels the new keys by their US letters with no layout', () => {
+    expect(
+      ['KeyQ', 'KeyR', 'KeyI', 'Quote', 'BracketLeft', 'BracketRight'].map((code) =>
+        keyLabel(code, null),
+      ),
+    ).toEqual(['Q', 'R', 'I', "'", '[', ']'])
   })
 })
 
@@ -218,5 +265,61 @@ describe('scaleKeyMark (48.8)', () => {
     expect(scaleKeyMark(60, scale)).toEqual({ inScale: false, root: true })
     expect(scaleKeyMark(62, scale)).toEqual({ inScale: true, root: false })
     expect(rootsOf(scale)).toEqual([36, 48, 60, 72, 84, 96])
+  })
+})
+
+describe('keyState (#165)', () => {
+  const lit = { held: [60, 62], sustained: [64] }
+  it('a note Hold keeps shows its own state, over held and sustained', () => {
+    expect(keyState(60, lit, [60, 64])).toBe('hold')
+    expect(keyState(64, lit, [60, 64])).toBe('hold')
+  })
+
+  it('otherwise held, then sustained, then unlit', () => {
+    expect(keyState(62, lit, [60])).toBe('held')
+    expect(keyState(64, lit, [])).toBe('sustained')
+    expect(keyState(65, lit, [])).toBeUndefined()
+  })
+})
+
+describe('keyLabel for Hold and tap (#165)', () => {
+  it('names backslash and backquote on US without a layout, and follows a layout', () => {
+    expect(keyLabel('Backslash', null)).toBe('\\')
+    expect(keyLabel('Backquote', null)).toBe('`')
+    expect(keyLabel('Backslash', { Backslash: "'" })).toBe("'")
+  })
+})
+
+describe('pressVelocity (#167)', () => {
+  const box = { top: 100, height: 80 }
+
+  it('is 127 at the bottom of the key and 20 at its top', () => {
+    expect(PRESS_VELOCITY_MAX).toBe(127)
+    expect(PRESS_VELOCITY_MIN).toBe(20)
+    expect(pressVelocity(180, box)).toBe(127)
+    expect(pressVelocity(100, box)).toBe(20)
+  })
+
+  it('is linear in between, rounded', () => {
+    // Halfway: 20 + 107 / 2 = 73.5, rounded up.
+    expect(pressVelocity(140, box)).toBe(74)
+    // A quarter down: 20 + 26.75.
+    expect(pressVelocity(120, box)).toBe(47)
+    expect(pressVelocity(160, box)).toBe(100)
+  })
+
+  it('uses the pressed key’s own box: the same height on a shorter black key is louder', () => {
+    const black = { top: 100, height: 48 }
+    expect(pressVelocity(140, black)).toBeGreaterThan(pressVelocity(140, box))
+    expect(pressVelocity(148, black)).toBe(127)
+  })
+
+  it('clamps a pointer past either edge (a captured drag can leave the key)', () => {
+    expect(pressVelocity(400, box)).toBe(127)
+    expect(pressVelocity(-50, box)).toBe(20)
+  })
+
+  it('a key with no height plays at the loudest, never NaN', () => {
+    expect(pressVelocity(100, { top: 100, height: 0 })).toBe(127)
   })
 })

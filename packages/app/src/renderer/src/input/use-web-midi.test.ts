@@ -140,6 +140,30 @@ describe('connectWebMidi', () => {
     expect(sent.at(-1)).toEqual({ op: 'releaseSource', source: 'midi:1' })
   })
 
+  it('hands typing a flush of the wheel values waiting for the frame, and takes it back on detach (#163)', async () => {
+    const registered: { flush: (() => void) | null } = { flush: null }
+    // A frame that never comes: only the flush sends what waits.
+    const frames = { request: () => 1, cancel: () => {} }
+    const { midi, sent, detach } = setup({
+      frames,
+      wheels: {
+        register: (flush) => {
+          registered.flush = flush
+          return () => {
+            registered.flush = null
+          }
+        },
+      },
+    })
+    await settle()
+    midi.play(0xb0, 1, 127)
+    expect(sent).toEqual([])
+    registered.flush?.()
+    expect(sent).toEqual([{ op: 'mod', value: 1 }])
+    detach()
+    expect(registered.flush).toBeNull()
+  })
+
   it('detach releases, and removes every listener it added', async () => {
     const { midi, target, sent, detach, selectionListeners } = setup()
     await settle()

@@ -49,10 +49,12 @@ import {
   splitDivision,
   stepBpm,
   stepTranspose,
+  stepWheelHint,
   toggleUserDegree,
   userScaleDegrees,
   VOICE_LABELS,
   voiceSummary,
+  wheelCanStep,
 } from '../lib/perform-strip.js'
 import { useClock, useInstrument } from '../state/app-stores.js'
 import { arpStepSelector, selectApp, selectPerform } from '../state/instrument.js'
@@ -387,7 +389,20 @@ function ScalePanel({ block }: { block: Block }) {
           </div>
         </Row>
       )}
-      <p className="ps-hint">Out-of-scale notes snap down. Chromatic is off.</p>
+      <div className="ps-switches">
+        <span className="ps-switch">
+          <Switch
+            checked={block.stepWheel}
+            label="Stepped wheel"
+            disabled={!wheelCanStep(scale)}
+            onChange={(stepWheel) => setPerformance({ stepWheel })}
+          />
+          Stepped wheel
+        </span>
+      </div>
+      <p className="ps-hint">
+        Out-of-scale notes snap down. Chromatic is off. {stepWheelHint(block)}
+      </p>
     </>
   )
 }

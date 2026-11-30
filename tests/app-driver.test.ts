@@ -553,6 +553,14 @@ describe('keyEvents', () => {
     ])
   })
 
+  it('modifiers ride on every event as CDP’s bit mask (Option+Tab: Alt 1, Shift 8), and are left out at 0', () => {
+    expect(keyEvents('Tab', 'press', 1 | 8)).toEqual([
+      { type: 'rawKeyDown', code: 'Tab', key: 'Tab', windowsVirtualKeyCode: 9, modifiers: 9 },
+      { type: 'keyUp', code: 'Tab', key: 'Tab', windowsVirtualKeyCode: 9, modifiers: 9 },
+    ])
+    expect(keyEvents('Tab', 'down', 0)).toEqual(keyEvents('Tab', 'down'))
+  })
+
   it('rejects an unknown code or action instead of sending a dead event', () => {
     expect(() => keyEvents('KeyÆ', 'press')).toThrow(/unknown key code/)
     expect(() => keyEvents('KeyA', 'tap')).toThrow(/down\|up\|press/)

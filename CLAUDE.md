@@ -19,7 +19,14 @@ Where things are:
   (`ClockSettings`, `ScaleChordSettings`, `VoiceModeSettings`, `ArpSettings`), composed into
   `PerformanceBlock` for the preset. The strip is `components/PerformStrip.tsx`; MIDI clock in is
   `input/midi-clock.ts`. Terms: `GLOSSARY.md`.
-- Musical typing and Web MIDI: `packages/app/src/renderer/src/input/` (README, Playing).
+- Musical typing and Web MIDI: `packages/app/src/renderer/src/input/` (README, Playing). The key
+  map and the three typing layouts are `qwerty.ts`, the listeners (Tab's pedal, the bend, mod
+  and velocity keys, the pads, Hold) `use-musical-typing.ts`, the strip's mouse keys
+  `mouse-keys.ts`; Option+Tab's order is `lib/focus-order.ts`, Hold's reset and tap guard
+  `state/hold.ts`. The `pad`, `sostenuto`, `soft` and `velocityCurve` ops are in
+  `sc-core/src/engines/commands.ts`: the rack voices a pad (`padOn`, `perform/pipeline.ts`
+  `padNotes`), the voice manager keeps the pedals, and the velocity curve and soft depth are
+  `engines/mix/velocity-curve.ts`. The stepped wheel's steps are `engines/perform/wheel-steps.ts`.
 - The mixer view (#96): `packages/app/src/renderer/src/components/mixer/` (`MixerView` with the
   Mix and Modulation tabs, `MixTable` rows, `InsertEditor`, `ModTab`, `MacroBank`, `EffectsRow`
   for the engine panel's line beside the mod wheel), its state in `state/mix-editor.ts` (a held
@@ -109,21 +116,24 @@ Where things are:
   leaving a running scsynth keeps its control buses taken (`Modulation.freeAll`): a release
   tail stays mapped to its bus. **MIDI learn (#93)** is the rack's too (`engines/midi-learn.ts`,
   `RackState.midiLearn`): the parser (`input/midi-parse.ts`) keeps every message's channel
-  (1–16) and sends any controller but the wheel and the pedal as a `cc` engine command (once per
+  (1–16) and sends any controller but the wheel and the pedals as a `cc` engine command (once per
   frame per controller); the rack binds the knob waiting to learn (`learn`) to the next
   learnable controller, and a learned controller moves its knob through the knob's own setter
   (`setParams`, `setStrip`, `setInsert`, `setMacro`), so a modulated param moves its base. Pickup:
   a controller never jumps a knob; it takes over once it reaches or crosses the knob's value,
-  and again after any other hand moved it. CC1, CC64 and CC120+ are never learnable (the parser
-  types them, the schema refuses them). One mapping per (channel, controller) and per knob; a
+  and again after any other hand moved it. CC1, CC64, CC66, CC67 and CC120+ are never learnable
+  (the parser types them, the schema refuses them; CC66 sostenuto and CC67 soft are pedals since
+  #169, and a stored mapping on either is dropped on load, the app posting one notice:
+  `pedalMappingNotice`). One mapping per (channel, controller) and per knob; a
   mapping to an insert param stays dormant while the slot has no such param. Mappings are the
   hardware setup's, never a preset's. **Persistence (#94, 75.6)** splits all of this in two,
   both additive and tolerant like the performance block (store version stays 1): an engine's
   **effects block** (`mix/effects-block.ts`: its strip's four inserts, its two sends, the
   assignments onto its params, inserts or sends) travels with its preset (a slot in
   `state.json`, a user preset, optionally a factory `PresetDef.effects`), and the **mix**
-  (`mix/mix-block.ts`, `state.json` `mix`, five parts: `strips` level/pan/mute/solo, `returns`,
-  `master`, `modulation` LFOs/follower/macros/global assignments, `midi` mappings) is global,
+  (`mix/mix-block.ts`, `state.json` `mix`, six parts: `strips` level/pan/mute/solo, `returns`,
+  `master`, `modulation` LFOs/follower/macros/global assignments, `midi` mappings, `velocity`
+  the velocity curve and soft depth, #168) is global,
   each part merged on its own so two stores never overwrite each other's. The rack restores both
   at construction through its holders, writing nothing (`#restore`, `#restoring`), and every
   setter syncs its part back (`#syncEffects`, `#syncStrips`…); a preset load or Init applies the
@@ -150,14 +160,18 @@ Where things are:
   any source's pedal is down. MIDI's CC64 is the `midi` pedal, a WS `sustain` without a source
   is `mcp` (`main/control-server.ts`), any other call without one is the default pedal. A new
   input sends `sustain` with its own `source`, or a pedal-up elsewhere can lift its pedal.
+  Sostenuto and soft (#169) are per source too but reach only their own source's notes
+  (`pedalCovers`: `midi` reaches every `midi:<n>`, the default pedal all).
 - **A param id is the SynthDef control name.** Never name a param after a reserved rack
   control (`freq gate amp bend mod out pan buf tableBase numTables glide glideFrom`,
   `RESERVED_CONTROLS`). `glide` and `glideFrom` come from the performance block, not the
   catalog: the generated preamble declares them before `freq` and hands bodies `freq` already
   lagged (`GLIDE_LAG`, `engines/synthdefs.ts`), so a body never lags `freq` or `bend` itself.
 - **Live notes, phrases and scheduled notes are three paths** (`engines/rack.ts`). A live note
-  (typing, MIDI, `synth_note`, a WS `noteOn`) goes through `noteOn` and the note pipeline
-  (transpose → scale lock → chord → arp → voice mode) and is sent at once. A phrase
+  (typing, MIDI, the mouse, `synth_note`, a WS `noteOn`) goes through `noteOn` and the note pipeline
+  (transpose → scale lock → chord → arp → voice mode) and is sent at once. A chord pad goes
+  through `padOn`: `padNotes` voices and transposes it, past scale lock and chord, then the arp
+  and voice mode as a live key (`#liveKeyOn`). A phrase
   (`playNotes`) plays as written on Node timers, past the pipeline. A clock-driven note (the arp's
   steps) goes through `scheduleNoteOn`/`scheduleNoteOff` as a timetagged bundle, never more than
   `LOOKAHEAD_MS` (50 ms, `perform/scheduler.ts`) ahead: a bundle can't be recalled, and a late
@@ -189,7 +203,26 @@ Where things are:
   as sclang's `/usyn/cmdperiod`, sent before its `/clearSched`; the rack stops the arp and marks
   the voices whose queued `/s_new` it drops (`VoiceManager.cmdPeriod`, `dropUnstarted`).
 - **`arp` is the arp's own source** (`ARP_SOURCE`): its step voices belong to it, so a key-up
-  never cuts a step. No input may send notes as `arp`.
+  never cuts a step. No input may send notes as `arp`. **`mouse` is the strip keys' own source**
+  (#167, `MOUSE_SOURCE`): it has no pedal of its own, Hold never keeps it, and its releases end
+  only its notes.
+- **The velocity curve and the soft depth are the hardware setup's** (#168, #169): one global
+  setting in the mix's `velocity` part, never a preset's, set from the window only. `velocityCurve`
+  is in `HARDWARE_ONLY_OPS` (`main/control-server.ts`, with `cc`, `learn`, `unlearn`): never over
+  WS, `mac` on the surface. The curve shapes only a MIDI source's live notes (`isMidiNoteSource`),
+  before the arp; the soft pedal comes after it.
+- **Hold's identity is the key, not the pitch** (#165, `use-musical-typing.ts`): only a second
+  press of the same key ends what it kept, never another key at that pitch. Hold only withholds
+  the noteOff, so kept notes stay `typing`'s. The window's Panic and SC stopping release it through
+  `forgetHold` (`state/hold.ts`): a `releaseSource`, never a silent forget (a mono voice
+  manager keeps the kept keys on its stack and brings them back).
+- **A chord pad is resolved in the rack** (#164, `padOn`): the window sends a degree, the octave
+  and a velocity, never notes. A pad is one owner key by degree (`padKey`, past MIDI's notes),
+  and its release ends what its press started, whatever the scale, chord or octave is by then.
+- **The stepped wheel sends per-voice bends and never changes a SynthDef** (#170, `#voiceBend`):
+  each gated voice gets its own `/n_set bend` (a pending one in a bundle at its start, never
+  before), and with the switch off the wheel goes to the group again. A body reads `bend` and
+  never clips it.
 - **The clock's beat events stay in the app** (`BROADCAST_KINDS`, `main/control-server.ts`): the
   MCP reads the clock with `synth_clock`, never a per-beat stream.
 - **Never multiply GrainBuf's rate by `BufRateScale`**: GrainBuf already applies the
@@ -208,7 +241,13 @@ Where things are:
   `Origin`, no meters. The cable watch is event-driven (`route -n monitor`), not a timer.
 - **Musical typing owns the keyboard.** Nothing may take focus on its own (the Code drawer
   opens without focus), and a new control that takes letters must be a text field or sit
-  inside `[data-typing-zone]` (`input/use-musical-typing.ts`).
+  inside `[data-typing-zone]` (`input/use-musical-typing.ts`). **Tab is the typing pedal**
+  outside a text field (#162), and focus moves on Option+Tab and Option+Shift+Tab
+  (`lib/focus-order.ts`): nothing may rely on plain Tab outside a text field. The strip's keys
+  are no tab stops, and a press on them never moves focus.
+- **The keyboard strip stays one row.** Octave, velocity and the Hold tag share its first column,
+  the velocity curve sits beside the MIDI input. A taller strip fails the panel and mixer fit
+  checks at 1280×800 (the strip smoke checks that the readout and the tag add no line).
 - **Electron grants `midi` only, never `midiSysex`** (`main/permissions.ts`). Main needs
   `--disable-features=BlockMidiByDefault` for that: with the feature on, plain MIDI is
   requested as `midiSysex`.

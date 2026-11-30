@@ -1,6 +1,16 @@
 import { type Ref, type RefObject, useEffect, useId, useState } from 'react'
+import { isTypingLayout, TYPING_LAYOUTS, type TypingLayout } from '../../../shared/ipc-contract.js'
 import { outputOptions, pickedOutput, selectedOutputValue } from '../lib/audio-output.js'
-import { surface, useSurface } from '../state/app-stores.js'
+import { softDepthOptions } from '../lib/velocity-curve-view.js'
+import {
+  inputActions,
+  surface,
+  useInput,
+  useInstrument,
+  useSurface,
+  velocityCurveActions,
+} from '../state/app-stores.js'
+import { selectTypingLayout } from '../state/input.js'
 import { NO_IPADS, rememberedRows, selectRemembered } from '../state/surface-status.js'
 import type { AppSettings, AudioOutputList } from '../usyn-client.js'
 import { ChevronIcon } from './icons.js'
@@ -110,6 +120,8 @@ export function SettingsPopover({
           <ChevronIcon />
         </div>
       </div>
+      <TypingLayoutSetting />
+      <SoftDepthSetting />
       <div className="setting-row setting-row-stacked">
         <div className="setting-text">
           <span className="setting-name">iPads</span>
@@ -147,6 +159,99 @@ export function SettingsPopover({
             ))}
           </ul>
         )}
+      </div>
+    </div>
+  )
+}
+
+/** The typing layouts' names in the pick (#166), in `TYPING_LAYOUTS` order. */
+const TYPING_LAYOUT_NAMES: Readonly<Record<TypingLayout, string>> = {
+  piano: 'Piano',
+  wicki: 'Wicki-Hayden',
+  fourths: 'Fourths',
+}
+
+/**
+ * Which key plays which note (#166): the app settings' typing layout, shown at once
+ * and saved by main. Disabled until the settings load, as the octave ignores a step then.
+ */
+function TypingLayoutSetting() {
+  const settingsLoaded = useInput((state) => state.settings !== null)
+  const typingLayout = useInput(selectTypingLayout)
+  const id = useId()
+  return (
+    <div className="setting-row setting-row-stacked">
+      <div className="setting-text">
+        <label className="setting-name" htmlFor={id}>
+          Typing layout
+        </label>
+        <span className="setting-hint">The grids play on the A and Q rows.</span>
+      </div>
+      <div className="setting-select">
+        <select
+          id={id}
+          className="typing-layout-select"
+          value={typingLayout}
+          disabled={!settingsLoaded}
+          // Lets go of focus after a pick, as the Output select does: the next keys play.
+          onChange={(event) => {
+            const value = event.currentTarget.value
+            event.currentTarget.blur()
+            if (isTypingLayout(value)) inputActions.setTypingLayout(value)
+          }}
+        >
+          {TYPING_LAYOUTS.map((layout) => (
+            <option key={layout} value={layout}>
+              {TYPING_LAYOUT_NAMES[layout]}
+            </option>
+          ))}
+        </select>
+        <ChevronIcon />
+      </div>
+    </div>
+  )
+}
+
+/**
+ * The soft pedal's depth (#169): main's, in the rack's velocity setting (the
+ * hardware setup's, beside the curve), sent through the window-only
+ * `velocityCurve` op.
+ */
+function SoftDepthSetting() {
+  const depth = useInstrument((state) => state.rack?.velocityCurve.softDepth)
+  const id = useId()
+  return (
+    <div className="setting-row setting-row-stacked">
+      <div className="setting-text">
+        <label className="setting-name" htmlFor={id}>
+          Soft pedal
+        </label>
+        <span className="setting-hint">
+          A MIDI note played with the soft pedal down plays at this share of its velocity.
+        </span>
+      </div>
+      <div className="setting-select">
+        <select
+          id={id}
+          className="soft-depth-select"
+          value={depth === undefined ? '' : String(depth)}
+          disabled={depth === undefined}
+          // Lets go of focus after a pick, as the Output select does.
+          onChange={(event) => {
+            const softDepth = Number(event.currentTarget.value)
+            event.currentTarget.blur()
+            void velocityCurveActions.set({ softDepth })
+          }}
+        >
+          {depth === undefined && <option value="" />}
+          {depth !== undefined &&
+            softDepthOptions(depth).map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+        </select>
+        <ChevronIcon />
       </div>
     </div>
   )

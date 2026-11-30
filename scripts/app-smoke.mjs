@@ -40,9 +40,11 @@
  *                  The keyboard strip (app-smoke-strip.mjs, #28): key KeyA
  *                  lights C4 with SC off and up clears it; KeyZ shifts the
  *                  layout-following labels; real clicks on octave −/+ move
- *                  them; a real mouse drag across the keys plays and lights
- *                  nothing (display-only); a note past C7 shows an edge
- *                  arrow; a blur clears a held key's light. The live display
+ *                  them; a real mouse press lights its key and a release
+ *                  clears it (#167); a note past C7 shows an edge
+ *                  arrow; a blur clears a held key's light; real Option+Tab
+ *                  and Option+Shift+Tab walk focus, wrapping, and a plain Tab
+ *                  on a button moves none (#162). The live display
  *                  slot (app-smoke-scope.mjs, #38): hidden and unwatched on
  *                  every engine at 1280×800; at 1600×1000 shown (idle) on
  *                  engines without a sample, hidden on Sampler and Granular,
@@ -140,7 +142,8 @@
  *                  that fails at run time (#33); a knob turned after Quit
  *                  SC survives Boot SC (both from the header); a WS (MCP)
  *                  playNotes lights its keys on the strip and a note held by
- *                  the sustain pedal shows outlined (#28); typing a C-E-G
+ *                  the sustain pedal shows outlined (#28), and so does a typed
+ *                  C4 let go while Tab is held, until Tab is up (#162); typing a C-E-G
  *                  chord with the arp on (2 octaves) lights the upper octave's
  *                  C, E and G on the strip one after another, and nothing stays
  *                  lit once the keys are up (#56), and the performance strip's
@@ -150,7 +153,8 @@
  *                  loads SC's bundled a11wlk01.wav, from a copy in the
  *                  instance's audio dir, into a buffer of its own); window.open is
  *                  denied and navigation away is cancelled; the renderer is
- *                  crashed holding a key, the pedal and a bend — main releases
+ *                  crashed holding a key, the pedal and a bend (a MIDI wheel
+ *                  moved and back at centre, then the typed 2 key, #163) — main releases
  *                  them and reloads the window, which comes back Ready and
  *                  follows main again (a WS select, meter frames: #33), and
  *                  main's "page is back" line says it sent the dead frame
@@ -216,6 +220,7 @@ import { driveEnvelope } from './app-smoke-envelope.mjs'
 import { driveKnob } from './app-smoke-knob.mjs'
 import { driveMcpLive, driveMcpOff } from './app-smoke-mcp.mjs'
 import {
+  centreMidiBendForCrash,
   driveMidiLive,
   driveMidiPermissions,
   holdPedalForCrash,
@@ -1681,6 +1686,16 @@ async function driveRendererCrash(instance) {
     const frames = () => client.eventsOf('voices')
     // A MIDI input holds the pedal down and the bend off-centre: main must reset both (#29).
     const pedalHeld = await holdPedalForCrash(app, client)
+    // Then the MIDI wheel back at centre and the typed bend key 2 held (#163): the only
+    // off-centre bend at the crash is typing's, so the reset shows main tracked it.
+    const midiCentred = await centreMidiBendForCrash(app, client)
+    await app.key('Digit2', 'down')
+    const typedBend =
+      midiCentred &&
+      (await until(
+        async () => (await client.request('engine', { op: 'list' })).result?.state?.bend === 1,
+        CALL_TIMEOUT_MS,
+      ))
     await app.key('KeyJ', 'down')
     const held = await until(
       () => frames().some((frame) => typingVoices(frame).includes('subtractive:71:held')),
@@ -1695,13 +1710,19 @@ async function driveRendererCrash(instance) {
     driveCheck(
       'auto-boot: the renderer crashes holding a key — main releases its typing note (render-process-gone), seen by a WS (MCP) client',
       held && crashed && released,
-      JSON.stringify({ held, crashed, released }),
+      JSON.stringify({
+        held,
+        crashed,
+        released,
+        framesAfter: frames().length - crashAt,
+        typingAtEnd: frames().length > 0 ? typingVoices(frames().at(-1)) : [],
+      }),
     )
     const pedal = await pedalResetAfterCrash(client)
     driveCheck(
-      'auto-boot: the renderer crashes with a MIDI pedal down and the bend off-centre — main lifts the pedal and centres the bend (render-process-gone, #29)',
-      pedalHeld && crashed && pedal.reset,
-      JSON.stringify({ pedalHeld, crashed, ...pedal }),
+      'auto-boot: the renderer crashes with a MIDI pedal down and the bend off-centre by the typed 2 key alone (the MIDI wheel moved and back at centre) — main lifts the pedal and centres the bend (render-process-gone, #29, #163)',
+      pedalHeld && typedBend && crashed && pedal.reset,
+      JSON.stringify({ pedalHeld, typedBend, crashed, ...pedal }),
     )
 
     // The window comes back (#33): main reloads it, and the new page mirrors

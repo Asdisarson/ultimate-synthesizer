@@ -268,6 +268,27 @@ describe('renderer notes (stuck-note safety when the renderer dies)', () => {
     expect(releasedSources()).toEqual(['typing', 'midi:IAC Bus 1'])
   })
 
+  it('a mouse note on the strip’s keys is released with the rest: its own source, beside typing’s (#167)', async () => {
+    await fromRenderer({ op: 'noteOn', note: 60, velocity: 100, source: 'typing' })
+    await fromRenderer({ op: 'noteOn', note: 64, velocity: 127, source: 'mouse' })
+    await rendererNotes.releaseAll()
+    expect(releasedSources()).toEqual(['typing', 'mouse'])
+  })
+
+  it('a chord pad press names its source too, so a dead renderer’s pads are released (#164)', async () => {
+    await fromRenderer({
+      op: 'pad',
+      degree: 3,
+      on: true,
+      octave: 4,
+      velocity: 100,
+      source: 'typing',
+    })
+    await fromRenderer({ op: 'pad', degree: 4, on: false, source: 'pad-off-only' })
+    await rendererNotes.releaseAll()
+    expect(releasedSources()).toEqual(['typing'])
+  })
+
   it('a source is the renderer’s from the moment its noteOn is sent, not once the host answers', async () => {
     // A crash while the host is still on the command must not leave its note behind.
     let answer = (_value: never) => {}
@@ -360,6 +381,25 @@ describe('renderer notes (stuck-note safety when the renderer dies)', () => {
     expect(controls(sent)).toEqual([{ op: 'sustain', on: false, source: 'midi' }])
   })
 
+  it('lifts the sostenuto and soft pedals the renderer left down too, after the sustain pedal (#169)', async () => {
+    await fromRenderer({ op: 'noteOn', note: 60, velocity: 100, source: 'midi:1' })
+    await fromRenderer({ op: 'sostenuto', on: true, source: 'midi' }, 'midi')
+    await fromRenderer({ op: 'soft', on: true, source: 'midi' }, 'midi')
+    await fromRenderer({ op: 'sustain', on: true, source: 'midi' }, 'midi')
+    await fromRenderer({ op: 'soft', on: true }, 'midi')
+    await fromRenderer({ op: 'soft', on: false }, 'midi')
+    const sent = host.engine.mock.calls.length
+    await rendererNotes.releaseAll()
+    expect(host.engine.mock.calls.slice(sent).map(([cmd]) => cmd)).toEqual([
+      { op: 'releaseSource', source: 'midi:1' },
+      { op: 'sustain', on: false, source: 'midi' },
+      { op: 'sostenuto', on: false, source: 'midi' },
+      { op: 'soft', on: false, source: 'midi' },
+    ])
+    await rendererNotes.releaseAll()
+    expect(host.engine.mock.calls.slice(sent + 4)).toEqual([])
+  })
+
   it('lifts each pedal the renderer left down, and none it lifted itself', async () => {
     await fromRenderer({ op: 'sustain', on: true, source: 'midi' }, 'midi')
     await fromRenderer({ op: 'sustain', on: true })
@@ -378,6 +418,17 @@ describe('renderer notes (stuck-note safety when the renderer dies)', () => {
     const sent = host.engine.mock.calls.length
     await rendererNotes.releaseAll()
     expect(controls(sent)).toEqual([{ op: 'bend', value: 0 }])
+  })
+
+  it('centres a bend the typing keys left down: it comes as the window’s own (#163)', async () => {
+    await fromRenderer({ op: 'noteOn', note: 60, velocity: 100, source: 'typing' })
+    await fromRenderer({ op: 'bend', value: 1 })
+    const sent = host.engine.mock.calls.length
+    await rendererNotes.releaseAll()
+    expect(host.engine.mock.calls.slice(sent).map(([cmd]) => cmd)).toEqual([
+      { op: 'releaseSource', source: 'typing' },
+      { op: 'bend', value: 0 },
+    ])
   })
 
   it('leaves the pedal and the wheel alone when the renderer let them go itself', async () => {

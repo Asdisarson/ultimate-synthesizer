@@ -611,6 +611,7 @@ const STORED: PerformanceBlock = {
   voiceMode: 'mono',
   glide: 0.3,
   scale: { root: 2, name: 'dorian' },
+  stepWheel: true,
   chord: { shape: 'triad', spread: 0, user: [0] },
   arp: { ...DEFAULT_PERFORMANCE.arp, on: true, mode: 'upDown', octaves: 2 },
 }
@@ -634,7 +635,11 @@ describe('the performance block is store-backed (#57, 50.3, 50.6)', () => {
     const store = await openStore()
     const rack = makeRack({ store })
     expect(rack.voiceModeSettings()).toEqual({ voiceMode: 'mono', glide: 0.3 })
-    expect(rack.scaleChordSettings()).toEqual({ scale: STORED.scale, chord: STORED.chord })
+    expect(rack.scaleChordSettings()).toEqual({
+      scale: STORED.scale,
+      stepWheel: true,
+      chord: STORED.chord,
+    })
     expect(rack.arpSettings()).toEqual(STORED.arp)
     expect(rack.arpSettings('fm')).toEqual(DEFAULT_PERFORMANCE.arp)
     expect(rack.transpose).toBe(5)
@@ -846,6 +851,7 @@ describe('the whole performance block, read and patched at once (#58, 50.7)', ()
       voiceMode: 'mono',
       glide: 0.25,
       scale: { root: 2, name: 'dorian' },
+      stepWheel: true,
       chord: { spread: 1 },
       arp: { on: true, division: '1/8t' },
     })
@@ -853,6 +859,7 @@ describe('the whole performance block, read and patched at once (#58, 50.7)', ()
       voiceMode: 'mono',
       glide: 0.25,
       scale: { root: 2, name: 'dorian' },
+      stepWheel: true,
       chord: { ...DEFAULT_PERFORMANCE.chord, spread: 1 },
       arp: { ...DEFAULT_PERFORMANCE.arp, on: true, division: '1/8t' },
     })
@@ -1091,6 +1098,23 @@ describe('the mix and each engine’s effects block are store-backed (#94)', () 
       { source: { kind: 'lfo', index: 1 }, target: FM_INDEX, depth: 0.2 },
     ])
     expect(state.midiLearn.mappings).toEqual([])
+  })
+
+  it('the velocity curve syncs to the store and comes back with a new rack (#168)', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    rack.setVelocityCurve({ curve: 'fixed', fixed: 70 })
+    // The soft pedal's depth (#169) rides in the same part.
+    rack.setVelocityCurve({ softDepth: 0.3 })
+    const kept = { curve: 'fixed', fixed: 70, softDepth: 0.3 }
+    expect(store.mix().velocity).toEqual(kept)
+    expect(() => rack.setVelocityCurve({ curve: 'fixed', fixed: 200 })).toThrow()
+    expect(() => rack.setVelocityCurve({ softDepth: 0 })).toThrow()
+    expect(store.mix().velocity).toEqual(kept)
+    await store.flush()
+
+    const again = makeRack({ store: await openStore() })
+    expect(again.snapshot().velocityCurve).toEqual(kept)
   })
 
   it('a refused patch writes nothing', async () => {

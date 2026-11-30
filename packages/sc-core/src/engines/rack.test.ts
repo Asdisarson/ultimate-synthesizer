@@ -23,6 +23,7 @@ import { DEFAULT_MIDI_LEARN } from './mix/midi-learn.js'
 import { DEFAULT_MODULATION } from './mix/modulation.js'
 import { DEFAULT_RETURNS } from './mix/returns.js'
 import { DEFAULT_STRIP, defaultStrips, stripControls } from './mix/strip.js'
+import { DEFAULT_VELOCITY_CURVE } from './mix/velocity-curve.js'
 import { DEFAULT_ARP_SETTINGS } from './perform/arp.js'
 import {
   ARP_SOURCE,
@@ -508,6 +509,33 @@ describe('EngineRack: notes', () => {
     expect(port.spawns()[0]?.params).toMatchObject({ freq: 440, amp: (0.3 * 64) / 127 })
   })
 
+  it('the velocity curve shapes a MIDI input’s live notes and nothing else (#168)', async () => {
+    const { rack, port } = playing()
+    expect(rack.snapshot().velocityCurve).toEqual(DEFAULT_VELOCITY_CURVE)
+    const { state } = await rack.execute({ op: 'velocityCurve', curve: 'hard' })
+    expect(state.velocityCurve).toEqual({ curve: 'hard', fixed: 100, softDepth: 0.6 })
+    const ampOf = (index: number) => port.spawns()[index]?.params.amp
+    rack.noteOn(60, 64, 'midi:1')
+    rack.noteOn(62, 64, 'typing')
+    rack.noteOn(64, 64, 'mcp')
+    rack.noteOn(65, 64, 'surface')
+    // A scheduled note keeps what it sends, whatever its source.
+    rack.scheduleNoteOn('subtractive', 67, 64, 'midi:1', 1_700_000_000_000.5)
+    expect(ampOf(0)).toBe(velocityToAmp(32))
+    for (const index of [1, 2, 3]) expect(ampOf(index)).toBe(velocityToAmp(64))
+    expect(port.bundles.at(-1)?.messages[0]?.args).toContain(velocityToAmp(64))
+
+    rack.setVelocityCurve({ curve: 'fixed', fixed: 20 })
+    rack.noteOn(69, 127, 'midi:2')
+    expect(ampOf(4)).toBe(velocityToAmp(20))
+    // The fixed velocity is kept when the curve moves on, and the patch is checked whole.
+    rack.setVelocityCurve({ curve: 'soft' })
+    expect(rack.snapshot().velocityCurve).toEqual({ curve: 'soft', fixed: 20, softDepth: 0.6 })
+    await expect(rack.execute({ op: 'velocityCurve', curve: 'fixed', fixed: 0 })).rejects.toThrow()
+    expect(() => rack.setVelocityCurve({ curve: 'steep' } as never)).toThrow()
+    expect(rack.snapshot().velocityCurve).toEqual({ curve: 'soft', fixed: 20, softDepth: 0.6 })
+  })
+
   it('note-off releases the voice through its envelope (gate 0)', () => {
     const { rack, port } = playing()
     rack.noteOn(60, 100, 'kbd')
@@ -664,6 +692,21 @@ describe('EngineRack: notes', () => {
     expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1000, params: RELEASE }])
   })
 
+  it('releaseSource lifts the pedal its own source holds, releasing the notes it sustained (typing’s Tab, #162)', async () => {
+    const { rack, port } = playing()
+    await rack.execute({ op: 'sustain', on: true, source: 'typing' })
+    rack.noteOn(60, 100, 'typing')
+    rack.noteOff(60, 'typing')
+    expect(voiceStates(rack)).toEqual([['subtractive', 1000, 'sustained']])
+    const { state } = await rack.execute({ op: 'releaseSource', source: 'typing' })
+    expect(state.sustain).toBe(false)
+    expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1000, params: RELEASE }])
+    // The pedal is up: the next note-off releases at once.
+    rack.noteOn(62, 100, 'typing')
+    rack.noteOff(62, 'typing')
+    expect(voiceStates(rack).filter(([, , st]) => st === 'sustained')).toEqual([])
+  })
+
   it('Panic (CmdPeriod’s rebuilt tree) lifts every pedal, sending nothing to the freed voices (#33 review, M1)', () => {
     const { rack, port } = playing()
     rack.sustain(true, 'midi')
@@ -679,6 +722,96 @@ describe('EngineRack: notes', () => {
     rack.noteOn(62, 100, 'kbd')
     rack.noteOff(62, 'kbd')
     expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1001, params: RELEASE }])
+  })
+
+  it('sostenuto holds the notes down as it goes down; later ones release as usual (#169)', async () => {
+    const { rack, port } = playing()
+    rack.noteOn(60, 100, 'midi:1')
+    await rack.execute({ op: 'sostenuto', on: true, source: 'midi' })
+    rack.noteOn(64, 100, 'midi:1')
+    rack.noteOff(60, 'midi:1')
+    rack.noteOff(64, 'midi:1')
+    expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1001, params: RELEASE }])
+    // Shown as the pedal's: the keyboard strip outlines it like a sustained note.
+    expect(voiceStates(rack)).toEqual([
+      ['subtractive', 1000, 'sustained'],
+      ['subtractive', 1001, 'released'],
+    ])
+    await rack.execute({ op: 'sostenuto', on: false, source: 'midi' })
+    expect(port.sets().at(-1)).toEqual({ op: '/n_set', nodeId: 1000, params: RELEASE })
+  })
+
+  it('the soft pedal plays a live note of its source softer, after the curve; a sounding one keeps its level (#169)', async () => {
+    const { rack, port } = playing()
+    const ampOf = (index: number) => port.spawns()[index]?.params.amp
+    rack.noteOn(60, 100, 'midi:1')
+    await rack.execute({ op: 'soft', on: true, source: 'midi' })
+    expect(port.sets()).toEqual([])
+    rack.noteOn(62, 100, 'midi:1')
+    rack.noteOn(64, 100, 'typing')
+    expect(ampOf(0)).toBe(velocityToAmp(100))
+    expect(ampOf(1)).toBe(velocityToAmp(60))
+    expect(ampOf(2)).toBe(velocityToAmp(100))
+    // After the curve: hard turns 64 into 32, the pedal at 0.5 into 16.
+    await rack.execute({ op: 'velocityCurve', curve: 'hard', softDepth: 0.5 })
+    rack.noteOn(65, 64, 'midi:2')
+    expect(ampOf(3)).toBe(velocityToAmp(16))
+    // Never below velocity 1.
+    await rack.execute({ op: 'velocityCurve', curve: 'fixed', fixed: 1, softDepth: 0.1 })
+    rack.noteOn(67, 127, 'midi:1')
+    expect(ampOf(4)).toBe(velocityToAmp(1))
+    // A patch that leaves the depth out keeps it.
+    rack.setVelocityCurve({ curve: 'linear' })
+    expect(rack.snapshot().velocityCurve).toEqual({ curve: 'linear', fixed: 1, softDepth: 0.1 })
+    await rack.execute({ op: 'soft', on: false, source: 'midi' })
+    rack.noteOn(69, 100, 'midi:1')
+    expect(ampOf(5)).toBe(velocityToAmp(100))
+  })
+
+  it('a soft pedal with no source plays every source softer (#169)', async () => {
+    const { rack, port } = playing()
+    const ampOf = (index: number) => port.spawns()[index]?.params.amp
+    await rack.execute({ op: 'soft', on: true })
+    rack.noteOn(60, 100, 'typing')
+    rack.noteOn(62, 100, 'midi:1')
+    expect(ampOf(0)).toBe(velocityToAmp(60))
+    expect(ampOf(1)).toBe(velocityToAmp(60))
+    await rack.execute({ op: 'soft', on: false })
+    rack.noteOn(64, 100, 'typing')
+    expect(ampOf(2)).toBe(velocityToAmp(100))
+  })
+
+  it('releaseSource, all notes off and Panic lift the sostenuto and soft pedals too (#169)', async () => {
+    const { rack, port } = playing()
+    const ampOf = (index: number) => port.spawns()[index]?.params.amp
+    rack.sostenuto(true, 'kbd')
+    rack.soft(true, 'kbd')
+    rack.releaseSource('kbd')
+    rack.noteOn(60, 100, 'kbd')
+    expect(ampOf(0)).toBe(velocityToAmp(100))
+    rack.noteOff(60, 'kbd')
+    expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1000, params: RELEASE }])
+
+    rack.noteOn(62, 100, 'kbd')
+    rack.sostenuto(true, 'kbd')
+    rack.soft(true, 'kbd')
+    rack.allNotesOff()
+    rack.noteOn(64, 100, 'kbd')
+    expect(ampOf(2)).toBe(velocityToAmp(100))
+    rack.noteOff(64, 'kbd')
+    expect(port.sets().at(-1)).toEqual({ op: '/n_set', nodeId: 1002, params: RELEASE })
+
+    rack.noteOn(65, 100, 'kbd')
+    rack.sostenuto(true, 'kbd')
+    rack.soft(true, 'kbd')
+    const sent = port.sets().length
+    port.master()
+    expect(port.sets()).toHaveLength(sent)
+    port.endNode(1003)
+    rack.noteOn(67, 100, 'kbd')
+    expect(ampOf(4)).toBe(velocityToAmp(100))
+    rack.noteOff(67, 'kbd')
+    expect(port.sets().at(-1)).toEqual({ op: '/n_set', nodeId: 1004, params: RELEASE })
   })
 
   it('a new scsynth generation starts with every pedal up (#33 review, M1)', () => {
@@ -1622,6 +1755,49 @@ describe('EngineRack: scheduled notes (#54)', () => {
   })
 })
 
+describe('EngineRack: a live note while a CmdPeriod rebuilds the tree', () => {
+  // Panic with Hold (the window's releaseSource, then stopAll), then the next key at once: its
+  // /s_new must not reach scsynth between CmdPeriod freeing the tree and ServerTree rebuilding
+  // it, where it targets a missing group — scsynth /fails it, with no /n_go and no /n_end
+  // (session.ts), and the voice stays in the list for ever.
+  it('holds the spawn and its release back until the rebuilt tree (master), in order', () => {
+    const { rack, port } = playing()
+    rack.noteOn(60, 100, 'typing')
+    rack.noteOn(64, 100, 'typing')
+    rack.releaseSource('typing')
+    port.emit('cmdPeriod', 1)
+    // CmdPeriod's free-all ends the two released voices.
+    port.endNode(1000)
+    port.endNode(1001)
+    const before = port.sent.length
+    rack.noteOn(60, 100, 'typing')
+    rack.noteOff(60, 'typing')
+    expect(port.sent.length).toBe(before)
+    port.master()
+    expect(port.sent.slice(before).map((s) => [s.op, s.nodeId])).toEqual([
+      ['/s_new', 1002],
+      ['/n_set', 1002],
+    ])
+    expect(port.sets().at(-1)).toEqual({ op: '/n_set', nodeId: 1002, params: RELEASE })
+    port.endNode(1002)
+    expect(voiceStates(rack)).toEqual([])
+  })
+
+  it('sends at once again after the rebuild, and drops what it held back if SC stops first', () => {
+    const { rack, port } = playing()
+    port.emit('cmdPeriod', 1)
+    port.master()
+    rack.noteOn(60, 100, 'typing')
+    expect(port.spawns().map((s) => s.nodeId)).toEqual([1000])
+    port.emit('cmdPeriod', 1)
+    rack.noteOn(62, 100, 'typing')
+    port.setState('crashed')
+    port.setState('ready')
+    port.master()
+    expect(port.spawns().map((s) => s.nodeId)).toEqual([1000])
+  })
+})
+
 describe('EngineRack: voice modes and glide (#53)', () => {
   const T = 1_700_000_000_000.5
   const C4 = 60
@@ -1750,6 +1926,7 @@ describe('EngineRack: the note pipeline — transpose, scale lock, chord (#52)',
     for (const engine of ENGINE_IDS) {
       expect(rack.scaleChordSettings(engine)).toEqual({
         scale: { root: 0, name: 'chromatic' },
+        stepWheel: false,
         chord: { shape: 'none', spread: 0, user: [0] },
       })
     }
@@ -1776,6 +1953,7 @@ describe('EngineRack: the note pipeline — transpose, scale lock, chord (#52)',
     const rack = makeRack()
     expect(rack.setScaleChordSettings({ chord: { spread: 2 } }, 'fm')).toEqual({
       scale: { root: 0, name: 'chromatic' },
+      stepWheel: false,
       chord: { shape: 'none', spread: 2, user: [0] },
     })
     expect(rack.scaleChordSettings().chord.spread).toBe(0)
@@ -1860,6 +2038,134 @@ describe('EngineRack: the note pipeline — transpose, scale lock, chord (#52)',
     expect(freqs(port)).toEqual([midiToFreq(62), midiToFreq(65), midiToFreq(69)])
     await rack.execute({ op: 'noteOff', note: 62, source: 'mcp' })
     expect(port.sets()).toHaveLength(3)
+  })
+})
+
+describe('EngineRack: chord pads (#164)', () => {
+  const freqs = (port: FakePort) => port.spawns().map((s) => s.params.freq)
+  const hz = (notes: number[]) => notes.map(midiToFreq)
+
+  it('a pad plays the Chord pill’s voicing on that degree of the Scale pill’s scale, chord mode and scale lock aside', () => {
+    const { rack, port } = playing()
+    rack.setScaleChordSettings({ scale: { root: 2, name: 'major' }, chord: { shape: 'seventh' } })
+    expect(rack.padOn(2, 4, 100, 'typing')).toBe(1000)
+    // E minor seventh in D major: E G B D.
+    expect(freqs(port)).toEqual(hz([64, 67, 71, 74]))
+    expect(rack.snapshot().voices.map((v) => [v.note, v.source])).toEqual([
+      [64, 'typing'],
+      [67, 'typing'],
+      [71, 'typing'],
+      [74, 'typing'],
+    ])
+  })
+
+  it('with chord mode on it is still one voicing, never a chord of chords', () => {
+    const { rack, port } = playing()
+    rack.setScaleChordSettings({ scale: { root: 0, name: 'major' }, chord: { shape: 'triad' } })
+    rack.padOn(5, 4, 100, 'typing')
+    expect(freqs(port)).toEqual(hz([67, 71, 74]))
+  })
+
+  it('with the scale chromatic (scale lock off) and no chord shape it plays C major’s degree note', () => {
+    const { rack, port } = playing()
+    rack.padOn(3, 4, 100, 'typing')
+    expect(freqs(port)).toEqual(hz([64]))
+  })
+
+  it('transpose moves it; scale lock never snaps it back', () => {
+    const { rack, port } = playing()
+    rack.setScaleChordSettings({ scale: { root: 0, name: 'major' }, chord: { shape: 'triad' } })
+    rack.setTranspose(1)
+    rack.padOn(1, 4, 100, 'typing')
+    expect(freqs(port)).toEqual(hz([61, 65, 68]))
+  })
+
+  it('the key-up releases what it started, though the scale, the voicing and the transpose changed meanwhile', () => {
+    const { rack, port } = playing()
+    rack.setScaleChordSettings({ scale: { root: 0, name: 'major' }, chord: { shape: 'triad' } })
+    rack.padOn(1, 4, 100, 'typing')
+    rack.setScaleChordSettings({ scale: { root: 9, name: 'blues' }, chord: { shape: 'ninth' } })
+    rack.setTranspose(7)
+    rack.padOff(1, 'typing')
+    expect(port.sets()).toEqual([
+      { op: '/n_set', nodeId: 1000, params: RELEASE },
+      { op: '/n_set', nodeId: 1001, params: RELEASE },
+      { op: '/n_set', nodeId: 1002, params: RELEASE },
+    ])
+  })
+
+  it('a pad never shares its notes with a played key of the same source', () => {
+    const { rack, port } = playing()
+    rack.setScaleChordSettings({ scale: { root: 0, name: 'major' }, chord: { shape: 'triad' } })
+    // A played C4 is a triad too: C E G, twice over, each owned by its own key.
+    rack.noteOn(60, 100, 'typing')
+    rack.padOn(1, 4, 100, 'typing')
+    expect(rack.snapshot().voices).toHaveLength(6)
+    rack.noteOff(60, 'typing')
+    expect(port.sets().map((set) => set.nodeId)).toEqual([1000, 1001, 1002])
+    rack.padOff(1, 'typing')
+    expect(rack.snapshot().voices.every((v) => v.state === 'released')).toBe(true)
+  })
+
+  it('its source’s pedal sustains it, and releaseSource lets it go', () => {
+    const { rack } = playing()
+    rack.setScaleChordSettings({ scale: { root: 0, name: 'major' }, chord: { shape: 'triad' } })
+    rack.sustain(true, 'typing')
+    rack.padOn(1, 4, 100, 'typing')
+    rack.padOff(1, 'typing')
+    expect(rack.snapshot().voices.map((v) => v.state)).toEqual([
+      'sustained',
+      'sustained',
+      'sustained',
+    ])
+    rack.releaseSource('typing')
+    expect(rack.snapshot().voices.map((v) => v.state)).toEqual(['released', 'released', 'released'])
+  })
+
+  it('mono plays the pad’s lowest note alone (49.6)', () => {
+    const { rack, port } = playing()
+    rack.setScaleChordSettings({ scale: { root: 0, name: 'major' }, chord: { shape: 'triad' } })
+    rack.setVoiceModeSettings({ voiceMode: 'mono' })
+    rack.padOn(4, 4, 100, 'typing')
+    expect(freqs(port)).toEqual(hz([65]))
+    rack.padOff(4, 'typing')
+    expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1000, params: RELEASE }])
+  })
+
+  it('a pad under its source’s soft pedal plays softer, like a played key (#169)', () => {
+    const { rack, port } = playing()
+    rack.soft(true, 'typing')
+    rack.padOn(1, 4, 100, 'typing')
+    rack.noteOn(72, 100, 'typing')
+    const [pad, key] = port.spawns().map((s) => s.params.amp)
+    expect(pad).toBe(key)
+    expect(pad).toBeLessThan(velocityToAmp(100) as number)
+  })
+
+  it('execute: pad on needs an octave and a velocity, pad off needs only the degree', async () => {
+    const { rack, port } = playing()
+    rack.setScaleChordSettings({ scale: { root: 0, name: 'major' }, chord: { shape: 'triad' } })
+    await rack.execute({
+      op: 'pad',
+      degree: 8,
+      on: true,
+      octave: 3,
+      velocity: 90,
+      source: 'typing',
+    })
+    expect(freqs(port)).toEqual(hz([60, 64, 67]))
+    await rack.execute({ op: 'pad', degree: 8, on: false, source: 'typing' })
+    expect(port.sets()).toHaveLength(3)
+    for (const bad of [
+      { op: 'pad', degree: 1, on: true, source: 'typing' },
+      { op: 'pad', degree: 1, on: true, octave: 4, source: 'typing' },
+      { op: 'pad', degree: 0, on: false, source: 'typing' },
+      { op: 'pad', degree: 9, on: false, source: 'typing' },
+      { op: 'pad', degree: 1, on: false, source: 'arp' },
+      { op: 'pad', degree: 1, on: true, octave: 10, velocity: 90, source: 'typing' },
+    ]) {
+      await expect(rack.execute(bad), JSON.stringify(bad)).rejects.toThrow()
+    }
   })
 })
 
@@ -1965,6 +2271,18 @@ describe('EngineRack: the arp (#56)', () => {
     expect(notesOnly(port)).toEqual([62, 65, 69, 62])
   })
 
+  it('a chord pad feeds the arp like a played chord, and its key-up takes it out (#164)', () => {
+    const { rack, port, time } = arpRack()
+    rack.setScaleChordSettings({ scale: { root: 0, name: 'major' }, chord: { shape: 'triad' } })
+    expect(rack.padOn(2, 4, 100, 'typing')).toBeNull()
+    expect(port.spawns()).toEqual([])
+    time.advanceTo(START + LEAD + 3 * STEP)
+    expect(notesOnly(port)).toEqual([62, 65, 69, 62])
+    rack.padOff(2, 'typing')
+    time.advanceTo(START + LEAD + 10 * STEP)
+    expect(notesOnly(port)).toEqual([62, 65, 69, 62])
+  })
+
   it('a key-up removes its notes from the set; the sounding step ends by its gate', () => {
     const { rack, port, time } = arpRack()
     rack.noteOn(60, 100, 'kbd')
@@ -1987,6 +2305,26 @@ describe('EngineRack: the arp (#56)', () => {
     expect(rack.snapshot().voices.map((v) => v.state)).toEqual(['sustained'])
     rack.sustain(false, 'midi')
     expect(rack.snapshot().voices.map((v) => v.state)).toEqual(['released'])
+  })
+
+  it('a key pressed under the soft pedal steps the arp softer for as long as it is held (#169)', () => {
+    const { rack, port, time } = arpRack()
+    const ampsOf = () =>
+      port.bundles.flatMap((b) =>
+        b.messages.filter((m) => m.address === '/s_new').map((m) => argOf(m, 'amp')),
+      )
+    rack.soft(true, 'kbd')
+    rack.noteOn(60, 100, 'kbd')
+    // The pedal up before the steps: the key went in soft, so its steps stay soft.
+    rack.soft(false, 'kbd')
+    rack.noteOn(64, 100, 'kbd')
+    time.advanceTo(START + LEAD + 3 * STEP)
+    expect(ampsOf()).toEqual([
+      velocityToAmp(60),
+      velocityToAmp(100),
+      velocityToAmp(60),
+      velocityToAmp(100),
+    ])
   })
 
   it("releaseSource removes that source's keys from the set; a latched set survives it", () => {

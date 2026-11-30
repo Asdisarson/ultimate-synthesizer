@@ -954,9 +954,16 @@
   background: var(--accent-line);
 }
 
+/* The keys play with the mouse (#167): a press selects no text, starts no drag,
+   and a pen's drag across them is a glissando, not a pan. */
 .kb-bed {
   position: absolute;
   inset: 8px 0 0;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: none;
+  touch-action: none;
 }
 
 .key {
@@ -1017,7 +1024,8 @@
   right: 25%;
 }
 
-.key[data-state="held"] .key-root-mark {
+.key[data-state="held"] .key-root-mark,
+.key[data-state="hold"] .key-root-mark {
   background: var(--accent-ink);
 }
 
@@ -1027,7 +1035,8 @@
 
 /* States differ by shape, not by shades of blue: a held key is filled with the
    accent; a sustained one (still ringing on the pedal) keeps its own colour
-   inside an accent outline. Keys are display-only — no hover or press styling. */
+   inside an accent outline. No hover or press styling: a mouse press lights its
+   key as held, like a typed one (#167). */
 .key-white[data-state="held"],
 .key-black[data-state="held"] {
   background: var(--accent);
@@ -1041,6 +1050,20 @@
   box-shadow:
     inset 0 0 0 2px var(--accent),
     inset 0 -2px 0 rgb(255 255 255 / 0.06),
+    0 2px 3px rgb(0 0 0 / 0.4);
+}
+
+/* Kept by Hold (#165): filled like a held key, with a dark inner ring, so the
+   notes a second press would end stand apart from keys still under a finger. */
+.key-white[data-state="hold"] {
+  background: var(--accent);
+  box-shadow: inset 0 0 0 3px var(--accent-ink);
+}
+
+.key-black[data-state="hold"] {
+  background: var(--accent);
+  box-shadow:
+    inset 0 0 0 2px var(--accent-ink),
     0 2px 3px rgb(0 0 0 / 0.4);
 }
 
@@ -1062,7 +1085,9 @@
 }
 
 .key[data-state="held"] .key-letter,
-.key[data-state="held"] .key-octave {
+.key[data-state="held"] .key-octave,
+.key[data-state="hold"] .key-letter,
+.key[data-state="hold"] .key-octave {
   color: var(--accent-ink);
 }
 

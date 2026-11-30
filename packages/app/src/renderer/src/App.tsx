@@ -12,10 +12,18 @@ import { handBackFocus, useDismissLayer } from './components/use-dismiss-layer.j
 import { useMusicalTyping } from './input/use-musical-typing.js'
 import { useWebMidi } from './input/use-web-midi.js'
 import {
+  flushMidiWheels,
+  forgetHold,
+  holdReset,
+  holdStore,
   inputActions,
   midiSinks,
+  readTypingLayout,
   readTypingOctave,
+  readTypingVelocity,
+  showHoldNotes,
   showTypingHeld,
+  tapTempo,
   useInput,
   useInstrument,
   useView,
@@ -26,6 +34,18 @@ import { selectActiveEngine, selectApp } from './state/instrument.js'
 import { selectMixerOpen } from './state/view.js'
 import { useRenderCount } from './use-render-count.js'
 import { usyn } from './usyn-client.js'
+
+/**
+ * Backslash's Hold and backquote's tap (#165), and the typing layout's reader (#166):
+ * stores for the app's lifetime.
+ */
+const TYPING_EXTRAS = {
+  hold: holdStore,
+  holdReset,
+  onHoldNotes: showHoldNotes,
+  onTap: tapTempo,
+  getLayout: readTypingLayout,
+}
 
 /**
  * The instrument-first shell (D1): header, engine rail, engine panel,
@@ -68,7 +88,15 @@ export function App() {
 
   // One typing octave for the keys, the strip's labels and −/+, and settings.json.
   // The held notes go to their own store: the strip reads it, App never re-renders for it.
-  useMusicalTyping(readTypingOctave, inputActions.setOctave, showTypingHeld)
+  useMusicalTyping(
+    readTypingOctave,
+    inputActions.setOctave,
+    showTypingHeld,
+    readTypingVelocity,
+    inputActions.setVelocity,
+    flushMidiWheels,
+    TYPING_EXTRAS,
+  )
   // A MIDI controller plays the same engine (#29); its state lives in the MIDI stores.
   useWebMidi(midiSinks)
 
@@ -103,7 +131,12 @@ export function App() {
         codeButton={codeButton}
         settings={settings}
         onToggleBoot={() => void toggleBoot()}
-        onPanic={() => void usyn.stopAll()}
+        onPanic={() => {
+          // Typing's releaseSource first (Hold's kept notes, main's mono/legato key stack), then
+          // stopAll ends every voice. Hold stays on.
+          forgetHold()
+          void usyn.stopAll()
+        }}
         onVolume={(db) => void usyn.setVolume(db)}
         onToggleCode={() => (codeOpen ? closeCode() : setCodeOpen(true))}
         onAutoBoot={(on) => void inputActions.setAutoBoot(on)}

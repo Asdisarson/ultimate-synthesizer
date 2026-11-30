@@ -3,7 +3,8 @@
  * the engines, in five parts — the strips' level, pan, mute and solo (`strips`),
  * the two returns (`returns`), the master section (`master`), the modulators,
  * the macro knobs and the assignments onto a strip's level or pan
- * (`modulation`), and the MIDI learn mappings (`midi`). What a preset
+ * (`modulation`), the MIDI learn mappings (`midi`) and, beside them, the
+ * velocity curve MIDI notes play through (`velocity`, #168). What a preset
  * carries (its inserts, sends and the assignments onto its engine) is its
  * effects block (effects-block.ts), never here. Each part is written only
  * where it differs from the defaults and merged on its own, so the app and a
@@ -14,6 +15,8 @@
  * one per target (and per controller) stays. Browser-safe: no `node:*` (the
  * engines subpath's test walks the graph).
  */
+
+import { z } from 'zod'
 import { ENGINE_IDS, type EngineId, getEngine, isEngineId } from '../catalog.js'
 import { isDivision } from '../perform/divisions.js'
 import { bool, clamped, list, oneOf, record } from '../tolerant.js'
@@ -25,6 +28,9 @@ import {
   type MasterSection,
 } from './master.js'
 import {
+  CC_SOFT,
+  CC_SOSTENUTO,
+  isLearnable,
   type LearnTarget,
   learnTargetKey,
   type MidiMapping,
@@ -56,6 +62,12 @@ import {
   type Returns,
 } from './returns.js'
 import { STRIP_LEVEL_MAX_DB, STRIP_LEVEL_MIN_DB, type StripState } from './strip.js'
+import {
+  DEFAULT_VELOCITY_CURVE,
+  isDefaultVelocityCurve,
+  normalizeVelocityCurve,
+  type VelocityCurveSetting,
+} from './velocity-curve.js'
 
 /** A strip as the mix keeps it: its sends are its engine's preset's. */
 export type MixStrip = Pick<StripState, 'levelDb' | 'pan' | 'mute' | 'solo'>
@@ -75,9 +87,11 @@ export interface MixBlock {
   readonly master: MasterSection
   readonly modulation: StoredModulation
   readonly midi: readonly MidiMapping[]
+  /** The hardware setup's like the mappings, but a part of its own: an older build keeps reading `midi` as it is. */
+  readonly velocity: VelocityCurveSetting
 }
 
-export const MIX_PARTS = ['strips', 'returns', 'master', 'modulation', 'midi'] as const
+export const MIX_PARTS = ['strips', 'returns', 'master', 'modulation', 'midi', 'velocity'] as const
 export type MixPart = (typeof MIX_PARTS)[number]
 
 export const DEFAULT_MIX_STRIP: MixStrip = { levelDb: 0, pan: 0, mute: false, solo: false }
@@ -96,6 +110,7 @@ export const DEFAULT_MIX: MixBlock = {
     assignments: [],
   },
   midi: [],
+  velocity: DEFAULT_VELOCITY_CURVE,
 }
 
 /** The mix's part of a strip. */
@@ -122,6 +137,7 @@ export function normalizeMix(raw: unknown): MixBlock {
     master: normalizeMasterSection(mix.master),
     modulation: normalizeStoredModulation(mix.modulation),
     midi: normalizeMidiMappings(mix.midi),
+    velocity: normalizeVelocityCurve(mix.velocity),
   }
 }
 
@@ -223,12 +239,31 @@ export function normalizeStoredModulation(raw: unknown): StoredModulation {
  * (the last one in the file).
  */
 export function normalizeMidiMappings(raw: unknown): readonly MidiMapping[] {
+  return keptMappings(raw, midiMappingSchema)
+}
+
+/** A mapping as it was before #169 made CC66 and CC67 pedals: only to read them back out. */
+const prePedalMappingSchema = midiMappingSchema.extend({
+  controller: z
+    .number()
+    .int()
+    .refine((controller) => isLearnable(controller) || isPedalController(controller)),
+})
+
+function isPedalController(controller: unknown): boolean {
+  return controller === CC_SOSTENUTO || controller === CC_SOFT
+}
+
+function keptMappings(
+  raw: unknown,
+  schema: typeof midiMappingSchema | typeof prePedalMappingSchema,
+): readonly MidiMapping[] {
   // The last mapping on a controller or a knob wins, as a learn would and as
   // `MidiLearn.load` keeps them: a file loads the same through either.
   const byController = new Map<string, MidiMapping>()
   const byKnob = new Map<string, MidiMapping>()
   for (const item of list(raw)) {
-    const parsed = midiMappingSchema.safeParse(item)
+    const parsed = schema.safeParse(item)
     if (!parsed.success || !isKnob(parsed.data.target)) continue
     byController.set(mappingKey(parsed.data.channel, parsed.data.controller), parsed.data)
     byKnob.set(learnTargetKey(parsed.data.target), parsed.data)
@@ -236,6 +271,28 @@ export function normalizeMidiMappings(raw: unknown): readonly MidiMapping[] {
   return [...byController.values()].filter(
     (mapping) => byKnob.get(learnTargetKey(mapping.target)) === mapping,
   )
+}
+
+/**
+ * The mappings in a file's mix on the sostenuto or the soft pedal's controller
+ * (#169) that a load would have kept before: learnable then, pedals now, so
+ * `normalizeMix` drops them, and the app says so once in the post log. Junk,
+ * a bad channel or a duplicate was never a mapping, so it is not counted.
+ */
+export function pedalMappings(rawMix: unknown): readonly MidiMapping[] {
+  return keptMappings(record(rawMix).midi, prePedalMappingSchema).filter((mapping) =>
+    isPedalController(mapping.controller),
+  )
+}
+
+/** How many `pedalMappings` a file's mix holds: the notice's count. */
+export function pedalMappingsIn(rawMix: unknown): number {
+  return pedalMappings(rawMix).length
+}
+
+/** The post log's one line for the mappings a load dropped on those two pedals. */
+export function pedalMappingNotice(count: number): string {
+  return `[usyn] dropped ${count} MIDI mapping${count === 1 ? '' : 's'} on CC66/CC67: they are the sostenuto and soft pedals now, which can’t be learned`
 }
 
 /** What a MIDI mapping may move (midi-learn.ts): a continuous or whole-number param, any insert param, a strip control, a macro knob. */
@@ -307,5 +364,7 @@ export function isDefaultMixPart(mix: MixBlock, part: MixPart): boolean {
       return isDefaultStoredModulation(mix.modulation)
     case 'midi':
       return mix.midi.length === 0
+    case 'velocity':
+      return isDefaultVelocityCurve(mix.velocity)
   }
 }

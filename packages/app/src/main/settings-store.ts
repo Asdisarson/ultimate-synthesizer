@@ -9,9 +9,14 @@ import {
 import { z } from 'zod'
 import {
   type AppSettings,
+  isTypingLayout,
+  isTypingVelocity,
   QWERTY_OCTAVE_DEFAULT,
   QWERTY_OCTAVE_MAX,
   QWERTY_OCTAVE_MIN,
+  TYPING_LAYOUT_DEFAULT,
+  TYPING_LAYOUTS,
+  TYPING_VELOCITY_DEFAULT,
 } from '../shared/ipc-contract.js'
 import { resolveAppEnv } from './app-paths.js'
 
@@ -19,6 +24,8 @@ const fields = {
   autoBoot: z.boolean(),
   midiInput: z.string().min(1).nullable(),
   qwertyOctave: z.number().int().min(QWERTY_OCTAVE_MIN).max(QWERTY_OCTAVE_MAX),
+  typingVelocity: z.number().refine(isTypingVelocity, 'not a rung of the typing velocity ladder'),
+  typingLayout: z.enum(TYPING_LAYOUTS),
   audioOutput: z.string().min(1).nullable(),
   rollLocks: z.partialRecord(
     z.enum(ENGINE_IDS),
@@ -32,6 +39,16 @@ const settingsSchema: z.ZodType<AppSettings> = z.object({
   autoBoot: fields.autoBoot.default(true),
   midiInput: fields.midiInput.default(null),
   qwertyOctave: fields.qwertyOctave.default(QWERTY_OCTAVE_DEFAULT),
+  // #163: read tolerantly, so a hand-edited or future value never sets the file aside; it plays at the default.
+  typingVelocity: z
+    .unknown()
+    .optional()
+    .transform((value) => (isTypingVelocity(value) ? value : TYPING_VELOCITY_DEFAULT)),
+  // #166: tolerant the same way: a layout this build doesn't know plays Piano.
+  typingLayout: z
+    .unknown()
+    .optional()
+    .transform((value) => (isTypingLayout(value) ? value : TYPING_LAYOUT_DEFAULT)),
   // #65: a file from before the output picker plays on the system default.
   audioOutput: fields.audioOutput.default(null),
   // #142: read tolerantly (an engine or a group this build doesn't know is dropped), so a
@@ -48,6 +65,8 @@ const patchSchema = z.strictObject({
   autoBoot: fields.autoBoot.exactOptional(),
   midiInput: fields.midiInput.exactOptional(),
   qwertyOctave: fields.qwertyOctave.exactOptional(),
+  typingVelocity: fields.typingVelocity.exactOptional(),
+  typingLayout: fields.typingLayout.exactOptional(),
   audioOutput: fields.audioOutput.exactOptional(),
   rollLocks: fields.rollLocks.exactOptional(),
 })
@@ -58,6 +77,8 @@ function defaultSettings(): AppSettings {
     autoBoot: true,
     midiInput: null,
     qwertyOctave: QWERTY_OCTAVE_DEFAULT,
+    typingVelocity: TYPING_VELOCITY_DEFAULT,
+    typingLayout: TYPING_LAYOUT_DEFAULT,
     audioOutput: null,
     rollLocks: {},
   }

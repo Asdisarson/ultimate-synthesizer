@@ -8,7 +8,7 @@
  */
 import { z } from 'zod'
 import { type ChordVoicing, chordSchema, expandChord } from './chord.js'
-import { type Scale, scaleMask, scaleSchema, snapDown } from './scale.js'
+import { padDegreeNote, padScale, type Scale, scaleMask, scaleSchema, snapDown } from './scale.js'
 
 /** Transpose reaches two octaves either way (48.6). */
 export const TRANSPOSE_MAX = 24
@@ -18,12 +18,15 @@ export const transposeSchema = z.int().min(-TRANSPOSE_MAX).max(TRANSPOSE_MAX)
 
 export interface ScaleChordSettings {
   readonly scale: Scale
+  /** The scale-stepped wheel (#170, wheel-steps.ts): only while scale lock is on. */
+  readonly stepWheel: boolean
   readonly chord: ChordVoicing
 }
 
 /** Scale lock off (chromatic: 48.1) and no chord. */
 export const DEFAULT_SCALE_CHORD_SETTINGS: ScaleChordSettings = {
   scale: { root: 0, name: 'chromatic' },
+  stepWheel: false,
   chord: { shape: 'none', spread: 0, user: [0] },
 }
 
@@ -35,6 +38,7 @@ export const DEFAULT_SCALE_CHORD_SETTINGS: ScaleChordSettings = {
 export const scaleChordSettingsPatchSchema = z
   .object({
     scale: scaleSchema.exactOptional(),
+    stepWheel: z.boolean().exactOptional(),
     chord: z
       .object({
         shape: chordSchema.shape.shape.exactOptional(),
@@ -54,6 +58,7 @@ export function applyScaleChordPatch(
 ): ScaleChordSettings {
   return {
     scale: patch.scale ?? settings.scale,
+    stepWheel: patch.stepWheel ?? settings.stepWheel,
     chord: { ...settings.chord, ...patch.chord },
   }
 }
@@ -83,4 +88,29 @@ export function liveNotes(
   }
   if (snapDown(transposed, scale.mask, scale.root) < 0) return []
   return expandChord(transposed, settings.chord, scale)
+}
+
+/**
+ * The notes chord pad `degree` (1-8, #164) sounds, lowest first: the Chord
+ * pill's voicing built once on that degree of the pad scale (`padScale`), its
+ * root in `octave`, then moved by `transpose` semitones. The voicing is
+ * already in the scale, so scale lock never moves it, and it is never
+ * expanded again (no chord of chords); a transpose that is not a whole number
+ * of octaves therefore takes it out of the key, where a played key is snapped
+ * back in. Notes outside MIDI 0-127 (after the transpose) are dropped;
+ * `chord: false` (mono, legato) keeps the lowest alone, as a played key does.
+ */
+export function padNotes(
+  degree: number,
+  octave: number,
+  transpose: number,
+  settings: Pick<ScaleChordSettings, 'scale' | 'chord'>,
+  opts: LiveNoteOptions = {},
+): number[] {
+  const scale = padScale(settings.scale)
+  // Voiced in the scale moved by `transpose`: the same intervals, and expandChord's MIDI range
+  // check sees the final pitches, so a tone the transpose brings back into range still sounds.
+  const moved = { mask: scale.mask, root: (((scale.root + transpose) % 12) + 12) % 12 }
+  const notes = expandChord(padDegreeNote(degree, octave, scale) + transpose, settings.chord, moved)
+  return opts.chord === false ? notes.slice(0, 1) : notes
 }

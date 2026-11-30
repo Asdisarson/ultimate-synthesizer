@@ -7,7 +7,7 @@ import {
   type RecordingResult,
   ScSession,
 } from '@usyn/sc-core'
-import type { EngineCommandInput } from '@usyn/sc-core/engines'
+import { type EngineCommandInput, pedalMappingNotice } from '@usyn/sc-core/engines'
 import {
   type ClockParams,
   type ClockStatus,
@@ -363,6 +363,10 @@ export class HeadlessManager implements EngineBackend {
 
   async #openEngines(epoch: number): Promise<HeadlessEngines> {
     const store = await openStore(this.paths.stateDir)
+    // No post window here: the notice for mappings dropped on CC66/CC67 (#169) goes to stderr,
+    // and the file keeps them, so the app's post log still says it (openStore).
+    if (store.droppedPedalMappings > 0)
+      console.error(pedalMappingNotice(store.droppedPedalMappings))
     const rack = new EngineRack({ store })
     const engines = { rack, store, dropped: new AbortController() }
     // Dropped while the store opened: whoever dropped them disposes these.
@@ -380,7 +384,8 @@ export class HeadlessManager implements EngineBackend {
  */
 async function openStore(dir: string): Promise<EngineStore> {
   try {
-    const store = await EngineStore.open(dir)
+    // The app posts the notice for mappings on CC66/CC67 (#169): they stay in the file for it.
+    const store = await EngineStore.open(dir, { keepPedalMappings: true })
     for (const [name, outcome] of Object.entries(store.loadOutcome)) {
       if (outcome.status === 'quarantined') {
         const where = outcome.movedTo ? `moved to ${outcome.movedTo}` : 'could not be moved'

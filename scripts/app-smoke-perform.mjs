@@ -14,6 +14,9 @@
  *                 press outside closes the Clock panel
  *     typing      with a panel open, key KeyA still plays (lights C4): the
  *                 strip takes no letters (51.7)
+ *     step wheel  the Scale panel's Stepped wheel switch is disabled under
+ *                 chromatic; under a scale a real click turns it on in main's
+ *                 block and a second off (#170)
  *     fit         with the strip, every engine panel fits 1280×800 and
  *                 1600×1000 without scrolling (51.6)
  *
@@ -153,6 +156,65 @@ export async function drivePerformOff(app) {
     clockOpen && outside,
     JSON.stringify({ clockOpen, outside }),
   )
+
+  // The Scale pill's stepped wheel switch (#170): disabled under chromatic and under a user
+  // scale of all twelve notes; under a scale a real click turns it on in main's block, a second
+  // off; the panel stays on screen. What the switch does to the pitch is the rack's and is heard
+  // in wheel-steps.integration.test.ts: this clause covers the window to main only.
+  const STEP_SWITCH = `document.querySelector('#ps-panel-scale .switch[aria-label="Stepped wheel"]')`
+  const scaleBefore = (await performBlock(app))?.scale
+  const setScale = (scale) =>
+    app.eval(
+      `window.usyn.invoke('sc:perform', { action: 'set', engine: ${JSON.stringify(engine)}, performance: { scale: ${JSON.stringify(scale)} } })`,
+    )
+  try {
+    await setScale({ root: 0, name: 'chromatic' })
+    await click(app, PILL('scale'))
+    const scaleOpen = await waitFor(app, `${PANEL('scale')} !== null && ${STEP_SWITCH} !== null`)
+    const chromaticOff = await waitFor(app, `${STEP_SWITCH}?.disabled === true`)
+    await setScale({ root: 0, mask: 0xfff })
+    const twelveOff = await waitFor(
+      app,
+      `${PANEL('scale')}?.querySelector('[aria-label="C in the scale"]') != null && ${STEP_SWITCH}?.disabled === true`,
+    )
+    const lockedOut = chromaticOff && twelveOff
+    await setScale({ root: 0, name: 'major' })
+    const enabled = await waitFor(app, `${STEP_SWITCH}?.disabled === false`)
+    await click(app, STEP_SWITCH)
+    const on = await until(async () => (await performBlock(app))?.stepWheel === true)
+    const reads = await waitFor(
+      app,
+      `${STEP_SWITCH}?.getAttribute('aria-checked') === 'true' && ${PANEL('scale')}?.textContent.includes('scale degrees')`,
+    )
+    const onScreen = await app.eval(`(() => {
+      const box = ${PANEL('scale')}?.getBoundingClientRect()
+      return box ? box.top >= 0 && box.bottom <= innerHeight && box.right <= innerWidth : false
+    })()`)
+    await click(app, STEP_SWITCH)
+    const off = await until(async () => (await performBlock(app))?.stepWheel === false)
+    check(
+      'a click on the Scale panel’s Stepped wheel switch turns it on in main under a scale, a second off; it is disabled under chromatic and all twelve notes',
+      scaleOpen && lockedOut && enabled && on && reads && onScreen && off,
+      JSON.stringify({ scaleOpen, chromaticOff, twelveOff, enabled, on, reads, onScreen, off }),
+    )
+  } finally {
+    // The block as it was: the switch off and the scale back (each only if moved: a set marks the preset dirty).
+    const now = await performBlock(app).catch(() => null)
+    const restore = {
+      ...(now?.stepWheel ? { stepWheel: false } : {}),
+      ...(scaleBefore && JSON.stringify(now?.scale) !== JSON.stringify(scaleBefore)
+        ? { scale: scaleBefore }
+        : {}),
+    }
+    if (engine && Object.keys(restore).length > 0) {
+      await app
+        .eval(
+          `window.usyn.invoke('sc:perform', { action: 'set', engine: ${JSON.stringify(engine)}, performance: ${JSON.stringify(restore)} })`,
+        )
+        .catch(() => {})
+    }
+    if ((await app.eval(OPEN_PANELS).catch(() => 0)) > 0) await app.key('Escape', 'press')
+  }
 
   // The layout floor with the strip in it (51.6), at the minimum window and a big one.
   for (const [width, height] of [

@@ -213,6 +213,187 @@ describe('VoiceManager', () => {
     })
   })
 
+  describe('sostenuto (#169)', () => {
+    it('holds the keys down when it goes down; a key pressed after it releases normally', () => {
+      const vm = fm()
+      vm.noteOn('kbd', 60, 0.5)
+      expect(vm.sostenuto(true, 'kbd')).toEqual([])
+      vm.noteOn('kbd', 64, 0.5)
+      expect(vm.noteOff('kbd', 60)).toEqual([])
+      expect(vm.noteOff('kbd', 64)).toEqual([release(1001)])
+      expect(states(vm)).toEqual([
+        [1000, 'sustained'],
+        [1001, 'released'],
+      ])
+      expect(vm.sostenuto(false, 'kbd')).toEqual([release(1000)])
+    })
+
+    it('a captured key still down at pedal-up stays held, and its note-off then releases it', () => {
+      const vm = fm()
+      vm.noteOn('kbd', 60, 0.5)
+      vm.sostenuto(true, 'kbd')
+      expect(vm.sostenuto(false, 'kbd')).toEqual([])
+      expect(states(vm)).toEqual([[1000, 'held']])
+      expect(vm.noteOff('kbd', 60)).toEqual([release(1000)])
+    })
+
+    it('captures a voice the sustain pedal keeps: it is sounding, so it rings on past sustain-up', () => {
+      const vm = fm()
+      vm.sustain(true, 'kbd')
+      vm.noteOn('kbd', 60, 0.5)
+      vm.noteOff('kbd', 60)
+      vm.sostenuto(true, 'kbd')
+      // A note struck under sustain after the sostenuto went down is not caught.
+      vm.noteOn('kbd', 64, 0.5)
+      vm.noteOff('kbd', 64)
+      expect(vm.sustain(false, 'kbd')).toEqual([release(1001)])
+      expect(states(vm)).toEqual([
+        [1000, 'sustained'],
+        [1001, 'released'],
+      ])
+      expect(vm.sostenuto(false, 'kbd')).toEqual([release(1000)])
+    })
+
+    it('never captures a voice already released', () => {
+      const vm = fm()
+      vm.noteOn('kbd', 60, 0.5)
+      vm.noteOff('kbd', 60)
+      vm.sostenuto(true, 'kbd')
+      expect(vm.sostenuto(false, 'kbd')).toEqual([])
+    })
+
+    it('a caught voice still pending is released at or after its start, never before', () => {
+      const vm = fm()
+      vm.noteOn('arp', 60, 0.5, 1_000)
+      vm.sostenuto(true)
+      expect(vm.noteOff('arp', 60)).toEqual([])
+      expect(states(vm)).toEqual([[1000, 'sustained']])
+      expect(vm.sostenuto(false)).toEqual([at(release(1000), 1_000)])
+    })
+
+    it('a caught voice the CmdPeriod drops is gone: the pedal-up after releases nothing', () => {
+      const vm = fm()
+      vm.noteOn('arp', 60, 0.5, 1_000)
+      vm.sostenuto(true)
+      vm.noteOff('arp', 60)
+      vm.cmdPeriod()
+      expect(vm.dropUnstarted()).toBe(true)
+      expect(vm.voices()).toEqual([])
+      expect(vm.sostenuto(false)).toEqual([])
+    })
+
+    it('composes with the sustain pedal: a note rings while either holds it', () => {
+      const vm = fm()
+      vm.noteOn('kbd', 60, 0.5)
+      vm.sostenuto(true, 'kbd')
+      vm.sustain(true, 'kbd')
+      vm.noteOff('kbd', 60)
+      // Sustain up: the sostenuto still holds it.
+      expect(vm.sustain(false, 'kbd')).toEqual([])
+      expect(states(vm)).toEqual([[1000, 'sustained']])
+      vm.sustain(true, 'kbd')
+      // Sostenuto up: the sustain pedal still holds it.
+      expect(vm.sostenuto(false, 'kbd')).toEqual([])
+      expect(states(vm)).toEqual([[1000, 'sustained']])
+      expect(vm.sustain(false, 'kbd')).toEqual([release(1000)])
+    })
+
+    it("captures only its own source's keys; `midi` covers every input's, the default pedal every source", () => {
+      const vm = fm(8)
+      vm.noteOn('kbd', 60, 0.5)
+      vm.noteOn('midi:1', 62, 0.5)
+      vm.noteOn('midi:2', 64, 0.5)
+      vm.noteOn('mcp', 65, 0.5)
+      vm.sostenuto(true, 'midi')
+      vm.noteOff('kbd', 60)
+      vm.noteOff('midi:1', 62)
+      vm.noteOff('midi:2', 64)
+      expect(states(vm)).toEqual([
+        [1000, 'released'],
+        [1001, 'sustained'],
+        [1002, 'sustained'],
+        [1003, 'held'],
+      ])
+      expect(vm.sostenuto(false, 'midi')).toEqual([release(1001), release(1002)])
+      vm.sostenuto(true)
+      vm.noteOff('mcp', 65)
+      expect(states(vm).at(-1)).toEqual([1003, 'sustained'])
+      expect(vm.sostenuto(false)).toEqual([release(1003)])
+    })
+
+    it('the default sostenuto catches the voices another source’s keeps: they are sounding', () => {
+      const vm = fm()
+      vm.noteOn('midi:1', 62, 0.5)
+      vm.sostenuto(true, 'midi')
+      vm.noteOff('midi:1', 62)
+      vm.sostenuto(true)
+      expect(vm.sostenuto(false, 'midi')).toEqual([])
+      expect(vm.sostenuto(false)).toEqual([release(1000)])
+    })
+
+    it("one source's sostenuto-up never releases what another's holds", () => {
+      const vm = fm()
+      vm.noteOn('kbd', 60, 0.5)
+      vm.sostenuto(true, 'kbd')
+      vm.sostenuto(true)
+      vm.noteOff('kbd', 60)
+      expect(vm.sostenuto(false, 'kbd')).toEqual([])
+      expect(vm.sostenuto(false, 'mcp')).toEqual([])
+      expect(vm.sostenuto(false)).toEqual([release(1000)])
+    })
+
+    it('a retriggered captured key plays a fresh voice that releases normally', () => {
+      const vm = fm()
+      vm.noteOn('kbd', 60, 0.5)
+      vm.sostenuto(true, 'kbd')
+      vm.noteOff('kbd', 60)
+      expect(vm.noteOn('kbd', 60, 0.5)).toEqual([release(1000), spawn(1001, 60)])
+      expect(vm.noteOff('kbd', 60)).toEqual([release(1001)])
+    })
+
+    it('releaseSource lifts that source’s sostenuto; liftPedals and reset lift every one', () => {
+      const vm = fm()
+      vm.noteOn('kbd', 60, 0.5)
+      vm.sostenuto(true, 'kbd')
+      expect(vm.pedalsDown).toBe(true)
+      expect(vm.releaseSource('kbd')).toEqual([release(1000)])
+      expect(vm.pedalsDown).toBe(false)
+      vm.noteOn('kbd', 62, 0.5)
+      expect(vm.noteOff('kbd', 62)).toEqual([release(1001)])
+
+      vm.noteOn('kbd', 64, 0.5)
+      vm.sostenuto(true, 'kbd')
+      vm.liftPedals()
+      expect(vm.pedalsDown).toBe(false)
+      expect(vm.noteOff('kbd', 64)).toEqual([release(1002)])
+
+      vm.noteOn('kbd', 65, 0.5)
+      vm.sostenuto(true, 'kbd')
+      vm.reset()
+      expect(vm.pedalsDown).toBe(false)
+    })
+
+    it('mono: the sounding voice it captured rings past its key-up until the pedal comes up', () => {
+      const vm = fm()
+      vm.setVoiceMode('mono')
+      vm.noteOn('kbd', 60, 0.5)
+      vm.sostenuto(true, 'kbd')
+      expect(vm.noteOff('kbd', 60)).toEqual([])
+      expect(states(vm)).toEqual([[1000, 'sustained']])
+      expect(vm.sostenuto(false, 'kbd')).toEqual([release(1000)])
+    })
+
+    it('legato: a key pressed after pedal-down takes the voice out of the capture', () => {
+      const vm = fm()
+      vm.setVoiceMode('legato')
+      vm.noteOn('kbd', 60, 0.5)
+      vm.sostenuto(true, 'kbd')
+      vm.noteOn('kbd', 62, 0.5)
+      vm.noteOff('kbd', 60)
+      expect(vm.noteOff('kbd', 62)).toEqual([release(1000)])
+    })
+  })
+
   describe('releaseSource', () => {
     it("releases that source's held and sustained voices at once, pedal or not", () => {
       const vm = fm()
@@ -632,6 +813,48 @@ describe('VoiceRouter', () => {
     })
   }
 
+  it('sostenuto reaches every engine: a key held across a switch is captured where it sounds (#169)', () => {
+    const r = router()
+    r.noteOn('subtractive', 'kbd', 60, 0.5)
+    r.noteOn('granular', 'kbd', 64, 0.5)
+    r.sostenuto(true, 'kbd')
+    expect(r.pedalsDown).toBe(true)
+    expect(r.noteOff('kbd', 60)).toEqual([])
+    expect(r.noteOff('kbd', 64)).toEqual([])
+    expect(r.sostenuto(false, 'kbd')).toEqual([
+      release(1000, 'subtractive'),
+      release(1001, 'granular'),
+    ])
+    expect(r.pedalsDown).toBe(false)
+  })
+
+  it('the soft pedal is per source like the others; releaseSource, liftPedals and reset lift it (#169)', () => {
+    const r = router()
+    expect(r.softFor('midi:1')).toBe(false)
+    r.soft(true, 'midi')
+    expect(r.softFor('midi:1')).toBe(true)
+    expect(r.softFor('midi')).toBe(true)
+    expect(r.softFor('kbd')).toBe(false)
+    expect(r.pedalsDown).toBe(true)
+    r.releaseSource('midi:1')
+    expect(r.softFor('midi:1')).toBe(true)
+    r.releaseSource('midi')
+    expect(r.softFor('midi:1')).toBe(false)
+    expect(r.pedalsDown).toBe(false)
+
+    r.soft(true)
+    // The default pedal covers every source, as a source-less sustain does.
+    expect(r.softFor('kbd')).toBe(true)
+    r.liftPedals()
+    expect(r.softFor('kbd')).toBe(false)
+    r.soft(true, 'kbd')
+    r.reset()
+    expect(r.softFor('kbd')).toBe(false)
+    r.soft(true, 'kbd')
+    r.soft(false, 'kbd')
+    expect(r.softFor('kbd')).toBe(false)
+  })
+
   it('spawns on the named engine, drawing ids from one shared sequence', () => {
     const r = router()
     expect(r.noteOn('subtractive', 'kbd', 60, 0.5)).toEqual([spawn(1000, 60, 0.5, 'subtractive')])
@@ -961,6 +1184,38 @@ describe('VoiceManager: voice modes and glide (#49, #53)', () => {
       expect(vm.noteOff('midi', 64)).toEqual([])
     })
 
+    it.each(['mono', 'legato'] as const)(
+      '%s: a Panic that leaves the held keys brings one back as a ghost; releaseSource first clears them (#165)',
+      (mode) => {
+        // Hold keeps two typing notes; Panic's CmdPeriod frees the voice, and its /n_end
+        // clears only what sounds (49.8): the two keys stay on the stack.
+        const ghost = inMode(mode)
+        ghost.noteOn('typing', 60, 0.5)
+        ghost.noteOn('typing', 64, 0.5)
+        for (const { nodeId } of ghost.voices()) ghost.nodeEnded(nodeId)
+        ghost.noteOn('typing', 67, 0.5)
+        // 67 up returns to the kept 64 (mono restarts it, legato retunes to it): it sounds on.
+        const ghostOff = ghost.noteOff('typing', 67)
+        expect(ghostOff.some((intent) => intent.type !== 'release' && intent.note === 64)).toBe(
+          true,
+        )
+        expect(ghost.voices().filter((voice) => voice.state !== 'released')).not.toEqual([])
+
+        // The hold reset's releaseSource, sent before the stopAll, clears the stack.
+        const vm = inMode(mode)
+        vm.noteOn('typing', 60, 0.5)
+        vm.noteOn('typing', 64, 0.5)
+        vm.releaseSource('typing')
+        for (const { nodeId } of vm.voices()) vm.nodeEnded(nodeId)
+        expect(vm.voices()).toEqual([])
+        const [third] = vm.noteOn('typing', 67, 0.5)
+        expect(third).toMatchObject({ type: 'spawn', note: 67 })
+        const offs = vm.noteOff('typing', 67)
+        expect(offs).toEqual([release((third as { nodeId: number }).nodeId)])
+        expect(vm.voices().filter((voice) => voice.state !== 'released')).toEqual([])
+      },
+    )
+
     it('releaseSource of a source whose key is not sounding only forgets its keys', () => {
       const vm = inMode('mono')
       vm.noteOn('midi', 64, 0.5)
@@ -1270,5 +1525,62 @@ describe('VoiceRouter: chords (#52)', () => {
       release(1000, 'granular'),
       release(1001, 'granular'),
     ])
+  })
+})
+
+describe('gated voices (#170): what the stepped wheel retunes', () => {
+  const at = (nodeId: number, note: number, startAt: number | null = null) => ({
+    nodeId,
+    note,
+    startAt,
+    retune: null,
+    releaseAt: null,
+  })
+
+  it('lists held, pending and sustained voices with their start, never released or stolen ones', () => {
+    const vm = fm(2)
+    vm.noteOn('kbd', 60, 0.5)
+    vm.noteOn('arp', 64, 0.5, 5_000)
+    vm.sustain(true)
+    vm.noteOff('kbd', 60)
+    expect(vm.gated()).toEqual([at(1000, 60), at(1001, 64, 5_000)])
+    vm.sustain(false)
+    expect(vm.gated()).toEqual([at(1001, 64, 5_000)])
+    vm.nodeStarted(1001)
+    expect(vm.gated()).toEqual([at(1001, 64)])
+    // At the cap a new note steals the oldest: the stolen voice is not gated.
+    vm.noteOn('kbd', 67, 0.5)
+    vm.noteOn('kbd', 69, 0.5)
+    expect(vm.gated().map((v) => v.nodeId)).toEqual([1002, 1003])
+  })
+
+  it('a voice whose release is scheduled is gated until then, with its release time', () => {
+    const vm = fm(2)
+    vm.noteOn('arp', 60, 0.5, 5_000)
+    vm.nodeStarted(1000)
+    vm.noteOff('arp', 60, 5_040)
+    expect(vm.gated()).toEqual([{ ...at(1000, 60), releaseAt: 5_040 }])
+  })
+
+  it('a scheduled legato retune reports its time and the note sounding until then', () => {
+    const vm = fm(2)
+    vm.setVoiceMode('legato')
+    vm.noteOn('arp', 60, 0.5, 5_000)
+    vm.nodeStarted(1000)
+    vm.noteOn('arp', 64, 0.5, 5_040)
+    expect(vm.gated()).toEqual([{ ...at(1000, 64), retune: { at: 5_040, from: 60 } }])
+    // A retune at once leaves nothing scheduled.
+    vm.noteOn('kbd', 67, 0.5)
+    expect(vm.gated()).toEqual([at(1000, 67)])
+  })
+
+  it('the router reads one engine', () => {
+    const r = new VoiceRouter({
+      maxVoices: { subtractive: 4, fm: 4 },
+      nodeIds: new MonotonicAllocator(1000, 9999),
+    })
+    r.noteOn('subtractive', 'kbd', 60, 0.5)
+    r.noteOn('fm', 'kbd', 62, 0.5)
+    expect(r.gated('fm')).toEqual([at(1001, 62)])
   })
 })

@@ -47,9 +47,16 @@ import {
   normalizeMixStrip,
   normalizeReturns,
   normalizeStoredModulation,
+  pedalMappings,
+  pedalMappingsIn,
   type StoredModulation,
 } from './mix/mix-block.js'
 import type { Returns } from './mix/returns.js'
+import {
+  normalizeVelocityCurve,
+  storedVelocityCurve,
+  type VelocityCurveSetting,
+} from './mix/velocity-curve.js'
 import {
   CLOCK_SOURCES,
   type ClockSettings,
@@ -154,7 +161,13 @@ export const MAX_SAMPLE_PATH = 4096
 const EPOCH = new Date(0).toISOString()
 /** The mix's parts written and merged whole; the strips go engine by engine. */
 type WholeMixPart = Exclude<MixPart, 'strips'>
-const WHOLE_MIX_PARTS: readonly WholeMixPart[] = ['returns', 'master', 'modulation', 'midi']
+const WHOLE_MIX_PARTS: readonly WholeMixPart[] = [
+  'returns',
+  'master',
+  'modulation',
+  'midi',
+  'velocity',
+]
 const DEFAULT_ENGINE: EngineId = ENGINE_IDS[0]
 
 export interface EngineStoreOptions {
@@ -169,6 +182,12 @@ export interface EngineStoreOptions {
   readonly onSaved?: () => void
   /** The clock user presets are stamped with. */
   readonly now?: () => Date
+  /**
+   * Leave the mappings on CC66/CC67 (#169) in state.json, every write: an
+   * opener with no post log (the headless MCP) leaves the notice to the app,
+   * which counts them on its own open and cleans them out. Default false.
+   */
+  readonly keepPedalMappings?: boolean
 }
 
 export interface EngineStoreLoadOutcome {
@@ -254,6 +273,12 @@ export class EngineStore {
   /** Where the files live; null for an in-memory store. */
   readonly dir: string | null
   readonly loadOutcome: EngineStoreLoadOutcome
+  /**
+   * The MIDI mappings the load dropped on CC66 or CC67 (#169), pedals now: the
+   * owner posts one notice for them (`pedalMappingNotice`). The load writes the
+   * mappings back without them, so the next open finds none.
+   */
+  readonly droppedPedalMappings: number
   readonly #stateWriter: DebouncedJsonWriter | null
   readonly #presetsWriter: DebouncedJsonWriter | null
   readonly #now: () => Date
@@ -286,6 +311,7 @@ export class EngineStore {
     master: 0,
     modulation: 0,
     midi: 0,
+    velocity: 0,
   }
   readonly #stripChanges = new Map<EngineId, number>()
   #disposing: Promise<void> | null = null
@@ -296,6 +322,7 @@ export class EngineStore {
    * it: this store still plays its old view of the engines that other changed.
    */
   #stateForeign = false
+  readonly #keepPedalMappings: boolean
 
   private constructor(init: {
     dir: string | null
@@ -305,12 +332,14 @@ export class EngineStore {
     now: () => Date
     state: StateFile
     presets: PresetsFile
+    keepPedalMappings: boolean
   }) {
     this.dir = init.dir
     this.loadOutcome = init.loadOutcome
     this.#stateWriter = init.stateWriter
     this.#presetsWriter = init.presetsWriter
     this.#now = init.now
+    this.#keepPedalMappings = init.keepPedalMappings
     const { presets, renames } = normalizeUserPresets(init.presets.user)
     this.#base = presets
     this.#user = this.#base
@@ -318,6 +347,7 @@ export class EngineStore {
     this.#clock = normalizeClock(init.state.clock)
     this.#transpose = normalizeTranspose(init.state.transpose)
     this.#mix = normalizeMix(init.state.mix)
+    this.droppedPedalMappings = pedalMappingsIn(init.state.mix)
     // Presets that could not be read are no proof a reference is stale (#41):
     // a slot keeps naming its user preset, and the next state write keeps it.
     // Nor are presets in a bad file the load set aside: they are in its copy.
@@ -326,6 +356,17 @@ export class EngineStore {
         (init.presetsWriter?.readOnly ?? false) ||
         init.loadOutcome.presets.status === 'quarantined',
     })
+    // The mappings it dropped leave the file too, so the notice is said once, not at every open.
+    // (Debounced: the write runs after `open` holds the store. A read-only store has said why already.)
+    // The midi part stays unchanged: the write takes the file's, cleaned, so a mapping
+    // another store saves meanwhile is kept.
+    if (
+      this.droppedPedalMappings > 0 &&
+      !init.keepPedalMappings &&
+      !(init.stateWriter?.readOnly ?? false)
+    ) {
+      this.#stateWriter?.save(null)
+    }
   }
 
   /** Load (or start) the store in `dir`, default the support dir shared by app and MCP. */
@@ -382,6 +423,7 @@ export class EngineStore {
       now: opts.now ?? (() => new Date()),
       state: state.value,
       presets: presets.value,
+      keepPedalMappings: opts.keepPedalMappings ?? false,
     })
     store.#seen.presets = seen.presets
     store.#seen.state = seen.state
@@ -398,6 +440,7 @@ export class EngineStore {
       now: opts.now ?? (() => new Date()),
       state: emptyStateFile(),
       presets: emptyPresetsFile(),
+      keepPedalMappings: false,
     })
   }
 
@@ -506,6 +549,11 @@ export class EngineStore {
 
   setMidiMappings(mappings: readonly MidiMapping[]): void {
     this.#setMixPart('midi', normalizeMidiMappings(mappings))
+  }
+
+  /** The velocity curve MIDI notes play through (#168): the hardware setup's, beside the mappings. */
+  setVelocityCurve(setting: VelocityCurveSetting): void {
+    this.#setMixPart('velocity', normalizeVelocityCurve(setting))
   }
 
   #setMixPart<P extends WholeMixPart>(part: P, value: MixBlock[P]): void {
@@ -870,6 +918,10 @@ export class EngineStore {
         const onDiskMix = normalizeMix(current.mix)
         const part = <P extends WholeMixPart>(name: P): MixBlock[P] =>
           mixChanges[name] === 0 ? onDiskMix[name] : this.#mix[name]
+        // Kept for the app to report (keepPedalMappings): never learnable, so no clash.
+        const midi = this.#keepPedalMappings
+          ? [...part('midi'), ...pedalMappings(current.mix)]
+          : part('midi')
         return stateFileValue(
           active,
           (engine) =>
@@ -886,7 +938,8 @@ export class EngineStore {
             returns: part('returns'),
             master: part('master'),
             modulation: part('modulation'),
-            midi: part('midi'),
+            midi,
+            velocity: part('velocity'),
           },
         )
       },
@@ -996,7 +1049,9 @@ function mixField(mix: MixBlock): { mix?: Partial<MixBlock> } {
               mix.strips[engine],
             ]),
           )
-        : mix[part]
+        : part === 'velocity'
+          ? storedVelocityCurve(mix.velocity)
+          : mix[part]
   }
   return Object.keys(parts).length === 0 ? {} : { mix: parts as Partial<MixBlock> }
 }

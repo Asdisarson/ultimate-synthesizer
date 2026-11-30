@@ -1,5 +1,10 @@
 import { VoiceRouter } from '@usyn/sc-core'
-import { type EngineCommandInput, engineCommandSchema } from '@usyn/sc-core/engines'
+import {
+  ARP_SOURCE,
+  type EngineCommandInput,
+  engineCommandSchema,
+  isMidiNoteSource,
+} from '@usyn/sc-core/engines'
 import { describe, expect, it } from 'vitest'
 import type { FrameScheduler } from '../state/frame-coalescer.js'
 import { attachMusicalTyping, TYPING_SOURCE } from './use-musical-typing.js'
@@ -182,6 +187,24 @@ describe('attachWebMidi — notes', () => {
     }
   })
 
+  it('every source a device plays on, and its pedal, is one the rack shapes by the velocity curve (#168)', () => {
+    // The rack's isMidiNoteSource knows the `midi` / `midi:<n>` names this file makes: the two must agree.
+    const { access, midi, sent } = setup()
+    const one = access.plug(new FakeInput('in-1'))
+    const two = access.plug(new FakeInput('x'.repeat(100)))
+    midi.select(null)
+    one.play(...on(60))
+    two.play(...on(62))
+    one.play(0xb0, 64, 127)
+    const sources = sent.map((cmd) => (cmd as { source: string }).source)
+    expect(new Set(sources).size).toBe(3)
+    expect(sources).toContain(MIDI_PEDAL_SOURCE)
+    for (const source of sources) expect(isMidiNoteSource(source), source).toBe(true)
+    for (const other of [TYPING_SOURCE, 'mcp', 'surface', ARP_SOURCE]) {
+      expect(isMidiNoteSource(other), other).toBe(false)
+    }
+  })
+
   it('reports the notes MIDI holds (pitch order) for the keyboard strip', () => {
     const { access, midi, held } = setup()
     const keys = access.plug(new FakeInput('in-1'))
@@ -242,6 +265,96 @@ describe('attachWebMidi — sustain pedal (CC64)', () => {
     expect(sent).toEqual([{ op: 'sustain', on: true, source: 'midi' }])
     b.play(...PEDAL_UP)
     expect(sent.at(-1)).toEqual({ op: 'sustain', on: false, source: 'midi' })
+  })
+})
+
+describe('attachWebMidi — sostenuto (CC66) and soft (CC67) pedals (#169)', () => {
+  const SOSTENUTO_DOWN = [0xb0, 66, 127] as const
+  const SOSTENUTO_UP = [0xb0, 66, 0] as const
+  const SOFT_DOWN = [0xb0, 67, 127] as const
+  const SOFT_UP = [0xb0, 67, 0] as const
+
+  it('each goes to the `midi` pedal only when it crosses 64, never as a cc', () => {
+    const { access, midi, sent, clock } = setup()
+    const keys = access.plug(new FakeInput('in-1'))
+    midi.select(null)
+    keys.play(0xb0, 66, 100)
+    keys.play(0xb0, 66, 120)
+    keys.play(0xb0, 67, 90)
+    keys.play(0xb0, 67, 100)
+    keys.play(0xb0, 66, 10)
+    keys.play(0xb0, 67, 10)
+    clock.tick()
+    expect(sent).toEqual([
+      { op: 'sostenuto', on: true, source: MIDI_PEDAL_SOURCE },
+      { op: 'soft', on: true, source: MIDI_PEDAL_SOURCE },
+      { op: 'sostenuto', on: false, source: MIDI_PEDAL_SOURCE },
+      { op: 'soft', on: false, source: MIDI_PEDAL_SOURCE },
+    ])
+    for (const cmd of sent) expect(engineCommandSchema.safeParse(cmd).success).toBe(true)
+  })
+
+  it('two inputs share each pedal: down while either holds it, and an unplug lifts only the last', () => {
+    const { access, midi, sent } = setup()
+    const a = access.plug(new FakeInput('in-a'))
+    const b = access.plug(new FakeInput('in-b'))
+    midi.select(null)
+    a.play(...SOSTENUTO_DOWN)
+    b.play(...SOSTENUTO_DOWN)
+    a.play(...SOFT_DOWN)
+    a.play(...SOSTENUTO_UP)
+    expect(sent).toEqual([
+      { op: 'sostenuto', on: true, source: 'midi' },
+      { op: 'soft', on: true, source: 'midi' },
+    ])
+    access.unplug(a)
+    expect(sent.at(-1)).toEqual({ op: 'soft', on: false, source: 'midi' })
+    access.unplug(b)
+    expect(sent.at(-1)).toEqual({ op: 'sostenuto', on: false, source: 'midi' })
+  })
+
+  it('releaseAll and CC121 lift both, after the notes and the sustain pedal', () => {
+    const { access, midi, sent } = setup()
+    const keys = access.plug(new FakeInput('in-1'))
+    midi.select(null)
+    keys.play(...on(60))
+    keys.play(...PEDAL_DOWN)
+    keys.play(...SOSTENUTO_DOWN)
+    keys.play(...SOFT_DOWN)
+    let from = sent.length
+    midi.releaseAll()
+    expect(sent.slice(from)).toEqual([
+      { op: 'releaseSource', source: 'midi:1' },
+      { op: 'sustain', on: false, source: 'midi' },
+      { op: 'sostenuto', on: false, source: 'midi' },
+      { op: 'soft', on: false, source: 'midi' },
+    ])
+    // Still physically down: nothing until they move again.
+    keys.play(...SOSTENUTO_UP)
+    keys.play(...SOFT_UP)
+    keys.play(...SOSTENUTO_DOWN)
+    keys.play(...SOFT_DOWN)
+    from = sent.length
+    keys.play(0xb0, 121, 0)
+    expect(sent.slice(from)).toEqual(
+      expect.arrayContaining([
+        { op: 'sostenuto', on: false, source: 'midi' },
+        { op: 'soft', on: false, source: 'midi' },
+      ]),
+    )
+  })
+
+  it('detach lifts both', () => {
+    const { access, midi, sent } = setup()
+    const keys = access.plug(new FakeInput('in-1'))
+    midi.select(null)
+    keys.play(...SOSTENUTO_DOWN)
+    keys.play(...SOFT_DOWN)
+    midi.detach()
+    expect(sent.slice(-2)).toEqual([
+      { op: 'sostenuto', on: false, source: 'midi' },
+      { op: 'soft', on: false, source: 'midi' },
+    ])
   })
 })
 

@@ -70,7 +70,12 @@ const ENGINE_OP_ROLES = {
   noteOn: 'refused',
   noteOff: 'refused',
   releaseSource: 'refused',
+  // A chord pad is a note too (#164).
+  pad: 'refused',
   sustain: 'refused',
+  // The other two pedals (#169), as the sustain pedal.
+  sostenuto: 'refused',
+  soft: 'refused',
   allNotesOff: 'refused',
   playNotes: 'refused',
   // A playing gesture; the mod wheel is allowed (#103).
@@ -80,6 +85,8 @@ const ENGINE_OP_ROLES = {
   cc: 'refused',
   learn: 'refused',
   unlearn: 'refused',
+  // The hardware setup's, like the mappings (#168): picked beside the Mac's MIDI input.
+  velocityCurve: 'mac',
   // Takes an absolute path on the Mac.
   loadSample: 'refused',
   // A roll changes the engine's params and nothing else (#142); the locks it rolls under are the Mac's.

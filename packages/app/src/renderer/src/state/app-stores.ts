@@ -6,10 +6,12 @@
  *   instrument  main's mirror: app state, rack, voices, status (+ local edits)
  *   meter       20 Hz meter frames, isolated from everything else
  *   log         the post window's 1000-line ring
- *   input       how the window plays: the typing octave (app settings)
+ *   input       how the window plays: the typing octave, velocity and layout (app settings)
  *   typingHeld  the notes musical typing holds now (the strip lights them at once)
+ *   hold        Hold on or off, and the notes it keeps (#165; session state, not saved)
  *   midi        Web MIDI: its status and the connected inputs (the MIDI indicator)
  *   midiHeld    the notes MIDI holds down now (the strip lights them at once)
+ *   mouseHeld   the note a mouse press on the strip's keys holds now (#167, lit the same way)
  *   layout      what the user's keyboard layout types on each typing key (strip labels)
  *   view        what the panel area shows: the engine panel, or the mixer and its tab (#96)
  */
@@ -21,16 +23,20 @@ import {
   type ModSet,
   mappingFor,
 } from '@usyn/sc-core/engines'
+import type { TypingLayout } from '../../../shared/ipc-contract.js'
 import { type KeyboardLayout, readLayout } from '../input/keyboard-layout.js'
 import type { MidiStatus, WebMidiSinks } from '../input/use-web-midi.js'
 import type { MidiDevice } from '../input/web-midi.js'
 import { usyn } from '../usyn-client.js'
+import { createHoldReset, type HoldReset, onSessionEnd, tapUnlessMidiClock } from './hold.js'
 import {
   createInputActions,
   INITIAL_INPUT_STATE,
   type InputState,
   selectMidiInput,
+  selectTypingLayout,
   selectTypingOctave,
+  selectTypingVelocity,
 } from './input.js'
 import type { InstrumentState } from './instrument.js'
 import { createMirrorStores, storesTarget } from './mirror.js'
@@ -76,12 +82,58 @@ export const mixActions = {
 }
 
 /**
+ * The velocity curve MIDI notes play through (#168): main's state shows what holds. A
+ * refusal is logged, and the returned promise rejects with it, so the fixed velocity
+ * field can put back what it showed.
+ */
+export const velocityCurveActions = {
+  set: (
+    patch: Omit<Extract<EngineCommandInput, { op: 'velocityCurve' }>, 'op'>,
+  ): Promise<unknown> => {
+    const reply = usyn.engine({ op: 'velocityCurve', ...patch })
+    sent('velocity curve', reply)
+    return reply
+  },
+}
+
+/**
  * The notes musical typing holds, in pitch order: the strip lights them the
  * moment a key goes down — before main reports the voice, and with SC off,
  * when the rack plays nothing (#28).
  */
 export const typingHeldStore = createStore<readonly number[]>([])
 export const showTypingHeld = (notes: readonly number[]): void => typingHeldStore.set(notes)
+
+/**
+ * Hold (#165): backslash or the strip's tag flips it, and musical typing listens. Session
+ * state, never saved: a new window starts with it off.
+ */
+export const holdStore = createStore<boolean>(false)
+export const toggleHold = (): void => holdStore.set(!holdStore.getState())
+/** The notes Hold keeps, in pitch order: the strip shows them in their own state. */
+export const holdNotesStore = createStore<readonly number[]>([])
+export const showHoldNotes = (notes: readonly number[]): void => holdNotesStore.set(notes)
+
+/**
+ * Musical typing releases what Hold keeps (the typing source's `releaseSource`) on Panic
+ * (`forgetHold`, App.tsx) and SC stopping. Hold itself stays on.
+ */
+const holdResetSignal = createHoldReset()
+export const holdReset: HoldReset = holdResetSignal
+export const forgetHold = (): void => holdResetSignal.fire()
+onSessionEnd(mirror.instrument, forgetHold)
+
+/**
+ * Backquote's tap of tap tempo (#165), the Tap button's own path. Under MIDI clock the
+ * button is disabled, and so is the key: the external clock sets the tempo.
+ */
+export function tapTempo(): void {
+  tapUnlessMidiClock(mirror.clock.getState(), mirror.instrument.getState(), () => {
+    usyn.tapClock().catch((err: unknown) => {
+      console.error(`[usyn] could not tap the tempo: ${err instanceof Error ? err.message : err}`)
+    })
+  })
+}
 
 /** Web MIDI as the window has it: whether it plays, and the inputs connected now. */
 export interface MidiState {
@@ -95,6 +147,10 @@ export const midiStore = createStore<MidiState>({ status: 'pending', reason: nul
 
 /** The notes MIDI holds down, in pitch order: lit at once, SC up or not (like typing's). */
 export const midiHeldStore = createStore<readonly number[]>([])
+
+/** The note a mouse press on the strip's keys holds (#167): lit at once, SC up or not. */
+export const mouseHeldStore = createStore<readonly number[]>([])
+export const showMouseHeld = (notes: readonly number[]): void => mouseHeldStore.set(notes)
 
 const midiActivityListeners = new Set<() => void>()
 
@@ -111,8 +167,25 @@ export const midiActivity = {
   },
 }
 
+// MIDI's flush of its waiting bend and mod while it is connected; nothing before or after.
+let flushMidiWheelsNow: () => void = () => {}
+
+/**
+ * Musical typing calls it before each bend or mod it sends (#163): MIDI's wheel values wait for
+ * the next frame, and an older one sent after a key's would win over the last mover.
+ */
+export const flushMidiWheels = (): void => flushMidiWheelsNow()
+
 /** Where Web MIDI (input/use-web-midi.ts) reads its input choice and reports to — one, stable object. */
 export const midiSinks: WebMidiSinks = {
+  wheels: {
+    register: (flush) => {
+      flushMidiWheelsNow = flush
+      return () => {
+        if (flushMidiWheelsNow === flush) flushMidiWheelsNow = () => {}
+      }
+    },
+  },
   selection: {
     get: () => selectMidiInput(inputStore.getState()),
     subscribe: (listener) => inputStore.subscribe(listener),
@@ -161,6 +234,12 @@ export const paramEditor = createParamEditor(mirror.instrument, (cmd) => usyn.en
 
 /** The typing octave now, read outside React (musical typing's key handlers). */
 export const readTypingOctave = (): number => selectTypingOctave(inputStore.getState())
+
+/** The typing velocity now, read the same way (C / V and every typed note, #163). */
+export const readTypingVelocity = (): number => selectTypingVelocity(inputStore.getState())
+
+/** The typing layout now, read the same way (which note each playing key starts, #166). */
+export const readTypingLayout = (): TypingLayout => selectTypingLayout(inputStore.getState())
 
 export function useInstrument<T>(selector: (state: InstrumentState) => T): T {
   return useStore(mirror.instrument, selector)

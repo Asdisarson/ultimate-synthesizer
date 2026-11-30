@@ -78,6 +78,7 @@ export {
   DEFAULT_SCALE_CHORD_SETTINGS,
   type LiveNoteOptions,
   liveNotes,
+  padNotes,
   type ScaleChordSettings,
   type ScaleChordSettingsPatch,
   scaleChordSettingsPatchSchema,
@@ -90,6 +91,10 @@ export {
   isChromatic,
   maskFromSemitones,
   noteDegree,
+  PAD_DEGREE_MAX,
+  PAD_DEGREE_MIN,
+  padDegreeNote,
+  padScale,
   SCALE_MASKS,
   SCALE_NAMES,
   type Scale,
@@ -133,3 +138,4 @@ export {
   type VoiceModeSettingsPatch,
   voiceModeSettingsPatchSchema,
 } from './voice-mode.js'
+export { steppedBend, steppingScale, wheelSteps } from './wheel-steps.js'

@@ -18,9 +18,12 @@ export const MIDI_CHANNEL_MIN = 1
 export const MIDI_CHANNEL_MAX = 16
 export const MIDI_CC_MAX = 127
 
-/** The mod wheel and the sustain pedal are the instrument's own, never learned. */
+/** The mod wheel and the three pedals are the instrument's own, never learned. */
 export const CC_MOD_WHEEL = 1
 export const CC_SUSTAIN = 64
+/** Sostenuto and soft (#169): pedals since, so a mapping a file still holds on either is dropped. */
+export const CC_SOSTENUTO = 66
+export const CC_SOFT = 67
 /** CC120 and up are channel-mode messages (all notes off, reset…): not knobs. */
 export const CC_CHANNEL_MODE_FIRST = 120
 
@@ -49,7 +52,8 @@ export interface MidiMapping {
 export const midiMappingSchema = z.strictObject({
   channel: z.number().int().min(MIDI_CHANNEL_MIN).max(MIDI_CHANNEL_MAX),
   controller: z.number().int().min(0).max(MIDI_CC_MAX).refine(isLearnable, {
-    message: 'the mod wheel, the sustain pedal and channel-mode controllers can’t be learned',
+    message:
+      'the mod wheel, the sustain, sostenuto and soft pedals and channel-mode controllers can’t be learned',
   }),
   target: learnTargetSchema,
 })
@@ -62,14 +66,16 @@ export interface MidiLearnState {
 
 export const DEFAULT_MIDI_LEARN: MidiLearnState = { mappings: [], learning: null }
 
-/** A controller a knob may learn: not the mod wheel, the pedal, or a channel-mode message. */
+/** A controller a knob may learn: not the mod wheel, a pedal, or a channel-mode message. */
 export function isLearnable(controller: number): boolean {
   return (
     Number.isInteger(controller) &&
     controller >= 0 &&
     controller < CC_CHANNEL_MODE_FIRST &&
     controller !== CC_MOD_WHEEL &&
-    controller !== CC_SUSTAIN
+    controller !== CC_SUSTAIN &&
+    controller !== CC_SOSTENUTO &&
+    controller !== CC_SOFT
   )
 }
 

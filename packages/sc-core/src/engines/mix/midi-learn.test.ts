@@ -20,11 +20,11 @@ describe('MIDI learn mappings (#93)', () => {
     expect(DEFAULT_MIDI_LEARN).toEqual({ mappings: [], learning: null })
   })
 
-  it('a knob may learn any controller but the mod wheel, the pedal and the channel-mode messages', () => {
+  it('a knob may learn any controller but the mod wheel, the three pedals and the channel-mode messages', () => {
     const learnable = Array.from({ length: 128 }, (_, cc) => cc).filter(isLearnable)
-    expect(learnable).toHaveLength(118)
-    for (const cc of [1, 64, 120, 121, 123, 127]) expect(isLearnable(cc)).toBe(false)
-    for (const cc of [0, 2, 7, 63, 65, 74, 119]) expect(isLearnable(cc)).toBe(true)
+    expect(learnable).toHaveLength(116)
+    for (const cc of [1, 64, 66, 67, 120, 121, 123, 127]) expect(isLearnable(cc)).toBe(false)
+    for (const cc of [0, 2, 7, 63, 65, 68, 74, 119]) expect(isLearnable(cc)).toBe(true)
     expect(isLearnable(7.5)).toBe(false)
     expect(isLearnable(-1)).toBe(false)
   })
@@ -41,6 +41,12 @@ describe('MIDI learn mappings (#93)', () => {
       /mod wheel/,
     )
     expect(() => midiMappingSchema.parse({ channel: 1, controller: 64, target: cutoff })).toThrow()
+    // The sostenuto and soft pedals are the instrument's own since #169.
+    for (const controller of [66, 67]) {
+      expect(() => midiMappingSchema.parse({ channel: 1, controller, target: cutoff })).toThrow(
+        /sostenuto/,
+      )
+    }
     expect(() => midiMappingSchema.parse({ channel: 1, controller: 123, target: cutoff })).toThrow()
     expect(() => midiMappingSchema.parse({ channel: 1, controller: 128, target: cutoff })).toThrow()
   })

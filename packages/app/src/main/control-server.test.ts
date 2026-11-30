@@ -310,7 +310,22 @@ describe('ControlServer engine method', () => {
     ]) {
       const reply = await request(ws, 'engine', cmd)
       expect((reply.error as Record<string, unknown>).message, cmd.op).toMatch(
-        /MIDI learn is not exposed/,
+        /MIDI learn and the velocity curve are not exposed/,
+      )
+    }
+    expect(host.engine).not.toHaveBeenCalled()
+    ws.close()
+  })
+
+  it('refuses the velocity curve: the hardware setup’s, like MIDI learn, never set from a WS client (#168)', async () => {
+    const ws = await connect({ token: server.token })
+    for (const cmd of [
+      { op: 'velocityCurve', curve: 'hard' },
+      { op: 'velocityCurve', curve: 'fixed', fixed: 90 },
+    ]) {
+      const reply = await request(ws, 'engine', cmd)
+      expect((reply.error as Record<string, unknown>).message, cmd.curve).toMatch(
+        /engine op 'velocityCurve' is the window's alone/,
       )
     }
     expect(host.engine).not.toHaveBeenCalled()
@@ -334,6 +349,19 @@ describe('ControlServer engine method', () => {
       { op: 'sustain', on: true, source: 'mcp' },
       'mcp',
     )
+    ws.close()
+  })
+
+  it('a sostenuto or soft with no source works the `mcp` pedal too (#169)', async () => {
+    const ws = await connect({ token: server.token })
+    await request(ws, 'engine', { op: 'sostenuto', on: true })
+    await request(ws, 'engine', { op: 'soft', on: false })
+    await request(ws, 'engine', { op: 'soft', on: true, source: 'looper' })
+    expect(host.engine.mock.calls).toEqual([
+      [{ op: 'sostenuto', on: true, source: 'mcp' }, 'mcp'],
+      [{ op: 'soft', on: false, source: 'mcp' }, 'mcp'],
+      [{ op: 'soft', on: true, source: 'looper' }, 'mcp'],
+    ])
     ws.close()
   })
 
@@ -708,6 +736,81 @@ describe('ControlServer stuck-note safety for live notes (#58)', () => {
       [{ op: 'noteOff', note: 60, source: 'mcp' }, 'mcp'],
       [{ op: 'sustain', on: false, source: 'mcp' }, 'mcp'],
     ])
+  })
+
+  it('a sostenuto or soft pedal the client left down goes up when it goes, after the sustain pedal (#169)', async () => {
+    const ws = await client()
+    await request(ws, 'engine', { op: 'soft', on: true })
+    await request(ws, 'engine', { op: 'sostenuto', on: true })
+    await request(ws, 'engine', { op: 'sustain', on: true })
+    await request(ws, 'engine', { op: 'sostenuto', on: true, source: 'mcp:b' })
+    await request(ws, 'engine', { op: 'sostenuto', on: false, source: 'mcp:b' })
+    host.engine.mockClear()
+    ws.close()
+    await vi.waitFor(() => expect(host.engine).toHaveBeenCalledTimes(3))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(host.engine.mock.calls).toEqual([
+      [{ op: 'sustain', on: false, source: 'mcp' }, 'mcp'],
+      [{ op: 'sostenuto', on: false, source: 'mcp' }, 'mcp'],
+      [{ op: 'soft', on: false, source: 'mcp' }, 'mcp'],
+    ])
+  })
+
+  it('releaseSource forgets the sostenuto and soft pedals it lifted (#169)', async () => {
+    const ws = await client()
+    await request(ws, 'engine', { op: 'sostenuto', on: true })
+    await request(ws, 'engine', { op: 'soft', on: true })
+    await request(ws, 'engine', { op: 'releaseSource', source: 'mcp' })
+    host.engine.mockClear()
+    ws.close()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(host.engine).not.toHaveBeenCalled()
+  })
+
+  it('a chord pad the client still holds is let go when it goes, after its notes (#164)', async () => {
+    const ws = await client()
+    const pad = (degree: number, source = 'mcp') => ({
+      op: 'pad',
+      degree,
+      on: true,
+      octave: 4,
+      velocity: 90,
+      source,
+    })
+    await request(ws, 'engine', pad(1))
+    await request(ws, 'engine', pad(5))
+    await request(ws, 'engine', pad(5))
+    await request(ws, 'engine', noteOn(60))
+    await request(ws, 'engine', pad(2))
+    await request(ws, 'engine', { op: 'pad', degree: 2, on: false, source: 'mcp' })
+    await request(ws, 'engine', pad(3, 'mcp:b'))
+    await request(ws, 'engine', { op: 'releaseSource', source: 'mcp:b' })
+    host.engine.mockClear()
+    ws.close()
+    await vi.waitFor(() => expect(host.engine).toHaveBeenCalledTimes(3))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(host.engine.mock.calls).toEqual([
+      [{ op: 'noteOff', note: 60, source: 'mcp' }, 'mcp'],
+      [{ op: 'pad', degree: 1, on: false, source: 'mcp' }, 'mcp'],
+      [{ op: 'pad', degree: 5, on: false, source: 'mcp' }, 'mcp'],
+    ])
+  })
+
+  it('allNotesOff forgets the pads too (#164)', async () => {
+    const ws = await client()
+    await request(ws, 'engine', {
+      op: 'pad',
+      degree: 1,
+      on: true,
+      octave: 4,
+      velocity: 90,
+      source: 'mcp',
+    })
+    await request(ws, 'engine', { op: 'allNotesOff' })
+    host.engine.mockClear()
+    ws.close()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(host.engine).not.toHaveBeenCalled()
   })
 
   it('a close while a note-on is still running releases that note too', async () => {

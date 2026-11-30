@@ -45,6 +45,8 @@ export {
 export {
   CC_CHANNEL_MODE_FIRST,
   CC_MOD_WHEEL,
+  CC_SOFT,
+  CC_SOSTENUTO,
   CC_SUSTAIN,
   DEFAULT_MIDI_LEARN,
   isLearnable,
@@ -85,6 +87,7 @@ export {
   normalizeMixStrips,
   normalizeReturns,
   normalizeStoredModulation,
+  pedalMappingNotice,
   type StoredModulation,
   storedModulationOf,
 } from './mix-block.js'
@@ -182,3 +185,22 @@ export {
   stripControls,
   stripPatchSchema,
 } from './strip.js'
+export {
+  applySoftPedal,
+  applyVelocityCurve,
+  DEFAULT_SOFT_DEPTH,
+  DEFAULT_VELOCITY_CURVE,
+  isDefaultVelocityCurve,
+  isMidiNoteSource,
+  normalizeVelocityCurve,
+  SOFT_DEPTH_MAX,
+  SOFT_DEPTH_MIN,
+  storedVelocityCurve,
+  VELOCITY_CURVES,
+  VELOCITY_MAX,
+  VELOCITY_MIN,
+  type VelocityCurve,
+  type VelocityCurvePatch,
+  type VelocityCurveSetting,
+  velocityCurvePatchSchema,
+} from './velocity-curve.js'

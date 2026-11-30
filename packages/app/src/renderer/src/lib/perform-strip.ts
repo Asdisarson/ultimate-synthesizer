@@ -113,6 +113,19 @@ export function scaleSummary(scale: Scale): string {
   return `${ROOT_NAMES[scale.root]} ${choice === 'user' ? 'user' : SCALE_LABELS[choice]}`
 }
 
+/** Whether the stepped wheel (#170) can step under `scale`: not when every note is in it (scale lock off). */
+export function wheelCanStep(scale: Scale): boolean {
+  return !isChromatic(scaleMask(scale))
+}
+
+/** What the Scale pill's stepped wheel switch (#170) does now: it works only under scale lock. */
+export function stepWheelHint(block: PerformanceBlock): string {
+  if (!wheelCanStep(block.scale)) return 'The wheel steps only under a scale.'
+  return block.stepWheel
+    ? 'The wheel moves each note up to two scale degrees.'
+    : 'The wheel bends smoothly.'
+}
+
 export function chordSummary(block: PerformanceBlock): string {
   const { shape, spread } = block.chord
   if (shape === 'none') return 'Off'

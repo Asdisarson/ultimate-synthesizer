@@ -39,6 +39,13 @@ export interface WebMidiLifecycle {
    * It reads the same input choice as the notes, and only while the source is `midi`.
    */
   readonly clock?: Pick<MidiClockOptions, 'source' | 'send'>
+  /** Where musical typing finds the flush of MIDI's waiting wheel values (#163); returns the unregister. */
+  readonly wheels?: WheelFlushRegistry
+}
+
+/** Holds the one flush of MIDI's waiting bend and mod, for musical typing to call before its own. */
+export interface WheelFlushRegistry {
+  register(flush: () => void): () => void
 }
 
 /** Start Web MIDI; returns `detach`, which releases everything and removes every listener. */
@@ -71,12 +78,14 @@ export function connectWebMidi(opts: WebMidiLifecycle): () => void {
       if (opts.isHidden()) midi.releaseAll()
     }
     const unsubscribe = opts.selection.subscribe(follow)
+    const unregisterWheels = opts.wheels?.register(() => midi.flushWheels())
     opts.target.addEventListener('blur', onBlur)
     opts.target.addEventListener('visibilitychange', onVisibility)
     follow()
     opts.onStatus?.('ready', null)
     teardown = () => {
       unsubscribe()
+      unregisterWheels?.()
       opts.target.removeEventListener('blur', onBlur)
       opts.target.removeEventListener('visibilitychange', onVisibility)
       clock?.detach()
@@ -127,6 +136,7 @@ export interface WebMidiSinks {
   readonly onActivity: NonNullable<WebMidiLifecycle['onActivity']>
   readonly onHeld: NonNullable<WebMidiLifecycle['onHeld']>
   readonly ccWanted: NonNullable<WebMidiLifecycle['ccWanted']>
+  readonly wheels: WheelFlushRegistry
 }
 
 /** Web MIDI on the window for the app's lifetime; StrictMode's remount leaves one connection. */

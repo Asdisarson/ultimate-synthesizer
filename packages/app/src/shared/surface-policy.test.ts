@@ -97,7 +97,11 @@ describe('surface policy: engine commands', () => {
       { op: 'noteOn', note: 60, velocity: 100, source: 'x' },
       { op: 'noteOff', note: 60, source: 'x' },
       { op: 'releaseSource', source: 'x' },
+      { op: 'pad', degree: 1, on: true, octave: 4, velocity: 100, source: 'x' },
+      { op: 'pad', degree: 1, on: false, source: 'x' },
       { op: 'sustain', on: true },
+      { op: 'sostenuto', on: true },
+      { op: 'soft', on: true, source: 'x' },
       { op: 'allNotesOff' },
       { op: 'playNotes', notes: [{ note: 60, start: 0, duration: 0.1 }] },
       { op: 'bend', value: 0.2 },
@@ -110,6 +114,10 @@ describe('surface policy: engine commands', () => {
 
   it('keeps preset delete on the Mac', () => {
     expect(surfaceEngineRole(cmd({ op: 'presets', action: 'delete', name: 'Mine' }))).toBe('mac')
+  })
+
+  it('keeps the velocity curve on the Mac, with the MIDI input it shapes (#168)', () => {
+    expect(surfaceEngineRole(cmd({ op: 'velocityCurve', curve: 'hard' }))).toBe('mac')
   })
 })
 

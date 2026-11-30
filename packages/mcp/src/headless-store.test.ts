@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EngineStore, STATE_FILE } from '@usyn/sc-core'
@@ -71,5 +71,18 @@ describe('headless engines after an app period the MCP never saw (M1)', () => {
     await new Promise((resolve) => setTimeout(resolve, 400))
     await manager.engine({ op: 'setParams', engine: 'fm', params: { index: 5 } })
     expect(await manager.rack()).toBe(first)
+  })
+})
+
+describe('headless engines and the mappings on CC66/CC67 (#169)', () => {
+  it('leaves them in the file, so the app opening after still posts the notice', async () => {
+    const pedal = { channel: 1, controller: 66, target: { kind: 'macro', index: 0 } }
+    await writeFile(join(dir, STATE_FILE), JSON.stringify({ version: 1, mix: { midi: [pedal] } }))
+    await manager.engine({ op: 'setParams', engine: 'fm', params: { index: 3 } })
+    await manager.dispose()
+    expect((await fmOnDisk()).index).toBe(3)
+    const app = await EngineStore.open(dir)
+    expect(app.droppedPedalMappings).toBe(1)
+    await app.dispose()
   })
 })

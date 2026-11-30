@@ -1,18 +1,20 @@
 /**
  * Web MIDI input (D3, #29): a controller plays the active engine through the
  * same `sc:engine` commands musical typing and the MCP send — notes with
- * velocity, the sustain pedal (CC64), pitch bend and the mod wheel — from
- * every connected input or one chosen input, hot-plugged.
+ * velocity, the sustain, sostenuto and soft pedals (CC64, CC66, CC67), pitch
+ * bend and the mod wheel — from every connected input or one chosen input,
+ * hot-plugged.
  *
  * Each input plays on its own source (`midi:1`, `midi:2`… — short, whatever
  * Chromium's opaque port id is), so it can be released alone. MIDI has one
  * pedal in the rack, its own (`MIDI_PEDAL_SOURCE`, #29): it is down while any
  * played input holds its pedal down, and a `sustain` command goes out only
  * when that changes — so a MIDI pedal-up never lifts the pedal an MCP client
- * or the default pedal put down.
+ * or the default pedal put down. The sostenuto and soft pedals (#169) work
+ * the same way, each on its own `midi` pedal, which reaches every input's notes.
  *
  * Stuck-note safety (D13): an input that is unplugged, or no longer chosen,
- * has its notes released (pedal or not), its pedal lifted and its bend
+ * has its notes released (pedal or not), its pedals lifted and its bend
  * centred — it will never send their note-offs, its pedal-up or the wheel
  * springing back. CC123 (all notes off) and its kin release that input's
  * notes alone, never the rack's. `releaseAll` does the same for every input
@@ -23,10 +25,10 @@
  * a hidden window), and anything waiting is flushed before a note-on (so the
  * note starts bent) and before a release. Any other controller goes to main
  * as a `cc` on its channel (#93), once per frame per controller, for the knob
- * that learned it; the wheel and the pedal never do (they are `mod` and
- * `sustain`), so no knob can learn them.
+ * that learned it; the wheel and the pedals never do (they are `mod`,
+ * `sustain`, `sostenuto` and `soft`), so no knob can learn them.
  */
-import type { EngineCommandInput } from '@usyn/sc-core/engines'
+import { type EngineCommandInput, PEDAL_OPS, type PedalOp } from '@usyn/sc-core/engines'
 import { FrameCoalescer, type FrameScheduler } from '../state/frame-coalescer.js'
 import { parseMidi } from './midi-parse.js'
 
@@ -95,6 +97,8 @@ export interface WebMidi {
   select(input: string | null): void
   /** Release every input's notes, pedal and bend now; the inputs keep playing after. */
   releaseAll(): void
+  /** Send the bend and mod waiting for the frame now: musical typing does before its own (#163). */
+  flushWheels(): void
   /** Stop listening, releasing everything first. */
   detach(): void
 }
@@ -111,9 +115,15 @@ interface Played {
   readonly held: Set<number>
   /** It started a note since its last release: it may own voices in the rack. */
   sounded: boolean
+  /** Its pedals down now, as it sent them. */
   pedal: boolean
+  sostenuto: boolean
+  soft: boolean
   bent: boolean
 }
+
+/** The input's field that holds each pedal (`PEDAL_OPS`, the rack op it works). */
+const PEDAL_FIELD = { sustain: 'pedal', sostenuto: 'sostenuto', soft: 'soft' } as const
 
 export function attachWebMidi(opts: WebMidiOptions): WebMidi {
   const { access, send } = opts
@@ -122,8 +132,8 @@ export function attachWebMidi(opts: WebMidiOptions): WebMidi {
   let detached = false
   const played = new Map<string, Played>()
   const sources = new Map<string, string>()
-  /** What the rack was last told about the pedal by MIDI. */
-  let pedalSent = false
+  /** What the rack was last told about each pedal by MIDI. */
+  const pedalSent: Record<PedalOp, boolean> = { sustain: false, sostenuto: false, soft: false }
 
   const wheels = new FrameCoalescer<number>((batch) => {
     for (const [op, value] of batch) send({ op: op as 'bend' | 'mod', value })
@@ -166,12 +176,21 @@ export function attachWebMidi(opts: WebMidiOptions): WebMidi {
     opts.onHeld(sorted)
   }
 
+  /** Tell the rack each pedal that changed: down while any played input holds it. */
   const syncPedal = () => {
-    const down = [...played.values()].some((input) => input.pedal)
-    if (down === pedalSent) return
-    wheels.flush()
-    pedalSent = down
-    send({ op: 'sustain', on: down, source: MIDI_PEDAL_SOURCE })
+    for (const pedal of PEDAL_OPS) {
+      const down = [...played.values()].some((input) => input[PEDAL_FIELD[pedal]])
+      if (down === pedalSent[pedal]) continue
+      wheels.flush()
+      pedalSent[pedal] = down
+      send({ op: pedal, on: down, source: MIDI_PEDAL_SOURCE })
+    }
+  }
+
+  const liftPedals = (input: Played) => {
+    input.pedal = false
+    input.sostenuto = false
+    input.soft = false
   }
 
   const centreBend = (input: Played) => {
@@ -182,7 +201,7 @@ export function attachWebMidi(opts: WebMidiOptions): WebMidi {
     wheels.flush()
   }
 
-  /** Release what `input` holds: its notes (pedal or not), its pedal, its bend. */
+  /** Release what `input` holds: its notes (pedal or not), its pedals, its bend. */
   const release = (input: Played) => {
     wheels.flush()
     if (input.sounded) {
@@ -190,7 +209,7 @@ export function attachWebMidi(opts: WebMidiOptions): WebMidi {
       send({ op: 'releaseSource', source: input.source })
     }
     input.held.clear()
-    input.pedal = false
+    liftPedals(input)
     reportHeld()
   }
 
@@ -221,6 +240,14 @@ export function attachWebMidi(opts: WebMidiOptions): WebMidi {
         input.pedal = message.on
         syncPedal()
         return
+      case 'sostenuto':
+        input.sostenuto = message.on
+        syncPedal()
+        return
+      case 'soft':
+        input.soft = message.on
+        syncPedal()
+        return
       case 'bend':
         input.bent = message.value !== 0
         wheels.set('bend', message.value)
@@ -246,7 +273,7 @@ export function attachWebMidi(opts: WebMidiOptions): WebMidi {
         reportHeld()
         return
       case 'resetControllers':
-        input.pedal = false
+        liftPedals(input)
         syncPedal()
         input.bent = true
         centreBend(input)
@@ -266,6 +293,8 @@ export function attachWebMidi(opts: WebMidiOptions): WebMidi {
       held: new Set(),
       sounded: false,
       pedal: false,
+      sostenuto: false,
+      soft: false,
       bent: false,
     }
     played.set(port.id, input)
@@ -315,6 +344,9 @@ export function attachWebMidi(opts: WebMidiOptions): WebMidi {
       for (const input of all) release(input)
       syncPedal()
       for (const input of all) centreBend(input)
+    },
+    flushWheels() {
+      if (!detached) wheels.flush()
     },
     detach() {
       if (detached) return

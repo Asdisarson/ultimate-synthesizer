@@ -1,5 +1,5 @@
 /**
- * The input store: how the window plays — the typing octave, the MIDI
+ * The input store: how the window plays — the typing octave, velocity and layout, the MIDI
  * input and the audio output (#65) — held as the app settings main persists
  * (`settings.json`), so the octave the keys play and the one saved are one value. Settings have no
  * event channel: the window reads them once at start and writes its changes.
@@ -9,6 +9,9 @@ import {
   type AppSettings,
   type AppSettingsPatch,
   QWERTY_OCTAVE_DEFAULT,
+  TYPING_LAYOUT_DEFAULT,
+  TYPING_VELOCITY_DEFAULT,
+  type TypingLayout,
 } from '../../../shared/ipc-contract.js'
 import type { Store } from './store.js'
 
@@ -24,6 +27,14 @@ export const selectSettings = (state: InputState): AppSettings | null => state.s
 /** The octave musical typing plays (the A key's C), the strip shows and Z / X step. */
 export const selectTypingOctave = (state: InputState): number =>
   state.settings?.qwertyOctave ?? QWERTY_OCTAVE_DEFAULT
+
+/** The velocity typed notes play at, the strip shows and C / V step (#163). */
+export const selectTypingVelocity = (state: InputState): number =>
+  state.settings?.typingVelocity ?? TYPING_VELOCITY_DEFAULT
+
+/** Which key plays which note (#166): what typing plays and the strip labels. */
+export const selectTypingLayout = (state: InputState): TypingLayout =>
+  state.settings?.typingLayout ?? TYPING_LAYOUT_DEFAULT
 
 /**
  * The Web MIDI input to play from: an input's id, null for every input, or
@@ -54,6 +65,10 @@ export interface InputActions {
    * settings load — stepping from the default would overwrite the saved one.
    */
   setOctave(octave: number): void
+  /** Move the typing velocity (#163): shown at once, then saved. Ignored until the settings load, like the octave. */
+  setVelocity(velocity: number): void
+  /** Pick the typing layout (#166): shown at once, then saved. Ignored until the settings load, like the octave. */
+  setTypingLayout(layout: TypingLayout): void
   /** Play from one MIDI input (its id) or all (null): shown at once, then saved. Ignored until the settings load. */
   setMidiInput(input: string | null): void
   /** Boot SC on launch or not — shown as main holds it once it answers. */
@@ -70,8 +85,9 @@ export interface InputActions {
 export function createInputActions(store: Store<InputState>, main: SettingsSource): InputActions {
   const show = (settings: AppSettings) => store.set({ ...store.getState(), settings })
   // A refused patch changes nothing in main — show what main actually holds.
-  // The answer can be older than roll locks shown since (they are shown at once and replaced
-  // whole in main): the window keeps the ones it shows, or its next toggle would drop one.
+  // The answer can be older than what is shown at once (roll locks, the octave, the velocity, the
+  // layout, the MIDI input): the window keeps the ones it shows, or a key would play, or the next step or
+  // toggle start, from a value main has already replaced.
   const confirm = async (patch: AppSettingsPatch, what: string) => {
     const answer = await main.setSettings(patch).catch((err: unknown) => {
       const reason = err instanceof Error ? err.message : String(err)
@@ -79,7 +95,18 @@ export function createInputActions(store: Store<InputState>, main: SettingsSourc
       return main.getSettings()
     })
     const shown = store.getState().settings
-    show(shown ? { ...answer, rollLocks: shown.rollLocks } : answer)
+    show(
+      shown
+        ? {
+            ...answer,
+            rollLocks: shown.rollLocks,
+            qwertyOctave: shown.qwertyOctave,
+            typingVelocity: shown.typingVelocity,
+            typingLayout: shown.typingLayout,
+            midiInput: shown.midiInput,
+          }
+        : answer,
+    )
   }
   return {
     async load() {
@@ -92,6 +119,24 @@ export function createInputActions(store: Store<InputState>, main: SettingsSourc
       main.setSettings({ qwertyOctave: octave }).catch((err: unknown) => {
         const reason = err instanceof Error ? err.message : String(err)
         console.error(`[usyn] could not save the typing octave: ${reason}`)
+      })
+    },
+    setVelocity(typingVelocity) {
+      const { settings } = store.getState()
+      if (!settings) return
+      show({ ...settings, typingVelocity })
+      main.setSettings({ typingVelocity }).catch((err: unknown) => {
+        const reason = err instanceof Error ? err.message : String(err)
+        console.error(`[usyn] could not save the typing velocity: ${reason}`)
+      })
+    },
+    setTypingLayout(typingLayout) {
+      const { settings } = store.getState()
+      if (!settings) return
+      show({ ...settings, typingLayout })
+      main.setSettings({ typingLayout }).catch((err: unknown) => {
+        const reason = err instanceof Error ? err.message : String(err)
+        console.error(`[usyn] could not save the typing layout: ${reason}`)
       })
     },
     setMidiInput(midiInput) {

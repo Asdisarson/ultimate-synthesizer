@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_EFFECTS, isDefaultEffects } from './mix/effects-block.js'
-import { DEFAULT_MIX, DEFAULT_MIX_STRIP } from './mix/mix-block.js'
+import { DEFAULT_MIX, DEFAULT_MIX_STRIP, pedalMappingNotice } from './mix/mix-block.js'
 import { DEFAULT_PERFORMANCE } from './perform/schema.js'
 import { EngineStore, type EngineStoreOptions, PRESETS_FILE, STATE_FILE } from './store.js'
 
@@ -1724,6 +1724,160 @@ describe('the effects block and the mix (#94)', () => {
     expect(second.mix().master.compRatio).toBe(3)
     expect(second.mix().modulation.lfos[0]).toEqual({ shape: 'square', rateHz: 2, sync: '1/8' })
     expect(second.mix().midi).toHaveLength(1)
+  })
+
+  it('keeps the velocity curve as a mix part of its own, merged apart from the mappings (#168)', async () => {
+    const first = await open()
+    first.setVelocityCurve({ curve: 'fixed', fixed: 90, softDepth: 0.6 })
+    await first.flush()
+    expect((await readJson(STATE_FILE)).mix).toEqual({ velocity: { curve: 'fixed', fixed: 90 } })
+
+    // Another store learning a mapping never overwrites the curve, nor the curve its mappings.
+    const other = await open()
+    other.setMidiMappings([{ channel: 1, controller: 74, target: { kind: 'macro', index: 0 } }])
+    await other.flush()
+    first.setVelocityCurve({ curve: 'hard', fixed: 90, softDepth: 0.6 })
+    await first.dispose()
+    await other.dispose()
+
+    const second = await open()
+    expect(second.mix().velocity).toEqual({ curve: 'hard', fixed: 90, softDepth: 0.6 })
+    expect(second.mix().midi).toHaveLength(1)
+    await second.dispose()
+
+    // Back at the default, the part leaves the file.
+    const third = await open()
+    third.setMidiMappings([])
+    third.setVelocityCurve({ curve: 'linear', fixed: 100, softDepth: 0.6 })
+    await third.flush()
+    expect(await readJson(STATE_FILE)).not.toHaveProperty('mix')
+  })
+
+  it('loads a bad velocity curve tolerantly, each field on its own (#168)', async () => {
+    await writeJson(STATE_FILE, {
+      version: 1,
+      mix: { velocity: { curve: 'steep', fixed: 12.4 } },
+    })
+    const store = await open()
+    expect(store.loadOutcome.state).toEqual({ status: 'loaded' })
+    expect(store.mix().velocity).toEqual({ curve: 'linear', fixed: 12, softDepth: 0.6 })
+    expect(await corruptCopies()).toEqual([])
+  })
+
+  it('keeps the soft depth beside the curve only off its default (#169)', async () => {
+    const first = await open()
+    first.setVelocityCurve({ curve: 'linear', fixed: 100, softDepth: 0.4 })
+    await first.flush()
+    expect((await readJson(STATE_FILE)).mix).toEqual({
+      velocity: { curve: 'linear', fixed: 100, softDepth: 0.4 },
+    })
+    first.setVelocityCurve({ curve: 'hard', fixed: 100, softDepth: 0.6 })
+    await first.dispose()
+    expect((await readJson(STATE_FILE)).mix).toEqual({ velocity: { curve: 'hard', fixed: 100 } })
+    const second = await open()
+    expect(second.mix().velocity).toEqual({ curve: 'hard', fixed: 100, softDepth: 0.6 })
+    expect(second.droppedPedalMappings).toBe(0)
+    await second.dispose()
+  })
+
+  it('counts the mappings it drops on the sostenuto and soft pedals, for the notice (#169)', async () => {
+    await writeJson(STATE_FILE, {
+      version: 1,
+      mix: {
+        midi: [
+          { channel: 1, controller: 66, target: { kind: 'macro', index: 0 } },
+          { channel: 1, controller: 74, target: { kind: 'macro', index: 1 } },
+        ],
+      },
+    })
+    const store = await open()
+    expect(store.droppedPedalMappings).toBe(1)
+    expect(store.mix().midi).toEqual([
+      { channel: 1, controller: 74, target: { kind: 'macro', index: 1 } },
+    ])
+    expect(pedalMappingNotice(1)).toMatch(/1 MIDI mapping .*CC66.*sostenuto/)
+    expect(pedalMappingNotice(2)).toMatch(/2 MIDI mappings /)
+    await store.dispose()
+    // The open wrote them out of the file: the next one has nothing to say.
+    expect((await readJson(STATE_FILE)).mix).toEqual({
+      midi: [{ channel: 1, controller: 74, target: { kind: 'macro', index: 1 } }],
+    })
+    const again = await open()
+    expect(again.droppedPedalMappings).toBe(0)
+    await again.dispose()
+  })
+
+  it('cleans the pedal mappings out without taking over the midi part another store saves (#169)', async () => {
+    await writeJson(STATE_FILE, {
+      version: 1,
+      mix: { midi: [{ channel: 1, controller: 66, target: { kind: 'macro', index: 0 } }] },
+    })
+    const app = await open()
+    const other = await open()
+    other.setMidiMappings([{ channel: 1, controller: 20, target: { kind: 'macro', index: 2 } }])
+    await other.flush()
+    // The app's write-on-open lands after: the mapping the other learned stays.
+    await app.flush()
+    expect((await readJson(STATE_FILE)).mix).toEqual({
+      midi: [{ channel: 1, controller: 20, target: { kind: 'macro', index: 2 } }],
+    })
+  })
+
+  it('leaves the pedal mappings in the file for the app with keepPedalMappings (#169)', async () => {
+    await writeJson(STATE_FILE, {
+      version: 1,
+      mix: {
+        midi: [
+          { channel: 1, controller: 66, target: { kind: 'macro', index: 0 } },
+          { channel: 1, controller: 74, target: { kind: 'macro', index: 1 } },
+        ],
+      },
+    })
+    const headless = await open({ keepPedalMappings: true })
+    expect(headless.droppedPedalMappings).toBe(1)
+    expect(headless.mix().midi).toEqual([
+      { channel: 1, controller: 74, target: { kind: 'macro', index: 1 } },
+    ])
+    // An unrelated write, then one of its own mappings: the pedal one rides along each time.
+    headless.setMixStrip('fm', { levelDb: -6, pan: 0, mute: false, solo: false })
+    await headless.flush()
+    expect((await readJson(STATE_FILE)).mix).toMatchObject({
+      midi: [
+        { channel: 1, controller: 74, target: { kind: 'macro', index: 1 } },
+        { channel: 1, controller: 66, target: { kind: 'macro', index: 0 } },
+      ],
+    })
+    headless.setMidiMappings([{ channel: 1, controller: 20, target: { kind: 'macro', index: 2 } }])
+    await headless.dispose()
+    expect((await readJson(STATE_FILE)).mix).toMatchObject({
+      midi: [
+        { channel: 1, controller: 20, target: { kind: 'macro', index: 2 } },
+        { channel: 1, controller: 66, target: { kind: 'macro', index: 0 } },
+      ],
+    })
+    // The app still finds it, says so, and cleans it out.
+    const app = await open()
+    expect(app.droppedPedalMappings).toBe(1)
+    await app.dispose()
+    expect((await readJson(STATE_FILE)).mix).toMatchObject({
+      midi: [{ channel: 1, controller: 20, target: { kind: 'macro', index: 2 } }],
+    })
+  })
+
+  it('counts only the pedal mappings a load would have kept (#169)', async () => {
+    await writeJson(STATE_FILE, {
+      version: 1,
+      mix: {
+        midi: [
+          { channel: 0, controller: 66, target: { kind: 'macro', index: 0 } },
+          { channel: 1, controller: 66, target: { kind: 'nope' } },
+          { channel: 2, controller: 67, target: { kind: 'macro', index: 3 } },
+          { channel: 2, controller: 67, target: { kind: 'macro', index: 3 } },
+        ],
+      },
+    })
+    const store = await open()
+    expect(store.droppedPedalMappings).toBe(1)
   })
 
   it('writes an effects block only where there is one, and each part of the mix only off its defaults', async () => {

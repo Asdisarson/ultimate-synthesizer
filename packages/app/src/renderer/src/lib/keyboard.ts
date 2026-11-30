@@ -1,10 +1,12 @@
 /**
- * Layout for the display-only keyboard strip: which keys are black, where each
- * key sits, and which computer key plays which note in musical typing.
+ * Layout for the keyboard strip: which keys are black, where each key sits,
+ * which computer key plays which note in musical typing, and how hard a mouse
+ * press on a key plays (#167).
  */
 import { isChromatic, noteDegree, type Scale, scaleMask } from '@usyn/sc-core/engines'
+import { TYPING_LAYOUT_DEFAULT, type TypingLayout } from '../../../shared/ipc-contract.js'
 import type { KeyboardLayout } from '../input/keyboard-layout.js'
-import { TYPING_KEYS } from '../input/qwerty.js'
+import { ALL_TYPING_KEYS, TYPING_LAYOUT_KEYS } from '../input/qwerty.js'
 import type { KeyboardNotes } from '../state/instrument.js'
 
 const BLACK_PITCH_CLASSES = new Set([1, 3, 6, 8, 10])
@@ -40,9 +42,13 @@ export function pianoKeys(lo: number, hi: number): PianoKey[] {
 
 /** The US label of each code the strip names (the fallback when the layout is unknown). */
 const US_LABELS: ReadonlyMap<string, string> = new Map([
-  ...TYPING_KEYS.map(({ code, label }): [string, string] => [code, label]),
+  ...ALL_TYPING_KEYS.map(({ code, label }): [string, string] => [code, label]),
   ['KeyZ', 'Z'],
   ['KeyX', 'X'],
+  ['KeyC', 'C'],
+  ['KeyV', 'V'],
+  ['Backslash', '\\'],
+  ['Backquote', '`'],
 ])
 
 /**
@@ -61,14 +67,20 @@ export function keyLabel(code: string, layout: KeyboardLayout | null): string {
 /**
  * MIDI note → computer-key label for the typing octave (C4 = 60, so octave 4 puts A
  * on 60) — the table musical typing plays from (input/qwerty.ts), so they can't drift.
- * Labels follow `layout` (the user's keyboard), US without one.
+ * Labels follow `layout` (the user's keyboard), US without one, and `typingLayout`'s
+ * table (#166): where two keys play one note, the first listed (the lower row's) names it.
  */
 export function typingLabels(
   octave: number,
   layout: KeyboardLayout | null = null,
+  typingLayout: TypingLayout = TYPING_LAYOUT_DEFAULT,
 ): Map<number, string> {
   const base = (octave + 1) * 12
-  return new Map(TYPING_KEYS.map(({ code }, i) => [base + i, keyLabel(code, layout)]))
+  const labels = new Map<number, string>()
+  for (const { code, semitone } of TYPING_LAYOUT_KEYS[typingLayout]) {
+    if (!labels.has(base + semitone)) labels.set(base + semitone, keyLabel(code, layout))
+  }
+  return labels
 }
 
 /**
@@ -82,6 +94,24 @@ export function litNotes(main: KeyboardNotes, local: readonly number[]): Keyboar
   if (added.length === 0) return main
   const held = [...main.held, ...added].sort((a, b) => a - b)
   return { held, sustained: main.sustained.filter((note) => !held.includes(note)) }
+}
+
+/** How a strip key is lit: kept by Hold (#165), held, sustained, or not at all. */
+export type KeyState = 'hold' | 'held' | 'sustained'
+
+/**
+ * A key's state: a note Hold keeps shows its own state over held and sustained, so the
+ * player sees which notes a second press would end.
+ */
+export function keyState(
+  midi: number,
+  lit: KeyboardNotes,
+  hold: readonly number[],
+): KeyState | undefined {
+  if (hold.includes(midi)) return 'hold'
+  if (lit.held.includes(midi)) return 'held'
+  if (lit.sustained.includes(midi)) return 'sustained'
+  return undefined
 }
 
 /** Lit notes past one end of the strip: held if any of them is held. */
@@ -123,4 +153,20 @@ export function scaleKeyMark(midi: number, scale: Scale): ScaleKeyMark | null {
     inScale: noteDegree(midi, mask, scale.root) !== null,
     root: (((midi - scale.root) % 12) + 12) % 12 === 0,
   }
+}
+
+/** A mouse press's velocity at the bottom of a key, and at its top (#167). */
+export const PRESS_VELOCITY_MAX = 127
+export const PRESS_VELOCITY_MIN = 20
+
+/**
+ * How hard a press at `y` (client px) on a key in `box` plays: low on the key is
+ * loud, like striking a real key near its front edge; linear, rounded. `box` is the
+ * pressed key's own, so a shorter black key spans the whole range too. Clamped: a
+ * captured drag can report a point past the key.
+ */
+export function pressVelocity(y: number, box: { top: number; height: number }): number {
+  if (!(box.height > 0)) return PRESS_VELOCITY_MAX
+  const depth = Math.min(1, Math.max(0, (y - box.top) / box.height))
+  return Math.round(PRESS_VELOCITY_MIN + depth * (PRESS_VELOCITY_MAX - PRESS_VELOCITY_MIN))
 }

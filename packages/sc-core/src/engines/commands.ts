@@ -6,6 +6,8 @@ import {
   MIDI_CHANNEL_MAX,
   MIDI_CHANNEL_MIN,
 } from './mix/midi-learn.js'
+import { velocityCurvePatchSchema } from './mix/velocity-curve.js'
+import { PAD_DEGREE_MAX, PAD_DEGREE_MIN } from './perform/scale.js'
 import { PARAM_GROUP_IDS, ROLL_MODES, ROLL_SEED_MAX } from './randomize.js'
 
 /**
@@ -44,6 +46,21 @@ const source = z
   .refine((value) => value !== ARP_SOURCE, {
     message: `source '${ARP_SOURCE}' is reserved for the arp's own step voices`,
   })
+/**
+ * The pedal ops (#169: sostenuto and soft beside sustain), each `{ op, on, source? }`. This
+ * is the order the pedals go up when an input is let go (a gone WS client, a crashed window,
+ * a MIDI input): sustain first.
+ */
+export const PEDAL_OPS = ['sustain', 'sostenuto', 'soft'] as const
+export type PedalOp = (typeof PEDAL_OPS)[number]
+
+export function isPedalOp(op: unknown): op is PedalOp {
+  return (PEDAL_OPS as readonly unknown[]).includes(op)
+}
+
+/** A chord pad's octave: MIDI's, C-1 (0) to C9 (120). */
+export const PAD_OCTAVE_MIN = -1
+export const PAD_OCTAVE_MAX = 9
 /** A bare param id — the `engine.param` namespacing is resolved before a command is built. */
 const paramId = z.string().regex(/^[a-z][A-Za-z0-9]*$/)
 const presetName = z.string().trim().min(1).max(MAX_PRESET_NAME)
@@ -132,10 +149,35 @@ export const engineCommandSchema = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('noteOff'), note: midiNote, source }),
   z.strictObject({ op: z.literal('releaseSource'), source }),
   /**
+   * A chord pad (#164): `source` pressed or let go of pad `degree`, which the
+   * rack voices from the active engine's scale and chord settings, its root in
+   * MIDI `octave` (C4 = 60 is octave 4). A press needs the octave and a
+   * velocity; a release needs neither: it lets go of what the press started.
+   */
+  z
+    .strictObject({
+      op: z.literal('pad'),
+      degree: z.int().min(PAD_DEGREE_MIN).max(PAD_DEGREE_MAX),
+      on: z.boolean(),
+      octave: z.int().min(PAD_OCTAVE_MIN).max(PAD_OCTAVE_MAX).optional(),
+      velocity: velocity.optional(),
+      source,
+    })
+    .refine((cmd) => !cmd.on || (cmd.octave !== undefined && cmd.velocity !== undefined), {
+      message: 'a pad press needs an octave and a velocity',
+    }),
+  /**
    * `source`'s pedal (#29): a note-off sustains while any source's pedal is
    * down. Without a source it is the one default pedal.
    */
   z.strictObject({ op: z.literal('sustain'), on: z.boolean(), source: source.optional() }),
+  /**
+   * `source`'s sostenuto (#169, CC66): holds the notes of its source sounding
+   * as it goes down. Without a source it is the default pedal.
+   */
+  z.strictObject({ op: z.literal('sostenuto'), on: z.boolean(), source: source.optional() }),
+  /** `source`'s soft pedal (#169, CC67): its live notes started while down play softer. */
+  z.strictObject({ op: z.literal('soft'), on: z.boolean(), source: source.optional() }),
   /** Normalized wheel position; the engine's `bendRange` turns it into semitones. */
   z.strictObject({ op: z.literal('bend'), value: z.number().min(-1).max(1) }),
   z.strictObject({ op: z.literal('mod'), value: z.number().min(0).max(1) }),
@@ -143,7 +185,8 @@ export const engineCommandSchema = z.discriminatedUnion('op', [
   /**
    * A control change from a MIDI input (#93): it binds the knob waiting to
    * learn, or moves the knob mapped to it (pickup permitting). The wheel
-   * (CC1) and the pedal (CC64) arrive as `mod` and `sustain`, never as this.
+   * (CC1) and the pedals (CC64, CC66, CC67) arrive as `mod`, `sustain`,
+   * `sostenuto` and `soft`, never as this.
    */
   z.strictObject({
     op: z.literal('cc'),
@@ -155,6 +198,15 @@ export const engineCommandSchema = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('learn'), target: learnTargetSchema.nullable() }),
   /** Drop the knob's mapping (#93). */
   z.strictObject({ op: z.literal('unlearn'), target: learnTargetSchema }),
+  /**
+   * The curve a MIDI input's notes play through (#168) and the soft pedal's
+   * depth (#169); each field left out is kept, but one with none is a sender's bug.
+   */
+  z
+    .strictObject({ op: z.literal('velocityCurve'), ...velocityCurvePatchSchema.shape })
+    .refine(({ op: _op, ...patch }) => Object.keys(patch).length > 0, {
+      message: 'a velocity curve patch needs a curve, a fixed velocity or a soft depth',
+    }),
   /** A timed phrase on the active engine; `capture` records it and returns the analysis. */
   z.strictObject({
     op: z.literal('playNotes'),

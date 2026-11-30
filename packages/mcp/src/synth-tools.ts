@@ -259,6 +259,12 @@ const performanceInput = z
       })
       .optional()
       .describe('scale lock, replaced whole: root and either name or mask'),
+    stepWheel: z
+      .boolean()
+      .optional()
+      .describe(
+        'the scale-stepped wheel, only under scale lock: the bend wheel moves each sounding note to its own next scale degrees, up to two either way',
+      ),
     chord: z
       .strictObject({
         shape: z.enum([...CHORD_SHAPES, 'user']).optional(),

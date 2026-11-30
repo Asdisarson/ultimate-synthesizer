@@ -12,6 +12,9 @@ import {
   type ClockSettingsPatch,
   type ClockState,
   type EngineId,
+  isPedalOp,
+  PEDAL_OPS,
+  type PedalOp,
   splitEngineParams,
 } from '@usyn/sc-core/engines'
 import {
@@ -68,8 +71,11 @@ export interface ControlHost {
   on(event: 'event', listener: (event: IpcEvent) => void): unknown
 }
 
-/** The engine ops only the window may send: MIDI learn and the controllers it reads (#93, 75.8). */
-const HARDWARE_ONLY_OPS: ReadonlySet<string> = new Set(['cc', 'learn', 'unlearn'])
+/**
+ * The engine ops only the window may send, the hardware setup's: MIDI learn and the
+ * controllers it reads (#93, 75.8), and the velocity curve MIDI notes play through (#168).
+ */
+const HARDWARE_ONLY_OPS: ReadonlySet<string> = new Set(['cc', 'learn', 'unlearn', 'velocityCurve'])
 
 /**
  * The host events WS clients receive. An allowlist, not a denylist: the 20 Hz
@@ -273,7 +279,7 @@ export class ControlServer {
         const op = (params as { op?: unknown } | null | undefined)?.op
         if (typeof op === 'string' && HARDWARE_ONLY_OPS.has(op)) {
           throw new Error(
-            `engine op '${op}' is the window's alone (MIDI learn is not exposed here)`,
+            `engine op '${op}' is the window's alone (MIDI learn and the velocity curve are not exposed here)`,
           )
         }
         return host.engine(params, 'mcp')
@@ -343,11 +349,12 @@ export class ControlServer {
 
 type ReleaseCommand =
   | { readonly op: 'noteOff'; readonly note: number; readonly source: string }
-  | { readonly op: 'sustain'; readonly on: false; readonly source: string }
+  | { readonly op: 'pad'; readonly degree: number; readonly on: false; readonly source: string }
+  | { readonly op: PedalOp; readonly on: false; readonly source: string }
 
 /**
- * One WS client's keys still held and pedals still down, from the engine
- * commands it sent (#62). A note-on or pedal-down counts from when it is sent
+ * One WS client's keys and chord pads (#164) still held and pedals still down,
+ * from the engine commands it sent (#62). A note-on or pedal-down counts from when it is sent
  * (a close while it runs still lets it go) and is forgotten if the host
  * refuses it; a note-off, pedal-up or releaseSource counts once it succeeded,
  * and allNotesOff forgets everything.
@@ -355,13 +362,19 @@ type ReleaseCommand =
 class PressedByClient {
   /** `note|source` → the key. */
   readonly #keys = new Map<string, { readonly note: number; readonly source: string }>()
-  readonly #pedals = new Set<string>()
+  /** `degree|source` → the pad. */
+  readonly #pads = new Map<string, { readonly degree: number; readonly source: string }>()
+  readonly #pedals: Record<PedalOp, Set<string>> = {
+    sustain: new Set(),
+    sostenuto: new Set(),
+    soft: new Set(),
+  }
 
   /** `params` is about to run: returns what to do once it has (true = it succeeded). */
   sending(params: unknown): (ok: boolean) => void {
     const cmd = engineCommand(params)
     if (cmd === null) return () => {}
-    const { op, note, on, source } = cmd
+    const { op, note, degree, on, source } = cmd
     if (op === 'noteOn' && typeof note === 'number' && typeof source === 'string') {
       const id = `${note}|${source}`
       if (this.#keys.has(id)) return () => {}
@@ -370,39 +383,58 @@ class PressedByClient {
         if (!ok) this.#keys.delete(id)
       }
     }
-    if (op === 'sustain' && on === true && typeof source === 'string') {
-      if (this.#pedals.has(source)) return () => {}
-      this.#pedals.add(source)
+    if (op === 'pad' && on === true && typeof degree === 'number' && typeof source === 'string') {
+      const id = `${degree}|${source}`
+      if (this.#pads.has(id)) return () => {}
+      this.#pads.set(id, { degree, source })
       return (ok) => {
-        if (!ok) this.#pedals.delete(source)
+        if (!ok) this.#pads.delete(id)
+      }
+    }
+    if (isPedalOp(op) && on === true && typeof source === 'string') {
+      const pedals = this.#pedals[op]
+      if (pedals.has(source)) return () => {}
+      pedals.add(source)
+      return (ok) => {
+        if (!ok) pedals.delete(source)
       }
     }
     return (ok) => {
       if (!ok) return
       if (op === 'noteOff' && typeof note === 'number' && typeof source === 'string') {
         this.#keys.delete(`${note}|${source}`)
-      } else if (op === 'sustain' && on === false && typeof source === 'string') {
-        this.#pedals.delete(source)
+      } else if (op === 'pad' && on === false && typeof source === 'string') {
+        this.#pads.delete(`${degree}|${source}`)
+      } else if (isPedalOp(op) && on === false && typeof source === 'string') {
+        this.#pedals[op].delete(source)
       } else if (op === 'releaseSource' && typeof source === 'string') {
         for (const [id, key] of this.#keys) if (key.source === source) this.#keys.delete(id)
-        this.#pedals.delete(source)
+        for (const [id, pad] of this.#pads) if (pad.source === source) this.#pads.delete(id)
+        for (const pedal of PEDAL_OPS) this.#pedals[pedal].delete(source)
       } else if (op === 'allNotesOff') {
         this.#keys.clear()
-        this.#pedals.clear()
+        this.#pads.clear()
+        for (const pedal of PEDAL_OPS) this.#pedals[pedal].clear()
       }
     }
   }
 
-  /** What lets go of it all — note-offs first, then the pedals — and forget it. */
+  /** What lets go of it all — note-offs first, then the pads, then the pedals — and forget it. */
   releases(): ReleaseCommand[] {
     const commands: ReleaseCommand[] = [
       ...[...this.#keys.values()].map(
         ({ note, source }): ReleaseCommand => ({ op: 'noteOff', note, source }),
       ),
-      ...[...this.#pedals].map((source): ReleaseCommand => ({ op: 'sustain', on: false, source })),
+      ...[...this.#pads.values()].map(
+        ({ degree, source }): ReleaseCommand => ({ op: 'pad', degree, on: false, source }),
+      ),
+      ...PEDAL_OPS.flatMap((op) =>
+        [...this.#pedals[op]].map((source): ReleaseCommand => ({ op, on: false, source })),
+      ),
     ]
     this.#keys.clear()
-    this.#pedals.clear()
+    this.#pads.clear()
+    for (const op of PEDAL_OPS) this.#pedals[op].clear()
     return commands
   }
 }
@@ -410,18 +442,19 @@ class PressedByClient {
 /** An engine command's fields, unvalidated (the rack validates it), or null if it is not an object. */
 function engineCommand(
   params: unknown,
-): { op?: unknown; note?: unknown; on?: unknown; source?: unknown } | null {
+): { op?: unknown; note?: unknown; degree?: unknown; on?: unknown; source?: unknown } | null {
   return typeof params === 'object' && params !== null ? params : null
 }
 
 /**
- * A WS client's `sustain` that names no source works the `mcp` pedal (#29):
- * else it would share the default pedal, which a MIDI pedal-up could lift.
- * Anything else goes to the rack as sent; the rack validates it.
+ * A WS client's pedal (`sustain`, and since #169 `sostenuto` and `soft`) that
+ * names no source works the `mcp` pedal (#29): else it would share the
+ * default pedal, which a MIDI pedal-up could lift. Anything else goes to the
+ * rack as sent; the rack validates it.
  */
 function withMcpPedal(params: unknown): unknown {
   if (typeof params !== 'object' || params === null) return params
   const cmd = params as { op?: unknown; source?: unknown }
-  if (cmd.op !== 'sustain' || cmd.source !== undefined) return params
+  if (!isPedalOp(cmd.op) || cmd.source !== undefined) return params
   return { ...cmd, source: 'mcp' }
 }
