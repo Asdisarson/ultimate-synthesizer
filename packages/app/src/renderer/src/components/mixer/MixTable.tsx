@@ -35,6 +35,7 @@ import { selectMix, selectModulation } from '../../state/instrument.js'
 import { EngineGlyph } from '../icons.js'
 import { InsertEditor } from './InsertEditor.js'
 import { LevelFader } from './LevelFader.js'
+import { LimiterLight, LoudestMark } from './LimiterLight.js'
 import { MixerKnob } from './MixerKnob.js'
 import { MixerSelect } from './MixerSelect.js'
 import { SlotChip } from './SlotChip.js'
@@ -126,6 +127,7 @@ function StripRow({
         <span className="mixer-name">
           <EngineGlyph engine={engine} />
           {label}
+          <LoudestMark index={ENGINE_IDS.indexOf(engine)} />
         </span>
         <span className="mixer-chips">
           {mix.inserts[engine].map((insert, slot) => (
@@ -288,7 +290,10 @@ function MasterRow({ mix }: { mix: MixState }) {
   const { master } = mix
   return (
     <div className="mixer-row mixer-master">
-      <span className="mixer-name">Master</span>
+      <span className="mixer-name">
+        Master
+        <LimiterLight />
+      </span>
       <span className="mixer-master-knobs">
         <span className="mixer-caption">EQ</span>
         {MASTER_EQ_FIELDS.map((field) => (

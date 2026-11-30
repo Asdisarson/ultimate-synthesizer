@@ -43,11 +43,18 @@ export interface ChannelMeter {
  */
 export interface MeterFrame extends ChannelMeter {
   readonly strips?: readonly ChannelMeter[]
+  /**
+   * The master's per-channel linear peaks before its limiter (#183): over the
+   * limiter's ceiling, the limiter is working. Absent until the tap reported.
+   */
+  readonly prePeaks?: readonly number[]
 }
 
 /** The master's SendPeakRMS reply and the strips' (their replyID is the strip's meter id). */
 export const METER_ADDRESS = '/usyn/meter'
 export const STRIP_METER_ADDRESS = '/usyn/meter/strip'
+/** The master's tap before its limiter (#183): sent just before the master's own reply, folded into it. */
+export const PRE_LIMITER_METER_ADDRESS = '/usyn/meter/pre'
 /** More strips than a tree has: a forged or stray id past this is dropped. */
 const MAX_STRIP_METERS = 32
 const SILENT_METER: ChannelMeter = { peaks: [], rms: [] }
@@ -174,6 +181,8 @@ export class ScServer extends TypedEmitter<ScServerEvents> {
   #disposed = false
   /** The strips' latest meters by id, folded into the master's next frame (#96). */
   readonly #stripMeters: ChannelMeter[] = []
+  /** The latest peaks before the master's limiter, folded into the master's next frame (#183). */
+  #prePeaks: number[] | null = null
 
   constructor(
     private readonly udp: OscUdpPort,
@@ -183,11 +192,15 @@ export class ScServer extends TypedEmitter<ScServerEvents> {
     this.#notificationListener = (packet, from) => {
       if (isDecodedBundle(packet) || !this.#fromServer(from)) return
       if (packet.address === METER_ADDRESS) {
-        const master = parseMeter(packet)
-        this.emit(
-          'meter',
-          this.#stripMeters.length > 0 ? { ...master, strips: [...this.#stripMeters] } : master,
-        )
+        // One meter event per frame: the strips and the tap before the limiter ride in the master's.
+        const frame: MeterFrame = {
+          ...parseMeter(packet),
+          ...(this.#stripMeters.length > 0 ? { strips: [...this.#stripMeters] } : {}),
+          ...(this.#prePeaks ? { prePeaks: this.#prePeaks } : {}),
+        }
+        this.emit('meter', frame)
+      } else if (packet.address === PRE_LIMITER_METER_ADDRESS) {
+        this.#prePeaks = parseMeter(packet).peaks
       } else if (packet.address === STRIP_METER_ADDRESS) {
         const id = packet.args[1]?.value
         if (typeof id !== 'number' || !Number.isInteger(id) || id < 0 || id >= MAX_STRIP_METERS) {

@@ -37,6 +37,7 @@ export {
   type ResonatorRatios,
   SHAPER_CURVES,
 } from './inserts.js'
+export { LIMITER_CEILING, type LimiterWork, LOUDEST_WITHIN_DB, limiterWork } from './limiter.js'
 export {
   applyMasterPatch,
   DEFAULT_MASTER_SECTION,

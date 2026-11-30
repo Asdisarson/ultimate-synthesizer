@@ -231,6 +231,8 @@ describe('buildBootstrap', () => {
       'BHiShelf.ar(',
       'Compander.ar(',
       'volumeDb.dbamp',
+      // The tap before the limiter (#183), then the limiter, then the master's own meter.
+      "SendPeakRMS.kr(sig, 20, 0.1, '/usyn/meter/pre')",
       'Limiter.ar(sig, 0.99)',
       "SendPeakRMS.kr(sig, 20, 3, '/usyn/meter')",
       'ReplaceOut.ar(0, sig)',

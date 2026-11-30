@@ -295,6 +295,32 @@ export async function driveMixerOff(app, client) {
       JSON.stringify(opened),
     )
 
+    // The limiter light and the clip finder (#183): there, off with SC off, and saying the marking is approximate.
+    const limiter = await app.eval(`(() => {
+      const light = document.querySelector('.mixer-master .limiter-light')
+      const marks = [...document.querySelectorAll('.mixer-strip .loudest-mark')]
+      return {
+        light: light ? { on: light.dataset.on, title: light.title, label: light.getAttribute('aria-label') } : null,
+        marks: marks.map((mark) => mark.dataset.on),
+        // No row's name is cut short by the light or a mark.
+        clipped: [...document.querySelectorAll('.mixer-row .mixer-name')]
+          .filter((name) => name.scrollWidth > name.clientWidth + 1)
+          .map((name) => name.textContent.trim()),
+        border: light ? getComputedStyle(light).borderTopWidth : null,
+      }
+    })()`)
+    check(
+      'the Master row has the limiter light, off with SC off (a bordered pill), its title saying the strip marking is approximate; every strip row has its mark, off; no row name is cut short',
+      limiter?.light?.on === 'false' &&
+        limiter.light.label === 'Limiter idle' &&
+        /approximate/.test(limiter.light.title) &&
+        limiter.marks.length === 7 &&
+        limiter.marks.every((on) => on === 'false') &&
+        limiter.clipped.length === 0 &&
+        limiter.border === '1px',
+      JSON.stringify(limiter),
+    )
+
     // Fit: both tabs at both sizes; the strip list doesn't scroll with nothing open.
     const fits = []
     for (const [width, height] of [

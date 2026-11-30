@@ -2,7 +2,10 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import type { MeterFrame } from '../server/sc-server.js'
 import { ScSession } from '../session.js'
+import { ENGINE_IDS } from './catalog.js'
+import { LIMITER_CEILING, limiterWork } from './mix/limiter.js'
 import { DEFAULT_MASTER_SECTION } from './mix/master.js'
 import { EngineRack, type RackVoice } from './rack.js'
 
@@ -136,6 +139,66 @@ describe('the master section shapes everything heard and recorded (#89, real Sup
     // The meter reads after the whole section: its loudest peak is the recording's.
     expect(loud.meterPeak, 'no /usyn/meter frame arrived during the take').toBeGreaterThan(0)
     expect(Math.abs(20 * Math.log10(loud.meterPeak / loud.analysis.peak))).toBeLessThan(0.5)
+  })
+
+  it('the limiter light and the clip finder (#183): a quiet mix lights nothing; one engine driven into the limiter lights it and marks that strip; still one meter event per frame', async () => {
+    const framesOf = async (name: string) => {
+      const frames: MeterFrame[] = []
+      const onMeter = (frame: MeterFrame) => frames.push(frame)
+      session.on('meter', onMeter)
+      try {
+        await heldTake(name)
+      } finally {
+        session.off('meter', onMeter)
+      }
+      return frames
+    }
+    const engines = ENGINE_IDS.length
+    const preMax = (frames: readonly MeterFrame[]) =>
+      Math.max(0, ...frames.flatMap((frame) => frame.prePeaks ?? []))
+
+    // The meters' peaks fall over a moment (SendPeakRMS's peak lag): let the
+    // take before this one drain from the tap before reading a quiet mix.
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        session.off('meter', onDrained)
+        reject(new Error('the tap before the limiter never fell under the ceiling'))
+      }, 10_000)
+      const onDrained = (frame: MeterFrame) => {
+        if (!frame.prePeaks || Math.max(0, ...frame.prePeaks) >= 0.5) return
+        clearTimeout(timer)
+        session.off('meter', onDrained)
+        resolve()
+      }
+      session.on('meter', onDrained)
+    })
+    const quiet = await framesOf('limiter-quiet')
+    // Every frame carries the tap before the limiter, stereo.
+    expect(quiet.length).toBeGreaterThan(10)
+    expect(quiet.every((frame) => frame.prePeaks?.length === 2)).toBe(true)
+    expect(preMax(quiet)).toBeLessThan(LIMITER_CEILING)
+    expect(quiet.some((frame) => limiterWork(frame, engines).limiting)).toBe(false)
+
+    session.setMasterVolume(6)
+    session.setMasterSection({ lowDb: 15, midDb: 15, highDb: 15, compMakeupDb: 24 })
+    const loud = await framesOf('limiter-loud')
+    const working = loud.filter((frame) => limiterWork(frame, engines).limiting)
+    const heard = `pre ${preMax(loud).toFixed(2)}, post ${Math.max(0, ...loud.flatMap((f) => f.peaks)).toFixed(2)}, ${working.length} of ${loud.length} frames limiting`
+    expect(preMax(loud), heard).toBeGreaterThan(LIMITER_CEILING)
+    expect(working.length, heard).toBeGreaterThan(5)
+    // After the limiter nothing passes the ceiling, while before it the peaks do.
+    expect(Math.max(0, ...loud.flatMap((frame) => frame.peaks)), heard).toBeLessThanOrEqual(
+      LIMITER_CEILING + 1e-3,
+    )
+    // The one engine playing is the strip marked, and no other.
+    const subtractive = ENGINE_IDS.indexOf('subtractive')
+    for (const frame of working) {
+      expect(limiterWork(frame, engines).loudest, heard).toEqual([subtractive])
+    }
+    // One meter event per frame: the tap adds none. 20 Hz over the take's
+    // 1 s plus its start and release; twice that would be a second event each.
+    expect(loud.length, heard).toBeLessThan(40)
+    expect(quiet.length).toBeLessThan(40)
   })
 
   it('survives a CmdPeriod: the rebuilt master node gets the settings back', async () => {

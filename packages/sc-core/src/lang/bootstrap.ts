@@ -1,4 +1,5 @@
 import { ENGINE_IDS } from '../engines/catalog.js'
+import { LIMITER_CEILING } from '../engines/mix/limiter.js'
 import { DEFAULT_MASTER_SECTION } from '../engines/mix/master.js'
 import { DELAY_RETURN, REVERB_RETURN } from '../engines/mix/returns.js'
 import {
@@ -16,7 +17,7 @@ import {
   STRIPS_GROUP,
   stripNodeIds,
 } from '../server/layout.js'
-import { STRIP_METER_ADDRESS } from '../server/sc-server.js'
+import { PRE_LIMITER_METER_ADDRESS, STRIP_METER_ADDRESS } from '../server/sc-server.js'
 import { EVAL_REPLY_STATUS, escapeScString } from './eval-protocol.js'
 
 /**
@@ -441,7 +442,12 @@ s.doWhenBooted({
       sig = sig * volumeDb.dbamp;
       // Speaker/ear protection. Ceiling 0.99 sits below the analyzer's clip
       // threshold, so master-path recordings never report clipped — by design.
-      sig = Limiter.ar(sig, 0.99);
+      // The tap before it (#183): a peak over the ceiling is the limiter working.
+      // Sent before the master's own reply, so Node folds it into that frame.
+      // Its peak falls fast (0.1, not the meters' 3): the light goes out when
+      // the limiting does, not seconds after.
+      SendPeakRMS.kr(sig, 20, 0.1, '${PRE_LIMITER_METER_ADDRESS}');
+      sig = Limiter.ar(sig, ${LIMITER_CEILING});
       SendPeakRMS.kr(sig, 20, 3, '/usyn/meter');
       ReplaceOut.ar(0, sig);
     }).add;

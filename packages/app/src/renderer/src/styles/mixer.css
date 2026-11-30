@@ -628,3 +628,57 @@
     animation: none;
   }
 }
+
+/* ---------- The limiter light and the clip finder (#183) ---------- */
+
+/* Both keep their place while off, so no row moves when they light. They fade
+   out over a few frames: a single 50 ms frame over the ceiling is still seen. */
+.limiter-light {
+  flex: none;
+  margin-left: 8px;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-tertiary);
+  transition:
+    color 0.4s,
+    border-color 0.4s,
+    background 0.4s;
+}
+
+.limiter-light[data-on="true"] {
+  border-color: var(--warn);
+  background: var(--warn-soft);
+  color: var(--warn);
+  transition: none;
+}
+
+/* The mark sits in the row's left padding, out of the name column: a strip's
+   label keeps all its room. */
+.mixer-strip {
+  position: relative;
+}
+
+.loudest-mark {
+  position: absolute;
+  left: 3px;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  margin-top: -3px;
+  border-radius: 50%;
+  background: var(--warn);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.4s;
+}
+
+.loudest-mark[data-on="true"] {
+  opacity: 1;
+  pointer-events: auto;
+  transition: none;
+}
