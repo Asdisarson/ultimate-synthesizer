@@ -160,6 +160,22 @@ describe('mixer params', () => {
     expect(insertParam('lofi', 'sagHz')?.def).toMatchObject({ label: 'Sag rate', unit: 'Hz' })
   })
 
+  it('the envelope filter: Cutoff, Resonance, Sensitivity, Depth in octaves, Attack and Release (#179)', () => {
+    expect(INSERT_LABELS.envfilter).toBe('Envelope filter')
+    expect(INSERT_SHORT.envfilter).toBe('Env flt')
+    expect(insertParam('envfilter', 'cutoffHz')?.def).toMatchObject({ label: 'Cutoff', unit: 'Hz' })
+    expect(insertParam('envfilter', 'sensDb')?.def).toMatchObject({
+      label: 'Sensitivity',
+      unit: 'dB',
+    })
+    expect(insertParam('envfilter', 'depthOct')?.def).toMatchObject({ label: 'Depth', unit: 'oct' })
+    expect(insertParam('envfilter', 'attackMs')?.def).toMatchObject({ label: 'Attack', unit: 's' })
+    expect(insertParam('envfilter', 'releaseMs')?.def).toMatchObject({
+      label: 'Release',
+      unit: 's',
+    })
+  })
+
   it('the width: Width in % up to 200, Mono below in Hz, Haas a time, and a trim (#176)', () => {
     expect(INSERT_LABELS.width).toBe('Width')
     expect(INSERT_SHORT.width).toBe('Width')

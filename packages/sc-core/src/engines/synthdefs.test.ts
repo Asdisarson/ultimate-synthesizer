@@ -461,6 +461,19 @@ describe('insert SynthDefs (#90)', () => {
     expect(body).toMatch(/dry \* \(sagDb\.lag\(0\.05\) \* .*\)\.dbamp/)
   })
 
+  it('the envelope filter: its own detector on the insert’s input, the cutoff up an octave curve, never past 0.45 × the sample rate (#179)', () => {
+    const body = INSERT_BODIES.envfilter
+    // The detector reads the insert's own dry input, the louder channel, with the knobs' attack and release.
+    expect(body).toContain('Amplitude.kr(dry[0].abs.max(dry[1].abs), ')
+    expect(body).toContain('(attackMs * 0.001)')
+    expect(body).toContain('(releaseMs * 0.001)')
+    // Sensitivity scales the level into 0..1; depth is octaves above the resting cutoff.
+    expect(body).toContain('sensDb.lag(0.05).dbamp).clip(0, 1)')
+    expect(body).toContain('cutoffHz.lag(0.05) * (2 ** (env * depthOct.lag(0.05)))')
+    expect(body).toContain('.clip(20, SampleRate.ir * 0.45)')
+    expect(body).toContain('RLPF.ar(dry, freq, 1 - resonance.lag(0.05))')
+  })
+
   it('install code builds every insert alongside the engines, each in its own try', () => {
     const code = buildInstallCode([...engineSynthDefs(), ...defs])
     for (const def of defs) expect(code).toContain(`install.("${def.name}", {`)

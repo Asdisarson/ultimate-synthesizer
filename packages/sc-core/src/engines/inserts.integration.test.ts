@@ -154,15 +154,15 @@ function sideOf(data: WavData): WavData {
   return { ...data, channels: 1, samples }
 }
 
-/** One second (or `seconds`) of the mix with A3 held from the moment it starts. */
-async function heldTake(name: string, seconds = 1) {
+/** One second (or `seconds`) of the mix with A3 held from the moment it starts, at `velocity`. */
+async function heldTake(name: string, seconds = 1, velocity = 40) {
   await probe.sync()
   const source = `inserts-${name}`
   const { path, analysis } = await session.record({
     seconds,
     name,
     onStarted: () => {
-      rack.noteOn(A3, 40, source)
+      rack.noteOn(A3, velocity, source)
     },
   })
   rack.noteOff(A3, source)
@@ -631,6 +631,45 @@ describe('inserts on real SuperCollider (#90)', () => {
     // Under a note the bed is heard: the take is brighter than the note alone.
     expect(centroid(under) / centroid(steady), what).toBeGreaterThan(1.3)
     expect(under.analysis.clipped, what).toBe(false)
+  })
+
+  it('envelope filter: a loud note measures brighter than a soft one through it, more than their dry takes differ, and depth 0 leaves them as far apart as dry (#179)', async () => {
+    const softDry = await heldTake('envfilter-soft-dry', 1, 20)
+    const loudDry = await heldTake('envfilter-loud-dry', 1, 120)
+    rack.setInsert(ENGINE, 0, { type: 'envfilter', params: { resonance: 0.3 } })
+    await insertNodesSettled([insertDefName('envfilter')])
+    const soft = await heldTake('envfilter-soft', 1, 20)
+    const loud = await heldTake('envfilter-loud', 1, 120)
+    rack.setInsert(ENGINE, 0, { params: { depthOct: 0 } })
+    const softFlat = await heldTake('envfilter-soft-flat', 1, 20)
+    const loudFlat = await heldTake('envfilter-loud-flat', 1, 120)
+    const what = [
+      `dry soft ${heard(softDry)}`,
+      `dry loud ${heard(loudDry)}`,
+      `soft ${heard(soft)}`,
+      `loud ${heard(loud)}`,
+      `flat soft ${heard(softFlat)}`,
+      `flat loud ${heard(loudFlat)}`,
+    ].join(' | ')
+    const dryRatio = centroid(loudDry) / centroid(softDry)
+    // The filter opens with the level: the loud note is brighter than the soft
+    // one, by more than the voice's own velocity response.
+    expect(centroid(loud) / centroid(soft), what).toBeGreaterThan(1.5)
+    expect(centroid(loud) / centroid(soft), what).toBeGreaterThan(dryRatio * 1.3)
+    // With no depth the cutoff stays at rest for both: no brighter than dry apart.
+    expect(centroid(loudFlat) / centroid(softFlat), what).toBeLessThan(dryRatio * 1.15)
+    // At rest (200 Hz) both are darker than their dry takes.
+    expect(centroid(softFlat), what).toBeLessThan(centroid(softDry))
+    expect(loud.analysis.clipped, what).toBe(false)
+    // Every sweep knob at its top: 5 kHz × 2⁸ is far past Nyquist, and the
+    // capped cutoff still gives a sound, open and whole.
+    rack.setInsert(ENGINE, 0, { params: { cutoffHz: 5000, depthOct: 8, sensDb: 36 } })
+    const top = await heldTake('envfilter-top', 1, 120)
+    const topHeard = `top ${heard(top)} | ${what}`
+    expect(top.analysis.silent, topHeard).toBe(false)
+    expect(top.analysis.clipped, topHeard).toBe(false)
+    expect(Number.isFinite(top.analysis.rmsDb), topHeard).toBe(true)
+    expect(Math.abs(top.analysis.rmsDb - loudDry.analysis.rmsDb), topHeard).toBeLessThan(3)
   })
 
   it('reorder and bypass under a held note: no gap, no failure, no stray node', async () => {

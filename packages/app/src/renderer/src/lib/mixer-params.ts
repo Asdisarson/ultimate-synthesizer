@@ -85,6 +85,7 @@ export const INSERT_LABELS: Readonly<Record<InsertType, string>> = {
   width: 'Width',
   transient: 'Transient shaper',
   lofi: 'Lo-fi bed',
+  envfilter: 'Envelope filter',
 }
 
 /** The chip's word: short enough for four in a row. */
@@ -103,6 +104,7 @@ export const INSERT_SHORT: Readonly<Record<InsertType, string>> = {
   width: 'Width',
   transient: 'Trans',
   lofi: 'Lo-fi',
+  envfilter: 'Env flt',
 }
 
 /** The waveshaper's curves as the editor words them, in sc-core's `SHAPER_CURVES` order. */
@@ -192,6 +194,14 @@ export const INSERT_PARAM_INFO: Readonly<Record<InsertType, Readonly<Record<stri
     hissHz: hz('Hiss tone'),
     sagDb: db('Sag'),
     sagHz: hz('Sag rate'),
+  },
+  envfilter: {
+    cutoffHz: hz('Cutoff'),
+    resonance: pct('Resonance'),
+    sensDb: db('Sensitivity'),
+    depthOct: { label: 'Depth', unit: 'oct' },
+    attackMs: ms('Attack'),
+    releaseMs: ms('Release'),
   },
 }
 

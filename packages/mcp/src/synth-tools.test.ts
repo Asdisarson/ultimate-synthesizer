@@ -737,6 +737,16 @@ describe('synth_mix lofi (#178)', () => {
   })
 })
 
+describe('synth_mix envfilter (#179)', () => {
+  it('the tool text gives the envelope filter its params', async () => {
+    const { tools } = await client.listTools()
+    const mix = tools.find((t) => t.name === 'synth_mix')?.description ?? ''
+    expect(mix).toMatch(
+      /envfilter \(cutoffHz 50–5000, resonance 0–0.95, sensDb 0–36, depthOct 0–8, attackMs 1–200, releaseMs 10–2000, mix 0–1\)/,
+    )
+  })
+})
+
 describe('synth_mod (#95)', () => {
   const CUTOFF = { kind: 'param', engine: 'subtractive', param: 'cutoff' } as const
 

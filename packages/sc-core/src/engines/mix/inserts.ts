@@ -1,6 +1,7 @@
 /**
  * Inserts (#90): the nine effects of 75.2, the waveshaper (#140), the
- * resonator (#175), the width (#176), the transient shaper (#177) and the lo-fi bed (#178), that go in a channel strip's four slots, any one in any
+ * resonator (#175), the width (#176), the transient shaper (#177), the lo-fi bed (#178) and the envelope filter
+ * (#179), that go in a channel strip's four slots, any one in any
  * slot. Each is its own SynthDef (`usyn-insert-<type>`,
  * engines/defs/inserts.ts) whose controls are these params, under the same
  * names, plus `bus`, `bypass` and `delta`. Ranges and defaults are this ticket's,
@@ -26,6 +27,7 @@ export const INSERT_TYPES = [
   'width',
   'transient',
   'lofi',
+  'envfilter',
 ] as const
 export type InsertType = (typeof INSERT_TYPES)[number]
 
@@ -178,6 +180,17 @@ const PARAMS: Readonly<Record<InsertType, readonly InsertParamSpec[]>> = {
     p('hissHz', 500, 12000, 6000),
     p('sagDb', 0, 12, 2),
     p('sagHz', 0.05, 5, 0.5),
+  ],
+  // A resonant low-pass that opens with the level of the insert's own input:
+  // from `cutoffHz` at rest up `depthOct` octaves at full level. `sensDb` is
+  // the gain into the detector (a voice sits near −20 dB on its bus).
+  envfilter: [
+    p('cutoffHz', 50, 5000, 200),
+    p('resonance', 0, 0.95, 0.6),
+    p('sensDb', 0, 36, 18),
+    p('depthOct', 0, 8, 4),
+    p('attackMs', 1, 200, 10),
+    p('releaseMs', 10, 2000, 200),
   ],
 }
 

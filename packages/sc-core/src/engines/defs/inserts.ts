@@ -1,7 +1,7 @@
 import { type InsertType, RESONATOR_RATIO_SETS, RESONATOR_RATIOS } from '../mix/inserts.js'
 
 /**
- * The inserts' bodies (#90; the waveshaper #140, the resonator #175, the width #176, the transient shaper #177, the lo-fi bed #178), core
+ * The inserts' bodies (#90; the waveshaper #140, the resonator #175, the width #176, the transient shaper #177, the lo-fi bed #178, the envelope filter #179), core
  * UGens only. Each is an sclang function body that reads `dry` (the engine
  * bus, stereo) and the insert's own params as controls of the same name, and returns only the fully wet stereo signal; the
  * shared wrapper (synthdefs.ts `insertSynthDefs`) blends it with `dry` by
@@ -146,4 +146,15 @@ var air = BPF.ar({ WhiteNoise.ar } ! 2, hissHz.lag(0.05).min(SampleRate.ir * 0.4
   * hiss.lag(0.05).squared * 0.1;
 var sag = LFNoise2.kr(sagHz.lag(0.05)).range(-1, 0).clip(-1, 0);
 (dry * (sagDb.lag(0.05) * sag).dbamp) + pops + air`,
+
+  // The envelope filter (#179): its own detector on the insert's input (the
+  // strip's follower listens after the chain), the louder channel, with the
+  // knobs' attack and release. The level times the sensitivity, held to 0..1,
+  // lifts the cutoff along an octave curve, never past 0.45 × the sample rate.
+  // Resonance as the autofilter's: the master limiter holds its peak.
+  envfilter: `var level = Amplitude.kr(dry[0].abs.max(dry[1].abs), (attackMs * 0.001), (releaseMs * 0.001));
+var env = (level * sensDb.lag(0.05).dbamp).clip(0, 1);
+var freq = (cutoffHz.lag(0.05) * (2 ** (env * depthOct.lag(0.05))))
+  .clip(20, SampleRate.ir * 0.45);
+RLPF.ar(dry, freq, 1 - resonance.lag(0.05))`,
 }

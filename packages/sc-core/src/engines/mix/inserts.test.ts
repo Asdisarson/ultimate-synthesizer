@@ -12,7 +12,7 @@ import {
 } from './inserts.js'
 
 describe('insert catalog (#90)', () => {
-  it('has the nine inserts of 75.2 (#90), the waveshaper (#140), the resonator (#175), the width (#176), the transient shaper (#177) and the lo-fi bed (#178), each with its own def', () => {
+  it('has the nine inserts of 75.2 (#90), the waveshaper (#140), the resonator (#175), the width (#176), the transient shaper (#177), the lo-fi bed (#178) and the envelope filter (#179), each with its own def', () => {
     expect(INSERT_TYPES).toEqual([
       'drive',
       'eq',
@@ -28,8 +28,9 @@ describe('insert catalog (#90)', () => {
       'width',
       'transient',
       'lofi',
+      'envfilter',
     ])
-    expect(new Set(INSERT_TYPES.map(insertDefName)).size).toBe(14)
+    expect(new Set(INSERT_TYPES.map(insertDefName)).size).toBe(15)
     expect(insertDefName('drive')).toBe('usyn-insert-drive')
   })
 
@@ -71,6 +72,7 @@ describe('insert catalog (#90)', () => {
       width: 1,
       transient: 1,
       lofi: 1,
+      envfilter: 1,
     })
     // The same array each call: the specs are built once.
     expect(insertParamSpecs('drive')).toBe(insertParamSpecs('drive'))
@@ -213,5 +215,21 @@ describe('insert patches (#90)', () => {
       expect(specs.find((spec) => spec.id === id)?.min, id).toBe(0)
     }
     expect(specs.find((spec) => spec.id === 'hissHz')).toMatchObject({ min: 500, max: 12000 })
+  })
+
+  it('the envelope filter: a resting cutoff and resonance, and the sweep by sensitivity, depth in octaves, attack and release (#179)', () => {
+    const specs = insertParamSpecs('envfilter')
+    expect(specs.map((spec) => spec.id)).toEqual([
+      'cutoffHz',
+      'resonance',
+      'sensDb',
+      'depthOct',
+      'attackMs',
+      'releaseMs',
+      'mix',
+    ])
+    expect(specs.find((spec) => spec.id === 'depthOct')).toMatchObject({ min: 0, max: 8 })
+    expect(specs.find((spec) => spec.id === 'resonance')).toMatchObject({ min: 0, max: 0.95 })
+    expect(specs.find((spec) => spec.id === 'sensDb')?.min).toBe(0)
   })
 })
