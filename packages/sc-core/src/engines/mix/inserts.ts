@@ -1,6 +1,6 @@
 /**
  * Inserts (#90): the nine effects of 75.2, the waveshaper (#140), the
- * resonator (#175) and the width (#176), that go in a channel strip's four slots, any one in any
+ * resonator (#175), the width (#176) and the transient shaper (#177), that go in a channel strip's four slots, any one in any
  * slot. Each is its own SynthDef (`usyn-insert-<type>`,
  * engines/defs/inserts.ts) whose controls are these params, under the same
  * names, plus `bus`, `bypass` and `delta`. Ranges and defaults are this ticket's,
@@ -24,6 +24,7 @@ export const INSERT_TYPES = [
   'shaper',
   'resonator',
   'width',
+  'transient',
 ] as const
 export type InsertType = (typeof INSERT_TYPES)[number]
 
@@ -157,6 +158,14 @@ const PARAMS: Readonly<Record<InsertType, readonly InsertParamSpec[]>> = {
     p('width', 0, 2, 1),
     p('monoHz', 20, 1000, 20),
     p('haasMs', 0, 25, 0),
+    p('outDb', -24, 6, 0),
+  ],
+  // The gain while a note starts (`attackDb`) and after (`sustainDb`);
+  // `detectMs` is how long a start counts as one. Neutral at its defaults.
+  transient: [
+    p('attackDb', -18, 18, 0),
+    p('sustainDb', -18, 18, 0),
+    p('detectMs', 5, 100, 20),
     p('outDb', -24, 6, 0),
   ],
 }

@@ -12,7 +12,7 @@ import {
 } from './inserts.js'
 
 describe('insert catalog (#90)', () => {
-  it('has the nine inserts of 75.2, the waveshaper (#140), the resonator (#175) and the width (#176), each with its own def', () => {
+  it('has the nine inserts of 75.2 (#90), the waveshaper (#140), the resonator (#175), the width (#176) and the transient shaper (#177), each with its own def', () => {
     expect(INSERT_TYPES).toEqual([
       'drive',
       'eq',
@@ -26,8 +26,9 @@ describe('insert catalog (#90)', () => {
       'shaper',
       'resonator',
       'width',
+      'transient',
     ])
-    expect(new Set(INSERT_TYPES.map(insertDefName)).size).toBe(12)
+    expect(new Set(INSERT_TYPES.map(insertDefName)).size).toBe(13)
     expect(insertDefName('drive')).toBe('usyn-insert-drive')
   })
 
@@ -67,6 +68,7 @@ describe('insert catalog (#90)', () => {
       shaper: 1,
       resonator: 1,
       width: 1,
+      transient: 1,
     })
     // The same array each call: the specs are built once.
     expect(insertParamSpecs('drive')).toBe(insertParamSpecs('drive'))
@@ -176,5 +178,21 @@ describe('insert patches (#90)', () => {
     })
     expect(specs.find((spec) => spec.id === 'outDb')).toMatchObject({ default: 0 })
     expect(specs.some((spec) => spec.choices)).toBe(false)
+  })
+
+  it('the transient shaper: attack and sustain in dB either way, a detection time, and a trim; neutral at its defaults (#177)', () => {
+    const specs = insertParamSpecs('transient')
+    expect(specs.map((spec) => spec.id)).toEqual([
+      'attackDb',
+      'sustainDb',
+      'detectMs',
+      'outDb',
+      'mix',
+    ])
+    for (const id of ['attackDb', 'sustainDb']) {
+      expect(specs.find((spec) => spec.id === id)).toMatchObject({ min: -18, max: 18, default: 0 })
+    }
+    expect(specs.find((spec) => spec.id === 'detectMs')).toMatchObject({ min: 5, max: 100 })
+    expect(specs.find((spec) => spec.id === 'outDb')).toMatchObject({ default: 0 })
   })
 })

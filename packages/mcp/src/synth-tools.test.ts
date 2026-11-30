@@ -717,6 +717,16 @@ describe('synth_mix width (#176)', () => {
   })
 })
 
+describe('synth_mix transient (#177)', () => {
+  it('the tool text gives the transient shaper its params', async () => {
+    const { tools } = await client.listTools()
+    const mix = tools.find((t) => t.name === 'synth_mix')?.description ?? ''
+    expect(mix).toMatch(
+      /transient \(attackDb -18–18, sustainDb -18–18, detectMs 5–100, outDb -24–6, mix 0–1\)/,
+    )
+  })
+})
+
 describe('synth_mod (#95)', () => {
   const CUTOFF = { kind: 'param', engine: 'subtractive', param: 'cutoff' } as const
 

@@ -432,6 +432,22 @@ describe('insert SynthDefs (#90)', () => {
     expect(body).toContain('outDb.lag(0.05).dbamp')
   })
 
+  it('the transient shaper: a fast envelope minus a slow one, as a share of the fast, blends the attack and sustain gains; the gain is smoothed (#177)', () => {
+    const body = INSERT_BODIES.transient
+    // One detector for both channels: the image never shifts.
+    expect(body).toContain('dry[0].abs.max(dry[1].abs)')
+    // The fast envelope's fall is fixed, long against a low note's period: little ripple.
+    expect(body).toContain('var fast = Amplitude.ar(level, 0.001, 0.1)')
+    // The slow envelope is the fast one lagged: on a held tone the two meet, and the tail keeps its level.
+    expect(body).toContain('var slow = Lag.ar(fast, time * 3)')
+    // Level-independent: the difference over the fast envelope, 0 in a steady tail.
+    // With a dead zone: the ripple left on a held tone reads as no onset.
+    expect(body).toContain('((((fast - slow) / fast.max(0.00001)) - 0.1) / 0.9).clip(0, 1)')
+    expect(body).toContain('(attackDb.lag(0.05) * onset) + (sustainDb.lag(0.05) * (1 - onset))')
+    expect(body).toMatch(/Lag\.ar\(.*, 0\.002\)\.dbamp/)
+    expect(body).toContain('outDb.lag(0.05).dbamp')
+  })
+
   it('install code builds every insert alongside the engines, each in its own try', () => {
     const code = buildInstallCode([...engineSynthDefs(), ...defs])
     for (const def of defs) expect(code).toContain(`install.("${def.name}", {`)

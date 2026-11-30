@@ -137,6 +137,19 @@ describe('mixer params', () => {
     expect(decay?.def).toMatchObject({ unit: 's', curve: 'exp' })
   })
 
+  it('the transient shaper: Attack and Sustain in dB, Detect a time, and a trim (#177)', () => {
+    expect(INSERT_LABELS.transient).toBe('Transient shaper')
+    expect(INSERT_SHORT.transient).toBe('Trans')
+    expect(insertParam('transient', 'attackDb')?.def).toMatchObject({ label: 'Attack', unit: 'dB' })
+    expect(insertParam('transient', 'sustainDb')?.def).toMatchObject({
+      label: 'Sustain',
+      unit: 'dB',
+    })
+    const detect = insertParam('transient', 'detectMs')
+    expect(detect?.def).toMatchObject({ label: 'Detect', unit: 's', curve: 'exp' })
+    expect(detect?.scale).toBe(1000)
+  })
+
   it('the width: Width in % up to 200, Mono below in Hz, Haas a time, and a trim (#176)', () => {
     expect(INSERT_LABELS.width).toBe('Width')
     expect(INSERT_SHORT.width).toBe('Width')

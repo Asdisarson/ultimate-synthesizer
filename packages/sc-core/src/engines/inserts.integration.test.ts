@@ -492,6 +492,77 @@ describe('inserts on real SuperCollider (#90)', () => {
     expect(haas.analysis.clipped, what).toBe(false)
   })
 
+  it('transient: the first milliseconds rise and fall with the attack knob, the tail stays where it was, and the extremes never click (#177)', async () => {
+    // A sharp start (2 ms) into the default sustain: a start to shape, a tail to compare.
+    rack.setParams({ attack: 0.002 })
+    try {
+      rack.setInsert(ENGINE, 0, { type: 'transient' })
+      await insertNodesSettled([insertDefName('transient')])
+      const takes: Record<string, Take> = {}
+      for (const attackDb of [0, 12, -12, 18, -18]) {
+        rack.setInsert(ENGINE, 0, { params: { attackDb } })
+        takes[attackDb] = await heldTake(`transient-${attackDb}`)
+      }
+      // The start: the first 15 ms from the first sample above −60 dB. The tail: 0.4 s later, 0.3 s long.
+      const shape = (take: Take) => {
+        const mono = mixdown(take.wav)
+        const rate = take.wav.sampleRate
+        const first = mono.findIndex((sample) => Math.abs(sample) > 0.001)
+        const db = (from: number, to: number) => {
+          let sum = 0
+          for (let i = from; i < to; i++) sum += (mono[i] ?? 0) ** 2
+          return 10 * Math.log10(sum / (to - from) + 1e-12)
+        }
+        // The largest step between two samples, against the take's peak: a click is a step near the peak.
+        let step = 0
+        let peak = 0
+        for (let i = 1; i < mono.length; i++) {
+          step = Math.max(step, Math.abs((mono[i] ?? 0) - (mono[i - 1] ?? 0)))
+          peak = Math.max(peak, Math.abs(mono[i] ?? 0))
+        }
+        return {
+          start: db(first, first + Math.round(0.015 * rate)),
+          tail: db(first + Math.round(0.4 * rate), first + Math.round(0.7 * rate)),
+          step: step / peak,
+        }
+      }
+      const shapes = Object.fromEntries(
+        Object.entries(takes).map(([attackDb, take]) => [attackDb, shape(take)]),
+      )
+      const at = (attackDb: number) => shapes[attackDb] ?? { start: NaN, tail: NaN, step: NaN }
+      const what = Object.entries(shapes)
+        .map(
+          ([attackDb, s]) =>
+            `${attackDb} dB: start ${s.start.toFixed(1)} tail ${s.tail.toFixed(1)} step ${s.step.toFixed(2)}`,
+        )
+        .join(' | ')
+      // The start follows the knob, both ways, and further at the extremes.
+      expect(at(12).start - at(0).start, what).toBeGreaterThan(4)
+      expect(at(0).start - at(-12).start, what).toBeGreaterThan(4)
+      expect(at(18).start, what).toBeGreaterThan(at(12).start + 1)
+      expect(at(-18).start, what).toBeLessThan(at(-12).start - 1)
+      // The tail does not: within 1 dB of the unshaped take's.
+      for (const attackDb of [12, -12, 18, -18]) {
+        expect(Math.abs(at(attackDb).tail - at(0).tail), `${attackDb}: ${what}`).toBeLessThan(1)
+      }
+      // The shortest detection time is the hardest on the tail (the envelopes ripple most against it).
+      rack.setInsert(ENGINE, 0, { params: { attackDb: 18, detectMs: 5 } })
+      const short = shape(await heldTake('transient-18-short'))
+      expect(
+        Math.abs(short.tail - at(0).tail),
+        `detect 5 ms: tail ${short.tail.toFixed(1)} | ${what}`,
+      ).toBeLessThan(1)
+      expect(short.start, what).toBeGreaterThan(at(0).start + 1)
+      // No click: the shaped takes step no more, against their peak, than the unshaped one does (a margin for the sharper start).
+      for (const attackDb of [18, -18]) {
+        expect(at(attackDb).step, `${attackDb}: ${what}`).toBeLessThan(at(0).step * 2 + 0.05)
+        expect(takes[attackDb]?.analysis.clipped, `${attackDb}: ${what}`).toBe(false)
+      }
+    } finally {
+      rack.setParams({ attack: 0.01 })
+    }
+  })
+
   it('reorder and bypass under a held note: no gap, no failure, no stray node', async () => {
     const failures: string[] = []
     const onPost = (line: string) => {

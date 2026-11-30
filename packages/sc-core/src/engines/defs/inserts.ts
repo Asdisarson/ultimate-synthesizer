@@ -1,7 +1,7 @@
 import { type InsertType, RESONATOR_RATIO_SETS, RESONATOR_RATIOS } from '../mix/inserts.js'
 
 /**
- * The inserts' bodies (#90; the waveshaper #140, the resonator #175, the width #176), core
+ * The inserts' bodies (#90; the waveshaper #140, the resonator #175, the width #176, the transient shaper #177), core
  * UGens only. Each is an sclang function body that reads `dry` (the engine
  * bus, stereo) and the insert's own params as controls of the same name, and returns only the fully wet stereo signal; the
  * shared wrapper (synthdefs.ts `insertSynthDefs`) blends it with `dry` by
@@ -111,4 +111,27 @@ var mid = (dry[0] + right) * 0.5;
 var side = (dry[0] - right) * 0.5;
 var wide = (side - LPF.ar(side, monoHz.lag(0.05).min(SampleRate.ir * 0.45))) * width.lag(0.05);
 [mid + wide, mid - wide] * outDb.lag(0.05).dbamp`,
+
+  // The transient shaper (#177): a fast envelope (1 ms) of the louder channel,
+  // one detector for both so the image stays put, and a slow one that is the
+  // fast one lagged (a lag of three times the detection time is nine tenths
+  // of the way there after one). Their difference as a share of the
+  // fast one is 1 as a note starts and 0 once the slow one has caught up,
+  // whatever the level: it blends the attack gain into the sustain gain, in
+  // dB. The slow one is the fast one smoothed, not a second detector (two
+  // detectors settle at different levels on a held tone, and the tail would
+  // take some of the attack gain); in a falling tail it sits above and the
+  // share is clipped to 0. The fast envelope falls over 100 ms whatever the
+  // detection time, and the first tenth of the share counts as none: between
+  // a low note's peaks the fast one sags a little, and without both a held
+  // tone would take some of the attack gain. The gain is smoothed 2 ms and
+  // has no lookahead: a sound that starts at full level passes its first
+  // millisecond at the sustain gain.
+  transient: `var level = dry[0].abs.max(dry[1].abs);
+var time = (detectMs * 0.001).lag(0.05);
+var fast = Amplitude.ar(level, 0.001, 0.1);
+var slow = Lag.ar(fast, time * 3);
+var onset = ((((fast - slow) / fast.max(0.00001)) - 0.1) / 0.9).clip(0, 1);
+var gainDb = (attackDb.lag(0.05) * onset) + (sustainDb.lag(0.05) * (1 - onset));
+dry * Lag.ar(gainDb, 0.002).dbamp * outDb.lag(0.05).dbamp`,
 }
