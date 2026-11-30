@@ -685,6 +685,42 @@
   font-weight: var(--weight-semibold);
 }
 
+/* The Octave caption shares its line with the Hold tag (#165): the line has room
+   to spare, and the velocity line has none (no new row, no wider column). */
+.kb-caption-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1);
+}
+
+/* No taller than the caption's line, so the strip keeps its height. */
+.kb-hold {
+  display: inline-flex;
+  align-items: center;
+  height: 15px;
+  padding: 0 5px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xs);
+  background: var(--surface-3);
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-weight: var(--weight-semibold);
+  line-height: 1;
+  cursor: default;
+}
+
+.kb-hold:hover {
+  background: var(--surface-4);
+  color: var(--text-primary);
+}
+
+.kb-hold[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
 .stepper {
   display: inline-flex;
   align-items: stretch;

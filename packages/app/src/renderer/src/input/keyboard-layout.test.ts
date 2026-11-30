@@ -12,8 +12,15 @@ describe('readLayout', () => {
     expect(layout).toEqual({ KeyA: 'q', Semicolon: 'm', KeyZ: 'w' })
   })
 
-  it('reads the 17 playing keys, Z / X and C / V', () => {
-    expect(LAYOUT_CODES).toHaveLength(21)
+  it('reads the Hold and tap tempo keys too, so the Hold tag names what the user’s own keys type (#165)', async () => {
+    const layout = await readLayout(keyboard({ Backslash: '+', Backquote: '°' }))
+    expect(layout).toEqual({ Backslash: '+', Backquote: '°' })
+  })
+
+  it('reads the 17 playing keys, Z / X, C / V, backslash and backquote', () => {
+    expect(LAYOUT_CODES).toHaveLength(23)
+    expect(LAYOUT_CODES).toContain('Backslash')
+    expect(LAYOUT_CODES).toContain('Backquote')
     expect(LAYOUT_CODES).toContain('Semicolon')
     expect(LAYOUT_CODES).toContain('KeyZ')
     expect(LAYOUT_CODES).toContain('KeyX')

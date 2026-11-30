@@ -8,13 +8,18 @@
  */
 import { TYPING_KEYS } from './qwerty.js'
 
-/** The codes the strip labels: the 17 playing keys, then Z / X (octave) and C / V (velocity, #163). */
+/**
+ * The codes the strip labels: the 17 playing keys, then Z / X (octave), C / V (velocity,
+ * #163), and backslash / backquote (Hold and tap tempo, #165: the Hold tag's tooltip).
+ */
 export const LAYOUT_CODES: readonly string[] = [
   ...TYPING_KEYS.map(({ code }) => code),
   'KeyZ',
   'KeyX',
   'KeyC',
   'KeyV',
+  'Backslash',
+  'Backquote',
 ]
 
 /** What the layout types for each code in LAYOUT_CODES — a plain object, so it shares by value. */

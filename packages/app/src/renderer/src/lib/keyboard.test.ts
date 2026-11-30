@@ -4,6 +4,7 @@ import {
   edgeNotes,
   isBlackKey,
   keyLabel,
+  keyState,
   litNotes,
   pianoKeys,
   scaleKeyMark,
@@ -218,5 +219,27 @@ describe('scaleKeyMark (48.8)', () => {
     expect(scaleKeyMark(60, scale)).toEqual({ inScale: false, root: true })
     expect(scaleKeyMark(62, scale)).toEqual({ inScale: true, root: false })
     expect(rootsOf(scale)).toEqual([36, 48, 60, 72, 84, 96])
+  })
+})
+
+describe('keyState (#165)', () => {
+  const lit = { held: [60, 62], sustained: [64] }
+  it('a note Hold keeps shows its own state, over held and sustained', () => {
+    expect(keyState(60, lit, [60, 64])).toBe('hold')
+    expect(keyState(64, lit, [60, 64])).toBe('hold')
+  })
+
+  it('otherwise held, then sustained, then unlit', () => {
+    expect(keyState(62, lit, [60])).toBe('held')
+    expect(keyState(64, lit, [])).toBe('sustained')
+    expect(keyState(65, lit, [])).toBeUndefined()
+  })
+})
+
+describe('keyLabel for Hold and tap (#165)', () => {
+  it('names backslash and backquote on US without a layout, and follows a layout', () => {
+    expect(keyLabel('Backslash', null)).toBe('\\')
+    expect(keyLabel('Backquote', null)).toBe('`')
+    expect(keyLabel('Backslash', { Backslash: "'" })).toBe("'")
   })
 })

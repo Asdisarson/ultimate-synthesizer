@@ -13,11 +13,16 @@ import { useMusicalTyping } from './input/use-musical-typing.js'
 import { useWebMidi } from './input/use-web-midi.js'
 import {
   flushMidiWheels,
+  forgetHold,
+  holdReset,
+  holdStore,
   inputActions,
   midiSinks,
   readTypingOctave,
   readTypingVelocity,
+  showHoldNotes,
   showTypingHeld,
+  tapTempo,
   useInput,
   useInstrument,
   useView,
@@ -28,6 +33,14 @@ import { selectActiveEngine, selectApp } from './state/instrument.js'
 import { selectMixerOpen } from './state/view.js'
 import { useRenderCount } from './use-render-count.js'
 import { usyn } from './usyn-client.js'
+
+/** Backslash's Hold and backquote's tap (#165): stores for the app's lifetime. */
+const HOLD_AND_TAP = {
+  hold: holdStore,
+  holdReset,
+  onHoldNotes: showHoldNotes,
+  onTap: tapTempo,
+}
 
 /**
  * The instrument-first shell (D1): header, engine rail, engine panel,
@@ -77,6 +90,7 @@ export function App() {
     readTypingVelocity,
     inputActions.setVelocity,
     flushMidiWheels,
+    HOLD_AND_TAP,
   )
   // A MIDI controller plays the same engine (#29); its state lives in the MIDI stores.
   useWebMidi(midiSinks)
@@ -112,7 +126,11 @@ export function App() {
         codeButton={codeButton}
         settings={settings}
         onToggleBoot={() => void toggleBoot()}
-        onPanic={() => void usyn.stopAll()}
+        onPanic={() => {
+          // Panic ends every voice in main: Hold's kept notes go with them, and Hold stays on.
+          forgetHold()
+          void usyn.stopAll()
+        }}
         onVolume={(db) => void usyn.setVolume(db)}
         onToggleCode={() => (codeOpen ? closeCode() : setCodeOpen(true))}
         onAutoBoot={(on) => void inputActions.setAutoBoot(on)}

@@ -1,5 +1,6 @@
 import type { EngineCommandInput } from '@usyn/sc-core/engines'
 import { describe, expect, it } from 'vitest'
+import { createStore } from '../state/store.js'
 import { attachMusicalTyping } from './use-musical-typing.js'
 
 /**
@@ -59,11 +60,21 @@ function setup(startOctave = 4) {
   const focusStarts: unknown[] = []
   /** How many commands had gone out at each flush of MIDI's waiting wheel values. */
   const flushedAt: number[] = []
+  /** Hold (#165): the window's switch, which the strip's tag also flips. */
+  const hold = createStore(false)
+  /** Every set of notes Hold keeps the strip was told about, in order. */
+  const holding: (readonly number[])[] = []
+  const taps = { count: 0 }
   const attach = () =>
     attachMusicalTyping(target, {
       send: (cmd) => sent.push(cmd),
       beforeWheel: () => flushedAt.push(sent.length),
       onHeld: (notes) => lit.push(notes),
+      hold,
+      onHoldNotes: (notes) => holding.push(notes),
+      onTap: () => {
+        taps.count += 1
+      },
       getOctave: () => state.octave,
       setOctave: (octave) => {
         state.octave = octave
@@ -92,12 +103,18 @@ function setup(startOctave = 4) {
   const fire = (type: string) => target.dispatchEvent(new Event(type))
   /** What the strip shows lit now: the last set reported ([] before any). */
   const litNow = () => lit.at(-1) ?? []
+  /** What the strip shows as kept by Hold now ([] before any report). */
+  const holdingNow = () => holding.at(-1) ?? []
   return {
     target,
     sent,
     state,
     lit,
     litNow,
+    hold,
+    holding,
+    holdingNow,
+    taps,
     focusMoves,
     focusStarts,
     flushedAt,
@@ -1184,5 +1201,425 @@ describe('attachMusicalTyping: chord pads on Shift + 1 to 8 (#164)', () => {
     up('Digit1', SHIFT)
     up('KeyA')
     expect(sent).toStrictEqual([padOn(1), on(60), padOff(1), off(60)])
+  })
+})
+
+const BACKSLASH = { key: '\\' }
+const BACKQUOTE = { key: '`' }
+
+describe('attachMusicalTyping: Hold on backslash (#165)', () => {
+  it('backslash toggles Hold, and the page never sees it; its key-up does nothing', () => {
+    const { hold, sent, down, up } = setup()
+    const first = down('Backslash', BACKSLASH)
+    up('Backslash', BACKSLASH)
+    expect(hold.getState()).toBe(true)
+    expect(first.defaultPrevented).toBe(true)
+    down('Backslash', BACKSLASH)
+    up('Backslash', BACKSLASH)
+    expect(hold.getState()).toBe(false)
+    expect(sent).toStrictEqual([])
+  })
+
+  it('ignores key repeat: a held backslash toggles once, its repeats kept from the page', () => {
+    const { hold, down } = setup()
+    down('Backslash', BACKSLASH)
+    const repeat = down('Backslash', { ...BACKSLASH, repeat: true })
+    expect(hold.getState()).toBe(true)
+    expect(repeat.defaultPrevented).toBe(true)
+  })
+
+  it.each([
+    ['Shift', { shiftKey: true, key: '|' }],
+    ['Ctrl', { ctrlKey: true }],
+    ['Option', { altKey: true, key: '«' }],
+    ['⌘', { metaKey: true }],
+  ])('%s+backslash leaves Hold', (_name, init) => {
+    const { hold, down } = setup()
+    down('Backslash', { ...BACKSLASH, ...init })
+    expect(hold.getState()).toBe(false)
+  })
+
+  it('only Backslash toggles it: IntlBackslash does not', () => {
+    const { hold, down } = setup()
+    down('IntlBackslash', { key: '§' })
+    expect(hold.getState()).toBe(false)
+  })
+
+  it('types into a text field or a typing zone, leaving Hold', () => {
+    const { hold, down } = setup()
+    const typed = [
+      down('Backslash', { ...BACKSLASH, target: element('INPUT', { type: 'text' }) }),
+      down('Backslash', { ...BACKSLASH, target: element('DIV', { zone: true }) }),
+    ]
+    expect(hold.getState()).toBe(false)
+    expect(typed.some((event) => event.defaultPrevented)).toBe(false)
+  })
+
+  it('toggles with focus on a select, the key kept from its type-ahead', () => {
+    const { hold, down } = setup()
+    const event = down('Backslash', { ...BACKSLASH, target: element('SELECT') })
+    expect(hold.getState()).toBe(true)
+    expect(event.defaultPrevented).toBe(true)
+  })
+
+  it('in Hold a key’s press starts its note and its key-up sends nothing; the strip shows it kept', () => {
+    const { sent, down, up, litNow, holdingNow } = setup()
+    down('Backslash', BACKSLASH)
+    const press = down('KeyA')
+    up('KeyA')
+    expect(press.defaultPrevented).toBe(true)
+    expect(sent).toStrictEqual([on(60)])
+    expect(holdingNow()).toStrictEqual([60])
+    expect(litNow()).toStrictEqual([])
+  })
+
+  it('a second press of the key releases its note and starts nothing', () => {
+    const { sent, down, up, holdingNow } = setup()
+    down('Backslash', BACKSLASH)
+    down('KeyA')
+    up('KeyA')
+    down('KeyA')
+    up('KeyA')
+    expect(sent).toStrictEqual([on(60), off(60)])
+    expect(holdingNow()).toStrictEqual([])
+  })
+
+  it('a chord stays with every key up, and a second press ends that one note only', () => {
+    const { sent, down, up, holdingNow } = setup()
+    down('Backslash', BACKSLASH)
+    for (const code of ['KeyA', 'KeyD', 'KeyG']) {
+      down(code)
+      up(code)
+    }
+    expect(holdingNow()).toStrictEqual([60, 64, 67])
+    down('KeyD')
+    up('KeyD')
+    expect(sent).toStrictEqual([on(60), on(64), on(67), off(64)])
+    expect(holdingNow()).toStrictEqual([60, 67])
+  })
+
+  it('identity is the key: after an octave change the same key ends the note its own press started, and starts nothing', () => {
+    const { sent, down, up, holdingNow } = setup()
+    down('Backslash', BACKSLASH)
+    down('KeyA')
+    up('KeyA')
+    down('KeyX')
+    up('KeyX')
+    down('KeyA')
+    up('KeyA')
+    expect(sent).toStrictEqual([on(60), off(60)])
+    expect(holdingNow()).toStrictEqual([])
+  })
+
+  it('another key at a kept note’s pitch never ends it: it keeps the pitch too, and only the last key to let go ends it', () => {
+    const { sent, down, up, holdingNow } = setup()
+    down('Backslash', BACKSLASH)
+    // K at octave 4 is 72; A at octave 5 is 72 too.
+    down('KeyK')
+    up('KeyK')
+    down('KeyX')
+    up('KeyX')
+    down('KeyA')
+    up('KeyA')
+    expect(sent).toStrictEqual([on(72), on(72)])
+    expect(holdingNow()).toStrictEqual([72])
+    // A's second press: K still keeps 72, so nothing ends.
+    down('KeyA')
+    up('KeyA')
+    expect(sent).toStrictEqual([on(72), on(72)])
+    expect(holdingNow()).toStrictEqual([72])
+    // K's second press, at another octave now: it ends the 72 its own press started.
+    down('KeyK')
+    up('KeyK')
+    expect(sent).toStrictEqual([on(72), on(72), off(72)])
+    expect(holdingNow()).toStrictEqual([])
+  })
+
+  it('Hold going off ends a pitch two keys keep once', () => {
+    const { hold, sent, down, up } = setup()
+    hold.set(true)
+    down('KeyK')
+    up('KeyK')
+    down('KeyX')
+    up('KeyX')
+    down('KeyA')
+    up('KeyA')
+    hold.set(false)
+    expect(sent).toStrictEqual([on(72), on(72), off(72)])
+  })
+
+  it('the repeats of a key pressed in Hold send nothing and are kept from the page, even in a text field', () => {
+    const { sent, down } = setup()
+    down('Backslash', BACKSLASH)
+    down('KeyA')
+    const repeats = [
+      down('KeyA', { repeat: true }),
+      down('KeyA', { repeat: true, target: element('TEXTAREA') }),
+    ]
+    expect(sent).toStrictEqual([on(60)])
+    expect(repeats.every((event) => event.defaultPrevented)).toBe(true)
+  })
+
+  it('keys already down when Hold goes on stay ordinary presses: their key-up releases them', () => {
+    const { sent, down, up, holdingNow } = setup()
+    down('KeyA')
+    down('Backslash', BACKSLASH)
+    up('KeyA')
+    expect(sent).toStrictEqual([on(60), off(60)])
+    expect(holdingNow()).toStrictEqual([])
+  })
+
+  it('an ordinary key’s key-up at a held note’s pitch never ends it', () => {
+    const { sent, down, up, holdingNow } = setup()
+    down('KeyA')
+    down('Backslash', BACKSLASH)
+    // K at octave 3 is 60, the note A still holds as an ordinary press.
+    down('KeyZ')
+    up('KeyZ')
+    down('KeyK')
+    up('KeyK')
+    up('KeyA')
+    expect(sent).toStrictEqual([on(60), on(60)])
+    expect(holdingNow()).toStrictEqual([60])
+  })
+
+  it('Hold going off releases every held note and pad, and Hold off sends notes as before', () => {
+    const { hold, sent, down, up, holdingNow } = setup()
+    down('Backslash', BACKSLASH)
+    down('KeyA')
+    up('KeyA')
+    down('KeyE')
+    up('KeyE')
+    down('Digit1', SHIFT)
+    up('Digit1', SHIFT)
+    down('Backslash', BACKSLASH)
+    expect(hold.getState()).toBe(false)
+    expect(sent).toStrictEqual([on(60), on(63), padOn(1), off(60), off(63), padOff(1)])
+    expect(holdingNow()).toStrictEqual([])
+    sent.length = 0
+    down('KeyA')
+    up('KeyA')
+    expect(sent).toStrictEqual([on(60), off(60)])
+  })
+
+  it('Hold switched off from the strip’s tag releases the same way', () => {
+    const { hold, sent, down, up, holdingNow } = setup()
+    hold.set(true)
+    down('KeyA')
+    up('KeyA')
+    down('Digit2', SHIFT)
+    up('Digit2', SHIFT)
+    hold.set(false)
+    expect(sent).toStrictEqual([on(60), padOn(2), off(60), padOff(2)])
+    expect(holdingNow()).toStrictEqual([])
+  })
+
+  it('a key pressed in Hold and still down when Hold goes off sends nothing on its key-up, nor after Hold comes back', () => {
+    const { hold, sent, down, up } = setup()
+    hold.set(true)
+    down('KeyA')
+    hold.set(false)
+    hold.set(true)
+    up('KeyA')
+    expect(sent).toStrictEqual([on(60), off(60)])
+  })
+
+  it('Hold going off leaves a note an ordinary key still holds to that key’s key-up', () => {
+    const { sent, down, up } = setup()
+    down('KeyA')
+    down('Backslash', BACKSLASH)
+    down('KeyZ')
+    up('KeyZ')
+    down('KeyK')
+    up('KeyK')
+    down('Backslash', BACKSLASH)
+    expect(sent).toStrictEqual([on(60), on(60)])
+    up('KeyA')
+    expect(sent).toStrictEqual([on(60), on(60), off(60)])
+  })
+
+  it('a chord pad toggles by degree: its key-up sends nothing, a second press lets go, an octave change between them too', () => {
+    const { sent, down, up, holdingNow } = setup()
+    down('Backslash', BACKSLASH)
+    down('Digit1', SHIFT)
+    up('Digit1', SHIFT)
+    down('KeyX')
+    up('KeyX')
+    down('Digit1', SHIFT)
+    up('Digit1', { key: '1' })
+    expect(sent).toStrictEqual([padOn(1), padOff(1)])
+    // The strip lights a pad’s notes from main’s voices, as without Hold.
+    expect(holdingNow()).toStrictEqual([])
+  })
+
+  it('a pad’s repeats in Hold send nothing and are kept from the page', () => {
+    const { sent, down } = setup()
+    down('Backslash', BACKSLASH)
+    down('Digit3', SHIFT)
+    const repeat = down('Digit3', { key: '3', repeat: true })
+    expect(sent).toStrictEqual([padOn(3)])
+    expect(repeat.defaultPrevented).toBe(true)
+  })
+
+  it.each([
+    ['blur', (t: ReturnType<typeof setup>) => t.fire('blur')],
+    [
+      'the page hidden',
+      (t: ReturnType<typeof setup>) => {
+        t.state.hidden = true
+        t.fire('visibilitychange')
+      },
+    ],
+    ['⌘ down', (t: ReturnType<typeof setup>) => t.down('MetaLeft', { key: 'Meta', metaKey: true })],
+  ])(
+    '%s releases what Hold keeps (releaseSource) and clears it; Hold itself stays on',
+    (_name, release) => {
+      const t = setup()
+      t.down('Backslash', BACKSLASH)
+      t.down('KeyA')
+      t.up('KeyA')
+      t.down('Digit5', SHIFT)
+      t.up('Digit5', SHIFT)
+      release(t)
+      expect(t.hold.getState()).toBe(true)
+      expect(t.holdingNow()).toStrictEqual([])
+      // A press now starts its note again: nothing is left kept to end.
+      t.state.hidden = false
+      t.down('KeyA')
+      t.down('Digit5', SHIFT)
+      expect(t.sent).toStrictEqual([on(60), padOn(5), RELEASE_ALL, on(60), padOn(5)])
+    },
+  )
+
+  it('a hold reset (main ended the voices: Panic, SC stopping) forgets what Hold keeps and sends nothing; Hold stays on', () => {
+    const resets = new Set<() => void>()
+    const holdReset = {
+      subscribe(listener: () => void) {
+        resets.add(listener)
+        return () => {
+          resets.delete(listener)
+        }
+      },
+    }
+    const target = new EventTarget()
+    const sent: EngineCommandInput[] = []
+    const holding: (readonly number[])[] = []
+    const hold = createStore(true)
+    const detach = attachMusicalTyping(target, {
+      send: (cmd) => sent.push(cmd),
+      getOctave: () => 4,
+      setOctave: () => {},
+      isHidden: () => false,
+      hold,
+      holdReset,
+      onHoldNotes: (notes) => holding.push(notes),
+    })
+    const press = (code: string, init?: KeyInit) => {
+      target.dispatchEvent(keyEvent('keydown', code, init))
+      target.dispatchEvent(keyEvent('keyup', code, init))
+    }
+    for (const code of ['KeyA', 'KeyD', 'KeyG']) press(code)
+    press('Digit1', SHIFT)
+    sent.length = 0
+    for (const listener of resets) listener()
+    expect(sent).toStrictEqual([])
+    expect(holding.at(-1)).toStrictEqual([])
+    expect(hold.getState()).toBe(true)
+    // The next press starts its note and pad again: nothing is left kept to end.
+    press('KeyA')
+    press('Digit1', SHIFT)
+    expect(sent).toStrictEqual([on(60), padOn(1)])
+    // Hold off now ends only what was kept since.
+    hold.set(false)
+    expect(sent).toStrictEqual([on(60), padOn(1), off(60), padOff(1)])
+    detach()
+    expect(resets.size).toBe(0)
+  })
+
+  it('detach releases what Hold keeps and stops listening to the switch', () => {
+    const t = setup()
+    t.hold.set(true)
+    t.down('KeyA')
+    t.up('KeyA')
+    t.detach()
+    t.hold.set(false)
+    expect(t.sent).toStrictEqual([on(60), RELEASE_ALL])
+    expect(t.holdingNow()).toStrictEqual([])
+  })
+
+  it('a held note under Tab’s pedal: its second press releases it into the pedal, which keeps it until Tab comes up', () => {
+    const { sent, down, up } = setup()
+    down('Backslash', BACKSLASH)
+    down('Tab', { key: 'Tab' })
+    down('KeyA')
+    up('KeyA')
+    down('KeyA')
+    up('KeyA')
+    up('Tab', { key: 'Tab' })
+    expect(sent).toStrictEqual([PEDAL_DOWN, on(60), off(60), PEDAL_UP])
+  })
+
+  it('plays at the typing velocity in Hold', () => {
+    const { sent, state, down } = setup()
+    state.velocity = 60
+    down('Backslash', BACKSLASH)
+    down('KeyA')
+    expect(sent).toStrictEqual([{ ...on(60), velocity: 60 }])
+  })
+})
+
+describe('attachMusicalTyping: tap tempo on backquote (#165)', () => {
+  it('four presses reach the tap action four times, and the page never sees them', () => {
+    const { taps, sent, down, up } = setup()
+    const events = [1, 2, 3, 4].map(() => {
+      const event = down('Backquote', BACKQUOTE)
+      up('Backquote', BACKQUOTE)
+      return event
+    })
+    expect(taps.count).toBe(4)
+    expect(events.every((event) => event.defaultPrevented)).toBe(true)
+    expect(sent).toStrictEqual([])
+  })
+
+  it('ignores key repeat: a held backquote is one tap', () => {
+    const { taps, down } = setup()
+    down('Backquote', BACKQUOTE)
+    const repeat = down('Backquote', { ...BACKQUOTE, repeat: true })
+    expect(taps.count).toBe(1)
+    expect(repeat.defaultPrevented).toBe(true)
+  })
+
+  it.each([
+    ['Shift', { shiftKey: true, key: '~' }],
+    ['Ctrl', { ctrlKey: true }],
+    ['Option', { altKey: true }],
+    ['⌘', { metaKey: true }],
+  ])('%s+backquote taps nothing', (_name, init) => {
+    const { taps, down } = setup()
+    down('Backquote', { ...BACKQUOTE, ...init })
+    expect(taps.count).toBe(0)
+  })
+
+  it('types into a text field or a typing zone', () => {
+    const { taps, down } = setup()
+    const typed = [
+      down('Backquote', { ...BACKQUOTE, target: element('TEXTAREA') }),
+      down('Backquote', { ...BACKQUOTE, target: element('DIV', { zone: true }) }),
+    ]
+    expect(taps.count).toBe(0)
+    expect(typed.some((event) => event.defaultPrevented)).toBe(false)
+  })
+
+  it('taps with focus on a select, the key kept from its type-ahead', () => {
+    const { taps, down } = setup()
+    const event = down('Backquote', { ...BACKQUOTE, target: element('SELECT') })
+    expect(taps.count).toBe(1)
+    expect(event.defaultPrevented).toBe(true)
+  })
+
+  it('Shift+backquote on a select is still kept from its type-ahead', () => {
+    const { down } = setup()
+    const event = down('Backquote', { shiftKey: true, key: '~', target: element('SELECT') })
+    expect(event.defaultPrevented).toBe(true)
   })
 })

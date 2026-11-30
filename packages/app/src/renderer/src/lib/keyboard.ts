@@ -45,6 +45,8 @@ const US_LABELS: ReadonlyMap<string, string> = new Map([
   ['KeyX', 'X'],
   ['KeyC', 'C'],
   ['KeyV', 'V'],
+  ['Backslash', '\\'],
+  ['Backquote', '`'],
 ])
 
 /**
@@ -84,6 +86,24 @@ export function litNotes(main: KeyboardNotes, local: readonly number[]): Keyboar
   if (added.length === 0) return main
   const held = [...main.held, ...added].sort((a, b) => a - b)
   return { held, sustained: main.sustained.filter((note) => !held.includes(note)) }
+}
+
+/** How a strip key is lit: kept by Hold (#165), held, sustained, or not at all. */
+export type KeyState = 'hold' | 'held' | 'sustained'
+
+/**
+ * A key's state: a note Hold keeps shows its own state over held and sustained, so the
+ * player sees which notes a second press would end.
+ */
+export function keyState(
+  midi: number,
+  lit: KeyboardNotes,
+  hold: readonly number[],
+): KeyState | undefined {
+  if (hold.includes(midi)) return 'hold'
+  if (lit.held.includes(midi)) return 'held'
+  if (lit.sustained.includes(midi)) return 'sustained'
+  return undefined
 }
 
 /** Lit notes past one end of the strip: held if any of them is held. */

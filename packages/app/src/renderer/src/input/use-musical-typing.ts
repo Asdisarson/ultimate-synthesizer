@@ -26,6 +26,16 @@
  * what the press started (Shift let go first or not). A pad is a typing-source
  * key like any other: Tab's pedal holds it, the same releases end it, and the
  * strip lights its notes from main's voices.
+ *
+ * Backslash toggles Hold (#165; never "latch", which is the arp's), outside a text
+ * field and with no modifier down: a playing key or a pad pressed in Hold starts its
+ * note or pad and its key-up sends nothing; a later press of the same key ends what
+ * that key started (an octave change between them or not) and starts nothing. Identity
+ * is the key, not the pitch: another key at the same pitch never ends it. Holding only
+ * withholds the noteOff, so the kept notes stay the typing source's: Tab's pedal, the
+ * arp and voice mode treat them as keys still down. Hold going off ends them all; the
+ * releases above clear them too, and leave Hold on, as does `holdReset` (main ended
+ * them: Panic, SC stopping), which sends nothing. Backquote taps the tempo.
  */
 import type { EngineCommandInput } from '@usyn/sc-core/engines'
 import { useEffect, useLayoutEffect, useRef } from 'react'
@@ -158,6 +168,25 @@ export interface MusicalTypingOptions {
    * focus or was last pressed (null before either). Without it the page keeps the key.
    */
   readonly moveFocus?: (backward: boolean, from: unknown) => void
+  /**
+   * Hold's switch (#165), session state in the window: backslash flips it, and so does the
+   * strip's tag, so the tracker listens for it going off. Without it backslash does nothing.
+   */
+  readonly hold?: HoldSwitch
+  /** The notes Hold keeps now (pitch order), for the strip's own state; every release reports too. */
+  readonly onHoldNotes?: (notes: readonly number[]) => void
+  /** Main ended every voice (Panic, SC stopping): forget what Hold keeps, sending nothing. */
+  readonly holdReset?: { subscribe(listener: () => void): () => void }
+  /** Backquote: one tap of tap tempo. Without it the key does nothing. */
+  readonly onTap?: () => void
+}
+
+/** Hold's on/off, read and flipped from anywhere: a store of the window's. */
+export interface HoldSwitch {
+  getState(): boolean
+  set(on: boolean): void
+  /** Returns the unsubscribe. */
+  subscribe(listener: () => void): () => void
 }
 
 /**
@@ -190,6 +219,24 @@ export function attachMusicalTyping(target: EventTarget, opts: MusicalTypingOpti
   let bendKeys: string[] = []
   // The chord pads down (#164): key code → its degree, which its key-up lets go of.
   const pads = new Map<string, number>()
+  // Hold (#165): the notes it keeps by key (code → the note its press started, counting the
+  // keys per pitch, as `held` does), the pad degrees it keeps (a degree is its own key), and
+  // the keys whose press was a Hold press. Those never go into `held` or `pads`, so their
+  // key-up sends nothing whatever Hold is by then.
+  const kept = new HeldNotes()
+  const keptPads = new Set<number>()
+  const holdPresses = new Set<string>()
+  const holdIsOn = () => opts.hold?.getState() === true
+
+  let reportedKept = ''
+  const reportKept = () => {
+    if (!opts.onHoldNotes) return
+    const notes = kept.notes()
+    const key = notes.join(',')
+    if (key === reportedKept) return
+    reportedKept = key
+    opts.onHoldNotes(notes)
+  }
 
   // Where Option+Tab goes on from when focus is on no control (focus dropped to the page): the
   // element that last took or lost focus (taking counts too: focus can drop to the page with no
@@ -217,6 +264,10 @@ export function attachMusicalTyping(target: EventTarget, opts: MusicalTypingOpti
   const releaseAll = () => {
     held.clear()
     pads.clear()
+    // Hold stays on: only what it kept goes, in the one releaseSource.
+    kept.clear()
+    keptPads.clear()
+    holdPresses.clear()
     pedalDown = false
     optionTabPress = false
     pointerPressed = false
@@ -226,6 +277,80 @@ export function attachMusicalTyping(target: EventTarget, opts: MusicalTypingOpti
       sendWheel({ op: 'bend', value: 0 })
     }
     reportHeld()
+    reportKept()
+  }
+
+  // Hold going off, from backslash or the strip's tag: end everything it kept. A note an
+  // ordinary key still holds (pressed before Hold went on) is left to that key's key-up.
+  let holdWasOn = holdIsOn()
+  const onHoldSwitch = () => {
+    const on = holdIsOn()
+    if (on === holdWasOn) return
+    holdWasOn = on
+    if (on) return
+    const stillDown = held.notes()
+    for (const note of kept.notes()) {
+      if (!stillDown.includes(note)) opts.send({ op: 'noteOff', note, source: TYPING_SOURCE })
+    }
+    for (const degree of keptPads) {
+      opts.send({ op: 'pad', degree, on: false, source: TYPING_SOURCE })
+    }
+    kept.clear()
+    keptPads.clear()
+    reportKept()
+  }
+  const unsubscribeHold = opts.hold?.subscribe(onHoldSwitch)
+
+  // Main already ended these voices: forget them, send nothing, leave Hold on.
+  const onHoldReset = () => {
+    kept.clear()
+    keptPads.clear()
+    reportKept()
+  }
+  const unsubscribeReset = opts.holdReset?.subscribe(onHoldReset)
+
+  /**
+   * Backslash (Hold) and backquote (tap tempo), with no Shift: handled here, true. Shift's
+   * `|` and `~` go on, so a select's type-ahead never gets them either. A repeat does nothing.
+   */
+  const onHoldOrTapKey = (event: Event, key: KeyFields): boolean => {
+    if (key.shiftKey) return false
+    const { hold } = opts
+    const action =
+      key.code === 'Backslash' && hold
+        ? () => hold.set(!hold.getState())
+        : key.code === 'Backquote'
+          ? opts.onTap
+          : undefined
+    if (!action) return false
+    event.preventDefault()
+    if (!key.repeat) action()
+    return true
+  }
+
+  /**
+   * A playing key pressed in Hold: toggle what this key keeps — end the note its own press
+   * started (whatever the octave is now), or start one, even at a pitch another key keeps.
+   */
+  const pressInHold = (code: string, note: number) => {
+    // A fresh press of a key whose ordinary press lost its keyup: let go of that first.
+    const stale = held.release(code)
+    if (stale !== null && !kept.notes().includes(stale)) {
+      opts.send({ op: 'noteOff', note: stale, source: TYPING_SOURCE })
+    }
+    holdPresses.add(code)
+    if (kept.has(code)) {
+      // Null while another kept key still holds the pitch; an ordinary key's hold waits for its key-up.
+      const ended = kept.release(code)
+      if (ended !== null && !held.notes().includes(ended)) {
+        opts.send({ op: 'noteOff', note: ended, source: TYPING_SOURCE })
+      }
+    } else {
+      kept.press(code, note)
+      opts.send({ op: 'noteOn', note, velocity: velocityNow(), source: TYPING_SOURCE })
+    }
+    reportHeld()
+    reportKept()
   }
 
   /**
@@ -262,8 +387,19 @@ export function attachMusicalTyping(target: EventTarget, opts: MusicalTypingOpti
     event.preventDefault()
     if (key.repeat) return true
     // A fresh press of a pad still held lost its keyup: let go of the old press first.
-    if (pads.has(key.code)) opts.send({ op: 'pad', degree, on: false, source: TYPING_SOURCE })
-    pads.set(key.code, degree)
+    if (pads.delete(key.code)) opts.send({ op: 'pad', degree, on: false, source: TYPING_SOURCE })
+    if (holdIsOn()) {
+      // In Hold the degree toggles: a second press ends the pad, whatever octave it began in.
+      holdPresses.add(key.code)
+      if (keptPads.delete(degree)) {
+        opts.send({ op: 'pad', degree, on: false, source: TYPING_SOURCE })
+        return true
+      }
+      keptPads.add(degree)
+    } else {
+      holdPresses.delete(key.code)
+      pads.set(key.code, degree)
+    }
     opts.send({
       op: 'pad',
       degree,
@@ -336,11 +472,18 @@ export function attachMusicalTyping(target: EventTarget, opts: MusicalTypingOpti
       return
     }
     // A key held while focus moved into a text field repeats there: kept out, it is still playing.
-    if (key.repeat && (bendKeys.includes(key.code) || held.has(key.code) || pads.has(key.code))) {
+    if (
+      key.repeat &&
+      (bendKeys.includes(key.code) ||
+        held.has(key.code) ||
+        pads.has(key.code) ||
+        holdPresses.has(key.code))
+    ) {
       event.preventDefault()
       return
     }
     if (isTypingZone(event.target)) return
+    if (onHoldOrTapKey(event, key)) return
     if (onPadKey(event, key)) return
     if (onControlKey(event, key)) return
     const step = octaveStep(key.code)
@@ -358,8 +501,14 @@ export function attachMusicalTyping(target: EventTarget, opts: MusicalTypingOpti
       return
     }
     if (note === null) return
+    if (holdIsOn()) {
+      pressInHold(key.code, note)
+      return
+    }
+    holdPresses.delete(key.code)
     for (const stale of held.press(key.code, note)) {
-      opts.send({ op: 'noteOff', note: stale, source: TYPING_SOURCE })
+      if (!kept.notes().includes(stale))
+        opts.send({ op: 'noteOff', note: stale, source: TYPING_SOURCE })
     }
     opts.send({ op: 'noteOn', note, velocity: velocityNow(), source: TYPING_SOURCE })
     reportHeld()
@@ -374,13 +523,18 @@ export function attachMusicalTyping(target: EventTarget, opts: MusicalTypingOpti
       opts.send({ op: 'sustain', on: false, source: TYPING_SOURCE })
     }
     onBendKeyUp(code)
+    // A Hold press is in neither `pads` nor `held`: its key-up sends nothing.
+    holdPresses.delete(code)
     const degree = pads.get(code)
     if (degree !== undefined) {
       pads.delete(code)
       opts.send({ op: 'pad', degree, on: false, source: TYPING_SOURCE })
     }
+    // An ordinary key-up never ends a note Hold keeps at the same pitch.
     const note = held.release(code)
-    if (note !== null) opts.send({ op: 'noteOff', note, source: TYPING_SOURCE })
+    if (note !== null && !kept.notes().includes(note)) {
+      opts.send({ op: 'noteOff', note, source: TYPING_SOURCE })
+    }
     reportHeld()
   }
 
@@ -399,6 +553,8 @@ export function attachMusicalTyping(target: EventTarget, opts: MusicalTypingOpti
   target.addEventListener('pointerup', onPointerUp, true)
   target.addEventListener('pointercancel', onPointerUp, true)
   return () => {
+    unsubscribeHold?.()
+    unsubscribeReset?.()
     target.removeEventListener('keydown', onKeyDown)
     target.removeEventListener('keyup', onKeyUp)
     target.removeEventListener('blur', releaseAll)
@@ -428,6 +584,8 @@ function sendToMain(cmd: EngineCommandInput): void {
  * calls `onHeld` (the notes the keyboard strip lights before main reports a voice).
  * `getVelocity` and `onVelocity` do the same for C / V's velocity (#163), and
  * `beforeWheel` sends MIDI's waiting wheel values before a bend or mod key's.
+ * `extras` is Hold's switch and reset (one each for the app's lifetime), where
+ * the notes it keeps go, and backquote's tap (#165).
  */
 export function useMusicalTyping(
   getOctave: () => number,
@@ -436,10 +594,35 @@ export function useMusicalTyping(
   getVelocity: () => number,
   onVelocity: (velocity: number) => void,
   beforeWheel: () => void,
+  extras: {
+    readonly hold: HoldSwitch
+    readonly holdReset?: MusicalTypingOptions['holdReset']
+    readonly onHoldNotes: (notes: readonly number[]) => void
+    readonly onTap: () => void
+  },
 ): void {
-  const latest = useRef({ getOctave, onOctave, onHeld, getVelocity, onVelocity, beforeWheel })
+  const { hold, holdReset, onHoldNotes, onTap } = extras
+  const latest = useRef({
+    getOctave,
+    onOctave,
+    onHeld,
+    getVelocity,
+    onVelocity,
+    beforeWheel,
+    onHoldNotes,
+    onTap,
+  })
   useLayoutEffect(() => {
-    latest.current = { getOctave, onOctave, onHeld, getVelocity, onVelocity, beforeWheel }
+    latest.current = {
+      getOctave,
+      onOctave,
+      onHeld,
+      getVelocity,
+      onVelocity,
+      beforeWheel,
+      onHoldNotes,
+      onTap,
+    }
   })
   useEffect(
     () =>
@@ -455,7 +638,11 @@ export function useMusicalTyping(
         moveFocus: (backward, from) => {
           moveFocus(document, backward, from)
         },
+        hold,
+        holdReset,
+        onHoldNotes: (notes) => latest.current.onHoldNotes(notes),
+        onTap: () => latest.current.onTap(),
       }),
-    [],
+    [hold, holdReset],
   )
 }

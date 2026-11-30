@@ -61,6 +61,12 @@
  *                 go clears all three; Shift+2 held across X (octave up) lights
  *                 E4 G4 B4 and its key-up clears them; Shift+8 is D5 F♯5 A5;
  *                 under Tab's pedal a pad rings on outlined until Tab comes up
+ *     Hold        real keys (#165): backslash on, A D G pressed and let go keep
+ *                 C4 E4 G4 held in main (strip state `hold`); D again ends E4
+ *                 only; backslash off releases the rest; a blur ends what Hold
+ *                 keeps and leaves Hold on; the strip is 101 px at 1280×800
+ *     tap tempo   real keys (#165): four backquote taps 500 ms apart move
+ *                 main's tempo from 90 to about 120 BPM
  *
  * Each returns one { label, ok, detail } per check, and leaves the typing
  * octave at 4 and no note held; driveStripScale puts back the scale it found
@@ -565,7 +571,191 @@ export async function driveStripLive(app, client, supportDir) {
 
   checks.push(await driveBendModKeys(app, client))
   checks.push(await driveChordPads(app))
+  // Last: Hold outlives a blur by design, so its clause turns it off before anything follows.
+  checks.push(await driveHold(app))
+  checks.push(await driveTapTempo(app))
   return checks
+}
+
+const HOLD_TAG = `document.querySelector('${STRIP} .kb-hold')`
+const HOLD_ON = `(${HOLD_TAG}?.getAttribute('aria-pressed') === 'true')`
+/** The notes main holds (`held` voices), each once, in pitch order: Hold keeps a voice there. */
+const MAIN_HELD = `window.usyn.invoke('sc:getSnapshot').then((snapshot) => [...new Set(snapshot.voices.filter((voice) => voice.state === 'held').map((voice) => voice.note))].sort((a, b) => a - b))`
+
+/**
+ * Hold (#165), real keys with focus on the page and SC up: backslash on, A D G each pressed and
+ * let go builds C4 E4 G4 that stays in main with every key up, shown in the strip's `hold` state;
+ * D again ends E4 only; backslash off releases the rest; a blur ends what Hold keeps and leaves
+ * Hold on. Identity is the key: A at another octave keeps K's pitch too and never ends it, and K's
+ * own second press does. Shift+1 keeps a pad until pressed again. Panic forgets what Hold kept, so
+ * the next A starts C4. At 1280×800 the tag adds no height to the strip (measured against the
+ * strip with the tag hidden, in the same run). Leaves Hold off and the octave at 4.
+ */
+async function driveHold(app) {
+  const mainHeldIs = (notes) =>
+    until(
+      async () => JSON.stringify(await app.eval(MAIN_HELD)) === JSON.stringify(notes),
+      TIMEOUT_MS,
+    )
+  const tap = async (code) => {
+    await app.key(code, 'down')
+    await app.key(code, 'up')
+  }
+  const steps = {}
+  try {
+    await app.eval(`document.activeElement?.blur()`)
+    steps.startsOff = (await app.eval(HOLD_ON)) === false
+    // The tag is a button too: a real click flips Hold and leaves no focus on it.
+    await click(app, HOLD_TAG)
+    steps.clickOn = await waitFor(app, HOLD_ON, TIMEOUT_MS)
+    steps.clickLetsGo = await app.eval(`document.activeElement !== ${HOLD_TAG}`)
+    await click(app, HOLD_TAG)
+    steps.clickOff = await waitFor(app, `!${HOLD_ON}`, TIMEOUT_MS)
+    await tap('Backslash')
+    steps.on = await waitFor(app, HOLD_ON, TIMEOUT_MS)
+    for (const code of ['KeyA', 'KeyD', 'KeyG']) await tap(code)
+    // Both hands off: the chord is still main's, and the strip shows it kept.
+    steps.chordInMain = await mainHeldIs([60, 64, 67])
+    steps.chordShown = await waitFor(
+      app,
+      [60, 64, 67].map((note) => `${STATE_OF(note)} === 'hold'`).join(' && '),
+      TIMEOUT_MS,
+    )
+    // A second press of D ends E4 only.
+    await tap('KeyD')
+    steps.secondPress = await mainHeldIs([60, 67])
+    steps.secondShown = await waitFor(
+      app,
+      `${STATE_OF(64)} === null && ${STATE_OF(60)} === 'hold' && ${STATE_OF(67)} === 'hold'`,
+      TIMEOUT_MS,
+    )
+    // Backslash off releases the rest.
+    await tap('Backslash')
+    steps.off = await waitFor(app, `!${HOLD_ON}`, TIMEOUT_MS)
+    steps.offReleases = await mainHeldIs([])
+    steps.offClears = await waitFor(
+      app,
+      `${LIT}.every((lit) => !lit.endsWith(':hold'))`,
+      TIMEOUT_MS,
+    )
+    // A blur ends what Hold keeps; Hold stays on.
+    await tap('Backslash')
+    await tap('KeyA')
+    steps.blurHeld = await mainHeldIs([60])
+    await app.eval(`window.dispatchEvent(new Event('blur'))`)
+    steps.blurReleases = await mainHeldIs([])
+    steps.blurClears = await waitFor(app, `${STATE_OF(60)} !== 'hold'`, TIMEOUT_MS)
+    steps.blurKeepsHold = (await app.eval(HOLD_ON)) === true
+    // Identity is the key: K at octave 4 and A at octave 5 are both C5 (72). A's second press
+    // ends nothing while K keeps the pitch; K's own second press, at octave 5 now, ends it.
+    await tap('KeyK')
+    steps.kKeeps = await mainHeldIs([72])
+    await app.key('KeyX', 'press')
+    await tap('KeyA')
+    // A's first press keeps 72 as well: with pitch identity it would have ended K's note.
+    steps.otherKeyKeepsToo = await waitFor(app, `${STATE_OF(72)} === 'hold'`, TIMEOUT_MS)
+    await tap('KeyA')
+    steps.otherKeyLeavesIt = await waitFor(app, `${STATE_OF(72)} === 'hold'`, TIMEOUT_MS)
+    await tap('KeyK')
+    steps.ownKeyEnds = await mainHeldIs([])
+    await app.key('KeyZ', 'press')
+    steps.octaveBack = (await app.eval(STEPPER)) === 'C4'
+    // A pad in Hold: Shift+1 let go keeps its chord in main; Shift+1 again ends it.
+    await app.key('Digit1', 'down', SHIFT)
+    await app.key('Digit1', 'up', SHIFT)
+    // The Chord pill is back on its own setting here (none: one note), so any voice is the pad.
+    steps.padKept = await until(async () => (await app.eval(MAIN_HELD))?.length >= 1, TIMEOUT_MS)
+    await app.key('Digit1', 'down', SHIFT)
+    await app.key('Digit1', 'up', SHIFT)
+    steps.padEnds = await mainHeldIs([])
+    // Panic ends main's voices: Hold forgets them (no ghost key), and the next A starts C4 again.
+    await tap('KeyA')
+    await tap('KeyD')
+    steps.panicHeld = await mainHeldIs([60, 64])
+    await click(app, `document.querySelector('.header-end .button-danger')`)
+    steps.panicEnds = await mainHeldIs([])
+    steps.panicClears = await waitFor(
+      app,
+      `${LIT}.every((lit) => !lit.endsWith(':hold'))`,
+      TIMEOUT_MS,
+    )
+    steps.panicKeepsHold = (await app.eval(HOLD_ON)) === true
+    await tap('KeyA')
+    steps.afterPanicStarts = await mainHeldIs([60])
+    steps.afterPanicShown = await waitFor(app, `${STATE_OF(60)} === 'hold'`, TIMEOUT_MS)
+    await tap('KeyA')
+    steps.afterPanicEnds = await mainHeldIs([])
+    // The tag adds no row and no width at 1280×800: the strip is as tall as with the tag hidden.
+    await app.size(1280, 800)
+    steps.fit = await app.eval(`(() => {
+      const section = document.querySelector('${STRIP}')
+      const start = document.querySelector('${STRIP} .kb-start')
+      const tagEl = ${HOLD_TAG}
+      const caption = document.querySelector('${STRIP} .kb-caption')?.getBoundingClientRect()
+      if (!section || !start || !tagEl || !caption) return false
+      tagEl.style.display = 'none'
+      const without = section.getBoundingClientRect().height
+      tagEl.style.display = ''
+      const strip = section.getBoundingClientRect()
+      const tag = tagEl.getBoundingClientRect()
+      return Math.abs(strip.height - without) <= 0.5 &&
+        start.scrollWidth <= start.clientWidth &&
+        tag.height <= caption.height + 0.5 &&
+        tag.right <= start.getBoundingClientRect().right
+    })()`)
+  } finally {
+    // Never leave Hold on, a key down, a note kept or the octave moved for the clauses after this one.
+    for (const code of ['KeyA', 'KeyD', 'KeyG', 'KeyK', 'Digit1']) await app.key(code, 'up')
+    if ((await app.eval(STEPPER)) === 'C5') await app.key('KeyZ', 'press')
+    if (await app.eval(HOLD_ON)) await tap('Backslash')
+    steps.leftOff = (await app.eval(HOLD_ON)) === false
+  }
+  return {
+    label:
+      'auto-boot: real keys (#165): backslash turns Hold on, A D G pressed and let go keep C4 E4 G4 held in main with both hands off (the strip shows them kept), D again ends E4 only, backslash off releases the rest, a blur ends what Hold keeps and leaves Hold on; A at octave 5 never ends the C5 that K keeps and K’s own second press does; Shift+1 keeps a pad until pressed again; Panic leaves no ghost key and the next A starts C4; the tag adds no height to the strip at 1280×800',
+    ok: Object.values(steps).every((step) => step === true),
+    detail: JSON.stringify({
+      steps,
+      mainHeld: await app.eval(MAIN_HELD),
+      lit: await app.eval(LIT),
+    }),
+  }
+}
+
+/**
+ * Tap tempo on backquote (#165), real keys: from 90 BPM, four taps half a second apart set
+ * main's tempo near 120 (IPC jitter moves each tap a little). Puts back the tempo it found.
+ */
+async function driveTapTempo(app) {
+  const clock = () =>
+    app.eval(`window.usyn.invoke('sc:getSnapshot').then((snapshot) => snapshot.clock)`)
+  const before = await clock()
+  const steps = { internal: before?.source === 'internal' }
+  try {
+    await app.eval(`window.usyn.invoke('sc:setClock', { bpm: 90 })`)
+    steps.from90 = await until(async () => (await clock())?.bpm === 90, TIMEOUT_MS)
+    // The clock forgets a run after 2 s: start clean.
+    await new Promise((resolve) => setTimeout(resolve, 2_100))
+    await app.eval(`document.activeElement?.blur()`)
+    for (let i = 0; i < 4; i++) {
+      if (i > 0) await new Promise((resolve) => setTimeout(resolve, 500))
+      await app.key('Backquote', 'down')
+      await app.key('Backquote', 'up')
+    }
+    steps.tapped = await until(async () => {
+      const bpm = (await clock())?.bpm
+      return typeof bpm === 'number' && bpm >= 110 && bpm <= 130
+    }, TIMEOUT_MS)
+  } finally {
+    if (typeof before?.bpm === 'number')
+      await app.eval(`window.usyn.invoke('sc:setClock', { bpm: ${before.bpm} })`)
+  }
+  return {
+    label:
+      'auto-boot: real keys (#165): four backquote taps half a second apart move main’s tempo from 90 to about 120 BPM, through the Tap button’s path',
+    ok: Object.values(steps).every(Boolean),
+    detail: JSON.stringify({ steps, before: before?.bpm, after: (await clock())?.bpm }),
+  }
 }
 
 /**

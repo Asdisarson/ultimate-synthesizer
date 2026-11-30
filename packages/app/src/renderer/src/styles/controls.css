@@ -1017,7 +1017,8 @@
   right: 25%;
 }
 
-.key[data-state="held"] .key-root-mark {
+.key[data-state="held"] .key-root-mark,
+.key[data-state="hold"] .key-root-mark {
   background: var(--accent-ink);
 }
 
@@ -1044,6 +1045,20 @@
     0 2px 3px rgb(0 0 0 / 0.4);
 }
 
+/* Kept by Hold (#165): filled like a held key, with a dark inner ring, so the
+   notes a second press would end stand apart from keys still under a finger. */
+.key-white[data-state="hold"] {
+  background: var(--accent);
+  box-shadow: inset 0 0 0 3px var(--accent-ink);
+}
+
+.key-black[data-state="hold"] {
+  background: var(--accent);
+  box-shadow:
+    inset 0 0 0 2px var(--accent-ink),
+    0 2px 3px rgb(0 0 0 / 0.4);
+}
+
 /* Labels grow with the keys; floors keep them legible at the minimum window. */
 .key-letter {
   color: var(--key-label);
@@ -1062,7 +1077,9 @@
 }
 
 .key[data-state="held"] .key-letter,
-.key[data-state="held"] .key-octave {
+.key[data-state="held"] .key-octave,
+.key[data-state="hold"] .key-letter,
+.key[data-state="hold"] .key-octave {
   color: var(--accent-ink);
 }
 

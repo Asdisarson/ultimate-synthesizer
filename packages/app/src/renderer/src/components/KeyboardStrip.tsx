@@ -7,6 +7,8 @@
  * arrows for lit notes past either end, and the MIDI input. With the active
  * engine's scale set (48.8), out-of-scale keys are shaded and the root is
  * marked in every octave; under chromatic it looks as it does without one.
+ * The Hold tag (#165) sits on the Octave caption's line: backslash or a click
+ * flips it, and the notes it keeps show in their own state.
  * Keys are not clickable — playing happens on the computer keyboard or a MIDI
  * controller.
  */
@@ -17,6 +19,7 @@ import {
   edgeNotes,
   isBlackKey,
   keyLabel,
+  keyState,
   litNotes,
   pianoKeys,
   scaleKeyMark,
@@ -24,8 +27,11 @@ import {
 } from '../lib/keyboard.js'
 import { noteName } from '../lib/param-display.js'
 import {
+  holdNotesStore,
+  holdStore,
   layoutStore,
   midiHeldStore,
+  toggleHold,
   typingHeldStore,
   useInput,
   useInstrument,
@@ -67,15 +73,18 @@ export function KeyboardStrip({
   const typingHeld = useStore(typingHeldStore, itself)
   const midiHeld = useStore(midiHeldStore, itself)
   const layout = useStore(layoutStore, itself)
+  const hold = useStore(holdStore, itself)
+  const holdNotes = useStore(holdNotesStore, itself)
   const scale = useInstrument(selectScale)
   const velocity = useInput(selectTypingVelocity)
   const marks = useMemo(
     () => new Map(KEYS.map((key) => [key.midi, scaleKeyMark(key.midi, scale)])),
     [scale],
   )
+  // Hold's notes light at once too (and count as held for the edge arrows).
   const { held, sustained } = useMemo(
-    () => litNotes(voiceNotes, [...new Set([...typingHeld, ...midiHeld])]),
-    [voiceNotes, typingHeld, midiHeld],
+    () => litNotes(voiceNotes, [...new Set([...typingHeld, ...midiHeld, ...holdNotes])]),
+    [voiceNotes, typingHeld, midiHeld, holdNotes],
   )
   const edges = useMemo(() => edgeNotes({ held, sustained }, LOW, HIGH), [held, sustained])
   const labels = useMemo(() => typingLabels(octave, layout), [octave, layout])
@@ -92,7 +101,22 @@ export function KeyboardStrip({
     <section className="keyboard-strip" aria-label="Keyboard">
       <div className="kb-start">
         <div className="kb-side">
-          <span className="kb-caption">Octave</span>
+          <div className="kb-caption-row">
+            <span className="kb-caption">Octave</span>
+            <button
+              type="button"
+              className="kb-hold"
+              aria-pressed={hold}
+              title={`Hold (${keyLabel('Backslash', layout)}): a key stays on until it is pressed again. ${keyLabel('Backquote', layout)} taps the tempo.`}
+              onClick={(event) => {
+                toggleHold()
+                // Lets go of focus, as the selects do: it takes no keys of its own.
+                event.currentTarget.blur()
+              }}
+            >
+              Hold
+            </button>
+          </div>
           <div className="stepper">
             <button
               type="button"
@@ -144,11 +168,7 @@ export function KeyboardStrip({
         <EdgeArrow side="below" edge={edges.below} />
         <div className="kb-bed">
           {KEYS.map((key) => {
-            const state = held.includes(key.midi)
-              ? 'held'
-              : sustained.includes(key.midi)
-                ? 'sustained'
-                : undefined
+            const state = keyState(key.midi, { held, sustained }, holdNotes)
             const left = key.black ? key.x - BLACK_WIDTH / 2 : key.x
             const label = labels.get(key.midi)
             const isC = key.midi % 12 === 0

@@ -8,6 +8,7 @@
  *   log         the post window's 1000-line ring
  *   input       how the window plays: the typing octave (app settings)
  *   typingHeld  the notes musical typing holds now (the strip lights them at once)
+ *   hold        Hold on or off, and the notes it keeps (#165; session state, not saved)
  *   midi        Web MIDI: its status and the connected inputs (the MIDI indicator)
  *   midiHeld    the notes MIDI holds down now (the strip lights them at once)
  *   layout      what the user's keyboard layout types on each typing key (strip labels)
@@ -25,6 +26,7 @@ import { type KeyboardLayout, readLayout } from '../input/keyboard-layout.js'
 import type { MidiStatus, WebMidiSinks } from '../input/use-web-midi.js'
 import type { MidiDevice } from '../input/web-midi.js'
 import { usyn } from '../usyn-client.js'
+import { createHoldReset, type HoldReset, onSessionEnd, tapUnlessMidiClock } from './hold.js'
 import {
   createInputActions,
   INITIAL_INPUT_STATE,
@@ -98,6 +100,37 @@ export const velocityCurveActions = {
  */
 export const typingHeldStore = createStore<readonly number[]>([])
 export const showTypingHeld = (notes: readonly number[]): void => typingHeldStore.set(notes)
+
+/**
+ * Hold (#165): backslash or the strip's tag flips it, and musical typing listens. Session
+ * state, never saved: a new window starts with it off.
+ */
+export const holdStore = createStore<boolean>(false)
+export const toggleHold = (): void => holdStore.set(!holdStore.getState())
+/** The notes Hold keeps, in pitch order: the strip shows them in their own state. */
+export const holdNotesStore = createStore<readonly number[]>([])
+export const showHoldNotes = (notes: readonly number[]): void => holdNotesStore.set(notes)
+
+/**
+ * Musical typing forgets what Hold keeps, sending nothing, when main has ended it: Panic
+ * (`forgetHold`, App.tsx) and SC stopping. Hold itself stays on.
+ */
+const holdResetSignal = createHoldReset()
+export const holdReset: HoldReset = holdResetSignal
+export const forgetHold = (): void => holdResetSignal.fire()
+onSessionEnd(mirror.instrument, forgetHold)
+
+/**
+ * Backquote's tap of tap tempo (#165), the Tap button's own path. Under MIDI clock the
+ * button is disabled, and so is the key: the external clock sets the tempo.
+ */
+export function tapTempo(): void {
+  tapUnlessMidiClock(mirror.clock.getState(), mirror.instrument.getState(), () => {
+    usyn.tapClock().catch((err: unknown) => {
+      console.error(`[usyn] could not tap the tempo: ${err instanceof Error ? err.message : err}`)
+    })
+  })
+}
 
 /** Web MIDI as the window has it: whether it plays, and the inputs connected now. */
 export interface MidiState {
