@@ -571,6 +571,7 @@ async function mixWithScOff() {
       fm: [
         { slot: 0, type: 'chorus', params: { rateHz: 0.3 } },
         { slot: 1, type: 'drive' },
+        { slot: 2, type: 'eq', params: { mix: 0.25 } },
       ],
     },
     returns: { delay: { division: '1/4' } },
@@ -588,10 +589,35 @@ async function mixWithScOff() {
     set.error ?? JSON.stringify(set).slice(0, 160),
   )
 
+  // Every insert has the wrapper's dry/wet (#174): a drive at 1 (as it always sounded), the chorus at its 0.5.
+  check(
+    'synth_mix: every insert has a dry/wet mix — the drive at 1, the chorus at 0.5, the eq at the 0.25 set',
+    set.inserts?.fm?.[1]?.params?.mix === 1 &&
+      set.inserts.fm[0]?.params?.mix === 0.5 &&
+      set.inserts.fm[2]?.params?.mix === 0.25,
+    JSON.stringify(set.inserts?.fm?.map((slot) => slot?.params?.mix)),
+  )
+
+  // Delta listen needs SC: refused whole with SC off, the strip beside it unmoved (#174).
+  const delta = await call('synth_mix', {
+    action: 'set',
+    strips: { fm: { levelDb: 0 } },
+    delta: { engine: 'fm', slot: 1 },
+  })
+  const afterDelta = await call('synth_mix', { action: 'get' })
+  check(
+    'synth_mix delta with SC off is refused whole: no delta, the strip beside it never moves',
+    typeof delta.error === 'string' &&
+      /SuperCollider/.test(delta.error) &&
+      afterDelta.delta === null &&
+      afterDelta.strips?.fm?.levelDb === -6,
+    `${delta.error}; delta ${JSON.stringify(afterDelta.delta)}, fm level ${afterDelta.strips?.fm?.levelDb}`,
+  )
+
   const bad = await call('synth_mix', {
     action: 'set',
     strips: { fm: { levelDb: 0 } },
-    inserts: { fm: [{ slot: 1, params: { mix: 1 } }] },
+    inserts: { fm: [{ slot: 1, params: { rateHz: 1 } }] },
   })
   const after = await call('synth_mix', { action: 'get' })
   check(
@@ -607,6 +633,7 @@ async function mixWithScOff() {
       fm: [
         { slot: 0, clear: true },
         { slot: 1, clear: true },
+        { slot: 2, clear: true },
       ],
     },
     returns: { delay: { division: '1/8' } },

@@ -1095,7 +1095,8 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
       mix.strips === last.strips &&
       mix.inserts === last.inserts &&
       mix.returns === last.returns &&
-      mix.master === last.master
+      mix.master === last.master &&
+      mix.delta === last.delta
     ) {
       return
     }

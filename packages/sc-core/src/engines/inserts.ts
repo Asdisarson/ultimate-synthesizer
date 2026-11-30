@@ -4,7 +4,13 @@ import { INSERT_SLOTS, stripNodeId } from '../server/layout.js'
 import { ADD_BEFORE } from '../server/sc-server.js'
 import { ENGINE_IDS, type EngineId } from './catalog.js'
 import { retireNodes } from './effect-nodes.js'
-import { applyInsertPatch, type Insert, type InsertPatch, insertDefName } from './mix/inserts.js'
+import {
+  applyInsertPatch,
+  type DeltaTarget,
+  type Insert,
+  type InsertPatch,
+  insertDefName,
+} from './mix/inserts.js'
 import type { RackPort } from './rack.js'
 
 /**
@@ -37,6 +43,8 @@ export interface InsertChainsOptions {
   /** A slot was emptied, or an insert moved (the ones between shifting): the modulation follows (#92). */
   readonly onClear?: (engine: EngineId, slot: number) => void
   readonly onMove?: (engine: EngineId, from: number, to: number) => void
+  /** Delta listen ended by something else (a clear, a bypass, a move, a new tree): the rack reports it (#174). */
+  readonly onDeltaEnd?: () => void
 }
 
 /**
@@ -45,7 +53,9 @@ export interface InsertChainsOptions {
  * STRIPS_GROUP, in slot order, just before the engine's strip node. An insert
  * fades in when added and out when removed or replaced (its `bypass`
  * crossfade), a reorder moves the live nodes in one bundle, and a bypass or a
- * knob is a `/n_set` — no node is rebuilt for any of them.
+ * knob is a `/n_set` — no node is rebuilt for any of them. Delta listen
+ * (#174) is on for one live insert at a time, never stored: it ends when that
+ * insert is cleared, replaced, moved or bypassed, and with its tree.
  */
 export class InsertChains {
   readonly #slots = perEngine<Insert | null>(null)
@@ -57,8 +67,10 @@ export class InsertChains {
   readonly #now: () => number
   readonly #hooks: Pick<
     InsertChainsOptions,
-    'onSpawn' | 'onRetype' | 'mapped' | 'onBase' | 'onClear' | 'onMove'
+    'onSpawn' | 'onRetype' | 'mapped' | 'onBase' | 'onClear' | 'onMove' | 'onDeltaEnd'
   >
+  /** The insert delta listen plays (#174), on a live node; null: none. */
+  #delta: DeltaTarget | null = null
   /** A CmdPeriod freed our nodes and the tree is being rebuilt: nothing to send to until `spawnAll`. */
   #treeGone = false
 
@@ -73,6 +85,7 @@ export class InsertChains {
       onBase: opts.onBase,
       onClear: opts.onClear,
       onMove: opts.onMove,
+      onDeltaEnd: opts.onDeltaEnd,
     }
   }
 
@@ -107,9 +120,13 @@ export class InsertChains {
     }
   }
 
-  /** Our nodes are gone: keep the slots, forget the nodes. */
+  /** Our nodes are gone: keep the slots, forget the nodes (and the delta, which was a node's). */
   forget(): void {
     for (const engine of ENGINE_IDS) this.#nodes[engine].fill(null)
+    if (this.#delta) {
+      this.#delta = null
+      this.#hooks.onDeltaEnd?.()
+    }
   }
 
   /**
@@ -128,6 +145,7 @@ export class InsertChains {
    * in one bundle, and forget them.
    */
   retireAll(): void {
+    this.#endDelta()
     const port = this.#live()
     const nodes = ENGINE_IDS.flatMap((engine) =>
       this.#nodes[engine].filter((node): node is number => node !== null),
@@ -162,12 +180,17 @@ export class InsertChains {
     const port = this.#live()
     this.#slots[engine][slot] = next
     this.#view = null
-    if (next.type !== current?.type) this.#hooks.onRetype?.(engine, slot)
+    const retyped = next.type !== current?.type
+    if (retyped) this.#hooks.onRetype?.(engine, slot)
+    // A replaced insert, or a bypass either way, ends its delta (a bypass's in its own /n_set, below).
+    const listened = this.#listening(engine, slot) && (retyped || next.bypass !== current?.bypass)
+    if (listened && retyped) this.#endDelta()
+    else if (listened) this.#dropDelta()
     const node = this.#nodes[engine][slot] ?? null
     if (!port) return next
     if (node === null) {
       this.#spawn(engine, slot, true)
-    } else if (next.type !== current?.type) {
+    } else if (retyped) {
       this.#retire(port, [node])
       this.#nodes[engine][slot] = null
       this.#spawn(engine, slot, true)
@@ -182,6 +205,7 @@ export class InsertChains {
         else changed[id] = value
       }
       if (next.bypass !== current?.bypass) changed.bypass = next.bypass ? 1 : 0
+      if (listened) changed.delta = 0
       if (Object.keys(changed).length > 0) port.nSet(node, changed)
     }
     return next
@@ -190,6 +214,7 @@ export class InsertChains {
   /** Empty `engine`'s `slot`: its insert fades out and is freed. */
   clear(engine: EngineId, slot: number): void {
     assertSlot(slot)
+    if (this.#listening(engine, slot)) this.#endDelta()
     this.#hooks.onClear?.(engine, slot)
     this.#slots[engine][slot] = null
     this.#view = null
@@ -207,6 +232,8 @@ export class InsertChains {
     assertSlot(from)
     assertSlot(to)
     if (from === to) return
+    // Every insert between the two changes place: a delta in this chain ends.
+    if (this.#delta?.engine === engine) this.#endDelta()
     const slots = this.#slots[engine]
     const nodes = this.#nodes[engine]
     slots.splice(to, 0, ...slots.splice(from, 1))
@@ -225,6 +252,93 @@ export class InsertChains {
       target = node
     }
     if (moves.length > 0) port.sendBundle(1n, moves)
+  }
+
+  /** The insert delta listen plays (#174), or null. */
+  delta(): DeltaTarget | null {
+    return this.#delta
+  }
+
+  /**
+   * Whether `target` can be listened to once `slots` (its engine's slots
+   * after a request's changes) hold: a filled slot, on a live tree. Throws
+   * otherwise, changing nothing (#95: a request is checked whole first).
+   */
+  assertDelta(
+    target: DeltaTarget,
+    slots: readonly (Insert | null)[] = this.#slots[target.engine],
+  ): void {
+    assertSlot(target.slot)
+    const port = this.#live()
+    if (!port) throw new Error('delta listen needs SuperCollider running')
+    const insert = slots[target.slot]
+    if (!insert) {
+      throw new Error(`no insert in ${target.engine}'s slot ${target.slot + 1} to listen to`)
+    }
+    // An insert this boot couldn't install has no node to listen to.
+    assertInstalled(port, insert)
+    // One the request leaves as it is (the same object, wherever a move puts
+    // it) keeps the node it has: none, and setDelta would throw after the
+    // request's other parts landed. A changed one is (re)spawned by its set.
+    const current = this.#slots[target.engine].indexOf(insert)
+    if (current !== -1 && (this.#nodes[target.engine][current] ?? null) === null) {
+      throw new Error(`${target.engine}'s insert ${target.slot + 1} is silent on this scsynth`)
+    }
+  }
+
+  /**
+   * Play `target`'s wet minus its dry in place of its output (#174), past
+   * its mix; the insert listened to before goes back to its sound. Null ends
+   * it. A bypassed insert can be listened to: its delta is silence.
+   */
+  setDelta(target: DeltaTarget | null): void {
+    if (target === null) {
+      this.#endDelta(false)
+      return
+    }
+    this.assertDelta(target)
+    if (this.#listening(target.engine, target.slot)) return
+    const node = this.#nodes[target.engine][target.slot] ?? null
+    if (node === null) {
+      throw new Error(`${target.engine}'s insert ${target.slot + 1} is silent on this scsynth`)
+    }
+    this.#endDelta(false)
+    this.#live()?.nSet(node, { delta: 1 })
+    this.#delta = { engine: target.engine, slot: target.slot }
+  }
+
+  /** scsynth went away under us: the delta was a node's, and there is nothing to send to. */
+  dropDelta(): void {
+    this.#dropDelta()
+  }
+
+  /** End delta listen if it is on `engine` (its preset's effects block replaced it, #174). */
+  endDelta(engine: EngineId): void {
+    if (this.#delta?.engine === engine) this.#endDelta()
+  }
+
+  #listening(engine: EngineId, slot: number): boolean {
+    return this.#delta?.engine === engine && this.#delta.slot === slot
+  }
+
+  /**
+   * Turn the listened node's delta off (before any fade: with delta on, a
+   * fade by bypass would go to silence, then jump to the dry at the free),
+   * and forget it. `reported`: ended by something else, so the rack says so.
+   */
+  #endDelta(reported = true): void {
+    const delta = this.#delta
+    if (!delta) return
+    const node = this.#nodes[delta.engine][delta.slot] ?? null
+    if (node !== null) this.#live()?.nSet(node, { delta: 0 })
+    this.#dropDelta(reported)
+  }
+
+  /** Forget the delta without a send (the caller's own /n_set carries it, or the node is gone). */
+  #dropDelta(reported = true): void {
+    if (!this.#delta) return
+    this.#delta = null
+    if (reported) this.#hooks.onDeltaEnd?.()
   }
 
   /** The port, when there is a tree to send to. */

@@ -84,7 +84,7 @@ describe('headless mix', () => {
       manager.mix({
         action: 'set',
         strips: { fm: { levelDb: -6 } },
-        inserts: { fm: [{ slot: 0, type: 'drive', params: { mix: 1 } }] },
+        inserts: { fm: [{ slot: 0, type: 'drive', params: { rateHz: 1 } }] },
       }),
     ).rejects.toThrow()
     expect((await manager.mix({ action: 'get' })).strips.fm.levelDb).toBe(0)

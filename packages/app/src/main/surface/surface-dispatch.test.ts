@@ -299,6 +299,21 @@ describe('surface dispatch: setVolume, stopAll, clock, arp, perform, mix, mod', 
     expect(host.mod).not.toHaveBeenCalled()
   })
 
+  it('sc:mix refuses a set that carries delta listen, whole, before the host (#174)', async () => {
+    const { dispatch, host } = setup()
+    await expect(
+      dispatch('sc:mix', [
+        { action: 'set', strips: { fm: { levelDb: -6 } }, delta: { engine: 'fm', slot: 0 } },
+      ]),
+    ).rejects.toThrow(/delta/)
+    await expect(dispatch('sc:mix', [{ action: 'set', delta: null }])).rejects.toThrow(/delta/)
+    expect(host.mix).not.toHaveBeenCalled()
+    await dispatch('sc:mix', [
+      { action: 'set', inserts: { fm: [{ slot: 0, type: 'drive', params: { mix: 0.5 } }] } },
+    ])
+    expect(host.mix).toHaveBeenCalledTimes(1)
+  })
+
   it('a call with no args at all is an error from the schema, not a crash', async () => {
     const { dispatch, host } = setup()
     await expect(dispatch('sc:mix', [])).rejects.toBeDefined()

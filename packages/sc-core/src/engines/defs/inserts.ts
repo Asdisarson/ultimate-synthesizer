@@ -2,12 +2,14 @@ import type { InsertType } from '../mix/inserts.js'
 
 /**
  * The inserts' bodies (#90; the waveshaper #140), core UGens only. Each is an sclang function body
- * that reads `dry` (the engine bus, stereo) and the insert's params as
- * controls of the same name, and returns the processed stereo signal; the
- * shared wrapper (synthdefs.ts `insertSynthDefs`) crossfades it against `dry`
- * by `bypass` and writes it back with ReplaceOut. Every knob is lagged 50 ms
- * so a move never clicks; every filter corner stays below 0.45 × the sample
- * rate, whatever rate the device runs at.
+ * that reads `dry` (the engine bus, stereo) and the insert's own params as
+ * controls of the same name, and returns only the fully wet stereo signal; the
+ * shared wrapper (synthdefs.ts `insertSynthDefs`) blends it with `dry` by
+ * `mix`, fades it by `bypass`, plays wet minus dry for `delta` (#174) and
+ * writes it back with ReplaceOut. A body never reads `mix`, `delta`,
+ * `bypass` or `bus`: a mix of its own would scale the delta too. Every knob
+ * is lagged 50 ms so a move never clicks; every filter corner stays below
+ * 0.45 × the sample rate, whatever rate the device runs at.
  */
 export const INSERT_BODIES: Readonly<Record<InsertType, string>> = {
   drive: `LPF.ar((dry * driveDb.lag(0.05).dbamp).tanh, toneHz.lag(0.05).min(SampleRate.ir * 0.45))
@@ -29,27 +31,25 @@ BHiShelf.ar(sig, highHz.lag(0.05).min(maxHz), 1, highDb.lag(0.05))`,
 var time = ((delayMs.lag(0.05) + (depthMs.lag(0.05) * lfo)) * 0.001).max(0.0001);
 var wet = DelayC.ar(dry + (LocalIn.ar(2) * feedback.lag(0.05)), 0.05, time);
 LocalOut.ar(wet);
-(dry * (1 - mix.lag(0.05))) + (wet * mix.lag(0.05))`,
+wet`,
 
   bitcrusher: `var held = Latch.ar(dry, Impulse.ar(rateHz.lag(0.05).min(SampleRate.ir)));
-var wet = held.round(2 ** (1 - bits.lag(0.05)));
-(dry * (1 - mix.lag(0.05))) + (wet * mix.lag(0.05))`,
+held.round(2 ** (1 - bits.lag(0.05)))`,
 
   // Four second-order all-passes (BAllPass) swept over 200 Hz × 2^(depth × 4),
-  // the sides half a cycle apart; mixed with the dry, their phase shifts notch.
+  // the sides half a cycle apart; blended with the dry (the wrapper's mix), their phase shifts notch.
   // Feedback through LocalIn/LocalOut adds one control block to the loop.
   phaser: `var sweep = SinOsc.kr(rateHz.lag(0.05), [0, pi]).range(0, 1);
 var freq = (200 * (2 ** (sweep * depth.lag(0.05) * 4))).min(SampleRate.ir * 0.45);
 var wet = dry + (LocalIn.ar(2) * feedback.lag(0.05));
 4.do { wet = BAllPass.ar(wet, freq, 1) };
 LocalOut.ar(wet);
-(dry * (1 - mix.lag(0.05))) + (wet * mix.lag(0.05))`,
+wet`,
 
   // At resonance 0.95 (rq 0.05) the peak is ≈ +26 dB: the master limiter is what holds it.
   autofilter: `var freq = (cutoffHz.lag(0.05) * (2 ** (SinOsc.kr(rateHz.lag(0.05)) * depthOct.lag(0.05))))
   .clip(20, SampleRate.ir * 0.45);
-var wet = RLPF.ar(dry, freq, 1 - resonance.lag(0.05));
-(dry * (1 - mix.lag(0.05))) + (wet * mix.lag(0.05))`,
+RLPF.ar(dry, freq, 1 - resonance.lag(0.05))`,
 
   tape: `var sat = LPF.ar((dry * driveDb.lag(0.05).dbamp).softclip, warmthHz.lag(0.05).min(SampleRate.ir * 0.45));
 var wobble = DelayC.ar(sat, 0.01, 0.003 + (SinOsc.kr([0.7, 0.71]) * wow.lag(0.05) * 0.002));

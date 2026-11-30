@@ -226,9 +226,16 @@ export interface InsertSynthDefSource {
 
 /**
  * Every insert's SynthDef (#90): `bus` (the engine bus it processes in
- * place), `bypass` and the insert's params as controls at their defaults, its
- * body (defs/inserts.ts) on the dry signal, crossfaded against the dry over
- * 20 ms by `bypass` so a bypass, an add or a removal never clicks.
+ * place), `bypass`, `delta` and the insert's params (its `mix` among them)
+ * as controls at their defaults, its body (defs/inserts.ts) on the dry
+ * signal. The wrapper blends the body's wet with the dry by `mix` (50 ms, a
+ * knob) and fades the result over 20 ms by `bypass`, so a bypass, an add or a
+ * removal never clicks. `delta` (#174, 20 ms) plays wet minus dry instead,
+ * past the mix: what the insert adds or takes away, silence when bypassed.
+ *
+ * With d = 0 the output is dry + on·m·(wet − dry), which is the old
+ * dry·(1 − on) + on·(dry·(1 − m) + wet·m): the four bodies that had a mix of
+ * their own sound as before. With d = 1 it is on·(wet − dry).
  */
 export function insertSynthDefs(): InsertSynthDefSource[] {
   return INSERT_TYPES.map((type) => {
@@ -236,15 +243,18 @@ export function insertSynthDefs(): InsertSynthDefSource[] {
     const controls = [
       'bus = 0',
       'bypass = 0',
+      'delta = 0',
       ...insertParamSpecs(type).map((spec) => `${spec.id} = ${spec.default}`),
     ].join(', ')
     const code = `SynthDef("${name}", { |${controls}|
 var dry = In.ar(bus, 2);
 var on = (1 - bypass).lag(0.02);
+var d = delta.lag(0.02);
+var m = mix.lag(0.05);
 var wet = {
 ${INSERT_BODIES[type]}
 }.value;
-ReplaceOut.ar(bus, (dry * (1 - on)) + (wet * on));
+ReplaceOut.ar(bus, (dry * (1 - d)) + ((wet - dry) * (on * ((m * (1 - d)) + d))));
 })`
     return { name, type, code }
   })

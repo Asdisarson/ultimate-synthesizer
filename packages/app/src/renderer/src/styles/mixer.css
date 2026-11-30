@@ -223,6 +223,13 @@
   color: var(--ok);
 }
 
+/* Delta listen (#174) takes the strip's sound over, as solo does: solo's accent. */
+.mixer-button[data-tone="delta"][aria-pressed="true"] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
 /* ---------- The mixer view ---------- */
 
 .mixer {

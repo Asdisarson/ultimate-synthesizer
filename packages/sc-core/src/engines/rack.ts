@@ -57,7 +57,7 @@ import {
   isPresetTarget,
   storedAssignment,
 } from './mix/effects-block.js'
-import type { Insert, InsertPatch } from './mix/inserts.js'
+import { applyInsertPatch, type DeltaTarget, type Insert, type InsertPatch } from './mix/inserts.js'
 import {
   applyMasterPatch,
   DEFAULT_MASTER_SECTION,
@@ -649,6 +649,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         this.#modulation.baseChanged({ kind: 'insert', engine, slot, param }, value),
       onClear: (engine, slot) => this.#modulation.insertCleared(engine, slot),
       onMove: (engine, from, to) => this.#modulation.insertsMoved(engine, from, to),
+      // Delta listen ended by a clear, a bypass, a move or a new tree: the window's button lets go.
+      onDeltaEnd: () => this.#stateEvents.request(),
     })
     this.#modulation = new Modulation({
       port: () => this.#readyPort(),
@@ -1429,6 +1431,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
    */
   #takeStoredEffects(engine: EngineId): void {
     const block = this.#store.effects(engine)
+    // The block replaces the chain, even an insert of the same type: its delta listen ends (#174).
+    this.#inserts.endDelta(engine)
     this.#restoring = true
     try {
       for (const assignment of this.#modulation.state().assignments) {
@@ -1731,6 +1735,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       inserts: this.#inserts.all(),
       returns: this.#returns.state(),
       master: this.#masterSection,
+      delta: this.#inserts.delta(),
     }
   }
 
@@ -1760,6 +1765,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         slots[slot] = clear ? null : this.#inserts.prepare(slots[slot] ?? null, patch)
       }
     }
+    // Delta listen (#174) lands last: checked against its chain as the set leaves it.
+    if (set.delta) this.#inserts.assertDelta(set.delta, this.#slotsAfter(set, set.delta.engine))
     if (set.returns?.reverb) this.#returns.checkReverb(set.returns.reverb)
     if (set.returns?.delay) this.#returns.checkDelay(set.returns.delay)
     for (const [engine, patch] of strips) if (patch) this.setStrip(engine, patch)
@@ -1776,6 +1783,35 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     if (set.returns?.reverb) this.setReverb(set.returns.reverb)
     if (set.returns?.delay) this.setDelay(set.returns.delay)
     if (set.master) this.setMasterSection(set.master)
+    // After the slot changes and moves, which end a delta on what they touch.
+    if (set.delta !== undefined) this.setDelta(set.delta)
+  }
+
+  /** Which of `engine`'s slots hold an insert once `set`'s slot changes and moves land. */
+  #slotsAfter(set: MixSet, engine: EngineId): (Insert | null)[] {
+    const slots = [...this.#inserts.slots(engine)]
+    for (const { slot, clear, ...patch } of set.inserts?.[engine] ?? []) {
+      slots[slot] = clear ? null : applyInsertPatch(slots[slot] ?? null, patch)
+    }
+    for (const { from, to } of set.moves?.[engine] ?? []) {
+      slots.splice(to, 0, ...slots.splice(from, 1))
+    }
+    return slots
+  }
+
+  /**
+   * Delta listen (#174): play `target`'s wet minus its dry in place of its
+   * output, past its mix, or end it (null). One insert at a time, never
+   * stored, never a preset's: it ends when that insert is cleared, replaced,
+   * moved or bypassed, on a preset load of its engine, and with the tree.
+   * Throws, changing nothing, on an empty slot or with SC off.
+   */
+  setDelta(target: DeltaTarget | null): DeltaTarget | null {
+    if (target) getEngine(target.engine)
+    const before = this.#inserts.delta()
+    this.#inserts.setDelta(target)
+    if (this.#inserts.delta() !== before) this.#stateEvents.request()
+    return this.#inserts.delta()
   }
 
   /**
@@ -2536,6 +2572,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#installerStatus.clear()
     this.#samples.endGeneration()
     if (wasLive) {
+      // A delta can't outlive its scsynth: the window could neither see it end nor end it.
+      this.#inserts.dropDelta()
       this.#stateEvents.request()
       this.#voiceEvents.request()
     }

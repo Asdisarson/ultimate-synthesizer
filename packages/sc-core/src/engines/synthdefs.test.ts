@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { ENGINES, type EngineDef, getEngine, synthDefNames } from './catalog.js'
 import { ADDITIVE_BODY } from './defs/additive.js'
 import { FM_BODY } from './defs/fm.js'
+import { INSERT_BODIES } from './defs/inserts.js'
 import { SUBTRACTIVE_BODY } from './defs/subtractive.js'
 import { MAX_UNISON, unisonPositions, unisonStack } from './defs/unison.js'
 import { WAVETABLE_BODY } from './defs/wavetable.js'
@@ -349,26 +350,46 @@ describe('insert SynthDefs (#90)', () => {
     for (const def of defs) expect(def.code.startsWith(`SynthDef("${def.name}", {`)).toBe(true)
   })
 
-  it('each declares bus, bypass and its params as controls at their defaults', () => {
+  const headOf = (code: string) =>
+    code.slice(code.indexOf('|'), code.indexOf('|', code.indexOf('|') + 1) + 1)
+
+  it('each declares bus, bypass, delta and its params (mix among them) as controls at their defaults, each once', () => {
     for (const def of defs) {
-      const head = def.code.slice(
-        def.code.indexOf('|'),
-        def.code.indexOf('|', def.code.indexOf('|') + 1) + 1,
-      )
+      const head = headOf(def.code)
       expect(head).toContain('bus = 0')
       expect(head).toContain('bypass = 0')
+      expect(head).toContain('delta = 0')
       for (const spec of insertParamSpecs(def.type))
         expect(head).toContain(`${spec.id} = ${spec.default}`)
+      const names = head
+        .slice(1, -1)
+        .split(',')
+        .map((control) => control.split('=')[0]?.trim())
+      expect(new Set(names).size, def.name).toBe(names.length)
+      expect(
+        names.filter((name) => name === 'mix'),
+        def.name,
+      ).toHaveLength(1)
     }
   })
 
-  it('each replaces its engine bus with the processed signal, crossfaded against the dry by bypass', () => {
+  it('each replaces its engine bus: the wet blended by mix and faded by bypass, or with delta the wet minus the dry (#174)', () => {
     for (const def of defs) {
       expect(def.code).toContain('var dry = In.ar(bus, 2);')
       expect(def.code).toContain('var on = (1 - bypass).lag(0.02);')
-      expect(def.code).toContain('ReplaceOut.ar(bus, (dry * (1 - on)) + (wet * on));')
+      expect(def.code).toContain('var d = delta.lag(0.02);')
+      expect(def.code).toContain('var m = mix.lag(0.05);')
+      expect(def.code).toContain(
+        'ReplaceOut.ar(bus, (dry * (1 - d)) + ((wet - dry) * (on * ((m * (1 - d)) + d))));',
+      )
       expect(def.code).not.toContain('Out.ar(0')
       expect(def.code).not.toContain('OffsetOut')
+    }
+  })
+
+  it('no body reads the wrapper’s controls: the mix, delta, bypass and bus are the wrapper’s alone (#174)', () => {
+    for (const type of INSERT_TYPES) {
+      expect(INSERT_BODIES[type], type).not.toMatch(/\b(mix|delta|bypass|bus)\b/)
     }
   })
 

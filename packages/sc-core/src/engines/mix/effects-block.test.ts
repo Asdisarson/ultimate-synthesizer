@@ -150,6 +150,29 @@ describe('normalizeInsert', () => {
     expect(normalizeInsert({ type: 'shaper', params: { curve: 99 } })?.params.curve).toBe(4)
     expect(normalizeInsert({ type: 'shaper', params: { curve: 'fold' } })?.params.curve).toBe(0)
   })
+
+  it('an insert stored before every type had a mix (#174) loads at the mix it always sounded at, and is the same processing', () => {
+    // Stored before #174: no `mix` on a drive or a compressor; the chorus's was its own.
+    const drive = normalizeInsert({ type: 'drive', bypass: false, params: { driveDb: 20 } })
+    expect(drive?.params.mix).toBe(1)
+    const compressor = normalizeInsert({ type: 'compressor', params: { ratio: 8 } })
+    expect(compressor?.params.mix).toBe(1)
+    expect(normalizeInsert({ type: 'chorus', params: {} })?.params.mix).toBe(0.5)
+    expect(normalizeInsert({ type: 'chorus', params: { mix: 0.8 } })?.params.mix).toBe(0.8)
+    const stored = normalizeEffects(subtractive, {
+      inserts: [{ type: 'drive', bypass: false, params: { driveDb: 20 } }],
+    })
+    const live = {
+      ...DEFAULT_EFFECTS,
+      inserts: [
+        applyInsertPatch(null, { type: 'drive', params: { driveDb: 20 } }),
+        null,
+        null,
+        null,
+      ],
+    }
+    expect(sameEffects(stored, live)).toBe(true)
+  })
 })
 
 describe('isPresetTarget / isGlobalTarget', () => {

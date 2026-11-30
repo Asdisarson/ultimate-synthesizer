@@ -133,6 +133,50 @@ describe('the mix method (#95)', () => {
   })
 })
 
+describe('delta listen in the mix (#174)', () => {
+  it('the state carries the insert listened to, or null, and needs the field', () => {
+    const mix = defaultMixState()
+    expect(mix.delta).toBeNull()
+    const listening = { ...mix, delta: { engine: 'fm', slot: 2 } }
+    expect(mixStateSchema.parse(listening)).toEqual(listening)
+    const { delta: _delta, ...without } = mix
+    expect(mixStateSchema.safeParse(without).success).toBe(false)
+    expect(mixStateSchema.safeParse({ ...mix, delta: { engine: 'fm', slot: 4 } }).success).toBe(
+      false,
+    )
+  })
+
+  it('a set can turn it on for one slot or off, on its own or beside other parts', () => {
+    expect(mixParamsSchema.parse({ action: 'set', delta: { engine: 'fm', slot: 0 } })).toEqual({
+      action: 'set',
+      delta: { engine: 'fm', slot: 0 },
+    })
+    expect(mixParamsSchema.parse({ action: 'set', delta: null })).toEqual({
+      action: 'set',
+      delta: null,
+    })
+    expect(
+      mixParamsSchema.safeParse({
+        action: 'set',
+        inserts: { fm: [{ slot: 0, type: 'drive' }] },
+        delta: { engine: 'fm', slot: 0 },
+      }).success,
+    ).toBe(true)
+    for (const delta of [
+      { engine: 'fm', slot: 4 },
+      { engine: 'fm' },
+      { engine: 'organ', slot: 0 },
+      { engine: 'fm', slot: 0, on: true },
+      true,
+    ]) {
+      expect(
+        mixParamsSchema.safeParse({ action: 'set', delta }).success,
+        JSON.stringify(delta),
+      ).toBe(false)
+    }
+  })
+})
+
 describe('the mod method (#95)', () => {
   it('gets', () => {
     expect(modParamsSchema.parse({ action: 'get' })).toEqual({ action: 'get' })

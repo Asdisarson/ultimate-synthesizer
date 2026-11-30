@@ -634,11 +634,45 @@ describe('synth_mix (#95)', () => {
     const { isError, text } = await call('synth_mix', {
       action: 'set',
       strips: { fm: { levelDb: -6 } },
-      inserts: { fm: [{ slot: 0, type: 'drive', params: { mix: 1 } }] },
+      inserts: { fm: [{ slot: 0, type: 'drive', params: { rateHz: 1 } }] },
     })
     expect(isError).toBe(true)
-    expect(text).toMatch(/mix/)
+    expect(text).toMatch(/rateHz/)
     expect(rack.mixState()).toEqual(defaultMixState())
+  })
+})
+
+describe('synth_mix dry/wet and delta listen (#174)', () => {
+  it('the tool text gives every insert its mix and says what delta listen does', async () => {
+    const { tools } = await client.listTools()
+    const text = tools.find((t) => t.name === 'synth_mix')?.description ?? ''
+    expect(text).toMatch(/drive \(driveDb 0–36, toneHz 500–18000, outDb -24–6, mix 0–1\)/)
+    expect(text).toMatch(/delta/)
+    expect(text).toMatch(/never stored/)
+  })
+
+  it('a delta reaches the rack, which refuses it with SC off, whole', async () => {
+    rack.setInsert('fm', 0, { type: 'drive' })
+    const { isError, text } = await call('synth_mix', {
+      action: 'set',
+      strips: { fm: { levelDb: -6 } },
+      delta: { engine: 'fm', slot: 0 },
+    })
+    expect(isError).toBe(true)
+    expect(text).toMatch(/SuperCollider/)
+    expect(backend.mix).toHaveBeenCalledWith({
+      action: 'set',
+      strips: { fm: { levelDb: -6 } },
+      delta: { engine: 'fm', slot: 0 },
+    })
+    expect(rack.mixState().strips.fm.levelDb).toBe(0)
+    expect((await call('synth_mix', { action: 'set', delta: null })).isError).toBe(false)
+  })
+
+  it('refuses a delta on a slot past 3 before the backend sees it', async () => {
+    const { isError } = await call('synth_mix', { action: 'set', delta: { engine: 'fm', slot: 4 } })
+    expect(isError).toBe(true)
+    expect(backend.mix).not.toHaveBeenCalled()
   })
 })
 

@@ -160,7 +160,8 @@ describe('InsertEditor', () => {
 
   it('the waveshaper’s curve is a select among its knobs: a pick sends the index and lets go of focus (#140)', () => {
     render(2, insert('shaper'))
-    expect(host.querySelectorAll('.insert-knobs .param').length).toBe(4)
+    // Drive, bias, tone, output and the mix (#174).
+    expect(host.querySelectorAll('.insert-knobs .param').length).toBe(5)
     const curve = host.querySelector('.insert-pick select') as HTMLSelectElement
     expect(curve.getAttribute('aria-label')).toBe('Curve')
     expect([...curve.options].map((option) => option.textContent)).toEqual([...SHAPER_CURVE_LABELS])
@@ -175,6 +176,72 @@ describe('InsertEditor', () => {
       ['sc:mix', { action: 'set', inserts: { fm: [{ slot: 2, params: { curve: 3 } }] } }],
     ])
     expect(document.activeElement).toBe(document.body)
+  })
+
+  it('every type has a Mix knob, last (#174)', () => {
+    for (const type of ['drive', 'eq', 'gate', 'chorus'] as const) {
+      render(0, insert(type))
+      const knobs = [...host.querySelectorAll('.insert-knobs [data-param]')]
+      expect(knobs.at(-1)?.getAttribute('data-param'), type).toBe('mix')
+    }
+  })
+
+  it('Delta turns delta listen on for this slot, and off again; it is lit while main listens here (#174)', () => {
+    mirror.instrument.update((state) => ({ ...state, app: { ...state.app, booted: true } }))
+    render(1, insert('drive'))
+    const delta = () => button('Delta')
+    expect(delta().getAttribute('aria-pressed')).toBe('false')
+    expect(delta().disabled).toBe(false)
+    act(() => delta().click())
+    expect(sent()).toEqual([['sc:mix', { action: 'set', delta: { engine: 'fm', slot: 1 } }]])
+    invoke.mockClear()
+    act(() =>
+      mirror.instrument.update((state) => ({
+        ...state,
+        app: { ...state.app, mix: { ...state.app.mix, delta: { engine: 'fm', slot: 1 } } },
+      })),
+    )
+    expect(delta().getAttribute('aria-pressed')).toBe('true')
+    act(() => delta().click())
+    expect(sent()).toEqual([['sc:mix', { action: 'set', delta: null }]])
+    // Another slot's editor is not lit by it.
+    render(2, insert('eq'))
+    expect(delta().getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('closing the editor of the insert being listened to ends delta; closing any other sends nothing (#174)', () => {
+    const listen = (slot: number) =>
+      act(() =>
+        mirror.instrument.update((state) => ({
+          ...state,
+          app: {
+            ...state.app,
+            booted: true,
+            mix: { ...state.app.mix, delta: { engine: 'fm', slot } },
+          },
+        })),
+      )
+    listen(1)
+    render(2, insert('eq'))
+    act(() => root.unmount())
+    expect(sent()).toEqual([])
+    root = createRoot(host)
+    render(1, insert('drive'))
+    act(() => root.unmount())
+    expect(sent()).toEqual([['sc:mix', { action: 'set', delta: null }]])
+    // Following its insert to another slot ends it too: the editor leaves what it listened to.
+    invoke.mockClear()
+    root = createRoot(host)
+    render(1, insert('drive'))
+    render(2, insert('drive'))
+    expect(sent()).toEqual([['sc:mix', { action: 'set', delta: null }]])
+  })
+
+  it('Delta waits for SuperCollider, and an empty slot has none', () => {
+    render(0, insert('drive'))
+    expect(button('Delta').disabled).toBe(true)
+    render(0, null)
+    expect(button('Delta')).toBeUndefined()
   })
 
   it('floating renders as a popover, marked data-floating', () => {

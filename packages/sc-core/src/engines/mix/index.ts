@@ -20,6 +20,7 @@ export {
 } from './effects-block.js'
 export {
   applyInsertPatch,
+  type DeltaTarget,
   defaultInsertParams,
   INSERT_TYPES,
   type Insert,

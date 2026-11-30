@@ -26,6 +26,7 @@ import {
   masterParam,
   SHAPER_CURVE_LABELS,
   stripParam,
+  WRAPPER_PARAM_INFO,
 } from './mixer-params.js'
 import { formatParamValue } from './param-display.js'
 
@@ -35,9 +36,21 @@ describe('mixer params', () => {
       expect(INSERT_LABELS[type], type).toBeTruthy()
       expect(INSERT_SHORT[type], type).toBeTruthy()
       for (const spec of insertParamSpecs(type)) {
-        expect(INSERT_PARAM_INFO[type][spec.id]?.label, `${type}.${spec.id}`).toBeTruthy()
+        const label = (INSERT_PARAM_INFO[type][spec.id] ?? WRAPPER_PARAM_INFO[spec.id])?.label
+        expect(label, `${type}.${spec.id}`).toBeTruthy()
+        expect(insertParam(type, spec.id)?.def.label, `${type}.${spec.id}`).toBe(label)
       }
     }
+  })
+
+  it('every type’s dry/wet is the wrapper’s Mix knob, in %, from the spec’s default (#174)', () => {
+    for (const type of INSERT_TYPES) {
+      const mix = insertParam(type, 'mix')
+      expect(mix?.def, type).toMatchObject({ label: 'Mix', unit: '%', min: 0, max: 1 })
+      expect(INSERT_PARAM_INFO[type].mix, type).toBeUndefined()
+    }
+    expect(insertParam('chorus', 'mix')?.def.default).toBe(0.5)
+    expect(insertParam('drive', 'mix')?.def.default).toBe(1)
   })
 
   it('words every pick: one label per choice of the spec, in its order (#140)', () => {

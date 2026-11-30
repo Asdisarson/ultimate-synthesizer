@@ -35,9 +35,35 @@ describe('insert catalog (#90)', () => {
         expect(spec.min).toBeLessThan(spec.max)
         expect(spec.default).toBeGreaterThanOrEqual(spec.min)
         expect(spec.default).toBeLessThanOrEqual(spec.max)
-        expect(['bus', 'bypass']).not.toContain(spec.id)
+        expect(['bus', 'bypass', 'delta']).not.toContain(spec.id)
       }
     }
+  })
+
+  it('every type has one dry/wet mix, last, 0–1: 0.5 where it always was, 1 where it had none (#174)', () => {
+    const mixes = Object.fromEntries(
+      INSERT_TYPES.map((type) => {
+        const specs = insertParamSpecs(type)
+        expect(specs.filter((spec) => spec.id === 'mix')).toHaveLength(1)
+        expect(specs.at(-1)).toMatchObject({ id: 'mix', min: 0, max: 1 })
+        expect(specs.at(-1)?.choices).toBeUndefined()
+        return [type, specs.at(-1)?.default]
+      }),
+    )
+    expect(mixes).toEqual({
+      drive: 1,
+      eq: 1,
+      compressor: 1,
+      chorus: 0.5,
+      bitcrusher: 1,
+      phaser: 0.5,
+      autofilter: 1,
+      tape: 1,
+      gate: 1,
+      shaper: 1,
+    })
+    // The same array each call: the specs are built once.
+    expect(insertParamSpecs('drive')).toBe(insertParamSpecs('drive'))
   })
 
   it('a new insert starts on, at its defaults', () => {
@@ -78,6 +104,8 @@ describe('insert patches (#90)', () => {
 
   it('refuses a param the type does not have, one out of range, or an unknown type', () => {
     expect(() => applyInsertPatch(newInsert('drive'), { params: { thresholdDb: -10 } })).toThrow()
+    expect(() => applyInsertPatch(newInsert('drive'), { params: { mix: 1.5 } })).toThrow(RangeError)
+    expect(applyInsertPatch(newInsert('drive'), { params: { mix: 0.25 } }).params.mix).toBe(0.25)
     expect(() => applyInsertPatch(newInsert('drive'), { params: { driveDb: 99 } })).toThrow()
     expect(() =>
       applyInsertPatch(newInsert('drive'), { params: { driveDb: Number.NaN } }),

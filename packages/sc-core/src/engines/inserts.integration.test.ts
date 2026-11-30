@@ -16,6 +16,8 @@ import { EngineRack, type RackVoice } from './rack.js'
  * The inserts (#90) on real SuperCollider (SC_INTEGRATION=1, BlackHole 16ch):
  * every insert compiles, each changes the sound as it should, and a reorder
  * and bypass under a held note leave no gap, no failure and no stray node.
+ * Every type's dry/wet mix blends from dry to wet, and delta listen plays
+ * only what an insert adds or takes away (#174).
  * Sound: one subtractive voice at velocity 40 (amp ≈ 0.09); the drive take
  * runs it through 36 dB of saturation at 0 dB out, under the master limiter.
  */
@@ -357,5 +359,258 @@ describe('inserts on real SuperCollider (#90)', () => {
     await insertNodesSettled(['usyn-insert-gate', 'usyn-insert-eq'])
     expect((await heldTake('gate-after-cmdperiod')).analysis.silent).toBe(true)
     expect(numericArgs).toBeDefined()
+  })
+})
+
+type Take = Awaited<ReturnType<typeof heldTake>>
+const crest = (take: Take) => take.analysis.peakDb - take.analysis.rmsDb
+
+/**
+ * Each type at settings that make it plain (the takes above), and how its
+ * fully wet take differs from the dry one. The drive and the shaper play the
+ * near-sine voice (cutoff 300 Hz): their harmonics are what they add.
+ */
+const BLENDS: readonly {
+  type: (typeof INSERT_TYPES)[number]
+  params: Record<string, number>
+  dark?: boolean
+  wet: (dry: Take, wet: Take) => boolean
+}[] = [
+  {
+    type: 'drive',
+    params: { driveDb: 36, toneHz: 18000, outDb: 0 },
+    dark: true,
+    wet: (dry, wet) => crest(wet) < crest(dry) - 1.5,
+  },
+  {
+    type: 'eq',
+    params: { highDb: -15, highHz: 1000 },
+    wet: (dry, wet) => centroid(wet) < centroid(dry) * 0.75,
+  },
+  {
+    type: 'compressor',
+    params: { thresholdDb: -40, ratio: 10, attackMs: 1 },
+    wet: (dry, wet) => dry.analysis.rmsDb - wet.analysis.rmsDb > 6,
+  },
+  {
+    type: 'chorus',
+    params: { rateHz: 2, depthMs: 5, delayMs: 10 },
+    wet: (_dry, wet) => sideDb(wet.wav) > -40,
+  },
+  {
+    type: 'bitcrusher',
+    params: { bits: 6, rateHz: 4000 },
+    wet: (dry, wet) => centroid(wet) > centroid(dry) * 1.2,
+  },
+  {
+    type: 'phaser',
+    params: { rateHz: 1, depth: 1, feedback: 0.7 },
+    wet: (_dry, wet) => sideDb(wet.wav) > -50,
+  },
+  {
+    type: 'autofilter',
+    params: { cutoffHz: 300, depthOct: 0, resonance: 0 },
+    wet: (dry, wet) => centroid(wet) < centroid(dry) * 0.6,
+  },
+  {
+    type: 'tape',
+    params: { driveDb: 0, warmthHz: 1000, wow: 0, outDb: 0 },
+    wet: (dry, wet) => centroid(wet) < centroid(dry) * 0.75,
+  },
+  { type: 'gate', params: { thresholdDb: -6 }, wet: (_dry, wet) => wet.analysis.silent },
+  {
+    type: 'shaper',
+    params: { driveDb: 40, curve: 0, bias: 0, toneHz: 18000, outDb: -12 },
+    dark: true,
+    wet: (dry, wet) => centroid(wet) > centroid(dry) * 1.05,
+  },
+]
+
+/** A take's level, brightness and width, for the failure message. */
+const heard = (take: Take) =>
+  `${take.analysis.rmsDb.toFixed(1)} dB, ${centroid(take).toFixed(0)} Hz, side ${sideDb(take.wav).toFixed(1)} dB, crest ${crest(take).toFixed(1)} dB`
+
+describe('dry/wet and delta listen on real SuperCollider (#174)', () => {
+  it.each(BLENDS)('$type: at mix 0 it is the dry sound, at mix 1 its effect', async (blend) => {
+    if (blend.dark) rack.setParams({ cutoff: 300 })
+    try {
+      const { dry, wet: dryMix } = await throughInsert({
+        type: blend.type,
+        params: { ...blend.params, mix: 0 },
+      })
+      rack.setInsert(ENGINE, 0, { params: { mix: 1 } })
+      const wet = await heldTake(`${blend.type}-mix1`)
+      const what = `dry ${heard(dry)} | mix 0 ${heard(dryMix)} | mix 1 ${heard(wet)}`
+      // Mix 0: the dry signal itself — the same level, brightness and centre.
+      expect(dryMix.analysis.silent, what).toBe(false)
+      expect(Math.abs(dryMix.analysis.rmsDb - dry.analysis.rmsDb), what).toBeLessThan(1)
+      expect(centroid(dryMix) / centroid(dry), what).toBeGreaterThan(0.9)
+      expect(centroid(dryMix) / centroid(dry), what).toBeLessThan(1.1)
+      expect(Math.abs(crest(dryMix) - crest(dry)), what).toBeLessThan(0.75)
+      expect(sideDb(dryMix.wav), what).toBeLessThan(-70)
+      expect(blend.wet(dry, dryMix), what).toBe(false)
+      // Mix 1: the effect, as its own take above shows it.
+      expect(blend.wet(dry, wet), what).toBe(true)
+    } finally {
+      if (blend.dark) rack.setParams({ cutoff: 2000 })
+    }
+  })
+
+  it('a closed gate at mix 0.5 is the dry at half its level (−6 dB)', async () => {
+    const { dry, wet } = await throughInsert({
+      type: 'gate',
+      params: { thresholdDb: -6, mix: 0.5 },
+    })
+    expect(wet.analysis.rmsDb - dry.analysis.rmsDb, `${heard(dry)} | ${heard(wet)}`).toBeCloseTo(
+      -6.02,
+      0,
+    )
+  })
+
+  it('delta plays what the insert takes away, past the mix: a closed gate’s delta is the whole dry sound', async () => {
+    // At mix 0 the gate is inaudible; its delta ignores the mix and plays wet − dry = −dry.
+    const { dry } = await throughInsert({ type: 'gate', params: { thresholdDb: -6, mix: 0 } })
+    expect(rack.mix({ action: 'set', delta: { engine: ENGINE, slot: 0 } }).delta).toEqual({
+      engine: ENGINE,
+      slot: 0,
+    })
+    const delta = await heldTake('gate-delta')
+    expect(delta.analysis.silent).toBe(false)
+    expect(
+      Math.abs(delta.analysis.rmsDb - dry.analysis.rmsDb),
+      `${heard(dry)} | ${heard(delta)}`,
+    ).toBeLessThan(1)
+  })
+
+  it('a flat EQ adds nothing: its delta is all but silent', async () => {
+    const { dry } = await throughInsert({ type: 'eq', params: {} })
+    rack.mix({ action: 'set', delta: { engine: ENGINE, slot: 0 } })
+    const delta = await heldTake('eq-flat-delta')
+    expect(dry.analysis.silent).toBe(false)
+    expect(delta.analysis.rmsDb, heard(delta)).toBeLessThan(-60)
+  })
+
+  it('the delta of a bypassed insert is silence; unbypassing ends delta, and a plain bypass is the dry', async () => {
+    const { dry } = await throughInsert({
+      type: 'drive',
+      params: { driveDb: 36, toneHz: 18000, outDb: 0 },
+    })
+    rack.setInsert(ENGINE, 0, { bypass: true })
+    rack.mix({ action: 'set', delta: { engine: ENGINE, slot: 0 } })
+    const bypassedDelta = await heldTake('drive-bypassed-delta')
+    expect(bypassedDelta.analysis.silent, heard(bypassedDelta)).toBe(true)
+
+    // Unbypassing ends delta (as any bypass change does): the drive itself is heard again.
+    rack.setInsert(ENGINE, 0, { bypass: false })
+    expect(rack.mixState().delta).toBeNull()
+    rack.setInsert(ENGINE, 0, { bypass: true })
+    const back = await heldTake('drive-bypassed-after-delta')
+    expect(
+      Math.abs(back.analysis.rmsDb - dry.analysis.rmsDb),
+      `${heard(dry)} | ${heard(back)}`,
+    ).toBeLessThan(1)
+  })
+
+  it('delta ignores the mix on an insert that adds content: a drive’s delta is the same at mix 0.3 and 1', async () => {
+    // The near-sine voice (as the drive take above): what the drive adds is its harmonics.
+    rack.setParams({ cutoff: 300 })
+    try {
+      const { dry, wet } = await throughInsert({
+        type: 'drive',
+        params: { driveDb: 36, toneHz: 18000, outDb: 0, mix: 1 },
+      })
+      rack.mix({ action: 'set', delta: { engine: ENGINE, slot: 0 } })
+      const full = await heldTake('drive-delta-mix1')
+      rack.mix({ action: 'set', delta: null })
+      rack.setInsert(ENGINE, 0, { params: { mix: 0.3 } })
+      rack.mix({ action: 'set', delta: { engine: ENGINE, slot: 0 } })
+      const partial = await heldTake('drive-delta-mix03')
+      const what = `dry ${heard(dry)} | wet ${heard(wet)} | delta@1 ${heard(full)} | delta@0.3 ${heard(partial)}`
+      expect(full.analysis.silent, what).toBe(false)
+      expect(Math.abs(partial.analysis.rmsDb - full.analysis.rmsDb), what).toBeLessThan(1)
+      // Wet minus dry is the driven signal less a quiet sine: far louder than the dry and
+      // squared off (a lower crest), never the dry itself.
+      expect(full.analysis.rmsDb - dry.analysis.rmsDb, what).toBeGreaterThan(10)
+      expect(crest(dry) - crest(full), what).toBeGreaterThan(2)
+    } finally {
+      rack.setParams({ cutoff: 2000 })
+    }
+  })
+
+  it('an insert put in with no mix sounds at its default: a drive at 1, a chorus at 0.5', async () => {
+    const drive = { driveDb: 36, toneHz: 18000, outDb: 0 }
+    await throughInsert({ type: 'drive', params: drive })
+    const unset = await heldTake('drive-mix-unset')
+    rack.setInsert(ENGINE, 0, { params: { mix: 1 } })
+    const one = await heldTake('drive-mix-one')
+    expect(
+      Math.abs(unset.analysis.rmsDb - one.analysis.rmsDb),
+      `${heard(unset)} | ${heard(one)}`,
+    ).toBeLessThan(0.5)
+    expect(Math.abs(crest(unset) - crest(one)), `${heard(unset)} | ${heard(one)}`).toBeLessThan(0.5)
+    rack.clearInsert(ENGINE, 0)
+    await insertNodesSettled([])
+    const chorus = { rateHz: 2, depthMs: 5 }
+    rack.setInsert(ENGINE, 0, { type: 'chorus', params: chorus })
+    await insertNodesSettled(['usyn-insert-chorus'])
+    const chorusUnset = await heldTake('chorus-mix-unset')
+    rack.setInsert(ENGINE, 0, { params: { mix: 0.5 } })
+    const half = await heldTake('chorus-mix-half')
+    const what = `${heard(chorusUnset)} | ${heard(half)}`
+    expect(Math.abs(chorusUnset.analysis.rmsDb - half.analysis.rmsDb), what).toBeLessThan(1)
+    expect(Math.abs(sideDb(chorusUnset.wav) - sideDb(half.wav)), what).toBeLessThan(3)
+  })
+
+  it('bypassing, replacing or clearing the insert listened to under a held note ends delta to the dry: never a dropout', async () => {
+    const dry = await heldTake('delta-ends-dry-ref')
+    rack.setInsert(ENGINE, 0, { type: 'drive', params: { driveDb: 36, toneHz: 18000, outDb: 0 } })
+    await insertNodesSettled(['usyn-insert-drive'])
+    await probe.sync()
+    const source = 'inserts-delta-ends'
+    const step = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+    const ends: string[] = []
+    const listen = () => rack.mix({ action: 'set', delta: { engine: ENGINE, slot: 0 } })
+    const { path } = await session.record({
+      seconds: 2.4,
+      name: 'inserts-delta-ends',
+      onStarted: () => {
+        rack.noteOn(A3, 40, source)
+        listen()
+        // Each end lands while delta is on, the note holding through all of them.
+        void (async () => {
+          await step(400)
+          rack.setInsert(ENGINE, 0, { bypass: true })
+          ends.push(JSON.stringify(rack.mixState().delta))
+          await step(300)
+          rack.setInsert(ENGINE, 0, { bypass: false })
+          listen()
+          await step(300)
+          // A gate at mix 0 is the dry; its delta, −dry, is never quiet.
+          rack.setInsert(ENGINE, 0, { type: 'gate', params: { thresholdDb: -6, mix: 0 } })
+          ends.push(JSON.stringify(rack.mixState().delta))
+          await step(300)
+          listen()
+          await step(300)
+          rack.clearInsert(ENGINE, 0)
+          ends.push(JSON.stringify(rack.mixState().delta))
+        })()
+      },
+    })
+    rack.noteOff(A3, source)
+    await voicesUntil((voices) => voices.every((voice) => voice.source !== source))
+    expect(ends).toEqual(['null', 'null', 'null'])
+    const levels = levelTrack(await wavOf(path), 0.05).slice(1, -2)
+    // No 50 ms of the held note goes quiet: an end fades to the dry, never to silence.
+    const quietest = Math.min(...levels.map((point) => point.db))
+    expect(quietest, `${quietest.toFixed(1)} | ${heard(dry)}`).toBeGreaterThan(
+      dry.analysis.rmsDb - 12,
+    )
+    // After the clear's fade the chain is empty: the dry, at its level.
+    const last = levels.slice(-4).map((point) => point.db)
+    const lastDb = 10 * Math.log10(last.reduce((sum, db) => sum + 10 ** (db / 10), 0) / last.length)
+    expect(
+      Math.abs(lastDb - dry.analysis.rmsDb),
+      `${lastDb.toFixed(1)} | ${heard(dry)}`,
+    ).toBeLessThan(3)
   })
 })

@@ -40,12 +40,15 @@ class FakePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   readonly stripSets: { nodeId: number; params: Record<string, number> }[] = []
   /** The master section patches the rack sent, in order. */
   readonly masterSections: MasterPatch[] = []
+  /** Every `/n_set`, in order. */
+  readonly sets: { nodeId: number; params: Record<string, number> }[] = []
   readonly audioDir = '/nonexistent/usyn-audio'
   readonly resourceDir: string | null = null
 
   sNew(): void {}
 
   nSet(nodeId: number, params: Record<string, number>): void {
+    this.sets.push({ nodeId, params: { ...params } })
     if (nodeId >= stripNodeId('subtractive') && nodeId <= stripNodeId('physical')) {
       this.stripSets.push({ nodeId, params: { ...params } })
     }
@@ -182,7 +185,7 @@ describe('EngineRack.mix (#95)', () => {
   it.each([
     [
       'a param the insert type lacks',
-      { inserts: { fm: [{ slot: 0, type: 'drive', params: { mix: 1 } }] } },
+      { inserts: { fm: [{ slot: 0, type: 'drive', params: { rateHz: 1 } }] } },
     ],
     [
       'a param out of its range',
@@ -222,6 +225,137 @@ describe('EngineRack.mix (#95)', () => {
     expect(() => rack.mix({ action: 'reset' })).toThrow()
     expect(() => rack.mix(null)).toThrow()
     expect(rack.mix({ action: 'get' })).toEqual(defaultMixState())
+  })
+})
+
+describe('EngineRack.mix delta listen (#174)', () => {
+  const FM0 = { engine: 'fm', slot: 0 } as const
+
+  function live() {
+    const rack = makeRack()
+    const port = new FakePort()
+    rack.attach(port)
+    rack.setInsert('fm', 0, { type: 'drive' })
+    rack.setInsert('fm', 1, { type: 'eq' })
+    port.sets.length = 0
+    return { rack, port }
+  }
+
+  const deltaSets = (port: FakePort) => port.sets.filter((set) => 'delta' in set.params)
+
+  it('is off in the default mix; a set turns it on for one insert, and the node hears it', () => {
+    const { rack, port } = live()
+    expect(rack.mixState().delta).toBeNull()
+    const after = rack.mix({ action: 'set', delta: FM0 })
+    expect(after.delta).toEqual(FM0)
+    expect(deltaSets(port)).toEqual([{ nodeId: expect.any(Number), params: { delta: 1 } }])
+    const second = rack.mix({ action: 'set', delta: { engine: 'fm', slot: 1 } })
+    expect(second.delta).toEqual({ engine: 'fm', slot: 1 })
+    expect(deltaSets(port).map((set) => set.params.delta)).toEqual([1, 0, 1])
+    expect(rack.mix({ action: 'set', delta: null }).delta).toBeNull()
+  })
+
+  it('applies after the slot changes and moves: one set can put an insert in, place it and listen to it', () => {
+    const { rack } = live()
+    const after = rack.mix({
+      action: 'set',
+      inserts: { fm: [{ slot: 3, type: 'gate' }] },
+      moves: { fm: [{ from: 3, to: 2 }] },
+      delta: { engine: 'fm', slot: 2 },
+    })
+    expect(after.inserts.fm[2]?.type).toBe('gate')
+    expect(after.delta).toEqual({ engine: 'fm', slot: 2 })
+  })
+
+  it('a bypass in the same set as the delta leaves it on: that delta is silence', () => {
+    const { rack } = live()
+    const after = rack.mix({
+      action: 'set',
+      inserts: { fm: [{ slot: 0, bypass: true }] },
+      delta: FM0,
+    })
+    expect(after.delta).toEqual(FM0)
+    // A bypass on its own ends it.
+    rack.mix({ action: 'set', inserts: { fm: [{ slot: 0, bypass: false }] } })
+    expect(rack.mixState().delta).toBeNull()
+  })
+
+  it.each([
+    ['an empty slot', { delta: { engine: 'fm', slot: 3 } }],
+    ['a slot the same set empties', { inserts: { fm: [{ slot: 0, clear: true }] }, delta: FM0 }],
+    ['a slot a move in the same set empties', { moves: { fm: [{ from: 2, to: 0 }] }, delta: FM0 }],
+    ['a slot past the last', { delta: { engine: 'fm', slot: 4 } }],
+  ])('a delta on %s is refused whole: the strip beside it never moves', (_what, fields) => {
+    const { rack } = live()
+    expect(() =>
+      rack.mix({ action: 'set', strips: { physical: { levelDb: -12 } }, ...fields }),
+    ).toThrow()
+    expect(rack.strips().physical).toEqual(DEFAULT_STRIP)
+    expect(rack.inserts().fm[0]?.type).toBe('drive')
+    expect(rack.mixState().delta).toBeNull()
+  })
+
+  it('needs SuperCollider: with no tree the whole set is refused', () => {
+    const rack = makeRack()
+    rack.setInsert('fm', 0, { type: 'drive' })
+    expect(() =>
+      rack.mix({ action: 'set', strips: { physical: { levelDb: -12 } }, delta: FM0 }),
+    ).toThrow(/SuperCollider/)
+    expect(rack.strips().physical).toEqual(DEFAULT_STRIP)
+    expect(rack.mix({ action: 'set', delta: null }).delta).toBeNull()
+  })
+
+  it('ends when its insert is cleared, replaced or moved, or the rack leaves the tree', () => {
+    const { rack } = live()
+    const ends: [string, () => void][] = [
+      ['cleared', () => rack.clearInsert('fm', 0)],
+      ['replaced', () => rack.setInsert('fm', 0, { type: 'tape' })],
+      ['moved', () => rack.moveInsert('fm', 1, 0)],
+      ['detached', () => rack.detach()],
+    ]
+    for (const [what, end] of ends) {
+      if (!rack.inserts().fm[0]) rack.setInsert('fm', 0, { type: 'drive' })
+      rack.mix({ action: 'set', delta: FM0 })
+      expect(rack.mixState().delta, what).toEqual(FM0)
+      end()
+      expect(rack.mixState().delta, what).toBeNull()
+    }
+  })
+
+  it('ends when SuperCollider stops under an attached rack: never reported on with SC off', () => {
+    const { rack, port } = live()
+    rack.mix({ action: 'set', delta: FM0 })
+    port.state = 'crashed'
+    port.emit('state', 'crashed')
+    expect(rack.mixState().delta).toBeNull()
+  })
+
+  it('a preset load ends it on its engine', async () => {
+    const { rack } = live()
+    rack.mix({ action: 'set', delta: FM0 })
+    await rack.execute({ op: 'presets', action: 'init', engine: 'fm' })
+    expect(rack.mixState().delta).toBeNull()
+  })
+
+  it('is never stored and never marks the preset dirty', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'usyn-rack-delta-'))
+    try {
+      const store = await EngineStore.open(dir, { debounceMs: 60_000, onError: () => {} })
+      const rack = makeRack({ store })
+      const port = new FakePort()
+      rack.attach(port)
+      rack.setInsert('fm', 0, { type: 'drive' })
+      await rack.execute({ op: 'presets', action: 'save', engine: 'fm', name: 'Driven' })
+      const before = JSON.stringify(store.effects('fm'))
+      rack.mix({ action: 'set', delta: FM0 })
+      expect(rack.snapshot().presets.fm.dirty).toBe(false)
+      expect(JSON.stringify(store.effects('fm'))).toBe(before)
+      expect(JSON.stringify(store.mix())).not.toContain('delta')
+      rack.dispose()
+      await store.dispose()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })
 
