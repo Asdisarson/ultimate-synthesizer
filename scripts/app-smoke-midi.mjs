@@ -355,7 +355,7 @@ export async function driveMidiLive(app, client) {
   await app.reload()
   const ready = await waitFor(
     app,
-    `window.__fakeMidi && ${PICKER}?.dataset.status === 'ready' && document.querySelectorAll('.rail-item').length === 9`,
+    `window.__fakeMidi && ${PICKER}?.dataset.status === 'ready' && document.querySelectorAll('.rail-item').length === 10`,
     TIMEOUT_MS,
   )
   await fake(`plug('${PRIMARY}', 'Smoke Keys')`)

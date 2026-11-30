@@ -384,6 +384,7 @@ describe('ENGINES', () => {
       'physical',
       'vowel',
       'drum',
+      'organ',
     ])
   })
 
@@ -412,6 +413,19 @@ describe('ENGINES', () => {
       physical: ['model', 'brightness', 'decayTime', 'damping', 'material', 'breath', 'noise'],
       vowel: ['vowel', 'size', 'width', 'bright', 'vibrato', 'vibRate'],
       drum: ['map', 'piece', 'punch'],
+      organ: [
+        'draw1',
+        'draw2',
+        'draw3',
+        'draw4',
+        'draw5',
+        'draw6',
+        'draw7',
+        'draw8',
+        'draw9',
+        'click',
+        'vibrato',
+      ],
     }
     // The Drum has no ADSR: each piece has a Tune and a Decay of its own.
     const pieces = ['kick', 'snare', 'hat', 'open', 'tom', 'clap']
@@ -435,6 +449,7 @@ describe('ENGINES', () => {
       physical: ['Nylon Pluck', 'Marimba', 'Breathy Flute'],
       vowel: ['Choir Ah', 'Ooh Pad', 'Vox Lead'],
       drum: ['Box Kit', 'Tight Kit', 'Sub Kick Bass'],
+      organ: ['Jazz Trio', 'Full Gospel', 'Soft Flutes'],
     })
   })
 
@@ -457,6 +472,7 @@ describe('ENGINES', () => {
       physical: 'brightness',
       vowel: 'vowel',
       drum: 'punch',
+      organ: 'vibrato',
     })
   })
 
@@ -472,6 +488,7 @@ describe('ENGINES', () => {
       physical: 16,
       vowel: 16,
       drum: 16,
+      organ: 16,
     })
   })
 
@@ -487,6 +504,7 @@ describe('ENGINES', () => {
       physical: [],
       vowel: [],
       drum: [],
+      organ: [],
     })
   })
 })

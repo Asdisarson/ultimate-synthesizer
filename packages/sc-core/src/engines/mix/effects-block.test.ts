@@ -279,6 +279,9 @@ describe('the factory presets’ effects blocks', () => {
       'vowel/Ooh Pad',
       'vowel/Vox Lead',
       'drum/Tight Kit',
+      'organ/Jazz Trio',
+      'organ/Full Gospel',
+      'organ/Soft Flutes',
     ])
   })
 

@@ -30,6 +30,7 @@ export const ENGINE_IDS = [
   'physical',
   'vowel',
   'drum',
+  'organ',
 ] as const
 export type EngineId = (typeof ENGINE_IDS)[number]
 
@@ -989,6 +990,83 @@ export const ENGINES: readonly EngineDef[] = [
       {
         name: 'Sub Kick Bass',
         params: { map: 1, piece: 0, punch: 0.3, kickDecay: 1.2 },
+      },
+    ],
+  },
+  {
+    id: 'organ',
+    label: 'Organ',
+    synthDef: 'usyn-organ',
+    voiceCap: 16,
+    macro: { target: 'vibrato', label: 'Vibrato +0.5' },
+    needs: [],
+    bendRange: 2,
+    params: [
+      // The nine drawbars in console order, by footage (defs/organ.ts).
+      amount('draw1', "16'", 'source', 1),
+      amount('draw2', "5 1/3'", 'source', 1),
+      amount('draw3', "8'", 'source', 1),
+      amount('draw4', "4'", 'source', 0),
+      amount('draw5', "2 2/3'", 'source', 0),
+      amount('draw6', "2'", 'source', 0),
+      amount('draw7', "1 3/5'", 'source', 0),
+      amount('draw8', "1 1/3'", 'source', 0),
+      amount('draw9', "1'", 'source', 0),
+      amount('click', 'Click', 'tone', 0.3),
+      amount('vibrato', 'Vibrato', 'motion', 0),
+      ...envelope({ attack: 0.003, decay: 0.05, sustain: 1, release: 0.04 }),
+      level(),
+    ],
+    presets: [
+      {
+        // 88 8000 000 and a slow rotor.
+        name: 'Jazz Trio',
+        params: { click: 0.45 },
+        effects: { inserts: [{ type: 'rotary', params: { speed: 0 } }], sends: { reverb: 0.15 } },
+      },
+      {
+        // Every bar out, the rotor fast.
+        name: 'Full Gospel',
+        params: {
+          draw1: 1,
+          draw2: 1,
+          draw3: 1,
+          draw4: 1,
+          draw5: 1,
+          draw6: 1,
+          draw7: 1,
+          draw8: 1,
+          draw9: 1,
+          click: 0.2,
+          level: -4,
+        },
+        effects: {
+          inserts: [{ type: 'rotary', params: { speed: 1, depth: 0.8 } }],
+          sends: { reverb: 0.25, drive: 0.04 },
+        },
+      },
+      {
+        // 00 8400 020: flutes, no click, a little vibrato.
+        name: 'Soft Flutes',
+        params: {
+          draw1: 0,
+          draw2: 0,
+          draw3: 1,
+          draw4: 0.5,
+          draw5: 0,
+          draw6: 0,
+          draw7: 0,
+          draw8: 0.25,
+          draw9: 0,
+          click: 0,
+          vibrato: 0.25,
+          attack: 0.02,
+          release: 0.12,
+        },
+        effects: {
+          inserts: [{ type: 'rotary', params: { speed: 0, depth: 0.4 } }],
+          sends: { reverb: 0.35 },
+        },
       },
     ],
   },

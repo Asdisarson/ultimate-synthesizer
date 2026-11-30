@@ -37,7 +37,7 @@ describe('roll locks', () => {
     expect(
       normalizeRollLocks({
         fm: ['amp', 'tone', 'tone', 'fx', 3],
-        organ: ['tone'],
+        kazoo: ['tone'],
         sampler: 'all',
         physical: [],
       }),

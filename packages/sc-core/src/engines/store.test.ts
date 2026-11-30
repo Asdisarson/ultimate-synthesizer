@@ -238,6 +238,7 @@ describe('EngineStore.open', () => {
       'physical',
       'vowel',
       'drum',
+      'organ',
     ])
     expect(Object.keys(engines.subtractive ?? {}).sort()).toEqual(['params', 'preset'])
     expect(engines.granular).toEqual({

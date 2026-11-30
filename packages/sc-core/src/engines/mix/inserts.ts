@@ -29,6 +29,7 @@ export const INSERT_TYPES = [
   'lofi',
   'envfilter',
   'multiband',
+  'rotary',
 ] as const
 export type InsertType = (typeof INSERT_TYPES)[number]
 
@@ -204,6 +205,14 @@ const PARAMS: Readonly<Record<InsertType, readonly InsertParamSpec[]>> = {
     p('attackMs', 0.1, 100, 10),
     p('releaseMs', 10, 1000, 100),
     p('makeupDb', 0, 24, 0),
+  ],
+  // A rotary speaker (#195): `speed` 0 is the slow rate and 1 the fast one,
+  // and the rotor takes about a second to get there.
+  rotary: [
+    p('speed', 0, 1, 0),
+    p('slowHz', 0.2, 2, 0.8),
+    p('fastHz', 3, 10, 6.6),
+    p('depth', 0, 1, 0.6),
   ],
 }
 

@@ -21,6 +21,7 @@ import {
   MACRO_DEF,
   MACRO_DEF_NAME,
 } from './defs/modulation.js'
+import { ORGAN_BODY } from './defs/organ.js'
 import { BAR_BODY, STRING_BODY, TUBE_BODY } from './defs/physical.js'
 import { delayDef, driveDef, duckDetectorDef, reverbDef } from './defs/returns.js'
 import { SAMPLER_BODY } from './defs/sampler.js'
@@ -103,6 +104,7 @@ const BODIES: Readonly<Record<string, string>> = {
   'usyn-phys-tube': TUBE_BODY,
   'usyn-vowel': VOWEL_BODY,
   ...DRUM_BODIES,
+  'usyn-organ': ORGAN_BODY,
 }
 
 /** Default values of the reserved controls the rack sets on every voice. */

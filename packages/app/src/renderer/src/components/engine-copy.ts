@@ -13,6 +13,7 @@ export const ENGINE_DESCRIPTIONS: Readonly<Record<EngineId, string>> = {
   sampler: 'Plays a sample across the keyboard, tuned from its root note.',
   granular: 'Clouds of short grains read from a sample.',
   physical: 'Plucked strings, struck bars and blown tubes.',
+  organ: 'Nine drawbars of sine partials and a key click; its presets carry the rotary speaker.',
   drum: 'Six drum pieces that ring out by themselves: a kit across the keys, or one piece in pitch.',
   vowel: 'Three formant peaks on one pitch, morphing through a, e, i, o, u.',
 }
@@ -39,6 +40,7 @@ export function macroReach(engine: EngineDef, value: number): [number, number] {
     physical: 0.5,
     vowel: 2 / (param.max - param.min),
     drum: 0.5,
+    organ: 0.5,
     additive: -from, // tilt × (1 − mod): the wheel flattens the tilt to zero
   }
   return [from, Math.min(1, Math.max(0, from + span[engine.id]))]

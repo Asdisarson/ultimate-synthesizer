@@ -63,6 +63,8 @@ const ENGINE_GLYPHS: Record<EngineId, ReactNode> = {
       <path d="M2 13 H4 M16 13 H18" />
     </>
   ),
+  // Drawbars pulled out to different lengths.
+  organ: <path d="M4 4 V13 M7 4 V9 M10 4 V15 M13 4 V7 M16 4 V11 M2.5 4 H17.5" />,
   // A drum from the side, two sticks over it.
   drum: (
     <>

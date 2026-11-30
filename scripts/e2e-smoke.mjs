@@ -88,6 +88,7 @@ const ENGINES = [
   'physical',
   'vowel',
   'drum',
+  'organ',
 ]
 const VELOCITY = 60
 const NOTE_SECONDS = 1
@@ -135,6 +136,8 @@ const SIGNATURES = {
   vowel: { note: 'F3', hz: 174.61, minPeakDb: -34, minRmsDb: -47, maxSilent: 0.4 },
   // Kit: C is the kick, a one-shot (no pitch asked of it).
   drum: { note: 'C3', hz: null, minPeakDb: -40, minRmsDb: -62, maxSilent: 0.95 },
+  // 88 8000 000: the 16' bar puts the period an octave under the A3 it plays.
+  organ: { note: 'A3', hz: 110, minPeakDb: -40, minRmsDb: -50, maxSilent: 0.4 },
 }
 /**
  * Every factory preset (three per engine), on its engine's note. Worst measured: peak

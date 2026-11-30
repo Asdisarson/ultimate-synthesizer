@@ -294,13 +294,13 @@ describe('rollLocks (#142)', () => {
       JSON.stringify({
         version: 1,
         autoBoot: false,
-        rollLocks: { fm: ['amp', 'fx'], organ: ['tone'] },
+        rollLocks: { fm: ['amp', 'fx'], kazoo: ['tone'] },
       }),
     )
     const store = await SettingsStore.open(path)
     expect(store.get()).toMatchObject({ autoBoot: false, rollLocks: { fm: ['amp'] } })
     expect(() => store.update({ rollLocks: { fm: ['fx'] } })).toThrow()
-    expect(() => store.update({ rollLocks: { organ: ['tone'] } })).toThrow()
+    expect(() => store.update({ rollLocks: { kazoo: ['tone'] } })).toThrow()
     expect(store.get().rollLocks).toEqual({ fm: ['amp'] })
   })
 })

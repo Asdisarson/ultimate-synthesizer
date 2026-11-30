@@ -87,6 +87,7 @@ export const INSERT_LABELS: Readonly<Record<InsertType, string>> = {
   lofi: 'Lo-fi bed',
   envfilter: 'Envelope filter',
   multiband: 'Two-band dynamics',
+  rotary: 'Rotary speaker',
 }
 
 /** The chip's word: short enough for four in a row. */
@@ -107,6 +108,7 @@ export const INSERT_SHORT: Readonly<Record<InsertType, string>> = {
   lofi: 'Lo-fi',
   envfilter: 'Env flt',
   multiband: '2-band',
+  rotary: 'Rotary',
 }
 
 /** The waveshaper's curves as the editor words them, in sc-core's `SHAPER_CURVES` order. */
@@ -214,6 +216,12 @@ export const INSERT_PARAM_INFO: Readonly<Record<InsertType, Readonly<Record<stri
     attackMs: ms('Attack'),
     releaseMs: ms('Release'),
     makeupDb: db('Makeup'),
+  },
+  rotary: {
+    speed: pct('Speed'),
+    slowHz: hz('Slow'),
+    fastHz: hz('Fast'),
+    depth: pct('Depth'),
   },
 }
 

@@ -165,7 +165,7 @@ describe('delta listen in the mix (#174)', () => {
     for (const delta of [
       { engine: 'fm', slot: 4 },
       { engine: 'fm' },
-      { engine: 'organ', slot: 0 },
+      { engine: 'kazoo', slot: 0 },
       { engine: 'fm', slot: 0, on: true },
       true,
     ]) {
