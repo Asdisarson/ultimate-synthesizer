@@ -85,7 +85,8 @@ Where things are:
   and the insert groups, and never move. Buses, meter ids and the returns' buses derive from
   `ENGINE_IDS.length`; a new engine needs a row in `engine-copy.ts`, a glyph in `icons.tsx`
   and a signature in `scripts/e2e-smoke.mjs`. The mixer's strip list scrolls past seven rows
-  at 1280×800 (the user's pick): the returns, the master and the bank stay fixed.
+  at 1280×800 and past ten at 1600×1000 (the user's pick): the returns, the master and the
+  bank stay fixed.
 - **A voice writes its engine's private bus, never bus 0** (#87). The rack sets `out` last in
   `#spawnParams` and never retunes it. Each engine's node in STRIPS 999_990_008 (right after
   ENGINES, ids 999_990_010…016, built by `~usynSpawnTree`) is its channel strip `usyn-strip`
@@ -211,6 +212,10 @@ Where things are:
   params, note)`), after transpose, scale lock and chord; the rack checks every piece's def
   before it calls the engine playable. An engine without the four ADSR params gets no drawn
   envelope (`panel-layout.ts`).
+- **`FM4_ALGORITHMS` only grows at the end** (#196, `engines/defs/fm4.ts`): the index is what a
+  preset stores, one SynthDef per algorithm (`usyn-fourop-a1`…), picked per note. Operator 4
+  alone has feedback, and no algorithm feeds it; every carrier has its own `LeakDC`. A def name
+  has no digit in its first word and none leading a later one (`catalog.test.ts`, `DEF_NAME`).
 - **Unison is one SynthDef per count** (#140, `engines/defs/unison.ts`): `unison` picks the def
   per note (`unisonDefs` in the catalog; two copies keep the plain name), so no body reads it and
   a voice never runs copies it doesn't sound. Don't turn it into one def with gated copies.

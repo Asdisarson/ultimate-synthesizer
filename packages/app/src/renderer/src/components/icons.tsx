@@ -63,6 +63,16 @@ const ENGINE_GLYPHS: Record<EngineId, ReactNode> = {
       <path d="M2 13 H4 M16 13 H18" />
     </>
   ),
+  // Four operators: a stack of three feeding one.
+  fm4: (
+    <>
+      <rect x="3" y="3" width="5" height="5" rx="1" />
+      <rect x="12" y="3" width="5" height="5" rx="1" />
+      <rect x="3" y="12" width="5" height="5" rx="1" />
+      <rect x="12" y="12" width="5" height="5" rx="1" />
+      <path d="M8 5.5 H12 M14.5 8 V12 M12 14.5 H8" />
+    </>
+  ),
   // Drawbars pulled out to different lengths.
   organ: <path d="M4 4 V13 M7 4 V9 M10 4 V15 M13 4 V7 M16 4 V11 M2.5 4 H17.5" />,
   // A drum from the side, two sticks over it.

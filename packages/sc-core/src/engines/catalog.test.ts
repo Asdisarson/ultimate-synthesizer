@@ -385,6 +385,7 @@ describe('ENGINES', () => {
       'vowel',
       'drum',
       'organ',
+      'fm4',
     ])
   })
 
@@ -413,6 +414,11 @@ describe('ENGINES', () => {
       physical: ['model', 'brightness', 'decayTime', 'damping', 'material', 'breath', 'noise'],
       vowel: ['vowel', 'size', 'width', 'bright', 'vibrato', 'vibRate'],
       drum: ['map', 'piece', 'punch'],
+      fm4: [
+        'algorithm',
+        'feedback',
+        ...[1, 2, 3, 4].flatMap((n) => [`ratio${n}`, `level${n}`, `attack${n}`, `decay${n}`]),
+      ],
       organ: [
         'draw1',
         'draw2',
@@ -450,6 +456,7 @@ describe('ENGINES', () => {
       vowel: ['Choir Ah', 'Ooh Pad', 'Vox Lead'],
       drum: ['Box Kit', 'Tight Kit', 'Sub Kick Bass'],
       organ: ['Jazz Trio', 'Full Gospel', 'Soft Flutes'],
+      fm4: ['Tine Piano', 'Brass Stack', 'Glass Bells'],
     })
   })
 
@@ -473,6 +480,7 @@ describe('ENGINES', () => {
       vowel: 'vowel',
       drum: 'punch',
       organ: 'vibrato',
+      fm4: 'feedback',
     })
   })
 
@@ -489,6 +497,7 @@ describe('ENGINES', () => {
       vowel: 16,
       drum: 16,
       organ: 16,
+      fm4: 16,
     })
   })
 
@@ -505,6 +514,7 @@ describe('ENGINES', () => {
       vowel: [],
       drum: [],
       organ: [],
+      fm4: [],
     })
   })
 })

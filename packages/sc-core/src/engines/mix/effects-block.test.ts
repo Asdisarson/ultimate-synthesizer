@@ -282,6 +282,8 @@ describe('the factory presets’ effects blocks', () => {
       'organ/Jazz Trio',
       'organ/Full Gospel',
       'organ/Soft Flutes',
+      'fm4/Tine Piano',
+      'fm4/Glass Bells',
     ])
   })
 

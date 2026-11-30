@@ -10,6 +10,7 @@
  */
 
 import { DRUM_DEFS, DRUM_KIT_MAP } from './defs/drum.js'
+import { FM4_DEFS } from './defs/fm4.js'
 import { DEFAULT_UNISON, MAX_UNISON } from './defs/unison.js'
 import type { InsertType } from './mix/inserts.js'
 import type { AssignmentRequest } from './mix/modulation.js'
@@ -31,6 +32,7 @@ export const ENGINE_IDS = [
   'vowel',
   'drum',
   'organ',
+  'fm4',
 ] as const
 export type EngineId = (typeof ENGINE_IDS)[number]
 
@@ -1067,6 +1069,185 @@ export const ENGINES: readonly EngineDef[] = [
           inserts: [{ type: 'rotary', params: { speed: 0, depth: 0.4 } }],
           sends: { reverb: 0.35 },
         },
+      },
+    ],
+  },
+  {
+    id: 'fm4',
+    label: 'FM 4',
+    synthDef: { byParam: 'algorithm', defs: FM4_DEFS },
+    voiceCap: 16,
+    macro: { target: 'feedback', label: 'Feedback +0.5' },
+    needs: [],
+    bendRange: 2,
+    params: [
+      // The routing (defs/fm4.ts): a new note takes it, a held one keeps its own.
+      param('algorithm', 'Algorithm', 'source', {
+        kind: 'choice',
+        min: 0,
+        max: 7,
+        default: 0,
+        step: 1,
+        choices: ['1', '2', '3', '4', '5', '6', '7', '8'],
+        scope: 'noteOn',
+      }),
+      amount('feedback', 'Feedback', 'source', 0), // operator 4's own
+      param('ratio1', 'Ratio 1', 'tone', {
+        min: 0.25,
+        max: 16,
+        default: 1,
+        step: 0.001,
+        curve: 'exp',
+        unit: 'x',
+      }),
+      param('ratio2', 'Ratio 2', 'tone', {
+        min: 0.25,
+        max: 16,
+        default: 1,
+        step: 0.001,
+        curve: 'exp',
+        unit: 'x',
+      }),
+      param('ratio3', 'Ratio 3', 'tone', {
+        min: 0.25,
+        max: 16,
+        default: 1,
+        step: 0.001,
+        curve: 'exp',
+        unit: 'x',
+      }),
+      param('ratio4', 'Ratio 4', 'tone', {
+        min: 0.25,
+        max: 16,
+        default: 1,
+        step: 0.001,
+        curve: 'exp',
+        unit: 'x',
+      }),
+      amount('level1', 'Level 1', 'tone', 1),
+      amount('level2', 'Level 2', 'tone', 0.3),
+      amount('level3', 'Level 3', 'tone', 0),
+      amount('level4', 'Level 4', 'tone', 0),
+      // Each operator's own envelope, under the voice's ADSR: up, then down to silence.
+      param('attack1', 'Attack 1', 'env', {
+        min: 0.001,
+        max: 5,
+        default: 0.001,
+        step: 0.001,
+        curve: 'exp',
+        unit: 's',
+      }),
+      param('attack2', 'Attack 2', 'env', {
+        min: 0.001,
+        max: 5,
+        default: 0.001,
+        step: 0.001,
+        curve: 'exp',
+        unit: 's',
+      }),
+      param('attack3', 'Attack 3', 'env', {
+        min: 0.001,
+        max: 5,
+        default: 0.001,
+        step: 0.001,
+        curve: 'exp',
+        unit: 's',
+      }),
+      param('attack4', 'Attack 4', 'env', {
+        min: 0.001,
+        max: 5,
+        default: 0.001,
+        step: 0.001,
+        curve: 'exp',
+        unit: 's',
+      }),
+      param('decay1', 'Decay 1', 'env', {
+        min: 0.01,
+        max: 30,
+        default: 30,
+        step: 0.001,
+        curve: 'exp',
+        unit: 's',
+      }),
+      param('decay2', 'Decay 2', 'env', {
+        min: 0.01,
+        max: 30,
+        default: 30,
+        step: 0.001,
+        curve: 'exp',
+        unit: 's',
+      }),
+      param('decay3', 'Decay 3', 'env', {
+        min: 0.01,
+        max: 30,
+        default: 30,
+        step: 0.001,
+        curve: 'exp',
+        unit: 's',
+      }),
+      param('decay4', 'Decay 4', 'env', {
+        min: 0.01,
+        max: 30,
+        default: 30,
+        step: 0.001,
+        curve: 'exp',
+        unit: 's',
+      }),
+      ...envelope({ attack: 0.002, decay: 0.3, sustain: 1, release: 0.3 }),
+      level(),
+    ],
+    presets: [
+      {
+        // Two pairs: a bell-like tine over a soft body.
+        name: 'Tine Piano',
+        params: {
+          algorithm: 4,
+          ratio2: 14,
+          level2: 0.25,
+          decay2: 0.25,
+          level3: 0.8,
+          level4: 0.2,
+          decay4: 1.5,
+          decay1: 4,
+          decay3: 5,
+          release: 0.5,
+        },
+        effects: { sends: { reverb: 0.2 } },
+      },
+      {
+        // A chain with feedback at the top: the stack opens as the note starts.
+        name: 'Brass Stack',
+        params: {
+          algorithm: 0,
+          feedback: 0.6,
+          level2: 0.35,
+          attack2: 0.08,
+          level3: 0.2,
+          attack3: 0.12,
+          level4: 0.15,
+          attack: 0.04,
+          release: 0.2,
+        },
+      },
+      {
+        // One modulator at an uneven ratio into three carriers.
+        name: 'Glass Bells',
+        params: {
+          algorithm: 5,
+          ratio2: 2,
+          ratio3: 4,
+          ratio4: 3.5,
+          level2: 0.6,
+          level3: 0.4,
+          level4: 0.35,
+          decay1: 6,
+          decay2: 4,
+          decay3: 2.5,
+          decay4: 5,
+          sustain: 0.6,
+          release: 3,
+        },
+        effects: { sends: { reverb: 0.45, delay: 0.15 } },
       },
     ],
   },

@@ -164,6 +164,7 @@ describe('synth_list_engines', () => {
       'vowel',
       'drum',
       'organ',
+      'fm4',
     ])
     const fm = payload.engines[1]
     expect(fm.active).toBe(false)

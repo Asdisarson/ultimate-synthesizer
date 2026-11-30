@@ -9,6 +9,7 @@ import {
 import { ADDITIVE_BODY } from './defs/additive.js'
 import { DRUM_BODIES } from './defs/drum.js'
 import { FM_BODY } from './defs/fm.js'
+import { FM4_BODIES } from './defs/fm4.js'
 import { GRANULAR_BODY } from './defs/granular.js'
 import { INSERT_BODIES } from './defs/inserts.js'
 import {
@@ -105,6 +106,7 @@ const BODIES: Readonly<Record<string, string>> = {
   'usyn-vowel': VOWEL_BODY,
   ...DRUM_BODIES,
   'usyn-organ': ORGAN_BODY,
+  ...FM4_BODIES,
 }
 
 /** Default values of the reserved controls the rack sets on every voice. */

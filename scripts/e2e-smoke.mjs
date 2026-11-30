@@ -89,6 +89,7 @@ const ENGINES = [
   'vowel',
   'drum',
   'organ',
+  'fm4',
 ]
 const VELOCITY = 60
 const NOTE_SECONDS = 1
@@ -138,6 +139,7 @@ const SIGNATURES = {
   drum: { note: 'C3', hz: null, minPeakDb: -40, minRmsDb: -62, maxSilent: 0.95 },
   // 88 8000 000: the 16' bar puts the period an octave under the A3 it plays.
   organ: { note: 'A3', hz: 110, minPeakDb: -40, minRmsDb: -50, maxSilent: 0.4 },
+  fm4: { note: 'C4', hz: 261.63, minPeakDb: -38, minRmsDb: -48, maxSilent: 0.4 },
 }
 /**
  * Every factory preset (three per engine), on its engine's note. Worst measured: peak
