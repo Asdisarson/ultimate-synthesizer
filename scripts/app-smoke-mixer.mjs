@@ -8,7 +8,7 @@
  *                 panel for the mixer (seven strip rows in rail order, the two
  *                 returns, the master row, the macro bank); the rail shows no
  *                 current engine while it is open
- *     fit         both tabs fit 1280×800 and 1600×1000 without the panel area
+ *     fit         the three tabs fit 1280×800 and 1600×1000 without the panel area
  *                 scrolling, and the strip list doesn't scroll with nothing open
  *     mute        a real click on FM's M reaches main (`mix get`) and a WS
  *                 client's `mix` event; a second click clears it

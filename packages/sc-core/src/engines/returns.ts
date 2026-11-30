@@ -55,8 +55,9 @@ export interface ReturnNodesOptions {
 }
 
 /**
- * The two returns (#91): the reverb and the delay, as state and, while SC
- * runs, one node each in RETURNS_GROUP. Spawned on every new tree; a knob
+ * The returns (#91, #189): the reverb, the delay and the drive return, as
+ * state and, while SC runs, one node each in RETURNS_GROUP, with the reverb's
+ * duck detector (#187). Spawned on every new tree; a knob
  * is a `/n_set`; a reverb type (or a GVerb room size) change crossfades a
  * new node against the old; the delay's time follows the clock's tempo.
  */
@@ -103,7 +104,7 @@ export class ReturnNodes {
     this.#delayTimeSent = now
   }
 
-  /** A tree with none of our nodes on it: spawn both returns (fading in). */
+  /** A tree with none of our nodes on it: spawn the three returns (fading in) and the duck detector. */
   spawnAll(): void {
     this.forget()
     this.#treeGone = false
@@ -134,7 +135,7 @@ export class ReturnNodes {
     this.#treeGone = true
   }
 
-  /** Leaving a tree that keeps running: fade both out, free them after the fade, forget them. */
+  /** Leaving a tree that keeps running: fade the returns out, free them after the fade, forget them. */
   retireAll(): void {
     const port = this.#live()
     const nodes = [this.#reverbNode, this.#delayNode, this.#driveNode].filter(

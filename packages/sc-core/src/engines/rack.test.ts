@@ -2770,7 +2770,7 @@ describe('EngineRack: returns (#91)', () => {
   const returnSets = (port: FakePort) =>
     port.returnSent.flatMap((sent) => (sent.op === '/n_set' ? [sent] : []))
 
-  it('starts with the default returns in its state, and spawns both on a generation’s tree', () => {
+  it('starts with the default returns in its state, and spawns them on a generation’s tree', () => {
     const rack = makeRack()
     expect(rack.returns()).toEqual(DEFAULT_RETURNS)
     const port = readyPort()
@@ -2807,7 +2807,7 @@ describe('EngineRack: returns (#91)', () => {
     expect(rack.snapshot().returns.delay.feedback).toBe(0.6)
   })
 
-  it('rebuilds both returns on the tree a CmdPeriod rebuilt', () => {
+  it('rebuilds the returns and the duck detector on the tree a CmdPeriod rebuilt', () => {
     const { rack, port } = playing()
     port.returnSent.length = 0
     port.emit('cmdPeriod', 1)

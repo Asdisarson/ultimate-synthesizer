@@ -28,7 +28,8 @@ Where things are:
   `padNotes`), the voice manager keeps the pedals, and the velocity curve and soft depth are
   `engines/mix/velocity-curve.ts`. The stepped wheel's steps are `engines/perform/wheel-steps.ts`.
 - The mixer view (#96): `packages/app/src/renderer/src/components/mixer/` (`MixerView` with the
-  Mix and Modulation tabs, `MixTable` rows, `InsertEditor`, `ModTab`, `MacroBank`, `EffectsRow`
+  Mix, Buses and Modulation tabs, `MixTable` rows, `BusTab` for the returns' and the master's
+  insert chains (#190), `LimiterLight`, `LoudnessReadout`, `InsertEditor`, `ModTab`, `MacroBank`, `EffectsRow`
   for the engine panel's line beside the mod wheel), its state in `state/mix-editor.ts` (a held
   knob's override and a frame's edits coalesced into one `sc:mix` / `sc:mod` set) and
   `state/view.ts` (which panel shows), its words in `lib/mixer-params.ts` and `lib/mixer-view.ts`,
@@ -36,7 +37,9 @@ Where things are:
   own. A strip's meter is its own `SendPeakRMS` (`/usyn/meter/strip`, replyID = the strip's
   meter id: the engine's rail index, then `RETURN_METER_IDS`), which `ScServer` folds into the
   master's frame (`MeterFrame.strips`): one meter event per frame, never one per strip. The
-  smoke drives it in `scripts/app-smoke-mixer.mjs`.
+  master's peak tap before its limiter (`prePeaks`, #183) and its loudness (`loudness`, #184)
+  are replies of their own (`/usyn/meter/pre`, `/usyn/meter/loud`) folded into that frame too.
+  The smoke drives it in `scripts/app-smoke-mixer.mjs`.
 - The control surface (README, Playing; an iPad on a USB cable, parameters only): main's side
   in `packages/app/src/main/surface/` (`cable-watcher.ts`, `surface-controller.ts`,
   `surface-server.ts`, `surface-dispatch.ts`, `surface-devices.ts`), the allowlist in
@@ -81,7 +84,7 @@ Where things are:
   ENGINES, ids 999_990_010…016, built by `~usynSpawnTree`) is its channel strip `usyn-strip`
   (#88): it reads that bus into the mix with level, pan and an `on` the rack folds mute and
   solo into. Strip state is the rack's: level, pan, mute and solo are the mix's, global; the
-  two sends are the engine's preset's (#94, below); the nodes are built silent
+  three sends are the engine's preset's (#94, #189, below); the nodes are built silent
   (`on` 0) and the rack sends every strip in full at each generation start and on each
   `master`, so a muted strip never sounds on a rebuilt tree. An engine's inserts (#90, up to
   four, `engines/inserts.ts`) are nodes in STRIPS just before its strip node, slot order, ids
@@ -93,14 +96,18 @@ Where things are:
   frees its own on detach from a running one. After a CmdPeriod's rebuild it also frees any
   effect node from before the CmdPeriod that is still on the tree (#97, `#freeStrays`: an id
   below the one taken in `#onCmdPeriod`, found by `RackPort.synthsIn`), so **insert, return and
-  modulation node ids all come from `effectNodeIds` and only grow**. The returns (#91) are two more Node-owned nodes
+  modulation node ids all come from `effectNodeIds` and only grow**. The returns (#91, #189) are three more Node-owned nodes
   in RETURNS 999_990_009 (after STRIPS, before the master; `engines/returns.ts`): the reverb
   (`usyn-return-freeverb` or `-gverb`; GVerb's room is a per-node constant, so a GVerb size
-  change crossfades a new node in, never modulates it) and the delay (`usyn-return-delay`, its
-  time lagged 100 ms so a tempo change glides). Each strip's two sends (post-fader, lagged)
-  `Out.ar` onto the return buses, the two stereo pairs `createSessionBuses` reserves right after
-  the engine buses (`returnBusFor`); the rack re-sends the delay's time on every
-  `clock.onChange`. **Modulation (#92)** is Node-owned too: the sources (4 `usyn-lfo`, a
+  change crossfades a new node in, never modulates it) the delay (`usyn-return-delay`, its
+  time lagged 100 ms so a tempo change glides; frozen or braking it keeps its time, and the
+  change lands when it lets go, #185, #186) and the drive return (`usyn-return-drive`). Each
+  strip's three sends (post-fader, lagged)
+  `Out.ar` onto the return buses, the three stereo pairs `createSessionBuses` reserves right after
+  the engine buses (`returnBusFor`, `RETURN_COUNT`); the rack re-sends the delay's time on every
+  `clock.onChange`. The reverb's duck (#187) reads one control bus written by `usyn-return-duck`,
+  a Node-owned detector first in RETURNS that follows the engines' buses (never bus 0); **a new
+  return-group def is named `usyn-return-*`** (the tests' ports set those aside). **Modulation (#92)** is Node-owned too: the sources (4 `usyn-lfo`, a
   `usyn-follower` right after the engine's strip, 8 `usyn-macro`) and one `usyn-assign` per
   assignment are control-rate nodes in MODULATION 999_989_999 (before ENGINES), each writing a
   control bus from the session's control set (`buses.control`, a view per tree). A target reads
@@ -128,10 +135,10 @@ Where things are:
   mapping to an insert param stays dormant while the slot has no such param. Mappings are the
   hardware setup's, never a preset's. **Persistence (#94, 75.6)** splits all of this in two,
   both additive and tolerant like the performance block (store version stays 1): an engine's
-  **effects block** (`mix/effects-block.ts`: its strip's four inserts, its two sends, the
+  **effects block** (`mix/effects-block.ts`: its strip's four inserts, its three sends, the
   assignments onto its params, inserts or sends) travels with its preset (a slot in
   `state.json`, a user preset, optionally a factory `PresetDef.effects`), and the **mix**
-  (`mix/mix-block.ts`, `state.json` `mix`, six parts: `strips` level/pan/mute/solo, `returns`,
+  (`mix/mix-block.ts`, `state.json` `mix`, seven parts: `strips` level/pan/mute/solo, `returns`, `inserts` (the returns' and the master's chains, #190),
   `master`, `modulation` LFOs/follower/macros/global assignments, `midi` mappings, `velocity`
   the velocity curve and soft depth, #168) is global,
   each part merged on its own so two stores never overwrite each other's. The rack restores both
@@ -204,6 +211,28 @@ Where things are:
   bypass goes to silence, then jumps to the dry at the free). It is checked with the rest of a
   mix set before anything moves (`assertDelta`) and applied last. It is the Mac's: `MIX_PART_ROLES`
   in `surface-policy.ts` refuses a surface set that names `delta`, `null` included.
+- **A chain's owner is an engine, a return or the master** (#190, `InsertOwner`, `BUS_CHAINS` in
+  `mix/inserts.ts`; the wire and stored targets still call it `engine`). `InsertChains` places
+  each chain by its anchor (`chainAnchor` in `rack.ts`): an engine's before its strip; a
+  return's at the tail of RETURN_INSERTS 999_990_017, a group at the head of RETURNS, on the
+  return's send bus (so it runs before the return); the master's at the tail of MASTER_INSERTS
+  999_990_018, a group right after RETURNS, on bus 0. Both groups are built by `~usynSpawnTree`.
+  The bus chains are the mix's `inserts` part, never a preset's; assignments onto their params
+  are global (`isGlobalTarget`), and a change to a bus chain saves the mix's modulation too.
+  RETURNS now holds a nested group: read it with `synthsIn`, never a hand-rolled
+  `/g_queryTree` parse. The master has no chain on a mono output.
+- **The mono check is the session's, not the master section's** (#188, `ScSession.setMasterMono`):
+  never stored, off on every new session, and `record()` switches it off before a take. Width
+  is a master section field. `sc:masterMono` is `mac` in the surface policy.
+- **The delay's brake is a held control, never stored** (#186, `storedReturns`): a loaded mix
+  always has it off, and a frozen loop ignores it.
+- **A new stored part of the mix needs its `restore(...)` line in the rack's `#restore`** and a
+  rack-store test that starts a second rack from the same files (#189's drive return was saved
+  and never restored until a reviewer saw it).
+- **The mixer is at its limits at 1280×800**: the Master row holds twelve knobs, the Mono
+  button and the loudness readout and has no room for more, and the Mix tab has no room for
+  another fixed row (rows are 42 px, the header 16). New mixer controls go on a tab of their own
+  or replace something; the smoke's fit checks will say.
 - **An insert may sound with no note** (the lo-fi bed, #178): never assume an idle engine's bus
   is silent once a chain is on it.
 - **An insert param with `choices` is a pick, not a knob** (`InsertParamSpec.choices`, the

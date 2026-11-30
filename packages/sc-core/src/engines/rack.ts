@@ -1518,8 +1518,11 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     }
   }
 
-  /** The engine's effects block into the store: a change in its processing marks its preset dirty. */
-  /** An engine's chain, sends and assignments are its preset's; a return's or the master's chain is the mix's (#190). */
+  /**
+   * An engine's chain, sends and assignments are its preset's: its effects
+   * block goes into the store, and a change in it marks the preset dirty. A
+   * return's or the master's chain is the mix's (#190).
+   */
   #syncEffects(owner: InsertOwner): void {
     if (this.#restoring) return
     if (isBusChain(owner)) {

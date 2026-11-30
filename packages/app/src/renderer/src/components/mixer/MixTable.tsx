@@ -1,8 +1,8 @@
 /**
  * The Mix tab (#96, the picked variant B): one row per engine in rail order —
- * its name, its four insert slots as chips, its Reverb and Delay sends and
- * its Pan as labelled knobs, its level as a fader, Mute and Solo — then the
- * two returns and the master section as rows of their own. A chip opens its
+ * its name, its four insert slots as chips, its Reverb, Delay and Drive sends
+ * and its Pan as labelled knobs, its level as a fader, Mute and Solo — then
+ * the three returns and the master section as rows of their own. A chip opens its
  * slot's editor inline under the engine's row; the engine rows scroll if the
  * open editor needs the room, the returns and the master never leave the
  * window. Every knob and fader is learnable by right-click (#93).

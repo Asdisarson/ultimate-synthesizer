@@ -71,7 +71,7 @@ describe('ReturnNodes (#91)', () => {
     vi.useRealTimers()
   })
 
-  it('spawns the reverb and the delay at the returns’ tail on their buses, silent, then fades them in', () => {
+  it('spawns the reverb, the delay and the drive return at the returns’ tail on their buses, silent, then fades them in; the duck detector last, at the head', () => {
     const { nodes, port } = returns()
     nodes.spawnAll()
     expect(port.sent).toEqual([
@@ -313,7 +313,7 @@ describe('ReturnNodes (#91)', () => {
     expect(nodes.state().drive).toEqual({ driveDb: 30, levelDb: -6 })
   })
 
-  it('retireAll fades both out and frees them after the fade', () => {
+  it('retireAll fades the returns out and frees them after the fade; the detector at once', () => {
     const { nodes, port } = returns()
     nodes.spawnAll()
     port.sent.length = 0

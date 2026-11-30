@@ -474,7 +474,7 @@ const masterInput = z
     ) as Record<keyof typeof MASTER_RANGES, z.ZodOptional<z.ZodNumber>>,
   )
   .describe(
-    'the master section: low shelf (lowDb, lowHz), mid peak (midDb, midHz), high shelf (highDb, highHz) and the glue compressor (compThresholdDb, compRatio, compAttackMs, compReleaseMs, compMakeupDb); omit a field to keep it',
+    'the master section: low shelf (lowDb, lowHz), mid peak (midDb, midHz), high shelf (highDb, highHz) the glue compressor (compThresholdDb, compRatio, compAttackMs, compReleaseMs, compMakeupDb) and width (the side of the mix scaled, 0 mono to 2, before the limiter); omit a field to keep it',
   )
 
 /** `synth_mod`'s `set` (#95). */

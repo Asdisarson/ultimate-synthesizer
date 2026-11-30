@@ -37,7 +37,7 @@ export function createSessionBuses(numOut: number): AudioBusSet {
  *   │   ├─ subtractive 999_990_010  reads the engine's private bus, writes the mix (bus 0)
  *   │   ├─ …
  *   │   └─ physical    999_990_016
- *   ├─ (RETURNS 999_990_009: the returns' inserts 999_990_017 at its head, then the detector and the returns)
+ *   ├─ (RETURNS 999_990_009: the duck detector first, then the returns' inserts 999_990_017, then the returns)
  *   ├─ MASTER INSERTS 999_990_018   right after RETURNS: the master's insert chain, on the mix (#190)
  *   ├─ usyn-master                  root tail: the master section — EQ, compressor, volume, limiter, meters (#89)
  *   ├─ usyn-scope-tap 999_990_100   right after the master, while the window watches (#38)

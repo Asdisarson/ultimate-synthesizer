@@ -27,7 +27,7 @@ describe('limiterWork (#183)', () => {
   it('marks the loudest engine strip, and any within 3 dB of it; never a return', () => {
     const frame = {
       prePeaks: [1.5, 1.5],
-      // Seven engines, then the two returns: the delay return is loud but is no engine.
+      // Seven engines, then returns: a return is loud but is no engine.
       strips: [0.1, 1.2, 0.2, 0.9, 0.5, 0, 0, 0.05, 3].map(strip),
     }
     // 0.9 is 2.5 dB under 1.2; 0.5 is 7.6 dB under.
