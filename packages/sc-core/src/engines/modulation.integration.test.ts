@@ -171,6 +171,46 @@ describe('modulation on real SuperCollider (#92)', () => {
     expect(rack.modulation()).toEqual(DEFAULT_MODULATION)
   })
 
+  it('the wander shapes move their bus within −1..1 and never settle (#140)', async () => {
+    const lfo = (await synthsIn(MODULATION_GROUP)).find((n) => n.def === 'usyn-lfo')?.node as number
+    const bus = await controlOf(lfo, 'bus')
+    /** The LFO's bus, read `count` times about 30 ms apart: a look at its motion, not a wait for it. */
+    const watch = async (count: number): Promise<number[]> => {
+      const values: number[] = []
+      for (let i = 0; i < count; i++) {
+        const reply = await probe.request(
+          { address: '/c_get', args: [bus] },
+          '/c_set',
+          3000,
+          (r) => r.args[0]?.value === bus,
+        )
+        values.push(reply.args[1]?.value as number)
+        await new Promise((resolve) => setTimeout(resolve, 30))
+      }
+      return values
+    }
+    try {
+      for (const shape of ['smooth', 'drift', 'lorenz'] as const) {
+        rack.setLfo(0, { shape, rateHz: 8, sync: null })
+        await probe.sync()
+        const values = await watch(80)
+        const print = `${shape}: ${Math.min(...values).toFixed(2)}..${Math.max(...values).toFixed(2)}`
+        expect(
+          values.every((v) => v >= -1 && v <= 1),
+          print,
+        ).toBe(true)
+        expect(Math.max(...values) - Math.min(...values), print).toBeGreaterThan(0.5)
+        // It moves between looks, and doesn't sit on the rails.
+        const moved = values.filter((v, i) => i > 0 && v !== values[i - 1]).length
+        expect(moved, print).toBeGreaterThan(values.length * 0.8)
+        const railed = values.filter((v) => Math.abs(v) > 0.999).length
+        expect(railed, print).toBeLessThan(values.length * 0.2)
+      }
+    } finally {
+      rack.setLfo(0, DEFAULT_LFO)
+    }
+  })
+
   it('a square LFO synced to a half note moves the filter on the grid: a beat bright, a beat dark', async () => {
     ;(rack.clock as PerformanceClock).set({ bpm: 120 })
     rack.setParams({ cutoff: 4000 })

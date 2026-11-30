@@ -1,7 +1,8 @@
 /**
  * One insert slot's editor (#96): the effect in it (a pick puts a new one in
  * at its defaults; Empty clears it), On / Bypassed, its params as knobs (each
- * learnable, each wearing its assignment's ring), Earlier / Later to move it
+ * learnable, each wearing its assignment's ring; a pick, like the waveshaper's
+ * curve, is a select), Earlier / Later to move it
  * through the chain without a rebuild, and Clear. Inline under a mixer row,
  * or floating over the engine panel's effects row (then Escape and a press
  * outside close it). Takes no focus of its own.
@@ -147,6 +148,26 @@ export function InsertEditor({
           {insertParams(insert.type).map((param) => {
             const id = param.def.id
             const target = { kind: 'insert', engine, slot, param: id } as const
+            const choices = param.def.choices
+            if (choices) {
+              // A pick, not a knob: no MIDI learn and no assignment (the rack refuses both).
+              const value = insert.params[id] ?? param.def.default
+              return (
+                <div key={id} className="insert-pick" data-param={id}>
+                  <MixerSelect<string>
+                    label={param.def.label}
+                    value={String(value)}
+                    options={choices.map((label, index) => ({ id: String(index), label }))}
+                    onChange={(next) =>
+                      mixActions.mix({
+                        inserts: { [engine]: [{ slot, params: { [id]: Number(next) } }] },
+                      })
+                    }
+                  />
+                  <span className="insert-pick-label">{param.def.label}</span>
+                </div>
+              )
+            }
             return (
               <MixerKnob
                 key={id}

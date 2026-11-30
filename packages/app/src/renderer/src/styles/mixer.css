@@ -161,6 +161,22 @@
   gap: 2px;
 }
 
+/* A pick among an insert's knobs (the waveshaper's curve): a select over its name, in a knob's place. */
+.insert-pick {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 56px;
+  padding: 0 6px;
+}
+
+.insert-pick-label {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
 .insert-empty {
   color: var(--text-tertiary);
   font-size: var(--text-sm);

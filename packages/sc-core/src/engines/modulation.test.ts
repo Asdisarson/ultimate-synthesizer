@@ -9,6 +9,7 @@ import {
   stripNodeId,
 } from '../server/layout.js'
 import { ENGINE_IDS, type EngineId, getEngine } from './catalog.js'
+import type { InsertType } from './mix/inserts.js'
 import { DEFAULT_MODULATION, type ModTarget } from './mix/modulation.js'
 import { type ModPort, Modulation } from './modulation.js'
 import type { SynthDefFailure } from './synthdefs.js'
@@ -62,13 +63,15 @@ class FakePort implements ModPort {
 
 const BUSES = createSessionBuses(2).engineBuses
 const bases: Record<string, number> = {}
+/** The insert in fm's slot 1, the one filled slot these tests have. */
+let fmSlot1: InsertType = 'drive'
 
 function modulation(port: FakePort | null = new FakePort(), bpm = 120) {
   const mod = new Modulation({
     port: () => port,
     bus: (engine: EngineId) => BUSES[ENGINE_IDS.indexOf(engine)] as number,
     insertNode: (engine, slot) => (engine === 'fm' && slot === 1 ? 5555 : null),
-    insertType: (engine, slot) => (engine === 'fm' && slot === 1 ? 'drive' : null),
+    insertType: (engine, slot) => (engine === 'fm' && slot === 1 ? fmSlot1 : null),
     paramRange: (engine, param) => {
       const spec = getEngine(engine).params.find((p) => p.id === param)
       return spec && spec.kind === 'continuous' ? [spec.min, spec.max] : null
@@ -165,6 +168,27 @@ describe('Modulation nodes (#92)', () => {
     expect(mod.state().assignments).toEqual([])
   })
 
+  it('refuses an insert’s pick (the waveshaper’s curve), but takes its knobs (#140)', () => {
+    fmSlot1 = 'shaper'
+    try {
+      const { mod } = modulation()
+      mod.spawnAll()
+      const onto = (param: string) =>
+        ({
+          source: { kind: 'lfo', index: 0 },
+          target: { kind: 'insert', engine: 'fm', slot: 1, param },
+          depth: 1,
+        }) as const
+      expect(() => mod.assertAssignable(onto('curve'))).toThrow(/pick/)
+      expect(() => mod.assign(onto('curve'))).toThrow(/pick/)
+      expect(mod.state().assignments).toEqual([])
+      mod.assign(onto('bias'))
+      expect(mod.state().assignments).toHaveLength(1)
+    } finally {
+      fmSlot1 = 'drive'
+    }
+  })
+
   it('a second assignment on the same target replaces the first, on the same bus, never unmapping it', () => {
     const { mod, port } = modulation()
     mod.spawnAll()
@@ -240,6 +264,22 @@ describe('Modulation nodes (#92)', () => {
     port.sent.length = 0
     mod.beat(123_000)
     expect(port.sent).toEqual([])
+  })
+
+  it('a shape is sent as its place in LFO_SHAPES: the wander shapes are 5, 6 and 7 (#140)', () => {
+    const { mod, port } = modulation()
+    mod.spawnAll()
+    const lfo0 = port.spawns()[0]?.node as number
+    for (const [shape, index] of [
+      ['random', 4],
+      ['smooth', 5],
+      ['drift', 6],
+      ['lorenz', 7],
+    ] as const) {
+      port.sent.length = 0
+      mod.setLfo(0, { shape })
+      expect(port.sent).toEqual([{ op: '/n_set', node: lfo0, params: { shape: index, rateHz: 1 } }])
+    }
   })
 
   it('LFO, follower and macro changes reach their nodes; a synced LFO follows the tempo and restarts on the beat', () => {

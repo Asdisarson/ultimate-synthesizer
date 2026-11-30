@@ -9,6 +9,7 @@
  * `{ cutoff: 800 }` retunes every voice, with no mapping table to drift.
  */
 
+import { DEFAULT_UNISON, MAX_UNISON } from './defs/unison.js'
 import type { InsertType } from './mix/inserts.js'
 import type { AssignmentRequest } from './mix/modulation.js'
 import {
@@ -86,7 +87,7 @@ export interface ParamDef {
   readonly scope: ParamScope
 }
 
-/** An engine with several SynthDefs, picked per note by a `choice` param (`defs[value]`). */
+/** An engine with several SynthDefs, picked per note by a `choice` or `int` param (`defs[value]`). */
 export interface SynthDefSelector {
   readonly byParam: string
   readonly defs: readonly string[]
@@ -185,6 +186,32 @@ const resonance = (value: number): ParamDef => amount('res', 'Resonance', 'tone'
 const detune = (value: number): ParamDef =>
   param('detune', 'Detune', 'source', { min: 0, max: 50, default: value, step: 0.1, unit: 'ct' })
 
+/** How many copies of the oscillator a voice stacks; it picks the SynthDef, so it takes the next note (#140). */
+const unison = (): ParamDef =>
+  param('unison', 'Unison', 'source', {
+    kind: 'int',
+    min: 1,
+    max: MAX_UNISON,
+    default: DEFAULT_UNISON,
+    step: 1,
+    scope: 'noteOn',
+  })
+
+/** The unison stack's width across the stereo field. */
+const unisonSpread = (): ParamDef => amount('spread', 'Spread', 'source', 0)
+
+/**
+ * One SynthDef per unison count, indexed by the count itself (0 plays one
+ * copy, like 1). Two copies keep the engine's plain def name.
+ */
+function unisonDefs(base: string): SynthDefSelector {
+  const name = (voices: number) => (voices === DEFAULT_UNISON ? base : `${base}-u${voices}`)
+  return {
+    byParam: 'unison',
+    defs: Array.from({ length: MAX_UNISON + 1 }, (_, value) => name(Math.max(value, 1))),
+  }
+}
+
 /** The MIDI note at which a sample plays back at its recorded pitch. */
 const rootNote = (): ParamDef =>
   param('root', 'Root', 'source', {
@@ -234,7 +261,7 @@ export const ENGINES: readonly EngineDef[] = [
   {
     id: 'subtractive',
     label: 'Subtractive',
-    synthDef: 'usyn-subtractive',
+    synthDef: unisonDefs('usyn-subtractive'),
     voiceCap: 16,
     macro: { target: 'cutoff', label: 'Cutoff +4 oct' },
     needs: [],
@@ -243,6 +270,8 @@ export const ENGINES: readonly EngineDef[] = [
       amount('shape', 'Shape', 'source', 0), // saw → pulse crossfade
       amount('pw', 'Pulse Width', 'source', 0.5, { min: 0.05, max: 0.95 }),
       detune(7),
+      unison(),
+      unisonSpread(),
       amount('sub', 'Sub', 'source', 0.3),
       amount('noise', 'Noise', 'source', 0),
       cutoff(2000),
@@ -383,7 +412,7 @@ export const ENGINES: readonly EngineDef[] = [
   {
     id: 'wavetable',
     label: 'Wavetable',
-    synthDef: 'usyn-wavetable',
+    synthDef: unisonDefs('usyn-wavetable'),
     voiceCap: 16,
     macro: { target: 'position', label: 'Position +0.5' },
     needs: ['wavetables'],
@@ -391,6 +420,8 @@ export const ENGINES: readonly EngineDef[] = [
     params: [
       amount('position', 'Position', 'source', 0.3), // across 8 tables, brightness rising
       detune(6),
+      unison(),
+      unisonSpread(),
       cutoff(8000),
       resonance(0.1),
       param('lfoRate', 'LFO Rate', 'motion', {
@@ -754,7 +785,9 @@ export function presetPerformance(preset: PresetDef): PerformanceBlock {
 
 /** Every SynthDef the engine needs installed. */
 export function synthDefNames(engine: EngineDef): readonly string[] {
-  return typeof engine.synthDef === 'string' ? [engine.synthDef] : engine.synthDef.defs
+  return typeof engine.synthDef === 'string'
+    ? [engine.synthDef]
+    : [...new Set(engine.synthDef.defs)]
 }
 
 /**

@@ -33,10 +33,10 @@ describe('panelLayout', () => {
   it('stretches the envelope drawing so both rows hold the same cells — shared column pitch', () => {
     const subtractive = panelLayout(getEngine('subtractive'))
     const [sound, shape] = subtractive.rows
-    expect(rowCells(sound ?? { groups: [] })).toBe(9)
-    expect(rowCells(shape ?? { groups: [] })).toBe(9)
-    expect(shape?.groups[0]?.envelopeCells).toBe(ENVELOPE_MIN_CELLS + 1)
-    expect(subtractive.rowCells).toBe(9)
+    expect(rowCells(sound ?? { groups: [] })).toBe(11)
+    expect(rowCells(shape ?? { groups: [] })).toBe(11)
+    expect(shape?.groups[0]?.envelopeCells).toBe(ENVELOPE_MIN_CELLS + 3)
+    expect(subtractive.rowCells).toBe(11)
   })
 
   it('never shrinks the envelope below its minimum when the sound row is lighter', () => {
@@ -46,7 +46,7 @@ describe('panelLayout', () => {
   })
 
   it('reports the sound row, whose column pitch the Amp module takes', () => {
-    expect(panelLayout(getEngine('subtractive'))).toMatchObject({ soundCells: 9, soundModules: 2 })
+    expect(panelLayout(getEngine('subtractive'))).toMatchObject({ soundCells: 11, soundModules: 2 })
     expect(panelLayout(getEngine('fm'))).toMatchObject({ soundCells: 5, soundModules: 3 })
     for (const engine of ENGINES) {
       const layout = panelLayout(engine)

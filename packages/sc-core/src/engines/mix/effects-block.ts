@@ -19,7 +19,13 @@
 import { INSERT_SLOTS } from '../../server/layout.js'
 import type { EngineDef, EngineId, PresetDef } from '../catalog.js'
 import { bool, clamped, list, record } from '../tolerant.js'
-import { INSERT_TYPES, type Insert, type InsertType, insertParamSpecs } from './inserts.js'
+import {
+  INSERT_TYPES,
+  type Insert,
+  type InsertType,
+  insertParamSpecs,
+  insertValue,
+} from './inserts.js'
 import {
   type Assignment,
   type AssignmentRequest,
@@ -105,7 +111,7 @@ export function normalizeInsert(raw: unknown): Insert | null {
   const stored = record(item.params)
   const params: Record<string, number> = {}
   for (const spec of insertParamSpecs(type)) {
-    params[spec.id] = clamped(stored[spec.id], spec.min, spec.max, spec.default)
+    params[spec.id] = insertValue(spec, clamped(stored[spec.id], spec.min, spec.max, spec.default))
   }
   return { type, bypass: bool(item.bypass, false), params }
 }

@@ -22,6 +22,8 @@ const SUBTRACTIVE_DEFAULTS = {
   shape: 0,
   pw: 0.5,
   detune: 7,
+  unison: 2,
+  spread: 0,
   sub: 0.3,
   noise: 0,
   cutoff: 2000,

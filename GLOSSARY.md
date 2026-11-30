@@ -78,6 +78,10 @@ _Avoid_: Transport, timer, metronome
 How an engine allocates voices to notes: poly, mono or legato.
 _Avoid_: Play mode, polyphony mode
 
+**Unison**:
+How many detuned copies of its oscillator one voice of the subtractive or wavetable engine stacks (one to seven); a copy is not a voice.
+_Avoid_: Unison voices, supersaw, stack size
+
 **Glide**:
 The pitch slide time from one note to the next on an engine: a sounding voice sliding to its new note, or a new voice sliding in from the engine's last note.
 _Avoid_: Portamento, slide
@@ -95,6 +99,10 @@ _Avoid_: Channel, track, effects chain
 **Insert**:
 An effect in one of a channel strip's four ordered slots, processing all of that engine's sound.
 _Avoid_: Plugin, FX unit, processor
+
+**Pick**:
+An insert param that chooses one of a few named options (the waveshaper's curve), not a knob: it can't be modulated or MIDI-learned.
+_Avoid_: Mode knob, selector knob
 
 **Send**:
 A channel strip's amount of its signal fed to a return.

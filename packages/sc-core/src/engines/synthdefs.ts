@@ -22,8 +22,9 @@ import {
 import { BAR_BODY, STRING_BODY, TUBE_BODY } from './defs/physical.js'
 import { delayDef, reverbDef } from './defs/returns.js'
 import { SAMPLER_BODY } from './defs/sampler.js'
-import { SUBTRACTIVE_BODY } from './defs/subtractive.js'
-import { WAVETABLE_BODY } from './defs/wavetable.js'
+import { subtractiveBody } from './defs/subtractive.js'
+import { MAX_UNISON } from './defs/unison.js'
+import { wavetableBody } from './defs/wavetable.js'
 import { INSERT_TYPES, type InsertType, insertDefName, insertParamSpecs } from './mix/inserts.js'
 import { DELAY_DEF_NAME, REVERB_TYPES, reverbDefName } from './mix/returns.js'
 
@@ -65,11 +66,26 @@ export const MAX_SYNTHDEF_BYTES = 16_383
 /** The install eval's answer starts with this; the failures (if any) follow it. */
 export const INSTALL_REPLY_PREFIX = 'usyn-defs:'
 
+/** A unison engine's bodies by SynthDef name: the def at index n of its selector stacks n copies. */
+function unisonBodies(
+  engineId: EngineId,
+  body: (voices: number) => string,
+): Record<string, string> {
+  const engine = ENGINES.find((candidate) => candidate.id === engineId)
+  if (!engine || typeof engine.synthDef === 'string') {
+    throw new Error(`engine '${engineId}' has no unison SynthDefs`)
+  }
+  const { defs } = engine.synthDef
+  return Object.fromEntries(
+    Array.from({ length: MAX_UNISON }, (_, i) => [defs[i + 1], body(i + 1)] as const),
+  )
+}
+
 /** Hand-written bodies by SynthDef name; an engine without one is not installed yet. */
 const BODIES: Readonly<Record<string, string>> = {
-  'usyn-subtractive': SUBTRACTIVE_BODY,
+  ...unisonBodies('subtractive', subtractiveBody),
+  ...unisonBodies('wavetable', wavetableBody),
   'usyn-fm': FM_BODY,
-  'usyn-wavetable': WAVETABLE_BODY,
   'usyn-additive': ADDITIVE_BODY,
   'usyn-sampler': SAMPLER_BODY,
   'usyn-granular': GRANULAR_BODY,

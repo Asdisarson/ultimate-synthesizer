@@ -10,7 +10,7 @@ import {
   LFO_DEF_NAME,
   MACRO_DEF_NAME,
 } from './defs/modulation.js'
-import { type InsertType, insertParamSpecs } from './mix/inserts.js'
+import { type InsertType, insertParamSpecs, isPick } from './mix/inserts.js'
 import {
   type Assignment,
   type AssignmentRequest,
@@ -643,6 +643,12 @@ export class Modulation {
           throw new Error(
             `no insert param '${target.param}' in slot ${target.slot} of '${target.engine}'`,
           )
+        // A pick (the waveshaper's curve) is an index: a modulation would sweep through the curves.
+        if (isPick(spec)) {
+          throw new Error(
+            `insert param '${target.param}' in slot ${target.slot} of '${target.engine}' is a pick: it can't be modulated`,
+          )
+        }
         return [spec.min, spec.max]
       }
       case 'strip':

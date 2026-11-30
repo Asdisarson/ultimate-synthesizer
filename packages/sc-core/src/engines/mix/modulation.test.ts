@@ -25,6 +25,9 @@ describe('modulation state (#92)', () => {
     expect(lfoPatchSchema.safeParse({ shape: 'sine', sync: '1/4' }).success).toBe(true)
     expect(lfoPatchSchema.safeParse({ sync: null }).success).toBe(true)
     expect(lfoPatchSchema.safeParse({ shape: 'noise' }).success).toBe(false)
+    for (const shape of ['smooth', 'drift', 'lorenz']) {
+      expect(lfoPatchSchema.safeParse({ shape }).success, shape).toBe(true)
+    }
     expect(lfoPatchSchema.safeParse({ rateHz: 50 }).success).toBe(false)
     expect(lfoPatchSchema.safeParse({ sync: '1/5' }).success).toBe(false)
     expect(followerPatchSchema.safeParse({ engine: 'fm', attackMs: 5 }).success).toBe(true)

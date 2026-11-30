@@ -144,6 +144,12 @@ describe('normalizeInsert', () => {
       applyInsertPatch(null, { type: 'drive', params: { driveDb: 20 } }),
     )
   })
+
+  it('rounds a stored pick to a whole index and clamps it into its words (#140)', () => {
+    expect(normalizeInsert({ type: 'shaper', params: { curve: 1.4 } })?.params.curve).toBe(1)
+    expect(normalizeInsert({ type: 'shaper', params: { curve: 99 } })?.params.curve).toBe(4)
+    expect(normalizeInsert({ type: 'shaper', params: { curve: 'fold' } })?.params.curve).toBe(0)
+  })
 })
 
 describe('isPresetTarget / isGlobalTarget', () => {

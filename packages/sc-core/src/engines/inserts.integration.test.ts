@@ -9,7 +9,7 @@ import { OscUdpPort } from '../osc/udp.js'
 import { INSERT_SLOTS, STRIPS_GROUP, stripNodeId } from '../server/layout.js'
 import { ScServer } from '../server/sc-server.js'
 import { ScSession } from '../session.js'
-import { INSERT_TYPES, type InsertPatch, insertDefName } from './mix/inserts.js'
+import { INSERT_TYPES, type InsertPatch, insertDefName, SHAPER_CURVES } from './mix/inserts.js'
 import { EngineRack, type RackVoice } from './rack.js'
 
 /**
@@ -248,6 +248,46 @@ describe('inserts on real SuperCollider (#90)', () => {
     expect(wet.analysis.silent).toBe(true)
     rack.setInsert(ENGINE, 0, { params: { thresholdDb: -70 } })
     expect((await heldTake('gate-open')).analysis.silent).toBe(false)
+  })
+
+  it('shaper: each of the five curves adds its own harmonics to a near-sine voice, with no DC left (#140)', async () => {
+    rack.setParams({ cutoff: 300 })
+    try {
+      const { dry, wet } = await throughInsert({
+        type: 'shaper',
+        params: { driveDb: 40, curve: 0, bias: 0, toneHz: 18000, outDb: -12 },
+      })
+      const takes = [wet]
+      for (let curve = 1; curve < SHAPER_CURVES.length; curve++) {
+        rack.setInsert(ENGINE, 0, { params: { curve } })
+        takes.push(await heldTake(`shaper-${SHAPER_CURVES[curve]}`))
+      }
+      const prints = takes.map(
+        (take, curve) =>
+          `${SHAPER_CURVES[curve]} ${centroid(take).toFixed(0)} Hz ${take.analysis.rmsDb.toFixed(1)} dB`,
+      )
+      const heard = `dry ${centroid(dry).toFixed(0)} Hz | ${prints.join(' | ')}`
+      for (const [curve, take] of takes.entries()) {
+        const name = `${SHAPER_CURVES[curve]} (${heard})`
+        expect(take.analysis.silent, name).toBe(false)
+        expect(take.analysis.clipped, name).toBe(false)
+        expect(centroid(take), name).toBeGreaterThan(centroid(dry) * 1.05)
+      }
+      // No two curves leave the same spectrum and level.
+      expect(new Set(prints.map((print) => print.split(' ').slice(1).join(' '))).size, heard).toBe(
+        SHAPER_CURVES.length,
+      )
+
+      // The rectifier with a bias is all DC before LeakDC: none of it reaches the mix.
+      rack.setInsert(ENGINE, 0, { params: { curve: 1, bias: 0.5 } })
+      const biased = await heldTake('shaper-biased')
+      let sum = 0
+      for (const sample of biased.wav.samples) sum += sample
+      expect(Math.abs(sum / biased.wav.samples.length)).toBeLessThan(0.01)
+      expect(biased.analysis.silent).toBe(false)
+    } finally {
+      rack.setParams({ cutoff: 2000 })
+    }
   })
 
   it('reorder and bypass under a held note: no gap, no failure, no stray node', async () => {
