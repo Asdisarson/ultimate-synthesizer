@@ -53,6 +53,10 @@ function setup(startOctave = 4) {
   const state = { octave: startOctave, hidden: false }
   /** Every held-note set the strip was told about, in order. */
   const lit: (readonly number[])[] = []
+  /** Every Option+Tab step asked for: true for backward. */
+  const focusMoves: boolean[] = []
+  /** The starting point each Option+Tab step was given. */
+  const focusStarts: unknown[] = []
   const attach = () =>
     attachMusicalTyping(target, {
       send: (cmd) => sent.push(cmd),
@@ -62,6 +66,10 @@ function setup(startOctave = 4) {
         state.octave = octave
       },
       isHidden: () => state.hidden,
+      moveFocus: (backward, from) => {
+        focusMoves.push(backward)
+        focusStarts.push(from)
+      },
     })
   const detach = attach()
   const down = (code: string, init?: KeyInit) => {
@@ -77,12 +85,27 @@ function setup(startOctave = 4) {
   const fire = (type: string) => target.dispatchEvent(new Event(type))
   /** What the strip shows lit now: the last set reported ([] before any). */
   const litNow = () => lit.at(-1) ?? []
-  return { target, sent, state, lit, litNow, attach, detach, down, up, fire }
+  return {
+    target,
+    sent,
+    state,
+    lit,
+    litNow,
+    focusMoves,
+    focusStarts,
+    attach,
+    detach,
+    down,
+    up,
+    fire,
+  }
 }
 
 const on = (note: number) => ({ op: 'noteOn', note, velocity: 100, source: 'typing' })
 const off = (note: number) => ({ op: 'noteOff', note, source: 'typing' })
 const RELEASE_ALL = { op: 'releaseSource', source: 'typing' }
+const PEDAL_DOWN = { op: 'sustain', on: true, source: 'typing' }
+const PEDAL_UP = { op: 'sustain', on: false, source: 'typing' }
 
 describe('attachMusicalTyping: playing', () => {
   it('a mapped keydown plays its note at velocity 100 from the typing source, and the page never sees the key', () => {
@@ -109,10 +132,7 @@ describe('attachMusicalTyping: playing', () => {
 
   it('leaves unmapped keys to the page', () => {
     const { sent, down, up } = setup()
-    const events = ['Tab', 'Escape', 'KeyQ', 'Space', 'Enter'].flatMap((code) => [
-      down(code),
-      up(code),
-    ])
+    const events = ['Escape', 'KeyQ', 'Space', 'Enter'].flatMap((code) => [down(code), up(code)])
     expect(sent).toStrictEqual([])
     expect(events.some((event) => event.defaultPrevented)).toBe(false)
   })
@@ -328,14 +348,13 @@ describe('attachMusicalTyping: text entry', () => {
     },
   )
 
-  it('a focused select keeps its keyboard use: arrows, Enter, Space, Tab, Escape, Home/End reach it', () => {
+  it('a focused select keeps its keyboard use: arrows, Enter, Space, Escape, Home/End reach it (Tab is the pedal, #162)', () => {
     const { sent, down } = setup()
     const keys: [string, string][] = [
       ['ArrowDown', 'ArrowDown'],
       ['ArrowUp', 'ArrowUp'],
       ['Enter', 'Enter'],
       ['Space', ' '],
-      ['Tab', 'Tab'],
       ['Escape', 'Escape'],
       ['Home', 'Home'],
       ['End', 'End'],
@@ -468,5 +487,282 @@ describe('attachMusicalTyping: held notes for the keyboard strip', () => {
     const { lit, fire } = setup()
     fire('blur')
     expect(lit).toStrictEqual([])
+  })
+})
+
+/**
+ * Tab held is the typing source's sustain pedal outside a text field (#162,
+ * #146 point 3); Option+Tab and Option+Shift+Tab move focus instead.
+ */
+describe('attachMusicalTyping: Tab is the sustain pedal', () => {
+  const tab = { key: 'Tab' }
+
+  it('Tab down puts the typing pedal down, Tab up lifts it, and the page never sees Tab', () => {
+    const { sent, down, up } = setup()
+    const pressed = down('Tab', tab)
+    expect(sent).toStrictEqual([PEDAL_DOWN])
+    expect(pressed.defaultPrevented).toBe(true)
+    up('Tab', tab)
+    expect(sent).toStrictEqual([PEDAL_DOWN, PEDAL_UP])
+  })
+
+  it('a key let go under the pedal still sends its noteOff — the rack keeps the voice sustained', () => {
+    const { sent, litNow, down, up } = setup()
+    down('Tab', tab)
+    down('KeyA')
+    up('KeyA')
+    expect(litNow()).toStrictEqual([])
+    up('Tab', tab)
+    expect(sent).toStrictEqual([PEDAL_DOWN, on(60), off(60), PEDAL_UP])
+  })
+
+  it('ignores auto-repeat: a held Tab puts the pedal down once, and its repeats stay away from the page', () => {
+    const { sent, down } = setup()
+    down('Tab', tab)
+    const repeats = [1, 2, 3].map(() => down('Tab', { ...tab, repeat: true }))
+    expect(sent).toStrictEqual([PEDAL_DOWN])
+    expect(repeats.every((event) => event.defaultPrevented)).toBe(true)
+  })
+
+  it('Shift+Tab is the pedal too (Shift never stops a key playing)', () => {
+    const { sent, down, up } = setup()
+    down('Tab', { ...tab, shiftKey: true })
+    up('Tab', { ...tab, shiftKey: true })
+    expect(sent).toStrictEqual([PEDAL_DOWN, PEDAL_UP])
+  })
+
+  it.each([
+    ['a button', element('BUTTON')],
+    ['the master fader (range)', element('INPUT', { type: 'range' })],
+    ['a select', element('SELECT')],
+    ['the page itself', element('BODY')],
+  ])('Tab on %s is the pedal, not a focus move', (_name, target) => {
+    const { sent, down } = setup()
+    const event = down('Tab', { ...tab, target })
+    expect(sent).toStrictEqual([PEDAL_DOWN])
+    expect(event.defaultPrevented).toBe(true)
+  })
+
+  it.each([
+    ['a textarea (the code editor)', element('TEXTAREA')],
+    ['a text input', element('INPUT', { type: 'text' })],
+    ['anything inside [data-typing-zone]', element('BUTTON', { zone: true })],
+  ])('Tab in %s keeps its own use: no pedal, the key untouched', (_name, target) => {
+    const { sent, down, up } = setup()
+    const events = [
+      down('Tab', { ...tab, target }),
+      up('Tab', { ...tab, target }),
+      down('Tab', { ...tab, shiftKey: true, target }),
+    ]
+    expect(sent).toStrictEqual([])
+    expect(events.some((event) => event.defaultPrevented)).toBe(false)
+  })
+
+  it('Tab up is always honoured: in a text field and with a modifier down it still lifts the pedal', () => {
+    // Hold Tab, click into the editor, let go: the pedal must not stay down.
+    const inField = setup()
+    inField.down('Tab', tab)
+    inField.up('Tab', { ...tab, target: element('TEXTAREA') })
+    expect(inField.sent).toStrictEqual([PEDAL_DOWN, PEDAL_UP])
+    const withAlt = setup()
+    withAlt.down('Tab', tab)
+    withAlt.up('Tab', { ...tab, altKey: true, ctrlKey: true })
+    expect(withAlt.sent).toStrictEqual([PEDAL_DOWN, PEDAL_UP])
+  })
+
+  it('a Tab up with no pedal down sends nothing', () => {
+    const { sent, up } = setup()
+    up('Tab', tab)
+    expect(sent).toStrictEqual([])
+  })
+
+  it.each([
+    ['the window losing focus', (t: ReturnType<typeof setup>) => t.fire('blur')],
+    [
+      '⌘ going down (⌘Tab: the app switcher)',
+      (t: ReturnType<typeof setup>) => t.down('MetaLeft', { key: 'Meta', metaKey: true }),
+    ],
+    [
+      'the page going hidden',
+      (t: ReturnType<typeof setup>) => {
+        t.state.hidden = true
+        t.fire('visibilitychange')
+      },
+    ],
+    ['detach', (t: ReturnType<typeof setup>) => t.detach()],
+  ])(
+    '%s leaves no pedal down: releaseSource lifts it, and a late Tab up sends nothing',
+    (_name, release) => {
+      // The rack's releaseSource lifts that source's pedal (rack.test.ts, #33 M1).
+      const t = setup()
+      t.down('Tab', tab)
+      t.down('KeyA')
+      release(t)
+      expect(t.sent).toStrictEqual([PEDAL_DOWN, on(60), RELEASE_ALL])
+      t.up('Tab', tab)
+      expect(t.sent).toHaveLength(3)
+    },
+  )
+
+  it('after a blur, a fresh Tab press puts the pedal down again; the held Tab’s repeats do not', () => {
+    const { sent, down, fire } = setup()
+    down('Tab', tab)
+    fire('blur')
+    down('Tab', { ...tab, repeat: true })
+    expect(sent).toStrictEqual([PEDAL_DOWN, RELEASE_ALL])
+    down('Tab', tab)
+    expect(sent).toStrictEqual([PEDAL_DOWN, RELEASE_ALL, PEDAL_DOWN])
+  })
+
+  it('Ctrl+Tab is left to the page', () => {
+    const { sent, focusMoves, down } = setup()
+    const event = down('Tab', { ...tab, ctrlKey: true })
+    expect(sent).toStrictEqual([])
+    expect(focusMoves).toStrictEqual([])
+    expect(event.defaultPrevented).toBe(false)
+  })
+})
+
+describe('attachMusicalTyping: Option+Tab moves focus', () => {
+  const tab = { key: 'Tab' }
+
+  it('Option+Tab steps focus forward and Option+Shift+Tab back, with no pedal; the page’s own Tab never runs', () => {
+    const { sent, focusMoves, down, up } = setup()
+    const forward = down('Tab', { ...tab, altKey: true })
+    up('Tab', { ...tab, altKey: true })
+    const backward = down('Tab', { ...tab, altKey: true, shiftKey: true })
+    expect(focusMoves).toStrictEqual([false, true])
+    expect(sent).toStrictEqual([])
+    expect(forward.defaultPrevented && backward.defaultPrevented).toBe(true)
+  })
+
+  it('a held Option+Tab keeps stepping, as Tab did', () => {
+    const { focusMoves, down } = setup()
+    down('Tab', { ...tab, altKey: true })
+    down('Tab', { ...tab, altKey: true, repeat: true })
+    expect(focusMoves).toStrictEqual([false, false])
+  })
+
+  it('Option+Tab moves focus out of a text field too', () => {
+    const { focusMoves, down } = setup()
+    const event = down('Tab', { ...tab, altKey: true, target: element('TEXTAREA') })
+    expect(focusMoves).toStrictEqual([false])
+    expect(event.defaultPrevented).toBe(true)
+  })
+
+  it('Option touched while Tab is held as the pedal: the held Tab’s repeats move no focus, the pedal stays down until Tab up', () => {
+    // Each auto-repeat now carries altKey: stepping on them would spin focus across the panel.
+    const { sent, focusMoves, down, up } = setup()
+    down('Tab', tab)
+    const repeats = [1, 2, 3].map(() => down('Tab', { ...tab, altKey: true, repeat: true }))
+    up('Tab', tab)
+    expect(focusMoves).toStrictEqual([])
+    expect(repeats.every((event) => event.defaultPrevented)).toBe(true)
+    expect(sent).toStrictEqual([PEDAL_DOWN, PEDAL_UP])
+  })
+
+  it('Option let go while Tab is still held: the rest of that press stays away from the page and moves no more focus', () => {
+    // Focus landed in a text field; native Tab on the next repeat would move it on again.
+    const { sent, focusMoves, down, up } = setup()
+    const field = element('TEXTAREA')
+    down('Tab', { ...tab, altKey: true })
+    const repeats = [1, 2].map(() => down('Tab', { ...tab, repeat: true, target: field }))
+    const withOption = down('Tab', { ...tab, altKey: true, repeat: true, target: field })
+    up('Tab', tab)
+    expect(repeats.every((event) => event.defaultPrevented)).toBe(true)
+    expect(withOption.defaultPrevented).toBe(true)
+    // The first press, and the repeat with Option down again: no pedal anywhere.
+    expect(focusMoves).toStrictEqual([false, false])
+    expect(sent).toStrictEqual([])
+  })
+
+  it('the Option+Tab press ends on Tab up: the next plain Tab in a text field is the field’s own', () => {
+    const { focusMoves, down, up } = setup()
+    const field = element('TEXTAREA')
+    down('Tab', { ...tab, altKey: true })
+    up('Tab', tab)
+    const next = down('Tab', { ...tab, target: field })
+    expect(next.defaultPrevented).toBe(false)
+    expect(focusMoves).toStrictEqual([false])
+  })
+
+  it.each([
+    ['a window blur', (t: ReturnType<typeof setup>) => t.fire('blur')],
+    [
+      'detach (and a fresh attach)',
+      (t: ReturnType<typeof setup>) => {
+        t.detach()
+        t.attach()
+      },
+    ],
+  ])('%s ends the Option+Tab press: a stray repeat after it is left to the page', (_name, end) => {
+    const t = setup()
+    t.down('Tab', { ...tab, altKey: true })
+    end(t)
+    const stray = t.down('Tab', { ...tab, repeat: true, target: element('TEXTAREA') })
+    expect(stray.defaultPrevented).toBe(false)
+  })
+
+  it('Option+Tab goes on from what last lost focus: a focusout’s element is the starting point', () => {
+    const { target, focusStarts, down } = setup()
+    const select = { tagName: 'SELECT' }
+    const focusout = new Event('focusout')
+    Object.defineProperty(focusout, 'target', { value: select })
+    target.dispatchEvent(focusout)
+    down('Tab', { ...tab, altKey: true })
+    expect(focusStarts).toStrictEqual([select])
+  })
+
+  it('a pointer press sets the starting point, and the focusout it causes does not override it', () => {
+    const { target, focusStarts, down } = setup()
+    const at = (type: string, value: object) => {
+      const event = new Event(type)
+      Object.defineProperty(event, 'target', { value })
+      target.dispatchEvent(event)
+    }
+    const button = { tagName: 'BUTTON' }
+    const gap = { tagName: 'DIV' }
+    at('pointerdown', gap)
+    at('focusout', button)
+    at('pointerup', gap)
+    down('Tab', { ...tab, altKey: true })
+    at('focusout', button)
+    down('Tab', { ...tab, altKey: true })
+    expect(focusStarts).toStrictEqual([gap, button])
+  })
+
+  it('what last took focus is the starting point too (focus may drop to the page with no focusout)', () => {
+    const { target, focusStarts, down } = setup()
+    const button = { tagName: 'BUTTON' }
+    const focusin = new Event('focusin')
+    Object.defineProperty(focusin, 'target', { value: button })
+    target.dispatchEvent(focusin)
+    down('Tab', { ...tab, altKey: true })
+    expect(focusStarts).toStrictEqual([button])
+  })
+
+  it('a repeat of the Option+Tab press with Ctrl joined is still kept from the page', () => {
+    const { down } = setup()
+    down('Tab', { ...tab, altKey: true })
+    const repeat = down('Tab', { ...tab, ctrlKey: true, repeat: true, target: element('TEXTAREA') })
+    expect(repeat.defaultPrevented).toBe(true)
+  })
+
+  it('detach removes the starting-point listeners', () => {
+    const { target, focusStarts, detach, attach, down } = setup()
+    detach()
+    const focusout = new Event('focusout')
+    Object.defineProperty(focusout, 'target', { value: { tagName: 'SELECT' } })
+    target.dispatchEvent(focusout)
+    attach()
+    down('Tab', { ...tab, altKey: true })
+    expect(focusStarts).toStrictEqual([null])
+  })
+
+  it('an Option letter still plays nothing and moves no focus', () => {
+    const { sent, focusMoves, down } = setup()
+    down('KeyA', { altKey: true })
+    expect(sent).toStrictEqual([])
+    expect(focusMoves).toStrictEqual([])
   })
 })

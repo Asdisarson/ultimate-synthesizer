@@ -358,8 +358,9 @@ export class AppDriver {
     return (await this.eval('window.__usynErrors ?? null')) ?? null
   }
 
-  async key(code, action = 'press') {
-    for (const event of keyEvents(code, action)) {
+  /** `modifiers` is CDP's mask (Alt 1, Ctrl 2, Meta 4, Shift 8): what sets the event's altKey etc. */
+  async key(code, action = 'press', modifiers = 0) {
+    for (const event of keyEvents(code, action, modifiers)) {
       await this.#cdp.send('Input.dispatchKeyEvent', event)
     }
   }
@@ -543,13 +544,19 @@ function describeKey(code) {
   return entry
 }
 
-/** The Input.dispatchKeyEvent params for one key action, in order. */
-export function keyEvents(code, action) {
+/** The Input.dispatchKeyEvent params for one key action, in order; `modifiers` as in `key`. */
+export function keyEvents(code, action, modifiers = 0) {
   if (!['down', 'up', 'press'].includes(action)) {
     throw new Error(`key action must be down|up|press, got '${action}'`)
   }
   const [key, windowsVirtualKeyCode, location] = describeKey(code)
-  const base = { code, key, windowsVirtualKeyCode, ...(location ? { location } : {}) }
+  const base = {
+    code,
+    key,
+    windowsVirtualKeyCode,
+    ...(location ? { location } : {}),
+    ...(modifiers ? { modifiers } : {}),
+  }
   // Enter types "\r" on a real keyboard: without it a form's implicit submit never fires.
   const text = key.length === 1 ? key : key === 'Enter' ? '\r' : null
   const down = text !== null ? { type: 'keyDown', ...base, text } : { type: 'rawKeyDown', ...base }

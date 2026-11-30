@@ -42,7 +42,9 @@
  *                  layout-following labels; real clicks on octave −/+ move
  *                  them; a real mouse drag across the keys plays and lights
  *                  nothing (display-only); a note past C7 shows an edge
- *                  arrow; a blur clears a held key's light. The live display
+ *                  arrow; a blur clears a held key's light; real Option+Tab
+ *                  and Option+Shift+Tab walk focus, wrapping, and a plain Tab
+ *                  on a button moves none (#162). The live display
  *                  slot (app-smoke-scope.mjs, #38): hidden and unwatched on
  *                  every engine at 1280×800; at 1600×1000 shown (idle) on
  *                  engines without a sample, hidden on Sampler and Granular,
@@ -140,7 +142,8 @@
  *                  that fails at run time (#33); a knob turned after Quit
  *                  SC survives Boot SC (both from the header); a WS (MCP)
  *                  playNotes lights its keys on the strip and a note held by
- *                  the sustain pedal shows outlined (#28); typing a C-E-G
+ *                  the sustain pedal shows outlined (#28), and so does a typed
+ *                  C4 let go while Tab is held, until Tab is up (#162); typing a C-E-G
  *                  chord with the arp on (2 octaves) lights the upper octave's
  *                  C, E and G on the strip one after another, and nothing stays
  *                  lit once the keys are up (#56), and the performance strip's

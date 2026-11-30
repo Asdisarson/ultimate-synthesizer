@@ -17,6 +17,13 @@
  *     edges       at octave 8, A plays C8 (108), past the strip's C7: a held
  *                 arrow at the right end, gone on keyup
  *     stuck keys  a window blur with A held clears its key
+ *     focus       Option+Tab moves `document.activeElement` (from the page to
+ *                 a control, then on), Option+Shift+Tab back; from the page's
+ *                 first tab stop Option+Shift+Tab wraps to its last, and
+ *                 Option+Tab back to the first; after a select lets go of focus on change (the
+ *                 roll bar's Spread), Option+Tab lands on the control after
+ *                 it, not the page's first; a plain Tab on a focused button
+ *                 leaves focus where it is — Tab is the typing pedal now (#162)
  *
  *   driveStripScale(app)         drive phase, SC off (48.8, #64):
  *     shading     main's `sc:perform` set to D major marks exactly the
@@ -37,6 +44,9 @@
  *     mouse       a real press dragged across the keys starts no voice
  *     sustained   a note released under the pedal shows outlined
  *                 (`sustained`), and clears when the pedal lifts
+ *     Tab pedal   real keys: Tab down, A and D down and up — the chord C4 E4
+ *                 rings on outlined (`sustained`) after its keys are up; Tab
+ *                 up releases both (#162)
  *
  * Each returns one { label, ok, detail } per check, and leaves the typing
  * octave at 4 and no note held; driveStripScale puts back the scale it found
@@ -62,6 +72,11 @@ const KEYS_WITH = (selector) =>
   `[...document.querySelectorAll('${STRIP} .key${selector}')].map((el) => Number(el.dataset.midi))`
 const OCTAVE_BUTTON = (dir) =>
   `document.querySelector('${STRIP} .stepper-button[aria-label^="Octave ${dir}"]')`
+/** CDP's modifier bits for `app.key`: what makes the page see altKey / shiftKey. */
+const ALT = 1
+const SHIFT = 8
+/** Record where focus is now, as the next entry of the page's own list (compared by identity there). */
+const MARK_FOCUS = `((window.__smokeFocus ??= []).push(document.activeElement), document.activeElement?.tagName ?? null)`
 
 /** What the page's layout types on `code`, as the strip should label it (US fallback). */
 function expectedLabel(app, code, us) {
@@ -218,7 +233,135 @@ export async function driveStripOff(app) {
     JSON.stringify({ heldBeforeBlur, clearedOnBlur }),
   )
 
+  checks.push(await driveOptionTab(app))
   return checks
+}
+
+/**
+ * The page's tab stops in the order Tab visited them, as a page expression: the
+ * smoke's own reading of what `tabOrder` (lib/focus-order.ts) keeps — a stop
+ * with tabindex ≥ 0, enabled, outside any inert subtree or disabled fieldset,
+ * visible; positive tabindex first, ascending, then document order.
+ */
+const TAB_STOPS = `(() => {
+  const selector = 'a[href], area[href], button, input, select, textarea, iframe, summary, audio[controls], video[controls], [tabindex], [contenteditable]:not([contenteditable="false"])'
+  const stops = [...document.querySelectorAll(selector)].filter(
+    (el) =>
+      el.tabIndex >= 0 &&
+      el.disabled !== true &&
+      !el.closest('[inert]') &&
+      !el.closest('fieldset:disabled') &&
+      el.checkVisibility({ visibilityProperty: true }),
+  )
+  const positive = stops.filter((el) => el.tabIndex > 0).sort((a, b) => a.tabIndex - b.tabIndex)
+  return [...positive, ...stops.filter((el) => el.tabIndex === 0)]
+})()`
+
+/**
+ * Option+Tab walks the controls (#162): from the page itself to a control, on
+ * to the next, Option+Shift+Tab back to it. From the page's first stop
+ * Option+Shift+Tab wraps to its last, and Option+Tab from there wraps to the
+ * first. After a select lets go of focus, Option+Tab goes on from it. A plain
+ * Tab on a focused button is the pedal and moves nothing.
+ */
+async function driveOptionTab(app) {
+  // Focus back on the page itself: true once it is there.
+  const toPage = `(document.activeElement?.blur(), document.activeElement === document.body)`
+  const fromPage = await app.eval(`(window.__smokeFocus = [], ${toPage})`)
+  const tags = []
+  await app.key('Tab', 'press', ALT)
+  tags.push(await app.eval(MARK_FOCUS)) // 0: a control (where depends on where focus last was)
+  await app.key('Tab', 'press', ALT)
+  tags.push(await app.eval(MARK_FOCUS)) // 1: the next
+  await app.key('Tab', 'press', ALT | SHIFT)
+  tags.push(await app.eval(MARK_FOCUS)) // 2: back to 0
+  // The wrap, from the real ends: focus the page's first stop, then step back past it and on.
+  const onFirst = await app.eval(
+    `(() => { const first = ${TAB_STOPS}[0]; first?.focus(); return first !== undefined && document.activeElement === first })()`,
+  )
+  await app.key('Tab', 'press', ALT | SHIFT)
+  tags.push(await app.eval(MARK_FOCUS)) // 3: the page's last stop (wrapped back)
+  await app.key('Tab', 'press', ALT)
+  tags.push(await app.eval(MARK_FOCUS)) // 4: the page's first stop (wrapped on)
+  const walk = await app.eval(`(() => {
+    const [first, second, back, last, wrapped] = window.__smokeFocus
+    const stops = ${TAB_STOPS}
+    const body = document.body
+    return {
+      movedOff: first !== body && first !== null,
+      stepped: second !== first && second !== body,
+      back: back === first,
+      last: stops.length > 1 && last === stops.at(-1),
+      wrapped: wrapped === stops[0],
+    }
+  })()`)
+  // A select that lets go of focus on change (the roll bar's Spread pick): focus drops to the
+  // page, and Option+Tab goes on from the select, to the control after it, not the page's first.
+  const afterSelect = await optionTabAfterSelect(app)
+  // A plain Tab on a button: the pedal (down then up), focus stays put.
+  const button = OCTAVE_BUTTON('up')
+  const focused = await app.eval(`(${button}?.focus(), document.activeElement === ${button})`)
+  await app.key('Tab', 'press')
+  const stayed = await app.eval(`document.activeElement === ${button}`)
+  await app.eval(`(document.activeElement?.blur(), delete window.__smokeFocus)`)
+  return {
+    label:
+      'drive: real Option+Tab moves document.activeElement to the next control and Option+Shift+Tab back, wrapping at either end of the page’s tab stops; after a select lets go of focus on change, Option+Tab goes on to the control after it, not the first; a plain Tab on a button leaves focus there — Tab is the typing pedal (#162)',
+    ok: Boolean(
+      fromPage &&
+        onFirst &&
+        walk?.movedOff &&
+        walk.stepped &&
+        walk.back &&
+        walk.last &&
+        walk.wrapped &&
+        afterSelect.ok &&
+        focused &&
+        stayed,
+    ),
+    detail: JSON.stringify({ fromPage, onFirst, tags, walk, afterSelect, focused, stayed }),
+  }
+}
+
+/**
+ * Pick another Spread in the roll bar's select, the way a pick reaches React (the native value
+ * setter, then a bubbling `change`): its onChange blurs it, so focus drops to the page. Then a
+ * real Option+Tab: focus must land on the control after the select (the bar's first enabled
+ * button), not the page's first tab stop. Puts the Spread back.
+ */
+async function optionTabAfterSelect(app) {
+  const SPREAD = `document.querySelector('.roll-spread select')`
+  const pick = (value) => `(() => {
+    const select = ${SPREAD}
+    if (!select) return null
+    const from = select.value
+    const to = ${value} ?? [...select.options].map((option) => option.value).find((v) => v !== from)
+    if (to === undefined) return null
+    select.focus()
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, to)
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    return { from, to, dropped: document.activeElement === document.body }
+  })()`
+  const picked = await app.eval(pick('null'))
+  await app.key('Tab', 'press', ALT)
+  const landed = await app.eval(`(() => {
+    const select = ${SPREAD}
+    const next = select?.closest('.roll-bar')?.querySelector('button:not(:disabled)') ?? null
+    const active = document.activeElement
+    return {
+      onNext: next !== null && active === next,
+      notFirst: active !== ${TAB_STOPS}[0],
+      active: active ? active.tagName + ':' + (active.textContent ?? '').trim().slice(0, 20) : null,
+    }
+  })()`)
+  const restored = picked ? await app.eval(pick(JSON.stringify(picked.from))) : null
+  await app.eval(`document.activeElement?.blur()`)
+  return {
+    ok: Boolean(picked?.dropped && landed?.onNext && landed.notFirst && restored),
+    picked,
+    landed,
+    restored,
+  }
 }
 
 /** Strip clauses with SC up (auto-boot); `supportDir` is the hermetic instance's, for its MCP. */
@@ -304,6 +447,46 @@ export async function driveStripLive(app, client, supportDir) {
     'auto-boot: a note released under the sustain pedal shows outlined (sustained) on the strip and clears when the pedal lifts',
     held && sustained && gone,
     JSON.stringify({ held, sustained, gone }),
+  )
+
+  // Tab pedal (#162), real keys: with focus on the page, Tab held keeps a chord (A and D: C4 and
+  // E4) sounding after both keys come up, and Tab up releases both. The strip's outline is
+  // main's sustained voice.
+  await app.eval(`document.activeElement?.blur()`)
+  await app.key('Tab', 'down')
+  await app.key('KeyA', 'down')
+  await app.key('KeyD', 'down')
+  const tabHeld = await waitFor(
+    app,
+    `${STATE_OF(60)} === 'held' && ${STATE_OF(64)} === 'held'`,
+    TIMEOUT_MS,
+  )
+  await app.key('KeyA', 'up')
+  await app.key('KeyD', 'up')
+  const ringsOn = await waitFor(
+    app,
+    `${STATE_OF(60)} === 'sustained' && ${STATE_OF(64)} === 'sustained'`,
+    TIMEOUT_MS,
+  )
+  const mainSustained = await app.eval(
+    `window.usyn.invoke('sc:getSnapshot').then((snapshot) => [60, 64].map((note) => snapshot.voices.filter((voice) => voice.note === note && voice.state === 'sustained').length))`,
+  )
+  const focusKept = await app.eval(`document.activeElement === document.body`)
+  await app.key('Tab', 'up')
+  const released = await waitFor(
+    app,
+    `${STATE_OF(60)} === null && ${STATE_OF(64)} === null`,
+    TIMEOUT_MS,
+  )
+  check(
+    'auto-boot: real keys Tab down, A and D down and up: the chord C4 E4 rings on outlined (sustained) after its keys are up, and Tab up releases both — Tab held is the typing pedal, and moved no focus (#162)',
+    tabHeld &&
+      ringsOn &&
+      Array.isArray(mainSustained) &&
+      mainSustained.every((count) => count >= 1) &&
+      focusKept &&
+      released,
+    JSON.stringify({ tabHeld, ringsOn, mainSustained, focusKept, released }),
   )
 
   return checks
