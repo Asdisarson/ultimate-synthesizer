@@ -22,6 +22,7 @@ import { useEffect, useRef, useState } from 'react'
 import { stripTarget } from '../../lib/midi-learn-view.js'
 import {
   delayParam,
+  driveParam,
   MASTER_COMP_FIELDS,
   MASTER_EQ_FIELDS,
   MASTER_OUT_FIELDS,
@@ -85,6 +86,7 @@ export function MixTable() {
       <div className="mixer-fixed">
         <ReverbRow mix={mix} />
         <DelayRow mix={mix} />
+        <DriveRow mix={mix} />
         <MasterRow mix={mix} />
       </div>
     </div>
@@ -111,7 +113,7 @@ function StripRow({
   onMoved: (slot: number) => void
 }) {
   const mod = useInstrument(selectModulation)
-  const knob = (control: 'sendReverb' | 'sendDelay' | 'pan') => (
+  const knob = (control: 'sendReverb' | 'sendDelay' | 'sendDrive' | 'pan') => (
     <MixerKnob
       param={stripParam(control)}
       value={strip[control]}
@@ -148,6 +150,7 @@ function StripRow({
         <span className="mixer-knobs">
           {knob('sendReverb')}
           {knob('sendDelay')}
+          {knob('sendDrive')}
           {knob('pan')}
         </span>
         <LevelFader
@@ -349,6 +352,31 @@ function DelayRow({ mix }: { mix: MixState }) {
         value={delay.levelDb}
         edit={{ kind: 'delay', field: 'levelDb' }}
         meter={RETURN_METER_IDS.delay}
+      />
+      <span />
+    </div>
+  )
+}
+
+/** The drive return's row (#189): how hard its sends are driven, and its level into the mix. */
+function DriveRow({ mix }: { mix: MixState }) {
+  const { drive } = mix.returns
+  return (
+    <div className="mixer-row mixer-return" data-return="drive">
+      <span className="mixer-name">Drive</span>
+      <span className="mixer-chips" />
+      <span className="mixer-knobs">
+        <MixerKnob
+          param={driveParam('driveDb')}
+          value={drive.driveDb}
+          edit={{ kind: 'drive', field: 'driveDb' }}
+        />
+      </span>
+      <LevelFader
+        label="Drive return level"
+        value={drive.levelDb}
+        edit={{ kind: 'drive', field: 'levelDb' }}
+        meter={RETURN_METER_IDS.drive}
       />
       <span />
     </div>

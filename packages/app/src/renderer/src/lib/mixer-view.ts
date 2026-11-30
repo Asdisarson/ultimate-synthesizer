@@ -29,6 +29,7 @@ const STRIP_CONTROL_LABELS: Readonly<Record<StripModControl, string>> = {
   pan: 'Pan',
   sendReverb: 'Reverb send',
   sendDelay: 'Delay send',
+  sendDrive: 'Drive send',
 }
 
 /** `LFO 1`, `Follower`, `Macro 3`. */
@@ -148,7 +149,7 @@ export function modRing(
 /** `Reverb 35% · Delay 0%`: the engine panel's row. */
 export function sendsSummary(strip: StripState): string {
   const pct = (value: number) => `${Math.round(value * 100)}%`
-  return `Reverb ${pct(strip.sendReverb)} · Delay ${pct(strip.sendDelay)}`
+  return `Reverb ${pct(strip.sendReverb)} · Delay ${pct(strip.sendDelay)} · Drive ${pct(strip.sendDrive)}`
 }
 
 /** `+40%`, `−20%`, `0%`: a pan as text. */

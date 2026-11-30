@@ -83,7 +83,9 @@ describe('mixer view words', () => {
   })
 
   it('formats sends as rounded percents and pan with a sign and a typographic minus', () => {
-    expect(sendsSummary({ ...DEFAULT_STRIP, sendReverb: 0.35 })).toBe('Reverb 35% · Delay 0%')
+    expect(sendsSummary({ ...DEFAULT_STRIP, sendReverb: 0.35 })).toBe(
+      'Reverb 35% · Delay 0% · Drive 0%',
+    )
     expect(formatPan(0)).toBe('0%')
     expect(formatPan(0.4)).toBe('+40%')
     expect(formatPan(-0.2)).toBe('−20%')
@@ -103,7 +105,9 @@ describe('mixer view targets and assignments', () => {
       at += mine.length
       const kinds = mine.map((c) => c.target.kind)
       expect(
-        mine.slice(0, 4).map((c) => (c.target.kind === 'strip' ? c.target.control : '')),
+        mine
+          .slice(0, STRIP_MOD_CONTROLS.length)
+          .map((c) => (c.target.kind === 'strip' ? c.target.control : '')),
       ).toEqual([...STRIP_MOD_CONTROLS])
       const params = mine.map((c) => (c.target.kind === 'param' ? c.target.param : null))
       const continuous = engine.params.filter((p) => p.kind === 'continuous').map((p) => p.id)

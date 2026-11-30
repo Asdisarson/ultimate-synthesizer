@@ -45,8 +45,9 @@ afterEach(async () => {
   rack.setStrip(ENGINE, DEFAULT_STRIP)
   rack.setReverb(DEFAULT_RETURNS.reverb)
   rack.setDelay(DEFAULT_RETURNS.delay)
+  rack.setDrive(DEFAULT_RETURNS.drive)
   ;(rack.clock as PerformanceClock).set({ bpm: 120 })
-  await returnsSettled(['usyn-return-freeverb', 'usyn-return-delay'])
+  await returnsSettled(['usyn-return-freeverb', 'usyn-return-delay', 'usyn-return-drive'])
 })
 
 afterAll(async () => {
@@ -209,12 +210,12 @@ function loudestDb(data: WavData, from: number, to: number): number {
 
 describe('the returns on real SuperCollider (#91)', () => {
   it('the reverb and the delay sit in the returns’ group after boot, and again after a CmdPeriod', async () => {
-    await returnsSettled(['usyn-return-freeverb', 'usyn-return-delay'])
+    await returnsSettled(['usyn-return-freeverb', 'usyn-return-delay', 'usyn-return-drive'])
     // The duck detector (#187) is first in the group: after the strips, before both returns.
     expect((await probe.synthsIn(RETURNS_GROUP))[0]?.def).toBe('usyn-return-duck')
     await session.stopAll()
     await voicesUntil((voices) => voices.length === 0)
-    await returnsSettled(['usyn-return-freeverb', 'usyn-return-delay'])
+    await returnsSettled(['usyn-return-freeverb', 'usyn-return-delay', 'usyn-return-drive'])
     expect((await probe.synthsIn(RETURNS_GROUP))[0]?.def).toBe('usyn-return-duck')
   })
 
@@ -280,7 +281,7 @@ describe('the returns on real SuperCollider (#91)', () => {
     expect(clickAt(wav)).toBeNull()
     const levels = levelTrack(wav, 0.05).slice(1, -5)
     expect(Math.min(...levels.map((point) => point.db))).toBeGreaterThan(-60)
-    await returnsSettled(['usyn-return-gverb', 'usyn-return-delay'])
+    await returnsSettled(['usyn-return-gverb', 'usyn-return-delay', 'usyn-return-drive'])
   })
 
   it('freeze (#185): a frozen loop is still within 3 dB after 30 s, a tempo change does not re-time it, and unfreezing decays as before', async () => {
@@ -445,6 +446,38 @@ describe('the returns on real SuperCollider (#91)', () => {
       }
       session.on('meter', onQuiet)
     })
+  })
+
+  it('the drive return (#189): a strip’s drive send is heard and metered on the drive return; at 0 the return is silent and the take is the dry one', async () => {
+    // The drive return's own meter, and the take, for a held note.
+    const driven = async (name: string) => {
+      let meter = 0
+      const onMeter = (frame: MeterFrame) => {
+        meter = Math.max(meter, ...(frame.strips?.[RETURN_METER_IDS.drive]?.rms ?? []))
+      }
+      session.on('meter', onMeter)
+      try {
+        const { analysis } = await take(name, 1, 900)
+        return { meter, analysis }
+      } finally {
+        session.off('meter', onMeter)
+      }
+    }
+    const dry = await driven('drive-send-0')
+    rack.setStrip(ENGINE, { sendDrive: 1 })
+    const sent = await driven('drive-send-1')
+    rack.setDrive({ driveDb: 36 })
+    const hot = await driven('drive-hot')
+    const what = `send 0: meter ${dry.meter.toExponential(2)}, take ${dry.analysis.rmsDb.toFixed(1)} dB | send 1: meter ${sent.meter.toExponential(2)}, take ${sent.analysis.rmsDb.toFixed(1)} dB | drive 36: meter ${hot.meter.toExponential(2)}, take ${hot.analysis.rmsDb.toFixed(1)} dB`
+    // Nothing sent: the return is silent.
+    expect(dry.meter, what).toBeLessThan(1e-4)
+    // Sent: metered on the drive return, and heard (the take is louder than the dry one).
+    expect(sent.meter, what).toBeGreaterThan(0.01)
+    expect(sent.analysis.rmsDb - dry.analysis.rmsDb, what).toBeGreaterThan(2)
+    // Driven harder it saturates and the compressor holds it: louder, and never clipped.
+    expect(hot.meter, what).toBeGreaterThan(sent.meter)
+    expect(hot.analysis.clipped, what).toBe(false)
+    rack.setDrive(DEFAULT_RETURNS.drive)
   })
 
   it('ping-pong spreads the repeats across the sides; straight repeats stay centred', async () => {

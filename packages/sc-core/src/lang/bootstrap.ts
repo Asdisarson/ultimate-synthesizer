@@ -1,7 +1,7 @@
 import { ENGINE_IDS } from '../engines/catalog.js'
 import { LIMITER_CEILING } from '../engines/mix/limiter.js'
 import { DEFAULT_MASTER_SECTION } from '../engines/mix/master.js'
-import { DELAY_RETURN, REVERB_RETURN } from '../engines/mix/returns.js'
+import { DELAY_RETURN, DRIVE_RETURN, REVERB_RETURN } from '../engines/mix/returns.js'
 import {
   ENGINE_BUS_CHANNELS,
   engineBusFor,
@@ -259,6 +259,7 @@ export function buildBootstrap(params: BootstrapParams): string {
   // The returns' buses (#91), constants of the strip def like numOut.
   const reverbBus = returnBusFor(layout, ENGINE_IDS.length, REVERB_RETURN)
   const delayBus = returnBusFor(layout, ENGINE_IDS.length, DELAY_RETURN)
+  const driveBus = returnBusFor(layout, ENGINE_IDS.length, DRIVE_RETURN)
   const masterControls = Object.entries(DEFAULT_MASTER_SECTION)
     .map(([name, value]) => `${name} = ${value}`)
     .join(', ')
@@ -515,13 +516,14 @@ s.doWhenBooted({
     // that return's bus (Out sums the strips there), stereo whatever the output.
     // Its meter (#96) reads the same post-fader signal, its replyID the strip's
     // meter id (the engine's rail index), folded by Node into the master's frame.
-    SynthDef("usyn-strip", { |bus = 0, levelDb = 0, pan = 0, on = 1, sendReverb = 0, sendDelay = 0, meterId = 0|
+    SynthDef("usyn-strip", { |bus = 0, levelDb = 0, pan = 0, on = 1, sendReverb = 0, sendDelay = 0, sendDrive = 0, meterId = 0|
       var balance = pan.lag(0.02);
       var sig = In.ar(bus, ${ENGINE_BUS_CHANNELS}) * [(1 - balance).min(1), (1 + balance).min(1)]
         * (levelDb.dbamp * on).lag(0.02);
       SendPeakRMS.kr(sig, 20, 3, '${STRIP_METER_ADDRESS}', meterId);
       Out.ar(${reverbBus}, sig * sendReverb.lag(0.02));
       Out.ar(${delayBus}, sig * sendDelay.lag(0.02));
+      Out.ar(${driveBus}, sig * sendDrive.lag(0.02));
       Out.ar(0, ${stripOut});
     }).add;
     SynthDef("usyn-test-tone", { |freq = 440, amp = 0.2, gate = 1, pan = 0|

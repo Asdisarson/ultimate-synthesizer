@@ -2494,7 +2494,7 @@ describe('EngineRack: channel strips (#88)', () => {
       {
         op: '/n_set',
         nodeId: stripNodeId('fm'),
-        params: { levelDb: -6, pan: -1, on: 1, sendReverb: 0, sendDelay: 0 },
+        params: { levelDb: -6, pan: -1, on: 1, sendReverb: 0, sendDelay: 0, sendDrive: 0 },
       },
     ])
     expect(rack.strips().fm).toEqual({ ...DEFAULT_STRIP, levelDb: -6, pan: -1 })
@@ -2772,6 +2772,8 @@ describe('EngineRack: returns (#91)', () => {
     expect(returnSpawns(port).map((s) => [s.def, s.target])).toEqual([
       ['usyn-return-freeverb', RETURNS_GROUP],
       ['usyn-return-delay', RETURNS_GROUP],
+      // The drive return (#189).
+      ['usyn-return-drive', RETURNS_GROUP],
       // The duck detector (#187).
       ['usyn-return-duck', RETURNS_GROUP],
     ])
@@ -2807,6 +2809,7 @@ describe('EngineRack: returns (#91)', () => {
     expect(returnSpawns(port).map((s) => s.def)).toEqual([
       'usyn-return-freeverb',
       'usyn-return-delay',
+      'usyn-return-drive',
       'usyn-return-duck',
     ])
     rack.dispose()
@@ -2887,7 +2890,7 @@ describe('EngineRack: modulation (#92)', () => {
       {
         op: '/n_set',
         nodeId: stripNodeId('fm'),
-        params: { levelDb: -3, on: 1, sendReverb: 0, sendDelay: 0 },
+        params: { levelDb: -3, on: 1, sendReverb: 0, sendDelay: 0, sendDrive: 0 },
       },
     ])
     expect(port.modSent).toContainEqual({ op: '/n_set', nodeId: assignNode, params: { base: 0.5 } })

@@ -49,7 +49,11 @@ class FakePort implements ReturnPort {
 }
 
 const NOW = 1_000_000
-const [REVERB_BUS, DELAY_BUS] = createSessionBuses(2).returnBuses as [number, number]
+const [REVERB_BUS, DELAY_BUS, DRIVE_BUS] = createSessionBuses(2).returnBuses as [
+  number,
+  number,
+  number,
+]
 const ENGINE_BUSES = createSessionBuses(2).engineBuses
 /** The first control bus a tree's view hands out: the duck detector's (#187). */
 const DUCK_BUS = createSessionBuses(2).control.view().alloc()
@@ -107,11 +111,21 @@ describe('ReturnNodes (#91)', () => {
         },
       },
       { op: '/n_set', node: 7001, params: { on: 1 } },
+      // The drive return (#189), on the third return bus.
+      {
+        op: '/s_new',
+        def: 'usyn-return-drive',
+        node: 7002,
+        action: 1,
+        target: RETURNS_GROUP,
+        params: { driveDb: 18, levelDb: 0, bus: DRIVE_BUS, on: 0 },
+      },
+      { op: '/n_set', node: 7002, params: { on: 1 } },
       // The duck detector (#187): last to be spawned, first in the group, reading every engine's bus.
       {
         op: '/s_new',
         def: 'usyn-return-duck',
-        node: 7002,
+        node: 7003,
         action: 0,
         target: RETURNS_GROUP,
         params: {
@@ -201,10 +215,10 @@ describe('ReturnNodes (#91)', () => {
       expect.objectContaining({
         op: '/s_new',
         def: 'usyn-return-gverb',
-        node: 7003,
+        node: 7004,
         params: expect.objectContaining({ duckBus: DUCK_BUS }),
       }),
-      { op: '/n_set', node: 7003, params: { on: 1 } },
+      { op: '/n_set', node: 7004, params: { on: 1 } },
       { op: '/n_set', node: 7000, params: { on: 0 } },
       {
         op: 'bundle',
@@ -229,7 +243,7 @@ describe('ReturnNodes (#91)', () => {
     nodes.setReverb({ type: 'freeverb' })
     port.sent.length = 0
     nodes.setReverb({ size: 0.3 })
-    expect(port.sent).toEqual([{ op: '/n_set', node: 7005, params: { size: 0.3 } }])
+    expect(port.sent).toEqual([{ op: '/n_set', node: 7006, params: { size: 0.3 } }])
   })
 
   it('with SC off it keeps the state; between a CmdPeriod and the rebuilt tree it only updates it', () => {
@@ -248,6 +262,8 @@ describe('ReturnNodes (#91)', () => {
       'usyn-return-gverb',
       '/n_set',
       'usyn-return-delay',
+      '/n_set',
+      'usyn-return-drive',
       '/n_set',
       'usyn-return-duck',
     ])
@@ -268,7 +284,11 @@ describe('ReturnNodes (#91)', () => {
     off.sent.length = 0
     bare.nodes.spawnAll()
     const spawned = off.sent.flatMap((s) => (s.op === '/s_new' ? [s] : []))
-    expect(spawned.map((s) => s.def)).toEqual(['usyn-return-freeverb', 'usyn-return-delay'])
+    expect(spawned.map((s) => s.def)).toEqual([
+      'usyn-return-freeverb',
+      'usyn-return-delay',
+      'usyn-return-drive',
+    ])
     expect(spawned[0]?.params.duck).toBe(0)
     expect(spawned[0]?.params.duckBus).toBeUndefined()
     // A knob move on that tree sends nothing: the node keeps its 0 (its bus input reads no detector).
@@ -279,6 +299,20 @@ describe('ReturnNodes (#91)', () => {
     expect(bare.nodes.state().reverb.duck).toBe(0.5)
   })
 
+  it('the drive return (#189): its knobs are /n_sets of what moved; a bad patch changes nothing', () => {
+    const { nodes, port } = returns()
+    nodes.spawnAll()
+    port.sent.length = 0
+    expect(nodes.setDrive({ driveDb: 30 })).toEqual({ driveDb: 30, levelDb: 0 })
+    nodes.setDrive({ driveDb: 30, levelDb: -6 })
+    expect(port.sent).toEqual([
+      { op: '/n_set', node: 7002, params: { driveDb: 30 } },
+      { op: '/n_set', node: 7002, params: { levelDb: -6 } },
+    ])
+    expect(() => nodes.setDrive({ driveDb: 99 })).toThrow()
+    expect(nodes.state().drive).toEqual({ driveDb: 30, levelDb: -6 })
+  })
+
   it('retireAll fades both out and frees them after the fade', () => {
     const { nodes, port } = returns()
     nodes.spawnAll()
@@ -287,16 +321,18 @@ describe('ReturnNodes (#91)', () => {
     expect(port.sent).toEqual([
       { op: '/n_set', node: 7000, params: { on: 0 } },
       { op: '/n_set', node: 7001, params: { on: 0 } },
+      { op: '/n_set', node: 7002, params: { on: 0 } },
       {
         op: 'bundle',
         timetag: ntpTimetag(NOW + RETURN_FREE_AFTER_MS),
         messages: [
           { address: '/n_free', args: [7000] },
           { address: '/n_free', args: [7001] },
+          { address: '/n_free', args: [7002] },
         ],
       },
       // The detector makes no sound: freed at once.
-      { op: 'bundle', timetag: 1n, messages: [{ address: '/n_free', args: [7002] }] },
+      { op: 'bundle', timetag: 1n, messages: [{ address: '/n_free', args: [7003] }] },
     ])
   })
 

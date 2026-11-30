@@ -55,6 +55,7 @@ import {
 import {
   DEFAULT_RETURNS,
   DELAY_RANGES,
+  DRIVE_RANGES,
   RETURN_LEVEL_MAX_DB,
   RETURN_LEVEL_MIN_DB,
   REVERB_RANGES,
@@ -163,6 +164,7 @@ export function normalizeReturns(raw: unknown): Returns {
   const returns = record(raw)
   const reverb = record(returns.reverb)
   const delay = record(returns.delay)
+  const drive = record(returns.drive)
   const defaults = DEFAULT_RETURNS
   return {
     reverb: {
@@ -191,6 +193,16 @@ export function normalizeReturns(raw: unknown): Returns {
         RETURN_LEVEL_MIN_DB,
         RETURN_LEVEL_MAX_DB,
         defaults.delay.levelDb,
+      ),
+    },
+    // A mix stored before the drive return (#189) has none: its defaults.
+    drive: {
+      driveDb: clamped(drive.driveDb, ...DRIVE_RANGES.driveDb, defaults.drive.driveDb),
+      levelDb: clamped(
+        drive.levelDb,
+        RETURN_LEVEL_MIN_DB,
+        RETURN_LEVEL_MAX_DB,
+        defaults.drive.levelDb,
       ),
     },
   }
@@ -326,7 +338,7 @@ export function isDefaultReturns(returns: Returns): boolean {
   )
 }
 
-function canonicalReturns({ reverb, delay }: Returns): unknown[] {
+function canonicalReturns({ reverb, delay, drive }: Returns): unknown[] {
   return [
     reverb.type,
     reverb.size,
@@ -339,6 +351,8 @@ function canonicalReturns({ reverb, delay }: Returns): unknown[] {
     delay.dampHz,
     delay.levelDb,
     delay.freeze,
+    drive.driveDb,
+    drive.levelDb,
   ]
 }
 

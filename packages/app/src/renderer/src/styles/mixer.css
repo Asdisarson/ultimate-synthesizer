@@ -316,7 +316,8 @@
   grid-template-columns: 124px minmax(280px, 1fr) auto minmax(180px, 1fr) 60px;
   align-items: center;
   column-gap: var(--space-3);
-  min-height: 46px;
+  /* 42, not 46: one more return row (#189) has to fit at 1280×800. */
+  min-height: 42px;
   padding: 0 12px;
   border-bottom: 1px solid var(--border-subtle);
 }
@@ -328,7 +329,8 @@
 
 .mixer-header {
   flex: none;
-  min-height: 22px;
+  /* Short: with three returns (#189) the strip list needs every pixel at 1280×800. */
+  min-height: 16px;
   border-radius: var(--radius-md) var(--radius-md) 0 0;
   background: var(--surface-inset);
   color: var(--text-tertiary);

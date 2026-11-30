@@ -5,16 +5,22 @@ import { ADD_TO_HEAD, ADD_TO_TAIL } from '../server/sc-server.js'
 import { retireNodes } from './effect-nodes.js'
 import {
   applyDelayPatch,
+  applyDrivePatch,
   applyReverbPatch,
   DEFAULT_RETURNS,
   DELAY_DEF_NAME,
   DELAY_RETURN,
   type DelayPatch,
   type DelayReturn,
+  DRIVE_DEF_NAME,
+  DRIVE_RETURN,
+  type DrivePatch,
+  type DriveReturn,
   DUCK_DETECTOR_DEF_NAME,
   delayPatchSchema,
   delaySeconds,
   delayTimeHeld,
+  drivePatchSchema,
   REVERB_RETURN,
   type Returns,
   type ReverbPatch,
@@ -58,6 +64,7 @@ export class ReturnNodes {
   #returns: Returns = DEFAULT_RETURNS
   #reverbNode: number | null = null
   #delayNode: number | null = null
+  #driveNode: number | null = null
   /** The duck detector (#187) and the control bus it writes, of this tree; null without them. */
   #detectorNode: number | null = null
   #duckBus: number | null = null
@@ -105,6 +112,7 @@ export class ReturnNodes {
     this.#takeDuckBus()
     this.#reverbNode = this.#spawnReverb()
     this.#spawnDelay()
+    this.#driveNode = this.#spawnDrive()
     this.#spawnDetector()
   }
 
@@ -116,6 +124,7 @@ export class ReturnNodes {
     this.#buses = null
     this.#reverbNode = null
     this.#delayNode = null
+    this.#driveNode = null
     this.#delayTimeSent = null
   }
 
@@ -128,7 +137,9 @@ export class ReturnNodes {
   /** Leaving a tree that keeps running: fade both out, free them after the fade, forget them. */
   retireAll(): void {
     const port = this.#live()
-    const nodes = [this.#reverbNode, this.#delayNode].filter((n): n is number => n !== null)
+    const nodes = [this.#reverbNode, this.#delayNode, this.#driveNode].filter(
+      (n): n is number => n !== null,
+    )
     if (port && nodes.length > 0) this.#retire(port, nodes)
     // The detector makes no sound: freed at once. Its bus stays taken on this
     // scsynth (as modulation's do): the fading reverb still reads it.
@@ -238,6 +249,35 @@ export class ReturnNodes {
       this.#delayTimeSent = controls.delayTime ?? null
     }
     return next
+  }
+
+  /** What `setDrive` would store for `patch`, checked as it checks it, changing nothing (#95). */
+  checkDrive(patch: DrivePatch): DriveReturn {
+    const next = applyDrivePatch(this.#returns.drive, drivePatchSchema.parse(patch))
+    const port = this.#live()
+    if (port) assertInstalled(port, DRIVE_DEF_NAME)
+    return next
+  }
+
+  /** Change the drive return (#189): a `/n_set` of what moved. A bad patch throws and changes nothing. */
+  setDrive(patch: DrivePatch): DriveReturn {
+    const before = this.#returns.drive
+    const next = this.checkDrive(patch)
+    const port = this.#live()
+    this.#returns = { ...this.#returns, drive: next }
+    if (!port) return next
+    if (this.#driveNode === null) {
+      this.#driveNode = this.#spawnDrive()
+    } else {
+      const changed = diff({ ...next }, { ...before })
+      if (Object.keys(changed).length > 0) port.nSet(this.#driveNode, changed)
+    }
+    return next
+  }
+
+  /** Spawn the drive return as it is now. */
+  #spawnDrive(): number | null {
+    return this.#spawn(DRIVE_DEF_NAME, { ...this.#returns.drive }, DRIVE_RETURN)
   }
 
   /** Spawn the delay as it is now, at the clock's tempo. */

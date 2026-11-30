@@ -41,6 +41,7 @@ export type MixEdit =
     }
   | { readonly kind: 'reverb'; readonly field: 'size' | 'damp' | 'duck' | 'levelDb' }
   | { readonly kind: 'delay'; readonly field: 'feedback' | 'dampHz' | 'levelDb' }
+  | { readonly kind: 'drive'; readonly field: 'driveDb' | 'levelDb' }
   | { readonly kind: 'master'; readonly field: keyof MasterSection }
   | { readonly kind: 'macro'; readonly index: number }
   | { readonly kind: 'lfoRate'; readonly index: number }
@@ -59,6 +60,8 @@ export function editKey(edit: MixEdit): string {
       return `reverb:${edit.field}`
     case 'delay':
       return `delay:${edit.field}`
+    case 'drive':
+      return `drive:${edit.field}`
     case 'master':
       return `master:${edit.field}`
     case 'macro':
@@ -205,6 +208,7 @@ export function buildMixSet(batch: ReadonlyMap<string, Pending>): {
   const inserts = new Map<EngineId, Map<number, Record<string, number>>>()
   let reverb: Record<string, number> | undefined
   let delay: Record<string, number> | undefined
+  let drive: Record<string, number> | undefined
   let master: Record<string, number> | undefined
   for (const [key, { edit, value }] of batch) {
     switch (edit.kind) {
@@ -223,6 +227,9 @@ export function buildMixSet(batch: ReadonlyMap<string, Pending>): {
         break
       case 'delay':
         delay = { ...delay, [edit.field]: value }
+        break
+      case 'drive':
+        drive = { ...drive, [edit.field]: value }
         break
       case 'master':
         master = { ...master, [edit.field]: value }
@@ -243,10 +250,11 @@ export function buildMixSet(batch: ReadonlyMap<string, Pending>): {
       ]),
     ) as MixSet['inserts']
   }
-  if (reverb || delay) {
+  if (reverb || delay || drive) {
     set.returns = {}
     if (reverb) set.returns.reverb = reverb as NonNullable<MixSet['returns']>['reverb']
     if (delay) set.returns.delay = delay as NonNullable<MixSet['returns']>['delay']
+    if (drive) set.returns.drive = drive as NonNullable<MixSet['returns']>['drive']
   }
   if (master) set.master = master as MixSet['master']
   return { set, keys }

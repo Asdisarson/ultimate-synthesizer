@@ -282,13 +282,13 @@ export async function driveMixerOff(app, client) {
       })()`,
     )
     check(
-      "the rail's Mixer item (none in the header) swaps the engine panel for the mixer and is the rail's current item: seven strips in rail order, two returns, the master row, eight macro knobs, no current engine on the rail",
+      "the rail's Mixer item (none in the header) swaps the engine panel for the mixer and is the rail's current item: seven strips in rail order, three returns, the master row, eight macro knobs, no current engine on the rail",
       opened?.pressed === 'true' &&
         opened.inRail &&
         !opened.inHeader &&
         !opened.panel &&
         opened.strips.join() === 'subtractive,fm,wavetable,additive,sampler,granular,physical' &&
-        opened.returns.join() === 'reverb,delay' &&
+        opened.returns.join() === 'reverb,delay,drive' &&
         opened.master &&
         opened.bank === 8 &&
         opened.rail === null,
@@ -373,6 +373,35 @@ export async function driveMixerOff(app, client) {
       JSON.stringify(reverbRow?.knobs) === JSON.stringify(['size', 'damp', 'duck']) &&
         reverbRow.cut <= 0,
       JSON.stringify(reverbRow),
+    )
+
+    // The drive return's row and each strip's third send (#189); no row's content is taller than its row.
+    const driveRow = await app.eval(`(() => {
+      const row = document.querySelector('.mixer-return[data-return="drive"]')
+      const rows = [...document.querySelectorAll('.mixer .mixer-row')]
+      return {
+        knobs: [...(row?.querySelectorAll('.mixer-knobs [data-param]') ?? [])].map((knob) => knob.dataset.param),
+        fader: Boolean(row?.querySelector('input[type="range"]')),
+        sends: [...document.querySelectorAll('.mixer-strip[data-engine="fm"] .mixer-knobs [data-param]')].map((knob) => knob.dataset.param),
+        // A child that sticks out of its row above or below it.
+        tall: rows.filter((r) => {
+          const box = r.getBoundingClientRect()
+          return [...r.children].some((child) => {
+            const inner = child.getBoundingClientRect()
+            return inner.height > 0 && (inner.top < box.top - 1 || inner.bottom > box.bottom + 1)
+          })
+        }).length,
+        rowHeights: [...new Set(rows.map((r) => Math.round(r.getBoundingClientRect().height)))],
+      }
+    })()`)
+    check(
+      'the drive return has its row (a Drive knob and a level fader) and every strip a third send; nothing sticks out of a row',
+      JSON.stringify(driveRow?.knobs) === JSON.stringify(['driveDb']) &&
+        driveRow.fader &&
+        JSON.stringify(driveRow.sends) ===
+          JSON.stringify(['sendReverb', 'sendDelay', 'sendDrive', 'pan']) &&
+        driveRow.tall === 0,
+      JSON.stringify(driveRow),
     )
 
     // Freeze and Brake on the delay row (#185, #186): Freeze reaches main with SC off and comes back off; the row holds its buttons.

@@ -47,22 +47,22 @@ const tab = (id: string) => host.querySelector(`.mixer-tabs [data-tab="${id}"]`)
 const editors = () => host.querySelectorAll('.insert-editor')
 
 describe('MixerView', () => {
-  it('opens on the Mix tab: seven strips in rail order, two returns, one master, the macro bank', () => {
+  it('opens on the Mix tab: seven strips in rail order, three returns, one master, the macro bank', () => {
     expect(mixer().dataset.tab).toBe('mix')
     expect(strips().map((row) => row.dataset.engine)).toEqual(ENGINES.map((engine) => engine.id))
     expect(strips()).toHaveLength(7)
     expect(
       [...host.querySelectorAll<HTMLElement>('.mixer-return')].map((row) => row.dataset.return),
-    ).toEqual(['reverb', 'delay'])
+    ).toEqual(['reverb', 'delay', 'drive'])
     expect(host.querySelectorAll('.mixer-master')).toHaveLength(1)
     expect(host.querySelectorAll('.macro-bank .param')).toHaveLength(8)
     expect(host.querySelector('.mod-row')).toBeNull()
   })
 
-  it('each strip has four chips, three knobs, a level fader and M/S buttons', () => {
+  it('each strip has four chips, four knobs (three sends and the pan), a level fader and M/S buttons', () => {
     for (const row of strips()) {
       expect(row.querySelectorAll('.slot-chip')).toHaveLength(4)
-      expect(row.querySelectorAll('.mixer-knobs .param')).toHaveLength(3)
+      expect(row.querySelectorAll('.mixer-knobs .param')).toHaveLength(4)
       expect(row.querySelectorAll('input[type="range"]')).toHaveLength(1)
       expect(row.querySelectorAll('.mixer-ms button')).toHaveLength(2)
     }

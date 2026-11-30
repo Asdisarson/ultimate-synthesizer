@@ -18,9 +18,10 @@ export interface StripState {
   readonly mute: boolean
   /** Any strip soloed turns off every strip that isn't. */
   readonly solo: boolean
-  /** Post-fader send amounts, 0..1, to the reverb and the delay return (#91). */
+  /** Post-fader send amounts, 0..1, to the reverb, the delay and the drive return (#91, #189). */
   readonly sendReverb: number
   readonly sendDelay: number
+  readonly sendDrive: number
 }
 
 export const DEFAULT_STRIP: StripState = {
@@ -30,6 +31,7 @@ export const DEFAULT_STRIP: StripState = {
   solo: false,
   sendReverb: 0,
   sendDelay: 0,
+  sendDrive: 0,
 }
 
 export type Strips = Readonly<Record<EngineId, StripState>>
@@ -51,6 +53,7 @@ export const stripPatchSchema = z
     solo: z.boolean().exactOptional(),
     sendReverb: z.number().min(0).max(1).exactOptional(),
     sendDelay: z.number().min(0).max(1).exactOptional(),
+    sendDrive: z.number().min(0).max(1).exactOptional(),
   })
   .strict()
 export type StripPatch = z.infer<typeof stripPatchSchema>
@@ -67,6 +70,7 @@ export interface StripControls {
   readonly on: 0 | 1
   readonly sendReverb: number
   readonly sendDelay: number
+  readonly sendDrive: number
 }
 
 /**
@@ -77,9 +81,17 @@ export function stripControls(strips: Strips): Record<EngineId, StripControls> {
   const anySolo = ENGINE_IDS.some((id) => strips[id].solo)
   return Object.fromEntries(
     ENGINE_IDS.map((id) => {
-      const { levelDb, pan, mute, solo, sendReverb, sendDelay } = strips[id]
+      const { levelDb, pan, mute, solo, sendReverb, sendDelay, sendDrive } = strips[id]
       const on = !mute && (!anySolo || solo) ? 1 : 0
-      return [id, { levelDb, pan, on, sendReverb, sendDelay }]
+      return [id, { levelDb, pan, on, sendReverb, sendDelay, sendDrive }]
     }),
   ) as Record<EngineId, StripControls>
+}
+
+/** The strip controls that are sends: they travel with the engine's preset, the rest with the mix (#94, #189). */
+export const STRIP_SENDS = ['sendReverb', 'sendDelay', 'sendDrive'] as const
+export type StripSend = (typeof STRIP_SENDS)[number]
+
+export function isStripSend(control: string): control is StripSend {
+  return (STRIP_SENDS as readonly string[]).includes(control)
 }

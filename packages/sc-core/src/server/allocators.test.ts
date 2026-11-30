@@ -279,10 +279,10 @@ describe('engine buses (#87)', () => {
   it('reserves one stereo pair per engine at the start of Node’s audio range', () => {
     const buses = createAudioBusSet({ numOut: 2, numIn: 0 }, 7)
     expect(buses.engineBuses).toEqual([257, 259, 261, 263, 265, 267, 269])
-    // Then the two returns' buses (#91): the reverb's, the delay's.
-    expect(buses.returnBuses).toEqual([271, 273])
-    expect(buses.audio.blocks()).toEqual([{ base: 257, count: 18 }])
-    expect(buses.audio.alloc(2)).toBe(275)
+    // Then the three returns' buses (#91, #189): the reverb's, the delay's, the drive's.
+    expect(buses.returnBuses).toEqual([271, 273, 275])
+    expect(buses.audio.blocks()).toEqual([{ base: 257, count: 20 }])
+    expect(buses.audio.alloc(2)).toBe(277)
     expect(buses.control.start).toBe(4096)
   })
 

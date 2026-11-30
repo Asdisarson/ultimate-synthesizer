@@ -1664,7 +1664,7 @@ describe('the effects block and the mix (#94)', () => {
   } as const
   const EFFECTS = {
     inserts: [CHORUS, null, null, null],
-    sends: { reverb: 0.3, delay: 0 },
+    sends: { reverb: 0.3, delay: 0, drive: 0 },
     assignments: [
       {
         source: { kind: 'lfo', index: 0 },
@@ -1932,7 +1932,7 @@ describe('the effects block and the mix (#94)', () => {
       null,
     ])
     expect(store.effects('subtractive').inserts[1]?.params.driveDb).toBe(36)
-    expect(store.effects('subtractive').sends).toEqual({ reverb: 1, delay: 0 })
+    expect(store.effects('subtractive').sends).toEqual({ reverb: 1, delay: 0, drive: 0 })
     expect(store.effects('fm')).toEqual(DEFAULT_EFFECTS)
     expect(store.mix().strips.fm.levelDb).toBe(-90)
     expect(store.mix().returns).toEqual(DEFAULT_MIX.returns)
@@ -1960,7 +1960,10 @@ describe('the effects block and the mix (#94)', () => {
     expect(store.effects('subtractive')).toEqual(entry.effects)
     expect(isDefaultEffects(store.effects('subtractive'))).toBe(false)
     expect(store.status('subtractive').dirty).toBe(false)
-    store.setEffects('subtractive', { ...entry.effects, sends: { reverb: 0.5, delay: 0 } })
+    store.setEffects('subtractive', {
+      ...entry.effects,
+      sends: { reverb: 0.5, delay: 0, drive: 0 },
+    })
     expect(store.status('subtractive').dirty).toBe(true)
   })
 

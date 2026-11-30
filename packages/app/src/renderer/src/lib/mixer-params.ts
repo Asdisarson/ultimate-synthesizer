@@ -245,6 +245,7 @@ const STRIP_INFO: Readonly<Record<StripModControl, MixerParam>> = {
   pan: def('pan', 'Pan', -1, 1, 0, '%'),
   sendReverb: def('sendReverb', 'Reverb', 0, 1, 0, '%'),
   sendDelay: def('sendDelay', 'Delay', 0, 1, 0, '%'),
+  sendDrive: def('sendDrive', 'Drive', 0, 1, 0, '%'),
 }
 
 export function stripParam(control: StripModControl): MixerParam {
@@ -275,6 +276,16 @@ const DELAY_INFO = {
 
 export function delayParam(field: keyof typeof DELAY_INFO): MixerParam {
   return DELAY_INFO[field]
+}
+
+const DRIVE_INFO = {
+  driveDb: def('driveDb', 'Drive', 0, 36, 18, 'dB'),
+  levelDb: def('levelDb', 'Level', STRIP_LEVEL_MIN_DB, STRIP_LEVEL_MAX_DB, 0, 'dB'),
+} as const
+
+/** The drive return's knobs (#189). */
+export function driveParam(field: keyof typeof DRIVE_INFO): MixerParam {
+  return DRIVE_INFO[field]
 }
 
 const MASTER_INFO: Readonly<Record<keyof MasterSection, Info>> = {

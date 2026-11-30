@@ -343,6 +343,40 @@ describe('synth_load_sample', () => {
 })
 
 describe('top-level tool inputs are strict', () => {
+  it('synth_mix sets a strip’s drive send and the drive return; a modulation can target the send (#189)', async () => {
+    const { payload, isError } = await call('synth_mix', {
+      action: 'set',
+      strips: { fm: { sendDrive: 0.5 } },
+      returns: { drive: { driveDb: 30, levelDb: -6 } },
+    })
+    expect(isError).toBe(false)
+    expect(payload.strips.fm.sendDrive).toBe(0.5)
+    expect(payload.returns.drive).toEqual({ driveDb: 30, levelDb: -6 })
+    expect(
+      (await call('synth_mix', { action: 'set', returns: { drive: { driveDb: 99 } } })).isError,
+    ).toBe(true)
+    const mod = await call('synth_mod', {
+      action: 'set',
+      assign: [
+        {
+          source: { kind: 'lfo', index: 0 },
+          target: { kind: 'strip', engine: 'fm', control: 'sendDrive' },
+          depth: 0.5,
+        },
+      ],
+    })
+    expect(mod.isError).toBe(false)
+    await call('synth_mod', {
+      action: 'set',
+      unassign: [{ target: { kind: 'strip', engine: 'fm', control: 'sendDrive' } }],
+    })
+    await call('synth_mix', {
+      action: 'set',
+      strips: { fm: { sendDrive: 0 } },
+      returns: { drive: { driveDb: 18, levelDb: 0 } },
+    })
+  })
+
   it('synth_mix sets the reverb’s duck, 0 to 1 (#187)', async () => {
     const { payload, isError } = await call('synth_mix', {
       action: 'set',

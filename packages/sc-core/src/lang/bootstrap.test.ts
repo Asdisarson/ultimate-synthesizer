@@ -177,7 +177,7 @@ describe('buildBootstrap', () => {
   it('a strip reads its engine bus and adds it to bus 0 with Out (summing the engines), never ReplaceOut (#87, #88)', () => {
     const def = defOf(code, 'usyn-strip')
     expect(def).toContain(
-      '|bus = 0, levelDb = 0, pan = 0, on = 1, sendReverb = 0, sendDelay = 0, meterId = 0|',
+      '|bus = 0, levelDb = 0, pan = 0, on = 1, sendReverb = 0, sendDelay = 0, sendDrive = 0, meterId = 0|',
     )
     // Its meter (#96): the post-fader signal, its replyID the strip's meter id.
     expect(def).toContain("SendPeakRMS.kr(sig, 20, 3, '/usyn/meter/strip', meterId)")

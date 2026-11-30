@@ -4,6 +4,7 @@ import {
   DELAY_MAX_SECONDS,
   DELAY_MIN_SECONDS,
   DELAY_RANGES,
+  DRIVE_DEF_NAME,
   DUCK_DEPTH_DB,
   DUCK_DETECTOR_DEF_NAME,
   DUCK_FULL_AT,
@@ -126,5 +127,19 @@ export function delayDef(stereoOut = true): string {
   LocalOut.ar(wet);
   wet = wet * (1 - quiet);
   ${out(stereoOut, RETURN_METER_IDS.delay)}
+})`
+}
+
+/**
+ * The drive return (#189): what the strips send it, pushed into a tanh and
+ * then held by a compressor (4:1 over −18 dB, fast), so a hot send thickens
+ * the mix in parallel instead of jumping out of it. Core UGens only.
+ */
+export function driveDef(stereoOut = true): string {
+  return String.raw`SynthDef("${DRIVE_DEF_NAME}", { |bus = 0, driveDb = 18, levelDb = 0, on = 0|
+  var in = In.ar(bus, 2);
+  var wet = (in * driveDb.lag(0.05).dbamp).tanh;
+  wet = Compander.ar(wet, wet.abs.reduce(\max), -18.dbamp, 1, 1 / 4, 0.005, 0.1);
+  ${out(stereoOut, RETURN_METER_IDS.drive)}
 })`
 }

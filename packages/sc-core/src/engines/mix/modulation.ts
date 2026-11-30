@@ -55,7 +55,13 @@ export type ModSource =
   | { readonly kind: 'macro'; readonly index: number }
 
 /** The strip controls a modulation can move. */
-export const STRIP_MOD_CONTROLS = ['levelDb', 'pan', 'sendReverb', 'sendDelay'] as const
+export const STRIP_MOD_CONTROLS = [
+  'levelDb',
+  'pan',
+  'sendReverb',
+  'sendDelay',
+  'sendDrive',
+] as const
 export type StripModControl = (typeof STRIP_MOD_CONTROLS)[number]
 
 /** What a modulation moves. */
@@ -225,6 +231,7 @@ export const STRIP_MOD_RANGES: Readonly<Record<StripModControl, readonly [number
   pan: [-1, 1],
   sendReverb: [0, 1],
   sendDelay: [0, 1],
+  sendDrive: [0, 1],
 }
 
 /** The LFO shapes' indexes, the `usyn-lfo` def's `shape` control. */

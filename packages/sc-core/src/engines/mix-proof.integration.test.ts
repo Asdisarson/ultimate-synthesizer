@@ -172,8 +172,8 @@ async function mixTree(): Promise<MixTree> {
 
 const FULL = {
   chains: ENGINE_IDS.map(() => CHAIN),
-  // Both returns, and the duck detector (#187) that stands with them.
-  returns: ['usyn-return-delay', 'usyn-return-duck', 'usyn-return-gverb'],
+  // The three returns, and the duck detector (#187) that stands with them.
+  returns: ['usyn-return-delay', 'usyn-return-drive', 'usyn-return-duck', 'usyn-return-gverb'],
   // The follower is not here: it sits in STRIPS, right after the strip it listens to.
   modulation: { 'usyn-lfo': 4, 'usyn-macro': 8, 'usyn-assign': 3 },
 }

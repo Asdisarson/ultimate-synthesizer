@@ -16,6 +16,7 @@
  * dropped, and one assignment per target stays. Browser-safe: no `node:*`
  * (the engines subpath's test walks the graph).
  */
+
 import { INSERT_SLOTS } from '../../server/layout.js'
 import type { EngineDef, EngineId, PresetDef } from '../catalog.js'
 import { bool, clamped, list, record } from '../tolerant.js'
@@ -34,28 +35,27 @@ import {
   sourceKey,
   targetKey,
 } from './modulation.js'
+import { isStripSend } from './strip.js'
 
 export interface EffectsBlock {
   /** The strip's slots, in order; null is an empty slot. Always INSERT_SLOTS long. */
   readonly inserts: readonly (Insert | null)[]
   /** The strip's post-fader sends, 0..1. */
-  readonly sends: { readonly reverb: number; readonly delay: number }
+  readonly sends: { readonly reverb: number; readonly delay: number; readonly drive: number }
   /** The assignments onto the engine, without ids (the rack gives them on load). */
   readonly assignments: readonly AssignmentRequest[]
 }
 
 export const DEFAULT_EFFECTS: EffectsBlock = {
   inserts: Array.from({ length: INSERT_SLOTS }, () => null),
-  sends: { reverb: 0, delay: 0 },
+  sends: { reverb: 0, delay: 0, drive: 0 },
   assignments: [],
 }
 
 /** Whether `target` travels with `engine`'s preset: its params, its inserts' params, its sends. */
 export function isPresetTarget(engine: EngineId, target: ModTarget): boolean {
   if (target.engine !== engine) return false
-  return (
-    target.kind !== 'strip' || target.control === 'sendReverb' || target.control === 'sendDelay'
-  )
+  return target.kind !== 'strip' || isStripSend(target.control)
 }
 
 /** Whether `target` is the mix's, global: a strip's level or pan. */
@@ -132,6 +132,8 @@ export function normalizeEffects(engine: EngineDef, raw: unknown): EffectsBlock 
     sends: {
       reverb: clamped(sends.reverb, 0, 1, 0),
       delay: clamped(sends.delay, 0, 1, 0),
+      // A block stored before the drive return (#189) has no drive send: 0.
+      drive: clamped(sends.drive, 0, 1, 0),
     },
     assignments,
   }
@@ -181,6 +183,7 @@ function canonical(block: EffectsBlock): string {
     ),
     block.sends.reverb,
     block.sends.delay,
+    block.sends.drive,
     [...block.assignments]
       .map((a) => [targetKey(a.target), sourceKey(a.source), a.depth] as const)
       .sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0)),

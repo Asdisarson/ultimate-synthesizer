@@ -17,15 +17,18 @@ export type ReverbType = (typeof REVERB_TYPES)[number]
 /** The returns' order: their buses (`returnBusFor`), the strips' sends, the nodes. */
 export const REVERB_RETURN = 0
 export const DELAY_RETURN = 1
+/** The drive return (#189): a saturated, compressed copy of what the strips send it. */
+export const DRIVE_RETURN = 2
 
 /**
  * The returns' meter ids (#96): after the seven engine strips' (an engine's is
  * its rail index), so `MeterFrame.strips` lists the strips, then the reverb,
- * then the delay.
+ * the delay and the drive.
  */
 export const RETURN_METER_IDS = {
   reverb: ENGINE_IDS.length + REVERB_RETURN,
   delay: ENGINE_IDS.length + DELAY_RETURN,
+  drive: ENGINE_IDS.length + DRIVE_RETURN,
 } as const
 
 /** The reverb's SynthDef for `type`, and the delay's: the names the install and the spawn share. */
@@ -72,9 +75,18 @@ export interface DelayReturn {
   readonly brake: boolean
 }
 
+/** The drive return (#189): the sends saturated (tanh) and held by a compressor, in parallel with the dry mix. */
+export interface DriveReturn {
+  /** The gain into the saturation, dB. */
+  readonly driveDb: number
+  /** The return's level into the mix, dB. */
+  readonly levelDb: number
+}
+
 export interface Returns {
   readonly reverb: ReverbReturn
   readonly delay: DelayReturn
+  readonly drive: DriveReturn
 }
 
 export const RETURN_LEVEL_MIN_DB = -90
@@ -91,6 +103,7 @@ export const DEFAULT_RETURNS: Returns = {
     freeze: false,
     brake: false,
   },
+  drive: { driveDb: 18, levelDb: 0 },
 }
 
 const level = z.number().min(RETURN_LEVEL_MIN_DB).max(RETURN_LEVEL_MAX_DB).exactOptional()
@@ -137,6 +150,26 @@ export const delayPatchSchema = z
   })
   .strict()
 export type DelayPatch = z.infer<typeof delayPatchSchema>
+
+/** The drive's range, dB. */
+export const DRIVE_RANGES = {
+  driveDb: [0, 36],
+} as const satisfies Record<string, readonly [number, number]>
+
+/** A change to the drive return. */
+export const drivePatchSchema = z
+  .object({
+    driveDb: z.number().min(DRIVE_RANGES.driveDb[0]).max(DRIVE_RANGES.driveDb[1]).exactOptional(),
+    levelDb: level,
+  })
+  .strict()
+export type DrivePatch = z.infer<typeof drivePatchSchema>
+
+export function applyDrivePatch(drive: DriveReturn, patch: DrivePatch): DriveReturn {
+  return { ...drive, ...patch }
+}
+
+export const DRIVE_DEF_NAME = 'usyn-return-drive'
 
 export function applyReverbPatch(reverb: ReverbReturn, patch: ReverbPatch): ReverbReturn {
   return { ...reverb, ...patch }

@@ -90,6 +90,8 @@ import { targetKey } from './mix/modulation.js'
 import {
   type DelayPatch,
   type DelayReturn,
+  type DrivePatch,
+  type DriveReturn,
   type Returns,
   type ReverbPatch,
   type ReverbReturn,
@@ -98,6 +100,7 @@ import {
 import {
   applyStripPatch,
   defaultStrips,
+  isStripSend,
   type StripControls,
   type StripPatch,
   type StripState,
@@ -1351,12 +1354,9 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       if (this.#modulation.isMapped(target)) this.#modulation.baseChanged(target, value)
     }
     // The sends are the engine's preset's, the rest the mix's (#94).
-    if (change.sendReverb !== undefined || change.sendDelay !== undefined) this.#syncEffects(engine)
-    if (
-      Object.keys(change).some((control) => control !== 'sendReverb' && control !== 'sendDelay')
-    ) {
-      this.#syncStrip(engine)
-    }
+    const controls = Object.keys(change)
+    if (controls.some(isStripSend)) this.#syncEffects(engine)
+    if (controls.some((control) => !isStripSend(control))) this.#syncStrip(engine)
     this.#stateEvents.request()
     return this.#strips[engine]
   }
@@ -1388,7 +1388,12 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
           const { sends } = this.#store.effects(engine)
           return [
             engine,
-            { ...mix.strips[engine], sendReverb: sends.reverb, sendDelay: sends.delay },
+            {
+              ...mix.strips[engine],
+              sendReverb: sends.reverb,
+              sendDelay: sends.delay,
+              sendDrive: sends.drive,
+            },
           ]
         }),
       ) as Record<EngineId, StripState>
@@ -1401,6 +1406,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       }
       restore('the reverb', () => this.#returns.setReverb(mix.returns.reverb))
       restore('the delay', () => this.#returns.setDelay(mix.returns.delay))
+      restore('the drive', () => this.#returns.setDrive(mix.returns.drive))
       this.#masterSection = mix.master
       mix.modulation.lfos.forEach((lfo, index) => {
         restore(`LFO ${index + 1}`, () => this.#modulation.setLfo(index, lfo))
@@ -1456,7 +1462,11 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
           if (this.#inserts.slots(engine)[slot]) this.#inserts.clear(engine, slot)
         }
       })
-      this.setStrip(engine, { sendReverb: block.sends.reverb, sendDelay: block.sends.delay })
+      this.setStrip(engine, {
+        sendReverb: block.sends.reverb,
+        sendDelay: block.sends.delay,
+        sendDrive: block.sends.drive,
+      })
       for (const request of block.assignments) this.#assignStored(request)
     } finally {
       this.#restoring = false
@@ -1468,7 +1478,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     const strip = this.#strips[engine]
     return {
       inserts: this.#inserts.slots(engine),
-      sends: { reverb: strip.sendReverb, delay: strip.sendDelay },
+      sends: { reverb: strip.sendReverb, delay: strip.sendDelay, drive: strip.sendDrive },
       assignments: this.#modulation
         .state()
         .assignments.filter((assignment) => isPresetTarget(engine, assignment.target))
@@ -1713,6 +1723,14 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     return delay
   }
 
+  /** Change the drive return (#189): its drive and its level, each a knob. */
+  setDrive(patch: DrivePatch): DriveReturn {
+    const drive = this.#returns.setDrive(patch)
+    this.#syncReturns()
+    this.#stateEvents.request()
+    return drive
+  }
+
   /** The master section's EQ and compressor settings (#89). */
   masterSection(): MasterSection {
     return this.#masterSection
@@ -1776,6 +1794,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     if (set.delta) this.#inserts.assertDelta(set.delta, this.#slotsAfter(set, set.delta.engine))
     if (set.returns?.reverb) this.#returns.checkReverb(set.returns.reverb)
     if (set.returns?.delay) this.#returns.checkDelay(set.returns.delay)
+    if (set.returns?.drive) this.#returns.checkDrive(set.returns.drive)
     for (const [engine, patch] of strips) if (patch) this.setStrip(engine, patch)
     for (const [engine, changes] of inserts) {
       for (const { slot, clear, ...patch } of changes) {
@@ -1789,6 +1808,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     }
     if (set.returns?.reverb) this.setReverb(set.returns.reverb)
     if (set.returns?.delay) this.setDelay(set.returns.delay)
+    if (set.returns?.drive) this.setDrive(set.returns.drive)
     if (set.master) this.setMasterSection(set.master)
     // After the slot changes and moves, which end a delta on what they touch.
     if (set.delta !== undefined) this.setDelta(set.delta)

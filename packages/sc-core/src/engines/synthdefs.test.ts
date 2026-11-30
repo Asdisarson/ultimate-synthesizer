@@ -504,6 +504,7 @@ describe('return SynthDefs (#91)', () => {
       'usyn-return-freeverb',
       'usyn-return-gverb',
       'usyn-return-delay',
+      'usyn-return-drive',
       'usyn-return-duck',
     ])
     const defs = soundingReturns()
@@ -533,6 +534,17 @@ describe('return SynthDefs (#91)', () => {
       // Ducked before the level, the fade and the meter: the meter shows the ducked reverb.
       expect(reverb.indexOf('In.kr(duckBus)'), name).toBeLessThan(reverb.indexOf('SendPeakRMS'))
     }
+  })
+
+  it('the drive return (#189): its sends through a tanh, then a compressor, into the mix under its own meter id', () => {
+    const drive = returnSynthDefs().find((def) => def.name === 'usyn-return-drive')?.code ?? ''
+    expect(drive).toContain('|bus = 0, driveDb = 18, levelDb = 0, on = 0|')
+    expect(drive).toContain('var wet = (in * driveDb.lag(0.05).dbamp).tanh;')
+    expect(drive).toContain(
+      String.raw`Compander.ar(wet, wet.abs.reduce(\max), -18.dbamp, 1, 1 / 4, 0.005, 0.1)`,
+    )
+    // The strips' meters, then the reverb's and the delay's: the drive's is the tenth.
+    expect(drive).toContain("SendPeakRMS.kr(wet, 20, 3, '/usyn/meter/strip', 9);")
   })
 
   it('the delay’s time is lagged (a tempo change glides, never zips) and bounded at 4 s', () => {

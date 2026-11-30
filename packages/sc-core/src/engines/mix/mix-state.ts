@@ -33,6 +33,7 @@ import {
 import {
   DEFAULT_RETURNS,
   delayPatchSchema,
+  drivePatchSchema,
   REVERB_TYPES,
   type Returns,
   reverbPatchSchema,
@@ -81,6 +82,7 @@ const stripStateSchema = z.object({
   solo: z.boolean(),
   sendReverb: z.number(),
   sendDelay: z.number(),
+  sendDrive: z.number(),
 })
 
 const insertSchema = z.object({
@@ -117,6 +119,7 @@ export const mixStateSchema: z.ZodType<MixState> = z.object({
       freeze: z.boolean(),
       brake: z.boolean(),
     }),
+    drive: z.object({ driveDb: z.number(), levelDb: z.number() }),
   }),
   master: masterStateSchema,
   delta: deltaTargetSchema.nullable(),
@@ -192,6 +195,7 @@ export const mixSetSchema = z
       .strictObject({
         reverb: reverbPatchSchema.exactOptional(),
         delay: delayPatchSchema.exactOptional(),
+        drive: drivePatchSchema.exactOptional(),
       })
       .exactOptional(),
     master: masterPatchSchema.exactOptional(),
@@ -205,6 +209,7 @@ export const mixSetSchema = z
       Object.values(set.moves ?? {}).some((moves) => moves.length > 0) ||
       hasKeys(set.returns?.reverb) ||
       hasKeys(set.returns?.delay) ||
+      hasKeys(set.returns?.drive) ||
       hasKeys(set.master) ||
       set.delta !== undefined,
     'a mix set must change something: a strip, an insert slot, a move, a return, the master section or delta listen',

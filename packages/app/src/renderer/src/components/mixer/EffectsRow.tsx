@@ -49,7 +49,10 @@ export function EffectsRow({ engine }: { engine: EngineId }) {
           />
         ))}
       </span>
-      <span className="effects-sends" title="The strip's sends to the reverb and the delay returns">
+      <span
+        className="effects-sends"
+        title="The strip's sends to the reverb, the delay and the drive returns"
+      >
         {sendsSummary(strip)}
       </span>
       <button

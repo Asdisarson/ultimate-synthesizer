@@ -83,7 +83,12 @@ describe('normalizeMix (#94)', () => {
     ).toEqual({
       reverb: { ...DEFAULT_RETURNS.reverb, type: 'gverb' },
       delay: { ...DEFAULT_RETURNS.delay, division: '1/4' },
+      // A mix stored before the drive return (#189) gets its defaults.
+      drive: DEFAULT_RETURNS.drive,
     })
+    expect(
+      normalizeMix({ returns: { drive: { driveDb: 99, levelDb: -6 } } }).returns.drive,
+    ).toEqual({ driveDb: 36, levelDb: -6 })
   })
 
   it('master: each field clamped into its range', () => {
