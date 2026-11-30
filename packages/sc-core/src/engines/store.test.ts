@@ -1726,6 +1726,44 @@ describe('the effects block and the mix (#94)', () => {
     expect(second.mix().midi).toHaveLength(1)
   })
 
+  it('keeps the velocity curve as a mix part of its own, merged apart from the mappings (#168)', async () => {
+    const first = await open()
+    first.setVelocityCurve({ curve: 'fixed', fixed: 90 })
+    await first.flush()
+    expect((await readJson(STATE_FILE)).mix).toEqual({ velocity: { curve: 'fixed', fixed: 90 } })
+
+    // Another store learning a mapping never overwrites the curve, nor the curve its mappings.
+    const other = await open()
+    other.setMidiMappings([{ channel: 1, controller: 74, target: { kind: 'macro', index: 0 } }])
+    await other.flush()
+    first.setVelocityCurve({ curve: 'hard', fixed: 90 })
+    await first.dispose()
+    await other.dispose()
+
+    const second = await open()
+    expect(second.mix().velocity).toEqual({ curve: 'hard', fixed: 90 })
+    expect(second.mix().midi).toHaveLength(1)
+    await second.dispose()
+
+    // Back at the default, the part leaves the file.
+    const third = await open()
+    third.setMidiMappings([])
+    third.setVelocityCurve({ curve: 'linear', fixed: 100 })
+    await third.flush()
+    expect(await readJson(STATE_FILE)).not.toHaveProperty('mix')
+  })
+
+  it('loads a bad velocity curve tolerantly, each field on its own (#168)', async () => {
+    await writeJson(STATE_FILE, {
+      version: 1,
+      mix: { velocity: { curve: 'steep', fixed: 12.4 } },
+    })
+    const store = await open()
+    expect(store.loadOutcome.state).toEqual({ status: 'loaded' })
+    expect(store.mix().velocity).toEqual({ curve: 'linear', fixed: 12 })
+    expect(await corruptCopies()).toEqual([])
+  })
+
   it('writes an effects block only where there is one, and each part of the mix only off its defaults', async () => {
     const store = await open()
     store.setEffects('subtractive', EFFECTS)

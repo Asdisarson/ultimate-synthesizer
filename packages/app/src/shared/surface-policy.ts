@@ -80,6 +80,8 @@ const ENGINE_OP_ROLES = {
   cc: 'refused',
   learn: 'refused',
   unlearn: 'refused',
+  // The hardware setup's, like the mappings (#168): picked beside the Mac's MIDI input.
+  velocityCurve: 'mac',
   // Takes an absolute path on the Mac.
   loadSample: 'refused',
   // A roll changes the engine's params and nothing else (#142); the locks it rolls under are the Mac's.

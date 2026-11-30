@@ -174,6 +174,25 @@ describe('normalizeMix (#94)', () => {
     ])
     expect(isDefaultMixPart({ ...DEFAULT_MIX, midi: mappings }, 'midi')).toBe(false)
   })
+
+  it('velocity: a part of its own beside the mappings, each field on its own (#168)', () => {
+    expect(DEFAULT_MIX.velocity).toEqual({ curve: 'linear', fixed: 100 })
+    expect(normalizeMix({ velocity: { curve: 'fixed', fixed: 90 } }).velocity).toEqual({
+      curve: 'fixed',
+      fixed: 90,
+    })
+    // A bad curve or fixed velocity falls back alone; the mappings beside it are untouched.
+    const mix = normalizeMix({
+      velocity: { curve: 'steep', fixed: 500 },
+      midi: [{ channel: 1, controller: 74, target: { kind: 'macro', index: 0 } }],
+    })
+    expect(mix.velocity).toEqual({ curve: 'linear', fixed: 127 })
+    expect(mix.midi).toHaveLength(1)
+    expect(normalizeMix({ velocity: 'hard' }).velocity).toEqual(DEFAULT_MIX.velocity)
+    expect(
+      isDefaultMixPart({ ...DEFAULT_MIX, velocity: { curve: 'hard', fixed: 100 } }, 'velocity'),
+    ).toBe(false)
+  })
 })
 
 describe('what the rack hands the mix', () => {

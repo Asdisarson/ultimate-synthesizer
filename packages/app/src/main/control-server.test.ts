@@ -310,7 +310,22 @@ describe('ControlServer engine method', () => {
     ]) {
       const reply = await request(ws, 'engine', cmd)
       expect((reply.error as Record<string, unknown>).message, cmd.op).toMatch(
-        /MIDI learn is not exposed/,
+        /MIDI learn and the velocity curve are not exposed/,
+      )
+    }
+    expect(host.engine).not.toHaveBeenCalled()
+    ws.close()
+  })
+
+  it('refuses the velocity curve: the hardware setup’s, like MIDI learn, never set from a WS client (#168)', async () => {
+    const ws = await connect({ token: server.token })
+    for (const cmd of [
+      { op: 'velocityCurve', curve: 'hard' },
+      { op: 'velocityCurve', curve: 'fixed', fixed: 90 },
+    ]) {
+      const reply = await request(ws, 'engine', cmd)
+      expect((reply.error as Record<string, unknown>).message, cmd.curve).toMatch(
+        /engine op 'velocityCurve' is the window's alone/,
       )
     }
     expect(host.engine).not.toHaveBeenCalled()

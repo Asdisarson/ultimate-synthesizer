@@ -96,6 +96,14 @@ import {
   stripControls,
   stripPatchSchema,
 } from './mix/strip.js'
+import {
+  applyVelocityCurve,
+  DEFAULT_VELOCITY_CURVE,
+  isMidiNoteSource,
+  type VelocityCurvePatch,
+  type VelocityCurveSetting,
+  velocityCurvePatchSchema,
+} from './mix/velocity-curve.js'
 import { Modulation } from './modulation.js'
 import { ParamCoalescer } from './param-coalescer.js'
 import {
@@ -344,6 +352,8 @@ export interface RackState {
   readonly modulation: ModulationState
   /** The MIDI learn mappings and the knob waiting to learn (#93). The hardware setup's, never a preset's. */
   readonly midiLearn: MidiLearnState
+  /** The curve a MIDI input's live notes play through (#168). The hardware setup's, like the mappings. */
+  readonly velocityCurve: VelocityCurveSetting
   /** The engines whose last roll can be taken back (#142). */
   readonly rollBack: readonly EngineId[]
 }
@@ -578,6 +588,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   /** The modulation (#92): sources, assignments and the maps that bind targets to them. */
   readonly #modulation: Modulation
   readonly #midiLearn: MidiLearn
+  /** The curve a MIDI input's live notes play through (#168): the hardware setup's, beside the mappings. */
+  #velocityCurve: VelocityCurveSetting = DEFAULT_VELOCITY_CURVE
   /**
    * The holders are being set from the store (#94: the restore at construction,
    * a preset's block on load): the store already holds it, so nothing is written back.
@@ -909,6 +921,11 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       case 'unlearn':
         this.unlearnMidi(cmd.target)
         break
+      case 'velocityCurve': {
+        const { op: _op, ...patch } = cmd
+        this.setVelocityCurve(patch)
+        break
+      }
       case 'playNotes': {
         const played = await this.#playNotes(cmd.notes, cmd.capture === true)
         return { state: this.snapshot(), played }
@@ -1349,6 +1366,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         for (const request of this.#store.effects(engine).assignments) this.#assignStored(request)
       }
       restore('the MIDI mappings', () => this.#midiLearn.load(mix.midi))
+      this.#velocityCurve = mix.velocity
     } finally {
       this.#restoring = false
     }
@@ -1444,6 +1462,11 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#store.setMidiMappings(this.#midiLearn.state().mappings)
   }
 
+  #syncVelocityCurve(): void {
+    if (this.#restoring) return
+    this.#store.setVelocityCurve(this.#velocityCurve)
+  }
+
   /**
    * `/n_set` each strip node whose controls differ from `was`; without `was`,
    * every strip node. A tree's strip nodes start silent (`on` 0), and one the
@@ -1530,6 +1553,15 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#midiLearn.unlearn(target)
     this.#syncMidi()
     this.#stateEvents.request()
+  }
+
+  /** Pick the curve (and the fixed curve's velocity, kept when left out); a bad patch throws and changes nothing. */
+  setVelocityCurve(patch: VelocityCurvePatch): VelocityCurveSetting {
+    const { curve, fixed } = velocityCurvePatchSchema.parse(patch)
+    this.#velocityCurve = { curve, fixed: fixed ?? this.#velocityCurve.fixed }
+    this.#syncVelocityCurve()
+    this.#stateEvents.request()
+    return this.#velocityCurve
   }
 
   /** Replace every MIDI learn mapping; a bad one throws and changes nothing. */
@@ -1801,7 +1833,13 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
    * every voice it sounds. Returns the lowest voice's node id, or null if
    * nothing sounded (SC off, or a key the pipeline moved out of MIDI 0–127).
    */
-  noteOn(note: number, velocity: number, source: string): number | null {
+  noteOn(note: number, rawVelocity: number, source: string): number | null {
+    assertNote(note, rawVelocity)
+    // Only a MIDI input's touch is shaped (#168), here before the arp, so a held
+    // key's steps replay the shaped velocity; phrases and scheduled notes skip it.
+    const velocity = isMidiNoteSource(source)
+      ? applyVelocityCurve(rawVelocity, this.#velocityCurve)
+      : rawVelocity
     const engine = this.#active
     const performance = this.#store.performance(engine)
     const notes = liveNotes(note, this.#store.transpose, performance, {
@@ -1809,8 +1847,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     })
     if (!performance.arp.on) return this.#noteOn(engine, note, velocity, source, undefined, notes)
     // The arp (D4: after chord expansion): the key joins the held set; its
-    // steps are voices of their own (source `arp`), so nothing sounds now.
-    assertNote(note, velocity)
+    // steps are voices of their own (source `arp`), so nothing sounds now. The
+    // assert at the top covers the shaped velocity too: a curve keeps 1–127 in 1–127.
     if (this.#readyPort() && !this.#unavailableReason(engine)) {
       this.#arp.keyDown(
         source,
@@ -2402,6 +2440,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       master: this.#masterSection,
       modulation: this.#modulation.state(),
       midiLearn: this.#midiLearn.state(),
+      velocityCurve: this.#velocityCurve,
       rollBack: ENGINE_IDS.filter((engine) => this.#beforeRoll[engine] !== undefined),
     }
   }

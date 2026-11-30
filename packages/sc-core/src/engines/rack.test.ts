@@ -23,6 +23,7 @@ import { DEFAULT_MIDI_LEARN } from './mix/midi-learn.js'
 import { DEFAULT_MODULATION } from './mix/modulation.js'
 import { DEFAULT_RETURNS } from './mix/returns.js'
 import { DEFAULT_STRIP, defaultStrips, stripControls } from './mix/strip.js'
+import { DEFAULT_VELOCITY_CURVE } from './mix/velocity-curve.js'
 import { DEFAULT_ARP_SETTINGS } from './perform/arp.js'
 import {
   ARP_SOURCE,
@@ -508,6 +509,33 @@ describe('EngineRack: notes', () => {
     expect(port.spawns()[0]?.params).toMatchObject({ freq: 440, amp: (0.3 * 64) / 127 })
   })
 
+  it('the velocity curve shapes a MIDI input’s live notes and nothing else (#168)', async () => {
+    const { rack, port } = playing()
+    expect(rack.snapshot().velocityCurve).toEqual(DEFAULT_VELOCITY_CURVE)
+    const { state } = await rack.execute({ op: 'velocityCurve', curve: 'hard' })
+    expect(state.velocityCurve).toEqual({ curve: 'hard', fixed: 100 })
+    const ampOf = (index: number) => port.spawns()[index]?.params.amp
+    rack.noteOn(60, 64, 'midi:1')
+    rack.noteOn(62, 64, 'typing')
+    rack.noteOn(64, 64, 'mcp')
+    rack.noteOn(65, 64, 'surface')
+    // A scheduled note keeps what it sends, whatever its source.
+    rack.scheduleNoteOn('subtractive', 67, 64, 'midi:1', 1_700_000_000_000.5)
+    expect(ampOf(0)).toBe(velocityToAmp(32))
+    for (const index of [1, 2, 3]) expect(ampOf(index)).toBe(velocityToAmp(64))
+    expect(port.bundles.at(-1)?.messages[0]?.args).toContain(velocityToAmp(64))
+
+    rack.setVelocityCurve({ curve: 'fixed', fixed: 20 })
+    rack.noteOn(69, 127, 'midi:2')
+    expect(ampOf(4)).toBe(velocityToAmp(20))
+    // The fixed velocity is kept when the curve moves on, and the patch is checked whole.
+    rack.setVelocityCurve({ curve: 'soft' })
+    expect(rack.snapshot().velocityCurve).toEqual({ curve: 'soft', fixed: 20 })
+    await expect(rack.execute({ op: 'velocityCurve', curve: 'fixed', fixed: 0 })).rejects.toThrow()
+    expect(() => rack.setVelocityCurve({ curve: 'steep' } as never)).toThrow()
+    expect(rack.snapshot().velocityCurve).toEqual({ curve: 'soft', fixed: 20 })
+  })
+
   it('note-off releases the voice through its envelope (gate 0)', () => {
     const { rack, port } = playing()
     rack.noteOn(60, 100, 'kbd')
@@ -662,6 +690,21 @@ describe('EngineRack: notes', () => {
     const { state } = await rack.execute({ op: 'releaseSource', source: 'midi' })
     expect(state.sustain).toBe(false)
     expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1000, params: RELEASE }])
+  })
+
+  it('releaseSource lifts the pedal its own source holds, releasing the notes it sustained (typing’s Tab, #162)', async () => {
+    const { rack, port } = playing()
+    await rack.execute({ op: 'sustain', on: true, source: 'typing' })
+    rack.noteOn(60, 100, 'typing')
+    rack.noteOff(60, 'typing')
+    expect(voiceStates(rack)).toEqual([['subtractive', 1000, 'sustained']])
+    const { state } = await rack.execute({ op: 'releaseSource', source: 'typing' })
+    expect(state.sustain).toBe(false)
+    expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1000, params: RELEASE }])
+    // The pedal is up: the next note-off releases at once.
+    rack.noteOn(62, 100, 'typing')
+    rack.noteOff(62, 'typing')
+    expect(voiceStates(rack).filter(([, , st]) => st === 'sustained')).toEqual([])
   })
 
   it('Panic (CmdPeriod’s rebuilt tree) lifts every pedal, sending nothing to the freed voices (#33 review, M1)', () => {

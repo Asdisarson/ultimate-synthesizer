@@ -1093,6 +1093,19 @@ describe('the mix and each engine’s effects block are store-backed (#94)', () 
     expect(state.midiLearn.mappings).toEqual([])
   })
 
+  it('the velocity curve syncs to the store and comes back with a new rack (#168)', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    rack.setVelocityCurve({ curve: 'fixed', fixed: 70 })
+    expect(store.mix().velocity).toEqual({ curve: 'fixed', fixed: 70 })
+    expect(() => rack.setVelocityCurve({ curve: 'fixed', fixed: 200 })).toThrow()
+    expect(store.mix().velocity).toEqual({ curve: 'fixed', fixed: 70 })
+    await store.flush()
+
+    const again = makeRack({ store: await openStore() })
+    expect(again.snapshot().velocityCurve).toEqual({ curve: 'fixed', fixed: 70 })
+  })
+
   it('a refused patch writes nothing', async () => {
     const store = await openStore()
     const rack = makeRack({ store })

@@ -50,6 +50,7 @@ import {
   type StoredModulation,
 } from './mix/mix-block.js'
 import type { Returns } from './mix/returns.js'
+import { normalizeVelocityCurve, type VelocityCurveSetting } from './mix/velocity-curve.js'
 import {
   CLOCK_SOURCES,
   type ClockSettings,
@@ -154,7 +155,13 @@ export const MAX_SAMPLE_PATH = 4096
 const EPOCH = new Date(0).toISOString()
 /** The mix's parts written and merged whole; the strips go engine by engine. */
 type WholeMixPart = Exclude<MixPart, 'strips'>
-const WHOLE_MIX_PARTS: readonly WholeMixPart[] = ['returns', 'master', 'modulation', 'midi']
+const WHOLE_MIX_PARTS: readonly WholeMixPart[] = [
+  'returns',
+  'master',
+  'modulation',
+  'midi',
+  'velocity',
+]
 const DEFAULT_ENGINE: EngineId = ENGINE_IDS[0]
 
 export interface EngineStoreOptions {
@@ -286,6 +293,7 @@ export class EngineStore {
     master: 0,
     modulation: 0,
     midi: 0,
+    velocity: 0,
   }
   readonly #stripChanges = new Map<EngineId, number>()
   #disposing: Promise<void> | null = null
@@ -506,6 +514,11 @@ export class EngineStore {
 
   setMidiMappings(mappings: readonly MidiMapping[]): void {
     this.#setMixPart('midi', normalizeMidiMappings(mappings))
+  }
+
+  /** The velocity curve MIDI notes play through (#168): the hardware setup's, beside the mappings. */
+  setVelocityCurve(setting: VelocityCurveSetting): void {
+    this.#setMixPart('velocity', normalizeVelocityCurve(setting))
   }
 
   #setMixPart<P extends WholeMixPart>(part: P, value: MixBlock[P]): void {
@@ -887,6 +900,7 @@ export class EngineStore {
             master: part('master'),
             modulation: part('modulation'),
             midi: part('midi'),
+            velocity: part('velocity'),
           },
         )
       },

@@ -182,3 +182,17 @@ export {
   stripControls,
   stripPatchSchema,
 } from './strip.js'
+export {
+  applyVelocityCurve,
+  DEFAULT_VELOCITY_CURVE,
+  isDefaultVelocityCurve,
+  isMidiNoteSource,
+  normalizeVelocityCurve,
+  VELOCITY_CURVES,
+  VELOCITY_MAX,
+  VELOCITY_MIN,
+  type VelocityCurve,
+  type VelocityCurvePatch,
+  type VelocityCurveSetting,
+  velocityCurvePatchSchema,
+} from './velocity-curve.js'

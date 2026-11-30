@@ -76,6 +76,21 @@ export const mixActions = {
 }
 
 /**
+ * The velocity curve MIDI notes play through (#168): main's state shows what holds. A
+ * refusal is logged, and the returned promise rejects with it, so the fixed velocity
+ * field can put back what it showed.
+ */
+export const velocityCurveActions = {
+  set: (
+    patch: Omit<Extract<EngineCommandInput, { op: 'velocityCurve' }>, 'op'>,
+  ): Promise<unknown> => {
+    const reply = usyn.engine({ op: 'velocityCurve', ...patch })
+    sent('velocity curve', reply)
+    return reply
+  },
+}
+
+/**
  * The notes musical typing holds, in pitch order: the strip lights them the
  * moment a key goes down — before main reports the voice, and with SC off,
  * when the rack plays nothing (#28).

@@ -4,9 +4,26 @@
  * message from a played input. The LED is driven straight in the DOM, so a
  * controller's message stream re-renders nothing; the indicator itself
  * re-renders only when the status, the inputs or the choice change.
+ *
+ * Beside it, the velocity curve its notes play through (#168): main's, in the
+ * rack's state, the hardware setup's like the MIDI learn mappings.
  */
-import { useEffect, useRef } from 'react'
-import { inputActions, midiActivity, midiStore, useInput } from '../state/app-stores.js'
+import {
+  VELOCITY_CURVES,
+  type VelocityCurve,
+  type VelocityCurvePatch,
+  type VelocityCurveSetting,
+} from '@usyn/sc-core/engines'
+import { useEffect, useLayoutEffect, useRef } from 'react'
+import { fixedVelocityFrom, VELOCITY_CURVE_LABELS } from '../lib/velocity-curve-view.js'
+import {
+  inputActions,
+  midiActivity,
+  midiStore,
+  useInput,
+  useInstrument,
+  velocityCurveActions,
+} from '../state/app-stores.js'
 import { selectMidiInput } from '../state/input.js'
 import { useStore } from '../state/store.js'
 import { useRenderCount } from '../use-render-count.js'
@@ -63,29 +80,127 @@ export function MidiIndicator() {
         : `${devices.length} MIDI input${devices.length === 1 ? '' : 's'} connected`
 
   return (
-    <label className="midi-status midi-picker" data-status={status} title={title}>
-      <span ref={led} className="midi-dot" data-live={live || undefined} aria-hidden="true" />
-      <span className="visually-hidden">MIDI input</span>
-      <select
-        value={selected ?? ALL_INPUTS}
-        disabled={selected === undefined || status === 'pending'}
-        // Lets go of focus after a pick, as the preset select does: the keys typed
-        // next play notes, not the select's type-ahead.
-        onChange={(event) => {
-          const value = event.currentTarget.value
-          event.currentTarget.blur()
-          inputActions.setMidiInput(value === ALL_INPUTS ? null : value)
-        }}
+    // One row: a second row under the input would make the keyboard strip taller and the panel shorter.
+    <div className="midi-row">
+      <label className="midi-status midi-picker" data-status={status} title={title}>
+        <span ref={led} className="midi-dot" data-live={live || undefined} aria-hidden="true" />
+        <span className="visually-hidden">MIDI input</span>
+        <select
+          value={selected ?? ALL_INPUTS}
+          disabled={selected === undefined || status === 'pending'}
+          // Lets go of focus after a pick, as the preset select does: the keys typed
+          // next play notes, not the select's type-ahead.
+          onChange={(event) => {
+            const value = event.currentTarget.value
+            event.currentTarget.blur()
+            inputActions.setMidiInput(value === ALL_INPUTS ? null : value)
+          }}
+        >
+          <option value={ALL_INPUTS}>All inputs</option>
+          {devices.map((device) => (
+            <option key={device.id} value={device.id}>
+              {device.name}
+            </option>
+          ))}
+          {missing && <option value={selected}>Saved input (not connected)</option>}
+        </select>
+        <ChevronIcon />
+      </label>
+      <MainVelocityCurve />
+    </div>
+  )
+}
+
+/** The pick as main has it: the rack's setting, sent through main. */
+function MainVelocityCurve() {
+  const setting = useInstrument((state) => state.rack?.velocityCurve)
+  return <VelocityCurvePick setting={setting} actions={velocityCurveActions} />
+}
+
+export interface VelocityCurveActions {
+  readonly set: (patch: VelocityCurvePatch) => Promise<unknown>
+}
+
+/** The curve a MIDI input's notes play through, and the fixed curve's velocity (#168). */
+export function VelocityCurvePick({
+  setting,
+  actions,
+}: {
+  /** Main's setting; undefined until the rack's state arrives. */
+  readonly setting: VelocityCurveSetting | undefined
+  readonly actions: VelocityCurveActions
+}) {
+  const field = useRef<HTMLInputElement>(null)
+  // The setting that holds now, for a send's answer that comes back after a render.
+  const holds = useRef(setting)
+  useLayoutEffect(() => {
+    holds.current = setting
+  })
+  /** Show the fixed velocity that holds, unless the user is typing in the field again. */
+  const putBack = () => {
+    const input = field.current
+    const fixed = holds.current?.fixed
+    if (input && fixed !== undefined && document.activeElement !== input) {
+      input.value = String(fixed)
+    }
+  }
+  return (
+    <div className="velocity-curve">
+      <label
+        className="midi-picker velocity-curve-picker"
+        title="How hard MIDI notes play for how hard a key is struck"
       >
-        <option value={ALL_INPUTS}>All inputs</option>
-        {devices.map((device) => (
-          <option key={device.id} value={device.id}>
-            {device.name}
-          </option>
-        ))}
-        {missing && <option value={selected}>Saved input (not connected)</option>}
-      </select>
-      <ChevronIcon />
-    </label>
+        <span className="visually-hidden">Velocity curve</span>
+        <select
+          value={setting?.curve ?? 'linear'}
+          disabled={setting === undefined}
+          // Lets go of focus after a pick, as the MIDI input select does.
+          onChange={(event) => {
+            const curve = event.currentTarget.value as VelocityCurve
+            event.currentTarget.blur()
+            void actions.set({ curve })
+          }}
+        >
+          {VELOCITY_CURVES.map((curve) => (
+            <option key={curve} value={curve}>
+              {VELOCITY_CURVE_LABELS[curve]}
+            </option>
+          ))}
+        </select>
+        <ChevronIcon />
+      </label>
+      {setting?.curve === 'fixed' && (
+        <label className="velocity-fixed" title="The velocity every MIDI note plays at">
+          <span className="visually-hidden">Fixed velocity</span>
+          <input
+            // A text field to musical typing: digits go in, letters never play while it has focus.
+            type="number"
+            min={1}
+            max={127}
+            step={1}
+            ref={field}
+            // Keyed on the value: main's new state remounts the field with what holds. A send
+            // main refuses (or that fails) changes nothing there, so its rejection puts it back.
+            key={setting.fixed}
+            defaultValue={setting.fixed}
+            onBlur={(event) => {
+              const fixed = fixedVelocityFrom(event.currentTarget.value)
+              if (fixed === null || fixed === setting.fixed) {
+                event.currentTarget.value = String(setting.fixed)
+                return
+              }
+              actions.set({ curve: 'fixed', fixed }).catch(putBack)
+            }}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter' && event.key !== 'Escape') return
+              // Ours: the window's Escape listener (the Code drawer, MIDI learn) skips a key already handled.
+              event.preventDefault()
+              if (event.key === 'Escape') event.currentTarget.value = String(setting.fixed)
+              event.currentTarget.blur()
+            }}
+          />
+        </label>
+      )}
+    </div>
   )
 }

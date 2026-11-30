@@ -3,7 +3,8 @@
  * the engines, in five parts — the strips' level, pan, mute and solo (`strips`),
  * the two returns (`returns`), the master section (`master`), the modulators,
  * the macro knobs and the assignments onto a strip's level or pan
- * (`modulation`), and the MIDI learn mappings (`midi`). What a preset
+ * (`modulation`), the MIDI learn mappings (`midi`) and, beside them, the
+ * velocity curve MIDI notes play through (`velocity`, #168). What a preset
  * carries (its inserts, sends and the assignments onto its engine) is its
  * effects block (effects-block.ts), never here. Each part is written only
  * where it differs from the defaults and merged on its own, so the app and a
@@ -56,6 +57,12 @@ import {
   type Returns,
 } from './returns.js'
 import { STRIP_LEVEL_MAX_DB, STRIP_LEVEL_MIN_DB, type StripState } from './strip.js'
+import {
+  DEFAULT_VELOCITY_CURVE,
+  isDefaultVelocityCurve,
+  normalizeVelocityCurve,
+  type VelocityCurveSetting,
+} from './velocity-curve.js'
 
 /** A strip as the mix keeps it: its sends are its engine's preset's. */
 export type MixStrip = Pick<StripState, 'levelDb' | 'pan' | 'mute' | 'solo'>
@@ -75,9 +82,11 @@ export interface MixBlock {
   readonly master: MasterSection
   readonly modulation: StoredModulation
   readonly midi: readonly MidiMapping[]
+  /** The hardware setup's like the mappings, but a part of its own: an older build keeps reading `midi` as it is. */
+  readonly velocity: VelocityCurveSetting
 }
 
-export const MIX_PARTS = ['strips', 'returns', 'master', 'modulation', 'midi'] as const
+export const MIX_PARTS = ['strips', 'returns', 'master', 'modulation', 'midi', 'velocity'] as const
 export type MixPart = (typeof MIX_PARTS)[number]
 
 export const DEFAULT_MIX_STRIP: MixStrip = { levelDb: 0, pan: 0, mute: false, solo: false }
@@ -96,6 +105,7 @@ export const DEFAULT_MIX: MixBlock = {
     assignments: [],
   },
   midi: [],
+  velocity: DEFAULT_VELOCITY_CURVE,
 }
 
 /** The mix's part of a strip. */
@@ -122,6 +132,7 @@ export function normalizeMix(raw: unknown): MixBlock {
     master: normalizeMasterSection(mix.master),
     modulation: normalizeStoredModulation(mix.modulation),
     midi: normalizeMidiMappings(mix.midi),
+    velocity: normalizeVelocityCurve(mix.velocity),
   }
 }
 
@@ -307,5 +318,7 @@ export function isDefaultMixPart(mix: MixBlock, part: MixPart): boolean {
       return isDefaultStoredModulation(mix.modulation)
     case 'midi':
       return mix.midi.length === 0
+    case 'velocity':
+      return isDefaultVelocityCurve(mix.velocity)
   }
 }

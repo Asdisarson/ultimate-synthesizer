@@ -111,6 +111,10 @@ describe('surface policy: engine commands', () => {
   it('keeps preset delete on the Mac', () => {
     expect(surfaceEngineRole(cmd({ op: 'presets', action: 'delete', name: 'Mine' }))).toBe('mac')
   })
+
+  it('keeps the velocity curve on the Mac, with the MIDI input it shapes (#168)', () => {
+    expect(surfaceEngineRole(cmd({ op: 'velocityCurve', curve: 'hard' }))).toBe('mac')
+  })
 })
 
 describe('surface policy: events', () => {

@@ -1,5 +1,10 @@
 import { VoiceRouter } from '@usyn/sc-core'
-import { type EngineCommandInput, engineCommandSchema } from '@usyn/sc-core/engines'
+import {
+  ARP_SOURCE,
+  type EngineCommandInput,
+  engineCommandSchema,
+  isMidiNoteSource,
+} from '@usyn/sc-core/engines'
 import { describe, expect, it } from 'vitest'
 import type { FrameScheduler } from '../state/frame-coalescer.js'
 import { attachMusicalTyping, TYPING_SOURCE } from './use-musical-typing.js'
@@ -179,6 +184,24 @@ describe('attachWebMidi — notes', () => {
     for (const source of sources) {
       expect(source.length).toBeLessThanOrEqual(64)
       expect(source.startsWith('midi:')).toBe(true)
+    }
+  })
+
+  it('every source a device plays on, and its pedal, is one the rack shapes by the velocity curve (#168)', () => {
+    // The rack's isMidiNoteSource knows the `midi` / `midi:<n>` names this file makes: the two must agree.
+    const { access, midi, sent } = setup()
+    const one = access.plug(new FakeInput('in-1'))
+    const two = access.plug(new FakeInput('x'.repeat(100)))
+    midi.select(null)
+    one.play(...on(60))
+    two.play(...on(62))
+    one.play(0xb0, 64, 127)
+    const sources = sent.map((cmd) => (cmd as { source: string }).source)
+    expect(new Set(sources).size).toBe(3)
+    expect(sources).toContain(MIDI_PEDAL_SOURCE)
+    for (const source of sources) expect(isMidiNoteSource(source), source).toBe(true)
+    for (const other of [TYPING_SOURCE, 'mcp', 'surface', ARP_SOURCE]) {
+      expect(isMidiNoteSource(other), other).toBe(false)
     }
   })
 

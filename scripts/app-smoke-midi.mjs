@@ -12,6 +12,11 @@
  *                 reads ready (not "MIDI unavailable")
  *     no sysex    requestMIDIAccess({ sysex: true }) is refused, and the
  *                 permission reads denied (midi itself granted)
+ *     velocity    the velocity curve pick (#168): Hard by a real pick (main
+ *     curve       says hard, the select lets go of focus); Fixed, then 9, 0,
+ *                 Enter in its field (main says fixed 90); with the Code
+ *                 drawer open, Escape in the field leaves it open; back to
+ *                 the starting setting (Linear)
  *
  *   driveMidiLive(app, client)   auto-boot, SC up (master at −90 dB):
  *     fake MIDI, notes, pedal, wheels, CC123, unplug mid-note (with the
@@ -22,7 +27,8 @@
  *     nothing); the next CC binds it without moving it, moves
  *     it once it crosses the knob (pickup), and the badge shows
  *     the controller; Unlearn frees it; Escape stops a knob
- *     waiting. Leaves one fake input plugged
+ *     waiting. A WS client's velocityCurve request is refused (#168).
+ *     Leaves one fake input plugged
  *     (`smoke-keys`), every note released and the pedal up.
  *
  *   holdPedalForCrash(app) / pedalAfterCrash(client)   for the renderer-crash clause.
@@ -36,8 +42,12 @@ const TIMEOUT_MS = 10_000
 /** Long enough for many 30 Hz voices frames — proving a note did NOT start. */
 const NO_VOICE_SETTLE_MS = 500
 const STRIP = '.keyboard-strip'
-const PICKER = `document.querySelector('${STRIP} .midi-picker')`
-const MIDI_SELECT = `document.querySelector('${STRIP} .midi-picker select')`
+// The MIDI input's label and the velocity curve's both carry .midi-picker (#168): each by its own class.
+const PICKER = `document.querySelector('${STRIP} .midi-status')`
+const MIDI_SELECT = `document.querySelector('${STRIP} .midi-status select')`
+const CURVE_SELECT = `document.querySelector('${STRIP} .velocity-curve-picker select')`
+const FIXED_FIELD = `document.querySelector('${STRIP} .velocity-fixed input')`
+const CODE_DRAWER = `document.querySelector('.code-drawer')`
 const LED = `document.querySelector('${STRIP} .midi-dot')`
 const STATE_OF = (note) =>
   `(document.querySelector('${STRIP} .key[data-midi="${note}"]')?.dataset.state ?? null)`
@@ -143,6 +153,109 @@ export async function driveMidiPermissions(app) {
     typeof probe?.sysex === 'string' && probe.sysex !== 'GRANTED' && probe.sysexState === 'denied',
     JSON.stringify(probe),
   )
+  for (const entry of await driveVelocityCurveOff(app)) checks.push(entry)
+  return checks
+}
+
+/** Main's velocity curve setting (#168), from its snapshot. */
+const mainCurve = (app) =>
+  app.eval(`window.usyn.invoke('sc:getSnapshot').then((s) => s.engine.velocityCurve ?? null)`)
+
+/**
+ * Drive phase, SC off: the velocity curve pick beside the MIDI input (#168),
+ * driven with real clicks and keys. Leaves main's setting as it found it (Linear).
+ */
+async function driveVelocityCurveOff(app) {
+  const checks = []
+  const check = (label, ok, detail) =>
+    checks.push({ label: `drive: velocity curve: ${label}`, ok: Boolean(ok), detail })
+  const mainSays = async (curve, fixed) => {
+    let last = null
+    const ok = await until(async () => {
+      last = await mainCurve(app)
+      return last?.curve === curve && (fixed === undefined || last.fixed === fixed)
+    })
+    return { ok, last }
+  }
+  /** Focus the fixed field with a real click where it shows; by focus() when a layer covers it. */
+  const focusField = async () => {
+    const at = await centerOf(app, FIXED_FIELD)
+    const hit = at
+      ? await app.eval(`document.elementFromPoint(${at.x}, ${at.y}) === ${FIXED_FIELD}`)
+      : false
+    if (hit) await click(app, FIXED_FIELD)
+    else await app.eval(`${FIXED_FIELD}.focus()`)
+    return waitFor(app, `document.activeElement === ${FIXED_FIELD}`)
+  }
+  /** Empty the field with real keys: caret to the end, then Backspace (a 1–127 has 3 digits at most). */
+  const clearField = async () => {
+    for (let i = 0; i < 4; i++) await app.key('ArrowRight')
+    for (let i = 0; i < 4; i++) await app.key('Backspace')
+  }
+  const fieldValue = () => app.eval(`${FIXED_FIELD}?.value ?? null`)
+
+  await waitFor(app, `${CURVE_SELECT} && !${CURVE_SELECT}.disabled`)
+  const start = await mainCurve(app)
+  await pickWithMouse(app, CURVE_SELECT, 'hard')
+  const hard = await mainSays('hard')
+  const letGo = await waitFor(app, `document.activeElement !== ${CURVE_SELECT}`)
+  check(
+    'picking Hard sets main’s curve to hard, and the select lets go of focus (keys play notes next)',
+    hard.ok && letGo,
+    JSON.stringify({ main: hard.last, letGo }),
+  )
+
+  await pickWithMouse(app, CURVE_SELECT, 'fixed')
+  const fixedShown = await waitFor(app, `${FIXED_FIELD} !== null`)
+  const focused = fixedShown ? await focusField() : null
+  await clearField()
+  await app.key('Digit9')
+  await app.key('Digit0')
+  await app.key('Enter')
+  const ninety = await mainSays('fixed', 90)
+  const blurred = await waitFor(app, `document.activeElement !== ${FIXED_FIELD}`)
+  check(
+    'picking Fixed shows the velocity field; 9, 0 and Enter typed in it set main to fixed 90 and let go of focus',
+    fixedShown && focused && ninety.ok && blurred,
+    JSON.stringify({ fixedShown, focused, main: ninety.last, blurred }),
+  )
+
+  // Escape in the field is the field's own: the open Code drawer stays open.
+  await app.clickText('Code')
+  const opened = await waitFor(app, `${CODE_DRAWER}?.dataset.open === 'true'`)
+  const refocused = await focusField()
+  await clearField()
+  await app.key('Digit5')
+  await app.key('Escape')
+  const stillOpen = await app.eval(`${CODE_DRAWER}?.dataset.open === 'true'`)
+  const putBack = await waitFor(app, `${FIXED_FIELD}?.value === '90'`)
+  const kept = await mainCurve(app)
+  check(
+    'with the Code drawer open, Escape in the fixed field puts 90 back and leaves the drawer open',
+    opened && refocused && stillOpen && putBack && kept?.curve === 'fixed' && kept.fixed === 90,
+    JSON.stringify({ opened, refocused, stillOpen, value: await fieldValue(), main: kept }),
+  )
+  // A second Escape, from outside the field, closes the drawer as it always does.
+  await app.key('Escape')
+  const closed = await waitFor(app, `${CODE_DRAWER}?.dataset.open === 'false'`)
+
+  // Back to the setting it started on (Linear, fixed 100 on a fresh store), so later
+  // clauses play MIDI notes as sent and the store holds what it held before.
+  const startFixed = start?.fixed ?? 100
+  if (startFixed !== 90) {
+    await focusField()
+    await clearField()
+    for (const digit of String(startFixed)) await app.key(`Digit${digit}`)
+    await app.key('Enter')
+    await mainSays('fixed', startFixed)
+  }
+  await pickWithMouse(app, CURVE_SELECT, start?.curve ?? 'linear')
+  const restored = await mainSays(start?.curve ?? 'linear', startFixed)
+  check(
+    'the drawer closes on the next Escape, and picking the starting curve back puts main back on it, its fixed velocity too',
+    closed && restored.ok && start?.curve === 'linear',
+    JSON.stringify({ closed, start, main: restored.last }),
+  )
   return checks
 }
 
@@ -176,6 +289,19 @@ export async function driveMidiLive(app, client) {
   const rack = async () => (await client.request('engine', { op: 'list' })).result?.state
 
   await client.request('engine', { op: 'select', engine: 'subtractive' })
+
+  // The velocity curve is the hardware setup's (#168): a WS (MCP-style) client can't set it.
+  // Here, not in the SC-off drive clause, because that clause is given no WS client.
+  const curveBefore = (await rack())?.velocityCurve
+  const curveReply = await client.request('engine', { op: 'velocityCurve', curve: 'hard' })
+  const curveAfter = (await rack())?.velocityCurve
+  check(
+    'auto-boot: a WS client’s engine velocityCurve request is refused and leaves main’s curve as it was (#168)',
+    /engine op 'velocityCurve' is the window's alone/.test(curveReply.error?.message ?? '') &&
+      curveBefore !== undefined &&
+      JSON.stringify(curveAfter) === JSON.stringify(curveBefore),
+    JSON.stringify({ error: curveReply.error, before: curveBefore, after: curveAfter }),
+  )
 
   // Fake MIDI from here on: a reload brings the page up on it.
   await app.addScriptOnNewDocument(`(${installFakeMidi.toString()})()`)

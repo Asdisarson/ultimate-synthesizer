@@ -6,6 +6,7 @@ import {
   MIDI_CHANNEL_MAX,
   MIDI_CHANNEL_MIN,
 } from './mix/midi-learn.js'
+import { velocityCurvePatchSchema } from './mix/velocity-curve.js'
 import { PARAM_GROUP_IDS, ROLL_MODES, ROLL_SEED_MAX } from './randomize.js'
 
 /**
@@ -155,6 +156,8 @@ export const engineCommandSchema = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('learn'), target: learnTargetSchema.nullable() }),
   /** Drop the knob's mapping (#93). */
   z.strictObject({ op: z.literal('unlearn'), target: learnTargetSchema }),
+  /** The curve a MIDI input's notes play through (#168); `fixed` sets the fixed curve's velocity, kept otherwise. */
+  z.strictObject({ op: z.literal('velocityCurve'), ...velocityCurvePatchSchema.shape }),
   /** A timed phrase on the active engine; `capture` records it and returns the analysis. */
   z.strictObject({
     op: z.literal('playNotes'),

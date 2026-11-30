@@ -772,6 +772,44 @@
   pointer-events: none;
 }
 
+/* The velocity curve beside the MIDI input (#168): a short word, a narrow pick. */
+.midi-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.midi-row .midi-status select {
+  width: 128px;
+}
+
+.velocity-curve {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.velocity-curve-picker {
+  display: inline-flex;
+  align-items: center;
+}
+
+.velocity-curve-picker select {
+  width: 84px;
+}
+
+.velocity-fixed input {
+  height: 28px;
+  width: 44px;
+  padding: 0 4px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-3);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
 /* ---------- Code drawer ---------- */
 
 .code-drawer {
