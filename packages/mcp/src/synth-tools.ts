@@ -408,6 +408,9 @@ const reverbInput = z
     type: z.enum(REVERB_TYPES).optional().describe('freeverb (light) or gverb (richer)'),
     size: ranged(REVERB_RANGES.size).describe('room size 0–1'),
     damp: ranged(REVERB_RANGES.damp).describe('high-frequency damping 0–1'),
+    duck: ranged(REVERB_RANGES.duck).describe(
+      'how far the reverb gets out of the way of the dry sound, 0–1: 0 leaves it as it is, 1 takes it down 24 dB under a loud note; it swells back in the gap after',
+    ),
     levelDb: returnLevelInput,
   })
   .describe('the reverb return, field by field')

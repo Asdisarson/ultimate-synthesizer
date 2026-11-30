@@ -39,7 +39,7 @@ export type MixEdit =
       readonly slot: number
       readonly param: string
     }
-  | { readonly kind: 'reverb'; readonly field: 'size' | 'damp' | 'levelDb' }
+  | { readonly kind: 'reverb'; readonly field: 'size' | 'damp' | 'duck' | 'levelDb' }
   | { readonly kind: 'delay'; readonly field: 'feedback' | 'dampHz' | 'levelDb' }
   | { readonly kind: 'master'; readonly field: keyof MasterSection }
   | { readonly kind: 'macro'; readonly index: number }

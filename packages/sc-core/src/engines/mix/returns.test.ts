@@ -13,7 +13,13 @@ import {
 
 describe('returns state (#91)', () => {
   it('starts with a FreeVerb room and an eighth-note delay, both at 0 dB', () => {
-    expect(DEFAULT_RETURNS.reverb).toEqual({ type: 'freeverb', size: 0.6, damp: 0.5, levelDb: 0 })
+    expect(DEFAULT_RETURNS.reverb).toEqual({
+      type: 'freeverb',
+      size: 0.6,
+      damp: 0.5,
+      levelDb: 0,
+      duck: 0,
+    })
     expect(DEFAULT_RETURNS.delay).toMatchObject({ division: '1/8', pingPong: false, levelDb: 0 })
   })
 

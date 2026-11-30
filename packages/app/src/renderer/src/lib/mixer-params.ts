@@ -259,6 +259,7 @@ export const REVERB_LABELS: Readonly<Record<ReverbType, string>> = {
 const REVERB_INFO = {
   size: def('size', 'Size', 0, 1, 0.6, '%'),
   damp: def('damp', 'Damp', 0, 1, 0.5, '%'),
+  duck: def('duck', 'Duck', 0, 1, 0, '%'),
   levelDb: def('levelDb', 'Level', STRIP_LEVEL_MIN_DB, STRIP_LEVEL_MAX_DB, 0, 'dB'),
 } as const
 

@@ -494,20 +494,44 @@ describe('insert SynthDefs (#90)', () => {
   })
 })
 
+/** The returns that write the mix: every return def but the duck detector, which writes a control bus. */
+const soundingReturns = (numOut?: number) =>
+  returnSynthDefs(numOut).filter((def) => def.name !== 'usyn-return-duck')
+
 describe('return SynthDefs (#91)', () => {
-  it('one def per reverb type and the delay, each reading its return bus and writing the mix with Out, fading by on', () => {
-    const defs = returnSynthDefs()
-    expect(defs.map((def) => def.name)).toEqual([
+  it('one def per reverb type and the delay, each reading its return bus and writing the mix with Out, fading by on; and the duck detector', () => {
+    expect(returnSynthDefs().map((def) => def.name)).toEqual([
       'usyn-return-freeverb',
       'usyn-return-gverb',
       'usyn-return-delay',
+      'usyn-return-duck',
     ])
+    const defs = soundingReturns()
     for (const def of defs) {
       expect(def.code.startsWith(`SynthDef("${def.name}", {`)).toBe(true)
       expect(def.code).toContain('In.ar(bus, 2)')
       expect(def.code).toContain('wet = wet * on.lag(0.3) * levelDb.dbamp.lag(0.05)')
       expect(def.code).toContain('Out.ar(0, wet)')
       expect(def.code).not.toContain('ReplaceOut')
+    }
+  })
+
+  it('duck (#187): the detector follows every engine’s bus onto a control bus, never bus 0; both reverbs fall by it, up to 24 dB', () => {
+    const detector = returnSynthDefs().find((def) => def.name === 'usyn-return-duck')?.code ?? ''
+    // One input per engine, each a control: Node gives it the engine buses.
+    expect(detector).toContain('in0 = 0, in1 = 0, in2 = 0, in3 = 0, in4 = 0, in5 = 0, in6 = 0|')
+    expect(detector).toContain('.collect { |in| In.ar(in, 2) }.sum')
+    expect(detector).not.toContain('In.ar(0')
+    expect(detector).toContain('Out.kr(bus, Amplitude.kr(')
+    expect(detector).not.toContain('Out.ar')
+    for (const name of ['usyn-return-freeverb', 'usyn-return-gverb']) {
+      const reverb = returnSynthDefs().find((def) => def.name === name)?.code ?? ''
+      expect(reverb, name).toContain('duck = 0, duckBus = 0|')
+      expect(reverb, name).toContain(
+        'wet = wet * (duck.lag(0.05) * (In.kr(duckBus) * 32).clip(0, 1) * -24).dbamp;',
+      )
+      // Ducked before the level, the fade and the meter: the meter shows the ducked reverb.
+      expect(reverb.indexOf('In.kr(duckBus)'), name).toBeLessThan(reverb.indexOf('SendPeakRMS'))
     }
   })
 
@@ -544,17 +568,17 @@ describe('return SynthDefs (#91)', () => {
   })
 
   it('on a mono output every return sums its wet signal to bus 0, never bus 1', () => {
-    for (const def of returnSynthDefs(1)) {
+    for (const def of soundingReturns(1)) {
       expect(def.code).toContain('Out.ar(0, Mix(wet))')
     }
-    for (const def of returnSynthDefs(2)) expect(def.code).toContain('Out.ar(0, wet)')
+    for (const def of soundingReturns(2)) expect(def.code).toContain('Out.ar(0, wet)')
   })
 
   it('on a mono output every return sums its wet signal to bus 0, never bus 1', () => {
-    for (const def of returnSynthDefs(1)) {
+    for (const def of soundingReturns(1)) {
       expect(def.code).toContain('Out.ar(0, Mix(wet))')
     }
-    for (const def of returnSynthDefs(2)) expect(def.code).toContain('Out.ar(0, wet)')
+    for (const def of soundingReturns(2)) expect(def.code).toContain('Out.ar(0, wet)')
   })
 
   it('GVerb’s room and tail are per-node constants of size, never a modulated control', () => {

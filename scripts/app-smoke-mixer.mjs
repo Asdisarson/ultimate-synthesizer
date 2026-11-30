@@ -343,6 +343,22 @@ export async function driveMixerOff(app, client) {
       JSON.stringify(loudness),
     )
 
+    // The reverb's Duck knob (#187): on its row with Size and Damp, nothing cut.
+    const reverbRow = await app.eval(`(() => {
+      const row = document.querySelector('.mixer-return[data-return="reverb"]')
+      const knobs = row?.querySelector('.mixer-knobs')
+      return {
+        knobs: [...(knobs?.querySelectorAll('[data-param]') ?? [])].map((knob) => knob.dataset.param),
+        cut: knobs ? knobs.scrollWidth - knobs.clientWidth : null,
+      }
+    })()`)
+    check(
+      'the reverb row has Size, Damp and Duck knobs, none cut',
+      JSON.stringify(reverbRow?.knobs) === JSON.stringify(['size', 'damp', 'duck']) &&
+        reverbRow.cut <= 0,
+      JSON.stringify(reverbRow),
+    )
+
     // Freeze and Brake on the delay row (#185, #186): Freeze reaches main with SC off and comes back off; the row holds its buttons.
     const DELAY_ROW = `document.querySelector('.mixer-return[data-return="delay"]')`
     await click(app, `${DELAY_ROW}?.querySelector('[data-delay="freeze"]')`)

@@ -18,6 +18,15 @@ import { DEFAULT_RETURNS } from './returns.js'
 import { DEFAULT_STRIP } from './strip.js'
 
 describe('normalizeMix (#94)', () => {
+  it('the reverb’s duck is stored with the mix, clamped; a mix stored before it has none (#187)', () => {
+    expect(normalizeMix({ returns: { reverb: { duck: 0.7 } } }).returns.reverb.duck).toBe(0.7)
+    expect(normalizeMix({ returns: { reverb: { duck: 9 } } }).returns.reverb.duck).toBe(1)
+    expect(normalizeMix({ returns: { reverb: { size: 0.9 } } }).returns.reverb).toMatchObject({
+      size: 0.9,
+      duck: 0,
+    })
+  })
+
   it('freeze is stored with the mix; a mix stored before it has it off; the brake never comes back on (#185, #186)', () => {
     const frozen = normalizeMix({ returns: { delay: { freeze: true, brake: true } } })
     expect(frozen.returns.delay.freeze).toBe(true)

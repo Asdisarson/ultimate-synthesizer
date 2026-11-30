@@ -106,6 +106,7 @@ export const mixStateSchema: z.ZodType<MixState> = z.object({
       size: z.number(),
       damp: z.number(),
       levelDb: z.number(),
+      duck: z.number(),
     }),
     delay: z.object({
       division,

@@ -43,6 +43,12 @@ export interface ReverbReturn {
   readonly damp: number
   /** The return's level into the mix, dB. */
   readonly levelDb: number
+  /**
+   * How far the reverb gets out of the way of the dry sound (#187): 0 leaves
+   * it as it is, 1 takes it down `DUCK_DEPTH_DB` under a loud note; it comes
+   * back in the gap after.
+   */
+  readonly duck: number
 }
 
 export interface DelayReturn {
@@ -75,7 +81,7 @@ export const RETURN_LEVEL_MIN_DB = -90
 export const RETURN_LEVEL_MAX_DB = 6
 
 export const DEFAULT_RETURNS: Returns = {
-  reverb: { type: 'freeverb', size: 0.6, damp: 0.5, levelDb: 0 },
+  reverb: { type: 'freeverb', size: 0.6, damp: 0.5, levelDb: 0, duck: 0 },
   delay: {
     division: '1/8',
     feedback: 0.4,
@@ -93,6 +99,7 @@ const level = z.number().min(RETURN_LEVEL_MIN_DB).max(RETURN_LEVEL_MAX_DB).exact
 export const REVERB_RANGES = {
   size: [0, 1],
   damp: [0, 1],
+  duck: [0, 1],
 } as const satisfies Record<string, readonly [number, number]>
 
 /** A change to the reverb return: omit a field to keep it (one sent as `undefined` is refused). */
@@ -102,6 +109,7 @@ export const reverbPatchSchema = z
     size: z.number().min(REVERB_RANGES.size[0]).max(REVERB_RANGES.size[1]).exactOptional(),
     damp: z.number().min(REVERB_RANGES.damp[0]).max(REVERB_RANGES.damp[1]).exactOptional(),
     levelDb: level,
+    duck: z.number().min(REVERB_RANGES.duck[0]).max(REVERB_RANGES.duck[1]).exactOptional(),
   })
   .strict()
 export type ReverbPatch = z.infer<typeof reverbPatchSchema>
@@ -137,6 +145,19 @@ export function applyReverbPatch(reverb: ReverbReturn, patch: ReverbPatch): Reve
 export function applyDelayPatch(delay: DelayReturn, patch: DelayPatch): DelayReturn {
   return { ...delay, ...patch }
 }
+
+/** The reverb's fall under a loud dry sound at duck 1, dB (#187). */
+export const DUCK_DEPTH_DB = 24
+
+/**
+ * The level of the engines' buses, summed, at which the duck is full (linear:
+ * −30 dBFS). A voice peaks near 0.07 on its bus, twice that: a soft note still
+ * ducks most of the way, a softer one in proportion.
+ */
+export const DUCK_FULL_AT = 1 / 32
+
+/** The duck detector (#187): one node that follows the level of every engine's bus, summed. */
+export const DUCK_DETECTOR_DEF_NAME = 'usyn-return-duck'
 
 /** The returns as the store keeps them: the brake is a held control, never stored (#186). */
 export function storedReturns(returns: Returns): Returns {

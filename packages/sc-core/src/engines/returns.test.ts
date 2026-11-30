@@ -50,6 +50,9 @@ class FakePort implements ReturnPort {
 
 const NOW = 1_000_000
 const [REVERB_BUS, DELAY_BUS] = createSessionBuses(2).returnBuses as [number, number]
+const ENGINE_BUSES = createSessionBuses(2).engineBuses
+/** The first control bus a tree's view hands out: the duck detector's (#187). */
+const DUCK_BUS = createSessionBuses(2).control.view().alloc()
 
 function returns(port: FakePort | null = new FakePort()) {
   const nodes = new ReturnNodes({ port: () => port, now: () => NOW })
@@ -74,7 +77,15 @@ describe('ReturnNodes (#91)', () => {
         node: 7000,
         action: 1,
         target: RETURNS_GROUP,
-        params: { size: 0.6, damp: 0.5, levelDb: 0, bus: REVERB_BUS, on: 0 },
+        params: {
+          size: 0.6,
+          damp: 0.5,
+          levelDb: 0,
+          duck: 0,
+          duckBus: DUCK_BUS,
+          bus: REVERB_BUS,
+          on: 0,
+        },
       },
       { op: '/n_set', node: 7000, params: { on: 1 } },
       {
@@ -96,6 +107,18 @@ describe('ReturnNodes (#91)', () => {
         },
       },
       { op: '/n_set', node: 7001, params: { on: 1 } },
+      // The duck detector (#187): last to be spawned, first in the group, reading every engine's bus.
+      {
+        op: '/s_new',
+        def: 'usyn-return-duck',
+        node: 7002,
+        action: 0,
+        target: RETURNS_GROUP,
+        params: {
+          ...Object.fromEntries(ENGINE_BUSES.map((bus, index) => [`in${index}`, bus])),
+          bus: DUCK_BUS,
+        },
+      },
     ])
     expect(nodes.state()).toEqual(DEFAULT_RETURNS)
   })
@@ -175,8 +198,13 @@ describe('ReturnNodes (#91)', () => {
     port.sent.length = 0
     nodes.setReverb({ type: 'gverb' })
     expect(port.sent).toEqual([
-      expect.objectContaining({ op: '/s_new', def: 'usyn-return-gverb', node: 7002 }),
-      { op: '/n_set', node: 7002, params: { on: 1 } },
+      expect.objectContaining({
+        op: '/s_new',
+        def: 'usyn-return-gverb',
+        node: 7003,
+        params: expect.objectContaining({ duckBus: DUCK_BUS }),
+      }),
+      { op: '/n_set', node: 7003, params: { on: 1 } },
       { op: '/n_set', node: 7000, params: { on: 0 } },
       {
         op: 'bundle',
@@ -201,7 +229,7 @@ describe('ReturnNodes (#91)', () => {
     nodes.setReverb({ type: 'freeverb' })
     port.sent.length = 0
     nodes.setReverb({ size: 0.3 })
-    expect(port.sent).toEqual([{ op: '/n_set', node: 7004, params: { size: 0.3 } }])
+    expect(port.sent).toEqual([{ op: '/n_set', node: 7005, params: { size: 0.3 } }])
   })
 
   it('with SC off it keeps the state; between a CmdPeriod and the rebuilt tree it only updates it', () => {
@@ -221,9 +249,34 @@ describe('ReturnNodes (#91)', () => {
       '/n_set',
       'usyn-return-delay',
       '/n_set',
+      'usyn-return-duck',
     ])
     const delay = live.port.sent[2]
     expect(delay.op === '/s_new' && delay.params.delayTime).toBeCloseTo(60 / 90 / 2)
+  })
+
+  it('duck (#187): a knob like the others; without a detector def the reverb is spawned with no duck and no detector', () => {
+    const { nodes, port } = returns()
+    nodes.spawnAll()
+    port.sent.length = 0
+    expect(nodes.setReverb({ duck: 0.8 }).duck).toBe(0.8)
+    expect(port.sent).toEqual([{ op: '/n_set', node: 7000, params: { duck: 0.8 } }])
+    const off = new FakePort()
+    off.synthDefFailures = [{ def: 'usyn-return-duck', error: 'boom' }]
+    const bare = returns(off)
+    bare.nodes.setReverb({ duck: 0.8 })
+    off.sent.length = 0
+    bare.nodes.spawnAll()
+    const spawned = off.sent.flatMap((s) => (s.op === '/s_new' ? [s] : []))
+    expect(spawned.map((s) => s.def)).toEqual(['usyn-return-freeverb', 'usyn-return-delay'])
+    expect(spawned[0]?.params.duck).toBe(0)
+    expect(spawned[0]?.params.duckBus).toBeUndefined()
+    // A knob move on that tree sends nothing: the node keeps its 0 (its bus input reads no detector).
+    off.sent.length = 0
+    bare.nodes.setReverb({ duck: 0.5 })
+    expect(off.sent).toEqual([])
+    // The state keeps the knob: the next tree with a detector ducks by it.
+    expect(bare.nodes.state().reverb.duck).toBe(0.5)
   })
 
   it('retireAll fades both out and frees them after the fade', () => {
@@ -242,6 +295,8 @@ describe('ReturnNodes (#91)', () => {
           { address: '/n_free', args: [7001] },
         ],
       },
+      // The detector makes no sound: freed at once.
+      { op: 'bundle', timetag: 1n, messages: [{ address: '/n_free', args: [7002] }] },
     ])
   })
 

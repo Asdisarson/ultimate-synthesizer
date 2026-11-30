@@ -8,9 +8,9 @@ import { decodeWav, type WavData } from '../audio/wav.js'
 import { OscUdpPort } from '../osc/udp.js'
 import type { PerformanceClock } from '../perform/clock.js'
 import { RETURNS_GROUP } from '../server/layout.js'
-import { ScServer } from '../server/sc-server.js'
+import { type MeterFrame, ScServer } from '../server/sc-server.js'
 import { ScSession } from '../session.js'
-import { DEFAULT_RETURNS } from './mix/returns.js'
+import { DEFAULT_RETURNS, RETURN_METER_IDS } from './mix/returns.js'
 import { DEFAULT_STRIP } from './mix/strip.js'
 import { EngineRack, type RackVoice } from './rack.js'
 
@@ -112,9 +112,12 @@ async function returnsNodes(): Promise<{ node: number; def: string }[]> {
   return nodes
 }
 
-/** The def names of the synths in the returns' group, sorted, from `/g_queryTree`. */
+/** The def names of the returns in their group (the duck detector apart), sorted, from `/g_queryTree`. */
 async function returnsTree(): Promise<string[]> {
-  return (await probe.synthsIn(RETURNS_GROUP)).map((synth) => synth.def).sort()
+  return (await probe.synthsIn(RETURNS_GROUP))
+    .map((synth) => synth.def)
+    .filter((def) => def !== 'usyn-return-duck')
+    .sort()
 }
 
 /** Resolves once the returns' group holds exactly `defs` (a retired node's free lands on its timetag). */
@@ -207,9 +210,12 @@ function loudestDb(data: WavData, from: number, to: number): number {
 describe('the returns on real SuperCollider (#91)', () => {
   it('the reverb and the delay sit in the returns’ group after boot, and again after a CmdPeriod', async () => {
     await returnsSettled(['usyn-return-freeverb', 'usyn-return-delay'])
+    // The duck detector (#187) is first in the group: after the strips, before both returns.
+    expect((await probe.synthsIn(RETURNS_GROUP))[0]?.def).toBe('usyn-return-duck')
     await session.stopAll()
     await voicesUntil((voices) => voices.length === 0)
     await returnsSettled(['usyn-return-freeverb', 'usyn-return-delay'])
+    expect((await probe.synthsIn(RETURNS_GROUP))[0]?.def).toBe('usyn-return-duck')
   })
 
   it('a reverb send adds a tail: silence after the burst without it, a decaying tail with it', async () => {
@@ -375,6 +381,70 @@ describe('the returns on real SuperCollider (#91)', () => {
     // The tempo change waited: an eighth at 120 while held, at 90 after.
     expect(heldTime, what).toBeCloseTo(0.25, 3)
     expect(await controlOf(await delayNode(), 'delayTime'), what).toBeCloseTo(1 / 3, 2)
+  })
+
+  it('duck (#187): with duck up the reverb under a loud held note is lower than in the gap after it; at 0 it is the reverb as it was', async () => {
+    rack.setReverb({ size: 0.9, damp: 0.2 })
+    rack.setStrip(ENGINE, { sendReverb: 0.9 })
+    // The reverb return's own meter (after the duck), as RMS: under the note, and in the gap after it.
+    const reverbLevels = async (name: string) => {
+      const frames: { t: number; rms: number }[] = []
+      let started = 0
+      const onMeter = (frame: MeterFrame) => {
+        const rms = Math.max(0, ...(frame.strips?.[RETURN_METER_IDS.reverb]?.rms ?? []))
+        if (started > 0) frames.push({ t: (performance.now() - started) / 1000, rms })
+      }
+      session.on('meter', onMeter)
+      const source = `returns-${name}`
+      try {
+        await probe.sync()
+        // A loud note for 1.2 s, then 1.2 s of gap.
+        rack.noteOn(A3, 120, source)
+        started = performance.now()
+        await step(1200)
+        rack.noteOff(A3, source)
+        await step(1500)
+      } finally {
+        session.off('meter', onMeter)
+      }
+      await voicesUntil((voices) => voices.every((voice) => voice.source !== source))
+      const db = (from: number, to: number) => {
+        const window = frames.filter((frame) => frame.t >= from && frame.t <= to)
+        const mean = window.reduce((sum, frame) => sum + frame.rms, 0) / Math.max(1, window.length)
+        return 20 * Math.log10(Math.max(mean, 1e-6))
+      }
+      // Under the note once the tail has built; in the gap well after the voice's release and the detector's (250 ms).
+      return { under: db(0.6, 1.15), gap: db(1.9, 2.3) }
+    }
+    const plain = await reverbLevels('duck-0')
+    // Let the tail and the meters drain between the takes.
+    await step(2500)
+    rack.setReverb({ duck: 1 })
+    const ducked = await reverbLevels('duck-1')
+    const what = `duck 0: under ${plain.under.toFixed(1)} dB, gap ${plain.gap.toFixed(1)} dB | duck 1: under ${ducked.under.toFixed(1)} dB, gap ${ducked.gap.toFixed(1)} dB`
+    // As it was: the reverb is loudest under the note and falls away after it.
+    expect(plain.under, what).toBeGreaterThan(plain.gap + 3)
+    // Ducked: lower under the note than in the gap after it, and well under the plain reverb there.
+    expect(ducked.under, what).toBeLessThan(ducked.gap - 3)
+    expect(ducked.under, what).toBeLessThan(plain.under - 15)
+    // In the gap it is back: within a few dB of the plain reverb's tail.
+    expect(Math.abs(ducked.gap - plain.gap), what).toBeLessThan(4)
+    // The long tail must not ring into the next test: wait until the reverb's meter is silent.
+    rack.setStrip(ENGINE, { sendReverb: 0 })
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        session.off('meter', onQuiet)
+        reject(new Error('the reverb tail never died away'))
+      }, 20_000)
+      const onQuiet = (frame: MeterFrame) => {
+        const rms = Math.max(0, ...(frame.strips?.[RETURN_METER_IDS.reverb]?.rms ?? []))
+        if (rms > 1e-5) return
+        clearTimeout(timer)
+        session.off('meter', onQuiet)
+        resolve()
+      }
+      session.on('meter', onQuiet)
+    })
   })
 
   it('ping-pong spreads the repeats across the sides; straight repeats stay centred', async () => {

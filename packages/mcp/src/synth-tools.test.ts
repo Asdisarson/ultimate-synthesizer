@@ -343,6 +343,18 @@ describe('synth_load_sample', () => {
 })
 
 describe('top-level tool inputs are strict', () => {
+  it('synth_mix sets the reverb’s duck, 0 to 1 (#187)', async () => {
+    const { payload, isError } = await call('synth_mix', {
+      action: 'set',
+      returns: { reverb: { duck: 0.6 } },
+    })
+    expect(isError).toBe(false)
+    expect(payload.returns.reverb.duck).toBe(0.6)
+    const bad = await call('synth_mix', { action: 'set', returns: { reverb: { duck: 1.5 } } })
+    expect(bad.isError).toBe(true)
+    await call('synth_mix', { action: 'set', returns: { reverb: { duck: 0 } } })
+  })
+
   it('synth_mix freezes and brakes the delay return; the tool text says the brake is held and never stored (#185, #186)', async () => {
     const { tools } = await client.listTools()
     const schema = JSON.stringify(tools.find((t) => t.name === 'synth_mix')?.inputSchema ?? {})

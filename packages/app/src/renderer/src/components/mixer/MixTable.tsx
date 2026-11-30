@@ -230,6 +230,11 @@ function ReverbRow({ mix }: { mix: MixState }) {
           value={reverb.damp}
           edit={{ kind: 'reverb', field: 'damp' }}
         />
+        <MixerKnob
+          param={reverbParam('duck')}
+          value={reverb.duck}
+          edit={{ kind: 'reverb', field: 'duck' }}
+        />
       </span>
       <LevelFader
         label="Reverb return level"

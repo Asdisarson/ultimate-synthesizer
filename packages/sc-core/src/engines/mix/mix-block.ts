@@ -169,6 +169,8 @@ export function normalizeReturns(raw: unknown): Returns {
       type: oneOf(reverb.type, REVERB_TYPES, defaults.reverb.type),
       size: clamped(reverb.size, ...REVERB_RANGES.size, defaults.reverb.size),
       damp: clamped(reverb.damp, ...REVERB_RANGES.damp, defaults.reverb.damp),
+      // A mix stored before #187 has no duck: 0, the reverb as it was.
+      duck: clamped(reverb.duck, ...REVERB_RANGES.duck, defaults.reverb.duck),
       levelDb: clamped(
         reverb.levelDb,
         RETURN_LEVEL_MIN_DB,
@@ -330,6 +332,7 @@ function canonicalReturns({ reverb, delay }: Returns): unknown[] {
     reverb.size,
     reverb.damp,
     reverb.levelDb,
+    reverb.duck,
     delay.division,
     delay.feedback,
     delay.pingPong,

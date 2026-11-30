@@ -2772,6 +2772,8 @@ describe('EngineRack: returns (#91)', () => {
     expect(returnSpawns(port).map((s) => [s.def, s.target])).toEqual([
       ['usyn-return-freeverb', RETURNS_GROUP],
       ['usyn-return-delay', RETURNS_GROUP],
+      // The duck detector (#187).
+      ['usyn-return-duck', RETURNS_GROUP],
     ])
     expect(rack.snapshot().returns).toEqual(DEFAULT_RETURNS)
   })
@@ -2805,6 +2807,7 @@ describe('EngineRack: returns (#91)', () => {
     expect(returnSpawns(port).map((s) => s.def)).toEqual([
       'usyn-return-freeverb',
       'usyn-return-delay',
+      'usyn-return-duck',
     ])
     rack.dispose()
   })
