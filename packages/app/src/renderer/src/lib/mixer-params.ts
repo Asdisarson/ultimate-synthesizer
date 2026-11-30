@@ -82,6 +82,11 @@ export const INSERT_LABELS: Readonly<Record<InsertType, string>> = {
   gate: 'Gate',
   shaper: 'Waveshaper',
   resonator: 'Resonator',
+  width: 'Width',
+  transient: 'Transient shaper',
+  lofi: 'Lo-fi bed',
+  envfilter: 'Envelope filter',
+  multiband: 'Two-band dynamics',
 }
 
 /** The chip's word: short enough for four in a row. */
@@ -97,6 +102,11 @@ export const INSERT_SHORT: Readonly<Record<InsertType, string>> = {
   gate: 'Gate',
   shaper: 'Shaper',
   resonator: 'Reson',
+  width: 'Width',
+  transient: 'Trans',
+  lofi: 'Lo-fi',
+  envfilter: 'Env flt',
+  multiband: '2-band',
 }
 
 /** The waveshaper's curves as the editor words them, in sc-core's `SHAPER_CURVES` order. */
@@ -167,6 +177,43 @@ export const INSERT_PARAM_INFO: Readonly<Record<InsertType, Readonly<Record<stri
     decayMs: ms('Decay'),
     ratios: { label: 'Ratios', unit: '', kind: 'choice', choices: RESONATOR_RATIO_LABELS },
     outDb: db('Output'),
+  },
+  width: {
+    width: pct('Width'),
+    monoHz: hz('Mono below'),
+    haasMs: { label: 'Haas', unit: 'ms' },
+    outDb: db('Output'),
+  },
+  transient: {
+    attackDb: db('Attack'),
+    sustainDb: db('Sustain'),
+    detectMs: ms('Detect'),
+    outDb: db('Output'),
+  },
+  lofi: {
+    crackle: { label: 'Crackle', unit: '' },
+    hiss: pct('Hiss'),
+    hissHz: hz('Hiss tone'),
+    sagDb: db('Sag'),
+    sagHz: hz('Sag rate'),
+  },
+  envfilter: {
+    cutoffHz: hz('Cutoff'),
+    resonance: pct('Resonance'),
+    sensDb: db('Sensitivity'),
+    depthOct: { label: 'Depth', unit: 'oct' },
+    attackMs: ms('Attack'),
+    releaseMs: ms('Release'),
+  },
+  multiband: {
+    crossHz: hz('Crossover'),
+    lowThresholdDb: db('Low thresh'),
+    lowRatio: { label: 'Low ratio', unit: 'x', curve: 'exp' },
+    highThresholdDb: db('High thresh'),
+    highRatio: { label: 'High ratio', unit: 'x', curve: 'exp' },
+    attackMs: ms('Attack'),
+    releaseMs: ms('Release'),
+    makeupDb: db('Makeup'),
   },
 }
 

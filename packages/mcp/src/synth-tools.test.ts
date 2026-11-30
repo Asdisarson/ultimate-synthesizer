@@ -700,6 +700,63 @@ describe('synth_mix resonator (#175)', () => {
   })
 })
 
+describe('synth_mix width (#176)', () => {
+  it('the tool text gives the width its params, and a width goes in a slot neutral at its defaults', async () => {
+    const { tools } = await client.listTools()
+    const mix = tools.find((t) => t.name === 'synth_mix')?.description ?? ''
+    expect(mix).toMatch(/width \(width 0–2, monoHz 20–1000, haasMs 0–25, outDb -24–6, mix 0–1\)/)
+    const { payload, isError } = await call('synth_mix', {
+      action: 'set',
+      inserts: { fm: [{ slot: 2, type: 'width', params: { width: 0 } }] },
+    })
+    expect(isError).toBe(false)
+    expect(payload.inserts.fm[2]).toMatchObject({
+      type: 'width',
+      params: { width: 0, monoHz: 20, haasMs: 0, outDb: 0, mix: 1 },
+    })
+  })
+})
+
+describe('synth_mix transient (#177)', () => {
+  it('the tool text gives the transient shaper its params', async () => {
+    const { tools } = await client.listTools()
+    const mix = tools.find((t) => t.name === 'synth_mix')?.description ?? ''
+    expect(mix).toMatch(
+      /transient \(attackDb -18–18, sustainDb -18–18, detectMs 5–100, outDb -24–6, mix 0–1\)/,
+    )
+  })
+})
+
+describe('synth_mix lofi (#178)', () => {
+  it('the tool text gives the lo-fi bed its params', async () => {
+    const { tools } = await client.listTools()
+    const mix = tools.find((t) => t.name === 'synth_mix')?.description ?? ''
+    expect(mix).toMatch(
+      /lofi \(crackle 0–50, hiss 0–1, hissHz 500–12000, sagDb 0–12, sagHz 0.05–5, mix 0–1\)/,
+    )
+  })
+})
+
+describe('synth_mix envfilter (#179)', () => {
+  it('the tool text gives the envelope filter its params', async () => {
+    const { tools } = await client.listTools()
+    const mix = tools.find((t) => t.name === 'synth_mix')?.description ?? ''
+    expect(mix).toMatch(
+      /envfilter \(cutoffHz 50–5000, resonance 0–0.95, sensDb 0–36, depthOct 0–8, attackMs 1–200, releaseMs 10–2000, mix 0–1\)/,
+    )
+  })
+})
+
+describe('synth_mix multiband (#180)', () => {
+  it('the tool text gives the two-band dynamics its params', async () => {
+    const { tools } = await client.listTools()
+    const mix = tools.find((t) => t.name === 'synth_mix')?.description ?? ''
+    expect(mix).toMatch(
+      /multiband \(crossHz 60–5000, lowThresholdDb -60–0, lowRatio 1–20, highThresholdDb -60–0, highRatio 1–20, attackMs 0.1–100, releaseMs 10–1000, makeupDb 0–24, mix 0–1\)/,
+    )
+  })
+})
+
 describe('synth_mod (#95)', () => {
   const CUTOFF = { kind: 'param', engine: 'subtractive', param: 'cutoff' } as const
 

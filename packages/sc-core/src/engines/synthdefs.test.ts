@@ -416,6 +416,78 @@ describe('insert SynthDefs (#90)', () => {
     expect(body).toContain('HPF.ar(combs.sum, 20)')
   })
 
+  it('the width: Haas on the right before the mid/side split, the side scaled above a corner split as side − LPF(side), the delay within its buffer (#176)', () => {
+    const body = INSERT_BODIES.width
+    // The Haas delay comes first, so width 0 is mono whatever the delay.
+    expect(body.indexOf('DelayC.ar(dry[1], 0.03')).toBeGreaterThan(-1)
+    expect(body.indexOf('DelayC.ar(dry[1], 0.03')).toBeLessThan(body.indexOf('var mid'))
+    const haas = insertParamSpecs('width').find((spec) => spec.id === 'haasMs')
+    expect((haas?.max ?? 1000) / 1000).toBeLessThanOrEqual(0.03)
+    // At 0 ms the right is the undelayed right: the delayed copy is faded out, not a one-sample comb.
+    expect(body).toContain('(haasMs.lag(0.05) * 2).clip(0, 1)')
+    // The bands sum flat: the high side is the side minus its low-pass, and the mid is untouched.
+    expect(body).toContain('side - LPF.ar(side, monoHz.lag(0.05).min(SampleRate.ir * 0.45))')
+    expect(body).toContain('[mid + wide, mid - wide]')
+    expect(body).toContain('width.lag(0.05)')
+    expect(body).toContain('outDb.lag(0.05).dbamp')
+  })
+
+  it('the transient shaper: a fast envelope minus a slow one, as a share of the fast, blends the attack and sustain gains; the gain is smoothed (#177)', () => {
+    const body = INSERT_BODIES.transient
+    // One detector for both channels: the image never shifts.
+    expect(body).toContain(String.raw`var level = dry.abs.reduce(\max);`)
+    // The fast envelope's fall is fixed, long against a low note's period: little ripple.
+    expect(body).toContain('var fast = Amplitude.ar(level, 0.001, 0.1)')
+    // The slow envelope is the fast one lagged: on a held tone the two meet, and the tail keeps its level.
+    expect(body).toContain('var slow = Lag.ar(fast, time * 3)')
+    // Level-independent: the difference over the fast envelope, 0 in a steady tail.
+    // With a dead zone: the ripple left on a held tone reads as no onset.
+    expect(body).toContain('((((fast - slow) / fast.max(0.00001)) - 0.1) / 0.9).clip(0, 1)')
+    expect(body).toContain('(attackDb.lag(0.05) * onset) + (sustainDb.lag(0.05) * (1 - onset))')
+    expect(body).toMatch(/Lag\.ar\(.*, 0\.002\)\.dbamp/)
+    expect(body).toContain('outDb.lag(0.05).dbamp')
+  })
+
+  it('the lo-fi bed: the dry sagged, plus crackle and a band of hiss, each side its own noise, each part silent at 0 (#178)', () => {
+    const body = INSERT_BODIES.lofi
+    // Two generators each, not one duplicated: the bed is wide.
+    expect(body).toContain('{ Dust2.ar(crackle.lag(0.05)) } ! 2')
+    expect(body).toContain('{ WhiteNoise.ar } ! 2')
+    // The hiss level is squared (a finer low end) and 0 at 0; its band stays under Nyquist.
+    expect(body).toContain('hiss.lag(0.05).squared')
+    expect(body).toContain('hissHz.lag(0.05).min(SampleRate.ir * 0.45)')
+    // The sag only ever takes level away, and none at depth 0.
+    expect(body).toContain('LFNoise2.kr(sagHz.lag(0.05)).range(-1, 0).clip(-1, 0)')
+    expect(body).toMatch(/dry \* \(sagDb\.lag\(0\.05\) \* .*\)\.dbamp/)
+  })
+
+  it('the envelope filter: its own detector on the insert’s input, the cutoff up an octave curve, never past 0.45 × the sample rate (#179)', () => {
+    const body = INSERT_BODIES.envfilter
+    // The detector reads the insert's own dry input, the louder channel, with the knobs' attack and release.
+    expect(body).toContain(String.raw`Amplitude.kr(dry.abs.reduce(\max), `)
+    expect(body).toContain('(attackMs * 0.001)')
+    expect(body).toContain('(releaseMs * 0.001)')
+    // Sensitivity scales the level into 0..1; depth is octaves above the resting cutoff.
+    expect(body).toContain('sensDb.lag(0.05).dbamp).clip(0, 1)')
+    expect(body).toContain('cutoffHz.lag(0.05) * (2 ** (env * depthOct.lag(0.05)))')
+    expect(body).toContain('.clip(20, SampleRate.ir * 0.45)')
+    expect(body).toContain('RLPF.ar(dry, freq, 1 - resonance.lag(0.05))')
+  })
+
+  it('the two-band dynamics: a fourth-order split whose bands sum flat, one compressor per band keyed by its own band (#180)', () => {
+    const body = INSERT_BODIES.multiband
+    // Two second-order Butterworths in a row each way (Linkwitz–Riley): the bands sum back flat.
+    expect(body).toContain('var low = LPF.ar(LPF.ar(dry, cross), cross)')
+    expect(body).toContain('var high = HPF.ar(HPF.ar(dry, cross), cross)')
+    expect(body).toContain('crossHz.lag(0.05).min(SampleRate.ir * 0.45)')
+    // Each band's detector is that band, its louder channel: the bass never ducks the highs.
+    expect(body).toContain(String.raw`Compander.ar(band, band.abs.reduce(\max), `)
+    expect(body).toContain(
+      'squash.(low, lowThresholdDb, lowRatio) + squash.(high, highThresholdDb, highRatio)',
+    )
+    expect(body).toContain('makeupDb.lag(0.05).dbamp')
+  })
+
   it('install code builds every insert alongside the engines, each in its own try', () => {
     const code = buildInstallCode([...engineSynthDefs(), ...defs])
     for (const def of defs) expect(code).toContain(`install.("${def.name}", {`)

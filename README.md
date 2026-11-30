@@ -258,12 +258,40 @@ notes follow Logic's layout (#146).
   `SendPeakRMS`, folded into the master's 20 Hz frames) and M/S, then the Reverb and Delay
   return rows (metered the same way) and the Master row (EQ and compressor), which never
   scroll away. A chip opens the slot's editor under the row:
-  its effect, On/Bypassed, Earlier/Later (a reorder, no node rebuilt), Clear and its knobs, Esc
-  closes it. The ten effects are Drive, EQ, Compressor, Chorus, Bitcrusher, Phaser, Auto-filter,
+  its effect, On/Bypassed, Delta, Earlier/Later (a reorder, no node rebuilt), Clear and its
+  knobs, Esc closes it. Every effect's last knob is **Mix** (#174), dry to wet: 100 % by default,
+  50 % on the Chorus and the Phaser as before. **Delta** (#174) plays only what the effect adds or
+  takes away (its wet minus its dry, whatever its Mix; silence when bypassed), for one insert at
+  a time. It is a listening aid: never stored, never marks a preset dirty, and it ends when that
+  insert is cleared, replaced, moved or bypassed, when its engine loads a preset, on Stop all and
+  when the editor closes. It needs SC running and is on the Mac only (an iPad never sets it).
+  The first ten effects are Drive, EQ, Compressor, Chorus, Bitcrusher, Phaser, Auto-filter,
   Tape, Gate and the Waveshaper (#140): drive and a bias into one of five curves (fold, rectify,
   tube, Chebyshev, hard clip), DC removed, then a tone low-pass. Its Curve is a pick, not a
   knob: a select in the editor, never a modulation target or a MIDI-learned knob (an LFO on its
   Bias is what animates a fold). It is not oversampled, so a hard drive into the fold aliases.
+  The second insert pack (#173) adds six:
+  - **Resonator** (#175): four tuned combs on a fixed Root in Hz (it does not follow the played
+    note), a Decay, and a pick of Ratios (Harmonic, Octaves, Fifths, Minor, Major). A tone on a
+    resonance is lifted a lot at a long decay: Output and the master limiter hold it.
+  - **Width** (#176): Width scales the side signal from 0 (mono) to 200 %; Mono below makes the
+    channels equal under a corner (at 20 Hz nothing is; the slope below it is a gentle 6 dB an
+    octave); Haas delays the right up to 25 ms so a centred sound gets a side; Output is the
+    trim. Neutral at its defaults.
+  - **Transient shaper** (#177): Attack is the gain while a note starts and Sustain the gain
+    after, each ±18 dB; Detect is how long a start counts as one; Output is the trim. It reads the strip, not a
+    voice, and has no lookahead: a sound that starts at full level passes its first millisecond
+    unshaped.
+  - **Lo-fi bed** (#178): Crackle (impulses a second), a band of Hiss (level and tone) and a slow
+    Sag of the level (depth and rate); each part is off with its amount at 0. The bed sounds with no note playing, so on
+    that engine it shows on the strip meter and reaches the sends; mute silences it.
+  - **Envelope filter** (#179): a resonant low-pass that opens with the level of the insert's
+    own input, from Cutoff at rest up Depth octaves, by Sensitivity, Attack and Release, with
+    a Resonance.
+  - **Two-band dynamics** (#180): a Crossover and a compressor on each band (a threshold and a
+    ratio each, one Attack and Release, a Makeup), each keyed by its own band, so a loud bass
+    note never ducks the highs. Run it at Mix 100 %: the split turns the phase at the crossover,
+    and blended with the dry the two cancel there.
   The Modulation tab is one row per source (the four LFOs, the follower, the macro
   knobs) with its assignments beside it, each with its depth knob and polarity, and an
   *Assign to…* pick that adds one onto any strip control, continuous engine param or filled
@@ -574,7 +602,7 @@ returns the analysis (peak/RMS dB, pitch, spectral summary). Claude hears what i
 | `synth_randomize` | roll an engine's knobs: `mutate` (by a `spread`), `randomize` or `back`; `locked` groups stay put (default: the app's locks; headless, the envelope and the amp); returns the `seed`, what moved and the params, and the same seed repeats the roll | never |
 | `synth_perform` | `get`, or `set` part of an engine's performance block (voice mode, glide, scale lock, the stepped wheel, chord, arp; the active engine or `engine`) and the global `transpose`; one bad field changes nothing | never |
 | `synth_clock` | `get` the clock (bpm, source, locked, running, sync), `set` the tempo (20–300) and source, `tap` | never |
-| `synth_mix` | `get` the mix, or `set` part of it: each strip (level, pan, mute, solo, sends), each insert slot (type, bypass, params, or clear) and its order (`moves`), the reverb and delay returns, the master section; one bad field changes nothing | never |
+| `synth_mix` | `get` the mix, or `set` part of it: each strip (level, pan, mute, solo, sends), each insert slot (type, bypass, params, or clear) and its order (`moves`), the reverb and delay returns, the master section, and `delta` (delta listen on one insert, or `null`; needs SC running); one bad field changes nothing | never |
 | `synth_mod` | `get` the modulation, or `set` part of it: LFOs and macro knobs by index, the follower, assignments to add (one per target) and to remove (by id or target); one bad field changes nothing | never |
 | `synth_note` | `on` / `off` live notes of the source `mcp` (names or numbers, up to 16), `release` every one the MCP holds | `on` does |
 
@@ -598,8 +626,8 @@ client's notes on the same source ring on.
 
 **The mix over the MCP** (#95). `synth_mix` reads and patches the whole mix in one request — the
 channel strips, the insert slots (a slot change is `clear: true`, or a type at its defaults plus
-bypass and params; changes to one engine's slots apply in order), the two returns and the master
-section — and `synth_mod` the modulation: the four LFOs (eight shapes: sine, triangle, saw, square,
+bypass and params; changes to one engine's slots apply in order), the two returns, the master
+section and delta listen (`delta: { engine, slot }` or `null`, applied last, #174) — and `synth_mod` the modulation: the four LFOs (eight shapes: sine, triangle, saw, square,
 random, and the wander shapes of #140, which never repeat — `smooth` glides to a new random value
 each cycle, `drift` is a bounded random walk, `lorenz` is the x of a Lorenz system, which has no
 phase, so a sync restart doesn't move it) and eight macro knobs by index, the

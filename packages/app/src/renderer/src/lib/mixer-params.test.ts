@@ -137,6 +137,77 @@ describe('mixer params', () => {
     expect(decay?.def).toMatchObject({ unit: 's', curve: 'exp' })
   })
 
+  it('the transient shaper: Attack and Sustain in dB, Detect a time, and a trim (#177)', () => {
+    expect(INSERT_LABELS.transient).toBe('Transient shaper')
+    expect(INSERT_SHORT.transient).toBe('Trans')
+    expect(insertParam('transient', 'attackDb')?.def).toMatchObject({ label: 'Attack', unit: 'dB' })
+    expect(insertParam('transient', 'sustainDb')?.def).toMatchObject({
+      label: 'Sustain',
+      unit: 'dB',
+    })
+    const detect = insertParam('transient', 'detectMs')
+    expect(detect?.def).toMatchObject({ label: 'Detect', unit: 's', curve: 'exp' })
+    expect(detect?.scale).toBe(1000)
+  })
+
+  it('the lo-fi bed: Crackle, Hiss and its tone, Sag and its rate (#178)', () => {
+    expect(INSERT_LABELS.lofi).toBe('Lo-fi bed')
+    expect(INSERT_SHORT.lofi).toBe('Lo-fi')
+    expect(insertParam('lofi', 'crackle')?.def).toMatchObject({ label: 'Crackle' })
+    expect(insertParam('lofi', 'hiss')?.def).toMatchObject({ label: 'Hiss', unit: '%' })
+    expect(insertParam('lofi', 'hissHz')?.def).toMatchObject({ label: 'Hiss tone', unit: 'Hz' })
+    expect(insertParam('lofi', 'sagDb')?.def).toMatchObject({ label: 'Sag', unit: 'dB' })
+    expect(insertParam('lofi', 'sagHz')?.def).toMatchObject({ label: 'Sag rate', unit: 'Hz' })
+  })
+
+  it('the envelope filter: Cutoff, Resonance, Sensitivity, Depth in octaves, Attack and Release (#179)', () => {
+    expect(INSERT_LABELS.envfilter).toBe('Envelope filter')
+    expect(INSERT_SHORT.envfilter).toBe('Env flt')
+    expect(insertParam('envfilter', 'cutoffHz')?.def).toMatchObject({ label: 'Cutoff', unit: 'Hz' })
+    expect(insertParam('envfilter', 'sensDb')?.def).toMatchObject({
+      label: 'Sensitivity',
+      unit: 'dB',
+    })
+    expect(insertParam('envfilter', 'depthOct')?.def).toMatchObject({ label: 'Depth', unit: 'oct' })
+    expect(insertParam('envfilter', 'attackMs')?.def).toMatchObject({ label: 'Attack', unit: 's' })
+    expect(insertParam('envfilter', 'releaseMs')?.def).toMatchObject({
+      label: 'Release',
+      unit: 's',
+    })
+  })
+
+  it('the two-band dynamics: Crossover, a threshold and ratio per band, Attack, Release and Makeup (#180)', () => {
+    expect(INSERT_LABELS.multiband).toBe('Two-band dynamics')
+    expect(INSERT_SHORT.multiband).toBe('2-band')
+    expect(insertParams('multiband').map((param) => param.def.label)).toEqual([
+      'Crossover',
+      'Low thresh',
+      'Low ratio',
+      'High thresh',
+      'High ratio',
+      'Attack',
+      'Release',
+      'Makeup',
+      'Mix',
+    ])
+  })
+
+  it('the width: Width in % up to 200, Mono below in Hz, Haas a time, and a trim (#176)', () => {
+    expect(INSERT_LABELS.width).toBe('Width')
+    expect(INSERT_SHORT.width).toBe('Width')
+    const width = insertParam('width', 'width')
+    expect(width?.def).toMatchObject({ label: 'Width', unit: '%', min: 0, max: 2, default: 1 })
+    expect(insertParam('width', 'monoHz')?.def).toMatchObject({
+      label: 'Mono below',
+      unit: 'Hz',
+      curve: 'exp',
+    })
+    const haas = insertParam('width', 'haasMs')
+    expect(haas?.def).toMatchObject({ label: 'Haas', unit: 's' })
+    expect(haas?.scale).toBe(1000)
+    expect(insertParam('width', 'outDb')?.def).toMatchObject({ label: 'Output', unit: 'dB' })
+  })
+
   it('makes bitcrusher bits an integer knob with step 1', () => {
     const bits = insertParam('bitcrusher', 'bits')
     expect(bits?.def.kind).toBe('int')

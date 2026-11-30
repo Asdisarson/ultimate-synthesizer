@@ -136,8 +136,40 @@ An effect in one of a channel strip's four ordered slots, processing all of that
 _Avoid_: Plugin, FX unit, processor
 
 **Pick**:
-An insert param that chooses one of a few named options (the waveshaper's curve), not a knob: it can't be modulated or MIDI-learned.
+An insert param that chooses one of a few named options (the waveshaper's curve, the resonator's ratios), not a knob: it can't be modulated or MIDI-learned.
 _Avoid_: Mode knob, selector knob
+
+**Mix** (of an insert):
+The dry/wet blend every insert has as its last knob: 0 is the sound before the insert, 1 the insert's own.
+_Avoid_: Blend, amount, wet level
+
+**Delta listen**:
+Hearing only what one insert adds or takes away: its wet minus its dry. A listening aid for one insert at a time, on the Mac, never stored.
+_Avoid_: Solo effect, difference mode, wet solo
+
+**Resonator**:
+The insert of four tuned combs on a fixed root, with a pick of ratio sets.
+_Avoid_: Comb bank, string resonator
+
+**Width** (insert):
+The insert that scales the side signal, makes the low band mono and can delay one side by a few milliseconds (the Haas delay), which gives a centred sound a side.
+_Avoid_: Widener, stereo enhancer, imager
+
+**Transient shaper**:
+The insert that sets the gain of a note's start (Attack) apart from what follows (Sustain).
+_Avoid_: Transient designer, envelope shaper
+
+**Lo-fi bed**:
+The insert that adds crackle and hiss under the sound and sags its level; it sounds with or without a note.
+_Avoid_: Vinyl, noise layer, tape hiss
+
+**Envelope filter**:
+The insert whose low-pass opens with the level of its own input.
+_Avoid_: Auto-wah, envelope follower filter
+
+**Two-band dynamics**:
+The insert that splits the sound at a crossover and compresses each band by itself.
+_Avoid_: Multiband compressor, split compressor
 
 **Send**:
 A channel strip's amount of its signal fed to a return.

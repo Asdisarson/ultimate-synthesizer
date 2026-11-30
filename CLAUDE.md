@@ -191,8 +191,23 @@ Where things are:
 - **Unison is one SynthDef per count** (#140, `engines/defs/unison.ts`): `unison` picks the def
   per note (`unisonDefs` in the catalog; two copies keep the plain name), so no body reads it and
   a voice never runs copies it doesn't sound. Don't turn it into one def with gated copies.
+- **An insert body returns its fully wet stereo signal and never reads `mix`, `delta`, `bypass`
+  or `bus`** (#174, `engines/defs/inserts.ts`; `synthdefs.test.ts` checks it). The shared wrapper
+  (`insertSynthDefs`) blends by `mix`, fades by `bypass` and plays wet minus dry for `delta`; a
+  mix inside a body would scale the delta too. `mix` is every type's last param, added in
+  `SPECS` (`mix/inserts.ts`): a new type is its own params and a body. Each body's knobs are
+  lagged 50 ms (a detector's attack and release times apart: a step there only changes the
+  smoothing) and its filter corners held under 0.45 × the sample rate.
+- **Delta listen is the rack's, for one live insert, never stored** (#174, `InsertChains`,
+  `MixState.delta`): it ends with a clear, a retype, a bypass either way, a move in its chain,
+  its engine's preset load and its tree (turn `delta` off before any fade: with it on, a fade by
+  bypass goes to silence, then jumps to the dry at the free). It is checked with the rest of a
+  mix set before anything moves (`assertDelta`) and applied last. It is the Mac's: `MIX_PART_ROLES`
+  in `surface-policy.ts` refuses a surface set that names `delta`, `null` included.
+- **An insert may sound with no note** (the lo-fi bed, #178): never assume an idle engine's bus
+  is silent once a chain is on it.
 - **An insert param with `choices` is a pick, not a knob** (`InsertParamSpec.choices`, the
-  waveshaper's `curve`): a whole index, read unlagged, refused as a modulation target and by MIDI
+  waveshaper's `curve`, the resonator's `ratios`): a whole index, read unlagged, refused as a modulation target and by MIDI
   learn, drawn as a select. **`LFO_SHAPES` only grows at the end**: the index is what is stored
   and sent.
 - **Every engine def writes its bus with `OffsetOut.ar`** (sample-exact scheduled onsets;

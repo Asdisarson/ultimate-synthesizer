@@ -1,6 +1,7 @@
 /**
- * Inserts (#90): the nine effects of 75.2, the waveshaper (#140) and the
- * resonator (#175), that go in a channel strip's four slots, any one in any
+ * Inserts (#90): the nine effects of 75.2, the waveshaper (#140), the
+ * resonator (#175), the width (#176), the transient shaper (#177), the lo-fi bed (#178), the envelope filter
+ * (#179) and the two-band dynamics (#180), that go in a channel strip's four slots, any one in any
  * slot. Each is its own SynthDef (`usyn-insert-<type>`,
  * engines/defs/inserts.ts) whose controls are these params, under the same
  * names, plus `bus`, `bypass` and `delta`. Ranges and defaults are this ticket's,
@@ -23,6 +24,11 @@ export const INSERT_TYPES = [
   'gate',
   'shaper',
   'resonator',
+  'width',
+  'transient',
+  'lofi',
+  'envfilter',
+  'multiband',
 ] as const
 export type InsertType = (typeof INSERT_TYPES)[number]
 
@@ -148,6 +154,56 @@ const PARAMS: Readonly<Record<InsertType, readonly InsertParamSpec[]>> = {
     p('decayMs', 50, 4000, 1000),
     pick('ratios', RESONATOR_RATIOS, 0),
     p('outDb', -24, 6, -6),
+  ],
+  // The side signal scaled 0 (mono) to 2, made mono below `monoHz` (at 20 Hz:
+  // nothing is), and a Haas delay on the right for a centred source. Neutral
+  // at its defaults.
+  width: [
+    p('width', 0, 2, 1),
+    p('monoHz', 20, 1000, 20),
+    p('haasMs', 0, 25, 0),
+    p('outDb', -24, 6, 0),
+  ],
+  // The gain while a note starts (`attackDb`) and after (`sustainDb`);
+  // `detectMs` is how long a start counts as one. Neutral at its defaults.
+  transient: [
+    p('attackDb', -18, 18, 0),
+    p('sustainDb', -18, 18, 0),
+    p('detectMs', 5, 100, 20),
+    p('outDb', -24, 6, 0),
+  ],
+  // A bed under the sound, there with or without a note: crackle (impulses a
+  // second), a band of hiss (level, centre) and a slow sag of the level
+  // (depth, rate). Each part is off at 0.
+  lofi: [
+    p('crackle', 0, 50, 5),
+    p('hiss', 0, 1, 0.3),
+    p('hissHz', 500, 12000, 6000),
+    p('sagDb', 0, 12, 2),
+    p('sagHz', 0.05, 5, 0.5),
+  ],
+  // A resonant low-pass that opens with the level of the insert's own input:
+  // from `cutoffHz` at rest up `depthOct` octaves at full level. `sensDb` is
+  // the gain into the detector (a voice sits near −20 dB on its bus).
+  envfilter: [
+    p('cutoffHz', 50, 5000, 200),
+    p('resonance', 0, 0.95, 0.6),
+    p('sensDb', 0, 36, 18),
+    p('depthOct', 0, 8, 4),
+    p('attackMs', 1, 200, 10),
+    p('releaseMs', 10, 2000, 200),
+  ],
+  // A split at `crossHz` and a compressor on each band, keyed by that band
+  // alone; one attack and release for both. At ratio 1 a band passes as it is.
+  multiband: [
+    p('crossHz', 60, 5000, 200),
+    p('lowThresholdDb', -60, 0, -20),
+    p('lowRatio', 1, 20, 4),
+    p('highThresholdDb', -60, 0, -20),
+    p('highRatio', 1, 20, 2),
+    p('attackMs', 0.1, 100, 10),
+    p('releaseMs', 10, 1000, 100),
+    p('makeupDb', 0, 24, 0),
   ],
 }
 

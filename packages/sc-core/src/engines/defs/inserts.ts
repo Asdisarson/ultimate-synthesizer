@@ -1,7 +1,7 @@
 import { type InsertType, RESONATOR_RATIO_SETS, RESONATOR_RATIOS } from '../mix/inserts.js'
 
 /**
- * The inserts' bodies (#90; the waveshaper #140, the resonator #175), core
+ * The inserts' bodies (#90; the waveshaper #140, the resonator #175, the width #176, the transient shaper #177, the lo-fi bed #178, the envelope filter #179, the two-band dynamics #180), core
  * UGens only. Each is an sclang function body that reads `dry` (the engine
  * bus, stereo) and the insert's own params as controls of the same name, and returns only the fully wet stereo signal; the
  * shared wrapper (synthdefs.ts `insertSynthDefs`) blends it with `dry` by
@@ -95,4 +95,87 @@ var times = (sets.flop.collect { |column| Select.kr(ratios, column) } * rootHz.l
   .min(SampleRate.ir * 0.45).reciprocal;
 var combs = times.collect { |time| CombC.ar(dry, 0.03, time, decay) * (1 - (0.001 ** (2 * time / decay))).sqrt };
 HPF.ar(combs.sum, 20) * 0.5 * outDb.lag(0.05).dbamp`,
+
+  // The width (#176): the right delayed first (Haas: a centred source gets a
+  // side; faded in over the first 0.5 ms, so at 0 the right is itself and not
+  // a one-sample comb), then mid and side. The side is split as
+  // high = side − LPF(side), so the two bands sum back to the side exactly,
+  // and only the high band is kept and scaled: below the corner the channels
+  // are equal, the mid is never filtered, and at width 1 with the corner at
+  // its lowest the output is the input. The slope below the corner is the
+  // split's, 6 dB per octave.
+  width: `var amount = (haasMs.lag(0.05) * 2).clip(0, 1);
+var late = DelayC.ar(dry[1], 0.03, (haasMs.lag(0.05) * 0.001).max(0.0005));
+var right = (dry[1] * (1 - amount)) + (late * amount);
+var mid = (dry[0] + right) * 0.5;
+var side = (dry[0] - right) * 0.5;
+var wide = (side - LPF.ar(side, monoHz.lag(0.05).min(SampleRate.ir * 0.45))) * width.lag(0.05);
+[mid + wide, mid - wide] * outDb.lag(0.05).dbamp`,
+
+  // The transient shaper (#177): a fast envelope (1 ms) of the louder channel,
+  // one detector for both so the image stays put, and a slow one that is the
+  // fast one lagged (a lag of three times the detection time is nine tenths
+  // of the way there after one). Their difference as a share of the
+  // fast one is 1 as a note starts and 0 once the slow one has caught up,
+  // whatever the level: it blends the attack gain into the sustain gain, in
+  // dB. The slow one is the fast one smoothed, not a second detector (two
+  // detectors settle at different levels on a held tone, and the tail would
+  // take some of the attack gain); in a falling tail it sits above and the
+  // share is clipped to 0. The fast envelope falls over 100 ms whatever the
+  // detection time, and the first tenth of the share counts as none: between
+  // a low note's peaks the fast one sags a little, and without both a held
+  // tone would take some of the attack gain. The gain is smoothed 2 ms and
+  // has no lookahead: a sound that starts at full level passes its first
+  // millisecond at the sustain gain.
+  transient: String.raw`var level = dry.abs.reduce(\max);
+var time = (detectMs * 0.001).lag(0.05);
+var fast = Amplitude.ar(level, 0.001, 0.1);
+var slow = Lag.ar(fast, time * 3);
+var onset = ((((fast - slow) / fast.max(0.00001)) - 0.1) / 0.9).clip(0, 1);
+var gainDb = (attackDb.lag(0.05) * onset) + (sustainDb.lag(0.05) * (1 - onset));
+dry * Lag.ar(gainDb, 0.002).dbamp * outDb.lag(0.05).dbamp`,
+
+  // The lo-fi bed (#178): the dry with a slow sag, plus crackle and a band of
+  // hiss that are there whether a note plays or not (delta listen plays the
+  // bed, and with it what the sag takes off a note). Each side has its own generators. Crackle is Dust2 at
+  // `crackle` impulses a second (none at 0), rounded off at 5 kHz; the hiss is
+  // band-passed white noise, its level squared (−20 dB at 1, nothing at 0);
+  // the sag is smooth noise that only ever takes level away, `sagDb` at most.
+  lofi: `var pops = LPF.ar({ Dust2.ar(crackle.lag(0.05)) } ! 2, 5000) * 0.5;
+var air = BPF.ar({ WhiteNoise.ar } ! 2, hissHz.lag(0.05).min(SampleRate.ir * 0.45), 1)
+  * hiss.lag(0.05).squared * 0.1;
+var sag = LFNoise2.kr(sagHz.lag(0.05)).range(-1, 0).clip(-1, 0);
+(dry * (sagDb.lag(0.05) * sag).dbamp) + pops + air`,
+
+  // The envelope filter (#179): its own detector on the insert's input (the
+  // strip's follower listens after the chain), the louder channel, with the
+  // knobs' attack and release. The level times the sensitivity, held to 0..1,
+  // lifts the cutoff along an octave curve, never past 0.45 × the sample rate.
+  // Resonance as the autofilter's: the master limiter holds its peak.
+  envfilter: String.raw`var level = Amplitude.kr(dry.abs.reduce(\max), (attackMs * 0.001), (releaseMs * 0.001));
+var env = (level * sensDb.lag(0.05).dbamp).clip(0, 1);
+var freq = (cutoffHz.lag(0.05) * (2 ** (env * depthOct.lag(0.05))))
+  .clip(20, SampleRate.ir * 0.45);
+RLPF.ar(dry, freq, 1 - resonance.lag(0.05))`,
+
+  // The two-band dynamics (#180): a fourth-order split (two second-order
+  // Butterworths in a row each way, Linkwitz–Riley: the bands sum back flat in
+  // level, with the split's phase turn), then the compressor insert's
+  // Compander on each band, its detector that band's louder channel, so a
+  // loud bass note never ducks the highs. Both bands share the attack and
+  // the release; the makeup comes after the sum. The phase turn is half a
+  // cycle at the crossover: blended with the dry (a mix under 1) the two
+  // cancel there, and delta listen plays that difference. It is an insert to
+  // run fully wet.
+  multiband: String.raw`var cross = crossHz.lag(0.05).min(SampleRate.ir * 0.45);
+var low = LPF.ar(LPF.ar(dry, cross), cross);
+var high = HPF.ar(HPF.ar(dry, cross), cross);
+var attack = (attackMs * 0.001).lag(0.05);
+var release = (releaseMs * 0.001).lag(0.05);
+var squash = { |band, thresholdDb, ratio|
+  Compander.ar(band, band.abs.reduce(\max), thresholdDb.lag(0.05).dbamp, 1,
+    ratio.lag(0.05).reciprocal, attack, release)
+};
+(squash.(low, lowThresholdDb, lowRatio) + squash.(high, highThresholdDb, highRatio))
+  * makeupDb.lag(0.05).dbamp`,
 }

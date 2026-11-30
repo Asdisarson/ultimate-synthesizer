@@ -145,15 +145,24 @@ function sideDb(data: WavData): number {
   return rms <= 0 ? Number.NEGATIVE_INFINITY : 20 * Math.log10(rms)
 }
 
-/** One second (or `seconds`) of the mix with A3 held from the moment it starts. */
-async function heldTake(name: string, seconds = 1) {
+/** L − R as a one-channel take, for a band measure of the side alone. */
+function sideOf(data: WavData): WavData {
+  const samples = new Float32Array(data.frames)
+  for (let i = 0; i < data.frames; i++) {
+    samples[i] = (data.samples[i * data.channels] ?? 0) - (data.samples[i * data.channels + 1] ?? 0)
+  }
+  return { ...data, channels: 1, samples }
+}
+
+/** One second (or `seconds`) of the mix with A3 held from the moment it starts, at `velocity`. */
+async function heldTake(name: string, seconds = 1, velocity = 40) {
   await probe.sync()
   const source = `inserts-${name}`
   const { path, analysis } = await session.record({
     seconds,
     name,
     onStarted: () => {
-      rack.noteOn(A3, 40, source)
+      rack.noteOn(A3, velocity, source)
     },
   })
   rack.noteOff(A3, source)
@@ -408,6 +417,302 @@ describe('inserts on real SuperCollider (#90)', () => {
     } finally {
       rack.setParams({ noise: 0, sub: 0.3, cutoff: 2000 })
     }
+  })
+
+  it('width: 0 makes the channels equal, 100 % leaves the sound as it was, the low band goes mono below the corner, and Haas gives a centred source a side (#176)', async () => {
+    // A stereo source: the phaser's sides sweep half a cycle apart; at 10 Hz a
+    // 1 s take averages ten sweeps, so two takes compare.
+    rack.setInsert(ENGINE, 0, { type: 'phaser', params: { rateHz: 10, depth: 1, mix: 0.5 } })
+    await insertNodesSettled([insertDefName('phaser')])
+    const stereo = await heldTake('width-stereo')
+    rack.setInsert(ENGINE, 1, { type: 'width' })
+    await insertNodesSettled([insertDefName('phaser'), insertDefName('width')])
+    const neutral = await heldTake('width-100')
+    rack.setInsert(ENGINE, 1, { params: { width: 0 } })
+    const mono = await heldTake('width-0')
+    rack.setInsert(ENGINE, 1, { params: { width: 2 } })
+    const wide = await heldTake('width-200')
+
+    // The low band: a dark voice (most of it under 300 Hz) against a 1 kHz corner.
+    rack.setParams({ cutoff: 300 })
+    let low: Take
+    let lowMono: Take
+    try {
+      rack.setInsert(ENGINE, 1, { params: { width: 1 } })
+      low = await heldTake('width-low')
+      rack.setInsert(ENGINE, 1, { params: { monoHz: 1000 } })
+      lowMono = await heldTake('width-low-mono')
+    } finally {
+      rack.setParams({ cutoff: 2000 })
+    }
+
+    // Haas on a centred source: the phaser out, the width alone.
+    rack.clearInsert(ENGINE, 0)
+    rack.setInsert(ENGINE, 1, { params: { monoHz: 20, haasMs: 0 } })
+    await insertNodesSettled([insertDefName('width')])
+    const centred = await heldTake('width-centred')
+    rack.setInsert(ENGINE, 1, { params: { haasMs: 15 } })
+    const haas = await heldTake('width-haas')
+
+    const side = (take: Take) => sideDb(take.wav)
+    const what = [
+      `stereo ${heard(stereo)} side ${side(stereo).toFixed(1)}`,
+      `100 % ${heard(neutral)} side ${side(neutral).toFixed(1)}`,
+      `0 % side ${side(mono).toFixed(1)}`,
+      `200 % side ${side(wide).toFixed(1)}`,
+      `low ${heard(low)} side ${side(low).toFixed(1)}`,
+      `low mono ${heard(lowMono)} side ${side(lowMono).toFixed(1)}`,
+      `centred side ${side(centred).toFixed(1)}`,
+      `haas ${heard(haas)} side ${side(haas).toFixed(1)}`,
+    ].join(' | ')
+    // The source is stereo to begin with.
+    expect(side(stereo), what).toBeGreaterThan(-60)
+    // 100 %, the corner at its lowest: the bands sum flat, level and side as they came in.
+    expect(Math.abs(neutral.analysis.rmsDb - stereo.analysis.rmsDb), what).toBeLessThan(1)
+    expect(Math.abs(side(neutral) - side(stereo)), what).toBeLessThan(1.5)
+    // 0: equal channels.
+    expect(mono.analysis.silent, what).toBe(false)
+    expect(side(mono), what).toBeLessThan(-70)
+    // 200 %: twice the side.
+    expect(side(wide) - side(neutral), what).toBeGreaterThan(4.5)
+    expect(side(wide) - side(neutral), what).toBeLessThan(7.5)
+    // Below the corner the channels come together; the mid is not filtered.
+    // Read at A3's fundamental, 220 Hz, a fifth of the corner: the split's
+    // 6 dB per octave takes ≈ 10 dB off the side there (the harmonics nearer
+    // the corner lose less, so the whole side is the weaker measure).
+    const sideAt220 = (take: Take) => bandDb(sideOf(take.wav), 220, 0.2, 0.95)
+    const lowDrop = sideAt220(low) - sideAt220(lowMono)
+    expect(lowDrop, `side at 220 Hz down ${lowDrop.toFixed(1)} dB | ${what}`).toBeGreaterThan(7)
+    expect(side(low) - side(lowMono), what).toBeGreaterThan(3)
+    expect(wide.analysis.clipped, what).toBe(false)
+    expect(Math.abs(lowMono.analysis.rmsDb - low.analysis.rmsDb), what).toBeLessThan(1.5)
+    // A centred source has no side until the Haas delay gives it one.
+    expect(side(centred), what).toBeLessThan(-70)
+    expect(side(haas), what).toBeGreaterThan(-50)
+    expect(haas.analysis.clipped, what).toBe(false)
+  })
+
+  it('transient: the first milliseconds rise and fall with the attack knob, the tail stays where it was, and the extremes never click (#177)', async () => {
+    // A sharp start (2 ms) into the default sustain: a start to shape, a tail to compare.
+    rack.setParams({ attack: 0.002 })
+    try {
+      rack.setInsert(ENGINE, 0, { type: 'transient' })
+      await insertNodesSettled([insertDefName('transient')])
+      const takes: Record<string, Take> = {}
+      for (const attackDb of [0, 12, -12, 18, -18]) {
+        rack.setInsert(ENGINE, 0, { params: { attackDb } })
+        takes[attackDb] = await heldTake(`transient-${attackDb}`)
+      }
+      // The start: the first 15 ms from the first sample above −60 dB. The tail: 0.4 s later, 0.3 s long.
+      const shape = (take: Take) => {
+        const mono = mixdown(take.wav)
+        const rate = take.wav.sampleRate
+        const first = mono.findIndex((sample) => Math.abs(sample) > 0.001)
+        const db = (from: number, to: number) => {
+          let sum = 0
+          for (let i = from; i < to; i++) sum += (mono[i] ?? 0) ** 2
+          return 10 * Math.log10(sum / (to - from) + 1e-12)
+        }
+        // The largest step between two samples, against the take's peak: a click is a step near the peak.
+        let step = 0
+        let peak = 0
+        for (let i = 1; i < mono.length; i++) {
+          step = Math.max(step, Math.abs((mono[i] ?? 0) - (mono[i - 1] ?? 0)))
+          peak = Math.max(peak, Math.abs(mono[i] ?? 0))
+        }
+        return {
+          start: db(first, first + Math.round(0.015 * rate)),
+          tail: db(first + Math.round(0.4 * rate), first + Math.round(0.7 * rate)),
+          step: step / peak,
+        }
+      }
+      const shapes = Object.fromEntries(
+        Object.entries(takes).map(([attackDb, take]) => [attackDb, shape(take)]),
+      )
+      const at = (attackDb: number) => shapes[attackDb] ?? { start: NaN, tail: NaN, step: NaN }
+      const what = Object.entries(shapes)
+        .map(
+          ([attackDb, s]) =>
+            `${attackDb} dB: start ${s.start.toFixed(1)} tail ${s.tail.toFixed(1)} step ${s.step.toFixed(2)}`,
+        )
+        .join(' | ')
+      // The start follows the knob, both ways, and further at the extremes.
+      expect(at(12).start - at(0).start, what).toBeGreaterThan(4)
+      expect(at(0).start - at(-12).start, what).toBeGreaterThan(4)
+      expect(at(18).start, what).toBeGreaterThan(at(12).start + 1)
+      expect(at(-18).start, what).toBeLessThan(at(-12).start - 1)
+      // The tail does not: within 1 dB of the unshaped take's.
+      for (const attackDb of [12, -12, 18, -18]) {
+        expect(Math.abs(at(attackDb).tail - at(0).tail), `${attackDb}: ${what}`).toBeLessThan(1)
+      }
+      // The shortest detection time is the hardest on the tail (the envelopes ripple most against it).
+      rack.setInsert(ENGINE, 0, { params: { attackDb: 18, detectMs: 5 } })
+      const short = shape(await heldTake('transient-18-short'))
+      expect(
+        Math.abs(short.tail - at(0).tail),
+        `detect 5 ms: tail ${short.tail.toFixed(1)} | ${what}`,
+      ).toBeLessThan(1)
+      expect(short.start, what).toBeGreaterThan(at(0).start + 1)
+      // No click: the shaped takes step no more, against their peak, than the unshaped one does (a margin for the sharper start).
+      for (const attackDb of [18, -18]) {
+        expect(at(attackDb).step, `${attackDb}: ${what}`).toBeLessThan(at(0).step * 2 + 0.05)
+        expect(takes[attackDb]?.analysis.clipped, `${attackDb}: ${what}`).toBe(false)
+      }
+    } finally {
+      rack.setParams({ attack: 0.005 })
+    }
+  })
+
+  it('lo-fi bed: each part sounds alone and goes silent at 0, the hiss follows its centre, the sag moves a held note, and the bed sits under it (#178)', async () => {
+    /** One second of the mix with no note: the bed alone. */
+    const aloneTake = async (name: string) => {
+      await probe.sync()
+      const { path, analysis } = await session.record({ seconds: 1, name })
+      return { analysis, wav: await wavOf(path) }
+    }
+    const OFF = { crackle: 0, hiss: 0, sagDb: 0 }
+    const plain = await heldTake('lofi-dry-note', 2)
+    rack.setInsert(ENGINE, 0, { type: 'lofi', params: OFF })
+    await insertNodesSettled([insertDefName('lofi')])
+    const off = await aloneTake('lofi-off')
+    // The sag alone makes no sound (taken before any noise part was on: nothing is fading).
+    rack.setInsert(ENGINE, 0, { params: { ...OFF, sagDb: 12, sagHz: 5 } })
+    const sagAlone = await aloneTake('lofi-sag-alone')
+    rack.setInsert(ENGINE, 0, { params: { ...OFF, hiss: 1, hissHz: 2000 } })
+    const hissLow = await aloneTake('lofi-hiss-2k')
+    rack.setInsert(ENGINE, 0, { params: { hissHz: 8000 } })
+    const hissHigh = await aloneTake('lofi-hiss-8k')
+    rack.setInsert(ENGINE, 0, { params: { ...OFF, crackle: 50 } })
+    const crackle = await aloneTake('lofi-crackle')
+    // Under a held note the sag moves the level.
+    rack.setInsert(ENGINE, 0, { params: { ...OFF, sagDb: 12, sagHz: 5 } })
+    const sagged = await heldTake('lofi-sag-note', 2)
+    rack.setInsert(ENGINE, 0, { params: OFF })
+    const steady = await heldTake('lofi-off-note', 2)
+    // The bed under a note: the hiss at 8 kHz lifts the take's brightness.
+    rack.setInsert(ENGINE, 0, { params: { ...OFF, hiss: 1, hissHz: 8000 } })
+    const under = await heldTake('lofi-hiss-note')
+
+    /** The spread, in dB, of a held take's 50 ms levels (its first and last frames left out). */
+    const swing = (take: Take) => {
+      const levels = levelTrack(take.wav, 0.05)
+        .slice(2, -3)
+        .map((point) => point.db)
+      return Math.max(...levels) - Math.min(...levels)
+    }
+    const what = [
+      `plain ${heard(plain)}`,
+      `off ${off.analysis.rmsDb.toFixed(1)}`,
+      `hiss 2k ${heard(hissLow)}`,
+      `hiss 8k ${heard(hissHigh)}`,
+      `crackle peak ${crackle.analysis.peakDb.toFixed(1)} rms ${crackle.analysis.rmsDb.toFixed(1)}`,
+      `sag alone ${sagAlone.analysis.rmsDb.toFixed(1)}`,
+      `sagged swing ${swing(sagged).toFixed(1)}`,
+      `steady swing ${swing(steady).toFixed(1)} ${heard(steady)}`,
+      `under ${heard(under)}`,
+    ].join(' | ')
+    // Every part at 0: nothing.
+    expect(off.analysis.silent, what).toBe(true)
+    expect(sagAlone.analysis.silent, what).toBe(true)
+    // The hiss alone: measurable, and a band that follows its centre.
+    expect(hissLow.analysis.silent, what).toBe(false)
+    expect(hissHigh.analysis.rmsDb, what).toBeGreaterThan(-45)
+    expect(centroid(hissHigh) / centroid(hissLow), what).toBeGreaterThan(2)
+    expect(sideDb(hissHigh.wav), what).toBeGreaterThan(-60)
+    // The crackle alone: measurable.
+    expect(crackle.analysis.silent, what).toBe(false)
+    expect(crackle.analysis.clipped, what).toBe(false)
+    // The sag moves a held note's level, and without it the note is steady.
+    expect(swing(sagged), what).toBeGreaterThan(swing(steady) + 3)
+    // With every part at 0 a held note is the note itself.
+    expect(Math.abs(steady.analysis.rmsDb - plain.analysis.rmsDb), what).toBeLessThan(0.5)
+    expect(centroid(steady) / centroid(plain), what).toBeGreaterThan(0.95)
+    expect(centroid(steady) / centroid(plain), what).toBeLessThan(1.05)
+    // Under a note the bed is heard: the take is brighter than the note alone.
+    expect(centroid(under) / centroid(steady), what).toBeGreaterThan(1.3)
+    expect(under.analysis.clipped, what).toBe(false)
+  })
+
+  it('envelope filter: a loud note measures brighter than a soft one through it, more than their dry takes differ, and depth 0 leaves them as far apart as dry (#179)', async () => {
+    const softDry = await heldTake('envfilter-soft-dry', 1, 20)
+    const loudDry = await heldTake('envfilter-loud-dry', 1, 120)
+    rack.setInsert(ENGINE, 0, { type: 'envfilter', params: { resonance: 0.3 } })
+    await insertNodesSettled([insertDefName('envfilter')])
+    const soft = await heldTake('envfilter-soft', 1, 20)
+    const loud = await heldTake('envfilter-loud', 1, 120)
+    rack.setInsert(ENGINE, 0, { params: { depthOct: 0 } })
+    const softFlat = await heldTake('envfilter-soft-flat', 1, 20)
+    const loudFlat = await heldTake('envfilter-loud-flat', 1, 120)
+    const what = [
+      `dry soft ${heard(softDry)}`,
+      `dry loud ${heard(loudDry)}`,
+      `soft ${heard(soft)}`,
+      `loud ${heard(loud)}`,
+      `flat soft ${heard(softFlat)}`,
+      `flat loud ${heard(loudFlat)}`,
+    ].join(' | ')
+    const dryRatio = centroid(loudDry) / centroid(softDry)
+    // The filter opens with the level: the loud note is brighter than the soft
+    // one, by more than the voice's own velocity response.
+    expect(centroid(loud) / centroid(soft), what).toBeGreaterThan(1.5)
+    expect(centroid(loud) / centroid(soft), what).toBeGreaterThan(dryRatio * 1.3)
+    // With no depth the cutoff stays at rest for both: no brighter than dry apart.
+    expect(centroid(loudFlat) / centroid(softFlat), what).toBeLessThan(dryRatio * 1.15)
+    // At rest (200 Hz) both are darker than their dry takes.
+    expect(centroid(softFlat), what).toBeLessThan(centroid(softDry))
+    expect(loud.analysis.clipped, what).toBe(false)
+    // Every sweep knob at its top: 5 kHz × 2⁸ is far past Nyquist, and the
+    // capped cutoff still gives a sound, open and whole.
+    rack.setInsert(ENGINE, 0, { params: { cutoffHz: 5000, depthOct: 8, sensDb: 36 } })
+    const top = await heldTake('envfilter-top', 1, 120)
+    const topHeard = `top ${heard(top)} | ${what}`
+    expect(top.analysis.silent, topHeard).toBe(false)
+    expect(top.analysis.clipped, topHeard).toBe(false)
+    expect(Number.isFinite(top.analysis.rmsDb), topHeard).toBe(true)
+    expect(Math.abs(top.analysis.rmsDb - loudDry.analysis.rmsDb), topHeard).toBeLessThan(3)
+  })
+
+  it('two-band dynamics: at ratio 1 the output is the input across the crossover, and a loud low band is reduced without moving the high band (#180)', async () => {
+    // A3's partials sit either side of a 600 Hz crossover: 220 and 440 Hz below, 880 Hz and up above.
+    const LOW_HZ = 220
+    const HIGH_HZ = 1760
+    const at = (take: Take, hz: number) => bandDb(take.wav, hz, 0.3, 0.95)
+    const dry = await heldTake('multiband-dry', 1, 120)
+    rack.setInsert(ENGINE, 0, {
+      type: 'multiband',
+      params: { crossHz: 600, lowRatio: 1, highRatio: 1 },
+    })
+    await insertNodesSettled([insertDefName('multiband')])
+    const flat = await heldTake('multiband-flat', 1, 120)
+    // The low band squeezed hard, the high band left alone.
+    rack.setInsert(ENGINE, 0, { params: { lowThresholdDb: -50, lowRatio: 10 } })
+    const squeezed = await heldTake('multiband-low', 1, 120)
+    const bands = (take: Take) =>
+      `${at(take, LOW_HZ).toFixed(1)} / ${at(take, 440).toFixed(1)} / ${at(take, 880).toFixed(1)} / ${at(take, HIGH_HZ).toFixed(1)}`
+    const what = `220 / 440 / 880 / 1760 Hz: dry ${bands(dry)} | ratio 1 ${bands(flat)} | low squeezed ${bands(squeezed)} | ${heard(dry)} | ${heard(flat)} | ${heard(squeezed)}`
+    // Ratio 1 either side: every partial, the two beside the crossover too, within 0.5 dB of the input.
+    for (const hz of [LOW_HZ, 440, 880, HIGH_HZ]) {
+      expect(Math.abs(at(flat, hz) - at(dry, hz)), `${hz} Hz: ${what}`).toBeLessThan(0.5)
+    }
+    expect(Math.abs(flat.analysis.rmsDb - dry.analysis.rmsDb), what).toBeLessThan(0.5)
+    // The loud low band comes down; the high band stays where it was.
+    expect(at(flat, LOW_HZ) - at(squeezed, LOW_HZ), what).toBeGreaterThan(6)
+    expect(Math.abs(at(squeezed, HIGH_HZ) - at(flat, HIGH_HZ)), what).toBeLessThan(1)
+
+    // Each band is keyed by itself. With the crossover at 3 kHz the high band
+    // is the voice's faint top (its filter is at 2 kHz), far under a −30 dB
+    // threshold, while the whole voice is far over it: a high compressor keyed
+    // by anything but its own band would take that top down by many dB.
+    const TOP_HZ = 3080
+    rack.setInsert(ENGINE, 0, {
+      params: { crossHz: 3000, lowThresholdDb: -20, lowRatio: 1, highRatio: 1 },
+    })
+    const topFlat = await heldTake('multiband-top-flat', 1, 120)
+    rack.setInsert(ENGINE, 0, { params: { highThresholdDb: -30, highRatio: 10 } })
+    const topKeyed = await heldTake('multiband-top-keyed', 1, 120)
+    const top = `3080 Hz: ratio 1 ${at(topFlat, TOP_HZ).toFixed(1)} | high ratio 10 at −30 dB ${at(topKeyed, TOP_HZ).toFixed(1)} | peak ${topFlat.analysis.peakDb.toFixed(1)} | ${what}`
+    expect(topFlat.analysis.peakDb, top).toBeGreaterThan(-24)
+    expect(Math.abs(at(topKeyed, TOP_HZ) - at(topFlat, TOP_HZ)), top).toBeLessThan(1.5)
   })
 
   it('reorder and bypass under a held note: no gap, no failure, no stray node', async () => {
