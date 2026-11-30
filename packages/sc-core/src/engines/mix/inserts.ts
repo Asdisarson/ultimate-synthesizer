@@ -1,6 +1,7 @@
 /**
- * Inserts (#90): the nine effects of 75.2, and the waveshaper (#140), that go
- * in a channel strip's four slots, any one in any slot. Each is its own SynthDef (`usyn-insert-<type>`,
+ * Inserts (#90): the nine effects of 75.2, the waveshaper (#140) and the
+ * resonator (#175), that go in a channel strip's four slots, any one in any
+ * slot. Each is its own SynthDef (`usyn-insert-<type>`,
  * engines/defs/inserts.ts) whose controls are these params, under the same
  * names, plus `bus`, `bypass` and `delta`. Ranges and defaults are this ticket's,
  * informed by the CPU measurements (#85): every insert is affordable in every
@@ -21,6 +22,7 @@ export const INSERT_TYPES = [
   'tape',
   'gate',
   'shaper',
+  'resonator',
 ] as const
 export type InsertType = (typeof INSERT_TYPES)[number]
 
@@ -40,6 +42,27 @@ export interface InsertParamSpec {
 
 /** The waveshaper's curves, in the order of its def's `Select`. */
 export const SHAPER_CURVES = ['fold', 'rectify', 'tube', 'chebyshev', 'clip'] as const
+
+/**
+ * The resonator's ratio sets (#175), in the order its def's `Select` reads
+ * them. The stored and sent value is the index: this list only grows at the end.
+ */
+export const RESONATOR_RATIOS = ['harmonic', 'octaves', 'fifths', 'minor', 'major'] as const
+export type ResonatorRatios = (typeof RESONATOR_RATIOS)[number]
+
+/**
+ * Each set's four comb tunings, as ratios of the root. None is below 1: the
+ * def's delay buffer holds one period of the lowest root. Fifths are stacked,
+ * each comb a fifth above the one before; minor and major are triads with the
+ * octave. The root's comb also rings at every whole multiple of the root.
+ */
+export const RESONATOR_RATIO_SETS: Readonly<Record<ResonatorRatios, readonly number[]>> = {
+  harmonic: [1, 2, 3, 4],
+  octaves: [1, 2, 4, 8],
+  fifths: [1, 1.5, 2.25, 3.375],
+  minor: [1, 1.2, 1.5, 2],
+  major: [1, 1.25, 1.5, 2],
+}
 
 const pick = (id: string, choices: readonly string[], def: number): InsertParamSpec => ({
   id,
@@ -117,6 +140,14 @@ const PARAMS: Readonly<Record<InsertType, readonly InsertParamSpec[]>> = {
     p('bias', -1, 1, 0),
     p('toneHz', 500, 18000, 8000),
     p('outDb', -36, 6, -12),
+  ],
+  // Four tuned combs on a fixed root (not the played note: that waits on a pitch
+  // modulation source). The decay is each comb's −60 dB ring time.
+  resonator: [
+    p('rootHz', 40, 2000, 220),
+    p('decayMs', 50, 4000, 1000),
+    pick('ratios', RESONATOR_RATIOS, 0),
+    p('outDb', -24, 6, -6),
   ],
 }
 

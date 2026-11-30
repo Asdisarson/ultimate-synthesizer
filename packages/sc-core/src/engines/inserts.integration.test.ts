@@ -2,6 +2,8 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { fft } from '../audio/fft.js'
+import { mixdown } from '../audio/spectrum.js'
 import { levelTrack } from '../audio/tracks.js'
 import { decodeWav, type WavData } from '../audio/wav.js'
 import { numericArgs } from '../osc/types.js'
@@ -9,7 +11,13 @@ import { OscUdpPort } from '../osc/udp.js'
 import { INSERT_SLOTS, STRIPS_GROUP, stripNodeId } from '../server/layout.js'
 import { ScServer } from '../server/sc-server.js'
 import { ScSession } from '../session.js'
-import { INSERT_TYPES, type InsertPatch, insertDefName, SHAPER_CURVES } from './mix/inserts.js'
+import {
+  INSERT_TYPES,
+  type InsertPatch,
+  insertDefName,
+  RESONATOR_RATIOS,
+  SHAPER_CURVES,
+} from './mix/inserts.js'
 import { EngineRack, type RackVoice } from './rack.js'
 
 /**
@@ -137,12 +145,12 @@ function sideDb(data: WavData): number {
   return rms <= 0 ? Number.NEGATIVE_INFINITY : 20 * Math.log10(rms)
 }
 
-/** One second of the mix with A3 held from the moment it starts. */
-async function heldTake(name: string) {
+/** One second (or `seconds`) of the mix with A3 held from the moment it starts. */
+async function heldTake(name: string, seconds = 1) {
   await probe.sync()
   const source = `inserts-${name}`
   const { path, analysis } = await session.record({
-    seconds: 1,
+    seconds,
     name,
     onStarted: () => {
       rack.noteOn(A3, 40, source)
@@ -164,6 +172,45 @@ async function throughInsert(patch: InsertPatch & { type: (typeof INSERT_TYPES)[
 
 const centroid = (take: Awaited<ReturnType<typeof heldTake>>) =>
   take.analysis.spectrum?.centroidHz ?? Number.NaN
+
+const BAND_FFT = 16384
+/** 4-term Blackman–Harris: its sidelobes (−92 dB) keep A3's partials out of a band 30 Hz away. */
+const BAND_WINDOW = Float64Array.from({ length: BAND_FFT }, (_, n) => {
+  const x = (2 * Math.PI * n) / (BAND_FFT - 1)
+  return 0.35875 - 0.48829 * Math.cos(x) + 0.14128 * Math.cos(2 * x) - 0.01168 * Math.cos(3 * x)
+})
+
+/**
+ * The mean power, in dB, within ±1.5 bins (±4.4 Hz at 48 kHz) of `hz`, over
+ * the take from `fromSec` to `toSec`: past a comb's build-up, before the
+ * release. Read as wet minus dry it is the insert's gain at `hz`.
+ */
+function bandDb(data: WavData, hz: number, fromSec: number, toSec: number): number {
+  const mono = mixdown(data)
+  const center = (hz * BAND_FFT) / data.sampleRate
+  const re = new Float64Array(BAND_FFT)
+  const im = new Float64Array(BAND_FFT)
+  let sum = 0
+  let frames = 0
+  const end = Math.min(mono.length, Math.round(toSec * data.sampleRate))
+  for (
+    let start = Math.round(fromSec * data.sampleRate);
+    start + BAND_FFT <= end;
+    start += BAND_FFT / 4
+  ) {
+    for (let i = 0; i < BAND_FFT; i++) {
+      re[i] = (mono[start + i] ?? 0) * (BAND_WINDOW[i] ?? 0)
+      im[i] = 0
+    }
+    fft(re, im)
+    for (let k = Math.ceil(center - 1.5); k <= Math.floor(center + 1.5); k++) {
+      sum += (re[k] ?? 0) ** 2 + (im[k] ?? 0) ** 2
+    }
+    frames++
+  }
+  if (frames === 0) throw new Error(`take too short for a ${BAND_FFT}-point band`)
+  return 10 * Math.log10(sum / frames)
+}
 
 describe('inserts on real SuperCollider (#90)', () => {
   it('every insert SynthDef compiles and installs at boot', () => {
@@ -289,6 +336,77 @@ describe('inserts on real SuperCollider (#90)', () => {
       expect(biased.analysis.silent).toBe(false)
     } finally {
       rack.setParams({ cutoff: 2000 })
+    }
+  })
+
+  it('resonator: noise through it rings at the root and at its set’s ratios, and the pick changes which (#175)', async () => {
+    // Mostly noise, no sub (its 330 Hz partial would sit beside the bands), the
+    // filter open. The root, 250 Hz, is off A3's series: the nearest partial
+    // (220 Hz) is 30 Hz away, past the window's main lobe.
+    rack.setParams({ noise: 1, sub: 0, cutoff: 8000 })
+    const ROOT = 250
+    // Long takes: a narrow band of noise is a noisy measure, ≈ 1 dB at 5 s.
+    const SECONDS = 5
+    // A 2 s decay builds up in ≈ 0.3 s; the release starts at the take's end.
+    const from = 0.5
+    const to = SECONDS - 0.1
+    const at = [1, 1.2, 1.25, 1.4, 1.5, 2, 2.25]
+    const ratiosOf = (word: (typeof RESONATOR_RATIOS)[number]) => RESONATOR_RATIOS.indexOf(word)
+    try {
+      const dry = await heldTake('resonator-dry', SECONDS)
+      // The dry is flat noise at every band (no partial of A3 within 30 Hz of
+      // one): one mean level is the reference, steadier than each band's own.
+      const dryDb = at.reduce((sum, r) => sum + bandDb(dry.wav, ROOT * r, from, to), 0) / at.length
+      const dryBands = at.map(
+        (r) => `${r}:${(bandDb(dry.wav, ROOT * r, from, to) - dryDb).toFixed(1)}`,
+      )
+      // The gain at root × ratio, in dB.
+      const gainOf = (take: Take) => (ratio: number) =>
+        bandDb(take.wav, ROOT * ratio, from, to) - dryDb
+
+      rack.setInsert(ENGINE, 0, {
+        type: 'resonator',
+        params: { rootHz: ROOT, decayMs: 2000, ratios: ratiosOf('octaves'), outDb: 0, mix: 0 },
+      })
+      await insertNodesSettled([insertDefName('resonator')])
+      // At mix 0 nothing rings: the gain is flat.
+      const flat = gainOf(await heldTake('resonator-mix0', SECONDS))
+      const takes: Record<string, (ratio: number) => number> = {}
+      rack.setInsert(ENGINE, 0, { params: { mix: 1 } })
+      for (const word of ['octaves', 'fifths', 'minor', 'major'] as const) {
+        rack.setInsert(ENGINE, 0, { params: { ratios: ratiosOf(word) } })
+        const take = await heldTake(`resonator-${word}`, SECONDS)
+        expect(take.analysis.silent, word).toBe(false)
+        expect(take.analysis.clipped, word).toBe(false)
+        takes[word] = gainOf(take)
+      }
+      const heardGains = [
+        `dry ${dryBands.join(' ')}`,
+        `mix 0 ${at.map((r) => `${r}:${flat(r).toFixed(1)}`).join(' ')}`,
+        ...Object.entries(takes).map(
+          ([word, gain]) => `${word} ${at.map((r) => `${r}:${gain(r).toFixed(1)}`).join(' ')}`,
+        ),
+      ].join(' | ')
+      const gain = (word: string) => takes[word] ?? (() => Number.NaN)
+
+      // At mix 0 the bands stay level: nothing rings.
+      for (const r of [1, 1.5, 2]) expect(Math.abs(flat(r) - flat(1.4)), heardGains).toBeLessThan(4)
+      // 1.4 × the root is off every set's combs: the reference each ring stands above.
+      // Every set rings at the root (and its comb at twice the root).
+      for (const word of Object.keys(takes)) {
+        expect(gain(word)(1) - gain(word)(1.4), `${word}: ${heardGains}`).toBeGreaterThan(10)
+        expect(gain(word)(2) - gain(word)(1.4), `${word}: ${heardGains}`).toBeGreaterThan(10)
+      }
+      // Each set rings at its own ratios, and not at another's.
+      expect(gain('octaves')(1.5) - gain('octaves')(1.4), heardGains).toBeLessThan(5)
+      expect(gain('fifths')(1.5) - gain('fifths')(1.4), heardGains).toBeGreaterThan(10)
+      expect(gain('fifths')(2.25) - gain('fifths')(1.4), heardGains).toBeGreaterThan(10)
+      expect(gain('minor')(1.2) - gain('minor')(1.25), heardGains).toBeGreaterThan(10)
+      expect(gain('minor')(1.5) - gain('minor')(1.4), heardGains).toBeGreaterThan(10)
+      expect(gain('major')(1.25) - gain('major')(1.2), heardGains).toBeGreaterThan(10)
+      expect(gain('major')(1.5) - gain('major')(1.4), heardGains).toBeGreaterThan(10)
+    } finally {
+      rack.setParams({ noise: 0, sub: 0.3, cutoff: 2000 })
     }
   })
 

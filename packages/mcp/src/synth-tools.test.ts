@@ -676,6 +676,30 @@ describe('synth_mix dry/wet and delta listen (#174)', () => {
   })
 })
 
+describe('synth_mix resonator (#175)', () => {
+  it('the tool text gives the resonator its root, decay and ratio sets by index, and synth_mod names the sets a pick', async () => {
+    const { tools } = await client.listTools()
+    const mix = tools.find((t) => t.name === 'synth_mix')?.description ?? ''
+    expect(mix).toMatch(
+      /resonator \(rootHz 40–2000, decayMs 50–4000, ratios 0 harmonic \/ 1 octaves \/ 2 fifths \/ 3 minor \/ 4 major, outDb -24–6, mix 0–1\)/,
+    )
+    const mod = JSON.stringify(tools.find((t) => t.name === 'synth_mod')?.inputSchema ?? {})
+    expect(mod).toMatch(/resonator’s ratios/)
+  })
+
+  it('puts a resonator in a slot, its ratio set rounded to a whole index', async () => {
+    const { payload, isError } = await call('synth_mix', {
+      action: 'set',
+      inserts: { fm: [{ slot: 2, type: 'resonator', params: { rootHz: 110, ratios: 2.6 } }] },
+    })
+    expect(isError).toBe(false)
+    expect(payload.inserts.fm[2]).toMatchObject({
+      type: 'resonator',
+      params: { rootHz: 110, ratios: 3, decayMs: 1000, mix: 1 },
+    })
+  })
+})
+
 describe('synth_mod (#95)', () => {
   const CUTOFF = { kind: 'param', engine: 'subtractive', param: 'cutoff' } as const
 

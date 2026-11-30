@@ -1,9 +1,9 @@
-import type { InsertType } from '../mix/inserts.js'
+import { type InsertType, RESONATOR_RATIO_SETS, RESONATOR_RATIOS } from '../mix/inserts.js'
 
 /**
- * The inserts' bodies (#90; the waveshaper #140), core UGens only. Each is an sclang function body
- * that reads `dry` (the engine bus, stereo) and the insert's own params as
- * controls of the same name, and returns only the fully wet stereo signal; the
+ * The inserts' bodies (#90; the waveshaper #140, the resonator #175), core
+ * UGens only. Each is an sclang function body that reads `dry` (the engine
+ * bus, stereo) and the insert's own params as controls of the same name, and returns only the fully wet stereo signal; the
  * shared wrapper (synthdefs.ts `insertSynthDefs`) blends it with `dry` by
  * `mix`, fades it by `bypass`, plays wet minus dry for `delta` (#174) and
  * writes it back with ReplaceOut. A body never reads `mix`, `delta`,
@@ -76,4 +76,23 @@ var curves = [
 ];
 var shaped = curves.flop.collect { |channel| Select.ar(curve, channel) };
 LPF.ar(LeakDC.ar(shaped), toneHz.lag(0.05).min(SampleRate.ir * 0.45)) * outDb.lag(0.05).dbamp`,
+
+  // The resonator (#175): four CombC on the root times the picked set (`ratios`,
+  // a pick, read unlagged). A root move glides the delays, so it never clicks.
+  // Each comb is scaled by sqrt(1 − g²), g its feedback for the decay, so
+  // noise keeps its power through it; a tone on a resonance is still lifted,
+  // ≈ 12 dB at the defaults and up to ≈ 50 dB on the highest comb at the
+  // longest decay, which the trim and the master limiter hold. The buffer,
+  // 30 ms, covers the lowest root (40 Hz) at ratio 1; no set goes below the
+  // root. Every comb also peaks at 0 Hz,
+  // all four in phase: the 20 Hz high-pass keeps an input's DC and the noise's
+  // drift from coming out tens of dB up (LeakDC's corner would dent a 40 Hz root).
+  resonator: `var sets = [
+  ${RESONATOR_RATIOS.map((word) => `[${RESONATOR_RATIO_SETS[word].join(', ')}]`).join(',\n  ')}
+];
+var decay = (decayMs * 0.001).lag(0.05);
+var times = (sets.flop.collect { |column| Select.kr(ratios, column) } * rootHz.lag(0.05))
+  .min(SampleRate.ir * 0.45).reciprocal;
+var combs = times.collect { |time| CombC.ar(dry, 0.03, time, decay) * (1 - (0.001 ** (2 * time / decay))).sqrt };
+HPF.ar(combs.sum, 20) * 0.5 * outDb.lag(0.05).dbamp`,
 }

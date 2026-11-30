@@ -149,6 +149,9 @@ describe('normalizeInsert', () => {
     expect(normalizeInsert({ type: 'shaper', params: { curve: 1.4 } })?.params.curve).toBe(1)
     expect(normalizeInsert({ type: 'shaper', params: { curve: 99 } })?.params.curve).toBe(4)
     expect(normalizeInsert({ type: 'shaper', params: { curve: 'fold' } })?.params.curve).toBe(0)
+    // The resonator's ratio sets (#175) are a pick like the curve.
+    expect(normalizeInsert({ type: 'resonator', params: { ratios: 2.4 } })?.params.ratios).toBe(2)
+    expect(normalizeInsert({ type: 'resonator', params: { ratios: 99 } })?.params.ratios).toBe(4)
   })
 
   it('an insert stored before every type had a mix (#174) loads at the mix it always sounded at, and is the same processing', () => {

@@ -6,7 +6,13 @@ import { INSERT_BODIES } from './defs/inserts.js'
 import { SUBTRACTIVE_BODY } from './defs/subtractive.js'
 import { MAX_UNISON, unisonPositions, unisonStack } from './defs/unison.js'
 import { WAVETABLE_BODY } from './defs/wavetable.js'
-import { INSERT_TYPES, insertDefName, insertParamSpecs } from './mix/inserts.js'
+import {
+  INSERT_TYPES,
+  insertDefName,
+  insertParamSpecs,
+  RESONATOR_RATIO_SETS,
+  RESONATOR_RATIOS,
+} from './mix/inserts.js'
 import { LFO_SHAPES } from './mix/modulation.js'
 import {
   buildInstallCode,
@@ -391,6 +397,23 @@ describe('insert SynthDefs (#90)', () => {
     for (const type of INSERT_TYPES) {
       expect(INSERT_BODIES[type], type).not.toMatch(/\b(mix|delta|bypass|bus)\b/)
     }
+  })
+
+  it('the resonator: four stereo combs on the root times the picked set, their delays within the buffer, their corners clipped (#175)', () => {
+    const body = INSERT_BODIES.resonator
+    // One CombC per comb, collected: each takes the whole stereo dry, never a channel of it.
+    expect(body).toMatch(/\.collect \{ \|time\| CombC\.ar\(dry, 0\.03, time, decay\)/)
+    // The longest delay is one period of the lowest root at the lowest ratio (1): 25 ms.
+    const root = insertParamSpecs('resonator').find((spec) => spec.id === 'rootHz')
+    expect(1 / (root?.min ?? 0)).toBeLessThanOrEqual(0.03)
+    for (const word of RESONATOR_RATIOS)
+      expect(body).toContain(`[${RESONATOR_RATIO_SETS[word].join(', ')}]`)
+    expect(body).toContain('Select.kr(ratios, column)')
+    expect(body).not.toContain('ratios.lag')
+    expect(body).toContain('rootHz.lag(0.05)')
+    expect(body).toContain('.min(SampleRate.ir * 0.45)')
+    // The combs' shared 0 Hz peak is filtered out.
+    expect(body).toContain('HPF.ar(combs.sum, 20)')
   })
 
   it('install code builds every insert alongside the engines, each in its own try', () => {

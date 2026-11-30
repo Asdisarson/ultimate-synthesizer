@@ -598,6 +598,20 @@ async function mixWithScOff() {
     JSON.stringify(set.inserts?.fm?.map((slot) => slot?.params?.mix)),
   )
 
+  // The resonator (#175): a fixed root, and its ratio sets a pick, stored as a whole index.
+  const resonator = await call('synth_mix', {
+    action: 'set',
+    inserts: { fm: [{ slot: 3, type: 'resonator', params: { rootHz: 110, ratios: 2.6 } }] },
+  })
+  check(
+    'synth_mix puts a resonator in a slot: its root as set, its ratio set rounded to a whole index, its mix at 1',
+    resonator.inserts?.fm?.[3]?.type === 'resonator' &&
+      resonator.inserts.fm[3].params?.rootHz === 110 &&
+      resonator.inserts.fm[3].params.ratios === 3 &&
+      resonator.inserts.fm[3].params.mix === 1,
+    resonator.error ?? JSON.stringify(resonator.inserts?.fm?.[3]),
+  )
+
   // Delta listen needs SC: refused whole with SC off, the strip beside it unmoved (#174).
   const delta = await call('synth_mix', {
     action: 'set',
@@ -634,6 +648,7 @@ async function mixWithScOff() {
         { slot: 0, clear: true },
         { slot: 1, clear: true },
         { slot: 2, clear: true },
+        { slot: 3, clear: true },
       ],
     },
     returns: { delay: { division: '1/8' } },

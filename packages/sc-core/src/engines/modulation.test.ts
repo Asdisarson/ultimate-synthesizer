@@ -189,6 +189,27 @@ describe('Modulation nodes (#92)', () => {
     }
   })
 
+  it('refuses the resonator’s ratio sets, a pick, but takes its root (#175)', () => {
+    fmSlot1 = 'resonator'
+    try {
+      const { mod } = modulation()
+      mod.spawnAll()
+      const onto = (param: string) =>
+        ({
+          source: { kind: 'lfo', index: 0 },
+          target: { kind: 'insert', engine: 'fm', slot: 1, param },
+          depth: 1,
+        }) as const
+      expect(() => mod.assertAssignable(onto('ratios'))).toThrow(/pick/)
+      expect(() => mod.assign(onto('ratios'))).toThrow(/pick/)
+      expect(mod.state().assignments).toEqual([])
+      mod.assign(onto('rootHz'))
+      expect(mod.state().assignments).toHaveLength(1)
+    } finally {
+      fmSlot1 = 'drive'
+    }
+  })
+
   it('a second assignment on the same target replaces the first, on the same bus, never unmapping it', () => {
     const { mod, port } = modulation()
     mod.spawnAll()

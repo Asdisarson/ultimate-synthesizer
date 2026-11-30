@@ -8,7 +8,11 @@ import {
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { insertParams, SHAPER_CURVE_LABELS } from '../../lib/mixer-params.js'
+import {
+  insertParams,
+  RESONATOR_RATIO_LABELS,
+  SHAPER_CURVE_LABELS,
+} from '../../lib/mixer-params.js'
 import { mirror } from '../../state/app-stores.js'
 import { INITIAL_INSTRUMENT_STATE } from '../../state/instrument.js'
 import { InsertEditor } from './InsertEditor.js'
@@ -174,6 +178,27 @@ describe('InsertEditor', () => {
     })
     expect(sent()).toEqual([
       ['sc:mix', { action: 'set', inserts: { fm: [{ slot: 2, params: { curve: 3 } }] } }],
+    ])
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('the resonator’s ratio sets are a select among its knobs: a pick sends the index and lets go of focus (#175)', () => {
+    render(0, insert('resonator'))
+    // Root, decay, output and the mix.
+    expect(host.querySelectorAll('.insert-knobs .param').length).toBe(4)
+    const ratios = host.querySelector('.insert-pick select') as HTMLSelectElement
+    expect(ratios.getAttribute('aria-label')).toBe('Ratios')
+    expect([...ratios.options].map((option) => option.textContent)).toEqual([
+      ...RESONATOR_RATIO_LABELS,
+    ])
+    ratios.focus()
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set
+    act(() => {
+      setter?.call(ratios, '2')
+      ratios.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(sent()).toEqual([
+      ['sc:mix', { action: 'set', inserts: { fm: [{ slot: 0, params: { ratios: 2 } }] } }],
     ])
     expect(document.activeElement).toBe(document.body)
   })

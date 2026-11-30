@@ -464,6 +464,43 @@ export async function driveMixerOff(app, client) {
         eqView.overflowX === 0,
       JSON.stringify({ eqIn, eqView }),
     )
+    // The resonator (#175): its ratio sets are a select among its knobs; a pick
+    // reaches main as a whole index and lets go of focus.
+    await pickWithMouse(app, `${EDITOR}?.querySelector('select')`, 'resonator')
+    const resonatorIn = await until(async () => (await mix()).inserts.fm[0]?.type === 'resonator')
+    const RATIOS = `document.querySelector('.insert-editor .insert-pick select')`
+    const ratiosShown = await waitFor(
+      app,
+      `(() => {
+        const select = ${RATIOS}
+        if (!select) return null
+        return {
+          chip: ${CHIP('fm', 0)}?.textContent.trim() ?? null,
+          options: [...select.options].map((option) => option.textContent),
+          // The pick carries data-param too: count the knobs alone.
+          knobs: document.querySelectorAll('.insert-editor .insert-knobs .param').length,
+        }
+      })()`,
+    )
+    await pickWithMouse(app, RATIOS, '2')
+    const ratiosPicked = await until(async () => (await mix()).inserts.fm[0]?.params.ratios === 2)
+    const ratiosAfter = await app.eval(`(() => ({
+      focus: document.activeElement?.tagName ?? null,
+      ...${PANEL_FIT},
+    }))()`)
+    check(
+      'a resonator in the slot editor: its ratio sets a select (Harmonic to Major), a pick sends Fifths to main and lets go of focus, the panel unscrolled',
+      resonatorIn &&
+        ratiosShown?.chip === 'Reson' &&
+        JSON.stringify(ratiosShown.options) ===
+          JSON.stringify(['Harmonic', 'Octaves', 'Fifths', 'Minor', 'Major']) &&
+        ratiosShown.knobs === 4 &&
+        ratiosPicked &&
+        ratiosAfter?.focus !== 'SELECT' &&
+        ratiosAfter.overflow === 0 &&
+        ratiosAfter.overflowX === 0,
+      JSON.stringify({ resonatorIn, ratiosShown, ratiosPicked, ratiosAfter }),
+    )
     await click(app, EDITOR_BUTTON('Clear'))
     await until(async () => (await mix()).inserts.fm[0] === null)
     await app.key('Escape', 'press')

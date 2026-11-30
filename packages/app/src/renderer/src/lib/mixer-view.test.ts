@@ -126,6 +126,15 @@ describe('mixer view targets and assignments', () => {
     expect(params).toEqual(['driveDb', 'bias', 'toneHz', 'outDb', 'mix'])
   })
 
+  it('offers the resonator’s root, decay and trim but never its ratio sets (#175)', () => {
+    const state = defaultMixState()
+    const fm = [...state.inserts.fm]
+    fm[0] = { type: 'resonator', bypass: false, params: defaultInsertParams('resonator') }
+    const choices = targetChoices({ ...state, inserts: { ...state.inserts, fm } })
+    const params = choices.flatMap((c) => (c.target.kind === 'insert' ? [c.target.param] : []))
+    expect(params).toEqual(['rootHz', 'decayMs', 'outDb', 'mix'])
+  })
+
   it('finds the assignment by target, not by id, and nothing for an unassigned target', () => {
     expect(assignmentOn(mod, { ...onIndex })).toBe(a1)
     expect(assignmentOn(mod, onRate)).toBe(a2)

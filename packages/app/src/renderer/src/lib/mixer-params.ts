@@ -81,6 +81,7 @@ export const INSERT_LABELS: Readonly<Record<InsertType, string>> = {
   tape: 'Tape',
   gate: 'Gate',
   shaper: 'Waveshaper',
+  resonator: 'Resonator',
 }
 
 /** The chip's word: short enough for four in a row. */
@@ -95,10 +96,14 @@ export const INSERT_SHORT: Readonly<Record<InsertType, string>> = {
   tape: 'Tape',
   gate: 'Gate',
   shaper: 'Shaper',
+  resonator: 'Reson',
 }
 
 /** The waveshaper's curves as the editor words them, in sc-core's `SHAPER_CURVES` order. */
 export const SHAPER_CURVE_LABELS = ['Fold', 'Rectify', 'Tube', 'Chebyshev', 'Hard clip'] as const
+
+/** The resonator's ratio sets as the editor words them, in sc-core's `RESONATOR_RATIOS` order. */
+export const RESONATOR_RATIO_LABELS = ['Harmonic', 'Octaves', 'Fifths', 'Minor', 'Major'] as const
 
 const hz = (label: string): Info => ({ label, unit: 'Hz', curve: 'exp' })
 const db = (label: string): Info => ({ label, unit: 'dB' })
@@ -155,6 +160,12 @@ export const INSERT_PARAM_INFO: Readonly<Record<InsertType, Readonly<Record<stri
     curve: { label: 'Curve', unit: '', kind: 'choice', choices: SHAPER_CURVE_LABELS },
     bias: { label: 'Bias', unit: '' },
     toneHz: hz('Tone'),
+    outDb: db('Output'),
+  },
+  resonator: {
+    rootHz: hz('Root'),
+    decayMs: ms('Decay'),
+    ratios: { label: 'Ratios', unit: '', kind: 'choice', choices: RESONATOR_RATIO_LABELS },
     outDb: db('Output'),
   },
 }

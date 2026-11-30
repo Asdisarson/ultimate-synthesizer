@@ -6,11 +6,13 @@ import {
   insertDefName,
   insertParamSpecs,
   newInsert,
+  RESONATOR_RATIO_SETS,
+  RESONATOR_RATIOS,
   SHAPER_CURVES,
 } from './inserts.js'
 
 describe('insert catalog (#90)', () => {
-  it('has the nine inserts of 75.2 and the waveshaper (#140), each with its own def', () => {
+  it('has the nine inserts of 75.2, the waveshaper (#140) and the resonator (#175), each with its own def', () => {
     expect(INSERT_TYPES).toEqual([
       'drive',
       'eq',
@@ -22,8 +24,9 @@ describe('insert catalog (#90)', () => {
       'tape',
       'gate',
       'shaper',
+      'resonator',
     ])
-    expect(new Set(INSERT_TYPES.map(insertDefName)).size).toBe(10)
+    expect(new Set(INSERT_TYPES.map(insertDefName)).size).toBe(11)
     expect(insertDefName('drive')).toBe('usyn-insert-drive')
   })
 
@@ -61,6 +64,7 @@ describe('insert catalog (#90)', () => {
       tape: 1,
       gate: 1,
       shaper: 1,
+      resonator: 1,
     })
     // The same array each call: the specs are built once.
     expect(insertParamSpecs('drive')).toBe(insertParamSpecs('drive'))
@@ -124,12 +128,36 @@ describe('insert patches (#90)', () => {
         .filter((spec) => spec.choices)
         .map((spec) => `${type}.${spec.id}`),
     )
-    expect(picks).toEqual(['shaper.curve'])
+    expect(picks).toEqual(['shaper.curve', 'resonator.ratios'])
     expect(applyInsertPatch(newInsert('shaper'), { params: { curve: 2.6 } }).params.curve).toBe(3)
     expect(() => applyInsertPatch(newInsert('shaper'), { params: { curve: 5 } })).toThrow(
       RangeError,
     )
     // A knob keeps its fraction.
     expect(applyInsertPatch(newInsert('shaper'), { params: { bias: 0.25 } }).params.bias).toBe(0.25)
+  })
+
+  it('the resonator: a fixed root in Hz, a decay, and its ratio sets as a pick (#175)', () => {
+    const specs = insertParamSpecs('resonator')
+    expect(specs.map((spec) => spec.id)).toEqual(['rootHz', 'decayMs', 'ratios', 'outDb', 'mix'])
+    expect(specs.find((spec) => spec.id === 'rootHz')).toMatchObject({ min: 40, max: 2000 })
+    const ratios = specs.find((spec) => spec.id === 'ratios')
+    expect(ratios).toMatchObject({ min: 0, max: RESONATOR_RATIOS.length - 1, default: 0 })
+    expect(ratios?.choices).toEqual(RESONATOR_RATIOS)
+    expect(RESONATOR_RATIOS).toEqual(['harmonic', 'octaves', 'fifths', 'minor', 'major'])
+    // Four combs per set, the root first; none below the root, so the def's
+    // longest delay is one period of the lowest root.
+    for (const word of RESONATOR_RATIOS) {
+      const set = RESONATOR_RATIO_SETS[word]
+      expect(set, word).toHaveLength(4)
+      expect(set[0], word).toBe(1)
+      for (const ratio of set) expect(ratio, word).toBeGreaterThanOrEqual(1)
+    }
+    expect(
+      applyInsertPatch(newInsert('resonator'), { params: { ratios: 2.6 } }).params.ratios,
+    ).toBe(3)
+    expect(() => applyInsertPatch(newInsert('resonator'), { params: { rootHz: 20 } })).toThrow(
+      RangeError,
+    )
   })
 })

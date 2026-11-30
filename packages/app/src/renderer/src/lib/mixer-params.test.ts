@@ -5,6 +5,7 @@ import {
   LFO_RATE_MIN_HZ,
   MASTER_RANGES,
   type MasterSection,
+  RESONATOR_RATIOS,
   SHAPER_CURVES,
   STRIP_LEVEL_MAX_DB,
   STRIP_LEVEL_MIN_DB,
@@ -24,6 +25,7 @@ import {
   MASTER_EQ_FIELDS,
   macroParam,
   masterParam,
+  RESONATOR_RATIO_LABELS,
   SHAPER_CURVE_LABELS,
   stripParam,
   WRAPPER_PARAM_INFO,
@@ -69,6 +71,10 @@ describe('mixer params', () => {
     expect(SHAPER_CURVE_LABELS.map((label) => label.toLowerCase().split(' ').at(-1))).toEqual([
       ...SHAPER_CURVES,
     ])
+    expect(RESONATOR_RATIO_LABELS.map((label) => label.toLowerCase())).toEqual([
+      ...RESONATOR_RATIOS,
+    ])
+    expect(insertParam('resonator', 'ratios')?.def.choices).toEqual(RESONATOR_RATIO_LABELS)
   })
 
   it('keeps the spec order and range of an insert, scaled back by the knob factor', () => {
@@ -122,6 +128,13 @@ describe('mixer params', () => {
       expect(toNorm(def, def.min), def.id).toBe(0)
       expect(toNorm(def, def.max), def.id).toBe(1)
     }
+  })
+
+  it('the resonator’s root is in Hz on an exp curve, its decay a time in seconds (#175)', () => {
+    expect(insertParam('resonator', 'rootHz')?.def).toMatchObject({ unit: 'Hz', curve: 'exp' })
+    const decay = insertParam('resonator', 'decayMs')
+    expect(decay?.scale).toBe(1000)
+    expect(decay?.def).toMatchObject({ unit: 's', curve: 'exp' })
   })
 
   it('makes bitcrusher bits an integer knob with step 1', () => {
