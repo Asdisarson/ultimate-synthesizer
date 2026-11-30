@@ -47,10 +47,10 @@ const tab = (id: string) => host.querySelector(`.mixer-tabs [data-tab="${id}"]`)
 const editors = () => host.querySelectorAll('.insert-editor')
 
 describe('MixerView', () => {
-  it('opens on the Mix tab: seven strips in rail order, three returns, one master, the macro bank', () => {
+  it('opens on the Mix tab: a strip per engine in rail order, three returns, one master, the macro bank', () => {
     expect(mixer().dataset.tab).toBe('mix')
     expect(strips().map((row) => row.dataset.engine)).toEqual(ENGINES.map((engine) => engine.id))
-    expect(strips()).toHaveLength(7)
+    expect(strips()).toHaveLength(ENGINES.length)
     expect(
       [...host.querySelectorAll<HTMLElement>('.mixer-return')].map((row) => row.dataset.return),
     ).toEqual(['reverb', 'delay', 'drive'])
@@ -83,7 +83,7 @@ describe('MixerView', () => {
     expect(host.querySelectorAll('.macro-bank .param')).toHaveLength(8)
     act(() => tab('mix').click())
     expect(mixer().dataset.tab).toBe('mix')
-    expect(strips()).toHaveLength(7)
+    expect(strips()).toHaveLength(ENGINES.length)
   })
 
   it('the Buses tab (#190): a row of four slots for each return and the master; a pick puts an insert on the master through the mix request', () => {

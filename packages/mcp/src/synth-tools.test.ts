@@ -149,7 +149,7 @@ describe('the tool list', () => {
 })
 
 describe('synth_list_engines', () => {
-  it('describes all seven engines with current values, and never boots', async () => {
+  it('describes every engine with current values, and never boots', async () => {
     rack.setParams({ index: 7 }, 'fm')
     const { payload } = await call('synth_list_engines')
     expect(payload.activeEngine).toBe('subtractive')
@@ -161,6 +161,7 @@ describe('synth_list_engines', () => {
       'sampler',
       'granular',
       'physical',
+      'vowel',
     ])
     const fm = payload.engines[1]
     expect(fm.active).toBe(false)

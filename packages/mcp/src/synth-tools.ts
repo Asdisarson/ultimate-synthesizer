@@ -161,7 +161,7 @@ export function describeEngine(def: EngineDef, state: RackSnapshot) {
   }
 }
 
-/** The engine's state after a command: compact — one engine, not all seven. */
+/** The engine's state after a command: compact — one engine, not every one. */
 function engineState(state: RackSnapshot, engine: EngineId) {
   return {
     activeEngine: state.activeEngine,
@@ -219,6 +219,10 @@ function presetsCommand(
 ): EngineCommandInput {
   if (action === 'list' || action === 'init') return { op: 'presets', action, engine }
   if (name === undefined) throw new Error(`presets ${action} needs a name`)
+  // One return per action: TypeScript stops matching a union-typed `action`
+  // against the command's variants once actions × engines passes 25 (#193).
+  if (action === 'load') return { op: 'presets', action, engine, name }
+  if (action === 'save') return { op: 'presets', action, engine, name }
   return { op: 'presets', action, engine, name }
 }
 
@@ -544,7 +548,7 @@ export function registerSynthTools(server: McpServer, manager: BackendManager): 
     {
       title: 'List synth engines',
       description:
-        "The instrument's seven synthesis engines (subtractive, fm, wavetable, additive, sampler, granular, physical): each one's params with ranges, units and current values, its factory and user presets, whether it is active and playable now. One engine is active at a time. Never boots SC.",
+        "The instrument's synthesis engines (subtractive, fm, wavetable, additive, sampler, granular, physical, vowel): each one's params with ranges, units and current values, its factory and user presets, whether it is active and playable now. One engine is active at a time. Never boots SC.",
       inputSchema: z.strictObject({}),
     },
     async () => {

@@ -302,7 +302,10 @@
   flex: 1 1 auto;
   flex-direction: column;
   min-height: 0;
-  overflow: auto;
+  /* Seven rows fit at 1280×800; past the seventh engine the list scrolls and
+     the returns, the master and the bank stay put (the user's pick, #193). */
+  overflow: hidden auto;
+  overscroll-behavior: contain;
 }
 
 .mixer-fixed {

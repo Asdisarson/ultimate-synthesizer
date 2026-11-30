@@ -13,6 +13,7 @@ export const ENGINE_DESCRIPTIONS: Readonly<Record<EngineId, string>> = {
   sampler: 'Plays a sample across the keyboard, tuned from its root note.',
   granular: 'Clouds of short grains read from a sample.',
   physical: 'Plucked strings, struck bars and blown tubes.',
+  vowel: 'Three formant peaks on one pitch, morphing through a, e, i, o, u.',
 }
 
 const OCTAVES_TO_NORM = (engine: EngineDef, octaves: number) => {
@@ -35,6 +36,7 @@ export function macroReach(engine: EngineDef, value: number): [number, number] {
     wavetable: 0.5,
     granular: 0.5,
     physical: 0.5,
+    vowel: 2 / (param.max - param.min),
     additive: -from, // tilt × (1 − mod): the wheel flattens the tilt to zero
   }
   return [from, Math.min(1, Math.max(0, from + span[engine.id]))]

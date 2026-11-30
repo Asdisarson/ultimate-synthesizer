@@ -27,6 +27,7 @@ export const ENGINE_IDS = [
   'sampler',
   'granular',
   'physical',
+  'vowel',
 ] as const
 export type EngineId = (typeof ENGINE_IDS)[number]
 
@@ -253,7 +254,7 @@ const level = (): ParamDef =>
   param('level', 'Level', 'amp', { min: -60, max: 6, default: 0, step: 0.1, unit: 'dB' })
 
 /**
- * The seven engines, in engine-rail order. Param sets, voice caps and macro
+ * The engines, in engine-rail order: the first seven, then the engine pack's (#193). Param sets, voice caps and macro
  * targets follow the "Engine designs" table of the design grill (#2); each
  * engine ships exactly three factory presets.
  */
@@ -743,6 +744,83 @@ export const ENGINES: readonly EngineDef[] = [
           sustain: 0.9,
           release: 0.25,
         },
+      },
+    ],
+  },
+  {
+    id: 'vowel',
+    label: 'Vowel',
+    synthDef: 'usyn-vowel',
+    voiceCap: 16,
+    macro: { target: 'vowel', label: 'Vowel +2' },
+    needs: [],
+    bendRange: 2,
+    params: [
+      // 0 a, 1 e, 2 i, 3 o, 4 u: the knob morphs between neighbours.
+      param('vowel', 'Vowel', 'source', { min: 0, max: 4, default: 0, step: 0.01 }),
+      param('size', 'Size', 'source', { min: -12, max: 12, default: 0, step: 0.01, unit: 'st' }),
+      param('width', 'Width', 'tone', {
+        min: 0.5,
+        max: 4,
+        default: 1,
+        step: 0.01,
+        curve: 'exp',
+        unit: 'x',
+      }),
+      amount('bright', 'Bright', 'tone', 0.7),
+      param('vibrato', 'Vibrato', 'motion', {
+        min: 0,
+        max: 100,
+        default: 12,
+        step: 0.1,
+        unit: 'ct',
+      }),
+      param('vibRate', 'Vib Rate', 'motion', {
+        min: 0.5,
+        max: 12,
+        default: 5.2,
+        step: 0.01,
+        curve: 'exp',
+        unit: 'Hz',
+      }),
+      ...envelope({ attack: 0.06, decay: 0.4, sustain: 0.85, release: 0.35 }),
+      level(),
+    ],
+    presets: [
+      {
+        name: 'Choir Ah',
+        params: { vowel: 0, bright: 0.6, vibrato: 16, attack: 0.25, sustain: 0.9, release: 0.9 },
+        effects: { sends: { reverb: 0.45 } },
+      },
+      {
+        name: 'Ooh Pad',
+        params: {
+          vowel: 3.6,
+          size: -2,
+          width: 1.6,
+          bright: 0.45,
+          vibrato: 8,
+          vibRate: 4.4,
+          attack: 0.6,
+          release: 1.4,
+        },
+        effects: { sends: { reverb: 0.5, delay: 0.15 } },
+      },
+      {
+        name: 'Vox Lead',
+        params: {
+          vowel: 1.4,
+          size: 3,
+          width: 0.8,
+          bright: 0.9,
+          vibrato: 22,
+          vibRate: 5.8,
+          attack: 0.01,
+          decay: 0.3,
+          sustain: 0.75,
+          release: 0.2,
+        },
+        effects: { sends: { delay: 0.25 } },
       },
     ],
   },

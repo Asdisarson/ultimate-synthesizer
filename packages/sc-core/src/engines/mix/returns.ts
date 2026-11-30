@@ -21,7 +21,7 @@ export const DELAY_RETURN = 1
 export const DRIVE_RETURN = 2
 
 /**
- * The returns' meter ids (#96): after the seven engine strips' (an engine's is
+ * The returns' meter ids (#96): after the engine strips' (an engine's is
  * its rail index), so `MeterFrame.strips` lists the strips, then the reverb,
  * the delay and the drive.
  */

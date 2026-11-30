@@ -79,6 +79,13 @@ Where things are:
   frees every block it holds. README, Architecture notes.
 - **Engine nodes go in the constant groups of `server/layout.ts`** (ENGINES 999_990_000, one
   child per engine), with ids from `allocators.ts`. Voice ids are never reused.
+- **An engine past the seventh takes its group and strip ids from the later blocks** (#193,
+  `LATER_ENGINE_GROUPS` 999_990_020 and `LATER_STRIP_NODES` 999_990_040 in `server/layout.ts`,
+  twenty each): the first seven's runs (001…007, 010…016) are packed against STRIPS, RETURNS
+  and the insert groups, and never move. Buses, meter ids and the returns' buses derive from
+  `ENGINE_IDS.length`; a new engine needs a row in `engine-copy.ts`, a glyph in `icons.tsx`
+  and a signature in `scripts/e2e-smoke.mjs`. The mixer's strip list scrolls past seven rows
+  at 1280×800 (the user's pick): the returns, the master and the bank stay fixed.
 - **A voice writes its engine's private bus, never bus 0** (#87). The rack sets `out` last in
   `#spawnParams` and never retunes it. Each engine's node in STRIPS 999_990_008 (right after
   ENGINES, ids 999_990_010…016, built by `~usynSpawnTree`) is its channel strip `usyn-strip`

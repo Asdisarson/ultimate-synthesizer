@@ -25,6 +25,7 @@ import { delayDef, driveDef, duckDetectorDef, reverbDef } from './defs/returns.j
 import { SAMPLER_BODY } from './defs/sampler.js'
 import { subtractiveBody } from './defs/subtractive.js'
 import { MAX_UNISON } from './defs/unison.js'
+import { VOWEL_BODY } from './defs/vowel.js'
 import { wavetableBody } from './defs/wavetable.js'
 import { INSERT_TYPES, type InsertType, insertDefName, insertParamSpecs } from './mix/inserts.js'
 import {
@@ -99,6 +100,7 @@ const BODIES: Readonly<Record<string, string>> = {
   'usyn-phys-string': STRING_BODY,
   'usyn-phys-bar': BAR_BODY,
   'usyn-phys-tube': TUBE_BODY,
+  'usyn-vowel': VOWEL_BODY,
 }
 
 /** Default values of the reserved controls the rack sets on every voice. */

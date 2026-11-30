@@ -204,7 +204,8 @@ describe('buildBootstrap', () => {
     const layout = { numOut: 2, numIn: BOOT_INPUT_CHANNELS }
     const reverb = returnBusFor(layout, ENGINE_IDS.length, 0)
     const delay = returnBusFor(layout, ENGINE_IDS.length, 1)
-    expect(reverb).toBe(271)
+    // Node's audio buses start at 257 (2 out, 2 in, sclang's share), two per engine.
+    expect(reverb).toBe(257 + ENGINE_IDS.length * 2)
     expect(def).toContain(`Out.ar(${reverb}, sig * sendReverb.lag(0.02));`)
     expect(def).toContain(`Out.ar(${delay}, sig * sendDelay.lag(0.02));`)
     expect(def.indexOf('sendReverb.lag')).toBeLessThan(def.indexOf('Out.ar(0, sig)'))

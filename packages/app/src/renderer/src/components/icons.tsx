@@ -63,6 +63,12 @@ const ENGINE_GLYPHS: Record<EngineId, ReactNode> = {
       <path d="M2 13 H4 M16 13 H18" />
     </>
   ),
+  // An open mouth: three formant peaks over one line.
+  vowel: (
+    <>
+      <path d="M2 15.5 Q4 15.5 5 9 Q6 15.5 8.5 15.5 Q10 15.5 11 5 Q12 15.5 13.5 15.5 Q14.5 15.5 15.5 11 Q16.5 15.5 18 15.5" />
+    </>
+  ),
 }
 
 export function EngineGlyph({ engine }: { engine: EngineId }) {

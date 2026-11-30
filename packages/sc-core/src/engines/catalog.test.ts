@@ -369,7 +369,7 @@ describe('ENGINES', () => {
     expect(catalogIssues(ENGINES)).toEqual([])
   })
 
-  it('lists the seven engines in rail order', () => {
+  it('lists the engines in rail order: the first seven, then the engine pack’s (#193)', () => {
     expect(ENGINES.map((engine) => engine.id)).toEqual([
       'subtractive',
       'fm',
@@ -378,6 +378,7 @@ describe('ENGINES', () => {
       'sampler',
       'granular',
       'physical',
+      'vowel',
     ])
   })
 
@@ -404,6 +405,7 @@ describe('ENGINES', () => {
       granular: ['density', 'size', 'position', 'spray', 'scan', 'pitchJitter', 'spread', 'root'],
       // The table's resonator `decay` would collide with the ADSR `decay` control.
       physical: ['model', 'brightness', 'decayTime', 'damping', 'material', 'breath', 'noise'],
+      vowel: ['vowel', 'size', 'width', 'bright', 'vibrato', 'vibRate'],
     }
     for (const [id, designParams] of Object.entries(expected)) {
       const ids = getEngine(id as EngineId).params.map((p) => p.id)
@@ -411,7 +413,7 @@ describe('ENGINES', () => {
     }
   })
 
-  it('ships the 21 factory presets named in the design', () => {
+  it('ships three factory presets per engine, by name', () => {
     const names = Object.fromEntries(ENGINES.map((e) => [e.id, e.presets.map((p) => p.name)]))
     expect(names).toEqual({
       subtractive: ['Warm Pad', 'Acid Bass', 'Bright Lead'],
@@ -421,6 +423,7 @@ describe('ENGINES', () => {
       sampler: ['Tape Voice', 'Looped Texture', 'Low Drone'],
       granular: ['Cloud', 'Frozen', 'Stutter'],
       physical: ['Nylon Pluck', 'Marimba', 'Breathy Flute'],
+      vowel: ['Choir Ah', 'Ooh Pad', 'Vox Lead'],
     })
   })
 
@@ -441,6 +444,7 @@ describe('ENGINES', () => {
       sampler: 'cutoff',
       granular: 'spray',
       physical: 'brightness',
+      vowel: 'vowel',
     })
   })
 
@@ -454,6 +458,7 @@ describe('ENGINES', () => {
       sampler: 16,
       granular: 8,
       physical: 16,
+      vowel: 16,
     })
   })
 
@@ -467,6 +472,7 @@ describe('ENGINES', () => {
       sampler: ['sample'],
       granular: ['sample'],
       physical: [],
+      vowel: [],
     })
   })
 })
@@ -648,7 +654,7 @@ describe('factory performance blocks (50.4)', () => {
     })
   })
 
-  it('the other 17 factory presets play the defaults, and every block passes the full schema', () => {
+  it('the other factory presets play the defaults, and every block passes the full schema', () => {
     const special = new Set(['Acid Bass', 'Digital Pluck', 'Shimmer Choir', 'Stutter'])
     let others = 0
     for (const engine of ENGINES) {
@@ -660,6 +666,6 @@ describe('factory performance blocks (50.4)', () => {
         expect(performance, `${engine.id}/${preset.name}`).toEqual(DEFAULT_PERFORMANCE)
       }
     }
-    expect(others).toBe(17)
+    expect(others).toBe(ENGINES.length * 3 - special.size)
   })
 })

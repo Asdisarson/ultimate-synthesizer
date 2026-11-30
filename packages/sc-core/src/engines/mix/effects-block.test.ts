@@ -275,6 +275,9 @@ describe('the factory presets’ effects blocks', () => {
       'wavetable/Morph Pad',
       'additive/Shimmer Choir',
       'physical/Nylon Pluck',
+      'vowel/Choir Ah',
+      'vowel/Ooh Pad',
+      'vowel/Vox Lead',
     ])
   })
 

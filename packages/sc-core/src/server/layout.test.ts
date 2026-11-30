@@ -6,6 +6,8 @@ import {
   engineGroupId,
   engineGroupIds,
   INSERT_SLOTS,
+  LATER_ENGINE_GROUPS,
+  LATER_STRIP_NODES,
   MASTER_INSERTS_GROUP,
   MODULATION_GROUP,
   RETURN_INSERTS_GROUP,
@@ -22,9 +24,15 @@ describe('node tree layout', () => {
   })
 
   it('gives each engine its own child group, in engine-rail order', () => {
-    expect(ENGINE_IDS.map(engineGroupId)).toEqual([
+    // The first seven keep the ids they always had; an engine past them takes
+    // its ids from a block of its own (#193).
+    expect(ENGINE_IDS.slice(0, 7).map(engineGroupId)).toEqual([
       999_990_001, 999_990_002, 999_990_003, 999_990_004, 999_990_005, 999_990_006, 999_990_007,
     ])
+    expect(ENGINE_IDS.slice(7).map(engineGroupId)).toEqual(
+      ENGINE_IDS.slice(7).map((_, i) => LATER_ENGINE_GROUPS + i),
+    )
+    expect(LATER_ENGINE_GROUPS).toBe(999_990_020)
     expect(engineGroupIds()).toEqual(ENGINE_IDS.map(engineGroupId))
   })
 
@@ -37,9 +45,13 @@ describe('node tree layout', () => {
   it('gives the channel strips their own group after the engines, one node per engine (#87), and the returns theirs (#91)', () => {
     expect(STRIPS_GROUP).toBe(999_990_008)
     expect(RETURNS_GROUP).toBe(999_990_009)
-    expect(ENGINE_IDS.map(stripNodeId)).toEqual([
+    expect(ENGINE_IDS.slice(0, 7).map(stripNodeId)).toEqual([
       999_990_010, 999_990_011, 999_990_012, 999_990_013, 999_990_014, 999_990_015, 999_990_016,
     ])
+    expect(ENGINE_IDS.slice(7).map(stripNodeId)).toEqual(
+      ENGINE_IDS.slice(7).map((_, i) => LATER_STRIP_NODES + i),
+    )
+    expect(LATER_STRIP_NODES).toBe(999_990_040)
     expect(stripNodeIds()).toEqual(ENGINE_IDS.map(stripNodeId))
   })
 
@@ -51,6 +63,8 @@ describe('node tree layout', () => {
       STRIPS_GROUP,
       RETURNS_GROUP,
       ...stripNodeIds(),
+      RETURN_INSERTS_GROUP,
+      MASTER_INSERTS_GROUP,
       SCOPE_TAP_NODE,
     ]
     expect(new Set(ids).size).toBe(ids.length)
@@ -60,9 +74,12 @@ describe('node tree layout', () => {
     expect(INSERT_SLOTS).toBe(4)
   })
 
-  it('has room for every engine: the engine groups end before STRIPS, the strips before the scope tap', () => {
-    expect(Math.max(...engineGroupIds())).toBeLessThan(STRIPS_GROUP)
+  it('has room for twenty engines past the seventh: both blocks end before the scope tap and never meet', () => {
+    expect(Math.max(...engineGroupIds())).toBeLessThan(LATER_STRIP_NODES)
+    expect(LATER_ENGINE_GROUPS + 20).toBeLessThanOrEqual(LATER_STRIP_NODES)
+    expect(LATER_STRIP_NODES + 20).toBeLessThanOrEqual(SCOPE_TAP_NODE)
     expect(Math.max(...stripNodeIds())).toBeLessThan(SCOPE_TAP_NODE)
+    expect(LATER_ENGINE_GROUPS).toBeGreaterThan(MASTER_INSERTS_GROUP)
   })
 
   it('stays clear of sclang’s node ids (4 clients × 2^26) and Node’s own blocks', () => {
