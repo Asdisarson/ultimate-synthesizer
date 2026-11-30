@@ -15,6 +15,7 @@
  */
 import type {
   EngineId,
+  InsertOwner,
   InsertSlotChange,
   MasterSection,
   MixSet,
@@ -35,7 +36,7 @@ export type MixEdit =
   | { readonly kind: 'strip'; readonly engine: EngineId; readonly control: StripModControl }
   | {
       readonly kind: 'insert'
-      readonly engine: EngineId
+      readonly engine: InsertOwner
       readonly slot: number
       readonly param: string
     }
@@ -205,7 +206,7 @@ export function buildMixSet(batch: ReadonlyMap<string, Pending>): {
 } {
   const keys: string[] = []
   let strips: Record<string, Record<string, number>> | undefined
-  const inserts = new Map<EngineId, Map<number, Record<string, number>>>()
+  const inserts = new Map<InsertOwner, Map<number, Record<string, number>>>()
   let reverb: Record<string, number> | undefined
   let delay: Record<string, number> | undefined
   let drive: Record<string, number> | undefined

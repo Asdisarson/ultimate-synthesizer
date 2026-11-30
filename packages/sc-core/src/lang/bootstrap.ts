@@ -12,7 +12,9 @@ import {
   BOOT_INPUT_CHANNELS,
   ENGINES_GROUP,
   engineGroupIds,
+  MASTER_INSERTS_GROUP,
   MODULATION_GROUP,
+  RETURN_INSERTS_GROUP,
   RETURNS_GROUP,
   STRIPS_GROUP,
   stripNodeIds,
@@ -242,6 +244,9 @@ export function buildBootstrap(params: BootstrapParams): string {
     ...engineGroupIds().map((id) => `${id}, 1, ${ENGINES_GROUP}`),
     `${STRIPS_GROUP}, 3, ${ENGINES_GROUP}`,
     `${RETURNS_GROUP}, 3, ${STRIPS_GROUP}`,
+    // The returns' insert chains at the head of RETURNS, the master's right after it (#190).
+    `${RETURN_INSERTS_GROUP}, 0, ${RETURNS_GROUP}`,
+    `${MASTER_INSERTS_GROUP}, 3, ${RETURNS_GROUP}`,
     `${MODULATION_GROUP}, 2, ${ENGINES_GROUP}`,
   ].join(', ')
   // Each engine's channel strip, one node per engine at the strips' tail, in

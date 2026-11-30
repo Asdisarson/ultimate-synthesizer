@@ -1050,6 +1050,53 @@ describe('the mix and each engine’s effects block are store-backed (#94)', () 
     ])
   })
 
+  it('a return’s and the master’s insert chains are the mix’s (#190): stored with it, never in a preset, with their assignments, and back at the next start', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    rack.setInsert('master', 0, { type: 'drive', params: { driveDb: 9 } })
+    rack.setInsert('reverb', 1, { type: 'eq', params: { highDb: -6 } })
+    const MASTER_DRIVE = { kind: 'insert', engine: 'master', slot: 0, param: 'driveDb' } as const
+    rack.assign({ source: { kind: 'macro', index: 1 }, target: MASTER_DRIVE, depth: 0.5 })
+    expect(store.mix().inserts.master[0]).toMatchObject({ type: 'drive', bypass: false })
+    expect(store.mix().inserts.master[0]?.params.driveDb).toBe(9)
+    expect(store.mix().inserts.reverb[1]?.params.highDb).toBe(-6)
+    // The assignment is global, like the chain it is on.
+    expect(store.mix().modulation.assignments).toEqual([
+      { source: { kind: 'macro', index: 1 }, target: MASTER_DRIVE, depth: 0.5 },
+    ])
+    // No engine's block holds any of it, and no preset is dirtied by it.
+    for (const engine of ENGINE_IDS) {
+      expect(store.effects(engine).inserts.every((insert) => insert === null)).toBe(true)
+      expect(store.effects(engine).assignments).toEqual([])
+    }
+    // A preset load or an Init on any engine leaves the bus chains alone.
+    await rack.execute({ op: 'presets', action: 'init' })
+    expect(rack.inserts().master[0]?.type).toBe('drive')
+    rack.moveInsert('master', 0, 2)
+    expect(store.mix().inserts.master.map((insert) => insert?.type ?? null)).toEqual([
+      null,
+      null,
+      'drive',
+      null,
+    ])
+    await store.flush()
+    // The next start: a new rack on a store opened from the same files.
+    const again = makeRack({ store: await openStore() })
+    expect(again.inserts().master.map((insert) => insert?.type ?? null)).toEqual([
+      null,
+      null,
+      'drive',
+      null,
+    ])
+    expect(again.inserts().reverb[1]?.params.highDb).toBe(-6)
+    expect(again.modulation().assignments.map((a) => a.target)).toEqual([
+      { ...MASTER_DRIVE, slot: 2 },
+    ])
+    rack.clearInsert('master', 2)
+    rack.clearInsert('reverb', 1)
+    expect(store.mix().inserts.master.every((insert) => insert === null)).toBe(true)
+  })
+
   it('every mix and effects setter writes through to the store, each to its part, and on disk after a flush', async () => {
     const store = await openStore()
     const rack = makeRack({ store })

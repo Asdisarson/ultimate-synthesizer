@@ -5,10 +5,14 @@
  */
 import {
   type Assignment,
+  BUS_CHAINS,
+  type BusChainId,
   ENGINES,
   type EngineId,
   getEngine,
+  type InsertOwner,
   insertParamSpecs,
+  isBusChain,
   isPick,
   type MixState,
   type ModSource,
@@ -56,9 +60,21 @@ export function sourceShort(source: ModSource): string {
   }
 }
 
+/** A chain owner's name: an engine's label, or a return's or the master's (#190). */
+export const BUS_CHAIN_LABELS: Readonly<Record<BusChainId, string>> = {
+  reverb: 'Reverb',
+  delay: 'Delay',
+  drive: 'Drive',
+  master: 'Master',
+}
+
+export function ownerLabel(owner: InsertOwner): string {
+  return isBusChain(owner) ? BUS_CHAIN_LABELS[owner] : getEngine(owner).label
+}
+
 /** `FM · Index`, `FM · Chorus 2 · Rate`, `FM · Reverb send`; the slot's type comes from the mix. */
 export function targetLabel(target: ModTarget, mix: MixState): string {
-  const engine = getEngine(target.engine).label
+  const engine = ownerLabel(target.engine)
   switch (target.kind) {
     case 'param': {
       const param = getEngine(target.engine).params.find((p) => p.id === target.param)
@@ -98,6 +114,15 @@ export function targetChoices(mix: MixState): readonly TargetChoice[] {
       // A pick (the waveshaper's curve) is not a target: the rack refuses it.
       for (const spec of insertParamSpecs(insert.type)) {
         if (!isPick(spec)) add({ kind: 'insert', engine: engine.id, slot, param: spec.id })
+      }
+    })
+  }
+  // The returns' and the master's chains (#190): their filled slots' knobs.
+  for (const chain of BUS_CHAINS) {
+    mix.inserts[chain].forEach((insert, slot) => {
+      if (!insert) return
+      for (const spec of insertParamSpecs(insert.type)) {
+        if (!isPick(spec)) add({ kind: 'insert', engine: chain, slot, param: spec.id })
       }
     })
   }

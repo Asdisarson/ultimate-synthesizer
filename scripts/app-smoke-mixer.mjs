@@ -442,7 +442,7 @@ export async function driveMixerOff(app, client) {
       [1600, 1000],
     ]) {
       await app.size(width, height)
-      for (const tab of ['mix', 'mod']) {
+      for (const tab of ['mix', 'bus', 'mod']) {
         await click(app, TAB(tab))
         await sleep(100)
         fits.push({ size: `${width}x${height}`, ...(await app.eval(PANEL_FIT)) })
@@ -451,10 +451,56 @@ export async function driveMixerOff(app, client) {
     await app.size(1280, 800)
     await click(app, TAB('mix'))
     check(
-      'both tabs fit 1280×800 and 1600×1000 without scrolling, the strip list included',
-      fits.length === 4 &&
+      'the three tabs fit 1280×800 and 1600×1000 without scrolling, the strip list included',
+      fits.length === 6 &&
         fits.every((fit) => fit.overflow === 0 && fit.overflowX === 0 && (fit.strips ?? 0) === 0),
       JSON.stringify(fits),
+    )
+
+    // The Buses tab (#190): a chain of four slots for each return and for the master; an
+    // insert picked on the master reaches main as the master's (the mix's, with SC off too),
+    // its editor stays inside the panel, and Clear empties it.
+    await click(app, TAB('bus'))
+    const BUS = (chain) => `document.querySelector('.bus-chain[data-chain="${chain}"]')`
+    const busShown = await waitFor(
+      app,
+      `(() => {
+        const chains = [...document.querySelectorAll('.bus-chain')]
+        if (chains.length === 0) return null
+        return chains.map((chain) => [chain.dataset.chain, chain.querySelectorAll('.slot-chip').length])
+      })()`,
+    )
+    await click(app, `${BUS('master')}?.querySelector('.slot-chip')`)
+    await waitFor(app, `Boolean(${BUS('master')}?.querySelector('.insert-editor select'))`)
+    await pickWithMouse(app, `${BUS('master')}?.querySelector('.insert-editor select')`, 'eq')
+    const masterIn = await until(async () => (await mix()).inserts.master?.[0]?.type === 'eq')
+    const busFit = await app.eval(`(() => ({
+      chip: ${BUS('master')}?.querySelector('.slot-chip')?.textContent.trim() ?? null,
+      knobs: ${BUS('master')}?.querySelectorAll('.insert-editor .insert-knobs .param').length ?? 0,
+      ...${PANEL_FIT},
+    }))()`)
+    await click(
+      app,
+      `[...(${BUS('master')}?.querySelectorAll('.insert-editor button') ?? [])].find((b) => b.textContent.trim() === 'Clear')`,
+    )
+    const masterOut = await until(async () => (await mix()).inserts.master?.[0] === null)
+    await click(app, TAB('mix'))
+    check(
+      'the Buses tab has a chain of four slots for the reverb, the delay, the drive and the master; an EQ picked on the master reaches main, its editor fits the panel, and Clear empties the slot',
+      JSON.stringify(busShown) ===
+        JSON.stringify([
+          ['reverb', 4],
+          ['delay', 4],
+          ['drive', 4],
+          ['master', 4],
+        ]) &&
+        masterIn &&
+        busFit?.chip === 'EQ' &&
+        busFit.knobs === 7 &&
+        busFit.overflow === 0 &&
+        busFit.overflowX === 0 &&
+        masterOut,
+      JSON.stringify({ busShown, masterIn, busFit, masterOut }),
     )
 
     // Mute: a real click on FM's M reaches main and a WS client; a second clears it.

@@ -10,7 +10,7 @@
  * here, so a new type is its own params and a body. Browser-safe: zod only.
  */
 import { z } from 'zod'
-import type { EngineId } from '../catalog.js'
+import { ENGINE_IDS, type EngineId } from '../catalog.js'
 
 export const INSERT_TYPES = [
   'drive',
@@ -255,9 +255,38 @@ export function newInsert(type: InsertType): Insert {
   return { type, bypass: false, params: defaultInsertParams(type) }
 }
 
-/** One insert by its strip and slot: the one delta listen plays (#174). */
+/**
+ * The insert chains that are not an engine's (#190): one on each return's
+ * bus, before the return, and one on the mix, before the master. Stored with
+ * the mix, never a preset's.
+ */
+export const BUS_CHAINS = ['reverb', 'delay', 'drive', 'master'] as const
+export type BusChainId = (typeof BUS_CHAINS)[number]
+
+/**
+ * Whose chain an insert is in: an engine's strip, a return, or the master.
+ * The wire and the stored targets call it `engine`, as they did when only
+ * engines had chains.
+ */
+export type InsertOwner = EngineId | BusChainId
+
+/** Every chain, the engines' in rail order, then the returns' and the master's. */
+export const INSERT_OWNERS: readonly InsertOwner[] = [...ENGINE_IDS, ...BUS_CHAINS]
+
+export function isBusChain(owner: string): owner is BusChainId {
+  return (BUS_CHAINS as readonly string[]).includes(owner)
+}
+
+export function isInsertOwner(owner: unknown): owner is InsertOwner {
+  return typeof owner === 'string' && (INSERT_OWNERS as readonly string[]).includes(owner)
+}
+
+/** An enum, not a custom check: the MCP's tool schemas must be able to print it. */
+export const insertOwnerSchema = z.enum(INSERT_OWNERS as unknown as [InsertOwner, ...InsertOwner[]])
+
+/** One insert by its chain and slot: the one delta listen plays (#174). */
 export interface DeltaTarget {
-  readonly engine: EngineId
+  readonly engine: InsertOwner
   readonly slot: number
 }
 

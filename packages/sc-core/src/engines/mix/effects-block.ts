@@ -26,6 +26,7 @@ import {
   type InsertType,
   insertParamSpecs,
   insertValue,
+  isBusChain,
 } from './inserts.js'
 import {
   type Assignment,
@@ -60,6 +61,8 @@ export function isPresetTarget(engine: EngineId, target: ModTarget): boolean {
 
 /** Whether `target` is the mix's, global: a strip's level or pan. */
 export function isGlobalTarget(target: ModTarget): boolean {
+  // A strip's level and pan are the mix's; so is every param of a return's or the master's insert (#190).
+  if (target.kind === 'insert') return isBusChain(target.engine)
   return target.kind === 'strip' && (target.control === 'levelDb' || target.control === 'pan')
 }
 

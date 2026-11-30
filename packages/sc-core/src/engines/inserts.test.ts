@@ -4,8 +4,8 @@ import type { OscMessage } from '../osc/types.js'
 import { MonotonicAllocator } from '../server/allocators.js'
 import { createSessionBuses, stripNodeId } from '../server/layout.js'
 import { ENGINE_IDS, type EngineId } from './catalog.js'
-import { INSERT_FREE_AFTER_MS, InsertChains, type InsertPort } from './inserts.js'
-import { defaultInsertParams } from './mix/inserts.js'
+import { type ChainAnchor, INSERT_FREE_AFTER_MS, InsertChains, type InsertPort } from './inserts.js'
+import { defaultInsertParams, type InsertOwner } from './mix/inserts.js'
 import type { SynthDefFailure } from './synthdefs.js'
 
 type Sent =
@@ -50,11 +50,20 @@ class FakePort implements InsertPort {
 
 const NOW = 1_000_000
 const BUSES = createSessionBuses(2).engineBuses
-const busOf = (engine: EngineId) => BUSES[ENGINE_IDS.indexOf(engine)] as number
+const busOf = (engine: InsertOwner) => BUSES[ENGINE_IDS.indexOf(engine as EngineId)] as number
+/** An engine's chain ends right before its strip. */
+const anchorOf = (engine: InsertOwner): ChainAnchor => ({
+  before: stripNodeId(engine as EngineId),
+})
 const FM_BUS = busOf('fm')
 
 function chains(port: FakePort | null = new FakePort()) {
-  const inserts = new InsertChains({ port: () => port, bus: busOf, now: () => NOW })
+  const inserts = new InsertChains({
+    port: () => port,
+    bus: busOf,
+    anchor: anchorOf,
+    now: () => NOW,
+  })
   return { inserts, port: port as FakePort }
 }
 
@@ -152,12 +161,84 @@ describe('InsertChains (#90)', () => {
     ])
   })
 
+  it('a chain that ends at a group’s tail (a return’s, the master’s, #190): its last node goes to the tail, the others before the next, and a move keeps that', () => {
+    const port = new FakePort()
+    const GROUP = 999_990_018
+    const inserts = new InsertChains({
+      port: () => port,
+      bus: () => 0,
+      anchor: () => ({ tailOf: GROUP }),
+      now: () => NOW,
+    })
+    inserts.set('master', 0, { type: 'drive' })
+    inserts.set('master', 2, { type: 'eq' })
+    // A lower slot added later goes before the next live one, not to the tail.
+    inserts.set('master', 1, { type: 'gate' })
+    const spawned = port.sent.flatMap((s) =>
+      s.op === '/s_new' ? [[s.def, s.action, s.target]] : [],
+    )
+    expect(spawned).toEqual([
+      ['usyn-insert-drive', 1, GROUP],
+      ['usyn-insert-eq', 1, GROUP],
+      ['usyn-insert-gate', 2, 5001],
+    ])
+    port.sent.length = 0
+    inserts.move('master', 0, 2)
+    expect(inserts.slots('master').map((slot) => slot?.type ?? null)).toEqual([
+      'gate',
+      'eq',
+      'drive',
+      null,
+    ])
+    expect(port.sent).toEqual([
+      {
+        op: 'bundle',
+        timetag: 1n,
+        messages: [
+          { address: '/g_tail', args: [GROUP, 5000] },
+          { address: '/n_before', args: [5001, 5000] },
+          { address: '/n_before', args: [5002, 5001] },
+        ],
+      },
+    ])
+    // The engines' chains are untouched by a bus chain's.
+    expect(inserts.slots('fm').every((slot) => slot === null)).toBe(true)
+  })
+
+  it('a chain with no bus on this scsynth (the master’s on a mono output, #190) keeps its insert in the slot and spawns nothing', () => {
+    const port = new FakePort()
+    const inserts = new InsertChains({
+      port: () => port,
+      bus: () => {
+        throw new Error("the master's inserts need a stereo output")
+      },
+      anchor: () => ({ tailOf: 999_990_018 }),
+      now: () => NOW,
+    })
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      expect(inserts.set('master', 0, { type: 'drive' }).type).toBe('drive')
+      inserts.spawnAll()
+      expect(port.sent).toEqual([])
+      expect(inserts.nodeOf('master', 0)).toBeNull()
+      expect(inserts.slots('master')[0]?.type).toBe('drive')
+      expect(logged).toHaveBeenCalledWith(expect.stringMatching(/need a stereo output/))
+    } finally {
+      logged.mockRestore()
+    }
+  })
+
   it('with SC off it keeps the slots, and a new tree gets every chain in order, undimmed', () => {
     const { inserts } = chains(null)
     inserts.set('fm', 0, { type: 'drive', bypass: true })
     inserts.set('fm', 1, { type: 'eq' })
     const port = new FakePort()
-    const live = new InsertChains({ port: () => port, bus: busOf, now: () => NOW })
+    const live = new InsertChains({
+      port: () => port,
+      bus: busOf,
+      anchor: anchorOf,
+      now: () => NOW,
+    })
     live.set('fm', 0, { type: 'drive', bypass: true })
     live.set('fm', 1, { type: 'eq' })
     port.sent.length = 0
@@ -240,6 +321,7 @@ describe('InsertChains delta listen (#174)', () => {
     const inserts = new InsertChains({
       port: () => port,
       bus: busOf,
+      anchor: anchorOf,
       now: () => NOW,
       onDeltaEnd: () => {
         ended += 1
@@ -296,7 +378,12 @@ describe('InsertChains delta listen (#174)', () => {
   it('a filled slot with no node is refused in the check, so a request carrying it changes nothing', () => {
     // A slot filled with SC off, then a tree whose spawn never reached it.
     let port: FakePort | null = null
-    const inserts = new InsertChains({ port: () => port, bus: busOf, now: () => NOW })
+    const inserts = new InsertChains({
+      port: () => port,
+      bus: busOf,
+      anchor: anchorOf,
+      now: () => NOW,
+    })
     inserts.set('fm', 0, { type: 'drive' })
     port = new FakePort()
     expect(() => inserts.assertDelta({ engine: 'fm', slot: 0 })).toThrow(/silent/)

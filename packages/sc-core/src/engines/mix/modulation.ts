@@ -12,6 +12,7 @@ import { INSERT_SLOTS } from '../../server/layout.js'
 import { ENGINE_IDS, type EngineId } from '../catalog.js'
 import { type Division, divisionBeats, isDivision } from '../perform/divisions.js'
 import { msPerBeat } from '../perform/tempo.js'
+import { type InsertOwner, insertOwnerSchema } from './inserts.js'
 
 export const LFO_COUNT = 4
 export const MACRO_COUNT = 8
@@ -69,7 +70,8 @@ export type ModTarget =
   | { readonly kind: 'param'; readonly engine: EngineId; readonly param: string }
   | {
       readonly kind: 'insert'
-      readonly engine: EngineId
+      /** The chain's owner: an engine, or a return or the master (#190). */
+      readonly engine: InsertOwner
       readonly slot: number
       readonly param: string
     }
@@ -174,7 +176,7 @@ export const modTargetSchema = z.discriminatedUnion('kind', [
   z
     .object({
       kind: z.literal('insert'),
-      engine: engineSchema,
+      engine: insertOwnerSchema,
       slot: z
         .number()
         .int()

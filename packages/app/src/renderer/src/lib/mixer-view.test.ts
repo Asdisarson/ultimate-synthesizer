@@ -17,6 +17,7 @@ import {
   assignmentsOf,
   formatPan,
   modRing,
+  ownerLabel,
   sendsSummary,
   sourceLabel,
   sourceShort,
@@ -175,5 +176,27 @@ describe('mixer view mod ring', () => {
     const r = ring({ ...a3, target: onPan, depth: 0.9 })
     expect(r?.reach[1]).toBe(1)
     expect(r?.amount).toBe(0)
+  })
+
+  it('offers a return’s and the master’s filled insert slots as targets, named by their chain (#190)', () => {
+    const mix = defaultMixState()
+    const inserts = {
+      ...mix.inserts,
+      master: [...mix.inserts.master],
+      reverb: [...mix.inserts.reverb],
+    }
+    inserts.master[1] = { type: 'drive', bypass: false, params: defaultInsertParams('drive') }
+    inserts.reverb[0] = { type: 'eq', bypass: false, params: defaultInsertParams('eq') }
+    const choices = targetChoices({ ...mix, inserts })
+    const master = choices.filter((c) => c.target.engine === 'master')
+    expect(master.map((c) => c.label)).toEqual([
+      'Master · Drive 2 · Drive',
+      'Master · Drive 2 · Tone',
+      'Master · Drive 2 · Output',
+      'Master · Drive 2 · Mix',
+    ])
+    expect(choices.find((c) => c.target.engine === 'reverb')?.label).toBe('Reverb · EQ 1 · Low')
+    expect(ownerLabel('master')).toBe('Master')
+    expect(ownerLabel('fm')).toBe('FM')
   })
 })

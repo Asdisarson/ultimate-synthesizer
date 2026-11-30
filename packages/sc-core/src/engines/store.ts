@@ -34,6 +34,7 @@ import {
 import type { MasterSection } from './mix/master.js'
 import type { MidiMapping } from './mix/midi-learn.js'
 import {
+  type BusInserts,
   isDefaultMixPart,
   isDefaultMixStrip,
   MIX_PARTS,
@@ -41,6 +42,7 @@ import {
   type MixPart,
   type MixStrip,
   type MixStrips,
+  normalizeBusInserts,
   normalizeMasterSection,
   normalizeMidiMappings,
   normalizeMix,
@@ -167,6 +169,7 @@ const WHOLE_MIX_PARTS: readonly WholeMixPart[] = [
   'modulation',
   'midi',
   'velocity',
+  'inserts',
 ]
 const DEFAULT_ENGINE: EngineId = ENGINE_IDS[0]
 
@@ -312,6 +315,7 @@ export class EngineStore {
     modulation: 0,
     midi: 0,
     velocity: 0,
+    inserts: 0,
   }
   readonly #stripChanges = new Map<EngineId, number>()
   #disposing: Promise<void> | null = null
@@ -529,6 +533,11 @@ export class EngineStore {
     }
     this.#stripChanges.set(engine, ++this.#changes)
     this.#stateWriter?.save(null)
+  }
+
+  /** The returns' and the master's insert chains (#190). */
+  setBusInserts(inserts: BusInserts): void {
+    this.#setMixPart('inserts', normalizeBusInserts(inserts))
   }
 
   setReturns(returns: Returns): void {
@@ -940,6 +949,7 @@ export class EngineStore {
             modulation: part('modulation'),
             midi,
             velocity: part('velocity'),
+            inserts: part('inserts'),
           },
         )
       },

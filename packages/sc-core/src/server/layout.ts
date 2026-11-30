@@ -37,6 +37,8 @@ export function createSessionBuses(numOut: number): AudioBusSet {
  *   │   ├─ subtractive 999_990_010  reads the engine's private bus, writes the mix (bus 0)
  *   │   ├─ …
  *   │   └─ physical    999_990_016
+ *   ├─ (RETURNS 999_990_009: the returns' inserts 999_990_017 at its head, then the detector and the returns)
+ *   ├─ MASTER INSERTS 999_990_018   right after RETURNS: the master's insert chain, on the mix (#190)
  *   ├─ usyn-master                  root tail: the master section — EQ, compressor, volume, limiter, meters (#89)
  *   ├─ usyn-scope-tap 999_990_100   right after the master, while the window watches (#38)
  *   └─ recorder                     Server.record adds at the root tail, after the master
@@ -95,6 +97,16 @@ export const STRIPS_GROUP = 999_990_008
  * (engines/returns.ts). The strips' own nodes start right after it.
  */
 export const RETURNS_GROUP = 999_990_009
+
+/**
+ * The returns' insert chains (#190): a group at the head of RETURNS, so an
+ * insert on a return's bus always runs before that return, whenever either
+ * was built. And the master's chain: a group right after RETURNS, before
+ * `usyn-master`, on the mix itself. Both hold Node-owned insert nodes; the
+ * ids sit right after the strips' (999_990_010…016).
+ */
+export const RETURN_INSERTS_GROUP = 999_990_017
+export const MASTER_INSERTS_GROUP = 999_990_018
 
 /** Engine's channel strip node in STRIPS_GROUP: its bus into the mix (#88). */
 export function stripNodeId(engine: EngineId): number {

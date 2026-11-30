@@ -1,13 +1,14 @@
 import type { OscMessage } from '../osc/types.js'
 import { wallClockMs } from '../perform/scheduler.js'
-import { INSERT_SLOTS, stripNodeId } from '../server/layout.js'
-import { ADD_BEFORE } from '../server/sc-server.js'
-import { ENGINE_IDS, type EngineId } from './catalog.js'
+import { INSERT_SLOTS } from '../server/layout.js'
+import { ADD_BEFORE, ADD_TO_TAIL } from '../server/sc-server.js'
 import { retireNodes } from './effect-nodes.js'
 import {
   applyInsertPatch,
   type DeltaTarget,
+  INSERT_OWNERS,
   type Insert,
+  type InsertOwner,
   type InsertPatch,
   insertDefName,
 } from './mix/inserts.js'
@@ -26,23 +27,32 @@ export type InsertPort = Pick<
   'sNew' | 'nSet' | 'nFree' | 'sendBundle' | 'synthDefFailures' | 'effectNodeIds'
 >
 
+/**
+ * Where a chain's last node sits: right before a node that reads its bus (an
+ * engine's strip), or at the tail of a group of its own kind (the returns'
+ * inserts, before the returns; the master's, before the master) (#190).
+ */
+export type ChainAnchor = { readonly before: number } | { readonly tailOf: number }
+
 export interface InsertChainsOptions {
   /** The port while the rack's generation is live and ready; null otherwise. */
   readonly port: () => InsertPort | null
   /** `engine`'s private bus on that scsynth (the rack's, from its generation). */
-  readonly bus: (engine: EngineId) => number
+  readonly bus: (engine: InsertOwner) => number
+  /** Where `engine`'s chain ends on the tree: its last node goes there, the others before the next (#190). */
+  readonly anchor: (engine: InsertOwner) => ChainAnchor
   /** Wall-clock ms for timetags (default `wallClockMs`). */
   readonly now?: () => number
   /** An insert node was (re)built: the modulation maps the assignments that target it (#92). */
-  readonly onSpawn?: (engine: EngineId, slot: number, node: number) => void
+  readonly onSpawn?: (engine: InsertOwner, slot: number, node: number) => void
   /** A slot's insert changed type: the assignments onto params the new type lacks go, tree or no tree (#94). */
-  readonly onRetype?: (engine: EngineId, slot: number) => void
+  readonly onRetype?: (engine: InsertOwner, slot: number) => void
   /** The params of `engine`'s `slot` an assignment holds: a knob on one goes to `onBase`, never the node. */
-  readonly mapped?: (engine: EngineId, slot: number) => ReadonlySet<string>
-  readonly onBase?: (engine: EngineId, slot: number, param: string, value: number) => void
+  readonly mapped?: (engine: InsertOwner, slot: number) => ReadonlySet<string>
+  readonly onBase?: (engine: InsertOwner, slot: number, param: string, value: number) => void
   /** A slot was emptied, or an insert moved (the ones between shifting): the modulation follows (#92). */
-  readonly onClear?: (engine: EngineId, slot: number) => void
-  readonly onMove?: (engine: EngineId, from: number, to: number) => void
+  readonly onClear?: (engine: InsertOwner, slot: number) => void
+  readonly onMove?: (engine: InsertOwner, from: number, to: number) => void
   /** Delta listen ended by something else (a clear, a bypass, a move, a new tree): the rack reports it (#174). */
   readonly onDeltaEnd?: () => void
 }
@@ -58,12 +68,13 @@ export interface InsertChainsOptions {
  * insert is cleared, replaced, moved or bypassed, and with its tree.
  */
 export class InsertChains {
-  readonly #slots = perEngine<Insert | null>(null)
-  readonly #nodes = perEngine<number | null>(null)
+  readonly #slots = perOwner<Insert | null>(null)
+  readonly #nodes = perOwner<number | null>(null)
   /** `all()`'s last answer, until an edit. */
-  #view: Readonly<Record<EngineId, readonly (Insert | null)[]>> | null = null
+  #view: Readonly<Record<InsertOwner, readonly (Insert | null)[]>> | null = null
   readonly #port: () => InsertPort | null
-  readonly #bus: (engine: EngineId) => number
+  readonly #bus: (engine: InsertOwner) => number
+  readonly #anchor: (engine: InsertOwner) => ChainAnchor
   readonly #now: () => number
   readonly #hooks: Pick<
     InsertChainsOptions,
@@ -77,6 +88,7 @@ export class InsertChains {
   constructor(opts: InsertChainsOptions) {
     this.#port = opts.port
     this.#bus = opts.bus
+    this.#anchor = opts.anchor
     this.#now = opts.now ?? wallClockMs
     this.#hooks = {
       onSpawn: opts.onSpawn,
@@ -90,20 +102,20 @@ export class InsertChains {
   }
 
   /** `engine`'s four slots, in order (null: empty). */
-  slots(engine: EngineId): readonly (Insert | null)[] {
+  slots(engine: InsertOwner): readonly (Insert | null)[] {
     return [...this.#slots[engine]]
   }
 
   /** Every engine's slots (the same object until the next edit). */
-  all(): Readonly<Record<EngineId, readonly (Insert | null)[]>> {
+  all(): Readonly<Record<InsertOwner, readonly (Insert | null)[]>> {
     this.#view ??= Object.freeze(
-      Object.fromEntries(ENGINE_IDS.map((id) => [id, Object.freeze(this.slots(id))])),
-    ) as Readonly<Record<EngineId, readonly (Insert | null)[]>>
+      Object.fromEntries(INSERT_OWNERS.map((id) => [id, Object.freeze(this.slots(id))])),
+    ) as Readonly<Record<InsertOwner, readonly (Insert | null)[]>>
     return this.#view
   }
 
   /** The live node of `engine`'s `slot`, if any (tests, diagnostics). */
-  nodeOf(engine: EngineId, slot: number): number | null {
+  nodeOf(engine: InsertOwner, slot: number): number | null {
     return this.#nodes[engine][slot] ?? null
   }
 
@@ -115,14 +127,14 @@ export class InsertChains {
   spawnAll(): void {
     this.forget()
     this.#treeGone = false
-    for (const engine of ENGINE_IDS) {
+    for (const engine of INSERT_OWNERS) {
       for (let slot = INSERT_SLOTS - 1; slot >= 0; slot--) this.#spawn(engine, slot, false)
     }
   }
 
   /** Our nodes are gone: keep the slots, forget the nodes (and the delta, which was a node's). */
   forget(): void {
-    for (const engine of ENGINE_IDS) this.#nodes[engine].fill(null)
+    for (const engine of INSERT_OWNERS) this.#nodes[engine].fill(null)
     if (this.#delta) {
       this.#delta = null
       this.#hooks.onDeltaEnd?.()
@@ -147,7 +159,7 @@ export class InsertChains {
   retireAll(): void {
     this.#endDelta()
     const port = this.#live()
-    const nodes = ENGINE_IDS.flatMap((engine) =>
+    const nodes = INSERT_OWNERS.flatMap((engine) =>
       this.#nodes[engine].filter((node): node is number => node !== null),
     )
     if (port && nodes.length > 0) this.#retire(port, nodes)
@@ -173,7 +185,7 @@ export class InsertChains {
    * a replaced one fades out. Throws, changing nothing, on a bad slot or
    * patch, or an insert whose SynthDef this boot couldn't install.
    */
-  set(engine: EngineId, slot: number, patch: InsertPatch): Insert {
+  set(engine: InsertOwner, slot: number, patch: InsertPatch): Insert {
     assertSlot(slot)
     const current = this.#slots[engine][slot] ?? null
     const next = this.prepare(current, patch)
@@ -212,7 +224,7 @@ export class InsertChains {
   }
 
   /** Empty `engine`'s `slot`: its insert fades out and is freed. */
-  clear(engine: EngineId, slot: number): void {
+  clear(engine: InsertOwner, slot: number): void {
     assertSlot(slot)
     if (this.#listening(engine, slot)) this.#endDelta()
     this.#hooks.onClear?.(engine, slot)
@@ -228,7 +240,7 @@ export class InsertChains {
    * Move `engine`'s insert in slot `from` to slot `to`, the ones between
    * shifting over: the live nodes are re-placed in one bundle, none rebuilt.
    */
-  move(engine: EngineId, from: number, to: number): void {
+  move(engine: InsertOwner, from: number, to: number): void {
     assertSlot(from)
     assertSlot(to)
     if (from === to) return
@@ -242,13 +254,18 @@ export class InsertChains {
     this.#hooks.onMove?.(engine, from, to)
     const port = this.#live()
     if (!port) return
-    // Back to front: each live node right before the next one (the last before the strip).
+    // Back to front: each live node right before the next one (the last at the chain's anchor).
     const moves: OscMessage[] = []
-    let target = stripNodeId(engine)
+    const anchor = this.#anchor(engine)
+    let target: number | null = 'before' in anchor ? anchor.before : null
     for (let slot = INSERT_SLOTS - 1; slot >= 0; slot--) {
       const node = nodes[slot]
       if (node === null || node === undefined) continue
-      moves.push({ address: '/n_before', args: [node, target] })
+      moves.push(
+        target === null && 'tailOf' in anchor
+          ? { address: '/g_tail', args: [anchor.tailOf, node] }
+          : { address: '/n_before', args: [node, target as number] },
+      )
       target = node
     }
     if (moves.length > 0) port.sendBundle(1n, moves)
@@ -313,11 +330,11 @@ export class InsertChains {
   }
 
   /** End delta listen if it is on `engine` (its preset's effects block replaced it, #174). */
-  endDelta(engine: EngineId): void {
+  endDelta(engine: InsertOwner): void {
     if (this.#delta?.engine === engine) this.#endDelta()
   }
 
-  #listening(engine: EngineId, slot: number): boolean {
+  #listening(engine: InsertOwner, slot: number): boolean {
     return this.#delta?.engine === engine && this.#delta.slot === slot
   }
 
@@ -347,7 +364,7 @@ export class InsertChains {
   }
 
   /** Spawn `engine`'s `slot` (if filled) right before the next live slot, or the strip. */
-  #spawn(engine: EngineId, slot: number, fadeIn: boolean): void {
+  #spawn(engine: InsertOwner, slot: number, fadeIn: boolean): void {
     const insert = this.#slots[engine][slot]
     const port = this.#live()
     if (!insert || !port) return
@@ -359,11 +376,27 @@ export class InsertChains {
       return
     }
     const later = this.#nodes[engine].slice(slot + 1).find((node) => node !== null)
-    const target = later ?? stripNodeId(engine)
-    const bus = this.#bus(engine)
+    const anchor = this.#anchor(engine)
+    // Right before the next live insert; the last one at the chain's anchor.
+    const [action, target] =
+      later !== null && later !== undefined
+        ? [ADD_BEFORE, later]
+        : 'before' in anchor
+          ? [ADD_BEFORE, anchor.before]
+          : [ADD_TO_TAIL, anchor.tailOf]
+    let bus: number
+    try {
+      bus = this.#bus(engine)
+    } catch (err) {
+      // No bus for this chain on this scsynth (the master's on a mono output): the slot keeps its insert, silent.
+      console.error(
+        `[usyn] ${engine}'s insert ${slot} (${insert.type}) is silent on this scsynth: ${err instanceof Error ? err.message : String(err)}`,
+      )
+      return
+    }
     const node = port.effectNodeIds.alloc()
     const bypass = fadeIn || insert.bypass ? 1 : 0
-    port.sNew(insertDefName(insert.type), node, ADD_BEFORE, target, {
+    port.sNew(insertDefName(insert.type), node, action, target, {
       ...insert.params,
       bus,
       bypass,
@@ -397,8 +430,8 @@ function assertInstalled(port: InsertPort, insert: Insert): void {
 }
 
 /** One `INSERT_SLOTS`-long array per engine, filled with `empty`. */
-function perEngine<T>(empty: T): Record<EngineId, T[]> {
+function perOwner<T>(empty: T): Record<InsertOwner, T[]> {
   return Object.fromEntries(
-    ENGINE_IDS.map((id) => [id, Array.from({ length: INSERT_SLOTS }, () => empty)]),
-  ) as Record<EngineId, T[]>
+    INSERT_OWNERS.map((id) => [id, Array.from({ length: INSERT_SLOTS }, () => empty)]),
+  ) as Record<InsertOwner, T[]>
 }

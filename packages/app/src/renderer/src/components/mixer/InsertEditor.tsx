@@ -11,10 +11,10 @@
  * focus of its own.
  */
 import {
-  type EngineId,
   INSERT_SLOTS,
   INSERT_TYPES,
   type Insert,
+  type InsertOwner,
   type InsertType,
 } from '@usyn/sc-core/engines'
 import { type CSSProperties, useEffect, useRef } from 'react'
@@ -34,7 +34,8 @@ const EMPTY = '' as const
 type Pick = InsertType | typeof EMPTY
 
 export interface InsertEditorProps {
-  readonly engine: EngineId
+  /** The chain's owner: an engine, or a return or the master (#190). */
+  readonly engine: InsertOwner
   readonly slot: number
   readonly insert: Insert | null
   readonly onClose: () => void

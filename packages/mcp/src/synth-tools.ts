@@ -25,7 +25,9 @@ import {
   FOLLOWER_RANGES,
   GLIDE_MAX_SECONDS,
   getEngine,
+  INSERT_OWNERS,
   INSERT_TYPES,
+  type InsertOwner,
   insertParamSpecs,
   LFO_COUNT,
   LFO_RATE_MAX_HZ,
@@ -378,9 +380,14 @@ const insertSlotInput = z
   .describe('one slot: clear it, or set its effect, bypass and params')
 
 /** Delta listen's insert in `synth_mix`'s `set` (#174). */
+/** Whose insert chain: an engine's, or a return's or the master's (#190). */
+const insertOwner = z
+  .enum(INSERT_OWNERS as unknown as [InsertOwner, ...InsertOwner[]])
+  .describe('an engine, or reverb, delay, drive (that return) or master')
+
 const deltaInput = z
   .strictObject({
-    engine: engineId,
+    engine: insertOwner,
     slot: z
       .int()
       .min(0)
@@ -817,18 +824,20 @@ export function registerSynthTools(server: McpServer, manager: BackendManager): 
     'synth_mix',
     {
       title: 'The mix',
-      description: `The mix every engine plays into (global, not per preset, except each strip's three sends and its inserts, which travel with the engine's preset). get: every engine's channel strip (level, pan, mute, solo, sendReverb, sendDelay, sendDrive), its four insert slots (null = empty; else type, bypass, params), the reverb, delay and drive returns, the master section, and delta (the insert delta listen plays, or null). set: change part of it — name only what moves; every field is checked first (an insert param the effect lacks included), so one bad field changes nothing. Insert slot changes apply in order, so a slot can get its type then its params in one call; moves (reorders) apply after them. Every insert has a dry/wet mix, 0 (dry) to 1 (wet). Inserts: ${INSERT_CATALOG}. delta: { engine, slot } plays only what that insert adds or takes away (its wet minus its dry, whatever its mix; silence when bypassed), for one insert at a time; null ends it. It applies last, needs SC running, is never stored and never marks a preset dirty, and ends by itself when that insert is cleared, replaced, moved or bypassed, when its engine loads a preset, or with a Stop all. In app mode the window follows. Works with SC off (but turning delta on needs it running); never boots it. Hear it with synth_play_notes capture: true.`,
+      description: `The mix every engine plays into (global, not per preset, except each strip's three sends and its inserts, which travel with the engine's preset). get: every engine's channel strip (level, pan, mute, solo, sendReverb, sendDelay, sendDrive), its four insert slots (null = empty; else type, bypass, params; inserts also lists the chains of reverb, delay and drive, each on what the strips send that return, before it, and of master, on the whole mix before the master section: those four are global, never a preset's), the reverb, delay and drive returns, the master section, and delta (the insert delta listen plays, or null). set: change part of it — name only what moves; every field is checked first (an insert param the effect lacks included), so one bad field changes nothing. Insert slot changes apply in order, so a slot can get its type then its params in one call; moves (reorders) apply after them. Every insert has a dry/wet mix, 0 (dry) to 1 (wet). Inserts: ${INSERT_CATALOG}. delta: { engine, slot } plays only what that insert adds or takes away (its wet minus its dry, whatever its mix; silence when bypassed), for one insert at a time; null ends it. It applies last, needs SC running, is never stored and never marks a preset dirty, and ends by itself when that insert is cleared, replaced, moved or bypassed, when its engine loads a preset, or with a Stop all. In app mode the window follows. Works with SC off (but turning delta on needs it running); never boots it. Hear it with synth_play_notes capture: true.`,
       inputSchema: z.strictObject({
         action: z.enum(['get', 'set']),
         strips: z.partialRecord(engineId, stripInput).optional().describe('by engine'),
         inserts: z
-          .partialRecord(engineId, z.array(insertSlotInput).min(1).max(INSERT_SLOTS))
+          .partialRecord(insertOwner, z.array(insertSlotInput).min(1).max(INSERT_SLOTS))
           .optional()
-          .describe('by engine: the slot changes, in order'),
+          .describe('by engine, or reverb, delay, drive or master: the slot changes, in order'),
         moves: z
-          .partialRecord(engineId, z.array(insertMoveInput).min(1))
+          .partialRecord(insertOwner, z.array(insertMoveInput).min(1))
           .optional()
-          .describe('by engine: reorders, applied after the slot changes, in order'),
+          .describe(
+            'by engine, or reverb, delay, drive or master: reorders, applied after the slot changes, in order',
+          ),
         returns: z
           .strictObject({
             reverb: reverbInput.optional(),

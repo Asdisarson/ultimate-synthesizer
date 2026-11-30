@@ -741,3 +741,33 @@
   border-color: var(--warn);
   color: var(--warn);
 }
+
+/* ---------- The Buses tab (#190) ---------- */
+
+.bus-tab {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+}
+
+.bus-row {
+  display: grid;
+  grid-template-columns: 124px auto 1fr;
+  align-items: center;
+  column-gap: var(--space-3);
+  min-height: 42px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.bus-where {
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

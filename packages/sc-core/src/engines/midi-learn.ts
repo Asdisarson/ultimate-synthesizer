@@ -1,5 +1,5 @@
 import { type EngineId, getEngine } from './catalog.js'
-import { type InsertType, insertParamSpecs, isPick } from './mix/inserts.js'
+import { type InsertOwner, type InsertType, insertParamSpecs, isPick } from './mix/inserts.js'
 import {
   DEFAULT_MIDI_LEARN,
   isLearnable,
@@ -26,7 +26,7 @@ export interface MidiLearnOptions {
   /** Move the knob; returns the value it holds now (clamped, rounded). */
   readonly apply: (target: LearnTarget, value: number) => number
   /** The type in `engine`'s insert `slot`, null for an empty one. */
-  readonly insertType: (engine: EngineId, slot: number) => InsertType | null
+  readonly insertType: (engine: InsertOwner, slot: number) => InsertType | null
 }
 
 /** What a control change did. */

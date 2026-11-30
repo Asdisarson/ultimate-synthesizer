@@ -7,7 +7,7 @@ import { levelTrack, peakTrack, pitchTrack } from '../audio/tracks.js'
 import { decodeWav, type WavData } from '../audio/wav.js'
 import { OscUdpPort } from '../osc/udp.js'
 import type { PerformanceClock } from '../perform/clock.js'
-import { RETURNS_GROUP } from '../server/layout.js'
+import { MASTER_INSERTS_GROUP, RETURN_INSERTS_GROUP, RETURNS_GROUP } from '../server/layout.js'
 import { type MeterFrame, ScServer } from '../server/sc-server.js'
 import { ScSession } from '../session.js'
 import { DEFAULT_RETURNS, RETURN_METER_IDS } from './mix/returns.js'
@@ -99,25 +99,15 @@ async function controlOf(nodeId: number, name: string): Promise<number> {
 
 /** The synths in the returns' group: node id and def name, from `/g_queryTree`. */
 async function returnsNodes(): Promise<{ node: number; def: string }[]> {
-  const reply = await probe.request(
-    { address: '/g_queryTree', args: [RETURNS_GROUP, 0] },
-    '/g_queryTree.reply',
-    3000,
-    (r) => r.args[1]?.value === RETURNS_GROUP,
-  )
-  const args = reply.args.map((arg) => arg.value)
-  const nodes: { node: number; def: string }[] = []
-  for (let i = 3; i + 2 < args.length; i += 3) {
-    if (args[i + 1] === -1) nodes.push({ node: args[i] as number, def: String(args[i + 2]) })
-  }
-  return nodes
+  // The session's own parser: the group holds a nested group now (the returns' inserts, #190).
+  return [...(await probe.synthsIn(RETURNS_GROUP))]
 }
 
-/** The def names of the returns in their group (the duck detector apart), sorted, from `/g_queryTree`. */
+/** The def names of the returns in their group (the duck detector and the returns' inserts apart), sorted, from `/g_queryTree`. */
 async function returnsTree(): Promise<string[]> {
   return (await probe.synthsIn(RETURNS_GROUP))
     .map((synth) => synth.def)
-    .filter((def) => def !== 'usyn-return-duck')
+    .filter((def) => def !== 'usyn-return-duck' && !def.startsWith('usyn-insert-'))
     .sort()
 }
 
@@ -478,6 +468,51 @@ describe('the returns on real SuperCollider (#91)', () => {
     expect(hot.meter, what).toBeGreaterThan(sent.meter)
     expect(hot.analysis.clipped, what).toBe(false)
     rack.setDrive(DEFAULT_RETURNS.drive)
+  })
+
+  it('insert chains on a return and on the master (#190): one on the reverb changes only the reverb, one on the master the whole mix, and both are back after a Panic', async () => {
+    // A gate that never opens: what passes through it is silenced.
+    const SHUT = { type: 'gate', params: { thresholdDb: 0, rangeDb: -90, attackMs: 0.1 } } as const
+    rack.setReverb({ size: 0.9, damp: 0.2 })
+    rack.setStrip(ENGINE, { sendReverb: 0.9 })
+    const open = await take('chain-none', 1.5, 60)
+    try {
+      // On the reverb's bus, before the reverb: the tail goes, the note stays.
+      rack.setInsert('reverb', 0, SHUT)
+      await probe.sync()
+      const returnInserts = (await probe.synthsIn(RETURN_INSERTS_GROUP)).map((synth) => synth.def)
+      const noTail = await take('chain-reverb', 1.5, 60)
+      // After a Panic the rebuilt tree has the chain again, and it still works.
+      await session.stopAll()
+      await voicesUntil((voices) => voices.length === 0)
+      await returnsSettled(['usyn-return-freeverb', 'usyn-return-delay', 'usyn-return-drive'])
+      const afterPanic = (await probe.synthsIn(RETURN_INSERTS_GROUP)).map((synth) => synth.def)
+      const noTailAgain = await take('chain-reverb-panic', 1.5, 60)
+      rack.clearInsert('reverb', 0)
+
+      // On the mix, before the master: everything goes.
+      rack.setInsert('master', 0, SHUT)
+      await probe.sync()
+      const masterInserts = (await probe.synthsIn(MASTER_INSERTS_GROUP)).map((synth) => synth.def)
+      const silent = await take('chain-master', 1.5, 60)
+      const what = `no chain: note ${loudestDb(open.wav, 0, 0.1).toFixed(1)} dB, tail ${loudestDb(open.wav, 0.5, 1.4).toFixed(1)} dB | gate on the reverb: note ${loudestDb(noTail.wav, 0, 0.1).toFixed(1)} dB, tail ${loudestDb(noTail.wav, 0.5, 1.4).toFixed(1)} dB | after a Panic: tail ${loudestDb(noTailAgain.wav, 0.5, 1.4).toFixed(1)} dB | gate on the master: ${loudestDb(silent.wav, 0, 1.4).toFixed(1)} dB | ${returnInserts} | ${afterPanic} | ${masterInserts}`
+      expect(returnInserts, what).toEqual(['usyn-insert-gate'])
+      expect(afterPanic, what).toEqual(['usyn-insert-gate'])
+      expect(masterInserts, what).toEqual(['usyn-insert-gate'])
+      // The reverb had a tail; with the gate on its bus it has none, and the note itself is as loud as it was.
+      expect(loudestDb(open.wav, 0.5, 1.4), what).toBeGreaterThan(-55)
+      expect(loudestDb(noTail.wav, 0.5, 1.4), what).toBeLessThan(-70)
+      expect(
+        Math.abs(loudestDb(noTail.wav, 0, 0.1) - loudestDb(open.wav, 0, 0.1)),
+        what,
+      ).toBeLessThan(2)
+      expect(loudestDb(noTailAgain.wav, 0.5, 1.4), what).toBeLessThan(-70)
+      // The master's chain is on everything, the recording included.
+      expect(silent.analysis.silent, what).toBe(true)
+    } finally {
+      rack.clearInsert('reverb', 0)
+      rack.clearInsert('master', 0)
+    }
   })
 
   it('ping-pong spreads the repeats across the sides; straight repeats stay centred', async () => {

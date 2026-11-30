@@ -86,6 +86,31 @@ describe('MixerView', () => {
     expect(strips()).toHaveLength(7)
   })
 
+  it('the Buses tab (#190): a row of four slots for each return and the master; a pick puts an insert on the master through the mix request', () => {
+    act(() => tab('bus').click())
+    expect(mixer().dataset.tab).toBe('bus')
+    const chains = [...host.querySelectorAll<HTMLElement>('.bus-chain')]
+    expect(chains.map((chain) => chain.dataset.chain)).toEqual([
+      'reverb',
+      'delay',
+      'drive',
+      'master',
+    ])
+    for (const chain of chains) expect(chain.querySelectorAll('.slot-chip')).toHaveLength(4)
+    const master = chains[3] as HTMLElement
+    act(() => (master.querySelector('.slot-chip') as HTMLButtonElement).click())
+    const select = master.querySelector('.insert-editor select') as HTMLSelectElement
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set
+    invoke.mockClear()
+    act(() => {
+      setter?.call(select, 'drive')
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(invoke.mock.calls).toEqual([
+      ['sc:mix', { action: 'set', inserts: { master: [{ slot: 0, type: 'drive' }] } }],
+    ])
+  })
+
   it('the delay row: Freeze toggles, Brake is held (down sends it on, up or a lost pointer sends it off, once) (#185, #186)', () => {
     const row = host.querySelector('.mixer-return[data-return="delay"]') as HTMLElement
     const freeze = row.querySelector('[data-delay="freeze"]') as HTMLButtonElement

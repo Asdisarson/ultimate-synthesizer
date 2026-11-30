@@ -198,6 +198,9 @@ describe('isPresetTarget / isGlobalTarget', () => {
     [{ kind: 'strip', engine: 'fm', control: 'sendDelay' }, 'fm', true, false],
     [{ kind: 'strip', engine: 'fm', control: 'levelDb' }, 'fm', false, true],
     [{ kind: 'strip', engine: 'fm', control: 'pan' }, 'fm', false, true],
+    // A return's or the master's insert (#190) is the mix's, never a preset's.
+    [{ kind: 'insert', engine: 'master', slot: 0, param: 'mix' }, 'fm', false, true],
+    [{ kind: 'insert', engine: 'reverb', slot: 2, param: 'driveDb' }, 'subtractive', false, true],
   ] as const)('%o on %s: preset %s, global %s', (target, engine, preset, global) => {
     expect(isPresetTarget(engine, target)).toBe(preset)
     expect(isGlobalTarget(target)).toBe(global)

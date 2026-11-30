@@ -6,7 +6,9 @@ import {
   BOOT_INPUT_CHANNELS,
   ENGINES_GROUP,
   engineGroupIds,
+  MASTER_INSERTS_GROUP,
   MODULATION_GROUP,
+  RETURN_INSERTS_GROUP,
   RETURNS_GROUP,
   STRIPS_GROUP,
   stripNodeIds,
@@ -149,12 +151,12 @@ describe('buildBootstrap', () => {
     )
   })
 
-  it('spawns the engines parent after group 1 and the engine groups inside it, in rail order', () => {
+  it('spawns the engines parent after group 1 and the engine groups inside it, in rail order; the returns’ insert group at the head of the returns and the master’s right after them (#190)', () => {
     const children = engineGroupIds()
       .map((id) => `, ${id}, 1, ${ENGINES_GROUP}`)
       .join('')
     expect(sclangFunction(code, '~usynSpawnTree')).toContain(
-      `server.sendMsg('/g_new', ${ENGINES_GROUP}, 3, 1${children}, ${STRIPS_GROUP}, 3, ${ENGINES_GROUP}, ${RETURNS_GROUP}, 3, ${STRIPS_GROUP}, ${MODULATION_GROUP}, 2, ${ENGINES_GROUP});`,
+      `server.sendMsg('/g_new', ${ENGINES_GROUP}, 3, 1${children}, ${STRIPS_GROUP}, 3, ${ENGINES_GROUP}, ${RETURNS_GROUP}, 3, ${STRIPS_GROUP}, ${RETURN_INSERTS_GROUP}, 0, ${RETURNS_GROUP}, ${MASTER_INSERTS_GROUP}, 3, ${RETURNS_GROUP}, ${MODULATION_GROUP}, 2, ${ENGINES_GROUP});`,
     )
   })
 

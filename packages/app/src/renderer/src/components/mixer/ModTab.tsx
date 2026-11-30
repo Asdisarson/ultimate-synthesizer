@@ -31,6 +31,7 @@ import {
 } from '../../lib/mixer-params.js'
 import {
   assignmentsOf,
+  ownerLabel,
   sourceLabel,
   sourceShort,
   type TargetChoice,
@@ -293,11 +294,11 @@ function AddAssignment({
   )
 }
 
-/** The target choices by engine, as the select's groups (the key is the target's). */
+/** The target choices by chain owner (an engine, a return or the master), as the select's groups (the key is the target's). */
 function groupChoices(choices: readonly TargetChoice[]): readonly TargetGroup[] {
   const groups = new Map<string, (SelectOption<string> & { target: ModTarget })[]>()
   for (const choice of choices) {
-    const engine = ENGINES.find((e) => e.id === choice.target.engine)?.label ?? ''
+    const engine = ownerLabel(choice.target.engine)
     const label = choice.label.slice(engine.length + 3)
     const list = groups.get(engine) ?? []
     list.push({ id: choice.key, label, target: choice.target })

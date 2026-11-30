@@ -7,7 +7,9 @@ import { type PerformState, performParamsSchema } from '../protocol/control.js'
 import { type AudioBusSet, BufnumAllocator } from '../server/allocators.js'
 import {
   engineGroupId,
+  MASTER_INSERTS_GROUP,
   MODULATION_GROUP,
+  RETURN_INSERTS_GROUP,
   RETURNS_GROUP,
   STRIPS_GROUP,
   stripNodeId,
@@ -49,7 +51,7 @@ import {
   PAD_OCTAVE_MAX,
   PAD_OCTAVE_MIN,
 } from './commands.js'
-import { InsertChains } from './inserts.js'
+import { type ChainAnchor, InsertChains } from './inserts.js'
 import { type ControlChangeOutcome, MidiLearn } from './midi-learn.js'
 import {
   type EffectsBlock,
@@ -57,7 +59,17 @@ import {
   isPresetTarget,
   storedAssignment,
 } from './mix/effects-block.js'
-import { applyInsertPatch, type DeltaTarget, type Insert, type InsertPatch } from './mix/inserts.js'
+import {
+  applyInsertPatch,
+  BUS_CHAINS,
+  type BusChainId,
+  type DeltaTarget,
+  type Insert,
+  type InsertOwner,
+  type InsertPatch,
+  isBusChain,
+  isInsertOwner,
+} from './mix/inserts.js'
 import {
   applyMasterPatch,
   DEFAULT_MASTER_SECTION,
@@ -88,10 +100,13 @@ import type {
 } from './mix/modulation.js'
 import { targetKey } from './mix/modulation.js'
 import {
+  DELAY_RETURN,
   type DelayPatch,
   type DelayReturn,
+  DRIVE_RETURN,
   type DrivePatch,
   type DriveReturn,
+  REVERB_RETURN,
   type Returns,
   type ReverbPatch,
   type ReverbReturn,
@@ -200,6 +215,8 @@ export function midiToFreq(note: number): number {
  */
 export interface RackPort {
   readonly state: SessionState
+  /** scsynth's output channels (2 when a port doesn't say). */
+  readonly numOutputChannels?: number
   /** SynthDefs this boot could not install. */
   readonly synthDefFailures: readonly SynthDefFailure[]
   on<K extends keyof ScSessionEvents & string>(event: K, listener: ScSessionEvents[K]): unknown
@@ -359,7 +376,7 @@ export interface RackState {
   /** Each engine's channel strip: level, pan, mute and solo (#88). Global, not per preset. */
   readonly strips: Strips
   /** Each engine's four insert slots, in order (null: empty) (#90). */
-  readonly inserts: Readonly<Record<EngineId, readonly (Insert | null)[]>>
+  readonly inserts: Readonly<Record<InsertOwner, readonly (Insert | null)[]>>
   /** The reverb and the delay return (#91). Global, not per preset. */
   readonly returns: Returns
   /** The master section (#89): EQ and glue compressor on everything. Global, in the mix (#94). */
@@ -602,6 +619,10 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   #bufnums = new BufnumAllocator()
   /** This generation's engine buses (the session's for its scsynth), in ENGINE_IDS order. */
   #engineBuses: readonly number[] = []
+  /** This generation's return buses (the reverb's, the delay's, the drive's), which the returns' insert chains process (#190). */
+  #returnBuses: readonly number[] = []
+  /** How many channels this generation's scsynth sends out: the master's chain needs two (#190). */
+  #mixChannels = 2
   /** The channel strips' state (#88); the strip nodes get it on every new tree. */
   #strips: Strips = defaultStrips()
   /** The master section (#89): the attached session keeps it on every tree; the mix's (#94, #95). */
@@ -651,7 +672,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     ) as Record<EngineId, Record<string, number>>
     this.#inserts = new InsertChains({
       port: () => this.#readyPort(),
-      bus: (engine) => this.#engineBus(engine),
+      bus: (engine) => this.#chainBus(engine),
+      anchor: (engine) => chainAnchor(engine),
       onSpawn: (engine, slot, node) => this.#modulation.insertSpawned(engine, slot, node),
       onRetype: (engine, slot) => this.#modulation.insertRetyped(engine, slot),
       mapped: (engine, slot) => this.#modulation.mappedInsertParams(engine, slot),
@@ -1404,6 +1426,16 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
           }
         })
       }
+      // The returns' and the master's chains (#190) are the mix's.
+      for (const chain of BUS_CHAINS) {
+        mix.inserts[chain].forEach((insert, slot) => {
+          if (insert) {
+            restore(`the ${chain}'s insert ${slot + 1}`, () =>
+              this.#inserts.set(chain, slot, insert),
+            )
+          }
+        })
+      }
       restore('the reverb', () => this.#returns.setReverb(mix.returns.reverb))
       restore('the delay', () => this.#returns.setDelay(mix.returns.delay))
       restore('the drive', () => this.#returns.setDrive(mix.returns.drive))
@@ -1487,9 +1519,21 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   }
 
   /** The engine's effects block into the store: a change in its processing marks its preset dirty. */
-  #syncEffects(engine: EngineId): void {
+  /** An engine's chain, sends and assignments are its preset's; a return's or the master's chain is the mix's (#190). */
+  #syncEffects(owner: InsertOwner): void {
     if (this.#restoring) return
-    this.#store.setEffects(engine, this.#effectsOf(engine))
+    if (isBusChain(owner)) {
+      this.#store.setBusInserts(
+        Object.fromEntries(BUS_CHAINS.map((id) => [id, this.#inserts.slots(id)])) as Record<
+          BusChainId,
+          readonly (Insert | null)[]
+        >,
+      )
+      // Its assignments are the mix's too, and a move, a clear or a new type changes them.
+      this.#syncModulation()
+      return
+    }
+    this.#store.setEffects(owner, this.#effectsOf(owner))
   }
 
   #syncStrip(engine: EngineId): void {
@@ -1649,7 +1693,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   }
 
   /** Each engine's four insert slots (#90). */
-  inserts(): Readonly<Record<EngineId, readonly (Insert | null)[]>> {
+  inserts(): Readonly<Record<InsertOwner, readonly (Insert | null)[]>> {
     return this.#inserts.all()
   }
 
@@ -1779,12 +1823,12 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
 
   #applyMixSet(set: MixSet): void {
     const strips = Object.entries(set.strips ?? {}) as [EngineId, StripPatch][]
-    const inserts = Object.entries(set.inserts ?? {}) as [EngineId, InsertSlotChange[]][]
+    const inserts = Object.entries(set.inserts ?? {}) as [InsertOwner, InsertSlotChange[]][]
     // Every insert change against its slot, in order, and the returns, before
     // anything moves: a param the slot's type lacks, or a def this boot
     // couldn't install, refuses the whole set.
     for (const [engine, changes] of inserts) {
-      getEngine(engine)
+      assertInsertOwner(engine)
       const slots = [...this.#inserts.slots(engine)]
       for (const { slot, clear, ...patch } of changes) {
         slots[slot] = clear ? null : this.#inserts.prepare(slots[slot] ?? null, patch)
@@ -1803,7 +1847,10 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       }
     }
     // After the slot changes: a set can put an insert in and place it.
-    for (const [engine, moves] of Object.entries(set.moves ?? {}) as [EngineId, InsertMove[]][]) {
+    for (const [engine, moves] of Object.entries(set.moves ?? {}) as [
+      InsertOwner,
+      InsertMove[],
+    ][]) {
       for (const { from, to } of moves) this.moveInsert(engine, from, to)
     }
     if (set.returns?.reverb) this.setReverb(set.returns.reverb)
@@ -1815,7 +1862,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   }
 
   /** Which of `engine`'s slots hold an insert once `set`'s slot changes and moves land. */
-  #slotsAfter(set: MixSet, engine: EngineId): (Insert | null)[] {
+  #slotsAfter(set: MixSet, engine: InsertOwner): (Insert | null)[] {
     const slots = [...this.#inserts.slots(engine)]
     for (const { slot, clear, ...patch } of set.inserts?.[engine] ?? []) {
       slots[slot] = clear ? null : applyInsertPatch(slots[slot] ?? null, patch)
@@ -1834,7 +1881,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
    * Throws, changing nothing, on an empty slot or with SC off.
    */
   setDelta(target: DeltaTarget | null): DeltaTarget | null {
-    if (target) getEngine(target.engine)
+    if (target) assertInsertOwner(target.engine)
     const before = this.#inserts.delta()
     this.#inserts.setDelta(target)
     if (this.#inserts.delta() !== before) this.#stateEvents.request()
@@ -1887,8 +1934,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
    * type, bypass, or params (#90). It fades in, a replaced one fades out.
    * Throws, changing nothing, on a bad engine, slot or patch.
    */
-  setInsert(engine: EngineId, slot: number, patch: InsertPatch): Insert {
-    getEngine(engine)
+  setInsert(engine: InsertOwner, slot: number, patch: InsertPatch): Insert {
+    assertInsertOwner(engine)
     const insert = this.#inserts.set(engine, slot, patch)
     this.#syncEffects(engine)
     this.#stateEvents.request()
@@ -1896,16 +1943,16 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   }
 
   /** Empty `engine`'s `slot`: its insert fades out (#90). */
-  clearInsert(engine: EngineId, slot: number): void {
-    getEngine(engine)
+  clearInsert(engine: InsertOwner, slot: number): void {
+    assertInsertOwner(engine)
     this.#inserts.clear(engine, slot)
     this.#syncEffects(engine)
     this.#stateEvents.request()
   }
 
   /** Move `engine`'s insert from slot `from` to `to`; the ones between shift over (#90). */
-  moveInsert(engine: EngineId, from: number, to: number): void {
-    getEngine(engine)
+  moveInsert(engine: InsertOwner, from: number, to: number): void {
+    assertInsertOwner(engine)
     this.#inserts.move(engine, from, to)
     this.#syncEffects(engine)
     this.#stateEvents.request()
@@ -2335,6 +2382,26 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     return this.#steppingScale(engine) ? { freq, bend: this.#voiceBend(engine, note) } : { freq }
   }
 
+  /**
+   * The bus `owner`'s insert chain processes in place (#190): an engine's
+   * private bus, a return's own bus (so the chain runs on what the strips
+   * sent, before the return), or the mix itself (bus 0) for the master's.
+   */
+  #chainBus(owner: InsertOwner): number {
+    if (!isBusChain(owner)) return this.#engineBus(owner)
+    if (owner === 'master') {
+      // An insert reads and writes two channels. On a mono output bus 1 is not
+      // the mix (it is sclang's first private bus): the master has no chain there.
+      if (this.#returnBuses.length > 0 && this.#mixChannels < 2) {
+        throw new Error("the master's inserts need a stereo output")
+      }
+      return 0
+    }
+    const bus = this.#returnBuses[RETURN_OF_CHAIN[owner]]
+    if (bus === undefined) throw new Error(`no ${owner} return bus on this scsynth`)
+    return bus
+  }
+
   /** Engine's private bus on this generation's scsynth. */
   #engineBus(engine: EngineId): number {
     const bus = this.#engineBuses[ENGINE_IDS.indexOf(engine)]
@@ -2473,7 +2540,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     if (!port || before === null) return
     const generation = this.#generation
     try {
-      for (const group of [MODULATION_GROUP, STRIPS_GROUP, RETURNS_GROUP]) {
+      for (const group of [MODULATION_GROUP, STRIPS_GROUP, RETURNS_GROUP, MASTER_INSERTS_GROUP]) {
         const synths = await port.synthsIn(group)
         if (this.#port !== port || !this.#live || generation !== this.#generation) return
         for (const { node, def } of synths) {
@@ -2519,6 +2586,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     // scsynth, so bufnums another rack left occupied (frees unconfirmed) stay taken.
     this.#bufnums = port.bufnums.view()
     this.#engineBuses = port.buses.engineBuses
+    this.#returnBuses = port.buses.returnBuses
+    this.#mixChannels = port.numOutputChannels ?? 2
     this.#installs = new AbortController()
     this.#voiceControls.clear()
     this.#defFailures = new Map(port.synthDefFailures.map(({ def, error }) => [def, error]))
@@ -2775,4 +2844,25 @@ function assertTime(atMs: number): void {
 function clampFinite(name: string, value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) throw new Error(`${name} must be a finite number`)
   return Math.min(max, Math.max(min, value))
+}
+
+/** Each return's chain to its return bus index (#190). */
+const RETURN_OF_CHAIN: Readonly<Record<Exclude<BusChainId, 'master'>, number>> = {
+  reverb: REVERB_RETURN,
+  delay: DELAY_RETURN,
+  drive: DRIVE_RETURN,
+}
+
+/**
+ * Where a chain's last node goes (#190): an engine's right before its strip;
+ * a return's at the tail of the returns' insert group (before every return);
+ * the master's at the tail of its own group (after the returns, before the master).
+ */
+function chainAnchor(owner: InsertOwner): ChainAnchor {
+  if (!isBusChain(owner)) return { before: stripNodeId(owner) }
+  return { tailOf: owner === 'master' ? MASTER_INSERTS_GROUP : RETURN_INSERTS_GROUP }
+}
+
+function assertInsertOwner(owner: string): asserts owner is InsertOwner {
+  if (!isInsertOwner(owner)) throw new Error(`no insert chain '${owner}'`)
 }

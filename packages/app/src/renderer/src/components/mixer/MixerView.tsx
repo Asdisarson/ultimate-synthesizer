@@ -1,7 +1,8 @@
 /**
  * The mixer view (#96): in the panel area in place of the engine panel, with
- * a Mix tab (the strips, the returns, the master section) and a Modulation
- * tab (the sources and their assignments), and the macro bank under both.
+ * a Mix tab (the strips, the returns, the master section), a Buses tab (the
+ * returns' and the master's insert chains, #190) and a Modulation tab (the
+ * sources and their assignments), and the macro bank under all three.
  * Musical typing still plays the rail's engine while it is up. Escape stops
  * a strip, insert or macro knob waiting for a controller (#93), as the engine
  * panel does for its own knobs.
@@ -13,12 +14,14 @@ import { selectMidiLearn } from '../../state/instrument.js'
 import { type MixerTab, selectMixerTab } from '../../state/view.js'
 import { useRenderCount } from '../../use-render-count.js'
 import { useDismissLayer } from '../use-dismiss-layer.js'
+import { BusTab } from './BusTab.js'
 import { MacroBank } from './MacroBank.js'
 import { MixTable } from './MixTable.js'
 import { ModTab } from './ModTab.js'
 
 const TABS: readonly { readonly id: MixerTab; readonly label: string }[] = [
   { id: 'mix', label: 'Mix' },
+  { id: 'bus', label: 'Buses' },
   { id: 'mod', label: 'Modulation' },
 ]
 
@@ -52,7 +55,7 @@ export function MixerView() {
           ))}
         </div>
       </header>
-      {tab === 'mix' ? <MixTable /> : <ModTab />}
+      {tab === 'mix' ? <MixTable /> : tab === 'bus' ? <BusTab /> : <ModTab />}
       <MacroBank />
     </section>
   )
