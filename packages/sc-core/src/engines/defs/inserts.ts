@@ -1,7 +1,7 @@
 import { type InsertType, RESONATOR_RATIO_SETS, RESONATOR_RATIOS } from '../mix/inserts.js'
 
 /**
- * The inserts' bodies (#90; the waveshaper #140, the resonator #175, the width #176, the transient shaper #177), core
+ * The inserts' bodies (#90; the waveshaper #140, the resonator #175, the width #176, the transient shaper #177, the lo-fi bed #178), core
  * UGens only. Each is an sclang function body that reads `dry` (the engine
  * bus, stereo) and the insert's own params as controls of the same name, and returns only the fully wet stereo signal; the
  * shared wrapper (synthdefs.ts `insertSynthDefs`) blends it with `dry` by
@@ -134,4 +134,16 @@ var slow = Lag.ar(fast, time * 3);
 var onset = ((((fast - slow) / fast.max(0.00001)) - 0.1) / 0.9).clip(0, 1);
 var gainDb = (attackDb.lag(0.05) * onset) + (sustainDb.lag(0.05) * (1 - onset));
 dry * Lag.ar(gainDb, 0.002).dbamp * outDb.lag(0.05).dbamp`,
+
+  // The lo-fi bed (#178): the dry with a slow sag, plus crackle and a band of
+  // hiss that are there whether a note plays or not (delta listen plays the
+  // bed, and with it what the sag takes off a note). Each side has its own generators. Crackle is Dust2 at
+  // `crackle` impulses a second (none at 0), rounded off at 5 kHz; the hiss is
+  // band-passed white noise, its level squared (−20 dB at 1, nothing at 0);
+  // the sag is smooth noise that only ever takes level away, `sagDb` at most.
+  lofi: `var pops = LPF.ar({ Dust2.ar(crackle.lag(0.05)) } ! 2, 5000) * 0.5;
+var air = BPF.ar({ WhiteNoise.ar } ! 2, hissHz.lag(0.05).min(SampleRate.ir * 0.45), 1)
+  * hiss.lag(0.05).squared * 0.1;
+var sag = LFNoise2.kr(sagHz.lag(0.05)).range(-1, 0).clip(-1, 0);
+(dry * (sagDb.lag(0.05) * sag).dbamp) + pops + air`,
 }

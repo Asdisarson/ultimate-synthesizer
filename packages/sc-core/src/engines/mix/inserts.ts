@@ -1,6 +1,6 @@
 /**
  * Inserts (#90): the nine effects of 75.2, the waveshaper (#140), the
- * resonator (#175), the width (#176) and the transient shaper (#177), that go in a channel strip's four slots, any one in any
+ * resonator (#175), the width (#176), the transient shaper (#177) and the lo-fi bed (#178), that go in a channel strip's four slots, any one in any
  * slot. Each is its own SynthDef (`usyn-insert-<type>`,
  * engines/defs/inserts.ts) whose controls are these params, under the same
  * names, plus `bus`, `bypass` and `delta`. Ranges and defaults are this ticket's,
@@ -25,6 +25,7 @@ export const INSERT_TYPES = [
   'resonator',
   'width',
   'transient',
+  'lofi',
 ] as const
 export type InsertType = (typeof INSERT_TYPES)[number]
 
@@ -167,6 +168,16 @@ const PARAMS: Readonly<Record<InsertType, readonly InsertParamSpec[]>> = {
     p('sustainDb', -18, 18, 0),
     p('detectMs', 5, 100, 20),
     p('outDb', -24, 6, 0),
+  ],
+  // A bed under the sound, there with or without a note: crackle (impulses a
+  // second), a band of hiss (level, centre) and a slow sag of the level
+  // (depth, rate). Each part is off at 0.
+  lofi: [
+    p('crackle', 0, 50, 5),
+    p('hiss', 0, 1, 0.3),
+    p('hissHz', 500, 12000, 6000),
+    p('sagDb', 0, 12, 2),
+    p('sagHz', 0.05, 5, 0.5),
   ],
 }
 

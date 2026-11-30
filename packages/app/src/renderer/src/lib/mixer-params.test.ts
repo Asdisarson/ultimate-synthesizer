@@ -150,6 +150,16 @@ describe('mixer params', () => {
     expect(detect?.scale).toBe(1000)
   })
 
+  it('the lo-fi bed: Crackle, Hiss and its tone, Sag and its rate (#178)', () => {
+    expect(INSERT_LABELS.lofi).toBe('Lo-fi bed')
+    expect(INSERT_SHORT.lofi).toBe('Lo-fi')
+    expect(insertParam('lofi', 'crackle')?.def).toMatchObject({ label: 'Crackle' })
+    expect(insertParam('lofi', 'hiss')?.def).toMatchObject({ label: 'Hiss', unit: '%' })
+    expect(insertParam('lofi', 'hissHz')?.def).toMatchObject({ label: 'Hiss tone', unit: 'Hz' })
+    expect(insertParam('lofi', 'sagDb')?.def).toMatchObject({ label: 'Sag', unit: 'dB' })
+    expect(insertParam('lofi', 'sagHz')?.def).toMatchObject({ label: 'Sag rate', unit: 'Hz' })
+  })
+
   it('the width: Width in % up to 200, Mono below in Hz, Haas a time, and a trim (#176)', () => {
     expect(INSERT_LABELS.width).toBe('Width')
     expect(INSERT_SHORT.width).toBe('Width')

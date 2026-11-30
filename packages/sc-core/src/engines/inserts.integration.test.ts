@@ -563,6 +563,76 @@ describe('inserts on real SuperCollider (#90)', () => {
     }
   })
 
+  it('lo-fi bed: each part sounds alone and goes silent at 0, the hiss follows its centre, the sag moves a held note, and the bed sits under it (#178)', async () => {
+    /** One second of the mix with no note: the bed alone. */
+    const aloneTake = async (name: string) => {
+      await probe.sync()
+      const { path, analysis } = await session.record({ seconds: 1, name })
+      return { analysis, wav: await wavOf(path) }
+    }
+    const OFF = { crackle: 0, hiss: 0, sagDb: 0 }
+    const plain = await heldTake('lofi-dry-note', 2)
+    rack.setInsert(ENGINE, 0, { type: 'lofi', params: OFF })
+    await insertNodesSettled([insertDefName('lofi')])
+    const off = await aloneTake('lofi-off')
+    // The sag alone makes no sound (taken before any noise part was on: nothing is fading).
+    rack.setInsert(ENGINE, 0, { params: { ...OFF, sagDb: 12, sagHz: 5 } })
+    const sagAlone = await aloneTake('lofi-sag-alone')
+    rack.setInsert(ENGINE, 0, { params: { ...OFF, hiss: 1, hissHz: 2000 } })
+    const hissLow = await aloneTake('lofi-hiss-2k')
+    rack.setInsert(ENGINE, 0, { params: { hissHz: 8000 } })
+    const hissHigh = await aloneTake('lofi-hiss-8k')
+    rack.setInsert(ENGINE, 0, { params: { ...OFF, crackle: 50 } })
+    const crackle = await aloneTake('lofi-crackle')
+    // Under a held note the sag moves the level.
+    rack.setInsert(ENGINE, 0, { params: { ...OFF, sagDb: 12, sagHz: 5 } })
+    const sagged = await heldTake('lofi-sag-note', 2)
+    rack.setInsert(ENGINE, 0, { params: OFF })
+    const steady = await heldTake('lofi-off-note', 2)
+    // The bed under a note: the hiss at 8 kHz lifts the take's brightness.
+    rack.setInsert(ENGINE, 0, { params: { ...OFF, hiss: 1, hissHz: 8000 } })
+    const under = await heldTake('lofi-hiss-note')
+
+    /** The spread, in dB, of a held take's 50 ms levels (its first and last frames left out). */
+    const swing = (take: Take) => {
+      const levels = levelTrack(take.wav, 0.05)
+        .slice(2, -3)
+        .map((point) => point.db)
+      return Math.max(...levels) - Math.min(...levels)
+    }
+    const what = [
+      `plain ${heard(plain)}`,
+      `off ${off.analysis.rmsDb.toFixed(1)}`,
+      `hiss 2k ${heard(hissLow)}`,
+      `hiss 8k ${heard(hissHigh)}`,
+      `crackle peak ${crackle.analysis.peakDb.toFixed(1)} rms ${crackle.analysis.rmsDb.toFixed(1)}`,
+      `sag alone ${sagAlone.analysis.rmsDb.toFixed(1)}`,
+      `sagged swing ${swing(sagged).toFixed(1)}`,
+      `steady swing ${swing(steady).toFixed(1)} ${heard(steady)}`,
+      `under ${heard(under)}`,
+    ].join(' | ')
+    // Every part at 0: nothing.
+    expect(off.analysis.silent, what).toBe(true)
+    expect(sagAlone.analysis.silent, what).toBe(true)
+    // The hiss alone: measurable, and a band that follows its centre.
+    expect(hissLow.analysis.silent, what).toBe(false)
+    expect(hissHigh.analysis.rmsDb, what).toBeGreaterThan(-45)
+    expect(centroid(hissHigh) / centroid(hissLow), what).toBeGreaterThan(2)
+    expect(sideDb(hissHigh.wav), what).toBeGreaterThan(-60)
+    // The crackle alone: measurable.
+    expect(crackle.analysis.silent, what).toBe(false)
+    expect(crackle.analysis.clipped, what).toBe(false)
+    // The sag moves a held note's level, and without it the note is steady.
+    expect(swing(sagged), what).toBeGreaterThan(swing(steady) + 3)
+    // With every part at 0 a held note is the note itself.
+    expect(Math.abs(steady.analysis.rmsDb - plain.analysis.rmsDb), what).toBeLessThan(0.5)
+    expect(centroid(steady) / centroid(plain), what).toBeGreaterThan(0.95)
+    expect(centroid(steady) / centroid(plain), what).toBeLessThan(1.05)
+    // Under a note the bed is heard: the take is brighter than the note alone.
+    expect(centroid(under) / centroid(steady), what).toBeGreaterThan(1.3)
+    expect(under.analysis.clipped, what).toBe(false)
+  })
+
   it('reorder and bypass under a held note: no gap, no failure, no stray node', async () => {
     const failures: string[] = []
     const onPost = (line: string) => {

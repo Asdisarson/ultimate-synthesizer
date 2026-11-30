@@ -448,6 +448,19 @@ describe('insert SynthDefs (#90)', () => {
     expect(body).toContain('outDb.lag(0.05).dbamp')
   })
 
+  it('the lo-fi bed: the dry sagged, plus crackle and a band of hiss, each side its own noise, each part silent at 0 (#178)', () => {
+    const body = INSERT_BODIES.lofi
+    // Two generators each, not one duplicated: the bed is wide.
+    expect(body).toContain('{ Dust2.ar(crackle.lag(0.05)) } ! 2')
+    expect(body).toContain('{ WhiteNoise.ar } ! 2')
+    // The hiss level is squared (a finer low end) and 0 at 0; its band stays under Nyquist.
+    expect(body).toContain('hiss.lag(0.05).squared')
+    expect(body).toContain('hissHz.lag(0.05).min(SampleRate.ir * 0.45)')
+    // The sag only ever takes level away, and none at depth 0.
+    expect(body).toContain('LFNoise2.kr(sagHz.lag(0.05)).range(-1, 0).clip(-1, 0)')
+    expect(body).toMatch(/dry \* \(sagDb\.lag\(0\.05\) \* .*\)\.dbamp/)
+  })
+
   it('install code builds every insert alongside the engines, each in its own try', () => {
     const code = buildInstallCode([...engineSynthDefs(), ...defs])
     for (const def of defs) expect(code).toContain(`install.("${def.name}", {`)

@@ -12,7 +12,7 @@ import {
 } from './inserts.js'
 
 describe('insert catalog (#90)', () => {
-  it('has the nine inserts of 75.2 (#90), the waveshaper (#140), the resonator (#175), the width (#176) and the transient shaper (#177), each with its own def', () => {
+  it('has the nine inserts of 75.2 (#90), the waveshaper (#140), the resonator (#175), the width (#176), the transient shaper (#177) and the lo-fi bed (#178), each with its own def', () => {
     expect(INSERT_TYPES).toEqual([
       'drive',
       'eq',
@@ -27,8 +27,9 @@ describe('insert catalog (#90)', () => {
       'resonator',
       'width',
       'transient',
+      'lofi',
     ])
-    expect(new Set(INSERT_TYPES.map(insertDefName)).size).toBe(13)
+    expect(new Set(INSERT_TYPES.map(insertDefName)).size).toBe(14)
     expect(insertDefName('drive')).toBe('usyn-insert-drive')
   })
 
@@ -69,6 +70,7 @@ describe('insert catalog (#90)', () => {
       resonator: 1,
       width: 1,
       transient: 1,
+      lofi: 1,
     })
     // The same array each call: the specs are built once.
     expect(insertParamSpecs('drive')).toBe(insertParamSpecs('drive'))
@@ -194,5 +196,22 @@ describe('insert patches (#90)', () => {
     }
     expect(specs.find((spec) => spec.id === 'detectMs')).toMatchObject({ min: 5, max: 100 })
     expect(specs.find((spec) => spec.id === 'outDb')).toMatchObject({ default: 0 })
+  })
+
+  it('the lo-fi bed: crackle by density, a band of hiss by level and centre, a level sag by depth and rate; each part off at its minimum (#178)', () => {
+    const specs = insertParamSpecs('lofi')
+    expect(specs.map((spec) => spec.id)).toEqual([
+      'crackle',
+      'hiss',
+      'hissHz',
+      'sagDb',
+      'sagHz',
+      'mix',
+    ])
+    // Each part's amount starts at 0: no crackle, no hiss, no sag.
+    for (const id of ['crackle', 'hiss', 'sagDb']) {
+      expect(specs.find((spec) => spec.id === id)?.min, id).toBe(0)
+    }
+    expect(specs.find((spec) => spec.id === 'hissHz')).toMatchObject({ min: 500, max: 12000 })
   })
 })

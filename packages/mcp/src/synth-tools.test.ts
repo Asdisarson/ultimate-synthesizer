@@ -727,6 +727,16 @@ describe('synth_mix transient (#177)', () => {
   })
 })
 
+describe('synth_mix lofi (#178)', () => {
+  it('the tool text gives the lo-fi bed its params', async () => {
+    const { tools } = await client.listTools()
+    const mix = tools.find((t) => t.name === 'synth_mix')?.description ?? ''
+    expect(mix).toMatch(
+      /lofi \(crackle 0–50, hiss 0–1, hissHz 500–12000, sagDb 0–12, sagHz 0.05–5, mix 0–1\)/,
+    )
+  })
+})
+
 describe('synth_mod (#95)', () => {
   const CUTOFF = { kind: 'param', engine: 'subtractive', param: 'cutoff' } as const
 
