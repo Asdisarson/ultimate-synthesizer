@@ -47,22 +47,22 @@ const tab = (id: string) => host.querySelector(`.mixer-tabs [data-tab="${id}"]`)
 const editors = () => host.querySelectorAll('.insert-editor')
 
 describe('MixerView', () => {
-  it('opens on the Mix tab: seven strips in rail order, two returns, one master, the macro bank', () => {
+  it('opens on the Mix tab: seven strips in rail order, three returns, one master, the macro bank', () => {
     expect(mixer().dataset.tab).toBe('mix')
     expect(strips().map((row) => row.dataset.engine)).toEqual(ENGINES.map((engine) => engine.id))
     expect(strips()).toHaveLength(7)
     expect(
       [...host.querySelectorAll<HTMLElement>('.mixer-return')].map((row) => row.dataset.return),
-    ).toEqual(['reverb', 'delay'])
+    ).toEqual(['reverb', 'delay', 'drive'])
     expect(host.querySelectorAll('.mixer-master')).toHaveLength(1)
     expect(host.querySelectorAll('.macro-bank .param')).toHaveLength(8)
     expect(host.querySelector('.mod-row')).toBeNull()
   })
 
-  it('each strip has four chips, three knobs, a level fader and M/S buttons', () => {
+  it('each strip has four chips, four knobs (three sends and the pan), a level fader and M/S buttons', () => {
     for (const row of strips()) {
       expect(row.querySelectorAll('.slot-chip')).toHaveLength(4)
-      expect(row.querySelectorAll('.mixer-knobs .param')).toHaveLength(3)
+      expect(row.querySelectorAll('.mixer-knobs .param')).toHaveLength(4)
       expect(row.querySelectorAll('input[type="range"]')).toHaveLength(1)
       expect(row.querySelectorAll('.mixer-ms button')).toHaveLength(2)
     }
@@ -84,6 +84,57 @@ describe('MixerView', () => {
     act(() => tab('mix').click())
     expect(mixer().dataset.tab).toBe('mix')
     expect(strips()).toHaveLength(7)
+  })
+
+  it('the Buses tab (#190): a row of four slots for each return and the master; a pick puts an insert on the master through the mix request', () => {
+    act(() => tab('bus').click())
+    expect(mixer().dataset.tab).toBe('bus')
+    const chains = [...host.querySelectorAll<HTMLElement>('.bus-chain')]
+    expect(chains.map((chain) => chain.dataset.chain)).toEqual([
+      'reverb',
+      'delay',
+      'drive',
+      'master',
+    ])
+    for (const chain of chains) expect(chain.querySelectorAll('.slot-chip')).toHaveLength(4)
+    const master = chains[3] as HTMLElement
+    act(() => (master.querySelector('.slot-chip') as HTMLButtonElement).click())
+    const select = master.querySelector('.insert-editor select') as HTMLSelectElement
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set
+    invoke.mockClear()
+    act(() => {
+      setter?.call(select, 'drive')
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(invoke.mock.calls).toEqual([
+      ['sc:mix', { action: 'set', inserts: { master: [{ slot: 0, type: 'drive' }] } }],
+    ])
+  })
+
+  it('the delay row: Freeze toggles, Brake is held (down sends it on, up or a lost pointer sends it off, once) (#185, #186)', () => {
+    const row = host.querySelector('.mixer-return[data-return="delay"]') as HTMLElement
+    const freeze = row.querySelector('[data-delay="freeze"]') as HTMLButtonElement
+    const brake = row.querySelector('[data-delay="brake"]') as HTMLButtonElement
+    expect(freeze.getAttribute('aria-pressed')).toBe('false')
+    expect(brake.getAttribute('aria-pressed')).toBe('false')
+    act(() => freeze.click())
+    const pointer = (type: string) =>
+      act(() => {
+        brake.dispatchEvent(new Event(type, { bubbles: true }))
+      })
+    pointer('pointerdown')
+    pointer('pointerup')
+    // Already let go: a lost capture after the up sends nothing more.
+    pointer('lostpointercapture')
+    pointer('pointerdown')
+    pointer('pointercancel')
+    expect(invoke.mock.calls).toEqual([
+      ['sc:mix', { action: 'set', returns: { delay: { freeze: true } } }],
+      ['sc:mix', { action: 'set', returns: { delay: { brake: true } } }],
+      ['sc:mix', { action: 'set', returns: { delay: { brake: false } } }],
+      ['sc:mix', { action: 'set', returns: { delay: { brake: true } } }],
+      ['sc:mix', { action: 'set', returns: { delay: { brake: false } } }],
+    ])
   })
 
   it('a strip’s M and S buttons send the mute and solo sets', () => {

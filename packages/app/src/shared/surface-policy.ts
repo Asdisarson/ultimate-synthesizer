@@ -32,6 +32,8 @@ const CHANNEL_ROLES = {
   // Stop all works from the iPad as it does on the Mac (#103).
   'sc:stopAll': 'surface',
   'sc:setVolume': 'surface',
+  // The mono check is a listening aid, never stored and not a parameter: the Mac's (#188).
+  'sc:masterMono': 'mac',
   'sc:record': 'mac',
   'sc:getState': 'surface',
   // The post log may carry anything eval'd code prints.

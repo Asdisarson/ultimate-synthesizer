@@ -1930,6 +1930,15 @@ describe('InstrumentHost mix and mod (#95)', () => {
     await host.dispose()
   })
 
+  it('the mono check (#188) needs SC running, is off in a fresh state, and has no note', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    expect(host.getState().masterMono).toBe(false)
+    expect(host.getState().masterMonoNote).toBeNull()
+    expect(() => host.setMasterMono(true)).toThrow(/needs SuperCollider running/)
+    expect(host.getState().masterMono).toBe(false)
+    await host.dispose()
+  })
+
   it('a bad mix set throws and changes nothing', async () => {
     const host = new InstrumentHost({ createSession: hangingBoot().createSession })
     const events = recordEvents(host)

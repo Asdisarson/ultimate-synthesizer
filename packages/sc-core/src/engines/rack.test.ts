@@ -8,6 +8,7 @@ import { BufnumAllocator, engineBusFor, MonotonicAllocator } from '../server/all
 import {
   createSessionBuses,
   ENGINES_GROUP,
+  MASTER_INSERTS_GROUP,
   MODULATION_GROUP,
   RETURNS_GROUP,
   STRIPS_GROUP,
@@ -2494,7 +2495,7 @@ describe('EngineRack: channel strips (#88)', () => {
       {
         op: '/n_set',
         nodeId: stripNodeId('fm'),
-        params: { levelDb: -6, pan: -1, on: 1, sendReverb: 0, sendDelay: 0 },
+        params: { levelDb: -6, pan: -1, on: 1, sendReverb: 0, sendDelay: 0, sendDrive: 0 },
       },
     ])
     expect(rack.strips().fm).toEqual({ ...DEFAULT_STRIP, levelDb: -6, pan: -1 })
@@ -2648,7 +2649,12 @@ describe('EngineRack: inserts (#90)', () => {
       // What the query really sees: the stray, then the insert the rack just spawned.
       port.tree.get(STRIPS_GROUP)?.push({ node: respawned, def: 'usyn-insert-drive' })
       await vi.waitFor(() => expect(frees(port)).toEqual([stray]))
-      expect(port.treeQueries).toEqual([MODULATION_GROUP, STRIPS_GROUP, RETURNS_GROUP])
+      expect(port.treeQueries).toEqual([
+        MODULATION_GROUP,
+        STRIPS_GROUP,
+        RETURNS_GROUP,
+        MASTER_INSERTS_GROUP,
+      ])
       expect(respawned).not.toBe(stray)
     })
 
@@ -2664,7 +2670,7 @@ describe('EngineRack: inserts (#90)', () => {
         { node: respawned, def: 'usyn-insert-drive' },
         { node: stripNodeIds()[0] as number, def: 'usyn-strip' },
       ])
-      await vi.waitFor(() => expect(port.treeQueries).toHaveLength(3))
+      await vi.waitFor(() => expect(port.treeQueries).toHaveLength(4))
       await Promise.resolve()
       expect(frees(port)).toEqual([])
     })
@@ -2674,7 +2680,7 @@ describe('EngineRack: inserts (#90)', () => {
       rack.setInsert('fm', 0, { type: 'drive' })
       port.emit('cmdPeriod', 1)
       port.master(1001)
-      await vi.waitFor(() => expect(port.treeQueries).toHaveLength(3))
+      await vi.waitFor(() => expect(port.treeQueries).toHaveLength(4))
       // Sent on the first rebuilt tree, then a second CmdPeriod it outlives.
       rack.setInsert('fm', 1, { type: 'eq' })
       const stray = insertSpawns(port).at(-1)?.nodeId as number
@@ -2683,7 +2689,7 @@ describe('EngineRack: inserts (#90)', () => {
       port.tree.set(STRIPS_GROUP, [{ node: stray, def: 'usyn-insert-eq' }])
       port.master(1002)
       await vi.waitFor(() => expect(frees(port)).toEqual([stray]))
-      expect(port.treeQueries).toHaveLength(6)
+      expect(port.treeQueries).toHaveLength(8)
     })
 
     it('an allocator with no id left does not throw out of the CmdPeriod, and the last bound still holds', async () => {
@@ -2692,7 +2698,7 @@ describe('EngineRack: inserts (#90)', () => {
       const stray = insertSpawns(port).at(-1)?.nodeId as number
       port.emit('cmdPeriod', 1)
       port.master(1001)
-      await vi.waitFor(() => expect(port.treeQueries).toHaveLength(3))
+      await vi.waitFor(() => expect(port.treeQueries).toHaveLength(4))
       vi.spyOn(port.effectNodeIds, 'alloc').mockImplementationOnce(() => {
         throw new Error('allocator exhausted (5000..5999)')
       })
@@ -2764,7 +2770,7 @@ describe('EngineRack: returns (#91)', () => {
   const returnSets = (port: FakePort) =>
     port.returnSent.flatMap((sent) => (sent.op === '/n_set' ? [sent] : []))
 
-  it('starts with the default returns in its state, and spawns both on a generation’s tree', () => {
+  it('starts with the default returns in its state, and spawns them on a generation’s tree', () => {
     const rack = makeRack()
     expect(rack.returns()).toEqual(DEFAULT_RETURNS)
     const port = readyPort()
@@ -2772,6 +2778,10 @@ describe('EngineRack: returns (#91)', () => {
     expect(returnSpawns(port).map((s) => [s.def, s.target])).toEqual([
       ['usyn-return-freeverb', RETURNS_GROUP],
       ['usyn-return-delay', RETURNS_GROUP],
+      // The drive return (#189).
+      ['usyn-return-drive', RETURNS_GROUP],
+      // The duck detector (#187).
+      ['usyn-return-duck', RETURNS_GROUP],
     ])
     expect(rack.snapshot().returns).toEqual(DEFAULT_RETURNS)
   })
@@ -2797,7 +2807,7 @@ describe('EngineRack: returns (#91)', () => {
     expect(rack.snapshot().returns.delay.feedback).toBe(0.6)
   })
 
-  it('rebuilds both returns on the tree a CmdPeriod rebuilt', () => {
+  it('rebuilds the returns and the duck detector on the tree a CmdPeriod rebuilt', () => {
     const { rack, port } = playing()
     port.returnSent.length = 0
     port.emit('cmdPeriod', 1)
@@ -2805,6 +2815,8 @@ describe('EngineRack: returns (#91)', () => {
     expect(returnSpawns(port).map((s) => s.def)).toEqual([
       'usyn-return-freeverb',
       'usyn-return-delay',
+      'usyn-return-drive',
+      'usyn-return-duck',
     ])
     rack.dispose()
   })
@@ -2884,7 +2896,7 @@ describe('EngineRack: modulation (#92)', () => {
       {
         op: '/n_set',
         nodeId: stripNodeId('fm'),
-        params: { levelDb: -3, on: 1, sendReverb: 0, sendDelay: 0 },
+        params: { levelDb: -3, on: 1, sendReverb: 0, sendDelay: 0, sendDrive: 0 },
       },
     ])
     expect(port.modSent).toContainEqual({ op: '/n_set', nodeId: assignNode, params: { base: 0.5 } })

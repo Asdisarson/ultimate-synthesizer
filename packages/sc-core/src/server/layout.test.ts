@@ -6,7 +6,9 @@ import {
   engineGroupId,
   engineGroupIds,
   INSERT_SLOTS,
+  MASTER_INSERTS_GROUP,
   MODULATION_GROUP,
+  RETURN_INSERTS_GROUP,
   RETURNS_GROUP,
   SCOPE_TAP_NODE,
   STRIPS_GROUP,
@@ -69,5 +71,19 @@ describe('node tree layout', () => {
       expect(id).toBeGreaterThan(4 * 2 ** 26)
       expect(id).toBeLessThan(NODE_ID_BASE)
     }
+  })
+
+  it('the insert groups (#190) take ids no strip or engine group has, however the rail grows up to them', () => {
+    const taken = new Set([
+      ENGINES_GROUP,
+      MODULATION_GROUP,
+      STRIPS_GROUP,
+      RETURNS_GROUP,
+      ...engineGroupIds(),
+      ...stripNodeIds(),
+    ])
+    expect(taken.has(RETURN_INSERTS_GROUP)).toBe(false)
+    expect(taken.has(MASTER_INSERTS_GROUP)).toBe(false)
+    expect(RETURN_INSERTS_GROUP).not.toBe(MASTER_INSERTS_GROUP)
   })
 })

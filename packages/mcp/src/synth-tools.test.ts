@@ -343,6 +343,114 @@ describe('synth_load_sample', () => {
 })
 
 describe('top-level tool inputs are strict', () => {
+  it('synth_mix puts inserts on a return and on the master, and a modulation can target them (#190)', async () => {
+    const { tools } = await client.listTools()
+    expect(tools.find((t) => t.name === 'synth_mix')?.description).toMatch(
+      /of master, on the whole mix before the master section/,
+    )
+    const { payload, isError } = await call('synth_mix', {
+      action: 'set',
+      inserts: {
+        master: [{ slot: 0, type: 'drive', params: { driveDb: 6 } }],
+        reverb: [{ slot: 3, type: 'eq' }],
+      },
+      moves: { master: [{ from: 0, to: 1 }] },
+    })
+    expect(isError).toBe(false)
+    expect(
+      payload.inserts.master.map((slot: { type: string } | null) => slot?.type ?? null),
+    ).toEqual([null, 'drive', null, null])
+    expect(payload.inserts.reverb[3].type).toBe('eq')
+    // The engines' chains are as they were.
+    expect(payload.inserts.fm).toHaveLength(4)
+    const mod = await call('synth_mod', {
+      action: 'set',
+      assign: [
+        {
+          source: { kind: 'macro', index: 0 },
+          target: { kind: 'insert', engine: 'master', slot: 1, param: 'driveDb' },
+          depth: 0.5,
+        },
+      ],
+    })
+    expect(mod.isError).toBe(false)
+    const bad = await call('synth_mix', {
+      action: 'set',
+      inserts: { tape: [{ slot: 0, type: 'drive' }] },
+    })
+    expect(bad.isError).toBe(true)
+    await call('synth_mix', {
+      action: 'set',
+      inserts: { master: [{ slot: 1, clear: true }], reverb: [{ slot: 3, clear: true }] },
+    })
+  })
+
+  it('synth_mix sets a strip’s drive send and the drive return; a modulation can target the send (#189)', async () => {
+    const { payload, isError } = await call('synth_mix', {
+      action: 'set',
+      strips: { fm: { sendDrive: 0.5 } },
+      returns: { drive: { driveDb: 30, levelDb: -6 } },
+    })
+    expect(isError).toBe(false)
+    expect(payload.strips.fm.sendDrive).toBe(0.5)
+    expect(payload.returns.drive).toEqual({ driveDb: 30, levelDb: -6 })
+    expect(
+      (await call('synth_mix', { action: 'set', returns: { drive: { driveDb: 99 } } })).isError,
+    ).toBe(true)
+    const mod = await call('synth_mod', {
+      action: 'set',
+      assign: [
+        {
+          source: { kind: 'lfo', index: 0 },
+          target: { kind: 'strip', engine: 'fm', control: 'sendDrive' },
+          depth: 0.5,
+        },
+      ],
+    })
+    expect(mod.isError).toBe(false)
+    await call('synth_mod', {
+      action: 'set',
+      unassign: [{ target: { kind: 'strip', engine: 'fm', control: 'sendDrive' } }],
+    })
+    await call('synth_mix', {
+      action: 'set',
+      strips: { fm: { sendDrive: 0 } },
+      returns: { drive: { driveDb: 18, levelDb: 0 } },
+    })
+  })
+
+  it('synth_mix sets the reverb’s duck, 0 to 1 (#187)', async () => {
+    const { payload, isError } = await call('synth_mix', {
+      action: 'set',
+      returns: { reverb: { duck: 0.6 } },
+    })
+    expect(isError).toBe(false)
+    expect(payload.returns.reverb.duck).toBe(0.6)
+    const bad = await call('synth_mix', { action: 'set', returns: { reverb: { duck: 1.5 } } })
+    expect(bad.isError).toBe(true)
+    await call('synth_mix', { action: 'set', returns: { reverb: { duck: 0 } } })
+  })
+
+  it('synth_mix freezes and brakes the delay return; the tool text says the brake is held and never stored (#185, #186)', async () => {
+    const { tools } = await client.listTools()
+    const schema = JSON.stringify(tools.find((t) => t.name === 'synth_mix')?.inputSchema ?? {})
+    expect(schema).toMatch(/hold the loop as it is/)
+    expect(schema).toMatch(/never stored: always set it false after/)
+    const frozen = await call('synth_mix', {
+      action: 'set',
+      returns: { delay: { freeze: true, brake: true } },
+    })
+    expect(frozen.isError).toBe(false)
+    expect(frozen.payload.returns.delay).toMatchObject({ freeze: true, brake: true })
+    const released = await call('synth_mix', {
+      action: 'set',
+      returns: { delay: { freeze: false, brake: false } },
+    })
+    expect(released.payload.returns.delay).toMatchObject({ freeze: false, brake: false })
+    const bad = await call('synth_mix', { action: 'set', returns: { delay: { freeze: 1 } } })
+    expect(bad.isError).toBe(true)
+  })
+
   it.each([
     ['synth_select_engine', { engine: 'fm', engin: 'fm' }, 'engin'],
     ['synth_set_params', { params: { 'fm.index': 4 }, enigne: 'fm' }, 'enigne'],

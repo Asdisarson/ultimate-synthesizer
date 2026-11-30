@@ -216,7 +216,7 @@ export const MAX_LOGINS = 4
 /** Every engine's voices write a stereo pair (`OffsetOut.ar(out, …)` of two channels). */
 export const ENGINE_BUS_CHANNELS = 2
 /** The returns (#91): the reverb's bus, then the delay's, each a stereo pair the strips' sends write. */
-export const RETURN_COUNT = 2
+export const RETURN_COUNT = 3
 
 /** The hardware bus layout a boot passes to scsynth. */
 export interface BusLayout {
@@ -259,7 +259,7 @@ export function engineBusFor(layout: BusLayout, index: number): number {
   return nodeAudioBusRange(layout).start + index * ENGINE_BUS_CHANNELS
 }
 
-/** Return `index`'s bus (0 the reverb, 1 the delay): the stereo pairs right after the engines' (#91). */
+/** Return `index`'s bus (0 the reverb, 1 the delay, 2 the drive): the stereo pairs right after the engines' (#91). */
 export function returnBusFor(layout: BusLayout, engineCount: number, index: number): number {
   return engineBusFor(layout, engineCount) + index * ENGINE_BUS_CHANNELS
 }

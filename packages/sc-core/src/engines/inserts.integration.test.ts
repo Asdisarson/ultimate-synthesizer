@@ -622,8 +622,11 @@ describe('inserts on real SuperCollider (#90)', () => {
     // The crackle alone: measurable.
     expect(crackle.analysis.silent, what).toBe(false)
     expect(crackle.analysis.clipped, what).toBe(false)
-    // The sag moves a held note's level, and without it the note is steady.
-    expect(swing(sagged), what).toBeGreaterThan(swing(steady) + 3)
+    // The sag only takes level away, on average half its depth: the note is
+    // quieter over the take, and its level moves more than a steady note's.
+    // (The sag is random: how far it swings in two seconds varies, the mean far less.)
+    expect(steady.analysis.rmsDb - sagged.analysis.rmsDb, what).toBeGreaterThan(2)
+    expect(swing(sagged), what).toBeGreaterThan(swing(steady) + 1)
     // With every part at 0 a held note is the note itself.
     expect(Math.abs(steady.analysis.rmsDb - plain.analysis.rmsDb), what).toBeLessThan(0.5)
     expect(centroid(steady) / centroid(plain), what).toBeGreaterThan(0.95)

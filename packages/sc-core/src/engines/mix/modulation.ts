@@ -12,6 +12,7 @@ import { INSERT_SLOTS } from '../../server/layout.js'
 import { ENGINE_IDS, type EngineId } from '../catalog.js'
 import { type Division, divisionBeats, isDivision } from '../perform/divisions.js'
 import { msPerBeat } from '../perform/tempo.js'
+import { type InsertOwner, insertOwnerSchema } from './inserts.js'
 
 export const LFO_COUNT = 4
 export const MACRO_COUNT = 8
@@ -55,7 +56,13 @@ export type ModSource =
   | { readonly kind: 'macro'; readonly index: number }
 
 /** The strip controls a modulation can move. */
-export const STRIP_MOD_CONTROLS = ['levelDb', 'pan', 'sendReverb', 'sendDelay'] as const
+export const STRIP_MOD_CONTROLS = [
+  'levelDb',
+  'pan',
+  'sendReverb',
+  'sendDelay',
+  'sendDrive',
+] as const
 export type StripModControl = (typeof STRIP_MOD_CONTROLS)[number]
 
 /** What a modulation moves. */
@@ -63,7 +70,8 @@ export type ModTarget =
   | { readonly kind: 'param'; readonly engine: EngineId; readonly param: string }
   | {
       readonly kind: 'insert'
-      readonly engine: EngineId
+      /** The chain's owner: an engine, or a return or the master (#190). */
+      readonly engine: InsertOwner
       readonly slot: number
       readonly param: string
     }
@@ -168,7 +176,7 @@ export const modTargetSchema = z.discriminatedUnion('kind', [
   z
     .object({
       kind: z.literal('insert'),
-      engine: engineSchema,
+      engine: insertOwnerSchema,
       slot: z
         .number()
         .int()
@@ -225,6 +233,7 @@ export const STRIP_MOD_RANGES: Readonly<Record<StripModControl, readonly [number
   pan: [-1, 1],
   sendReverb: [0, 1],
   sendDelay: [0, 1],
+  sendDrive: [0, 1],
 }
 
 /** The LFO shapes' indexes, the `usyn-lfo` def's `shape` control. */

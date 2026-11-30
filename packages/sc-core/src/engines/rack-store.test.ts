@@ -974,7 +974,11 @@ describe('the mix and each engine’s effects block are store-backed (#94)', () 
       },
       mix: {
         strips: { fm: { levelDb: -6, pan: 0.5, mute: true } },
-        returns: { reverb: { type: 'gverb' }, delay: { division: '1/4' } },
+        returns: {
+          reverb: { type: 'gverb' },
+          delay: { division: '1/4' },
+          drive: { driveDb: 30, levelDb: -6 },
+        },
         master: { highDb: -3 },
         modulation: {
           lfos: [{ shape: 'square', rateHz: 3 }],
@@ -990,11 +994,18 @@ describe('the mix and each engine’s effects block are store-backed (#94)', () 
     const rack = makeRack({ store })
     const state = rack.snapshot()
     expect(state.strips.fm).toMatchObject({ levelDb: -6, pan: 0.5, mute: true, sendReverb: 0 })
-    expect(state.strips.subtractive).toMatchObject({ levelDb: 0, sendReverb: 0.3, sendDelay: 0 })
+    expect(state.strips.subtractive).toMatchObject({
+      levelDb: 0,
+      sendReverb: 0.3,
+      sendDelay: 0,
+      sendDrive: 0,
+    })
     expect(state.inserts.subtractive[0]).toMatchObject({ type: 'chorus', bypass: false })
     expect(state.inserts.subtractive[0]?.params.rateHz).toBe(0.3)
     expect(state.returns.reverb.type).toBe('gverb')
     expect(state.returns.delay.division).toBe('1/4')
+    // The drive return (#189) comes back as it was stored.
+    expect(state.returns.drive).toEqual({ driveDb: 30, levelDb: -6 })
     expect(state.modulation.lfos[0]).toEqual({ shape: 'square', rateHz: 3, sync: null })
     expect(state.modulation.follower.engine).toBe('fm')
     expect(state.modulation.macros[0]).toBe(0.5)
@@ -1005,6 +1016,9 @@ describe('the mix and each engine’s effects block are store-backed (#94)', () 
     expect(state.midiLearn.mappings).toEqual([{ channel: 1, controller: 74, target: CUTOFF }])
     await store.flush()
     expect(await readFile(join(dir, STATE_FILE), 'utf8')).toBe(stored)
+    // A later change to another return keeps the drive's stored values.
+    rack.setReverb({ size: 0.4 })
+    expect(store.mix().returns.drive).toEqual({ driveDb: 30, levelDb: -6 })
   })
 
   it('a restored tree gets the restored processing: the strip, the inserts, the returns and the sources spawn as stored', async () => {
@@ -1036,6 +1050,53 @@ describe('the mix and each engine’s effects block are store-backed (#94)', () 
     ])
   })
 
+  it('a return’s and the master’s insert chains are the mix’s (#190): stored with it, never in a preset, with their assignments, and back at the next start', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    rack.setInsert('master', 0, { type: 'drive', params: { driveDb: 9 } })
+    rack.setInsert('reverb', 1, { type: 'eq', params: { highDb: -6 } })
+    const MASTER_DRIVE = { kind: 'insert', engine: 'master', slot: 0, param: 'driveDb' } as const
+    rack.assign({ source: { kind: 'macro', index: 1 }, target: MASTER_DRIVE, depth: 0.5 })
+    expect(store.mix().inserts.master[0]).toMatchObject({ type: 'drive', bypass: false })
+    expect(store.mix().inserts.master[0]?.params.driveDb).toBe(9)
+    expect(store.mix().inserts.reverb[1]?.params.highDb).toBe(-6)
+    // The assignment is global, like the chain it is on.
+    expect(store.mix().modulation.assignments).toEqual([
+      { source: { kind: 'macro', index: 1 }, target: MASTER_DRIVE, depth: 0.5 },
+    ])
+    // No engine's block holds any of it, and no preset is dirtied by it.
+    for (const engine of ENGINE_IDS) {
+      expect(store.effects(engine).inserts.every((insert) => insert === null)).toBe(true)
+      expect(store.effects(engine).assignments).toEqual([])
+    }
+    // A preset load or an Init on any engine leaves the bus chains alone.
+    await rack.execute({ op: 'presets', action: 'init' })
+    expect(rack.inserts().master[0]?.type).toBe('drive')
+    rack.moveInsert('master', 0, 2)
+    expect(store.mix().inserts.master.map((insert) => insert?.type ?? null)).toEqual([
+      null,
+      null,
+      'drive',
+      null,
+    ])
+    await store.flush()
+    // The next start: a new rack on a store opened from the same files.
+    const again = makeRack({ store: await openStore() })
+    expect(again.inserts().master.map((insert) => insert?.type ?? null)).toEqual([
+      null,
+      null,
+      'drive',
+      null,
+    ])
+    expect(again.inserts().reverb[1]?.params.highDb).toBe(-6)
+    expect(again.modulation().assignments.map((a) => a.target)).toEqual([
+      { ...MASTER_DRIVE, slot: 2 },
+    ])
+    rack.clearInsert('master', 2)
+    rack.clearInsert('reverb', 1)
+    expect(store.mix().inserts.master.every((insert) => insert === null)).toBe(true)
+  })
+
   it('every mix and effects setter writes through to the store, each to its part, and on disk after a flush', async () => {
     const store = await openStore()
     const rack = makeRack({ store })
@@ -1056,7 +1117,7 @@ describe('the mix and each engine’s effects block are store-backed (#94)', () 
     rack.controlChange(1, 20, 0)
 
     expect(store.mix().strips.fm).toEqual({ levelDb: -6, pan: 0, mute: false, solo: false })
-    expect(store.effects('fm').sends).toEqual({ reverb: 0.4, delay: 0 })
+    expect(store.effects('fm').sends).toEqual({ reverb: 0.4, delay: 0, drive: 0 })
     expect(store.effects('fm').inserts[0]).toMatchObject({ type: 'drive', bypass: false })
     expect(store.effects('fm').inserts[0]?.params.driveDb).toBe(20)
     expect(store.mix().returns.reverb.type).toBe('gverb')
@@ -1161,6 +1222,7 @@ describe('the mix and each engine’s effects block are store-backed (#94)', () 
       solo: false,
       sendReverb: 0.35,
       sendDelay: 0,
+      sendDrive: 0,
     })
     expect(state.returns.reverb.size).toBe(0.9)
     expect(state.modulation.macros[0]).toBe(0.3)
@@ -1178,9 +1240,10 @@ describe('the mix and each engine’s effects block are store-backed (#94)', () 
       on: 0,
       sendReverb: 0.35,
       sendDelay: 0,
+      sendDrive: 0,
     })
     expect(store.effects('subtractive').inserts[0]?.type).toBe('chorus')
-    expect(store.effects('subtractive').sends).toEqual({ reverb: 0.35, delay: 0 })
+    expect(store.effects('subtractive').sends).toEqual({ reverb: 0.35, delay: 0, drive: 0 })
   })
 
   it('an effects change marks the preset dirty; a strip level, the returns or the mix never do', async () => {
@@ -1229,7 +1292,7 @@ describe('the mix and each engine’s effects block are store-backed (#94)', () 
     await rack.execute({ op: 'presets', action: 'save', name: 'Taped' })
     const saved = store.presets('subtractive').user[0]
     expect(saved?.effects.inserts[0]?.type).toBe('tape')
-    expect(saved?.effects.sends).toEqual({ reverb: 0, delay: 0.25 })
+    expect(saved?.effects.sends).toEqual({ reverb: 0, delay: 0.25, drive: 0 })
     expect(saved?.effects.assignments).toEqual([
       { source: { kind: 'macro', index: 1 }, target: CUTOFF, depth: -0.3 },
     ])

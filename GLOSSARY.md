@@ -176,15 +176,47 @@ A channel strip's amount of its signal fed to a return.
 _Avoid_: Aux, bus
 
 **Return**:
-A shared effect, the reverb or the delay, that every channel strip can send to, mixed back in beside the strips.
+A shared effect, the reverb, the delay or the drive return, that every channel strip can send to, mixed back in beside the strips.
 _Avoid_: Aux effect, send effect, bus
 
+**Drive return**:
+The return that saturates and compresses what the strips send it, in parallel with the mix.
+_Avoid_: Parallel distortion, crush bus, saturation send
+
+**Freeze** (of the delay):
+Holding the delay's loop as it is: nothing new goes in and it does not decay, until it is let go.
+_Avoid_: Hold, loop lock, infinite repeat
+
+**Brake** (of the delay):
+Slowing the echo to a stop while a control is held; it comes back on release.
+_Avoid_: Tape stop, spin-down
+
+**Duck** (of the reverb):
+How far the reverb falls while the dry sound is loud, to swell back in the gaps.
+_Avoid_: Sidechain, pump
+
+**Bus chain**:
+An insert chain that is not an engine's: one on each return (before the return) and one on the master (on the whole mix). The mix's, never a preset's; on the mixer's Buses tab.
+_Avoid_: Return effects, master effects, master inserts rack
+
 **Master section**:
-The fixed processing after every strip and return: EQ, then compressor, then the master volume and the limiter.
+The fixed processing after every strip and return: EQ, then compressor, then the master volume, the width and the limiter.
 _Avoid_: Master chain, master bus, mastering
 
+**Mono check**:
+Hearing the mix in mono for a moment, to check it survives a mono speaker. A listening aid, never a setting: it is not saved, and a recording switches it off.
+_Avoid_: Mono mode, mono switch, mono sum
+
+**Loudness**:
+How loud the mix measures after the limiter, in LUFS: momentary (the last 400 ms) and short-term (the last 3 s).
+_Avoid_: Volume, level, RMS
+
+**Limiter light**:
+The light that is on while the master's limiter is holding the mix down; the strips marked with it are the loudest right then (approximate).
+_Avoid_: Clip light, overload, peak LED
+
 **Mixer view**:
-The screen that swaps in for the engine panel from the rail's Mixer item: a Mix tab with every channel strip as a row, the returns and the master section under them, a Modulation tab, and the macro bank under both.
+The screen that swaps in for the engine panel from the rail's Mixer item: a Mix tab with every channel strip as a row, the returns and the master section under them, a Buses tab with the bus chains, a Modulation tab, and the macro bank under all three.
 _Avoid_: Mixer window, console
 
 **Modulation tab**:
@@ -196,7 +228,7 @@ The engine panel's one line beside the mod wheel that shows the engine's four in
 _Avoid_: FX strip, effects panel
 
 **Macro bank**:
-The row of the eight macro knobs along the bottom of the mixer view, under both tabs.
+The row of the eight macro knobs along the bottom of the mixer view, under every tab.
 _Avoid_: Macro row, macro strip
 
 **Modulator**:

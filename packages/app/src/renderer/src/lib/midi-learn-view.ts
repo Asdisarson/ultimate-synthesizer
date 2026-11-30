@@ -4,6 +4,7 @@
  */
 import {
   type EngineId,
+  type InsertOwner,
   type LearnTarget,
   learnTargetKey,
   type MidiLearnState,
@@ -32,7 +33,7 @@ export function stripTarget(engine: EngineId, control: StripModControl): LearnTa
 }
 
 /** An insert's param as a learn target (#96); the mapping sleeps while the slot lacks it. */
-export function insertTarget(engine: EngineId, slot: number, param: string): LearnTarget {
+export function insertTarget(engine: InsertOwner, slot: number, param: string): LearnTarget {
   return { kind: 'insert', engine, slot, param }
 }
 

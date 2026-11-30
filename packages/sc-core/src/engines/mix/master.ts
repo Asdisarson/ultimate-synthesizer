@@ -24,6 +24,11 @@ export interface MasterSection {
   readonly compReleaseMs: number
   /** Gain after the compressor (dB). */
   readonly compMakeupDb: number
+  /**
+   * The width of the mix (#188): the side signal scaled, 0 (mono) to 2, after
+   * the compressor and before the limiter. Stored, and in every recording.
+   */
+  readonly width: number
 }
 
 export const DEFAULT_MASTER_SECTION: MasterSection = {
@@ -38,6 +43,7 @@ export const DEFAULT_MASTER_SECTION: MasterSection = {
   compAttackMs: 10,
   compReleaseMs: 100,
   compMakeupDb: 0,
+  width: 1,
 }
 
 /** Each field's range, [min, max]. */
@@ -54,6 +60,7 @@ export const MASTER_RANGES: Readonly<Record<keyof MasterSection, readonly [numbe
   compAttackMs: [0.1, 100],
   compReleaseMs: [10, 1000],
   compMakeupDb: [0, 24],
+  width: [0, 2],
 }
 
 const field = (key: keyof MasterSection) => {
@@ -75,6 +82,7 @@ export const masterPatchSchema = z
     compAttackMs: field('compAttackMs'),
     compReleaseMs: field('compReleaseMs'),
     compMakeupDb: field('compMakeupDb'),
+    width: field('width'),
   })
   .strict()
 export type MasterPatch = z.infer<typeof masterPatchSchema>

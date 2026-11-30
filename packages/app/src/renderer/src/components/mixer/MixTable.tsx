@@ -1,8 +1,8 @@
 /**
  * The Mix tab (#96, the picked variant B): one row per engine in rail order —
- * its name, its four insert slots as chips, its Reverb and Delay sends and
- * its Pan as labelled knobs, its level as a fader, Mute and Solo — then the
- * two returns and the master section as rows of their own. A chip opens its
+ * its name, its four insert slots as chips, its Reverb, Delay and Drive sends
+ * and its Pan as labelled knobs, its level as a fader, Mute and Solo — then
+ * the three returns and the master section as rows of their own. A chip opens its
  * slot's editor inline under the engine's row; the engine rows scroll if the
  * open editor needs the room, the returns and the master never leave the
  * window. Every knob and fader is learnable by right-click (#93).
@@ -18,23 +18,29 @@ import {
   type ReverbType,
   type StripState,
 } from '@usyn/sc-core/engines'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { stripTarget } from '../../lib/midi-learn-view.js'
 import {
   delayParam,
+  driveParam,
   MASTER_COMP_FIELDS,
   MASTER_EQ_FIELDS,
+  MASTER_OUT_FIELDS,
   masterParam,
   REVERB_LABELS,
   reverbParam,
   stripParam,
 } from '../../lib/mixer-params.js'
 import { assignmentOn } from '../../lib/mixer-view.js'
+import { isSurface } from '../../lib/surface-mode.js'
 import { mixActions, useInstrument } from '../../state/app-stores.js'
-import { selectMix, selectModulation } from '../../state/instrument.js'
+import { selectApp, selectMix, selectModulation } from '../../state/instrument.js'
+import { usyn } from '../../usyn-client.js'
 import { EngineGlyph } from '../icons.js'
 import { InsertEditor } from './InsertEditor.js'
 import { LevelFader } from './LevelFader.js'
+import { LimiterLight, LoudestMark } from './LimiterLight.js'
+import { LoudnessReadout } from './LoudnessReadout.js'
 import { MixerKnob } from './MixerKnob.js'
 import { MixerSelect } from './MixerSelect.js'
 import { SlotChip } from './SlotChip.js'
@@ -80,6 +86,7 @@ export function MixTable() {
       <div className="mixer-fixed">
         <ReverbRow mix={mix} />
         <DelayRow mix={mix} />
+        <DriveRow mix={mix} />
         <MasterRow mix={mix} />
       </div>
     </div>
@@ -106,7 +113,7 @@ function StripRow({
   onMoved: (slot: number) => void
 }) {
   const mod = useInstrument(selectModulation)
-  const knob = (control: 'sendReverb' | 'sendDelay' | 'pan') => (
+  const knob = (control: 'sendReverb' | 'sendDelay' | 'sendDrive' | 'pan') => (
     <MixerKnob
       param={stripParam(control)}
       value={strip[control]}
@@ -126,6 +133,7 @@ function StripRow({
         <span className="mixer-name">
           <EngineGlyph engine={engine} />
           {label}
+          <LoudestMark index={ENGINE_IDS.indexOf(engine)} />
         </span>
         <span className="mixer-chips">
           {mix.inserts[engine].map((insert, slot) => (
@@ -142,6 +150,7 @@ function StripRow({
         <span className="mixer-knobs">
           {knob('sendReverb')}
           {knob('sendDelay')}
+          {knob('sendDrive')}
           {knob('pan')}
         </span>
         <LevelFader
@@ -226,6 +235,11 @@ function ReverbRow({ mix }: { mix: MixState }) {
           value={reverb.damp}
           edit={{ kind: 'reverb', field: 'damp' }}
         />
+        <MixerKnob
+          param={reverbParam('duck')}
+          value={reverb.duck}
+          edit={{ kind: 'reverb', field: 'duck' }}
+        />
       </span>
       <LevelFader
         label="Reverb return level"
@@ -235,6 +249,54 @@ function ReverbRow({ mix }: { mix: MixState }) {
       />
       <span />
     </div>
+  )
+}
+
+/**
+ * The delay's brake (#186): a hold button. While it is down the echo slows to
+ * a stop; let go, it comes back. Main's state is what lights it, and a press
+ * that ends anywhere (the pointer leaves, is cancelled, the window loses it)
+ * lets go: a brake is never left on by a lost pointer-up.
+ */
+function BrakeButton({ braking }: { braking: boolean }) {
+  const held = useRef(false)
+  const set = (brake: boolean) => {
+    if (held.current === brake) return
+    held.current = brake
+    mixActions.mix({ returns: { delay: { brake } } })
+  }
+  // Unmounted while held (the mixer closed under the finger): let go.
+  useEffect(
+    () => () => {
+      if (held.current) mixActions.mix({ returns: { delay: { brake: false } } })
+    },
+    [],
+  )
+  return (
+    <button
+      type="button"
+      className="button mixer-button"
+      data-tone="on"
+      data-delay="brake"
+      aria-pressed={braking}
+      title="Brake: hold to slow the echo to a stop; let go and it comes back."
+      onPointerDown={(event) => {
+        event.currentTarget.setPointerCapture?.(event.pointerId)
+        set(true)
+      }}
+      onPointerUp={() => set(false)}
+      onPointerCancel={() => set(false)}
+      onLostPointerCapture={() => set(false)}
+      onBlur={() => set(false)}
+      onKeyDown={(event) => {
+        if ((event.key === ' ' || event.key === 'Enter') && !event.repeat) set(true)
+      }}
+      onKeyUp={(event) => {
+        if (event.key === ' ' || event.key === 'Enter') set(false)
+      }}
+    >
+      Brake
+    </button>
   )
 }
 
@@ -260,6 +322,18 @@ function DelayRow({ mix }: { mix: MixState }) {
         >
           Ping-pong
         </button>
+        <button
+          type="button"
+          className="button mixer-button"
+          data-tone="on"
+          data-delay="freeze"
+          aria-pressed={delay.freeze}
+          title="Freeze: hold the loop as it is. Nothing new goes in, and it keeps its time while the tempo moves."
+          onClick={() => mixActions.mix({ returns: { delay: { freeze: !delay.freeze } } })}
+        >
+          Freeze
+        </button>
+        <BrakeButton braking={delay.brake} />
       </span>
       <span className="mixer-knobs">
         <MixerKnob
@@ -284,11 +358,74 @@ function DelayRow({ mix }: { mix: MixState }) {
   )
 }
 
+/** The drive return's row (#189): how hard its sends are driven, and its level into the mix. */
+function DriveRow({ mix }: { mix: MixState }) {
+  const { drive } = mix.returns
+  return (
+    <div className="mixer-row mixer-return" data-return="drive">
+      <span className="mixer-name">Drive</span>
+      <span className="mixer-chips" />
+      <span className="mixer-knobs">
+        <MixerKnob
+          param={driveParam('driveDb')}
+          value={drive.driveDb}
+          edit={{ kind: 'drive', field: 'driveDb' }}
+        />
+      </span>
+      <LevelFader
+        label="Drive return level"
+        value={drive.levelDb}
+        edit={{ kind: 'drive', field: 'levelDb' }}
+        meter={RETURN_METER_IDS.drive}
+      />
+      <span />
+    </div>
+  )
+}
+
+/**
+ * The mono check (#188): hear the mix in mono, to check it survives a mono
+ * speaker. A listening aid of the Mac's: main's state lights it, it is never
+ * stored, and a recording starting switches it off: then the button wears a
+ * mark and its title says why, until it is switched again (the post window
+ * has the line too). The note takes no room of its own: the row has none.
+ * Needs SC running.
+ */
+function MonoCheck() {
+  const booted = useInstrument((state) => selectApp(state).booted)
+  const mono = useInstrument((state) => selectApp(state).masterMono)
+  const note = useInstrument((state) => selectApp(state).masterMonoNote)
+  return (
+    <button
+      type="button"
+      className="button mixer-button"
+      data-tone="solo"
+      data-master="mono"
+      data-note={note ? '' : undefined}
+      aria-pressed={mono}
+      disabled={!booted}
+      title={
+        note ?? 'Mono check: hear the mix in mono. Never saved, and a recording switches it off.'
+      }
+      onClick={() => {
+        usyn.setMasterMono(!mono).catch((err: unknown) => {
+          console.error(`[usyn] could not switch the mono check: ${String(err)}`)
+        })
+      }}
+    >
+      Mono
+    </button>
+  )
+}
+
 function MasterRow({ mix }: { mix: MixState }) {
   const { master } = mix
   return (
     <div className="mixer-row mixer-master">
-      <span className="mixer-name">Master</span>
+      <span className="mixer-name">
+        Master
+        <LimiterLight />
+      </span>
       <span className="mixer-master-knobs">
         <span className="mixer-caption">EQ</span>
         {MASTER_EQ_FIELDS.map((field) => (
@@ -308,7 +445,17 @@ function MasterRow({ mix }: { mix: MixState }) {
             edit={{ kind: 'master', field }}
           />
         ))}
+        {MASTER_OUT_FIELDS.map((field) => (
+          <MixerKnob
+            key={field}
+            param={masterParam(field, master[field])}
+            value={master[field]}
+            edit={{ kind: 'master', field }}
+          />
+        ))}
+        {!isSurface() && <MonoCheck />}
       </span>
+      {!isSurface() && <LoudnessReadout />}
     </div>
   )
 }

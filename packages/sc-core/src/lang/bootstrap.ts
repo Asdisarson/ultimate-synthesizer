@@ -1,6 +1,7 @@
 import { ENGINE_IDS } from '../engines/catalog.js'
+import { LIMITER_CEILING } from '../engines/mix/limiter.js'
 import { DEFAULT_MASTER_SECTION } from '../engines/mix/master.js'
-import { DELAY_RETURN, REVERB_RETURN } from '../engines/mix/returns.js'
+import { DELAY_RETURN, DRIVE_RETURN, REVERB_RETURN } from '../engines/mix/returns.js'
 import {
   ENGINE_BUS_CHANNELS,
   engineBusFor,
@@ -11,12 +12,18 @@ import {
   BOOT_INPUT_CHANNELS,
   ENGINES_GROUP,
   engineGroupIds,
+  MASTER_INSERTS_GROUP,
   MODULATION_GROUP,
+  RETURN_INSERTS_GROUP,
   RETURNS_GROUP,
   STRIPS_GROUP,
   stripNodeIds,
 } from '../server/layout.js'
-import { STRIP_METER_ADDRESS } from '../server/sc-server.js'
+import {
+  LOUDNESS_METER_ADDRESS,
+  PRE_LIMITER_METER_ADDRESS,
+  STRIP_METER_ADDRESS,
+} from '../server/sc-server.js'
 import { EVAL_REPLY_STATUS, escapeScString } from './eval-protocol.js'
 
 /**
@@ -237,6 +244,9 @@ export function buildBootstrap(params: BootstrapParams): string {
     ...engineGroupIds().map((id) => `${id}, 1, ${ENGINES_GROUP}`),
     `${STRIPS_GROUP}, 3, ${ENGINES_GROUP}`,
     `${RETURNS_GROUP}, 3, ${STRIPS_GROUP}`,
+    // The returns' insert chains at the head of RETURNS, the master's right after it (#190).
+    `${RETURN_INSERTS_GROUP}, 0, ${RETURNS_GROUP}`,
+    `${MASTER_INSERTS_GROUP}, 3, ${RETURNS_GROUP}`,
     `${MODULATION_GROUP}, 2, ${ENGINES_GROUP}`,
   ].join(', ')
   // Each engine's channel strip, one node per engine at the strips' tail, in
@@ -254,6 +264,7 @@ export function buildBootstrap(params: BootstrapParams): string {
   // The returns' buses (#91), constants of the strip def like numOut.
   const reverbBus = returnBusFor(layout, ENGINE_IDS.length, REVERB_RETURN)
   const delayBus = returnBusFor(layout, ENGINE_IDS.length, DELAY_RETURN)
+  const driveBus = returnBusFor(layout, ENGINE_IDS.length, DRIVE_RETURN)
   const masterControls = Object.entries(DEFAULT_MASTER_SECTION)
     .map(([name, value]) => `${name} = ${value}`)
     .join(', ')
@@ -428,10 +439,12 @@ s.doWhenBooted({
     // (one gain, from the louder channel), then the volume and the limiter. The
     // meter reads after all of it: what is heard and recorded. Every setting
     // starts transparent (flat EQ, ratio 1); Node sends the rest on each tree.
-    SynthDef("usyn-master", { |volumeDb = 0, ${masterControls}|
+    SynthDef("usyn-master", { |volumeDb = 0, mono = 0, ${masterControls}|
       var sig = In.ar(0, numOut).asArray;
       // A corner never nears Nyquist, whatever rate the device runs at.
       var maxHz = SampleRate.ir * 0.45;
+      var loudBlock, loudWeight, loudPower, loudMean, loudOver;
+      var mid, side;
       sig = BLowShelf.ar(sig, lowHz.lag(0.05).min(maxHz), 1, lowDb.lag(0.05));
       sig = BPeakEQ.ar(sig, midHz.lag(0.05).min(maxHz), 1, midDb.lag(0.05));
       sig = BHiShelf.ar(sig, highHz.lag(0.05).min(maxHz), 1, highDb.lag(0.05));
@@ -439,9 +452,59 @@ s.doWhenBooted({
         compRatio.lag(0.05).reciprocal, compAttackMs * 0.001, compReleaseMs * 0.001)
         * compMakeupDb.lag(0.05).dbamp;
       sig = sig * volumeDb.dbamp;
+      // Width (#188): the side signal scaled, 0 to 2, on the first two
+      // channels. The mono check takes the side out whatever the width: a
+      // listening aid the session switches, never a stored setting. Before
+      // the limiter, so the ceiling holds at any width.
+      if(sig.size >= 2) {
+        mid = (sig[0] + sig[1]) * 0.5;
+        side = (sig[0] - sig[1]) * 0.5 * width.lag(0.05) * (1 - mono.lag(0.02));
+        sig = [mid + side, mid - side] ++ sig.copyToEnd(2);
+      };
       // Speaker/ear protection. Ceiling 0.99 sits below the analyzer's clip
       // threshold, so master-path recordings never report clipped — by design.
-      sig = Limiter.ar(sig, 0.99);
+      // The tap before it (#183): a peak over the ceiling is the limiter working.
+      // Sent before the master's own reply, so Node folds it into that frame.
+      // Its peak falls fast (0.1, not the meters' 3): the light goes out when
+      // the limiting does, not seconds after.
+      SendPeakRMS.kr(sig, 20, 0.1, '${PRE_LIMITER_METER_ADDRESS}');
+      sig = Limiter.ar(sig, ${LIMITER_CEILING});
+      // Loudness (#184) of what is heard: BS.1770's K-weighting (a +4 dB high
+      // shelf at 1682 Hz, then a 38 Hz high-pass), the channels' mean squares
+      // summed, over the last 400 ms and the last 3 s, as 10·log10 − 0.691.
+      // The two stages are the standard's own, their coefficients worked out
+      // from its analogue prototypes for the rate the device runs at (SOS: the
+      // feedback terms are negated, as SOS adds them). A BHiShelf is close but
+      // not the same curve: it reads 0.25 dB low at 1 kHz.
+      // The mean square is taken a control block at a time (a running sum of
+      // one block of samples, read once a block), so the windows are sums of
+      // a few hundred control values, not of 144 000 samples. Sent before the
+      // master's own reply, like the tap above.
+      loudBlock = s.options.blockSize;
+      loudWeight = { |in|
+        var k = (pi * 1681.974450955533 / SampleRate.ir).tan;
+        var q = 0.7071752369554196;
+        var vh = 10 ** (3.999843853973347 / 20);
+        var vb = vh ** 0.4996667741545416;
+        var a0 = 1 + (k / q) + (k * k);
+        var shelf = SOS.ar(in,
+          (vh + (vb * k / q) + (k * k)) / a0,
+          (2 * ((k * k) - vh)) / a0,
+          (vh - (vb * k / q) + (k * k)) / a0,
+          (2 * (1 - (k * k))) / a0,
+          ((k / q) - 1 - (k * k)) / a0);
+        var k2 = (pi * 38.13547087602444 / SampleRate.ir).tan;
+        var q2 = 0.5003270373238773;
+        var c0 = 1 + (k2 / q2) + (k2 * k2);
+        SOS.ar(shelf, 1, -2, 1, (2 * (1 - (k2 * k2))) / c0, ((k2 / q2) - 1 - (k2 * k2)) / c0)
+      };
+      loudPower = loudWeight.(sig).squared.sum;
+      loudMean = A2K.kr(RunningSum.ar(loudPower, loudBlock)) / loudBlock;
+      loudOver = { |seconds|
+        var blocks = (ControlRate.ir * seconds).round.max(1);
+        ((RunningSum.kr(loudMean, blocks) / blocks).max(1e-10).log10 * 10) - 0.691
+      };
+      SendReply.kr(Impulse.kr(20), '${LOUDNESS_METER_ADDRESS}', [loudOver.(0.4), loudOver.(3)]);
       SendPeakRMS.kr(sig, 20, 3, '/usyn/meter');
       ReplaceOut.ar(0, sig);
     }).add;
@@ -458,13 +521,14 @@ s.doWhenBooted({
     // that return's bus (Out sums the strips there), stereo whatever the output.
     // Its meter (#96) reads the same post-fader signal, its replyID the strip's
     // meter id (the engine's rail index), folded by Node into the master's frame.
-    SynthDef("usyn-strip", { |bus = 0, levelDb = 0, pan = 0, on = 1, sendReverb = 0, sendDelay = 0, meterId = 0|
+    SynthDef("usyn-strip", { |bus = 0, levelDb = 0, pan = 0, on = 1, sendReverb = 0, sendDelay = 0, sendDrive = 0, meterId = 0|
       var balance = pan.lag(0.02);
       var sig = In.ar(bus, ${ENGINE_BUS_CHANNELS}) * [(1 - balance).min(1), (1 + balance).min(1)]
         * (levelDb.dbamp * on).lag(0.02);
       SendPeakRMS.kr(sig, 20, 3, '${STRIP_METER_ADDRESS}', meterId);
       Out.ar(${reverbBus}, sig * sendReverb.lag(0.02));
       Out.ar(${delayBus}, sig * sendDelay.lag(0.02));
+      Out.ar(${driveBus}, sig * sendDrive.lag(0.02));
       Out.ar(0, ${stripOut});
     }).add;
     SynthDef("usyn-test-tone", { |freq = 440, amp = 0.2, gate = 1, pan = 0|

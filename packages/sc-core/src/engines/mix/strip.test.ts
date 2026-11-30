@@ -19,6 +19,7 @@ describe('channel strip state (#88)', () => {
       solo: false,
       sendReverb: 0,
       sendDelay: 0,
+      sendDrive: 0,
     })
     const strips = defaultStrips()
     expect(Object.keys(strips)).toEqual([...ENGINE_IDS])
@@ -54,8 +55,22 @@ describe('strip controls: what each strip node is sent (#88)', () => {
       ...defaultStrips(),
       fm: { ...DEFAULT_STRIP, levelDb: -12, pan: 0.25, sendDelay: 0.3 },
     })
-    expect(controls.fm).toEqual({ levelDb: -12, pan: 0.25, on: 1, sendReverb: 0, sendDelay: 0.3 })
-    expect(controls.subtractive).toEqual({ levelDb: 0, pan: 0, on: 1, sendReverb: 0, sendDelay: 0 })
+    expect(controls.fm).toEqual({
+      levelDb: -12,
+      pan: 0.25,
+      on: 1,
+      sendReverb: 0,
+      sendDelay: 0.3,
+      sendDrive: 0,
+    })
+    expect(controls.subtractive).toEqual({
+      levelDb: 0,
+      pan: 0,
+      on: 1,
+      sendReverb: 0,
+      sendDelay: 0,
+      sendDrive: 0,
+    })
   })
 
   it('turns a muted strip off', () => {

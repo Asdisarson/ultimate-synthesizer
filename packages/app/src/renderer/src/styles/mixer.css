@@ -316,7 +316,8 @@
   grid-template-columns: 124px minmax(280px, 1fr) auto minmax(180px, 1fr) 60px;
   align-items: center;
   column-gap: var(--space-3);
-  min-height: 46px;
+  /* 42, not 46: one more return row (#189) has to fit at 1280×800. */
+  min-height: 42px;
   padding: 0 12px;
   border-bottom: 1px solid var(--border-subtle);
 }
@@ -328,7 +329,8 @@
 
 .mixer-header {
   flex: none;
-  min-height: 22px;
+  /* Short: with three returns (#189) the strip list needs every pixel at 1280×800. */
+  min-height: 16px;
   border-radius: var(--radius-md) var(--radius-md) 0 0;
   background: var(--surface-inset);
   color: var(--text-tertiary);
@@ -455,11 +457,12 @@
 }
 
 .mixer-master {
-  grid-template-columns: 124px 1fr;
+  grid-template-columns: 124px 1fr auto;
 }
 
 .mixer-master-knobs {
-  --knob-cell: 62px;
+  /* Twelve knobs, the mono check and the loudness readout in one row at 1280 px (#188). */
+  --knob-cell: 50px;
   display: flex;
   align-items: center;
   gap: 2px;
@@ -467,7 +470,7 @@
   overflow: hidden;
 }
 
-/* Eleven knobs in one row: the label sits over the value. */
+/* Twelve knobs in one row: the label sits over the value. */
 .mixer-master .param {
   grid-template-columns: auto;
 }
@@ -627,4 +630,144 @@
   .mixer-level[data-learning] .fader::-webkit-slider-thumb {
     animation: none;
   }
+}
+
+/* ---------- The limiter light and the clip finder (#183) ---------- */
+
+/* Both keep their place while off, so no row moves when they light. They fade
+   out over a few frames: a single 50 ms frame over the ceiling is still seen. */
+.limiter-light {
+  flex: none;
+  margin-left: 8px;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-tertiary);
+  transition:
+    color 0.4s,
+    border-color 0.4s,
+    background 0.4s;
+}
+
+.limiter-light[data-on="true"] {
+  border-color: var(--warn);
+  background: var(--warn-soft);
+  color: var(--warn);
+  transition: none;
+}
+
+/* The mark sits in the row's left padding, out of the name column: a strip's
+   label keeps all its room. */
+.mixer-strip {
+  position: relative;
+}
+
+.loudest-mark {
+  position: absolute;
+  left: 3px;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  margin-top: -3px;
+  border-radius: 50%;
+  background: var(--warn);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.4s;
+}
+
+.loudest-mark[data-on="true"] {
+  opacity: 1;
+  pointer-events: auto;
+  transition: none;
+}
+
+/* ---------- The loudness readout (#184) ---------- */
+
+/* Two figures, one over the other, in tabular numerals and a fixed width: a
+   changing figure moves nothing on the row. */
+.loudness {
+  display: grid;
+  grid-template-columns: auto auto;
+  align-items: center;
+  column-gap: 6px;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.loudness-figure {
+  grid-column: 1;
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 52px;
+}
+
+.loudness-key {
+  color: var(--text-tertiary);
+}
+
+.loudness-unit {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  color: var(--text-tertiary);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+}
+
+/* ---------- The delay's brake (#186) ---------- */
+
+/* A hold: the whole gesture is the button's. A finger that drifts must not
+   start a pan (which cancels the pointer), nor a long press a callout. */
+.mixer-button[data-delay="brake"] {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* ---------- The mono check's note (#188) ---------- */
+
+/* A recording switched it off: the button is marked until it is switched
+   again (its title says why). No text of its own: the Master row has no room. */
+.mixer-button[data-master="mono"][data-note] {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+/* ---------- The Buses tab (#190) ---------- */
+
+.bus-tab {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+}
+
+.bus-row {
+  display: grid;
+  grid-template-columns: 124px auto 1fr;
+  align-items: center;
+  column-gap: var(--space-3);
+  min-height: 42px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.bus-where {
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

@@ -8,10 +8,17 @@
  */
 import { z } from 'zod'
 import { INSERT_SLOTS } from '../../server/layout.js'
-import { ENGINE_IDS, type EngineId } from '../catalog.js'
 import { engineIdSchema } from '../commands.js'
 import { type Division, isDivision } from '../perform/divisions.js'
-import { type DeltaTarget, INSERT_TYPES, type Insert, insertPatchSchema } from './inserts.js'
+import {
+  type DeltaTarget,
+  INSERT_OWNERS,
+  INSERT_TYPES,
+  type Insert,
+  type InsertOwner,
+  insertOwnerSchema,
+  insertPatchSchema,
+} from './inserts.js'
 import {
   DEFAULT_MASTER_SECTION,
   MASTER_RANGES,
@@ -33,6 +40,7 @@ import {
 import {
   DEFAULT_RETURNS,
   delayPatchSchema,
+  drivePatchSchema,
   REVERB_TYPES,
   type Returns,
   reverbPatchSchema,
@@ -44,7 +52,8 @@ export interface MixState {
   /** Each engine's channel strip: level, pan, mute, solo and its two sends. */
   readonly strips: Strips
   /** Each engine's four insert slots, in order (null: empty). */
-  readonly inserts: Readonly<Record<EngineId, readonly (Insert | null)[]>>
+  /** Every chain's four slots: the engines', then the returns' and the master's (#190). */
+  readonly inserts: Readonly<Record<InsertOwner, readonly (Insert | null)[]>>
   readonly returns: Returns
   readonly master: MasterSection
   /** The insert delta listen plays (#174), or null. Never stored: it is gone after a restart. */
@@ -56,8 +65,8 @@ export function defaultMixState(): MixState {
   return {
     strips: defaultStrips(),
     inserts: Object.fromEntries(
-      ENGINE_IDS.map((engine) => [engine, Array.from({ length: INSERT_SLOTS }, () => null)]),
-    ) as Record<EngineId, (Insert | null)[]>,
+      INSERT_OWNERS.map((owner) => [owner, Array.from({ length: INSERT_SLOTS }, () => null)]),
+    ) as Record<InsertOwner, (Insert | null)[]>,
     returns: DEFAULT_RETURNS,
     master: DEFAULT_MASTER_SECTION,
     delta: null,
@@ -72,7 +81,7 @@ const slotIndex = z
   .max(INSERT_SLOTS - 1)
 
 /** One insert by its strip and slot: delta listen's (#174). */
-const deltaTargetSchema = z.strictObject({ engine: engineIdSchema, slot: slotIndex })
+const deltaTargetSchema = z.strictObject({ engine: insertOwnerSchema, slot: slotIndex })
 
 const stripStateSchema = z.object({
   levelDb: z.number(),
@@ -81,6 +90,7 @@ const stripStateSchema = z.object({
   solo: z.boolean(),
   sendReverb: z.number(),
   sendDelay: z.number(),
+  sendDrive: z.number(),
 })
 
 const insertSchema = z.object({
@@ -99,13 +109,14 @@ const masterStateSchema = z.object(
 /** The mix state as the wire carries it (the app's `mix` answer, the app state's `mix`). */
 export const mixStateSchema: z.ZodType<MixState> = z.object({
   strips: z.record(engineIdSchema, stripStateSchema),
-  inserts: z.record(engineIdSchema, z.array(insertSchema.nullable()).length(INSERT_SLOTS)),
+  inserts: z.record(insertOwnerSchema, z.array(insertSchema.nullable()).length(INSERT_SLOTS)),
   returns: z.object({
     reverb: z.object({
       type: z.enum(REVERB_TYPES),
       size: z.number(),
       damp: z.number(),
       levelDb: z.number(),
+      duck: z.number(),
     }),
     delay: z.object({
       division,
@@ -113,7 +124,10 @@ export const mixStateSchema: z.ZodType<MixState> = z.object({
       pingPong: z.boolean(),
       dampHz: z.number(),
       levelDb: z.number(),
+      freeze: z.boolean(),
+      brake: z.boolean(),
     }),
+    drive: z.object({ driveDb: z.number(), levelDb: z.number() }),
   }),
   master: masterStateSchema,
   delta: deltaTargetSchema.nullable(),
@@ -160,7 +174,7 @@ export type InsertSlotChange = z.infer<typeof insertSlotChangeSchema>
 
 const stripPatches = z.partialRecord(engineIdSchema, stripPatchSchema)
 const insertChanges = z.partialRecord(
-  engineIdSchema,
+  insertOwnerSchema,
   z.array(insertSlotChangeSchema).min(1).max(INSERT_SLOTS),
 )
 
@@ -173,7 +187,7 @@ const MAX_INSERT_MOVES = 16
 const MAX_ASSIGNMENT_CHANGES = 256
 
 const insertMoves = z.partialRecord(
-  engineIdSchema,
+  insertOwnerSchema,
   z.array(insertMoveSchema).min(1).max(MAX_INSERT_MOVES),
 )
 
@@ -189,6 +203,7 @@ export const mixSetSchema = z
       .strictObject({
         reverb: reverbPatchSchema.exactOptional(),
         delay: delayPatchSchema.exactOptional(),
+        drive: drivePatchSchema.exactOptional(),
       })
       .exactOptional(),
     master: masterPatchSchema.exactOptional(),
@@ -202,6 +217,7 @@ export const mixSetSchema = z
       Object.values(set.moves ?? {}).some((moves) => moves.length > 0) ||
       hasKeys(set.returns?.reverb) ||
       hasKeys(set.returns?.delay) ||
+      hasKeys(set.returns?.drive) ||
       hasKeys(set.master) ||
       set.delta !== undefined,
     'a mix set must change something: a strip, an insert slot, a move, a return, the master section or delta listen',

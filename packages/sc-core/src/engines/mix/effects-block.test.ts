@@ -60,13 +60,24 @@ describe('normalizeEffects (#94)', () => {
   })
 
   it('sends are clamped into 0..1, missing ones 0', () => {
-    expect(normalizeEffects(subtractive, { sends: { reverb: 1.5, delay: -1 } }).sends).toEqual({
+    expect(
+      normalizeEffects(subtractive, { sends: { reverb: 1.5, delay: -1, drive: 0 } }).sends,
+    ).toEqual({
       reverb: 1,
       delay: 0,
+      drive: 0,
     })
+    // A block stored before the drive return (#189) has no drive send: 0.
+    expect(normalizeEffects(subtractive, { sends: { reverb: 0.2, delay: 0.1 } }).sends).toEqual({
+      reverb: 0.2,
+      delay: 0.1,
+      drive: 0,
+    })
+    expect(normalizeEffects(subtractive, { sends: { drive: 7 } }).sends.drive).toBe(1)
     expect(normalizeEffects(subtractive, { sends: { reverb: 0.3 } }).sends).toEqual({
       reverb: 0.3,
       delay: 0,
+      drive: 0,
     })
   })
 
@@ -187,6 +198,9 @@ describe('isPresetTarget / isGlobalTarget', () => {
     [{ kind: 'strip', engine: 'fm', control: 'sendDelay' }, 'fm', true, false],
     [{ kind: 'strip', engine: 'fm', control: 'levelDb' }, 'fm', false, true],
     [{ kind: 'strip', engine: 'fm', control: 'pan' }, 'fm', false, true],
+    // A return's or the master's insert (#190) is the mix's, never a preset's.
+    [{ kind: 'insert', engine: 'master', slot: 0, param: 'mix' }, 'fm', false, true],
+    [{ kind: 'insert', engine: 'reverb', slot: 2, param: 'driveDb' }, 'subtractive', false, true],
   ] as const)('%o on %s: preset %s, global %s', (target, engine, preset, global) => {
     expect(isPresetTarget(engine, target)).toBe(preset)
     expect(isGlobalTarget(target)).toBe(global)
@@ -216,7 +230,7 @@ describe('sameEffects', () => {
       assignments: [...a.assignments].reverse(),
     })
     expect(sameEffects(a, b)).toBe(true)
-    expect(sameEffects(a, { ...a, sends: { reverb: 0.2, delay: 0.1 } })).toBe(false)
+    expect(sameEffects(a, { ...a, sends: { reverb: 0.2, delay: 0.1, drive: 0 } })).toBe(false)
     expect(sameEffects(a, { ...a, inserts: [{ ...CHORUS, bypass: true }, null, null, null] })).toBe(
       false,
     )
@@ -288,6 +302,7 @@ describe('the factory presets’ effects blocks', () => {
       expect(block.sends).toEqual({
         reverb: effects.sends?.reverb ?? 0,
         delay: effects.sends?.delay ?? 0,
+        drive: effects.sends?.drive ?? 0,
       })
       expect(block.assignments).toEqual(effects.assignments ?? [])
       expect(isDefaultEffects(block)).toBe(false)

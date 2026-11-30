@@ -8,7 +8,7 @@
  *                 panel for the mixer (seven strip rows in rail order, the two
  *                 returns, the master row, the macro bank); the rail shows no
  *                 current engine while it is open
- *     fit         both tabs fit 1280×800 and 1600×1000 without the panel area
+ *     fit         the three tabs fit 1280×800 and 1600×1000 without the panel area
  *                 scrolling, and the strip list doesn't scroll with nothing open
  *     mute        a real click on FM's M reaches main (`mix get`) and a WS
  *                 client's `mix` event; a second click clears it
@@ -282,17 +282,157 @@ export async function driveMixerOff(app, client) {
       })()`,
     )
     check(
-      "the rail's Mixer item (none in the header) swaps the engine panel for the mixer and is the rail's current item: seven strips in rail order, two returns, the master row, eight macro knobs, no current engine on the rail",
+      "the rail's Mixer item (none in the header) swaps the engine panel for the mixer and is the rail's current item: seven strips in rail order, three returns, the master row, eight macro knobs, no current engine on the rail",
       opened?.pressed === 'true' &&
         opened.inRail &&
         !opened.inHeader &&
         !opened.panel &&
         opened.strips.join() === 'subtractive,fm,wavetable,additive,sampler,granular,physical' &&
-        opened.returns.join() === 'reverb,delay' &&
+        opened.returns.join() === 'reverb,delay,drive' &&
         opened.master &&
         opened.bank === 8 &&
         opened.rail === null,
       JSON.stringify(opened),
+    )
+
+    // The limiter light and the clip finder (#183): there, off with SC off, and saying the marking is approximate.
+    const limiter = await app.eval(`(() => {
+      const light = document.querySelector('.mixer-master .limiter-light')
+      const marks = [...document.querySelectorAll('.mixer-strip .loudest-mark')]
+      return {
+        light: light ? { on: light.dataset.on, title: light.title, label: light.getAttribute('aria-label') } : null,
+        marks: marks.map((mark) => mark.dataset.on),
+        // No row's name is cut short by the light or a mark.
+        clipped: [...document.querySelectorAll('.mixer-row .mixer-name')]
+          .filter((name) => name.scrollWidth > name.clientWidth + 1)
+          .map((name) => name.textContent.trim()),
+        border: light ? getComputedStyle(light).borderTopWidth : null,
+      }
+    })()`)
+    check(
+      'the Master row has the limiter light, off with SC off (a bordered pill), its title saying the strip marking is approximate; every strip row has its mark, off; no row name is cut short',
+      limiter?.light?.on === 'false' &&
+        limiter.light.label === 'Limiter idle' &&
+        /approximate/.test(limiter.light.title) &&
+        limiter.marks.length === 7 &&
+        limiter.marks.every((on) => on === 'false') &&
+        limiter.clipped.length === 0 &&
+        limiter.border === '1px',
+      JSON.stringify(limiter),
+    )
+
+    // The loudness readout (#184): on the Master row, dashes with SC off, and the row's knobs still all in view.
+    const loudness = await app.eval(`(() => {
+      const readout = document.querySelector('.mixer-master .loudness')
+      const knobs = document.querySelector('.mixer-master .mixer-master-knobs')
+      return {
+        figures: [...(readout?.querySelectorAll('.loudness-figure') ?? [])].map((el) => el.textContent),
+        unit: readout?.querySelector('.loudness-unit')?.textContent ?? null,
+        title: readout?.title ?? null,
+        knobs: knobs?.querySelectorAll('.knob').length ?? 0,
+        knobsCut: knobs ? knobs.scrollWidth - knobs.clientWidth : null,
+        // Width and the mono check (#188): the last knob, and a button that needs SC.
+        lastKnob: [...(knobs?.querySelectorAll('[data-param]') ?? [])].at(-1)?.dataset.param ?? null,
+        mono: (() => {
+          const button = knobs?.querySelector('[data-master="mono"]')
+          return button ? { pressed: button.getAttribute('aria-pressed'), disabled: button.disabled } : null
+        })(),
+        note: knobs?.querySelector('[data-master="mono"]')?.hasAttribute('data-note') ?? null,
+        // No knob's label or value is cut by its narrow cell.
+        cutLabels: [...(knobs?.querySelectorAll('[data-param] *') ?? [])]
+          .filter((el) => el.children.length === 0 && el.scrollWidth > el.clientWidth + 1)
+          .map((el) => el.textContent),
+      }
+    })()`)
+    check(
+      'the Master row shows the loudness readout (M and S as dashes with SC off, in LUFS, its title saying what they are), Width as its twelfth knob and the Mono check, off and disabled with SC off, no note; every knob in view',
+      JSON.stringify(loudness?.figures) === JSON.stringify(['M–', 'S–']) &&
+        loudness.unit === 'LUFS' &&
+        /400 ms/.test(loudness.title) &&
+        loudness.knobs === 12 &&
+        loudness.lastKnob === 'width' &&
+        loudness.mono?.pressed === 'false' &&
+        loudness.mono.disabled === true &&
+        loudness.note === false &&
+        loudness.cutLabels.length === 0 &&
+        loudness.knobsCut <= 0,
+      JSON.stringify(loudness),
+    )
+
+    // The reverb's Duck knob (#187): on its row with Size and Damp, nothing cut.
+    const reverbRow = await app.eval(`(() => {
+      const row = document.querySelector('.mixer-return[data-return="reverb"]')
+      const knobs = row?.querySelector('.mixer-knobs')
+      return {
+        knobs: [...(knobs?.querySelectorAll('[data-param]') ?? [])].map((knob) => knob.dataset.param),
+        cut: knobs ? knobs.scrollWidth - knobs.clientWidth : null,
+      }
+    })()`)
+    check(
+      'the reverb row has Size, Damp and Duck knobs, none cut',
+      JSON.stringify(reverbRow?.knobs) === JSON.stringify(['size', 'damp', 'duck']) &&
+        reverbRow.cut <= 0,
+      JSON.stringify(reverbRow),
+    )
+
+    // The drive return's row and each strip's third send (#189); no row's content is taller than its row.
+    const driveRow = await app.eval(`(() => {
+      const row = document.querySelector('.mixer-return[data-return="drive"]')
+      const rows = [...document.querySelectorAll('.mixer .mixer-row')]
+      return {
+        knobs: [...(row?.querySelectorAll('.mixer-knobs [data-param]') ?? [])].map((knob) => knob.dataset.param),
+        fader: Boolean(row?.querySelector('input[type="range"]')),
+        sends: [...document.querySelectorAll('.mixer-strip[data-engine="fm"] .mixer-knobs [data-param]')].map((knob) => knob.dataset.param),
+        // A child that sticks out of its row above or below it.
+        tall: rows.filter((r) => {
+          const box = r.getBoundingClientRect()
+          return [...r.children].some((child) => {
+            const inner = child.getBoundingClientRect()
+            return inner.height > 0 && (inner.top < box.top - 1 || inner.bottom > box.bottom + 1)
+          })
+        }).length,
+        rowHeights: [...new Set(rows.map((r) => Math.round(r.getBoundingClientRect().height)))],
+      }
+    })()`)
+    check(
+      'the drive return has its row (a Drive knob and a level fader) and every strip a third send; nothing sticks out of a row',
+      JSON.stringify(driveRow?.knobs) === JSON.stringify(['driveDb']) &&
+        driveRow.fader &&
+        JSON.stringify(driveRow.sends) ===
+          JSON.stringify(['sendReverb', 'sendDelay', 'sendDrive', 'pan']) &&
+        driveRow.tall === 0,
+      JSON.stringify(driveRow),
+    )
+
+    // Freeze and Brake on the delay row (#185, #186): Freeze reaches main with SC off and comes back off; the row holds its buttons.
+    const DELAY_ROW = `document.querySelector('.mixer-return[data-return="delay"]')`
+    await click(app, `${DELAY_ROW}?.querySelector('[data-delay="freeze"]')`)
+    const frozen = await until(async () => (await mix()).returns.delay.freeze === true)
+    const freezeLit = await waitFor(
+      app,
+      `${DELAY_ROW}?.querySelector('[data-delay="freeze"]')?.getAttribute('aria-pressed') === 'true'`,
+    )
+    await click(app, `${DELAY_ROW}?.querySelector('[data-delay="freeze"]')`)
+    const thawed = await until(async () => (await mix()).returns.delay.freeze === false)
+    const delayRow = await app.eval(`(() => {
+      const row = ${DELAY_ROW}
+      const chips = row?.querySelector('.mixer-chips')
+      return {
+        brake: row?.querySelector('[data-delay="brake"]')?.getAttribute('aria-pressed') ?? null,
+        cut: chips ? chips.scrollWidth - chips.clientWidth : null,
+        ...${PANEL_FIT},
+      }
+    })()`)
+    check(
+      'the delay row has Freeze and Brake: Freeze goes on in main and lights, then off again; Brake is off; the row holds them without a cut and the panel is unscrolled',
+      frozen &&
+        Boolean(freezeLit) &&
+        thawed &&
+        delayRow?.brake === 'false' &&
+        delayRow.cut <= 0 &&
+        delayRow.overflow === 0 &&
+        delayRow.overflowX === 0,
+      JSON.stringify({ frozen, freezeLit, thawed, delayRow }),
     )
 
     // Fit: both tabs at both sizes; the strip list doesn't scroll with nothing open.
@@ -302,7 +442,7 @@ export async function driveMixerOff(app, client) {
       [1600, 1000],
     ]) {
       await app.size(width, height)
-      for (const tab of ['mix', 'mod']) {
+      for (const tab of ['mix', 'bus', 'mod']) {
         await click(app, TAB(tab))
         await sleep(100)
         fits.push({ size: `${width}x${height}`, ...(await app.eval(PANEL_FIT)) })
@@ -311,10 +451,56 @@ export async function driveMixerOff(app, client) {
     await app.size(1280, 800)
     await click(app, TAB('mix'))
     check(
-      'both tabs fit 1280×800 and 1600×1000 without scrolling, the strip list included',
-      fits.length === 4 &&
+      'the three tabs fit 1280×800 and 1600×1000 without scrolling, the strip list included',
+      fits.length === 6 &&
         fits.every((fit) => fit.overflow === 0 && fit.overflowX === 0 && (fit.strips ?? 0) === 0),
       JSON.stringify(fits),
+    )
+
+    // The Buses tab (#190): a chain of four slots for each return and for the master; an
+    // insert picked on the master reaches main as the master's (the mix's, with SC off too),
+    // its editor stays inside the panel, and Clear empties it.
+    await click(app, TAB('bus'))
+    const BUS = (chain) => `document.querySelector('.bus-chain[data-chain="${chain}"]')`
+    const busShown = await waitFor(
+      app,
+      `(() => {
+        const chains = [...document.querySelectorAll('.bus-chain')]
+        if (chains.length === 0) return null
+        return chains.map((chain) => [chain.dataset.chain, chain.querySelectorAll('.slot-chip').length])
+      })()`,
+    )
+    await click(app, `${BUS('master')}?.querySelector('.slot-chip')`)
+    await waitFor(app, `Boolean(${BUS('master')}?.querySelector('.insert-editor select'))`)
+    await pickWithMouse(app, `${BUS('master')}?.querySelector('.insert-editor select')`, 'eq')
+    const masterIn = await until(async () => (await mix()).inserts.master?.[0]?.type === 'eq')
+    const busFit = await app.eval(`(() => ({
+      chip: ${BUS('master')}?.querySelector('.slot-chip')?.textContent.trim() ?? null,
+      knobs: ${BUS('master')}?.querySelectorAll('.insert-editor .insert-knobs .param').length ?? 0,
+      ...${PANEL_FIT},
+    }))()`)
+    await click(
+      app,
+      `[...(${BUS('master')}?.querySelectorAll('.insert-editor button') ?? [])].find((b) => b.textContent.trim() === 'Clear')`,
+    )
+    const masterOut = await until(async () => (await mix()).inserts.master?.[0] === null)
+    await click(app, TAB('mix'))
+    check(
+      'the Buses tab has a chain of four slots for the reverb, the delay, the drive and the master; an EQ picked on the master reaches main, its editor fits the panel, and Clear empties the slot',
+      JSON.stringify(busShown) ===
+        JSON.stringify([
+          ['reverb', 4],
+          ['delay', 4],
+          ['drive', 4],
+          ['master', 4],
+        ]) &&
+        masterIn &&
+        busFit?.chip === 'EQ' &&
+        busFit.knobs === 7 &&
+        busFit.overflow === 0 &&
+        busFit.overflowX === 0 &&
+        masterOut,
+      JSON.stringify({ busShown, masterIn, busFit, masterOut }),
     )
 
     // Mute: a real click on FM's M reaches main and a WS client; a second clears it.

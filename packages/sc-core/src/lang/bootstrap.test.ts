@@ -6,7 +6,9 @@ import {
   BOOT_INPUT_CHANNELS,
   ENGINES_GROUP,
   engineGroupIds,
+  MASTER_INSERTS_GROUP,
   MODULATION_GROUP,
+  RETURN_INSERTS_GROUP,
   RETURNS_GROUP,
   STRIPS_GROUP,
   stripNodeIds,
@@ -149,12 +151,12 @@ describe('buildBootstrap', () => {
     )
   })
 
-  it('spawns the engines parent after group 1 and the engine groups inside it, in rail order', () => {
+  it('spawns the engines parent after group 1 and the engine groups inside it, in rail order; the returns’ insert group at the head of the returns and the master’s right after them (#190)', () => {
     const children = engineGroupIds()
       .map((id) => `, ${id}, 1, ${ENGINES_GROUP}`)
       .join('')
     expect(sclangFunction(code, '~usynSpawnTree')).toContain(
-      `server.sendMsg('/g_new', ${ENGINES_GROUP}, 3, 1${children}, ${STRIPS_GROUP}, 3, ${ENGINES_GROUP}, ${RETURNS_GROUP}, 3, ${STRIPS_GROUP}, ${MODULATION_GROUP}, 2, ${ENGINES_GROUP});`,
+      `server.sendMsg('/g_new', ${ENGINES_GROUP}, 3, 1${children}, ${STRIPS_GROUP}, 3, ${ENGINES_GROUP}, ${RETURNS_GROUP}, 3, ${STRIPS_GROUP}, ${RETURN_INSERTS_GROUP}, 0, ${RETURNS_GROUP}, ${MASTER_INSERTS_GROUP}, 3, ${RETURNS_GROUP}, ${MODULATION_GROUP}, 2, ${ENGINES_GROUP});`,
     )
   })
 
@@ -177,7 +179,7 @@ describe('buildBootstrap', () => {
   it('a strip reads its engine bus and adds it to bus 0 with Out (summing the engines), never ReplaceOut (#87, #88)', () => {
     const def = defOf(code, 'usyn-strip')
     expect(def).toContain(
-      '|bus = 0, levelDb = 0, pan = 0, on = 1, sendReverb = 0, sendDelay = 0, meterId = 0|',
+      '|bus = 0, levelDb = 0, pan = 0, on = 1, sendReverb = 0, sendDelay = 0, sendDrive = 0, meterId = 0|',
     )
     // Its meter (#96): the post-fader signal, its replyID the strip's meter id.
     expect(def).toContain("SendPeakRMS.kr(sig, 20, 3, '/usyn/meter/strip', meterId)")
@@ -222,6 +224,47 @@ describe('buildBootstrap', () => {
     expect(defOf(mono, 'usyn-strip')).toContain('Out.ar(0, Mix(sig))')
   })
 
+  it('loudness is K-weighted with the standard’s two stages, their coefficients from the device’s rate (#184)', () => {
+    const def = defOf(code, 'usyn-master')
+    // The shelf's and the high-pass's corners, as BS.1770 gives them.
+    expect(def).toContain('(pi * 1681.974450955533 / SampleRate.ir).tan')
+    expect(def).toContain('(pi * 38.13547087602444 / SampleRate.ir).tan')
+    expect(def).toContain('10 ** (3.999843853973347 / 20)')
+    // Two SOS stages, the high-pass's numerator 1, −2, 1; no stock shelf (it is a different curve).
+    expect(def).toContain('SOS.ar(shelf, 1, -2, 1, ')
+    expect(def).not.toContain('BHiShelf.ar(sig, 1681')
+    // In JS, the same formulas at 48 kHz give the standard's published coefficients.
+    const k = Math.tan((Math.PI * 1681.974450955533) / 48000)
+    const q = 0.7071752369554196
+    const vh = 10 ** (3.999843853973347 / 20)
+    const vb = vh ** 0.4996667741545416
+    const a0 = 1 + k / q + k * k
+    expect((vh + (vb * k) / q + k * k) / a0).toBeCloseTo(1.53512485958697, 9)
+    expect((2 * (k * k - vh)) / a0).toBeCloseTo(-2.69169618940638, 9)
+    expect((vh - (vb * k) / q + k * k) / a0).toBeCloseTo(1.19839281085285, 9)
+    expect((2 * (k * k - 1)) / a0).toBeCloseTo(-1.69065929318241, 9)
+    expect((1 - k / q + k * k) / a0).toBeCloseTo(0.73248077421585, 9)
+    const k2 = Math.tan((Math.PI * 38.13547087602444) / 48000)
+    const q2 = 0.5003270373238773
+    const c0 = 1 + k2 / q2 + k2 * k2
+    expect((2 * (k2 * k2 - 1)) / c0).toBeCloseTo(-1.99004745483398, 9)
+    expect((1 - k2 / q2 + k2 * k2) / c0).toBeCloseTo(0.99007225036621, 9)
+  })
+
+  it('the master’s width scales the side of the first two channels, and the mono check takes it out, before the limiter (#188)', () => {
+    const def = defOf(code, 'usyn-master')
+    // `width` comes with the master section's controls; `mono` is the session's, not the section's.
+    expect(def).toMatch(/\|volumeDb = 0, mono = 0, .*width = 1\|/)
+    expect(def).toContain(
+      'side = (sig[0] - sig[1]) * 0.5 * width.lag(0.05) * (1 - mono.lag(0.02));',
+    )
+    expect(def).toContain('sig = [mid + side, mid - side] ++ sig.copyToEnd(2);')
+    // A mono boot has no side: the block is skipped.
+    expect(def).toContain('if(sig.size >= 2) {')
+    expect(def.indexOf('width.lag(0.05)')).toBeGreaterThan(def.indexOf('volumeDb.dbamp'))
+    expect(def.indexOf('width.lag(0.05)')).toBeLessThan(def.indexOf('Limiter.ar('))
+  })
+
   it('the master section runs EQ, compressor, volume, limiter, then meters and replaces bus 0 (#89)', () => {
     const def = defOf(code, 'usyn-master')
     const order = [
@@ -231,7 +274,12 @@ describe('buildBootstrap', () => {
       'BHiShelf.ar(',
       'Compander.ar(',
       'volumeDb.dbamp',
+      // The tap before the limiter (#183), then the limiter, then the master's own meter.
+      "SendPeakRMS.kr(sig, 20, 0.1, '/usyn/meter/pre')",
       'Limiter.ar(sig, 0.99)',
+      // Loudness (#184) reads what the limiter lets through, K-weighted, and replies before the meter.
+      'loudPower = loudWeight.(sig).squared.sum',
+      "SendReply.kr(Impulse.kr(20), '/usyn/meter/loud', [loudOver.(0.4), loudOver.(3)])",
       "SendPeakRMS.kr(sig, 20, 3, '/usyn/meter')",
       'ReplaceOut.ar(0, sig)',
     ].map((part) => def.indexOf(part))

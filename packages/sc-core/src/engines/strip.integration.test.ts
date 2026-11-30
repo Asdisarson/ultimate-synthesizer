@@ -168,9 +168,9 @@ describe('channel strips shape the mix (#88, real SuperCollider)', () => {
     }
     const withStrips = frames.filter((frame) => frame.strips !== undefined)
     expect(withStrips.length).toBeGreaterThan(3)
-    // Every strip and both returns report under their own ids: a frame holds them all, stereo each.
+    // Every strip and the three returns report under their own ids: a frame holds them all, stereo each.
     const last = withStrips[withStrips.length - 1]?.strips ?? []
-    expect(last).toHaveLength(RETURN_METER_IDS.delay + 1)
+    expect(last).toHaveLength(RETURN_METER_IDS.drive + 1)
     for (const meter of last) expect(meter.peaks).toHaveLength(2)
     const loudest = (index: number) =>
       Math.max(

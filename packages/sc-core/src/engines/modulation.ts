@@ -10,7 +10,7 @@ import {
   LFO_DEF_NAME,
   MACRO_DEF_NAME,
 } from './defs/modulation.js'
-import { type InsertType, insertParamSpecs, isPick } from './mix/inserts.js'
+import { type InsertOwner, type InsertType, insertParamSpecs, isPick } from './mix/inserts.js'
 import {
   type Assignment,
   type AssignmentRequest,
@@ -48,8 +48,8 @@ export interface ModulationOptions {
   /** `engine`'s private audio bus on that scsynth (the follower listens to it). */
   readonly bus: (engine: EngineId) => number
   /** The live node of `engine`'s insert `slot`, and its type (null: empty). */
-  readonly insertNode: (engine: EngineId, slot: number) => number | null
-  readonly insertType: (engine: EngineId, slot: number) => InsertType | null
+  readonly insertNode: (engine: InsertOwner, slot: number) => number | null
+  readonly insertType: (engine: InsertOwner, slot: number) => InsertType | null
   /** An engine param's range, or null for one that can't be modulated (unknown, a choice, a toggle). */
   readonly paramRange: (engine: EngineId, param: string) => readonly [number, number] | null
   /** The knob's current value for `target`: the base a modulation moves around. */
@@ -216,7 +216,7 @@ export class Modulation {
   }
 
   /** The insert params a live assignment holds: the insert's knob send must leave them alone. */
-  mappedInsertParams(engine: EngineId, slot: number): ReadonlySet<string> {
+  mappedInsertParams(engine: InsertOwner, slot: number): ReadonlySet<string> {
     return new Set(
       this.#liveTargets((t) => t.kind === 'insert' && t.engine === engine && t.slot === slot).map(
         ({ target }) => (target as { param: string }).param,
@@ -243,7 +243,7 @@ export class Modulation {
    * bases refreshed from the new insert's knobs; one whose param the new
    * insert doesn't have is dropped.
    */
-  insertSpawned(engine: EngineId, slot: number, node: number): void {
+  insertSpawned(engine: InsertOwner, slot: number, node: number): void {
     const port = this.#live()
     if (!port) return
     this.insertRetyped(engine, slot)
@@ -265,7 +265,7 @@ export class Modulation {
    * doesn't have go, with or without a tree (#94: the stored block never
    * keeps one, so the holders must not either).
    */
-  insertRetyped(engine: EngineId, slot: number): void {
+  insertRetyped(engine: InsertOwner, slot: number): void {
     const type = this.#opts.insertType(engine, slot)
     for (const assignment of [...this.#state.assignments]) {
       const { target } = assignment
@@ -277,7 +277,7 @@ export class Modulation {
   }
 
   /** An insert slot was emptied: the assignments that targeted it go. */
-  insertCleared(engine: EngineId, slot: number): void {
+  insertCleared(engine: InsertOwner, slot: number): void {
     for (const assignment of [...this.#state.assignments]) {
       const { target } = assignment
       if (target.kind === 'insert' && target.engine === engine && target.slot === slot) {
@@ -287,7 +287,7 @@ export class Modulation {
   }
 
   /** An insert moved from slot `from` to `to` (the ones between shifting): its assignments follow. */
-  insertsMoved(engine: EngineId, from: number, to: number): void {
+  insertsMoved(engine: InsertOwner, from: number, to: number): void {
     if (from === to) return
     const moved = (slot: number): number => {
       if (slot === from) return to

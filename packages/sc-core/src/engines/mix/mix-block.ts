@@ -1,12 +1,13 @@
 /**
  * The mix block (#94, 75.6): the global mix state `state.json` keeps beside
- * the engines, in five parts — the strips' level, pan, mute and solo (`strips`),
- * the two returns (`returns`), the master section (`master`), the modulators,
- * the macro knobs and the assignments onto a strip's level or pan
- * (`modulation`), the MIDI learn mappings (`midi`) and, beside them, the
- * velocity curve MIDI notes play through (`velocity`, #168). What a preset
- * carries (its inserts, sends and the assignments onto its engine) is its
- * effects block (effects-block.ts), never here. Each part is written only
+ * the engines, in seven parts — the strips' level, pan, mute and solo (`strips`),
+ * the three returns (`returns`), the master section (`master`), the modulators,
+ * the macro knobs and the global assignments (`modulation`), the MIDI learn
+ * mappings (`midi`), beside them the velocity curve MIDI notes play through
+ * (`velocity`, #168), and the returns' and the master's insert chains
+ * (`inserts`, #190). What a preset carries (its engine's inserts, sends and
+ * the assignments onto its engine) is its effects block (effects-block.ts),
+ * never here. Each part is written only
  * where it differs from the defaults and merged on its own, so the app and a
  * headless MCP changing different parts never overwrite each other's.
  *
@@ -17,10 +18,17 @@
  */
 
 import { z } from 'zod'
+import { INSERT_SLOTS } from '../../server/layout.js'
 import { ENGINE_IDS, type EngineId, getEngine, isEngineId } from '../catalog.js'
 import { isDivision } from '../perform/divisions.js'
 import { bool, clamped, list, oneOf, record } from '../tolerant.js'
-import { isGlobalTarget, normalizeAssignments, storedAssignment } from './effects-block.js'
+import {
+  isGlobalTarget,
+  normalizeAssignments,
+  normalizeInsert,
+  storedAssignment,
+} from './effects-block.js'
+import { BUS_CHAINS, type BusChainId, type Insert } from './inserts.js'
 import {
   DEFAULT_MASTER_SECTION,
   isDefaultMasterSection,
@@ -55,6 +63,7 @@ import {
 import {
   DEFAULT_RETURNS,
   DELAY_RANGES,
+  DRIVE_RANGES,
   RETURN_LEVEL_MAX_DB,
   RETURN_LEVEL_MIN_DB,
   REVERB_RANGES,
@@ -89,9 +98,26 @@ export interface MixBlock {
   readonly midi: readonly MidiMapping[]
   /** The hardware setup's like the mappings, but a part of its own: an older build keeps reading `midi` as it is. */
   readonly velocity: VelocityCurveSetting
+  /** The returns' and the master's insert chains (#190): the mix's, never a preset's. */
+  readonly inserts: BusInserts
 }
 
-export const MIX_PARTS = ['strips', 'returns', 'master', 'modulation', 'midi', 'velocity'] as const
+/** Each bus chain's four slots, in order (null: empty). */
+export type BusInserts = Readonly<Record<BusChainId, readonly (Insert | null)[]>>
+
+export const DEFAULT_BUS_INSERTS: BusInserts = Object.fromEntries(
+  BUS_CHAINS.map((id) => [id, Array.from({ length: INSERT_SLOTS }, () => null)]),
+) as Record<BusChainId, (Insert | null)[]>
+
+export const MIX_PARTS = [
+  'strips',
+  'returns',
+  'master',
+  'modulation',
+  'midi',
+  'velocity',
+  'inserts',
+] as const
 export type MixPart = (typeof MIX_PARTS)[number]
 
 export const DEFAULT_MIX_STRIP: MixStrip = { levelDb: 0, pan: 0, mute: false, solo: false }
@@ -111,6 +137,7 @@ export const DEFAULT_MIX: MixBlock = {
   },
   midi: [],
   velocity: DEFAULT_VELOCITY_CURVE,
+  inserts: DEFAULT_BUS_INSERTS,
 }
 
 /** The mix's part of a strip. */
@@ -129,6 +156,20 @@ export function storedModulationOf(state: ModulationState): StoredModulation {
   }
 }
 
+/**
+ * The bus chains as a file may hold them (#190): each slot through the
+ * effects block's own tolerant insert load, a missing chain empty.
+ */
+export function normalizeBusInserts(raw: unknown): BusInserts {
+  const chains = record(raw)
+  return Object.fromEntries(
+    BUS_CHAINS.map((id) => {
+      const stored = list(chains[id])
+      return [id, Array.from({ length: INSERT_SLOTS }, (_, slot) => normalizeInsert(stored[slot]))]
+    }),
+  ) as Record<BusChainId, (Insert | null)[]>
+}
+
 export function normalizeMix(raw: unknown): MixBlock {
   const mix = record(raw)
   return {
@@ -138,6 +179,7 @@ export function normalizeMix(raw: unknown): MixBlock {
     modulation: normalizeStoredModulation(mix.modulation),
     midi: normalizeMidiMappings(mix.midi),
     velocity: normalizeVelocityCurve(mix.velocity),
+    inserts: normalizeBusInserts(mix.inserts),
   }
 }
 
@@ -163,12 +205,15 @@ export function normalizeReturns(raw: unknown): Returns {
   const returns = record(raw)
   const reverb = record(returns.reverb)
   const delay = record(returns.delay)
+  const drive = record(returns.drive)
   const defaults = DEFAULT_RETURNS
   return {
     reverb: {
       type: oneOf(reverb.type, REVERB_TYPES, defaults.reverb.type),
       size: clamped(reverb.size, ...REVERB_RANGES.size, defaults.reverb.size),
       damp: clamped(reverb.damp, ...REVERB_RANGES.damp, defaults.reverb.damp),
+      // A mix stored before #187 has no duck: 0, the reverb as it was.
+      duck: clamped(reverb.duck, ...REVERB_RANGES.duck, defaults.reverb.duck),
       levelDb: clamped(
         reverb.levelDb,
         RETURN_LEVEL_MIN_DB,
@@ -180,12 +225,25 @@ export function normalizeReturns(raw: unknown): Returns {
       division: isDivision(delay.division) ? delay.division : defaults.delay.division,
       feedback: clamped(delay.feedback, ...DELAY_RANGES.feedback, defaults.delay.feedback),
       pingPong: bool(delay.pingPong, defaults.delay.pingPong),
+      // A mix stored before #185 has no freeze: off. The brake is never stored: always off.
+      freeze: bool(delay.freeze, defaults.delay.freeze),
+      brake: false,
       dampHz: clamped(delay.dampHz, ...DELAY_RANGES.dampHz, defaults.delay.dampHz),
       levelDb: clamped(
         delay.levelDb,
         RETURN_LEVEL_MIN_DB,
         RETURN_LEVEL_MAX_DB,
         defaults.delay.levelDb,
+      ),
+    },
+    // A mix stored before the drive return (#189) has none: its defaults.
+    drive: {
+      driveDb: clamped(drive.driveDb, ...DRIVE_RANGES.driveDb, defaults.drive.driveDb),
+      levelDb: clamped(
+        drive.levelDb,
+        RETURN_LEVEL_MIN_DB,
+        RETURN_LEVEL_MAX_DB,
+        defaults.drive.levelDb,
       ),
     },
   }
@@ -321,17 +379,21 @@ export function isDefaultReturns(returns: Returns): boolean {
   )
 }
 
-function canonicalReturns({ reverb, delay }: Returns): unknown[] {
+function canonicalReturns({ reverb, delay, drive }: Returns): unknown[] {
   return [
     reverb.type,
     reverb.size,
     reverb.damp,
     reverb.levelDb,
+    reverb.duck,
     delay.division,
     delay.feedback,
     delay.pingPong,
     delay.dampHz,
     delay.levelDb,
+    delay.freeze,
+    drive.driveDb,
+    drive.levelDb,
   ]
 }
 
@@ -366,5 +428,7 @@ export function isDefaultMixPart(mix: MixBlock, part: MixPart): boolean {
       return mix.midi.length === 0
     case 'velocity':
       return isDefaultVelocityCurve(mix.velocity)
+    case 'inserts':
+      return BUS_CHAINS.every((id) => mix.inserts[id].every((insert) => insert === null))
   }
 }

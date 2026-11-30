@@ -68,7 +68,9 @@ function pressEscape() {
 describe('EffectsRow', () => {
   it('shows the engine’s four slots as chips and its sends as a summary', () => {
     expect(chips().map((c) => c.textContent)).toEqual(['Chorus', '+Slot 2', '+Slot 3', '+Slot 4'])
-    expect(host.querySelector('.effects-sends')?.textContent).toBe('Reverb 35% · Delay 10%')
+    expect(host.querySelector('.effects-sends')?.textContent).toBe(
+      'Reverb 35% · Delay 10% · Drive 0%',
+    )
     expect(editor()).toBeNull()
   })
 
@@ -80,7 +82,9 @@ describe('EffectsRow', () => {
         app: { ...INITIAL_INSTRUMENT_STATE.app, mix },
       }),
     )
-    expect(host.querySelector('.effects-sends')?.textContent).toBe('Reverb 0% · Delay 0%')
+    expect(host.querySelector('.effects-sends')?.textContent).toBe(
+      'Reverb 0% · Delay 0% · Drive 0%',
+    )
   })
 
   it('the Mixer button opens the mixer on its Mix tab', () => {

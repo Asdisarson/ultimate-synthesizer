@@ -128,7 +128,7 @@ export interface FactoryInsert {
  */
 export interface FactoryEffects {
   readonly inserts?: readonly (FactoryInsert | null)[]
-  readonly sends?: { readonly reverb?: number; readonly delay?: number }
+  readonly sends?: { readonly reverb?: number; readonly delay?: number; readonly drive?: number }
   readonly assignments?: readonly AssignmentRequest[]
 }
 

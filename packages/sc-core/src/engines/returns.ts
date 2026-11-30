@@ -1,17 +1,26 @@
 import { wallClockMs } from '../perform/scheduler.js'
+import type { BusAllocator } from '../server/allocators.js'
 import { RETURNS_GROUP } from '../server/layout.js'
-import { ADD_TO_TAIL } from '../server/sc-server.js'
+import { ADD_TO_HEAD, ADD_TO_TAIL } from '../server/sc-server.js'
 import { retireNodes } from './effect-nodes.js'
 import {
   applyDelayPatch,
+  applyDrivePatch,
   applyReverbPatch,
   DEFAULT_RETURNS,
   DELAY_DEF_NAME,
   DELAY_RETURN,
   type DelayPatch,
   type DelayReturn,
+  DRIVE_DEF_NAME,
+  DRIVE_RETURN,
+  type DrivePatch,
+  type DriveReturn,
+  DUCK_DETECTOR_DEF_NAME,
   delayPatchSchema,
   delaySeconds,
+  delayTimeHeld,
+  drivePatchSchema,
   REVERB_RETURN,
   type Returns,
   type ReverbPatch,
@@ -46,8 +55,9 @@ export interface ReturnNodesOptions {
 }
 
 /**
- * The two returns (#91): the reverb and the delay, as state and, while SC
- * runs, one node each in RETURNS_GROUP. Spawned on every new tree; a knob
+ * The returns (#91, #189): the reverb, the delay and the drive return, as
+ * state and, while SC runs, one node each in RETURNS_GROUP, with the reverb's
+ * duck detector (#187). Spawned on every new tree; a knob
  * is a `/n_set`; a reverb type (or a GVerb room size) change crossfades a
  * new node against the old; the delay's time follows the clock's tempo.
  */
@@ -55,6 +65,11 @@ export class ReturnNodes {
   #returns: Returns = DEFAULT_RETURNS
   #reverbNode: number | null = null
   #delayNode: number | null = null
+  #driveNode: number | null = null
+  /** The duck detector (#187) and the control bus it writes, of this tree; null without them. */
+  #detectorNode: number | null = null
+  #duckBus: number | null = null
+  #buses: BusAllocator | null = null
   /** The delay time the live delay node has (a tempo step under the epsilon isn't sent); null without a node. */
   #delayTimeSent: number | null = null
   #bpm = 120
@@ -80,6 +95,8 @@ export class ReturnNodes {
     this.#bpm = bpm
     const port = this.#live()
     if (!port || this.#delayNode === null || this.#delayTimeSent === null) return
+    // A frozen or braking delay keeps its time: the new tempo lands when it lets go (setDelay).
+    if (delayTimeHeld(this.#returns.delay)) return
     // Against the time the node has, not the last tempo's: small steps add up.
     const now = delaySeconds(this.#returns.delay.division, bpm)
     if (Math.abs(now - this.#delayTimeSent) < DELAY_TIME_EPSILON) return
@@ -87,22 +104,28 @@ export class ReturnNodes {
     this.#delayTimeSent = now
   }
 
-  /** A tree with none of our nodes on it: spawn both returns (fading in). */
+  /** A tree with none of our nodes on it: spawn the three returns (fading in) and the duck detector. */
   spawnAll(): void {
     this.forget()
     this.#treeGone = false
-    this.#reverbNode = this.#spawn(
-      reverbDefName(this.#returns.reverb.type),
-      this.#reverbControls(),
-      REVERB_RETURN,
-    )
+    // The detector's bus first (the reverb is spawned reading it), its node last: the
+    // returns keep the ids they always had, and the node goes to the head.
+    this.#takeDuckBus()
+    this.#reverbNode = this.#spawnReverb()
     this.#spawnDelay()
+    this.#driveNode = this.#spawnDrive()
+    this.#spawnDetector()
   }
 
   forget(): void {
     this.#cancelRebuild()
+    this.#detectorNode = null
+    this.#duckBus = null
+    this.#buses?.reset()
+    this.#buses = null
     this.#reverbNode = null
     this.#delayNode = null
+    this.#driveNode = null
     this.#delayTimeSent = null
   }
 
@@ -112,11 +135,24 @@ export class ReturnNodes {
     this.#treeGone = true
   }
 
-  /** Leaving a tree that keeps running: fade both out, free them after the fade, forget them. */
+  /** Leaving a tree that keeps running: fade the returns out, free them after the fade, forget them. */
   retireAll(): void {
     const port = this.#live()
-    const nodes = [this.#reverbNode, this.#delayNode].filter((n): n is number => n !== null)
+    const nodes = [this.#reverbNode, this.#delayNode, this.#driveNode].filter(
+      (n): n is number => n !== null,
+    )
     if (port && nodes.length > 0) this.#retire(port, nodes)
+    // The detector makes no sound: freed at once. Its bus stays taken on this
+    // scsynth (as modulation's do): the fading reverb still reads it.
+    if (port && this.#detectorNode !== null) {
+      try {
+        port.sendBundle(1n, [{ address: '/n_free', args: [this.#detectorNode] }])
+      } catch {
+        // The queue is full: one plain message instead.
+        port.nFree(this.#detectorNode)
+      }
+    }
+    this.#buses = null
     this.forget()
   }
 
@@ -153,11 +189,7 @@ export class ReturnNodes {
     const typeChanged = next.type !== before.type
     const sizeChanged = next.type === 'gverb' && next.size !== before.size
     if (this.#reverbNode === null) {
-      this.#reverbNode = this.#spawn(
-        reverbDefName(next.type),
-        this.#reverbControls(),
-        REVERB_RETURN,
-      )
+      this.#reverbNode = this.#spawnReverb()
     } else if (typeChanged) {
       this.#rebuildReverb(port)
     } else if (sizeChanged) {
@@ -167,8 +199,8 @@ export class ReturnNodes {
       else {
         // The room waits for the fade; what the same patch did to the knobs doesn't.
         const knobs = diff(
-          { damp: next.damp, levelDb: next.levelDb },
-          { damp: before.damp, levelDb: before.levelDb },
+          { damp: next.damp, levelDb: next.levelDb, duck: this.#duckOf(next) },
+          { damp: before.damp, levelDb: before.levelDb, duck: this.#duckOf(before) },
         )
         if (Object.keys(knobs).length > 0) port.nSet(this.#reverbNode, knobs)
       }
@@ -185,6 +217,7 @@ export class ReturnNodes {
         size: before.size,
         damp: before.damp,
         levelDb: before.levelDb,
+        duck: this.#duckOf(before),
       })
       if (Object.keys(changed).length > 0) port.nSet(this.#reverbNode, changed)
     }
@@ -205,6 +238,10 @@ export class ReturnNodes {
       this.#spawnDelay()
     } else {
       const controls = this.#delayControls()
+      // Held (frozen or braking), the node keeps the time it has; let go, it gets the time of now.
+      if (delayTimeHeld(next) && this.#delayTimeSent !== null) {
+        controls.delayTime = this.#delayTimeSent
+      }
       const changed = diff(controls, {
         ...this.#delayControlsOf(before),
         delayTime: this.#delayTimeSent ?? Number.NaN,
@@ -213,6 +250,35 @@ export class ReturnNodes {
       this.#delayTimeSent = controls.delayTime ?? null
     }
     return next
+  }
+
+  /** What `setDrive` would store for `patch`, checked as it checks it, changing nothing (#95). */
+  checkDrive(patch: DrivePatch): DriveReturn {
+    const next = applyDrivePatch(this.#returns.drive, drivePatchSchema.parse(patch))
+    const port = this.#live()
+    if (port) assertInstalled(port, DRIVE_DEF_NAME)
+    return next
+  }
+
+  /** Change the drive return (#189): a `/n_set` of what moved. A bad patch throws and changes nothing. */
+  setDrive(patch: DrivePatch): DriveReturn {
+    const before = this.#returns.drive
+    const next = this.checkDrive(patch)
+    const port = this.#live()
+    this.#returns = { ...this.#returns, drive: next }
+    if (!port) return next
+    if (this.#driveNode === null) {
+      this.#driveNode = this.#spawnDrive()
+    } else {
+      const changed = diff({ ...next }, { ...before })
+      if (Object.keys(changed).length > 0) port.nSet(this.#driveNode, changed)
+    }
+    return next
+  }
+
+  /** Spawn the drive return as it is now. */
+  #spawnDrive(): number | null {
+    return this.#spawn(DRIVE_DEF_NAME, { ...this.#returns.drive }, DRIVE_RETURN)
   }
 
   /** Spawn the delay as it is now, at the clock's tempo. */
@@ -226,11 +292,7 @@ export class ReturnNodes {
   #rebuildReverb(port: ReturnPort): void {
     this.#cancelRebuild() // this build is the one a waiting size change wanted
     const old = this.#reverbNode
-    this.#reverbNode = this.#spawn(
-      reverbDefName(this.#returns.reverb.type),
-      this.#reverbControls(),
-      REVERB_RETURN,
-    )
+    this.#reverbNode = this.#spawnReverb()
     if (old !== null) this.#retire(port, [old])
     this.#rebuiltAt = this.#now()
   }
@@ -247,7 +309,56 @@ export class ReturnNodes {
 
   #reverbControls(): Record<string, number> {
     const { size, damp, levelDb } = this.#returns.reverb
-    return { size, damp, levelDb }
+    return { size, damp, levelDb, duck: this.#duckOf(this.#returns.reverb) }
+  }
+
+  /** The duck a node gets: the knob's, or 0 on a tree without a detector bus (nothing to duck against). */
+  #duckOf(reverb: ReverbReturn): number {
+    return this.#duckBus === null ? 0 : reverb.duck
+  }
+
+  /**
+   * A control bus of this tree for the duck detector (#187). Without one (its
+   * def failed, or no bus is left) the reverb is never ducked: its duck is sent as 0.
+   */
+  #takeDuckBus(): void {
+    const port = this.#live()
+    if (!port) return
+    const failure = port.synthDefFailures.find((f) => f.def === DUCK_DETECTOR_DEF_NAME)
+    try {
+      if (failure) throw new Error(failure.error)
+      this.#buses = port.buses.control.view()
+      this.#duckBus = this.#buses.alloc()
+    } catch (err) {
+      console.error(
+        `[usyn] the reverb's duck is off on this tree: ${err instanceof Error ? err.message : String(err)}`,
+      )
+    }
+  }
+
+  /**
+   * The duck detector (#187), first in the returns' group: after every strip,
+   * before both returns. It follows the engines' buses onto the duck bus.
+   */
+  #spawnDetector(): void {
+    const port = this.#live()
+    if (!port || this.#duckBus === null) return
+    const ins = Object.fromEntries(port.buses.engineBuses.map((bus, i) => [`in${i}`, bus]))
+    const node = port.effectNodeIds.alloc()
+    port.sNew(DUCK_DETECTOR_DEF_NAME, node, ADD_TO_HEAD, RETURNS_GROUP, {
+      ...ins,
+      bus: this.#duckBus,
+    })
+    this.#detectorNode = node
+  }
+
+  /** Spawn the reverb as it is now, reading the detector's bus. */
+  #spawnReverb(): number | null {
+    return this.#spawn(
+      reverbDefName(this.#returns.reverb.type),
+      { ...this.#reverbControls(), ...(this.#duckBus === null ? {} : { duckBus: this.#duckBus }) },
+      REVERB_RETURN,
+    )
   }
 
   #delayControls(): Record<string, number> {
@@ -261,6 +372,8 @@ export class ReturnNodes {
       pingPong: delay.pingPong ? 1 : 0,
       dampHz: delay.dampHz,
       levelDb: delay.levelDb,
+      freeze: delay.freeze ? 1 : 0,
+      brake: delay.brake ? 1 : 0,
     }
   }
 

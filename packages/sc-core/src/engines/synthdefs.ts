@@ -1,4 +1,5 @@
 import {
+  ENGINE_IDS,
   ENGINES,
   type EngineDef,
   type EngineId,
@@ -20,13 +21,19 @@ import {
   MACRO_DEF_NAME,
 } from './defs/modulation.js'
 import { BAR_BODY, STRING_BODY, TUBE_BODY } from './defs/physical.js'
-import { delayDef, reverbDef } from './defs/returns.js'
+import { delayDef, driveDef, duckDetectorDef, reverbDef } from './defs/returns.js'
 import { SAMPLER_BODY } from './defs/sampler.js'
 import { subtractiveBody } from './defs/subtractive.js'
 import { MAX_UNISON } from './defs/unison.js'
 import { wavetableBody } from './defs/wavetable.js'
 import { INSERT_TYPES, type InsertType, insertDefName, insertParamSpecs } from './mix/inserts.js'
-import { DELAY_DEF_NAME, REVERB_TYPES, reverbDefName } from './mix/returns.js'
+import {
+  DELAY_DEF_NAME,
+  DRIVE_DEF_NAME,
+  DUCK_DETECTOR_DEF_NAME,
+  REVERB_TYPES,
+  reverbDefName,
+} from './mix/returns.js'
 
 /**
  * Engine SynthDefs as sclang source, and the eval that installs them.
@@ -273,6 +280,8 @@ export function returnSynthDefs(numOut = 2): Pick<SynthDefSource, 'name' | 'code
       code: reverbDef(type, stereoOut),
     })),
     { name: DELAY_DEF_NAME, code: delayDef(stereoOut) },
+    { name: DRIVE_DEF_NAME, code: driveDef(stereoOut) },
+    { name: DUCK_DETECTOR_DEF_NAME, code: duckDetectorDef(ENGINE_IDS.length) },
   ]
 }
 

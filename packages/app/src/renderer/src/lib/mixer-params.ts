@@ -245,6 +245,7 @@ const STRIP_INFO: Readonly<Record<StripModControl, MixerParam>> = {
   pan: def('pan', 'Pan', -1, 1, 0, '%'),
   sendReverb: def('sendReverb', 'Reverb', 0, 1, 0, '%'),
   sendDelay: def('sendDelay', 'Delay', 0, 1, 0, '%'),
+  sendDrive: def('sendDrive', 'Drive', 0, 1, 0, '%'),
 }
 
 export function stripParam(control: StripModControl): MixerParam {
@@ -259,6 +260,7 @@ export const REVERB_LABELS: Readonly<Record<ReverbType, string>> = {
 const REVERB_INFO = {
   size: def('size', 'Size', 0, 1, 0.6, '%'),
   damp: def('damp', 'Damp', 0, 1, 0.5, '%'),
+  duck: def('duck', 'Duck', 0, 1, 0, '%'),
   levelDb: def('levelDb', 'Level', STRIP_LEVEL_MIN_DB, STRIP_LEVEL_MAX_DB, 0, 'dB'),
 } as const
 
@@ -276,6 +278,16 @@ export function delayParam(field: keyof typeof DELAY_INFO): MixerParam {
   return DELAY_INFO[field]
 }
 
+const DRIVE_INFO = {
+  driveDb: def('driveDb', 'Drive', 0, 36, 18, 'dB'),
+  levelDb: def('levelDb', 'Level', STRIP_LEVEL_MIN_DB, STRIP_LEVEL_MAX_DB, 0, 'dB'),
+} as const
+
+/** The drive return's knobs (#189). */
+export function driveParam(field: keyof typeof DRIVE_INFO): MixerParam {
+  return DRIVE_INFO[field]
+}
+
 const MASTER_INFO: Readonly<Record<keyof MasterSection, Info>> = {
   lowDb: db('Low'),
   lowHz: hz('Low Hz'),
@@ -288,6 +300,7 @@ const MASTER_INFO: Readonly<Record<keyof MasterSection, Info>> = {
   compAttackMs: ms('Attack'),
   compReleaseMs: ms('Release'),
   compMakeupDb: db('Makeup'),
+  width: pct('Width'),
 }
 
 /** The EQ's fields, then the compressor's, in the section's order. */
@@ -299,6 +312,9 @@ export const MASTER_COMP_FIELDS = [
   'compReleaseMs',
   'compMakeupDb',
 ] as const
+
+/** The master's own output controls, after the EQ and the compressor (#188). */
+export const MASTER_OUT_FIELDS = ['width'] as const
 
 export function masterParam(field: keyof MasterSection, fallback: number): MixerParam {
   const [min, max] = MASTER_RANGES[field]

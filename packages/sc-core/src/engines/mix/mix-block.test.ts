@@ -18,6 +18,27 @@ import { DEFAULT_RETURNS } from './returns.js'
 import { DEFAULT_STRIP } from './strip.js'
 
 describe('normalizeMix (#94)', () => {
+  it('the reverb’s duck is stored with the mix, clamped; a mix stored before it has none (#187)', () => {
+    expect(normalizeMix({ returns: { reverb: { duck: 0.7 } } }).returns.reverb.duck).toBe(0.7)
+    expect(normalizeMix({ returns: { reverb: { duck: 9 } } }).returns.reverb.duck).toBe(1)
+    expect(normalizeMix({ returns: { reverb: { size: 0.9 } } }).returns.reverb).toMatchObject({
+      size: 0.9,
+      duck: 0,
+    })
+  })
+
+  it('freeze is stored with the mix; a mix stored before it has it off; the brake never comes back on (#185, #186)', () => {
+    const frozen = normalizeMix({ returns: { delay: { freeze: true, brake: true } } })
+    expect(frozen.returns.delay.freeze).toBe(true)
+    expect(frozen.returns.delay.brake).toBe(false)
+    expect(normalizeMix({ returns: { delay: { feedback: 0.5 } } }).returns.delay).toMatchObject({
+      feedback: 0.5,
+      freeze: false,
+      brake: false,
+    })
+    expect(normalizeMix({ returns: { delay: { freeze: 'yes' } } }).returns.delay.freeze).toBe(false)
+  })
+
   it('nothing, or junk, is the default mix, and every part of it reads as default', () => {
     expect(normalizeMix(undefined)).toEqual(DEFAULT_MIX)
     expect(normalizeMix([])).toEqual(DEFAULT_MIX)
@@ -62,7 +83,12 @@ describe('normalizeMix (#94)', () => {
     ).toEqual({
       reverb: { ...DEFAULT_RETURNS.reverb, type: 'gverb' },
       delay: { ...DEFAULT_RETURNS.delay, division: '1/4' },
+      // A mix stored before the drive return (#189) gets its defaults.
+      drive: DEFAULT_RETURNS.drive,
     })
+    expect(
+      normalizeMix({ returns: { drive: { driveDb: 99, levelDb: -6 } } }).returns.drive,
+    ).toEqual({ driveDb: 36, levelDb: -6 })
   })
 
   it('master: each field clamped into its range', () => {

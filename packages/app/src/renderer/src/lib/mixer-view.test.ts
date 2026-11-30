@@ -17,6 +17,7 @@ import {
   assignmentsOf,
   formatPan,
   modRing,
+  ownerLabel,
   sendsSummary,
   sourceLabel,
   sourceShort,
@@ -83,7 +84,9 @@ describe('mixer view words', () => {
   })
 
   it('formats sends as rounded percents and pan with a sign and a typographic minus', () => {
-    expect(sendsSummary({ ...DEFAULT_STRIP, sendReverb: 0.35 })).toBe('Reverb 35% · Delay 0%')
+    expect(sendsSummary({ ...DEFAULT_STRIP, sendReverb: 0.35 })).toBe(
+      'Reverb 35% · Delay 0% · Drive 0%',
+    )
     expect(formatPan(0)).toBe('0%')
     expect(formatPan(0.4)).toBe('+40%')
     expect(formatPan(-0.2)).toBe('−20%')
@@ -103,7 +106,9 @@ describe('mixer view targets and assignments', () => {
       at += mine.length
       const kinds = mine.map((c) => c.target.kind)
       expect(
-        mine.slice(0, 4).map((c) => (c.target.kind === 'strip' ? c.target.control : '')),
+        mine
+          .slice(0, STRIP_MOD_CONTROLS.length)
+          .map((c) => (c.target.kind === 'strip' ? c.target.control : '')),
       ).toEqual([...STRIP_MOD_CONTROLS])
       const params = mine.map((c) => (c.target.kind === 'param' ? c.target.param : null))
       const continuous = engine.params.filter((p) => p.kind === 'continuous').map((p) => p.id)
@@ -171,5 +176,27 @@ describe('mixer view mod ring', () => {
     const r = ring({ ...a3, target: onPan, depth: 0.9 })
     expect(r?.reach[1]).toBe(1)
     expect(r?.amount).toBe(0)
+  })
+
+  it('offers a return’s and the master’s filled insert slots as targets, named by their chain (#190)', () => {
+    const mix = defaultMixState()
+    const inserts = {
+      ...mix.inserts,
+      master: [...mix.inserts.master],
+      reverb: [...mix.inserts.reverb],
+    }
+    inserts.master[1] = { type: 'drive', bypass: false, params: defaultInsertParams('drive') }
+    inserts.reverb[0] = { type: 'eq', bypass: false, params: defaultInsertParams('eq') }
+    const choices = targetChoices({ ...mix, inserts })
+    const master = choices.filter((c) => c.target.engine === 'master')
+    expect(master.map((c) => c.label)).toEqual([
+      'Master · Drive 2 · Drive',
+      'Master · Drive 2 · Tone',
+      'Master · Drive 2 · Output',
+      'Master · Drive 2 · Mix',
+    ])
+    expect(choices.find((c) => c.target.engine === 'reverb')?.label).toBe('Reverb · EQ 1 · Low')
+    expect(ownerLabel('master')).toBe('Master')
+    expect(ownerLabel('fm')).toBe('FM')
   })
 })

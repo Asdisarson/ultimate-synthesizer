@@ -272,6 +272,8 @@ export interface IpcCommands {
   'sc:eval': (code: string) => Promise<EvalResult>
   'sc:stopAll': () => Promise<void>
   'sc:setVolume': (db: number) => Promise<void>
+  /** The mono check (#188): on or off. Needs SC running; never stored. */
+  'sc:masterMono': (on: boolean) => Promise<void>
   'sc:record': (seconds: number) => Promise<RecordingResult>
   'sc:getState': () => Promise<AppUiState>
   'sc:postLog': (lines: number) => Promise<string[]>
@@ -371,6 +373,7 @@ const IPC_CHANNEL_ALLOWLIST = {
   'sc:eval': true,
   'sc:stopAll': true,
   'sc:setVolume': true,
+  'sc:masterMono': true,
   'sc:record': true,
   'sc:getState': true,
   'sc:postLog': true,

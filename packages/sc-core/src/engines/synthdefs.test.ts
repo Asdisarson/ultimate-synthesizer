@@ -494,14 +494,20 @@ describe('insert SynthDefs (#90)', () => {
   })
 })
 
+/** The returns that write the mix: every return def but the duck detector, which writes a control bus. */
+const soundingReturns = (numOut?: number) =>
+  returnSynthDefs(numOut).filter((def) => def.name !== 'usyn-return-duck')
+
 describe('return SynthDefs (#91)', () => {
-  it('one def per reverb type and the delay, each reading its return bus and writing the mix with Out, fading by on', () => {
-    const defs = returnSynthDefs()
-    expect(defs.map((def) => def.name)).toEqual([
+  it('one def per reverb type and the delay, each reading its return bus and writing the mix with Out, fading by on; and the duck detector', () => {
+    expect(returnSynthDefs().map((def) => def.name)).toEqual([
       'usyn-return-freeverb',
       'usyn-return-gverb',
       'usyn-return-delay',
+      'usyn-return-drive',
+      'usyn-return-duck',
     ])
+    const defs = soundingReturns()
     for (const def of defs) {
       expect(def.code.startsWith(`SynthDef("${def.name}", {`)).toBe(true)
       expect(def.code).toContain('In.ar(bus, 2)')
@@ -511,24 +517,80 @@ describe('return SynthDefs (#91)', () => {
     }
   })
 
+  it('duck (#187): the detector follows every engine’s bus onto a control bus, never bus 0; both reverbs fall by it, up to 24 dB', () => {
+    const detector = returnSynthDefs().find((def) => def.name === 'usyn-return-duck')?.code ?? ''
+    // One input per engine, each a control: Node gives it the engine buses.
+    expect(detector).toContain('in0 = 0, in1 = 0, in2 = 0, in3 = 0, in4 = 0, in5 = 0, in6 = 0|')
+    expect(detector).toContain('.collect { |in| In.ar(in, 2) }.sum')
+    expect(detector).not.toContain('In.ar(0')
+    expect(detector).toContain('Out.kr(bus, Amplitude.kr(')
+    expect(detector).not.toContain('Out.ar')
+    for (const name of ['usyn-return-freeverb', 'usyn-return-gverb']) {
+      const reverb = returnSynthDefs().find((def) => def.name === name)?.code ?? ''
+      expect(reverb, name).toContain('duck = 0, duckBus = 0|')
+      expect(reverb, name).toContain(
+        'wet = wet * (duck.lag(0.05) * (In.kr(duckBus) * 32).clip(0, 1) * -24).dbamp;',
+      )
+      // Ducked before the level, the fade and the meter: the meter shows the ducked reverb.
+      expect(reverb.indexOf('In.kr(duckBus)'), name).toBeLessThan(reverb.indexOf('SendPeakRMS'))
+    }
+  })
+
+  it('the drive return (#189): its sends through a tanh, then a compressor, into the mix under its own meter id', () => {
+    const drive = returnSynthDefs().find((def) => def.name === 'usyn-return-drive')?.code ?? ''
+    expect(drive).toContain('|bus = 0, driveDb = 18, levelDb = 0, on = 0|')
+    expect(drive).toContain('var wet = (in * driveDb.lag(0.05).dbamp).tanh;')
+    expect(drive).toContain(
+      String.raw`Compander.ar(wet, wet.abs.reduce(\max), -18.dbamp, 1, 1 / 4, 0.005, 0.1)`,
+    )
+    // The strips' meters, then the reverb's and the delay's: the drive's is the tenth.
+    expect(drive).toContain("SendPeakRMS.kr(wet, 20, 3, '/usyn/meter/strip', 9);")
+  })
+
   it('the delay’s time is lagged (a tempo change glides, never zips) and bounded at 4 s', () => {
     const delay = returnSynthDefs().find((def) => def.name === 'usyn-return-delay')
-    expect(delay?.code).toContain('delayTime.lag(0.1).clip(0.001, 4)')
+    expect(delay?.code).toContain('(delayTime.lag(0.1) + behind).clip(0.001, 4)')
     expect(delay?.code).toContain('DelayC.ar(')
   })
 
-  it('on a mono output every return sums its wet signal to bus 0, never bus 1', () => {
-    for (const def of returnSynthDefs(1)) {
-      expect(def.code).toContain('Out.ar(0, Mix(wet))')
-    }
-    for (const def of returnSynthDefs(2)) expect(def.code).toContain('Out.ar(0, wet)')
+  it('freeze (#185): the input is cut, the loop’s gain goes to 1 through a soft clip and the damping opens, all on one lag', () => {
+    const code = returnSynthDefs().find((def) => def.name === 'usyn-return-delay')?.code ?? ''
+    expect(code).toContain('freeze = 0')
+    expect(code).toContain('var held = freeze.lag(0.05);')
+    // Nothing new enters a frozen loop.
+    expect(code).toMatch(/var feedIn = \(.*\) \* \(1 - held\);/)
+    // The knob's feedback (0.9 at most) while playing, 1 while frozen.
+    expect(code).toContain('var gain = feedback.lag(0.05).blend(1, held);')
+    expect(code).toContain('(loop * (1 - held)) + (loop.softclip * held)')
+    expect(code).toContain('dampHz.lag(0.05).blend(18000, held).min(SampleRate.ir * 0.45)')
+  })
+
+  it('brake (#186): the read head falls behind along a bounded envelope while the echo fades, inside the delay’s own def; a frozen loop ignores it', () => {
+    const code = returnSynthDefs().find((def) => def.name === 'usyn-return-delay')?.code ?? ''
+    expect(code).toContain('brake = 0')
+    // Frozen, the brake does nothing: a slowed head would be written back into a loop that never decays.
+    expect(code).toContain('var braking = brake * (1 - freeze);')
+    // 0.38 s behind in 1.2 s, back in 0.4 s: an envelope, so it is bounded and ends at 0.
+    expect(code).toContain('var stop = EnvGen.ar(Env.asr(1.2, 1, 0.4, [3, -3]), braking);')
+    expect(code).toContain('var behind = stop * 0.38;')
+    expect(code).not.toContain('Integrator')
+    // The fade is after LocalOut: the loop itself is not silenced.
+    expect(code.indexOf('LocalOut.ar(wet);')).toBeLessThan(code.indexOf('wet = wet * (1 - quiet);'))
+    expect(returnSynthDefs().filter((def) => def.name.includes('delay'))).toHaveLength(1)
   })
 
   it('on a mono output every return sums its wet signal to bus 0, never bus 1', () => {
-    for (const def of returnSynthDefs(1)) {
+    for (const def of soundingReturns(1)) {
       expect(def.code).toContain('Out.ar(0, Mix(wet))')
     }
-    for (const def of returnSynthDefs(2)) expect(def.code).toContain('Out.ar(0, wet)')
+    for (const def of soundingReturns(2)) expect(def.code).toContain('Out.ar(0, wet)')
+  })
+
+  it('on a mono output every return sums its wet signal to bus 0, never bus 1', () => {
+    for (const def of soundingReturns(1)) {
+      expect(def.code).toContain('Out.ar(0, Mix(wet))')
+    }
+    for (const def of soundingReturns(2)) expect(def.code).toContain('Out.ar(0, wet)')
   })
 
   it('GVerb’s room and tail are per-node constants of size, never a modulated control', () => {

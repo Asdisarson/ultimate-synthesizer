@@ -16,7 +16,7 @@ the MCP boots its own headless SC session.
 |---|---|
 | `packages/sc-core` | The SC connection layer: sclang process supervision, OSC codec (hand-rolled), eval protocol, recording + WAV and spectral analysis, WS control protocol schemas. Also the engines (`src/engines/`): catalog, SynthDefs, the rack and its voice manager, sample import, and the store for engine state and presets |
 | `packages/mcp` | MCP server (stdio): the `sc_*`, `app_*` and `synth_*` tools (see MCP below) |
-| `packages/app` | Electron app, the instrument: a header (session and storage pills, the audio-output notice, Boot/Quit SC, Panic, master fader and meters, Code and Settings buttons), the engine rail, the engine panel (presets, knobs, envelope view, the macro row with the one-line effects row beside it), the mixer view (the Mixer item on the rail swaps it in for the engine panel: a Mix tab of seven channel-strip rows, the two returns and the master section, a Modulation tab, and the macro bank under both), the performance strip, the keyboard strip (it shows every source's notes and plays with the mouse), a live scope slot on large windows, and the Code drawer (eval box and post window). The scope's label is the trace's true peak in whole dBFS, or "silent" once that rounds below −90 dBFS (`lib/scope-view.ts`, `scopeLabel`). A selected segment carries a 2 px accent underline, so its state doesn't rest on the fill's contrast alone (`styles/base.css`). Graphite dark with azure accents, system font, 1280×800 minimum. Main runs the WS control server the MCP connects to, and, for an iPad on a USB cable, the control surface's own server (README, Playing) |
+| `packages/app` | Electron app, the instrument: a header (session and storage pills, the audio-output notice, Boot/Quit SC, Panic, master fader and meters, Code and Settings buttons), the engine rail, the engine panel (presets, knobs, envelope view, the macro row with the one-line effects row beside it), the mixer view (the Mixer item on the rail swaps it in for the engine panel: a Mix tab of seven channel-strip rows, the three returns and the master section, a Buses tab with the returns' and the master's insert chains, a Modulation tab, and the macro bank under all three), the performance strip, the keyboard strip (it shows every source's notes and plays with the mouse), a live scope slot on large windows, and the Code drawer (eval box and post window). The scope's label is the trace's true peak in whole dBFS, or "silent" once that rounds below −90 dBFS (`lib/scope-view.ts`, `scopeLabel`). A selected segment carries a 2 px accent underline, so its state doesn't rest on the fill's contrast alone (`styles/base.css`). Graphite dark with azure accents, system font, 1280×800 minimum. Main runs the WS control server the MCP connects to, and, for an iPad on a USB cable, the control surface's own server (README, Playing) |
 
 ## Requirements
 
@@ -292,6 +292,39 @@ notes follow Logic's layout (#146).
     ratio each, one Attack and Release, a Makeup), each keyed by its own band, so a loud bass
     note never ducks the highs. Run it at Mix 100 %: the split turns the phase at the crossover,
     and blended with the dry the two cancel there.
+  The returns and master pack (#182) adds, on the Mix tab:
+  - **Limiter light and clip finder** (#183): a *Limit* light on the Master row, lit while the
+    master's limiter is holding the mix down, and a dot on each strip row that was among the
+    loudest right then. The marking is approximate and says so: the strips are read before the
+    master's EQ, compressor and volume, the returns are never marked, and a strip's meter falls
+    over a few seconds.
+  - **Loudness** (#184): on the Master row, the mix after the limiter in LUFS: **M**, the last
+    400 ms, over **S**, the last 3 s (K-weighted, ungated; a 1 kHz reference tone reads within
+    0.1 dB). A dash while nothing plays. There is no integrated figure. The Mac's window only.
+  - **Freeze** and **Brake** on the delay's row (#185, #186). Freeze holds the loop as it is:
+    nothing new goes in, it does not decay, and it keeps its time while the tempo or the
+    division moves (they land when it is let go). It is stored with the mix; after a Stop all or
+    a restart a frozen delay is empty until it is let go and fed again. Brake is a hold: while
+    it is down the echo slows to a stop and fades, and it comes back when you let go. It is
+    never stored, and it does nothing while the delay is frozen.
+  - **Duck** on the reverb's row (#187): how far the reverb gets out of the way of the dry
+    sound, up to 24 dB under a loud note; it swells back in the gap after. It follows every
+    engine's sound before its fader, so a muted engine that plays still ducks the reverb.
+  - **Width** and **Mono** on the Master row (#188). Width scales the side of the mix from 0
+    (mono) to 200 %, before the limiter; it is stored and is in every recording. Mono is a
+    check, not a setting: hear the mix in mono. It is never saved, it is off after a restart,
+    and a recording or capture starting switches it off (the button is marked and its title
+    says why, and the post window has the line). The Mac's only.
+  - **The drive return** (#189): a third return beside the reverb and the delay, a saturated,
+    compressed copy of what the strips send it, with its own row (Drive, level and meter). Every
+    strip has a third send, **Drive**, which travels with the engine's preset like the other
+    two (a preset saved before it loads with the send at 0).
+  The **Buses** tab (#190) holds the insert chains that are not an engine's: four slots each
+  for the reverb, the delay and the drive return (the chain runs on what the strips sent that
+  return, before it: an EQ there shapes what goes into the reverb) and for the master (on the
+  whole mix, before the master section, so it is in every recording). They are the mix's,
+  never a preset's, and their knobs are modulation and MIDI learn targets like any insert's.
+  On a mono output the master has no chain.
   The Modulation tab is one row per source (the four LFOs, the follower, the macro
   knobs) with its assignments beside it, each with its depth knob and polarity, and an
   *Assign to…* pick that adds one onto any strip control, continuous engine param or filled
@@ -519,7 +552,7 @@ ephemeral control port (`packages/app/src/main/app-paths.ts`, `packages/mcp/src/
 
 | Path | What |
 |---|---|
-| `state.json` | the active engine, each engine's last params, preset, sample, performance block and effects block (its channel strip's inserts and sends, and the assignments onto the engine, #94), the global clock (`bpm`, `source`) and `transpose`, and the mix (`mix`: the strips' level, pan, mute and solo, the returns, the master section, the modulators, macro knobs and the assignments onto a strip's level or pan, the MIDI learn mappings, and `velocity`: the velocity curve, its fixed velocity and the soft pedal's depth, #168, #169). Each block and each part of the mix is written only off its defaults. Shared by the app and headless MCP (`packages/sc-core/src/engines/store.ts`) |
+| `state.json` | the active engine, each engine's last params, preset, sample, performance block and effects block (its channel strip's inserts and sends, and the assignments onto the engine, #94), the global clock (`bpm`, `source`) and `transpose`, and the mix (`mix`: the strips' level, pan, mute and solo, the three returns, the master section, the returns' and the master's insert chains (`inserts`, #190), the modulators, macro knobs and the assignments onto a strip's level or pan or onto one of those chains' inserts, the MIDI learn mappings, and `velocity`: the velocity curve, its fixed velocity and the soft pedal's depth, #168, #169). Each block and each part of the mix is written only off its defaults. Shared by the app and headless MCP (`packages/sc-core/src/engines/store.ts`) |
 | `presets.json` | user presets, each with its performance block and its effects block. Loading a preset restores its processing and never moves the mix; an effect change marks it dirty. Factory presets live in the catalog, never on disk (a few carry an effects block: Warm Pad, Bell, Morph Pad, Shimmer Choir, Nylon Pluck) |
 | `settings.json` | app only: `autoBoot`, `midiInput`, `qwertyOctave`, `typingVelocity` (a rung of the typing ladder, default 100, #163), `typingLayout` (`piano`, `wicki` or `fourths`, #166), `audioOutput`, `rollLocks` (the groups each engine's rolls leave alone, #142) (`packages/app/src/main/settings-store.ts`) |
 | `surfaces.json` | app only, mode 0600: the remembered iPads of the control surface (#98), each with its USB serial, the SHA-256 of its browser's cookie, and whether it is **Always** (`packages/app/src/main/surface/surface-devices.ts`) |
@@ -602,7 +635,7 @@ returns the analysis (peak/RMS dB, pitch, spectral summary). Claude hears what i
 | `synth_randomize` | roll an engine's knobs: `mutate` (by a `spread`), `randomize` or `back`; `locked` groups stay put (default: the app's locks; headless, the envelope and the amp); returns the `seed`, what moved and the params, and the same seed repeats the roll | never |
 | `synth_perform` | `get`, or `set` part of an engine's performance block (voice mode, glide, scale lock, the stepped wheel, chord, arp; the active engine or `engine`) and the global `transpose`; one bad field changes nothing | never |
 | `synth_clock` | `get` the clock (bpm, source, locked, running, sync), `set` the tempo (20–300) and source, `tap` | never |
-| `synth_mix` | `get` the mix, or `set` part of it: each strip (level, pan, mute, solo, sends), each insert slot (type, bypass, params, or clear) and its order (`moves`), the reverb and delay returns, the master section, and `delta` (delta listen on one insert, or `null`; needs SC running); one bad field changes nothing | never |
+| `synth_mix` | `get` the mix, or `set` part of it: each strip (level, pan, mute, solo, its three sends), each insert slot (type, bypass, params, or clear) and its order (`moves`) for an engine or for `reverb`, `delay`, `drive` or `master`, the reverb (with `duck`), delay (with `freeze` and the held `brake`) and drive (`driveDb`, `levelDb`) returns, the master section (with `width`), and `delta` (delta listen on one insert, or `null`; needs SC running); one bad field changes nothing | never |
 | `synth_mod` | `get` the modulation, or `set` part of it: LFOs and macro knobs by index, the follower, assignments to add (one per target) and to remove (by id or target); one bad field changes nothing | never |
 | `synth_note` | `on` / `off` live notes of the source `mcp` (names or numbers, up to 16), `release` every one the MCP holds | `on` does |
 
@@ -625,9 +658,12 @@ releases the live notes it held, one note-off each, and lifts a pedal it left do
 client's notes on the same source ring on.
 
 **The mix over the MCP** (#95). `synth_mix` reads and patches the whole mix in one request — the
-channel strips, the insert slots (a slot change is `clear: true`, or a type at its defaults plus
-bypass and params; changes to one engine's slots apply in order), the two returns, the master
-section and delta listen (`delta: { engine, slot }` or `null`, applied last, #174) — and `synth_mod` the modulation: the four LFOs (eight shapes: sine, triangle, saw, square,
+channel strips (three sends each), the insert slots of the engines, the three returns and the
+master (`inserts` and `moves` are keyed by an engine or by `reverb`, `delay`, `drive` or `master`;
+a slot change is `clear: true`, or a type at its defaults plus bypass and params; changes to one
+chain's slots apply in order), the three returns (the reverb's `duck`, the delay's `freeze` and its
+held `brake`, which you must set back to `false`, the drive return's `driveDb`), the master
+section (`width` among it) and delta listen (`delta: { engine, slot }` or `null`, applied last, #174) — and `synth_mod` the modulation: the four LFOs (eight shapes: sine, triangle, saw, square,
 random, and the wander shapes of #140, which never repeat — `smooth` glides to a new random value
 each cycle, `drift` is a bounded random walk, `lorenz` is the x of a Lorenz system, which has no
 phase, so a sync restart doesn't move it) and eight macro knobs by index, the
@@ -707,9 +743,13 @@ with the real, built MCP server (`scripts/app-smoke-mcp.mjs`).
   │   ├─ subtractive 999_990_010   its engine's private bus → level, pan, mute/solo → the mix (bus 0)
   │   ├─ …
   │   └─ physical    999_990_016
-  ├─ RETURNS 999_990_009           after STRIPS: the reverb and the delay the strips send to (#91)
+  ├─ RETURNS 999_990_009           after STRIPS: what the strips send to (#91)
+  │   ├─ usyn-return-duck          first: the reverb's duck detector, on the engines' buses (#187)
+  │   ├─ RETURN INSERTS 999_990_017  the returns' insert chains, each on its return's bus (#190)
+  │   └─ the reverb, the delay and the drive return (#189), at the tail
+  ├─ MASTER INSERTS 999_990_018    after RETURNS: the master's insert chain, on the mix (#190)
   ├─ usyn-master                   root tail: master section (#89) — 3-band EQ, glue compressor,
-  │                                volume, Limiter (0.99), then the SendPeakRMS meters
+  │                                volume, width (#188), Limiter (0.99), then the SendPeakRMS meters (a peak tap before the limiter and the loudness figures ride in the same frame, #183, #184)
   ├─ usyn-scope-tap 999_990_100    after the master, only while the window watches (#38)
   └─ recorder                      Server.record adds it at the root tail, after the master
   ```
@@ -772,7 +812,7 @@ with the real, built MCP server (`scripts/app-smoke-mcp.mjs`).
   `/clearSched` and the rebuild (`packages/app/src/main/instrument-host.ts`).
 - **CmdPeriod and the mix** (#97). CmdPeriod frees every insert, return and modulation node with
   the rest of the tree. The rack keeps their state, so on the rebuilt tree (a new `usyn-master`
-  id) it spawns each strip's inserts in slot order, both returns, the modulators, the macro knobs and
+  id) it spawns each strip's inserts in slot order, the returns' and the master's chains, the three returns and the duck detector, the modulators, the macro knobs and
   every assignment again, re-sends the strips and the master section, and re-maps what an
   assignment targets. An effect `/s_new` the rack sent just before it heard of the CmdPeriod can
   still reach scsynth after the rebuild and land on the new tree, where the rack no longer knows

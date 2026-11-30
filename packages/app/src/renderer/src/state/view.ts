@@ -5,7 +5,7 @@
  */
 import type { Store } from './store.js'
 
-export type MixerTab = 'mix' | 'mod'
+export type MixerTab = 'mix' | 'bus' | 'mod'
 
 export interface ViewState {
   readonly mixer: boolean

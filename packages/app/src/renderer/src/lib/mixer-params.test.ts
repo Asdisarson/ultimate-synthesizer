@@ -23,6 +23,7 @@ import {
   LFO_RATE,
   MASTER_COMP_FIELDS,
   MASTER_EQ_FIELDS,
+  MASTER_OUT_FIELDS,
   macroParam,
   masterParam,
   RESONATOR_RATIO_LABELS,
@@ -236,8 +237,8 @@ describe('mixer params', () => {
     expect(release.def.default).toBeCloseTo(0.1, 9)
   })
 
-  it('covers every master field in exactly the EQ and compressor field lists', () => {
-    const listed = [...MASTER_EQ_FIELDS, ...MASTER_COMP_FIELDS]
+  it('covers every master field in exactly the EQ, compressor and output field lists', () => {
+    const listed = [...MASTER_EQ_FIELDS, ...MASTER_COMP_FIELDS, ...MASTER_OUT_FIELDS]
     expect(new Set(listed).size).toBe(listed.length)
     expect(new Set<string>(listed)).toEqual(new Set(Object.keys(MASTER_RANGES)))
   })

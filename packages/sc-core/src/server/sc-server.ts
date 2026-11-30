@@ -43,11 +43,35 @@ export interface ChannelMeter {
  */
 export interface MeterFrame extends ChannelMeter {
   readonly strips?: readonly ChannelMeter[]
+  /**
+   * The master's per-channel linear peaks before its limiter (#183): over the
+   * limiter's ceiling, the limiter is working. Absent until the tap reported.
+   */
+  readonly prePeaks?: readonly number[]
+  /** The master's loudness after its limiter (#184). Absent until it reported. */
+  readonly loudness?: Loudness
 }
+
+/**
+ * K-weighted loudness of what is heard (ITU-R BS.1770's filters and channel
+ * sum), in dB: over the last 400 ms (momentary) and the last 3 s (short-term).
+ * Silence reads `LOUDNESS_FLOOR`.
+ */
+export interface Loudness {
+  readonly momentary: number
+  readonly shortTerm: number
+}
+
+/** What silence reads: the def holds the mean square at 1e-10 (−100 dB), less BS.1770's 0.691. */
+export const LOUDNESS_FLOOR = -100.691
 
 /** The master's SendPeakRMS reply and the strips' (their replyID is the strip's meter id). */
 export const METER_ADDRESS = '/usyn/meter'
 export const STRIP_METER_ADDRESS = '/usyn/meter/strip'
+/** The master's tap before its limiter (#183): sent just before the master's own reply, folded into it. */
+export const PRE_LIMITER_METER_ADDRESS = '/usyn/meter/pre'
+/** The master's loudness (#184): a SendReply of [momentary, shortTerm], folded into the master's frame too. */
+export const LOUDNESS_METER_ADDRESS = '/usyn/meter/loud'
 /** More strips than a tree has: a forged or stray id past this is dropped. */
 const MAX_STRIP_METERS = 32
 const SILENT_METER: ChannelMeter = { peaks: [], rms: [] }
@@ -174,6 +198,10 @@ export class ScServer extends TypedEmitter<ScServerEvents> {
   #disposed = false
   /** The strips' latest meters by id, folded into the master's next frame (#96). */
   readonly #stripMeters: ChannelMeter[] = []
+  /** The latest peaks before the master's limiter, folded into the master's next frame (#183). */
+  #prePeaks: number[] | null = null
+  /** The latest loudness figures, folded into the master's next frame (#184). */
+  #loudness: Loudness | null = null
 
   constructor(
     private readonly udp: OscUdpPort,
@@ -183,11 +211,22 @@ export class ScServer extends TypedEmitter<ScServerEvents> {
     this.#notificationListener = (packet, from) => {
       if (isDecodedBundle(packet) || !this.#fromServer(from)) return
       if (packet.address === METER_ADDRESS) {
-        const master = parseMeter(packet)
-        this.emit(
-          'meter',
-          this.#stripMeters.length > 0 ? { ...master, strips: [...this.#stripMeters] } : master,
-        )
+        // One meter event per frame: the strips and the tap before the limiter ride in the master's.
+        const frame: MeterFrame = {
+          ...parseMeter(packet),
+          ...(this.#stripMeters.length > 0 ? { strips: [...this.#stripMeters] } : {}),
+          ...(this.#prePeaks ? { prePeaks: this.#prePeaks } : {}),
+          ...(this.#loudness ? { loudness: this.#loudness } : {}),
+        }
+        this.emit('meter', frame)
+      } else if (packet.address === PRE_LIMITER_METER_ADDRESS) {
+        this.#prePeaks = parseMeter(packet).peaks
+      } else if (packet.address === LOUDNESS_METER_ADDRESS) {
+        // [nodeId, replyId, momentary, shortTerm]; a reading that is not a number is dropped.
+        const [momentary, shortTerm] = numericArgs(packet).slice(2)
+        if (Number.isFinite(momentary) && Number.isFinite(shortTerm)) {
+          this.#loudness = { momentary: momentary as number, shortTerm: shortTerm as number }
+        }
       } else if (packet.address === STRIP_METER_ADDRESS) {
         const id = packet.args[1]?.value
         if (typeof id !== 'number' || !Number.isInteger(id) || id < 0 || id >= MAX_STRIP_METERS) {

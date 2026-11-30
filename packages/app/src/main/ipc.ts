@@ -21,6 +21,7 @@ import {
 } from '@usyn/sc-core/protocol'
 import type { BrowserWindow, RenderProcessGoneDetails } from 'electron'
 import { ipcMain } from 'electron'
+import { z } from 'zod'
 import {
   type CommandOrigin,
   IPC_EVENT_CHANNEL,
@@ -45,6 +46,7 @@ export interface IpcHost
     | 'quit'
     | 'eval'
     | 'stopAll'
+    | 'setMasterMono'
     | 'setVolume'
     | 'record'
     | 'getState'
@@ -166,6 +168,9 @@ export function registerIpc(
   ipcMain.handle('sc:stopAll', () => host.stopAll())
   ipcMain.handle('sc:setVolume', (_event, db: unknown) =>
     host.setVolume(setVolumeParamsSchema.parse({ db }).db),
+  )
+  ipcMain.handle('sc:masterMono', (_event, on: unknown) =>
+    host.setMasterMono(z.boolean().parse(on)),
   )
   ipcMain.handle('sc:record', (_event, seconds: unknown) =>
     host.record(recordParamsSchema.parse({ seconds }).seconds),
