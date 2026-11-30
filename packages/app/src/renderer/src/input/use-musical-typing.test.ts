@@ -1498,7 +1498,7 @@ describe('attachMusicalTyping: Hold on backslash (#165)', () => {
     },
   )
 
-  it('a hold reset (main ended the voices: Panic, SC stopping) forgets what Hold keeps and sends nothing; Hold stays on', () => {
+  it('a hold reset (Panic, SC stopping) releases what Hold keeps (releaseSource) and clears it; Hold stays on', () => {
     const resets = new Set<() => void>()
     const holdReset = {
       subscribe(listener: () => void) {
@@ -1527,18 +1527,26 @@ describe('attachMusicalTyping: Hold on backslash (#165)', () => {
     }
     for (const code of ['KeyA', 'KeyD', 'KeyG']) press(code)
     press('Digit1', SHIFT)
+    // Still down through the reset: a Hold press (KeyF) and Tab's pedal.
+    target.dispatchEvent(keyEvent('keydown', 'KeyF'))
+    target.dispatchEvent(keyEvent('keydown', 'Tab', { key: 'Tab' }))
     sent.length = 0
     for (const listener of resets) listener()
-    expect(sent).toStrictEqual([])
+    // The one releaseSource clears main's key stack (mono and legato keep one), pads and pedals.
+    expect(sent).toStrictEqual([RELEASE_ALL])
     expect(holding.at(-1)).toStrictEqual([])
     expect(hold.getState()).toBe(true)
+    // The keys still down send nothing on their key-up.
+    target.dispatchEvent(keyEvent('keyup', 'KeyF'))
+    target.dispatchEvent(keyEvent('keyup', 'Tab', { key: 'Tab' }))
+    expect(sent).toStrictEqual([RELEASE_ALL])
     // The next press starts its note and pad again: nothing is left kept to end.
     press('KeyA')
     press('Digit1', SHIFT)
-    expect(sent).toStrictEqual([on(60), padOn(1)])
+    expect(sent).toStrictEqual([RELEASE_ALL, on(60), padOn(1)])
     // Hold off now ends only what was kept since.
     hold.set(false)
-    expect(sent).toStrictEqual([on(60), padOn(1), off(60), padOff(1)])
+    expect(sent).toStrictEqual([RELEASE_ALL, on(60), padOn(1), off(60), padOff(1)])
     detach()
     expect(resets.size).toBe(0)
   })

@@ -1184,6 +1184,38 @@ describe('VoiceManager: voice modes and glide (#49, #53)', () => {
       expect(vm.noteOff('midi', 64)).toEqual([])
     })
 
+    it.each(['mono', 'legato'] as const)(
+      '%s: a Panic that leaves the held keys brings one back as a ghost; releaseSource first clears them (#165)',
+      (mode) => {
+        // Hold keeps two typing notes; Panic's CmdPeriod frees the voice, and its /n_end
+        // clears only what sounds (49.8): the two keys stay on the stack.
+        const ghost = inMode(mode)
+        ghost.noteOn('typing', 60, 0.5)
+        ghost.noteOn('typing', 64, 0.5)
+        for (const { nodeId } of ghost.voices()) ghost.nodeEnded(nodeId)
+        ghost.noteOn('typing', 67, 0.5)
+        // 67 up returns to the kept 64 (mono restarts it, legato retunes to it): it sounds on.
+        const ghostOff = ghost.noteOff('typing', 67)
+        expect(ghostOff.some((intent) => intent.type !== 'release' && intent.note === 64)).toBe(
+          true,
+        )
+        expect(ghost.voices().filter((voice) => voice.state !== 'released')).not.toEqual([])
+
+        // The hold reset's releaseSource, sent before the stopAll, clears the stack.
+        const vm = inMode(mode)
+        vm.noteOn('typing', 60, 0.5)
+        vm.noteOn('typing', 64, 0.5)
+        vm.releaseSource('typing')
+        for (const { nodeId } of vm.voices()) vm.nodeEnded(nodeId)
+        expect(vm.voices()).toEqual([])
+        const [third] = vm.noteOn('typing', 67, 0.5)
+        expect(third).toMatchObject({ type: 'spawn', note: 67 })
+        const offs = vm.noteOff('typing', 67)
+        expect(offs).toEqual([release((third as { nodeId: number }).nodeId)])
+        expect(vm.voices().filter((voice) => voice.state !== 'released')).toEqual([])
+      },
+    )
+
     it('releaseSource of a source whose key is not sounding only forgets its keys', () => {
       const vm = inMode('mono')
       vm.noteOn('midi', 64, 0.5)

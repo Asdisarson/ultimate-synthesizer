@@ -115,7 +115,7 @@ export const holdNotesStore = createStore<readonly number[]>([])
 export const showHoldNotes = (notes: readonly number[]): void => holdNotesStore.set(notes)
 
 /**
- * Musical typing forgets what Hold keeps, sending nothing, when main has ended it: Panic
+ * Musical typing releases what Hold keeps (the typing source's `releaseSource`) on Panic
  * (`forgetHold`, App.tsx) and SC stopping. Hold itself stays on.
  */
 const holdResetSignal = createHoldReset()

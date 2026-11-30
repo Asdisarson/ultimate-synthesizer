@@ -34,9 +34,12 @@ export {
   type EngineOp,
   engineCommandSchema,
   engineIdSchema,
+  isPedalOp,
   MAX_PLAY_NOTES,
   MAX_PLAY_SECONDS,
   MAX_PRESET_NAME,
+  PEDAL_OPS,
+  type PedalOp,
   splitEngineParams,
 } from './commands.js'
 export * from './mix/index.js'

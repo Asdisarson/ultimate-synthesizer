@@ -13,7 +13,9 @@ export const RELEASE_GATE = 0
 export const STEAL_GATE = -1.02
 
 /**
- * held → (pedal) sustained → released → removed on `/n_end`. A `stolen` voice
+ * held → sustained → released → removed on `/n_end`. A voice is `sustained` past its
+ * key-up while any sustain pedal is down or a sostenuto that caught it is down (#169),
+ * and released when the last of those lifts. A `stolen` voice
  * is being force-released: still on the server, no longer counted or owned.
  * A `pending` voice is a held one scheduled ahead (#54): its `/s_new` sits in
  * scsynth's queue until its timetag, and it turns `held` on its `/n_go`.
@@ -301,9 +303,10 @@ export class VoiceManager {
   }
 
   /**
-   * With the pedal down the voice is only marked sustained; pedal-up releases
-   * it. With `at` the release is scheduled then — and never before the voice's
-   * own start.
+   * While any sustain pedal is down, or a sostenuto that caught the voice is
+   * down (#169), the voice is only marked sustained; it is released when the
+   * last of those lifts. Otherwise it is released now. With `at` the release is
+   * scheduled then — and never before the voice's own start.
    */
   noteOff(source: string, note: number, at?: number): VoiceIntent[] {
     if (this.#mode !== 'poly') {

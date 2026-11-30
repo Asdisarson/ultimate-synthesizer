@@ -16,7 +16,7 @@ the MCP boots its own headless SC session.
 |---|---|
 | `packages/sc-core` | The SC connection layer: sclang process supervision, OSC codec (hand-rolled), eval protocol, recording + WAV and spectral analysis, WS control protocol schemas. Also the engines (`src/engines/`): catalog, SynthDefs, the rack and its voice manager, sample import, and the store for engine state and presets |
 | `packages/mcp` | MCP server (stdio): the `sc_*`, `app_*` and `synth_*` tools (see MCP below) |
-| `packages/app` | Electron app, the instrument: a header (session and storage pills, the audio-output notice, Boot/Quit SC, Panic, master fader and meters, Code and Settings buttons), the engine rail, the engine panel (presets, knobs, envelope view, the macro row with the one-line effects row beside it), the mixer view (the Mixer item on the rail swaps it in for the engine panel: a Mix tab of seven channel-strip rows, the two returns and the master section, a Modulation tab, and the macro bank under both), the performance strip, the display-only keyboard strip, a live scope slot on large windows, and the Code drawer (eval box and post window). The scope's label is the trace's true peak in whole dBFS, or "silent" once that rounds below −90 dBFS (`lib/scope-view.ts`, `scopeLabel`). A selected segment carries a 2 px accent underline, so its state doesn't rest on the fill's contrast alone (`styles/base.css`). Graphite dark with azure accents, system font, 1280×800 minimum. Main runs the WS control server the MCP connects to, and, for an iPad on a USB cable, the control surface's own server (README, Playing) |
+| `packages/app` | Electron app, the instrument: a header (session and storage pills, the audio-output notice, Boot/Quit SC, Panic, master fader and meters, Code and Settings buttons), the engine rail, the engine panel (presets, knobs, envelope view, the macro row with the one-line effects row beside it), the mixer view (the Mixer item on the rail swaps it in for the engine panel: a Mix tab of seven channel-strip rows, the two returns and the master section, a Modulation tab, and the macro bank under both), the performance strip, the keyboard strip (it shows every source's notes and plays with the mouse), a live scope slot on large windows, and the Code drawer (eval box and post window). The scope's label is the trace's true peak in whole dBFS, or "silent" once that rounds below −90 dBFS (`lib/scope-view.ts`, `scopeLabel`). A selected segment carries a 2 px accent underline, so its state doesn't rest on the fill's contrast alone (`styles/base.css`). Graphite dark with azure accents, system font, 1280×800 minimum. Main runs the WS control server the MCP connects to, and, for an iPad on a USB cable, the control surface's own server (README, Playing) |
 
 ## Requirements
 
@@ -120,10 +120,10 @@ move.
   `/n_set` per 16 ms (`engines/param-coalescer.ts`). Panic (`sc_stop_all`) is a CmdPeriod;
   voices leave the rack only on their `/n_end`. Every CmdPeriod (Panic, or a `CmdPeriod.run`
   in eval'd code) rebuilds the node tree, and on that rebuild (the session's `master` event)
-  every sustain pedal comes up (`engines/rack.ts`). The `allNotesOff` command releases every
+  every pedal comes up, sustain, sostenuto and soft (`engines/rack.ts`). The `allNotesOff` command releases every
   voice and lifts every pedal too.
 - **Performance block.** Every preset, factory or user, carries the engine's performance
-  settings: voice mode, glide, scale lock, chord mode and arp (see Playing, The performance layer;
+  settings: voice mode, glide, scale lock and the stepped wheel, chord mode and arp (see Playing, The performance layer;
   `engines/perform/schema.ts`). A preset load applies its block, Save writes it, Init resets it
   to the defaults (poly, no glide, chromatic, no chord, arp off), and a change marks the preset
   dirty like a knob. Each engine keeps the block it last had, so switching engines applies the
@@ -160,40 +160,89 @@ move.
 
 The computer keyboard plays the active engine (`packages/app/src/renderer/src/input/`:
 `qwerty.ts` is the key map, `use-musical-typing.ts` the listeners). Keys are physical
-positions (`KeyboardEvent.code`), so the map is the same on every layout. The keyboard strip
-labels each key with what your layout types there.
+positions (`KeyboardEvent.code`), so the map is the same on every keyboard layout. The
+keyboard strip labels each key with what your keyboard layout types there. The keys around the
+notes follow Logic's layout (#146).
 
 | Keys | Do |
 |---|---|
-| `A S D F G H J K L ;` | white keys, from C of the typing octave to the E above |
-| `W E` · `T Y U` · `O P` | black keys |
+| `A S D F G H J K L ;` | white keys, from C of the typing octave to the E above (the Piano typing layout) |
+| `W E` · `T Y U` · `O P` | black keys (Piano) |
 | `Z` / `X` | octave down / up: −1 to 8, default 4, where `A` is C4 = MIDI 60. The strip's −/+ buttons do the same. The octave is saved (`qwertyOctave` in `settings.json`) |
+| `C` / `V` | typing velocity down / up the ladder 20, 40, 60, 80, 100, 127; default 100. The strip shows it beside the octave. Saved (`typingVelocity`) |
+| `1` / `2` | held: bend fully down / up. Let go, the bend springs back to centre; with both held, the last pressed bends |
+| `3` … `8` | the mod wheel at 0, 0.2, 0.4, 0.6, 0.8 or 1. It stays there |
+| Shift + `1` … `8` | the chord pads (below) |
+| `Tab` | held: the sustain pedal. Shift+`Tab` too |
+| Option+`Tab` / Option+Shift+`Tab` | focus to the next / previous control, in the order Tab used to take, wrapping at either end |
+| `\` | Hold on / off (below) |
+| `` ` `` | one tap of tap tempo, as the Clock pill's Tap (nothing under MIDI clock) |
 
-- **Velocity** is always 100. Velocity comes from a MIDI controller.
-- **Sustain** has no typing key. It comes from a MIDI pedal (CC64). Each source has its own
+- **Typing layouts** (#166): Settings → Typing layout picks Piano (the default, above),
+  Wicki-Hayden or Fourths, saved as `typingLayout` in `settings.json`. The two grids play on the
+  A row (`A` to `'`) and the Q row above it (`Q` to `]`), and `A` plays C of the typing octave
+  in all three. Wicki-Hayden steps a whole tone along a row, and `Q` is a fourth above `A`, `W`
+  a fifth. Fourths steps a semitone along a row, the Q row a fourth above the A row; where two
+  keys play one note, the strip labels only the A-row key. The strip's labels and range bar
+  follow the pick. A key whose note would pass MIDI 127 plays nothing.
+- **Velocity.** Typed notes and chord pads play at the typing velocity. MIDI notes play at
+  their own, through the velocity curve (Web MIDI, below); mouse notes at the press height.
+- **Bend and mod keys** move the one bend and mod value a MIDI wheel also moves: the last mover
+  wins. The stuck-note releases below centre a bend these keys put on; the mod wheel stays.
+- **Chord pads** (#164): Shift + `1` … `8` plays the Chord pill's voicing on that degree of the
+  Scale pill's scale; `8` is the octave above `1`. The root is in the
+  typing octave, and the scale is C major while the Scale pill is chromatic. A pad skips the
+  chord stage (no chord of chords) and scale lock, but transpose, the arp and voice mode still
+  apply; in mono and legato it plays its lowest note alone. With the Chord pill on none, a pad
+  plays the degree's note alone. The key-up releases what the press started, Shift let go first
+  or not. A transpose that is not whole octaves takes a pad out of the key (a played key is
+  snapped back in, a pad is not). Pad notes light the strip from main's voices, so with SC off
+  they don't light (`rack.ts` `padOn`, `engines/perform/pipeline.ts` `padNotes`).
+- **Hold** (#165): with Hold on, a playing key or a chord pad stays on after its key-up until
+  that same key is pressed again (another key at the same pitch never ends it). The tag on the
+  strip's Octave line shows it and is a button too; kept notes show in their own colour. The
+  notes stay the `typing` source's, so the pedal, the arp and voice mode treat them as keys
+  still down. Hold off ends them. ⌘, a blur and a hidden page end them and leave Hold on;
+  the Panic button and SC stopping release them. Hold never keeps a mouse note. Known limits:
+  a pad kept by Hold doesn't show the hold colour, and an MCP `sc_stop_all`, a Panic from the
+  iPad or a CmdPeriod from eval'd code doesn't clear what Hold keeps: each kept key then takes
+  one silent press, and in a mono or legato voice mode a kept note can sound again when a
+  later key is released, until Hold goes off. ("Latch"
+  is the arp's.)
+- **Sustain.** `Tab` held outside a text field is the `typing` source's pedal (#162), a MIDI
+  pedal (CC64) the `midi` one. Each source has its own
   pedal, and a released note keeps sounding while any pedal is down, so a MIDI pedal-up never
   lifts a pedal the MCP put down (`engines/voice-manager.ts`). Every MIDI input works the one
   `midi` pedal, down while any played input holds its pedal down (`input/web-midi.ts`). A WS
   `sustain` command that names no source works the `mcp` pedal (`main/control-server.ts`);
   any other `sustain` without a source works the default pedal. A source let go
-  (`releaseSource`) lifts the pedal of the same name, and Panic lifts every pedal (see Engines,
+  (`releaseSource`) lifts the pedals of the same name, and Panic lifts every pedal (see Engines,
   Voices). MIDI notes play on per-input sources (`midi:1`…), so the shared `midi` pedal comes
   up only through Web MIDI's own tracking (an unplug, CC121, a blur) or Panic.
 - **Stuck-note safety.** Key auto-repeat is ignored. Every typing note is released when ⌘
   goes down (macOS drops the keyups of keys let go while ⌘ is held), when the window loses
-  focus and when the page is hidden. A keyup is always honoured, wherever focus is.
+  focus and when the page is hidden, and `Tab`'s pedal comes up with them. A keyup is always
+  honoured, wherever focus is.
 - **Where keys type instead of play:** text fields (the Code drawer's editor, the preset
-  name field) and anything inside `[data-typing-zone]`. A select, the fader and buttons keep
-  playing. A focused select gets neither a playing key nor a type-ahead letter, which would
-  load a preset.
+  name field, the fixed velocity field) and anything inside `[data-typing-zone]`. A select, the
+  fader and buttons keep playing. A focused select gets neither a playing key nor a type-ahead
+  letter, which would load a preset. In a text field `Tab` is the field's own; Option+`Tab`
+  moves focus out of it (`lib/focus-order.ts`).
 - **The Code drawer never takes focus.** Opening it leaves the keys playing until you click
   into its editor. In the editor, ⌘↩ (or Ctrl+↩) runs the code, and Esc leaves the editor:
   the drawer stays open and the keys play again. A second Esc closes the drawer. Esc closes
   one layer at a time, the most recently opened first: a preset replace or delete confirm,
   the settings popover, the drawer.
-- **The keyboard strip is display-only**, C2–C7. It lights the notes from every source (held
-  notes filled, pedal-sustained ones outlined), shows arrows for lit notes past either end,
-  and shows the MIDI input. Clicking or dragging on it plays nothing.
+- **The keyboard strip**, C2–C7, lights the notes from every source (held notes filled,
+  pedal-sustained ones outlined, Hold's in their own colour), shows arrows for lit notes past
+  either end, and shows the MIDI input and the velocity curve. It is one row: the octave, the
+  velocity and the Hold tag share its first column.
+- **The strip's keys play with the mouse** (#167, `input/mouse-keys.ts`): a press on a key
+  plays it as a live note on its own `mouse` source, and how low on the key it lands is the
+  velocity, 127 at the bottom to 20 at the top. A drag onto another key is a glissando: the new
+  note starts before the old one ends, so mono and legato slide with the glide. A drag off the
+  keys ends the note, and the release ends it wherever it lands, as do a blur and a hidden page.
+  A press never takes focus. Mouse and pen play; touch does not.
 - **The performance strip** sits over the keyboard strip (#60): one row of pills that read the
   active engine's performance block (Voice, Scale, Chord, Arp), the transpose and the clock.
   A pill opens its controls in a panel above the row, one panel at a time; Esc or a click
@@ -233,21 +282,38 @@ A MIDI controller plays the same engine through the same command channel
 every channel. The MIDI indicator on the strip picks one input instead, saved as `midiInput`
 in `settings.json`. Inputs can be plugged in and out while the app runs.
 
-- Note-on with velocity, note-off (and note-on at velocity 0), CC64 sustain (≥ 64 is down),
-  pitch bend and the CC1 mod wheel.
+- Note-on with velocity, note-off (and note-on at velocity 0), CC64 sustain, CC66 sostenuto
+  and CC67 soft (each ≥ 64 is down), pitch bend and the CC1 mod wheel.
 - CC120, CC123 and CC124–127 release that input's notes only, never the MCP's. CC121 resets
-  that input's controllers: pedal up, bend centred, mod wheel at 0.
-- Unplugging an input, or picking another one, releases its notes, lifts its pedal and
+  that input's controllers: pedals up, bend centred, mod wheel at 0.
+- Unplugging an input, or picking another one, releases its notes, lifts its pedals and
   centres its bend. A window blur or a hidden page does the same for every input.
+- **The velocity curve** (#168), the pick beside the MIDI input: Linear (the default), Soft
+  (light touches play louder), Hard (a harder strike is needed) or Fixed, where every note plays
+  at the velocity in the field beside it (1–127). It shapes notes of a MIDI input only, before
+  the arp, so a MIDI key's arp steps play the shaped velocity; typing, the mouse, the MCP and
+  phrases play what they send. One global setting, kept with the hardware setup in the mix's
+  `velocity` part (`engines/mix/velocity-curve.ts`). It is set from the window only: a WS
+  request for it is refused, as MIDI learn is.
+- **Sostenuto** (CC66, #169) holds the notes sounding as it goes down, ones the sustain pedal
+  is keeping included, until it comes up. A note pressed after it releases as usual.
+- **The soft pedal** (CC67, #169): a note started while it is down plays at its velocity times
+  the soft depth, after the curve. Settings → Soft pedal picks the depth, 10 % to 100 %,
+  default 60 %, kept beside the curve. It changes nothing already sounding.
+- Each pedal is per source like the sustain pedal, and every input works the one `midi`
+  sostenuto and soft pedal. Unlike sustain, which holds every source's notes, sostenuto and
+  soft reach only the notes of their own source (the `midi` ones reach every input's).
+- **The stepped wheel** is a switch in the Scale panel (The performance layer, below).
 - **MIDI learn** (#93): right-click any knob, mixer fader or macro knob → *Learn MIDI*, then
   move a controller: the next CC on any channel binds that knob (a badge shows its number; *Unlearn* from the same menu;
   Escape stops a knob waiting). Mappings are keyed on (channel, controller), one per knob,
   and belong to the hardware setup, not to a preset. Pickup: a learned controller never jumps
   the knob — it takes over once it reaches or crosses the knob's value, and again after the
-  knob was moved by anything else. The mod wheel (CC1), the pedal (CC64) and the channel-mode
-  messages can't be learned. A learned controller on a modulated param moves the modulation's
+  knob was moved by anything else. The mod wheel (CC1), the pedals (CC64, CC66, CC67) and the
+  channel-mode messages can't be learned. A learned controller on a modulated param moves the modulation's
   base, like the knob would. Mappings are saved with the mix in `state.json` (#94), never in
-  a preset.
+  a preset. A saved mapping on CC66 or CC67, from before they were pedals, is dropped when the
+  app loads it, with one notice in the post log.
 - **No SysEx, ever.** Electron grants the app's own page `midi` and no other permission, never
   `midiSysex` (`packages/app/src/main/permissions.ts`). Main starts Chromium with
   `--disable-features=BlockMidiByDefault`. With that feature on (it is in Electron 44), every
@@ -256,9 +322,9 @@ in `settings.json`. Inputs can be plugged in and out while the app runs.
 
 ### Audio output
 
-Settings (the sliders button in the header) has two settings: **Boot SuperCollider on launch**
-and **Output**, where SC plays (#65). Both are saved in `settings.json` (`autoBoot`,
-`audioOutput`).
+Settings (the sliders button in the header) has two audio settings: **Boot SuperCollider on
+launch** and **Output**, where SC plays (#65). Both are saved in `settings.json` (`autoBoot`,
+`audioOutput`). Under them are **Typing layout** and **Soft pedal** (Musical typing and Web MIDI, above).
 
 - **System default** (the setting's `null`, and the default) plays on whatever macOS outputs
   to, and follows it live: while SC runs, main lists the outputs every 3 s (`system_profiler`;
@@ -312,7 +378,7 @@ to reset. A control under your finger ignores changes from the Mac or the MCP un
 go; then the last move from anywhere stands.
 
 Not on the iPad: notes and the keyboard strip, Boot/Quit SC, the Code drawer, Settings,
-loading samples, deleting presets, MIDI learn, the output display. SuperCollider is booted on
+loading samples, deleting presets, MIDI learn and the velocity curve, the output display. SuperCollider is booted on
 the Mac; while it is off the iPad says so.
 
 The page says where it stands, full screen, until the Mac is there: *Looking for the Mac*
@@ -326,11 +392,12 @@ below say what is and isn't protected.
 
 ### The performance layer
 
-Every live note, a typed key, a MIDI note or an MCP `synth_note`, passes the note pipeline on
+Every live note, a typed key, a mouse press on the strip, a MIDI note or an MCP `synth_note`, passes the note pipeline on
 its way to the active engine's voices: transpose → scale lock → chord mode → arp → voice mode
 and glide (`rack.ts` `noteOn`; the pure stages are in `packages/sc-core/src/engines/perform/`,
 the arp and the clock at run time in `packages/sc-core/src/perform/`). A phrase
-(`synth_play_notes`) plays as written and passes none of it. Everything but transpose and the
+(`synth_play_notes`) plays as written and passes none of it. A chord pad passes transpose, the
+arp and voice mode, never scale lock or chord mode (Musical typing). Everything but transpose and the
 clock belongs to the active engine's preset, its performance block (see Engines). The
 performance strip and `synth_perform` change it, and the clock pill and `synth_clock` change the
 clock.
@@ -356,6 +423,15 @@ dropped.
 - **Glide** is constant time, linear in semitones, and bend is never lagged (`GLIDE_LAG` in
   `engines/synthdefs.ts`). In poly each new voice glides from the engine's last note; in legato
   the sounding voice glides to the new one. Every engine glides, the physical models included.
+- **Stepped wheel** (#170, `engines/perform/wheel-steps.ts`). The Scale panel's Stepped wheel
+  switch, off by default and in the performance block (`stepWheel`), works only under a scale
+  (it is disabled under chromatic). With it on, the bend wheel moves each sounding note by whole
+  degrees of the scale, each note to its own, so a bent C major triad sounds D minor: under a
+  quarter of the wheel either way is no step, then one degree, and from three quarters two.
+  The rack sends each gated voice its own `bend`, which can pass ±1 to reach a wide step; no
+  SynthDef changed. Known limits: a release tail keeps the bend it had; with glide on, a legato
+  retune's bend jumps at once while the pitch glides, so the pitch is off during the glide; the
+  two thresholds have no hysteresis, so a wheel resting on one can flutter.
 - **Arp** (`perform/arp.ts`; the step generator is `engines/perform/arp.ts`). One arp steps
   over the held set: the keys every source holds, after chord expansion, in press order. Modes:
   `up`, `down`, `upDown` and `downUp` (the turnaround notes don't repeat), `asPlayed`, `random`
@@ -415,9 +491,9 @@ ephemeral control port (`packages/app/src/main/app-paths.ts`, `packages/mcp/src/
 
 | Path | What |
 |---|---|
-| `state.json` | the active engine, each engine's last params, preset, sample, performance block and effects block (its channel strip's inserts and sends, and the assignments onto the engine, #94), the global clock (`bpm`, `source`) and `transpose`, and the mix (`mix`: the strips' level, pan, mute and solo, the returns, the master section, the modulators, macro knobs and the assignments onto a strip's level or pan, and the MIDI learn mappings). Each block and each part of the mix is written only off its defaults. Shared by the app and headless MCP (`packages/sc-core/src/engines/store.ts`) |
+| `state.json` | the active engine, each engine's last params, preset, sample, performance block and effects block (its channel strip's inserts and sends, and the assignments onto the engine, #94), the global clock (`bpm`, `source`) and `transpose`, and the mix (`mix`: the strips' level, pan, mute and solo, the returns, the master section, the modulators, macro knobs and the assignments onto a strip's level or pan, the MIDI learn mappings, and `velocity`: the velocity curve, its fixed velocity and the soft pedal's depth, #168, #169). Each block and each part of the mix is written only off its defaults. Shared by the app and headless MCP (`packages/sc-core/src/engines/store.ts`) |
 | `presets.json` | user presets, each with its performance block and its effects block. Loading a preset restores its processing and never moves the mix; an effect change marks it dirty. Factory presets live in the catalog, never on disk (a few carry an effects block: Warm Pad, Bell, Morph Pad, Shimmer Choir, Nylon Pluck) |
-| `settings.json` | app only: `autoBoot`, `midiInput`, `qwertyOctave`, `audioOutput`, `rollLocks` (the groups each engine's rolls leave alone, #142) (`packages/app/src/main/settings-store.ts`) |
+| `settings.json` | app only: `autoBoot`, `midiInput`, `qwertyOctave`, `typingVelocity` (a rung of the typing ladder, default 100, #163), `typingLayout` (`piano`, `wicki` or `fourths`, #166), `audioOutput`, `rollLocks` (the groups each engine's rolls leave alone, #142) (`packages/app/src/main/settings-store.ts`) |
 | `surfaces.json` | app only, mode 0600: the remembered iPads of the control surface (#98), each with its USB serial, the SHA-256 of its browser's cookie, and whether it is **Always** (`packages/app/src/main/surface/surface-devices.ts`) |
 | `run/` | the app's run dir: `control.json` (the lockfile, with the WS port and token), `session.lock`, `pids.json`, `bootstrap.scd`, `eval.scd`, `sclang_conf.yaml`, `sclang-home/` |
 | `run-mcp-<pid>/` | each headless MCP server's own run dir (#40). At startup an MCP server deletes the run dirs of MCP servers that are gone, after stopping the SC each one left running (`packages/mcp/src/run-dirs.ts`) |
@@ -496,7 +572,7 @@ returns the analysis (peak/RMS dB, pitch, spectral summary). Claude hears what i
 | `synth_load_sample` | load a sound file into sampler or granular by absolute path; `null` goes back to `a11wlk01.wav` | yes |
 | `synth_presets` | `list`, `load`, `save`, `delete`, `init`; shared with the app's preset bar | never |
 | `synth_randomize` | roll an engine's knobs: `mutate` (by a `spread`), `randomize` or `back`; `locked` groups stay put (default: the app's locks; headless, the envelope and the amp); returns the `seed`, what moved and the params, and the same seed repeats the roll | never |
-| `synth_perform` | `get`, or `set` part of an engine's performance block (voice mode, glide, scale lock, chord, arp; the active engine or `engine`) and the global `transpose`; one bad field changes nothing | never |
+| `synth_perform` | `get`, or `set` part of an engine's performance block (voice mode, glide, scale lock, the stepped wheel, chord, arp; the active engine or `engine`) and the global `transpose`; one bad field changes nothing | never |
 | `synth_clock` | `get` the clock (bpm, source, locked, running, sync), `set` the tempo (20–300) and source, `tap` | never |
 | `synth_mix` | `get` the mix, or `set` part of it: each strip (level, pan, mute, solo, sends), each insert slot (type, bypass, params, or clear) and its order (`moves`), the reverb and delay returns, the master section; one bad field changes nothing | never |
 | `synth_mod` | `get` the modulation, or `set` part of it: LFOs and macro knobs by index, the follower, assignments to add (one per target) and to remove (by id or target); one bad field changes nothing | never |

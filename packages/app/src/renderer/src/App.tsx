@@ -132,7 +132,8 @@ export function App() {
         settings={settings}
         onToggleBoot={() => void toggleBoot()}
         onPanic={() => {
-          // Panic ends every voice in main: Hold's kept notes go with them, and Hold stays on.
+          // Typing's releaseSource first (Hold's kept notes, main's mono/legato key stack), then
+          // stopAll ends every voice. Hold stays on.
           forgetHold()
           void usyn.stopAll()
         }}

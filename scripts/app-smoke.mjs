@@ -1710,7 +1710,13 @@ async function driveRendererCrash(instance) {
     driveCheck(
       'auto-boot: the renderer crashes holding a key — main releases its typing note (render-process-gone), seen by a WS (MCP) client',
       held && crashed && released,
-      JSON.stringify({ held, crashed, released }),
+      JSON.stringify({
+        held,
+        crashed,
+        released,
+        framesAfter: frames().length - crashAt,
+        typingAtEnd: frames().length > 0 ? typingVoices(frames().at(-1)) : [],
+      }),
     )
     const pedal = await pedalResetAfterCrash(client)
     driveCheck(

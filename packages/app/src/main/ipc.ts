@@ -7,6 +7,8 @@ import {
   engineCommandSchema,
   engineIdSchema,
   getEngine,
+  PEDAL_OPS,
+  type PedalOp,
 } from '@usyn/sc-core/engines'
 import {
   evalParamsSchema,
@@ -101,11 +103,7 @@ export function rendererBackLine(whileGone: { heldBack: number; sent: number }):
 }
 
 /** The ops a dying renderer can leave behind: a note or a pad (#164), a pedal (#169: three), the wheel. */
-const TRACKED_OPS = new Set(['noteOn', 'pad', 'sustain', 'sostenuto', 'soft', 'bend'])
-
-/** The pedal ops, in the order a dead renderer's are lifted: the sustain pedal first, as before #169. */
-const PEDAL_OPS = ['sustain', 'sostenuto', 'soft'] as const
-type PedalOp = (typeof PEDAL_OPS)[number]
+const TRACKED_OPS = new Set(['noteOn', 'pad', ...PEDAL_OPS, 'bend'])
 
 /**
  * A valid command main must undo if the renderer dies — else null (an invalid

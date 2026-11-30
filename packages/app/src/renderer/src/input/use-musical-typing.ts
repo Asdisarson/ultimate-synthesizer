@@ -34,8 +34,8 @@
  * is the key, not the pitch: another key at the same pitch never ends it. Holding only
  * withholds the noteOff, so the kept notes stay the typing source's: Tab's pedal, the
  * arp and voice mode treat them as keys still down. Hold going off ends them all; the
- * releases above clear them too, and leave Hold on, as does `holdReset` (main ended
- * them: Panic, SC stopping), which sends nothing. Backquote taps the tempo.
+ * releases above clear them too, and leave Hold on, as does `holdReset` (Panic, SC
+ * stopping), which releases the source as they do. Backquote taps the tempo.
  *
  * The typing layout (#166) is read at each key, like the octave: it only picks which note
  * a playing key starts. Everything else is keyed by code, so it works the same in every
@@ -181,7 +181,10 @@ export interface MusicalTypingOptions {
   readonly hold?: HoldSwitch
   /** The notes Hold keeps now (pitch order), for the strip's own state; every release reports too. */
   readonly onHoldNotes?: (notes: readonly number[]) => void
-  /** Main ended every voice (Panic, SC stopping): forget what Hold keeps, sending nothing. */
+  /**
+   * Panic or SC stopping: release every typing note as a blur does (the one `releaseSource`,
+   * which also clears main's mono/legato key stack), Hold's kept notes and pads with them.
+   */
   readonly holdReset?: { subscribe(listener: () => void): () => void }
   /** Backquote: one tap of tap tempo. Without it the key does nothing. */
   readonly onTap?: () => void
@@ -307,13 +310,10 @@ export function attachMusicalTyping(target: EventTarget, opts: MusicalTypingOpti
   }
   const unsubscribeHold = opts.hold?.subscribe(onHoldSwitch)
 
-  // Main already ended these voices: forget them, send nothing, leave Hold on.
-  const onHoldReset = () => {
-    kept.clear()
-    keptPads.clear()
-    reportKept()
-  }
-  const unsubscribeReset = opts.holdReset?.subscribe(onHoldReset)
+  // Panic or SC stopping: release, not forget. Main's voices are gone, but mono and legato keep
+  // a stack of the keys held that only a releaseSource clears, or the kept notes come back as
+  // ghosts on a later key-up. Hold stays on.
+  const unsubscribeReset = opts.holdReset?.subscribe(releaseAll)
 
   /**
    * Backslash (Hold) and backquote (tap tempo), with no Shift: handled here, true. Shift's

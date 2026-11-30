@@ -12,6 +12,9 @@ import {
   type ClockSettingsPatch,
   type ClockState,
   type EngineId,
+  isPedalOp,
+  PEDAL_OPS,
+  type PedalOp,
   splitEngineParams,
 } from '@usyn/sc-core/engines'
 import {
@@ -342,14 +345,6 @@ export class ControlServer {
       if (client.readyState === client.OPEN) client.send(frame)
     }
   }
-}
-
-/** The pedal ops (#169: sostenuto and soft beside sustain), in the order a gone client's go up. */
-const PEDAL_OPS = ['sustain', 'sostenuto', 'soft'] as const
-type PedalOp = (typeof PEDAL_OPS)[number]
-
-function isPedalOp(op: unknown): op is PedalOp {
-  return (PEDAL_OPS as readonly unknown[]).includes(op)
 }
 
 type ReleaseCommand =

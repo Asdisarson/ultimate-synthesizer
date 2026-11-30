@@ -138,4 +138,4 @@ export {
   type VoiceModeSettingsPatch,
   voiceModeSettingsPatchSchema,
 } from './voice-mode.js'
-export { steppedBend, steppedNote, steppingScale, wheelSteps } from './wheel-steps.js'
+export { steppedBend, steppingScale, wheelSteps } from './wheel-steps.js'

@@ -28,7 +28,7 @@
  * that learned it; the wheel and the pedals never do (they are `mod`,
  * `sustain`, `sostenuto` and `soft`), so no knob can learn them.
  */
-import type { EngineCommandInput } from '@usyn/sc-core/engines'
+import { type EngineCommandInput, PEDAL_OPS, type PedalOp } from '@usyn/sc-core/engines'
 import { FrameCoalescer, type FrameScheduler } from '../state/frame-coalescer.js'
 import { parseMidi } from './midi-parse.js'
 
@@ -122,9 +122,7 @@ interface Played {
   bent: boolean
 }
 
-/** The three pedals: the rack op each works, and the input's field that holds it. */
-const PEDALS = ['sustain', 'sostenuto', 'soft'] as const
-type Pedal = (typeof PEDALS)[number]
+/** The input's field that holds each pedal (`PEDAL_OPS`, the rack op it works). */
 const PEDAL_FIELD = { sustain: 'pedal', sostenuto: 'sostenuto', soft: 'soft' } as const
 
 export function attachWebMidi(opts: WebMidiOptions): WebMidi {
@@ -135,7 +133,7 @@ export function attachWebMidi(opts: WebMidiOptions): WebMidi {
   const played = new Map<string, Played>()
   const sources = new Map<string, string>()
   /** What the rack was last told about each pedal by MIDI. */
-  const pedalSent: Record<Pedal, boolean> = { sustain: false, sostenuto: false, soft: false }
+  const pedalSent: Record<PedalOp, boolean> = { sustain: false, sostenuto: false, soft: false }
 
   const wheels = new FrameCoalescer<number>((batch) => {
     for (const [op, value] of batch) send({ op: op as 'bend' | 'mod', value })
@@ -180,7 +178,7 @@ export function attachWebMidi(opts: WebMidiOptions): WebMidi {
 
   /** Tell the rack each pedal that changed: down while any played input holds it. */
   const syncPedal = () => {
-    for (const pedal of PEDALS) {
+    for (const pedal of PEDAL_OPS) {
       const down = [...played.values()].some((input) => input[PEDAL_FIELD[pedal]])
       if (down === pedalSent[pedal]) continue
       wheels.flush()

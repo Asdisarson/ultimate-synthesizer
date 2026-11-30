@@ -46,6 +46,18 @@ const source = z
   .refine((value) => value !== ARP_SOURCE, {
     message: `source '${ARP_SOURCE}' is reserved for the arp's own step voices`,
   })
+/**
+ * The pedal ops (#169: sostenuto and soft beside sustain), each `{ op, on, source? }`. This
+ * is the order the pedals go up when an input is let go (a gone WS client, a crashed window,
+ * a MIDI input): sustain first.
+ */
+export const PEDAL_OPS = ['sustain', 'sostenuto', 'soft'] as const
+export type PedalOp = (typeof PEDAL_OPS)[number]
+
+export function isPedalOp(op: unknown): op is PedalOp {
+  return (PEDAL_OPS as readonly unknown[]).includes(op)
+}
+
 /** A chord pad's octave: MIDI's, C-1 (0) to C9 (120). */
 export const PAD_OCTAVE_MIN = -1
 export const PAD_OCTAVE_MAX = 9

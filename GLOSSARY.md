@@ -28,10 +28,34 @@ _Avoid_: Queued note, future note
 A timed list of notes the MCP sends as one score, which plays as written, bypassing the note pipeline.
 _Avoid_: Sequence, pattern, live note
 
+**Typing layout**:
+Which computer key plays which note in musical typing: Piano, Wicki-Hayden or Fourths. The keyboard layout only names the keys.
+_Avoid_: Keyboard layout, key map
+
+**Chord pad**:
+Shift and a digit, 1 to 8: one press plays the Chord pill's voicing on that degree of the Scale pill's scale, past the chord stage.
+_Avoid_: Chord key, chord mode
+
+**Hold**:
+The typing mode where a key stays on after its key-up until the same key is pressed again.
+_Avoid_: Latch
+
+**Sostenuto**:
+A pedal (CC66) that keeps ringing only the notes of its source sounding as it goes down.
+_Avoid_: Sustain
+
+**Soft pedal**:
+A pedal (CC67) under which a new note of its source plays at a share of its velocity, the soft depth.
+_Avoid_: Una corda
+
+**Velocity curve**:
+How a MIDI input's key velocity is shaped before it sounds: Soft, Linear, Hard or Fixed. One global setting, kept with the hardware setup.
+_Avoid_: Velocity sensitivity
+
 ### The performance layer
 
 **Performance block**:
-One engine's performance settings as its preset stores them: voice mode, glide, scale lock, chord mode and arp. Tempo, clock source and transpose are global, never in a preset.
+One engine's performance settings as its preset stores them: voice mode, glide, scale lock and the stepped wheel, chord mode and arp. Tempo, clock source and transpose are global, never in a preset.
 _Avoid_: Perform settings, performance preset
 
 **Note pipeline**:
@@ -45,6 +69,9 @@ _Avoid_: Octave shift, pitch shift
 **Scale lock**:
 The stage that snaps notes to a key and scale.
 _Avoid_: Quantizer, key lock
+
+**Stepped wheel**:
+The bend wheel under scale lock moving each sounding note by whole degrees of the scale, up to two either way, each note to its own.
 
 **Chord mode**:
 The stage that expands one note into a voicing.
@@ -68,7 +95,7 @@ _Avoid_: Shuffle, groove
 
 **Latch**:
 The arp keeps running after the keys are released.
-_Avoid_: Hold, sustain
+_Avoid_: Sustain
 
 **Clock**:
 The tempo source the arp steps on: internal tempo, or MIDI clock in.
@@ -177,5 +204,5 @@ The one-time step that makes an iPad's browser remembered: both screens show the
 _Avoid_: Login, authentication, approval
 
 **Mix**:
-The global state every preset plays into: each channel strip's level, pan, mute and solo, the returns, the master section, the modulators, the macro knobs, the assignments onto a strip's level or pan, and the MIDI learn mappings. Loading a preset never moves it.
+The global state every preset plays into: each channel strip's level, pan, mute and solo, the returns, the master section, the modulators, the macro knobs, the assignments onto a strip's level or pan, the MIDI learn mappings and the velocity curve. Loading a preset never moves it.
 _Avoid_: Mixer state, session, global preset

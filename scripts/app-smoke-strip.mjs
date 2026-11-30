@@ -930,7 +930,7 @@ async function driveTypingLayouts(app) {
  * let go builds C4 E4 G4 that stays in main with every key up, shown in the strip's `hold` state;
  * D again ends E4 only; backslash off releases the rest; a blur ends what Hold keeps and leaves
  * Hold on. Identity is the key: A at another octave keeps K's pitch too and never ends it, and K's
- * own second press does. Shift+1 keeps a pad until pressed again. Panic forgets what Hold kept, so
+ * own second press does. Shift+1 keeps a pad until pressed again. Panic releases what Hold kept, so
  * the next A starts C4. At 1280×800 the tag adds no height to the strip (measured against the
  * strip with the tag hidden, in the same run). Leaves Hold off and the octave at 4.
  */
@@ -1011,7 +1011,7 @@ async function driveHold(app) {
     await app.key('Digit1', 'down', SHIFT)
     await app.key('Digit1', 'up', SHIFT)
     steps.padEnds = await mainHeldIs([])
-    // Panic ends main's voices: Hold forgets them (no ghost key), and the next A starts C4 again.
+    // Panic ends main's voices: Hold releases them first (no ghost key), and the next A starts C4 again.
     await tap('KeyA')
     await tap('KeyD')
     steps.panicHeld = await mainHeldIs([60, 64])

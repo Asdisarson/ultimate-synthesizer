@@ -7,9 +7,10 @@ import type { InstrumentState } from './instrument.js'
 import type { Store } from './store.js'
 
 /**
- * A signal for musical typing to forget what Hold keeps, sending nothing: main already
- * ended those voices (Panic, SC stopping). Without it the strip shows ghost keys and the
- * next press of one ends a note that is gone, starting nothing.
+ * A signal for musical typing to release what Hold keeps (Panic, SC stopping): its one
+ * `releaseSource` clears main's mono/legato key stack, which a CmdPeriod and `/n_end` leave,
+ * and the window's kept notes. Without it the strip shows ghost keys, the next press of one
+ * ends a note that is gone, and in mono or legato a later key-up returns to a kept note.
  */
 export interface HoldReset {
   /** Returns the unsubscribe. */

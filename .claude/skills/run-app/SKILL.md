@@ -67,15 +67,22 @@ headless run dir in the instance's dir:
   sampler names the sample it will load, a WAV dropped with real CDP drag events is refused inline,
   and a file dropped on the header neither navigates nor loads. The keyboard strip (`scripts/app-smoke-strip.mjs`, #28): `key KeyA down`
   lights C4 with SC off and `up` clears it; `key KeyZ` shifts the labels (which follow the
-  keyboard layout); real clicks on octave −/+ move them; a real mouse drag across the keys lights
-  and plays nothing (display-only); a note past C7 shows an edge arrow; a blur clears a lit key.
+  keyboard layout); real clicks on octave −/+ move them; a real mouse press on C4 lights it with SC
+  off and the release clears it, and a press, drag and release leave focus where it was (#167); a
+  note past C7 shows an edge arrow; a blur clears a lit key; real C twice reads 60 on the velocity
+  readout and in `settings.json`'s `typingVelocity`, V twice 100, Shift+C nothing, and the readout
+  shares the octave's line (#163); real Option+Tab and Option+Shift+Tab walk focus and wrap at both
+  ends, Option+Tab after the roll bar's Spread pick goes on from it, and a plain Tab on a button
+  moves none (#162).
   The live display slot (`scripts/app-smoke-scope.mjs`, #38): at 1280×800 it is hidden and
   watches nothing on every engine; at 1600×1000 it shows (idle, "SuperCollider is off") on the
   engines without a sample and stays hidden on Sampler and Granular, with no panel scrolling.
   The performance strip (`scripts/app-smoke-perform.mjs`, #60): a 32 px row over the keys, its
   pills Voice, Scale, Chord, Arp, Transpose and Clock in that order; real clicks on the Arp label and its Latch tag toggle the arp and latch in main; a pill
   opens its panel, one at a time, Esc closes it with focus back on the pill, and a press outside
-  closes one; `key KeyA` still plays with a panel open; with the strip, every engine panel fits
+  closes one; `key KeyA` still plays with a panel open; the Scale panel's Stepped wheel switch is
+  disabled under chromatic, and under a scale a real click turns it on in main's block and a second
+  off (#170); with the strip, every engine panel fits
   1280×800 and 1600×1000. The mixer (`scripts/app-smoke-mixer.mjs`, #96): a real click on the
   rail's Mixer item swaps the panel for the mixer (seven strips in rail order, two returns,
   the master row, the macro bank, no current engine on the rail); both tabs fit 1280×800 and
@@ -95,15 +102,35 @@ headless run dir in the instance's dir:
   once the keys are up (#56), and the strip's step dots move one on per arp step and go dark
   after (#60).
   In auto-boot, a WS `playNotes` (the MCP's path) lights its keys and a pedal-held note shows
-  outlined. Web MIDI (`scripts/app-smoke-midi.mjs`, #29): in drive, the real permission —
-  `requestMIDIAccess({ sysex: false })` resolves, `{ sysex: true }` is refused and reads denied.
+  outlined. With real keys and SC up: Tab held keeps C4 E4 ringing outlined after their keys are up,
+  until Tab is (#162); 1 and 2 bend −1 and +1 in main with the last pressed winning and a centre on
+  release, Shift+1 bends nothing, 3 to 8 set mod 0 … 1, and a blur centres a typed bend and leaves
+  the mod (#163); in D major with a triad, Shift+1 lights exactly D4 F♯4 A4 and its key-up clears
+  them with Shift let go first, Shift+2 held across X plays E4 G4 B4 to its key-up, Shift+8 is
+  D5 F♯5 A5, and Tab's pedal holds a pad (#164); backslash's Hold keeps C4 E4 G4 with every key up
+  (strip state `hold`), D again ends E4 only, A at another octave never ends what K keeps, a pad
+  stays until pressed again, backslash off releases the rest, a blur ends what Hold keeps and
+  leaves it on, Panic leaves no ghost key, and the tag adds no height to the strip at 1280×800;
+  four backquote taps 500 ms apart take the tempo from 90 to about 120 BPM (#165); a real mouse
+  press low on C4 is a `mouse` voice, a drag C4 → E4 leaves only E4, a release above the strip, a
+  blur, a pointer cancel, a lost capture and a hidden page each end it (a page shown again does
+  not), and a typed and a MIDI C4 held meanwhile outlive it (#167); Settings' Typing layout pick
+  makes S play D4 and W G4 in Wicki-Hayden (labels and range bar follow, saved in main), S C♯4 in
+  Fourths, and Piano puts it back (#166). Web MIDI (`scripts/app-smoke-midi.mjs`, #29): in drive, the real permission —
+  `requestMIDIAccess({ sysex: false })` resolves, `{ sysex: true }` is refused and reads denied;
+  the velocity curve pick beside the input takes Hard by a real pick and Fixed 90 typed in its
+  field (Escape there leaves the Code drawer open), and Settings' Soft pedal pick takes 40 %, each
+  letting go of focus and put back after (#168, #169).
   In auto-boot the page is reloaded onto a **fake Web MIDI** put in through the driver's CDP session
   (`addScriptOnNewDocument` + `reload`; the app has no test hook), driven as
   `window.__fakeMidi.plug/unplug/send`: note-on/off and velocity 0 are midi voices and lit keys,
-  CC64 sustains, bend and mod reach main, CC123 ends that input's notes but not an MCP phrase,
+  CC64 sustains, bend and mod reach main and a MIDI wheel moved after the typed 2 and 8 keys takes
+  over (#163), CC66 keeps only the note held as it goes down ringing past its key-up (outlined) and CC67 plays and releases
+  as usual (the level is the unit tests'; #169), CC123 ends that input's notes but not an MCP phrase,
   an unplug mid-note ends it, an unplug with the pedal down lifts it (a typed note then releases at
   once), a blur releases, one input picked in the indicator plays alone (saved as `midiInput`),
-  and a burst of 200 messages blinks the LED with no re-render.
+  and a burst of 200 messages blinks the LED with no re-render. A WS client's `velocityCurve` is
+  refused, and a knob waiting to learn binds neither CC66 nor CC67 (#168, #169).
 - **post-window** (`USYN_NO_AUTOBOOT=1`, `scripts/app-smoke-post.mjs`, #6/#33): `USYN_SCLANG`
   names a fake sclang, a shell script in its own temp dir that prints in batches (each waits for
   a go file the smoke creates, so there are no guessed delays) and then exits 3, so the boot
@@ -168,7 +195,8 @@ headless run dir in the instance's dir:
   held; the Code drawer opens without taking focus (keys still play), its editor types instead of
   playing, Esc leaves the editor (keys play again) and a second Esc closes the drawer.
   `window.open` and navigation away are blocked. Last, the renderer is crashed (CDP `Page.crash`)
-  with a key held and a MIDI pedal down and bend off-centre, and main must release that note,
+  with a key held, a MIDI pedal down and the bend off-centre by the typed 2 key alone (the MIDI
+  wheel moved and back at centre first, #163), and main must release that note,
   lift the pedal and centre the bend. Main then reloads the window: the new page is back on the
   live session (Ready) and main sends to it again (a WS engine select and meter frames show).
   Main's `[usyn] the window's page is back: …` line must say it sent the dead frame nothing
