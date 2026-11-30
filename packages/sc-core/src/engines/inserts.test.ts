@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { ntpTimetag } from '../osc/timetag.js'
 import type { OscMessage } from '../osc/types.js'
 import { MonotonicAllocator } from '../server/allocators.js'
@@ -229,5 +229,185 @@ describe('InsertChains (#90)', () => {
       { op: '/n_set', node: 5000, params: { bypass: 1 } },
       { op: '/n_free', node: 5000 },
     ])
+  })
+})
+
+describe('InsertChains delta listen (#174)', () => {
+  /** Chains with one live drive in fm's slot 0 and an eq in slot 1, sends cleared, delta on slot 0. */
+  function listening() {
+    let ended = 0
+    const port = new FakePort()
+    const inserts = new InsertChains({
+      port: () => port,
+      bus: busOf,
+      now: () => NOW,
+      onDeltaEnd: () => {
+        ended += 1
+      },
+    })
+    inserts.set('fm', 0, { type: 'drive' })
+    inserts.set('fm', 1, { type: 'eq' })
+    inserts.setDelta({ engine: 'fm', slot: 0 })
+    port.sent.length = 0
+    return { inserts, port, ended: () => ended }
+  }
+
+  it('turns the node’s delta on, and moving it to another insert turns the first one off: one at a time', () => {
+    const { inserts, port } = chains()
+    inserts.set('fm', 0, { type: 'drive' })
+    inserts.set('subtractive', 2, { type: 'gate' })
+    port.sent.length = 0
+    expect(inserts.delta()).toBeNull()
+    inserts.setDelta({ engine: 'fm', slot: 0 })
+    expect(port.sent).toEqual([{ op: '/n_set', node: 5000, params: { delta: 1 } }])
+    expect(inserts.delta()).toEqual({ engine: 'fm', slot: 0 })
+    port.sent.length = 0
+    inserts.setDelta({ engine: 'fm', slot: 0 })
+    expect(port.sent).toEqual([])
+    inserts.setDelta({ engine: 'subtractive', slot: 2 })
+    expect(port.sent).toEqual([
+      { op: '/n_set', node: 5000, params: { delta: 0 } },
+      { op: '/n_set', node: 5001, params: { delta: 1 } },
+    ])
+    port.sent.length = 0
+    inserts.setDelta(null)
+    expect(port.sent).toEqual([{ op: '/n_set', node: 5001, params: { delta: 0 } }])
+    expect(inserts.delta()).toBeNull()
+  })
+
+  it('a bypassed insert can be listened to (its delta is silence); an empty slot, a bad slot or no tree cannot', () => {
+    const { inserts, port } = chains()
+    inserts.set('fm', 0, { type: 'drive', bypass: true })
+    inserts.setDelta({ engine: 'fm', slot: 0 })
+    expect(inserts.delta()).toEqual({ engine: 'fm', slot: 0 })
+    expect(() => inserts.setDelta({ engine: 'fm', slot: 1 })).toThrow(/no insert/)
+    expect(() => inserts.setDelta({ engine: 'fm', slot: 4 })).toThrow(RangeError)
+    expect(inserts.delta()).toEqual({ engine: 'fm', slot: 0 })
+    const off = chains(null).inserts
+    off.set('fm', 0, { type: 'drive' })
+    expect(() => off.setDelta({ engine: 'fm', slot: 0 })).toThrow(/SuperCollider/)
+    expect(off.delta()).toBeNull()
+    inserts.treeGone()
+    port.sent.length = 0
+    expect(() => inserts.setDelta({ engine: 'fm', slot: 0 })).toThrow(/SuperCollider/)
+    expect(port.sent).toEqual([])
+  })
+
+  it('a filled slot with no node is refused in the check, so a request carrying it changes nothing', () => {
+    // A slot filled with SC off, then a tree whose spawn never reached it.
+    let port: FakePort | null = null
+    const inserts = new InsertChains({ port: () => port, bus: busOf, now: () => NOW })
+    inserts.set('fm', 0, { type: 'drive' })
+    port = new FakePort()
+    expect(() => inserts.assertDelta({ engine: 'fm', slot: 0 })).toThrow(/silent/)
+    // As the rack checks a set: its own copy of the slots, the insert moved by the set.
+    const moved = [null, ...inserts.slots('fm').slice(0, 3)]
+    expect(() => inserts.assertDelta({ engine: 'fm', slot: 1 }, moved)).toThrow(/silent/)
+    // A set that puts a new insert there spawns its node: the check lets it through.
+    const retyped = [...inserts.slots('fm')]
+    retyped[0] = inserts.prepare(retyped[0] ?? null, { type: 'eq' })
+    expect(() => inserts.assertDelta({ engine: 'fm', slot: 0 }, retyped)).not.toThrow()
+    expect(port.sent).toEqual([])
+  })
+
+  it('an insert whose def this boot could not install has no delta: refused, nothing sent', () => {
+    const { inserts, port } = chains()
+    inserts.set('fm', 0, { type: 'phaser' })
+    // A new tree on a scsynth that failed the phaser: the slot stays, its node is never built.
+    port.synthDefFailures = [{ def: 'usyn-insert-phaser', error: 'boom' }]
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    inserts.spawnAll()
+    logged.mockRestore()
+    port.sent.length = 0
+    expect(() => inserts.setDelta({ engine: 'fm', slot: 0 })).toThrow(/unavailable: boom/)
+    expect(inserts.delta()).toBeNull()
+    expect(port.sent).toEqual([])
+  })
+
+  it('a knob, or a change to another slot, leaves it on', () => {
+    const { inserts, port, ended } = listening()
+    inserts.set('fm', 0, { params: { driveDb: 20, mix: 0.5 } })
+    inserts.set('fm', 1, { bypass: true })
+    expect(inserts.delta()).toEqual({ engine: 'fm', slot: 0 })
+    expect(port.sent).toEqual([
+      { op: '/n_set', node: 5000, params: { driveDb: 20, mix: 0.5 } },
+      { op: '/n_set', node: 5001, params: { bypass: 1 } },
+    ])
+    expect(ended()).toBe(0)
+  })
+
+  it('bypassing the insert ends it, in the same /n_set', () => {
+    const { inserts, port, ended } = listening()
+    inserts.set('fm', 0, { bypass: true })
+    expect(port.sent).toEqual([{ op: '/n_set', node: 5000, params: { bypass: 1, delta: 0 } }])
+    expect(inserts.delta()).toBeNull()
+    expect(ended()).toBe(1)
+  })
+
+  it('removing or replacing the insert ends it before the fade, so the fade goes to the dry and not to silence', () => {
+    const removed = listening()
+    removed.inserts.clear('fm', 0)
+    expect(removed.port.sent.slice(0, 2)).toEqual([
+      { op: '/n_set', node: 5000, params: { delta: 0 } },
+      { op: '/n_set', node: 5000, params: { bypass: 1 } },
+    ])
+    expect(removed.inserts.delta()).toBeNull()
+    expect(removed.ended()).toBe(1)
+
+    const replaced = listening()
+    replaced.inserts.set('fm', 0, { type: 'gate' })
+    expect(replaced.port.sent.slice(0, 2)).toEqual([
+      { op: '/n_set', node: 5000, params: { delta: 0 } },
+      { op: '/n_set', node: 5000, params: { bypass: 1 } },
+    ])
+    expect(replaced.port.sent).toContainEqual(
+      expect.objectContaining({ op: '/s_new', def: 'usyn-insert-gate' }),
+    )
+    expect(replaced.inserts.delta()).toBeNull()
+  })
+
+  it('a move in its engine ends it; a move in another engine does not', () => {
+    const elsewhere = listening()
+    elsewhere.inserts.set('subtractive', 0, { type: 'tape' })
+    elsewhere.inserts.set('subtractive', 1, { type: 'eq' })
+    elsewhere.inserts.move('subtractive', 0, 1)
+    expect(elsewhere.inserts.delta()).toEqual({ engine: 'fm', slot: 0 })
+
+    const moved = listening()
+    moved.inserts.move('fm', 1, 0)
+    expect(moved.port.sent[0]).toEqual({ op: '/n_set', node: 5000, params: { delta: 0 } })
+    expect(moved.inserts.delta()).toBeNull()
+    expect(moved.ended()).toBe(1)
+  })
+
+  it('a rebuilt tree, a CmdPeriod or leaving the tree ends it; a new node never starts in delta', () => {
+    const rebuilt = listening()
+    rebuilt.inserts.spawnAll()
+    expect(rebuilt.inserts.delta()).toBeNull()
+    expect(rebuilt.ended()).toBe(1)
+    for (const sent of rebuilt.port.sent) {
+      if (sent.op === '/s_new') expect(sent.params.delta).toBeUndefined()
+    }
+
+    const gone = listening()
+    gone.inserts.treeGone()
+    expect(gone.port.sent).toEqual([])
+    expect(gone.inserts.delta()).toBeNull()
+    expect(gone.ended()).toBe(1)
+
+    const left = listening()
+    left.inserts.retireAll()
+    expect(left.port.sent[0]).toEqual({ op: '/n_set', node: 5000, params: { delta: 0 } })
+    expect(left.inserts.delta()).toBeNull()
+  })
+
+  it('endDelta(engine) ends it only when it is on that engine (a preset load)', () => {
+    const { inserts, port, ended } = listening()
+    inserts.endDelta('subtractive')
+    expect(inserts.delta()).toEqual({ engine: 'fm', slot: 0 })
+    inserts.endDelta('fm')
+    expect(port.sent).toEqual([{ op: '/n_set', node: 5000, params: { delta: 0 } }])
+    expect(inserts.delta()).toBeNull()
+    expect(ended()).toBe(1)
   })
 })

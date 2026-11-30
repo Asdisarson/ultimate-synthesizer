@@ -1,11 +1,14 @@
 /**
  * One insert slot's editor (#96): the effect in it (a pick puts a new one in
- * at its defaults; Empty clears it), On / Bypassed, its params as knobs (each
- * learnable, each wearing its assignment's ring; a pick, like the waveshaper's
- * curve, is a select), Earlier / Later to move it
- * through the chain without a rebuild, and Clear. Inline under a mixer row,
- * or floating over the engine panel's effects row (then Escape and a press
- * outside close it). Takes no focus of its own.
+ * at its defaults; Empty clears it), On / Bypassed, Delta (#174: hear only
+ * what it adds or takes away; main's, one insert at a time, never stored, so
+ * the button shows main's state and is the Mac's alone; closing the editor
+ * ends it), its params as knobs (each learnable, each wearing its
+ * assignment's ring; a pick, like the waveshaper's curve, is a select; the
+ * dry/wet Mix last), Earlier / Later to move it through the chain without a
+ * rebuild, and Clear. Inline under a mixer row, or floating over the engine
+ * panel's effects row (then Escape and a press outside close it). Takes no
+ * focus of its own.
  */
 import {
   type EngineId,
@@ -18,8 +21,9 @@ import { type CSSProperties, useEffect, useRef } from 'react'
 import { insertTarget } from '../../lib/midi-learn-view.js'
 import { INSERT_LABELS, insertParams } from '../../lib/mixer-params.js'
 import { assignmentOn } from '../../lib/mixer-view.js'
-import { mixActions, useInstrument } from '../../state/app-stores.js'
-import { selectModulation } from '../../state/instrument.js'
+import { isSurface } from '../../lib/surface-mode.js'
+import { mirror, mixActions, useInstrument } from '../../state/app-stores.js'
+import { selectApp, selectModulation } from '../../state/instrument.js'
 import { CloseIcon } from '../icons.js'
 import { useDismissLayer } from '../use-dismiss-layer.js'
 import { MixerKnob } from './MixerKnob.js'
@@ -52,6 +56,23 @@ export function InsertEditor({
 }: InsertEditorProps) {
   const box = useRef<HTMLDivElement>(null)
   const mod = useInstrument(selectModulation)
+  const booted = useInstrument((state) => selectApp(state).booted)
+  const listening = useInstrument((state) => {
+    const delta = selectApp(state).mix.delta
+    return delta?.engine === engine && delta.slot === slot
+  })
+  // Delta is momentary and only this button shows it: closing the editor (or
+  // leaving this slot) ends it, or it would play on unseen. Main's state is
+  // read at cleanup, for the slot this effect was for.
+  useEffect(
+    () => () => {
+      const delta = selectApp(mirror.instrument.getState()).mix.delta
+      if (delta?.engine === engine && delta.slot === slot && !isSurface()) {
+        mixActions.mix({ delta: null })
+      }
+    },
+    [engine, slot],
+  )
   useDismissLayer(true, onClose)
   useEffect(() => {
     if (!floating) return
@@ -108,6 +129,19 @@ export function InsertEditor({
             }
           >
             {insert.bypass ? 'Bypassed' : 'On'}
+          </button>
+        )}
+        {insert && !isSurface() && (
+          <button
+            type="button"
+            className="button mixer-button"
+            data-tone="delta"
+            aria-pressed={listening}
+            disabled={!booted}
+            title="Hear only what this effect adds or takes away"
+            onClick={() => mixActions.mix({ delta: listening ? null : { engine, slot } })}
+          >
+            Delta
           </button>
         )}
         <span className="insert-head-space" />

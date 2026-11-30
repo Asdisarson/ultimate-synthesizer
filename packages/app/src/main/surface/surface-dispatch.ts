@@ -10,6 +10,7 @@ import {
   projectEngineResult,
   projectSnapshot,
   projectState,
+  refusedMixPart,
   surfaceChannelRole,
   surfaceEngineRole,
 } from '../../shared/surface-policy.js'
@@ -91,8 +92,13 @@ export function createSurfaceDispatch(host: SurfaceHost, seq: () => number): Sur
         const { action: _set, ...set } = request
         return host.setPerform(set)
       }
-      case 'sc:mix':
-        return host.mix(mixParamsSchema.parse(first))
+      case 'sc:mix': {
+        // Per part, from the parsed request: delta listen is the Mac's (#174).
+        const request = mixParamsSchema.parse(first)
+        const refused = refusedMixPart(request)
+        if (refused !== null) throw new SurfaceRefusal(`the mix's ${refused}`)
+        return host.mix(request)
+      }
       case 'sc:mod':
         return host.mod(modParamsSchema.parse(first))
       default:

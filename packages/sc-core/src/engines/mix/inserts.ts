@@ -1,12 +1,15 @@
 /**
- * Inserts (#90): the nine effects of 75.2, and the waveshaper (#140), that go
- * in a channel strip's four slots, any one in any slot. Each is its own SynthDef (`usyn-insert-<type>`,
+ * Inserts (#90): the nine effects of 75.2, the waveshaper (#140) and the
+ * resonator (#175), that go in a channel strip's four slots, any one in any
+ * slot. Each is its own SynthDef (`usyn-insert-<type>`,
  * engines/defs/inserts.ts) whose controls are these params, under the same
- * names, plus `bus` and `bypass`. Ranges and defaults are this ticket's,
+ * names, plus `bus`, `bypass` and `delta`. Ranges and defaults are this ticket's,
  * informed by the CPU measurements (#85): every insert is affordable in every
- * slot. Browser-safe: zod only.
+ * slot. Every type also has the shared wrapper's dry/wet `mix` (#174), added
+ * here, so a new type is its own params and a body. Browser-safe: zod only.
  */
 import { z } from 'zod'
+import type { EngineId } from '../catalog.js'
 
 export const INSERT_TYPES = [
   'drive',
@@ -19,6 +22,7 @@ export const INSERT_TYPES = [
   'tape',
   'gate',
   'shaper',
+  'resonator',
 ] as const
 export type InsertType = (typeof INSERT_TYPES)[number]
 
@@ -39,6 +43,27 @@ export interface InsertParamSpec {
 /** The waveshaper's curves, in the order of its def's `Select`. */
 export const SHAPER_CURVES = ['fold', 'rectify', 'tube', 'chebyshev', 'clip'] as const
 
+/**
+ * The resonator's ratio sets (#175), in the order its def's `Select` reads
+ * them. The stored and sent value is the index: this list only grows at the end.
+ */
+export const RESONATOR_RATIOS = ['harmonic', 'octaves', 'fifths', 'minor', 'major'] as const
+export type ResonatorRatios = (typeof RESONATOR_RATIOS)[number]
+
+/**
+ * Each set's four comb tunings, as ratios of the root. None is below 1: the
+ * def's delay buffer holds one period of the lowest root. Fifths are stacked,
+ * each comb a fifth above the one before; minor and major are triads with the
+ * octave. The root's comb also rings at every whole multiple of the root.
+ */
+export const RESONATOR_RATIO_SETS: Readonly<Record<ResonatorRatios, readonly number[]>> = {
+  harmonic: [1, 2, 3, 4],
+  octaves: [1, 2, 4, 8],
+  fifths: [1, 1.5, 2.25, 3.375],
+  minor: [1, 1.2, 1.5, 2],
+  major: [1, 1.25, 1.5, 2],
+}
+
 const pick = (id: string, choices: readonly string[], def: number): InsertParamSpec => ({
   id,
   min: 0,
@@ -54,6 +79,7 @@ const p = (id: string, min: number, max: number, def: number): InsertParamSpec =
   default: def,
 })
 
+/** Each type's own params; the wrapper's `mix` is added after them (`SPECS`). */
 const PARAMS: Readonly<Record<InsertType, readonly InsertParamSpec[]>> = {
   // Soft saturation (tanh), a tone low-pass, and the level after it.
   drive: [p('driveDb', 0, 36, 12), p('toneHz', 500, 18000, 8000), p('outDb', -24, 6, -6)],
@@ -80,24 +106,17 @@ const PARAMS: Readonly<Record<InsertType, readonly InsertParamSpec[]>> = {
     p('depthMs', 0, 10, 3),
     p('delayMs', 1, 25, 8),
     p('feedback', 0, 0.95, 0),
-    p('mix', 0, 1, 0.5),
   ],
   // Sample-and-hold at `rateHz`, rounded to `bits`.
-  bitcrusher: [p('bits', 1, 16, 8), p('rateHz', 100, 48000, 11025), p('mix', 0, 1, 1)],
+  bitcrusher: [p('bits', 1, 16, 8), p('rateHz', 100, 48000, 11025)],
   // Four modulated all-pass stages with feedback.
-  phaser: [
-    p('rateHz', 0.05, 10, 0.3),
-    p('depth', 0, 1, 0.8),
-    p('feedback', 0, 0.9, 0.5),
-    p('mix', 0, 1, 0.5),
-  ],
+  phaser: [p('rateHz', 0.05, 10, 0.3), p('depth', 0, 1, 0.8), p('feedback', 0, 0.9, 0.5)],
   // A resonant low-pass swept by its own LFO, `depthOct` octaves each way.
   autofilter: [
     p('rateHz', 0.05, 20, 1),
     p('depthOct', 0, 4, 2),
     p('cutoffHz', 50, 10000, 800),
     p('resonance', 0, 0.95, 0.5),
-    p('mix', 0, 1, 1),
   ],
   // Soft clipping, a warmth low-pass and a little wow.
   tape: [
@@ -122,7 +141,30 @@ const PARAMS: Readonly<Record<InsertType, readonly InsertParamSpec[]>> = {
     p('toneHz', 500, 18000, 8000),
     p('outDb', -36, 6, -12),
   ],
+  // Four tuned combs on a fixed root (not the played note: that waits on a pitch
+  // modulation source). The decay is each comb's −60 dB ring time.
+  resonator: [
+    p('rootHz', 40, 2000, 220),
+    p('decayMs', 50, 4000, 1000),
+    pick('ratios', RESONATOR_RATIOS, 0),
+    p('outDb', -24, 6, -6),
+  ],
 }
+
+/**
+ * The wrapper's dry/wet where it isn't fully wet (#174): the chorus and the
+ * phaser had their own mix at 0.5 before it moved to the wrapper. Every
+ * other type is 1, so a preset stored without a `mix` sounds as it did.
+ */
+const MIX_DEFAULTS: Readonly<Partial<Record<InsertType, number>>> = { chorus: 0.5, phaser: 0.5 }
+
+/** Every type's params as its SynthDef's controls: its own, then `mix`. Built once. */
+const SPECS: Readonly<Record<InsertType, readonly InsertParamSpec[]>> = Object.fromEntries(
+  INSERT_TYPES.map((type) => [
+    type,
+    Object.freeze([...PARAMS[type], p('mix', 0, 1, MIX_DEFAULTS[type] ?? 1)]),
+  ]),
+) as Record<InsertType, readonly InsertParamSpec[]>
 
 /** Whether the param is a pick (see `InsertParamSpec.choices`): every rule about picks asks here. */
 export function isPick(spec: InsertParamSpec): boolean {
@@ -135,7 +177,7 @@ export function insertValue(spec: InsertParamSpec, value: number): number {
 }
 
 export function insertParamSpecs(type: InsertType): readonly InsertParamSpec[] {
-  return PARAMS[type]
+  return SPECS[type]
 }
 
 export function insertDefName(type: InsertType): string {
@@ -143,7 +185,7 @@ export function insertDefName(type: InsertType): string {
 }
 
 export function defaultInsertParams(type: InsertType): Readonly<Record<string, number>> {
-  return Object.fromEntries(PARAMS[type].map((spec) => [spec.id, spec.default]))
+  return Object.fromEntries(SPECS[type].map((spec) => [spec.id, spec.default]))
 }
 
 /** One slot's insert: its type, whether it is bypassed, and its params. */
@@ -155,6 +197,12 @@ export interface Insert {
 
 export function newInsert(type: InsertType): Insert {
   return { type, bypass: false, params: defaultInsertParams(type) }
+}
+
+/** One insert by its strip and slot: the one delta listen plays (#174). */
+export interface DeltaTarget {
+  readonly engine: EngineId
+  readonly slot: number
 }
 
 /** A change to one slot: a new type (at its defaults), bypass, or some params. */
@@ -180,7 +228,7 @@ export function applyInsertPatch(current: Insert | null, patch: InsertPatch): In
   const base = change.type !== undefined && change.type !== current?.type ? null : current
   const params = { ...(base?.params ?? defaultInsertParams(type)) }
   for (const [id, value] of Object.entries(change.params ?? {})) {
-    const spec = PARAMS[type].find((candidate) => candidate.id === id)
+    const spec = SPECS[type].find((candidate) => candidate.id === id)
     if (!spec) throw new Error(`insert '${type}' has no param '${id}'`)
     if (!Number.isFinite(value) || value < spec.min || value > spec.max) {
       throw new RangeError(

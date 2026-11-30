@@ -122,7 +122,17 @@ describe('mixer view targets and assignments', () => {
     fm[0] = { type: 'shaper', bypass: false, params: defaultInsertParams('shaper') }
     const choices = targetChoices({ ...state, inserts: { ...state.inserts, fm } })
     const params = choices.flatMap((c) => (c.target.kind === 'insert' ? [c.target.param] : []))
-    expect(params).toEqual(['driveDb', 'bias', 'toneHz', 'outDb'])
+    // The dry/wet mix (#174) is a knob like the rest.
+    expect(params).toEqual(['driveDb', 'bias', 'toneHz', 'outDb', 'mix'])
+  })
+
+  it('offers the resonator’s root, decay and trim but never its ratio sets (#175)', () => {
+    const state = defaultMixState()
+    const fm = [...state.inserts.fm]
+    fm[0] = { type: 'resonator', bypass: false, params: defaultInsertParams('resonator') }
+    const choices = targetChoices({ ...state, inserts: { ...state.inserts, fm } })
+    const params = choices.flatMap((c) => (c.target.kind === 'insert' ? [c.target.param] : []))
+    expect(params).toEqual(['rootHz', 'decayMs', 'outDb', 'mix'])
   })
 
   it('finds the assignment by target, not by id, and nothing for an unassigned target', () => {

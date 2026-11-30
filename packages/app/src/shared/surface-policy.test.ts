@@ -1,10 +1,11 @@
-import { engineCommandSchema } from '@usyn/sc-core/engines'
+import { engineCommandSchema, mixParamsSchema } from '@usyn/sc-core/engines'
 import { describe, expect, it } from 'vitest'
 import { IPC_CHANNELS, type IpcEvent, type UiSnapshot } from './ipc-contract'
 import {
   projectEngineResult,
   projectEvent,
   projectSnapshot,
+  refusedMixPart,
   SURFACE_KINDS,
   surfaceChannelRole,
   surfaceEngineRole,
@@ -72,6 +73,30 @@ describe('surface policy: channels', () => {
     ]) {
       expect(surfaceChannelRole(channel)).toBe('refused')
     }
+  })
+})
+
+describe('surface policy: the mix request', () => {
+  const mix = (input: unknown) => mixParamsSchema.parse(input)
+
+  it('allows every part of the mix but delta listen, which stays on the Mac (#174)', () => {
+    expect(refusedMixPart(mix({ action: 'get' }))).toBeNull()
+    for (const set of [
+      { strips: { fm: { levelDb: -6 } } },
+      { inserts: { fm: [{ slot: 0, type: 'drive', params: { mix: 0.5 } }] } },
+      { moves: { fm: [{ from: 0, to: 1 }] } },
+      { returns: { reverb: { size: 0.5 } } },
+      { master: { highDb: -3 } },
+    ]) {
+      expect(refusedMixPart(mix({ action: 'set', ...set })), JSON.stringify(set)).toBeNull()
+    }
+    expect(refusedMixPart(mix({ action: 'set', delta: { engine: 'fm', slot: 0 } }))).toBe('delta')
+    expect(refusedMixPart(mix({ action: 'set', delta: null }))).toBe('delta')
+    expect(
+      refusedMixPart(
+        mix({ action: 'set', strips: { fm: { levelDb: -6 } }, delta: { engine: 'fm', slot: 0 } }),
+      ),
+    ).toBe('delta')
   })
 })
 

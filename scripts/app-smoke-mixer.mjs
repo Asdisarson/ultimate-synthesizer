@@ -18,7 +18,9 @@
  *                 returns, master and bank still in view; a type picked in its
  *                 select puts a chorus in slot 0 (and lets go of focus), Later
  *                 moves it to slot 1 (`moves`), Bypassed bypasses it, Clear
- *                 empties the slot, Esc closes the editor
+ *                 empties the slot; an EQ (the most knobs, the Mix last, #174)
+ *                 keeps the editor's head on one row and the panel unscrolled,
+ *                 its Delta waits for SC; Esc closes the editor
  *     mod         the Modulation tab: six source rows; LFO 1's Assign to… adds
  *                 an assignment (main holds one, the row shows it) and its ×
  *                 removes it
@@ -26,17 +28,20 @@
  *                 (no focus taken); Learn MIDI arms it in main; Esc disarms
  *     typing      key KeyA still plays (lights C4) with the mixer open
  *     row         back on the engine panel, the effects row shows four chips
- *                 and the sends; a chip opens a popover without taking focus,
- *                 Esc closes it; its Mixer button opens the mixer again
+ *                 and the sends; a chip holding an EQ opens a popover inside
+ *                 the panel without taking focus, Esc closes it; its Mixer
+ *                 button opens the mixer again
  *
  *   driveMixerLive(app)   auto-boot, SC up:
  *     meters      with the mixer open, a note held on the rail's engine moves
  *                 that strip's stereo meter and no other's; the frames
  *                 re-render the meters alone, never the mixer, App or the
  *                 Header; released, the meter falls back to silence
+ *     delta       a chorus's Delta turns delta listen on in main (#174) and
+ *                 lights; Bypassed ends it, and the button lets go
  *
  * Returns one { label, ok, detail } per check, and leaves the mix as it found
- * it (FM's slot 0 empty, M off, the level back), the mixer closed, the first
+ * it (FM's and Subtractive's slot 0 empty, M off, the level back), the mixer closed, the first
  * engine selected and the window at 1280×800.
  */
 import { centerOf, click, pickWithMouse, until, waitFor } from './app-smoke-panel.mjs'
@@ -137,7 +142,97 @@ export async function driveMixerLive(app) {
         (before?.mixer ?? 0) >= 1,
       JSON.stringify({ engine, moved, quiet, before, after, stillRendered }),
     )
+
+    // Delta listen (#174), heard on the strip's meter: a closed gate (mix 1) is
+    // silence, and its delta is the whole dry sound (wet − dry = −dry). So the
+    // meter moving and stopping shows the node got delta 1 and delta 0, not
+    // only main's own state. The note is velocity 40 (well under the gate's
+    // 0 dB threshold) and sounds first through the gate at mix 0, so a silent
+    // meter is the gate's doing. Bypassed ends delta and the dry comes back.
+    const mainMix = () => app.eval(`window.usyn.invoke('sc:mix', { action: 'get' })`)
+    const covers = () => app.eval(METER_COVER(engine))
+    const sounding = `(() => { const c = ${METER_COVER(engine)}; return c.length === 2 && c.some((v) => v < 0.98) ? c : null })()`
+    const silent = `(() => { const c = ${METER_COVER(engine)}; return c.length === 2 && c.every((v) => v === 1) ? c : null })()`
+    const gateMix = (mix) =>
+      app.eval(
+        `window.usyn.invoke('sc:mix', { action: 'set', inserts: { ${engine}: [{ slot: 0, type: 'gate', params: { thresholdDb: 0, mix: ${mix} } }] } })`,
+      )
+    const noteOn = () =>
+      app.eval(
+        `window.usyn.invoke('sc:engine', { op: 'noteOn', note: 57, velocity: 40, source: '${source}' })`,
+      )
+    const deltaOn = async (on) =>
+      until(async () => {
+        const delta = (await mainMix())?.delta
+        return on ? delta?.engine === engine && delta.slot === 0 : delta === null
+      })
+    await gateMix(0)
+    await click(app, CHIP(engine, 0))
+    const ready = await waitFor(app, `${EDITOR_BUTTON('Delta')}?.disabled === false`)
+    await noteOn()
+    const dryFirst = await waitFor(app, sounding)
+    await gateMix(1)
+    const gated = await waitFor(app, silent)
+    await click(app, EDITOR_BUTTON('Delta'))
+    const listening = await deltaOn(true)
+    const lit = await waitFor(
+      app,
+      `${EDITOR_BUTTON('Delta')}?.getAttribute('aria-pressed') === 'true'`,
+    )
+    const heardDelta = await waitFor(app, sounding)
+    await click(app, EDITOR_BUTTON('Delta'))
+    const off = await deltaOn(false)
+    const gatedAgain = await waitFor(app, silent)
+    await releaseNote()
+    await click(app, EDITOR_BUTTON('Delta'))
+    const again = await deltaOn(true)
+    await click(app, `${EDITOR}?.querySelector('[data-tone="on"]')`)
+    const ended = await until(async () => {
+      const after = await mainMix()
+      return after?.inserts[engine][0]?.bypass === true && after.delta === null
+    })
+    const letGo = await waitFor(
+      app,
+      `${EDITOR_BUTTON('Delta')}?.getAttribute('aria-pressed') === 'false'`,
+    )
+    await noteOn()
+    const dryBack = await waitFor(app, sounding)
+    await releaseNote()
+    check(
+      "a closed gate's Delta turns delta listen on in main, lights, and its strip's meter sounds (the node hears delta 1); Delta again silences it (delta 0); Bypassed ends it, the button lets go and the dry sounds",
+      ready &&
+        dryFirst &&
+        gated &&
+        listening &&
+        lit &&
+        heardDelta &&
+        off &&
+        gatedAgain &&
+        again &&
+        ended &&
+        letGo &&
+        dryBack,
+      JSON.stringify({
+        ready,
+        dryFirst,
+        gated,
+        listening,
+        lit,
+        heardDelta,
+        off,
+        gatedAgain,
+        again,
+        ended,
+        letGo,
+        dryBack,
+        covers: await covers(),
+      }),
+    )
   } finally {
+    await app.eval(
+      `window.usyn.invoke('sc:mix', { action: 'set', inserts: { ${engine}: [{ slot: 0, clear: true }] } })`,
+    )
+    await app.key('Escape', 'press')
     await releaseNote()
     if (await app.eval(`${MIXER} !== null`)) await click(app, TOGGLE)
     await waitFor(app, `${MIXER} === null`)
@@ -326,6 +421,88 @@ export async function driveMixerOff(app, client) {
         chipEmpty,
       }),
     )
+    // The EQ has the most knobs, the Mix last (#174): the head stays one row, nothing scrolls.
+    await pickWithMouse(app, `${EDITOR}?.querySelector('select')`, 'eq')
+    const eqIn = await until(async () => (await mix()).inserts.fm[0]?.type === 'eq')
+    const eqView = await waitFor(
+      app,
+      `(() => {
+        const view = ${EDITOR_VIEW}
+        const head = document.querySelector('.insert-editor .insert-head')
+        const knobs = [...document.querySelectorAll('.insert-editor .insert-knobs [data-param]')]
+        if (!view.editor || knobs.length === 0) return null
+        // One row: every child's middle within a few pixels of the first's.
+        const middles = [...head.children].map((el) => { const box = el.getBoundingClientRect(); return box.top + box.height / 2 })
+        const wrapped = middles.some((middle) => Math.abs(middle - middles[0]) > 8)
+        const delta = ${EDITOR_BUTTON('Delta')}
+        // The head never wraps (no-wrap flex): too wide, it would stick out past the panel instead.
+        const area = document.querySelector('.panel-area').getBoundingClientRect()
+        const edges = [document.querySelector('.insert-editor'), ...head.children].map((el) => el.getBoundingClientRect())
+        return {
+          ...view,
+          inside: edges.every((box) => box.left >= area.left - 1 && box.right <= area.right + 1),
+          ...${PANEL_FIT},
+          headRows: wrapped ? 2 : 1,
+          last: knobs.at(-1)?.dataset.param ?? null,
+          knobs: knobs.length,
+          deltaDisabled: delta ? delta.disabled : null,
+        }
+      })()`,
+    )
+    check(
+      'an EQ in the slot editor: seven knobs with the Mix last, the head on one row, Delta disabled with SC off, the editor inside the panel, the fixed rows in view and the panel unscrolled',
+      eqIn &&
+        eqView?.knobs === 7 &&
+        eqView.last === 'mix' &&
+        eqView.headRows === 1 &&
+        eqView.deltaDisabled === true &&
+        eqView.inside &&
+        eqView.returns &&
+        eqView.master &&
+        eqView.bank &&
+        eqView.overflow === 0 &&
+        eqView.overflowX === 0,
+      JSON.stringify({ eqIn, eqView }),
+    )
+    // The resonator (#175): its ratio sets are a select among its knobs; a pick
+    // reaches main as a whole index and lets go of focus.
+    await pickWithMouse(app, `${EDITOR}?.querySelector('select')`, 'resonator')
+    const resonatorIn = await until(async () => (await mix()).inserts.fm[0]?.type === 'resonator')
+    const RATIOS = `document.querySelector('.insert-editor .insert-pick select')`
+    const ratiosShown = await waitFor(
+      app,
+      `(() => {
+        const select = ${RATIOS}
+        if (!select) return null
+        return {
+          chip: ${CHIP('fm', 0)}?.textContent.trim() ?? null,
+          options: [...select.options].map((option) => option.textContent),
+          // The pick carries data-param too: count the knobs alone.
+          knobs: document.querySelectorAll('.insert-editor .insert-knobs .param').length,
+        }
+      })()`,
+    )
+    await pickWithMouse(app, RATIOS, '2')
+    const ratiosPicked = await until(async () => (await mix()).inserts.fm[0]?.params.ratios === 2)
+    const ratiosAfter = await app.eval(`(() => ({
+      focus: document.activeElement?.tagName ?? null,
+      ...${PANEL_FIT},
+    }))()`)
+    check(
+      'a resonator in the slot editor: its ratio sets a select (Harmonic to Major), a pick sends Fifths to main and lets go of focus, the panel unscrolled',
+      resonatorIn &&
+        ratiosShown?.chip === 'Reson' &&
+        JSON.stringify(ratiosShown.options) ===
+          JSON.stringify(['Harmonic', 'Octaves', 'Fifths', 'Minor', 'Major']) &&
+        ratiosShown.knobs === 4 &&
+        ratiosPicked &&
+        ratiosAfter?.focus !== 'SELECT' &&
+        ratiosAfter.overflow === 0 &&
+        ratiosAfter.overflowX === 0,
+      JSON.stringify({ resonatorIn, ratiosShown, ratiosPicked, ratiosAfter }),
+    )
+    await click(app, EDITOR_BUTTON('Clear'))
+    await until(async () => (await mix()).inserts.fm[0] === null)
     await app.key('Escape', 'press')
     const editorClosed = await waitFor(app, `${EDITOR} === null`)
     check('Esc closes the slot editor', editorClosed, JSON.stringify({ editorClosed }))
@@ -431,16 +608,26 @@ export async function driveMixerOff(app, client) {
         }
       })()`,
     )
+    // An EQ in the chip's slot: the popover with the most knobs (#174).
+    await client.request('mix', {
+      action: 'set',
+      inserts: { subtractive: [{ slot: 0, type: 'eq' }] },
+    })
+    await waitFor(
+      app,
+      `${EFFECTS}?.querySelector('.slot-chip[data-slot="0"]')?.dataset.empty !== 'true'`,
+    )
     await click(app, `${EFFECTS}?.querySelector('.slot-chip[data-slot="0"]')`)
     const popover = await waitFor(
       app,
       `(() => {
         const editor = document.querySelector('.engine-panel .insert-editor[data-floating]')
-        if (!editor) return null
+        if (!editor || !editor.querySelector('.insert-knobs')) return null
         const area = document.querySelector('.panel-area').getBoundingClientRect()
         const box = editor.getBoundingClientRect()
         return {
-          inside: box.top >= area.top && box.bottom <= area.bottom + 1 && box.right <= area.right + 1,
+          inside: box.top >= area.top && box.bottom <= area.bottom + 1 && box.left >= area.left - 1 && box.right <= area.right + 1,
+          knobs: editor.querySelectorAll('.insert-knobs [data-param]').length,
           focus: document.activeElement === document.body || document.activeElement === ${EFFECTS}?.querySelector('.slot-chip[data-slot="0"]'),
         }
       })()`,
@@ -453,11 +640,12 @@ export async function driveMixerOff(app, client) {
     await click(app, `${EFFECTS}?.querySelector('.effects-mixer')`)
     const reopened = await waitFor(app, `${MIXER} !== null`)
     check(
-      "the engine panel's effects row shows four chips and the sends; a chip opens a popover inside the panel without taking focus, Esc closes it; its Mixer button opens the mixer",
+      "the engine panel's effects row shows four chips and the sends; a chip holding an EQ opens a popover inside the panel, all seven knobs, without taking focus, Esc closes it; its Mixer button opens the mixer",
       row?.chips === 4 &&
         /Reverb \d+% · Delay \d+%/.test(row.sends ?? '') &&
         row.rail === 'Subtractive' &&
         popover?.inside &&
+        popover.knobs === 7 &&
         popover.focus &&
         popoverClosed &&
         reopened,
@@ -491,6 +679,7 @@ export async function driveMixerOff(app, client) {
           { slot: 0, clear: true },
           { slot: 1, clear: true },
         ],
+        subtractive: [{ slot: 0, clear: true }],
       },
     })
     for (const assignment of (await mod()).assignments) {

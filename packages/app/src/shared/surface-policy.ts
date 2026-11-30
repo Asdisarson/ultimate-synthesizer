@@ -1,6 +1,6 @@
 // Type-only imports, like ipc-contract.ts: the surface page bundles this module too.
 import type { EngineResult, RackState } from '@usyn/sc-core'
-import type { EngineCommand } from '@usyn/sc-core/engines'
+import type { EngineCommand, MixParams, MixSet } from '@usyn/sc-core/engines'
 import type { AppUiState, IpcChannel, IpcEvent, UiSnapshot } from './ipc-contract'
 
 /**
@@ -50,6 +50,7 @@ const CHANNEL_ROLES = {
   'sc:clockFollow': 'refused',
   'sc:setArp': 'surface',
   'sc:perform': 'surface',
+  // Per part: MIX_PART_ROLES (delta listen stays on the Mac, #174).
   'sc:mix': 'surface',
   'sc:mod': 'surface',
   'sc:tapClock': 'surface',
@@ -104,6 +105,19 @@ const PRESET_ACTION_ROLES = {
   delete: 'mac',
 } as const satisfies Record<PresetAction, SurfaceRole>
 
+/**
+ * Each part of a mix set (#95). Delta listen (#174) is a listening aid, never
+ * stored and not a parameter: the Mac's, like the scope.
+ */
+const MIX_PART_ROLES = {
+  strips: 'surface',
+  inserts: 'surface',
+  moves: 'surface',
+  returns: 'surface',
+  master: 'surface',
+  delta: 'mac',
+} as const satisfies Record<Exclude<keyof MixSet, 'action'>, SurfaceRole>
+
 const EVENT_ROLES = {
   post: 'refused',
   status: 'surface',
@@ -144,6 +158,16 @@ export function surfaceEngineRole(cmd: EngineCommand): SurfaceRole {
   const role = roleIn(ENGINE_OP_ROLES, cmd.op)
   if (role !== 'surface' || cmd.op !== 'presets') return role
   return roleIn(PRESET_ACTION_ROLES, cmd.action)
+}
+
+/**
+ * The first part of a mix request a surface may not set, or null. Read from
+ * the parsed request: a set naming any such part is refused whole.
+ */
+export function refusedMixPart(request: MixParams): string | null {
+  if (request.action === 'get') return null
+  const parts = Object.keys(request).filter((part) => part !== 'action')
+  return parts.find((part) => roleIn(MIX_PART_ROLES, part) !== 'surface') ?? null
 }
 
 /** The event kinds a surface hears (`SURFACE_KINDS`); `ControlServer`'s `BROADCAST_KINDS` is the MCP's and separate. */

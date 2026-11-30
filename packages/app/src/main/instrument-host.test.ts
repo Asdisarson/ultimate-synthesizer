@@ -1912,6 +1912,24 @@ describe('InstrumentHost mix and mod (#95)', () => {
     vi.useRealTimers()
   })
 
+  it('delta listen is part of the mix: turning it on or off sends a mix event (#174)', async () => {
+    const boot = controlledBoot()
+    const host = new InstrumentHost({ createSession: boot.createSession })
+    const booted = host.boot()
+    await boot.attached
+    boot.succeed()
+    await booted
+    host.mix({ action: 'set', inserts: { fm: [{ slot: 0, type: 'drive' }] } })
+    const events = recordEvents(host)
+    const on = host.mix({ action: 'set', delta: { engine: 'fm', slot: 0 } })
+    expect(on.delta).toEqual({ engine: 'fm', slot: 0 })
+    expect(mixEvents(events).map((mix) => mix.delta)).toEqual([{ engine: 'fm', slot: 0 }])
+    host.mix({ action: 'set', delta: null })
+    expect(mixEvents(events).map((mix) => mix.delta)).toEqual([{ engine: 'fm', slot: 0 }, null])
+    expect(host.getState().mix.delta).toBeNull()
+    await host.dispose()
+  })
+
   it('a bad mix set throws and changes nothing', async () => {
     const host = new InstrumentHost({ createSession: hangingBoot().createSession })
     const events = recordEvents(host)

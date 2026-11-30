@@ -20,6 +20,7 @@ export {
 } from './effects-block.js'
 export {
   applyInsertPatch,
+  type DeltaTarget,
   defaultInsertParams,
   INSERT_TYPES,
   type Insert,
@@ -31,6 +32,9 @@ export {
   insertPatchSchema,
   insertValue,
   isPick,
+  RESONATOR_RATIO_SETS,
+  RESONATOR_RATIOS,
+  type ResonatorRatios,
   SHAPER_CURVES,
 } from './inserts.js'
 export {

@@ -11,7 +11,7 @@ import { INSERT_SLOTS } from '../../server/layout.js'
 import { ENGINE_IDS, type EngineId } from '../catalog.js'
 import { engineIdSchema } from '../commands.js'
 import { type Division, isDivision } from '../perform/divisions.js'
-import { INSERT_TYPES, type Insert, insertPatchSchema } from './inserts.js'
+import { type DeltaTarget, INSERT_TYPES, type Insert, insertPatchSchema } from './inserts.js'
 import {
   DEFAULT_MASTER_SECTION,
   MASTER_RANGES,
@@ -47,6 +47,8 @@ export interface MixState {
   readonly inserts: Readonly<Record<EngineId, readonly (Insert | null)[]>>
   readonly returns: Returns
   readonly master: MasterSection
+  /** The insert delta listen plays (#174), or null. Never stored: it is gone after a restart. */
+  readonly delta: DeltaTarget | null
 }
 
 /** The mix with nothing set: every strip at unity, every slot empty, the default returns, a flat master. */
@@ -58,10 +60,19 @@ export function defaultMixState(): MixState {
     ) as Record<EngineId, (Insert | null)[]>,
     returns: DEFAULT_RETURNS,
     master: DEFAULT_MASTER_SECTION,
+    delta: null,
   }
 }
 
 const division = z.custom<Division>(isDivision, 'not a division')
+
+const slotIndex = z
+  .int()
+  .min(0)
+  .max(INSERT_SLOTS - 1)
+
+/** One insert by its strip and slot: delta listen's (#174). */
+const deltaTargetSchema = z.strictObject({ engine: engineIdSchema, slot: slotIndex })
 
 const stripStateSchema = z.object({
   levelDb: z.number(),
@@ -105,6 +116,7 @@ export const mixStateSchema: z.ZodType<MixState> = z.object({
     }),
   }),
   master: masterStateSchema,
+  delta: deltaTargetSchema.nullable(),
 })
 
 /** The modulation state as the wire carries it (the app's `mod` answer, the app state's `mod`). */
@@ -128,11 +140,6 @@ export const modStateSchema: z.ZodType<ModulationState> = z.object({
 
 const hasKeys = (value: object | undefined): boolean =>
   value !== undefined && Object.keys(value).length > 0
-
-const slotIndex = z
-  .int()
-  .min(0)
-  .max(INSERT_SLOTS - 1)
 
 /**
  * One insert slot's change: `clear: true` empties it, else a new type (at its
@@ -185,6 +192,8 @@ export const mixSetSchema = z
       })
       .exactOptional(),
     master: masterPatchSchema.exactOptional(),
+    /** Delta listen on one insert, or off (#174): applied last, after the moves. */
+    delta: deltaTargetSchema.nullable().exactOptional(),
   })
   .refine(
     (set) =>
@@ -193,16 +202,17 @@ export const mixSetSchema = z
       Object.values(set.moves ?? {}).some((moves) => moves.length > 0) ||
       hasKeys(set.returns?.reverb) ||
       hasKeys(set.returns?.delay) ||
-      hasKeys(set.master),
-    'a mix set must change something: a strip, an insert slot, a move, a return or the master section',
+      hasKeys(set.master) ||
+      set.delta !== undefined,
+    'a mix set must change something: a strip, an insert slot, a move, a return, the master section or delta listen',
   )
 export type MixSet = z.infer<typeof mixSetSchema>
 
 /**
  * The `mix` method (#95): `get` the mix, or `set` part of it — the strips
  * (level, pan, mute, solo, sends), the insert slots and their order, the
- * returns and the master section. A set is checked whole before anything
- * changes.
+ * returns, the master section and delta listen (#174). A set is checked
+ * whole before anything changes.
  */
 export const mixParamsSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('get') }),

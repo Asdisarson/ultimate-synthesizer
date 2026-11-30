@@ -2,10 +2,17 @@ import { describe, expect, it } from 'vitest'
 import { ENGINES, type EngineDef, getEngine, synthDefNames } from './catalog.js'
 import { ADDITIVE_BODY } from './defs/additive.js'
 import { FM_BODY } from './defs/fm.js'
+import { INSERT_BODIES } from './defs/inserts.js'
 import { SUBTRACTIVE_BODY } from './defs/subtractive.js'
 import { MAX_UNISON, unisonPositions, unisonStack } from './defs/unison.js'
 import { WAVETABLE_BODY } from './defs/wavetable.js'
-import { INSERT_TYPES, insertDefName, insertParamSpecs } from './mix/inserts.js'
+import {
+  INSERT_TYPES,
+  insertDefName,
+  insertParamSpecs,
+  RESONATOR_RATIO_SETS,
+  RESONATOR_RATIOS,
+} from './mix/inserts.js'
 import { LFO_SHAPES } from './mix/modulation.js'
 import {
   buildInstallCode,
@@ -349,27 +356,64 @@ describe('insert SynthDefs (#90)', () => {
     for (const def of defs) expect(def.code.startsWith(`SynthDef("${def.name}", {`)).toBe(true)
   })
 
-  it('each declares bus, bypass and its params as controls at their defaults', () => {
+  const headOf = (code: string) =>
+    code.slice(code.indexOf('|'), code.indexOf('|', code.indexOf('|') + 1) + 1)
+
+  it('each declares bus, bypass, delta and its params (mix among them) as controls at their defaults, each once', () => {
     for (const def of defs) {
-      const head = def.code.slice(
-        def.code.indexOf('|'),
-        def.code.indexOf('|', def.code.indexOf('|') + 1) + 1,
-      )
+      const head = headOf(def.code)
       expect(head).toContain('bus = 0')
       expect(head).toContain('bypass = 0')
+      expect(head).toContain('delta = 0')
       for (const spec of insertParamSpecs(def.type))
         expect(head).toContain(`${spec.id} = ${spec.default}`)
+      const names = head
+        .slice(1, -1)
+        .split(',')
+        .map((control) => control.split('=')[0]?.trim())
+      expect(new Set(names).size, def.name).toBe(names.length)
+      expect(
+        names.filter((name) => name === 'mix'),
+        def.name,
+      ).toHaveLength(1)
     }
   })
 
-  it('each replaces its engine bus with the processed signal, crossfaded against the dry by bypass', () => {
+  it('each replaces its engine bus: the wet blended by mix and faded by bypass, or with delta the wet minus the dry (#174)', () => {
     for (const def of defs) {
       expect(def.code).toContain('var dry = In.ar(bus, 2);')
       expect(def.code).toContain('var on = (1 - bypass).lag(0.02);')
-      expect(def.code).toContain('ReplaceOut.ar(bus, (dry * (1 - on)) + (wet * on));')
+      expect(def.code).toContain('var d = delta.lag(0.02);')
+      expect(def.code).toContain('var m = mix.lag(0.05);')
+      expect(def.code).toContain(
+        'ReplaceOut.ar(bus, (dry * (1 - d)) + ((wet - dry) * (on * ((m * (1 - d)) + d))));',
+      )
       expect(def.code).not.toContain('Out.ar(0')
       expect(def.code).not.toContain('OffsetOut')
     }
+  })
+
+  it('no body reads the wrapper’s controls: the mix, delta, bypass and bus are the wrapper’s alone (#174)', () => {
+    for (const type of INSERT_TYPES) {
+      expect(INSERT_BODIES[type], type).not.toMatch(/\b(mix|delta|bypass|bus)\b/)
+    }
+  })
+
+  it('the resonator: four stereo combs on the root times the picked set, their delays within the buffer, their corners clipped (#175)', () => {
+    const body = INSERT_BODIES.resonator
+    // One CombC per comb, collected: each takes the whole stereo dry, never a channel of it.
+    expect(body).toMatch(/\.collect \{ \|time\| CombC\.ar\(dry, 0\.03, time, decay\)/)
+    // The longest delay is one period of the lowest root at the lowest ratio (1): 25 ms.
+    const root = insertParamSpecs('resonator').find((spec) => spec.id === 'rootHz')
+    expect(1 / (root?.min ?? 0)).toBeLessThanOrEqual(0.03)
+    for (const word of RESONATOR_RATIOS)
+      expect(body).toContain(`[${RESONATOR_RATIO_SETS[word].join(', ')}]`)
+    expect(body).toContain('Select.kr(ratios, column)')
+    expect(body).not.toContain('ratios.lag')
+    expect(body).toContain('rootHz.lag(0.05)')
+    expect(body).toContain('.min(SampleRate.ir * 0.45)')
+    // The combs' shared 0 Hz peak is filtered out.
+    expect(body).toContain('HPF.ar(combs.sum, 20)')
   })
 
   it('install code builds every insert alongside the engines, each in its own try', () => {

@@ -634,11 +634,69 @@ describe('synth_mix (#95)', () => {
     const { isError, text } = await call('synth_mix', {
       action: 'set',
       strips: { fm: { levelDb: -6 } },
-      inserts: { fm: [{ slot: 0, type: 'drive', params: { mix: 1 } }] },
+      inserts: { fm: [{ slot: 0, type: 'drive', params: { rateHz: 1 } }] },
     })
     expect(isError).toBe(true)
-    expect(text).toMatch(/mix/)
+    expect(text).toMatch(/rateHz/)
     expect(rack.mixState()).toEqual(defaultMixState())
+  })
+})
+
+describe('synth_mix dry/wet and delta listen (#174)', () => {
+  it('the tool text gives every insert its mix and says what delta listen does', async () => {
+    const { tools } = await client.listTools()
+    const text = tools.find((t) => t.name === 'synth_mix')?.description ?? ''
+    expect(text).toMatch(/drive \(driveDb 0–36, toneHz 500–18000, outDb -24–6, mix 0–1\)/)
+    expect(text).toMatch(/delta/)
+    expect(text).toMatch(/never stored/)
+  })
+
+  it('a delta reaches the rack, which refuses it with SC off, whole', async () => {
+    rack.setInsert('fm', 0, { type: 'drive' })
+    const { isError, text } = await call('synth_mix', {
+      action: 'set',
+      strips: { fm: { levelDb: -6 } },
+      delta: { engine: 'fm', slot: 0 },
+    })
+    expect(isError).toBe(true)
+    expect(text).toMatch(/SuperCollider/)
+    expect(backend.mix).toHaveBeenCalledWith({
+      action: 'set',
+      strips: { fm: { levelDb: -6 } },
+      delta: { engine: 'fm', slot: 0 },
+    })
+    expect(rack.mixState().strips.fm.levelDb).toBe(0)
+    expect((await call('synth_mix', { action: 'set', delta: null })).isError).toBe(false)
+  })
+
+  it('refuses a delta on a slot past 3 before the backend sees it', async () => {
+    const { isError } = await call('synth_mix', { action: 'set', delta: { engine: 'fm', slot: 4 } })
+    expect(isError).toBe(true)
+    expect(backend.mix).not.toHaveBeenCalled()
+  })
+})
+
+describe('synth_mix resonator (#175)', () => {
+  it('the tool text gives the resonator its root, decay and ratio sets by index, and synth_mod names the sets a pick', async () => {
+    const { tools } = await client.listTools()
+    const mix = tools.find((t) => t.name === 'synth_mix')?.description ?? ''
+    expect(mix).toMatch(
+      /resonator \(rootHz 40–2000, decayMs 50–4000, ratios 0 harmonic \/ 1 octaves \/ 2 fifths \/ 3 minor \/ 4 major, outDb -24–6, mix 0–1\)/,
+    )
+    const mod = JSON.stringify(tools.find((t) => t.name === 'synth_mod')?.inputSchema ?? {})
+    expect(mod).toMatch(/resonator’s ratios/)
+  })
+
+  it('puts a resonator in a slot, its ratio set rounded to a whole index', async () => {
+    const { payload, isError } = await call('synth_mix', {
+      action: 'set',
+      inserts: { fm: [{ slot: 2, type: 'resonator', params: { rootHz: 110, ratios: 2.6 } }] },
+    })
+    expect(isError).toBe(false)
+    expect(payload.inserts.fm[2]).toMatchObject({
+      type: 'resonator',
+      params: { rootHz: 110, ratios: 3, decayMs: 1000, mix: 1 },
+    })
   })
 })
 

@@ -114,6 +114,22 @@ describe('MidiLearn (#93)', () => {
     expect(learn.state().learning).toEqual({ kind: 'insert', engine: 'fm', slot: 1, param: 'bias' })
   })
 
+  it('refuses the resonator’s ratio sets, a pick; its root learns as any insert knob (#175)', () => {
+    const { learn, inserts } = rack()
+    inserts.set('fm:1', 'resonator')
+    expect(() => learn.learn({ kind: 'insert', engine: 'fm', slot: 1, param: 'ratios' })).toThrow(
+      /not a knob/,
+    )
+    expect(learn.state().learning).toBeNull()
+    learn.learn({ kind: 'insert', engine: 'fm', slot: 1, param: 'rootHz' })
+    expect(learn.state().learning).toEqual({
+      kind: 'insert',
+      engine: 'fm',
+      slot: 1,
+      param: 'rootHz',
+    })
+  })
+
   it('a bound controller moves its knob along the param’s curve, after pickup', () => {
     const { learn, applied } = rack({ 'param:subtractive:cutoff': 2000 })
     learn.learn(cutoff)

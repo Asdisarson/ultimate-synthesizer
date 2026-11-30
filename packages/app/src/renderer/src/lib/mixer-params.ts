@@ -81,6 +81,7 @@ export const INSERT_LABELS: Readonly<Record<InsertType, string>> = {
   tape: 'Tape',
   gate: 'Gate',
   shaper: 'Waveshaper',
+  resonator: 'Resonator',
 }
 
 /** The chip's word: short enough for four in a row. */
@@ -95,17 +96,24 @@ export const INSERT_SHORT: Readonly<Record<InsertType, string>> = {
   tape: 'Tape',
   gate: 'Gate',
   shaper: 'Shaper',
+  resonator: 'Reson',
 }
 
 /** The waveshaper's curves as the editor words them, in sc-core's `SHAPER_CURVES` order. */
 export const SHAPER_CURVE_LABELS = ['Fold', 'Rectify', 'Tube', 'Chebyshev', 'Hard clip'] as const
+
+/** The resonator's ratio sets as the editor words them, in sc-core's `RESONATOR_RATIOS` order. */
+export const RESONATOR_RATIO_LABELS = ['Harmonic', 'Octaves', 'Fifths', 'Minor', 'Major'] as const
 
 const hz = (label: string): Info => ({ label, unit: 'Hz', curve: 'exp' })
 const db = (label: string): Info => ({ label, unit: 'dB' })
 const ms = (label: string): Info => ({ label, unit: 'ms', curve: 'exp' })
 const pct = (label: string): Info => ({ label, unit: '%' })
 
-/** Every insert param's label, unit and curve, by type and id (the ranges are sc-core's). */
+/** The params every type has from the shared wrapper (#174): one word for all of them. */
+export const WRAPPER_PARAM_INFO: Readonly<Record<string, Info>> = { mix: pct('Mix') }
+
+/** Every insert type's own params' label, unit and curve, by type and id (the ranges are sc-core's). */
 export const INSERT_PARAM_INFO: Readonly<Record<InsertType, Readonly<Record<string, Info>>>> = {
   drive: { driveDb: db('Drive'), toneHz: hz('Tone'), outDb: db('Output') },
   eq: {
@@ -128,20 +136,17 @@ export const INSERT_PARAM_INFO: Readonly<Record<InsertType, Readonly<Record<stri
     depthMs: { label: 'Depth', unit: 'ms' },
     delayMs: ms('Delay'),
     feedback: pct('Feedback'),
-    mix: pct('Mix'),
   },
   bitcrusher: {
     bits: { label: 'Bits', unit: '', kind: 'int' },
     rateHz: hz('Rate'),
-    mix: pct('Mix'),
   },
-  phaser: { rateHz: hz('Rate'), depth: pct('Depth'), feedback: pct('Feedback'), mix: pct('Mix') },
+  phaser: { rateHz: hz('Rate'), depth: pct('Depth'), feedback: pct('Feedback') },
   autofilter: {
     rateHz: hz('Rate'),
     depthOct: { label: 'Depth', unit: 'oct' },
     cutoffHz: hz('Cutoff'),
     resonance: pct('Resonance'),
-    mix: pct('Mix'),
   },
   tape: { driveDb: db('Drive'), warmthHz: hz('Warmth'), wow: pct('Wow'), outDb: db('Output') },
   gate: {
@@ -157,12 +162,19 @@ export const INSERT_PARAM_INFO: Readonly<Record<InsertType, Readonly<Record<stri
     toneHz: hz('Tone'),
     outDb: db('Output'),
   },
+  resonator: {
+    rootHz: hz('Root'),
+    decayMs: ms('Decay'),
+    ratios: { label: 'Ratios', unit: '', kind: 'choice', choices: RESONATOR_RATIO_LABELS },
+    outDb: db('Output'),
+  },
 }
 
 /** An insert's params as knobs, in the spec's order. */
 export function insertParams(type: InsertType): readonly MixerParam[] {
   return insertParamSpecs(type).map((spec) => {
-    const info = INSERT_PARAM_INFO[type][spec.id] ?? { label: spec.id, unit: '' as const }
+    const info = INSERT_PARAM_INFO[type][spec.id] ??
+      WRAPPER_PARAM_INFO[spec.id] ?? { label: spec.id, unit: '' as const }
     return def(
       spec.id,
       info.label,

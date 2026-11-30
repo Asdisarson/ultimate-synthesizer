@@ -602,6 +602,20 @@ describe('the mix and mod events (#95)', () => {
     expect(applyEvent(withMod, { kind: 'mix', mix: APP.mix, seq: 3 })).toBe(withMod)
   })
 
+  it('a mix event that changes only delta listen lands, and the strips keep their objects (#174)', () => {
+    const state = applyEvent(INITIAL_INSTRUMENT_STATE, {
+      kind: 'mix',
+      mix: defaultMixState(),
+      seq: 1,
+    })
+    const listening = { ...defaultMixState(), delta: { engine: 'fm', slot: 2 } } as const
+    const on = applyEvent(state, { kind: 'mix', mix: listening, seq: 2 })
+    expect(selectApp(on).mix.delta).toEqual({ engine: 'fm', slot: 2 })
+    expect(selectApp(on).mix.strips).toBe(selectApp(state).mix.strips)
+    const off = applyEvent(on, { kind: 'mix', mix: defaultMixState(), seq: 3 })
+    expect(selectApp(off).mix.delta).toBeNull()
+  })
+
   it('start from the defaults before the snapshot', () => {
     expect(selectApp(INITIAL_INSTRUMENT_STATE).mix).toEqual(defaultMixState())
     expect(selectApp(INITIAL_INSTRUMENT_STATE).mod).toEqual(DEFAULT_MODULATION)
