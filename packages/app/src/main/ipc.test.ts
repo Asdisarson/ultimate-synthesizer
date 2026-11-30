@@ -31,6 +31,7 @@ class FakeHost extends TypedEmitter<{ event: (event: IpcEvent) => void }> {
   eval = vi.fn(async () => ({}) as never)
   stopAll = vi.fn(async () => {})
   setVolume = vi.fn()
+  setMasterMono = vi.fn()
   record = vi.fn(async () => ({}) as never)
   getState = vi.fn(() => ({}) as never)
   postLog = vi.fn(() => [])

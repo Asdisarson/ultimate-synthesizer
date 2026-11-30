@@ -24,6 +24,7 @@ import {
   delayParam,
   MASTER_COMP_FIELDS,
   MASTER_EQ_FIELDS,
+  MASTER_OUT_FIELDS,
   masterParam,
   REVERB_LABELS,
   reverbParam,
@@ -32,7 +33,8 @@ import {
 import { assignmentOn } from '../../lib/mixer-view.js'
 import { isSurface } from '../../lib/surface-mode.js'
 import { mixActions, useInstrument } from '../../state/app-stores.js'
-import { selectMix, selectModulation } from '../../state/instrument.js'
+import { selectApp, selectMix, selectModulation } from '../../state/instrument.js'
+import { usyn } from '../../usyn-client.js'
 import { EngineGlyph } from '../icons.js'
 import { InsertEditor } from './InsertEditor.js'
 import { LevelFader } from './LevelFader.js'
@@ -353,6 +355,41 @@ function DelayRow({ mix }: { mix: MixState }) {
   )
 }
 
+/**
+ * The mono check (#188): hear the mix in mono, to check it survives a mono
+ * speaker. A listening aid of the Mac's: main's state lights it, it is never
+ * stored, and a recording starting switches it off: then the button wears a
+ * mark and its title says why, until it is switched again (the post window
+ * has the line too). The note takes no room of its own: the row has none.
+ * Needs SC running.
+ */
+function MonoCheck() {
+  const booted = useInstrument((state) => selectApp(state).booted)
+  const mono = useInstrument((state) => selectApp(state).masterMono)
+  const note = useInstrument((state) => selectApp(state).masterMonoNote)
+  return (
+    <button
+      type="button"
+      className="button mixer-button"
+      data-tone="solo"
+      data-master="mono"
+      data-note={note ? '' : undefined}
+      aria-pressed={mono}
+      disabled={!booted}
+      title={
+        note ?? 'Mono check: hear the mix in mono. Never saved, and a recording switches it off.'
+      }
+      onClick={() => {
+        usyn.setMasterMono(!mono).catch((err: unknown) => {
+          console.error(`[usyn] could not switch the mono check: ${String(err)}`)
+        })
+      }}
+    >
+      Mono
+    </button>
+  )
+}
+
 function MasterRow({ mix }: { mix: MixState }) {
   const { master } = mix
   return (
@@ -380,6 +417,15 @@ function MasterRow({ mix }: { mix: MixState }) {
             edit={{ kind: 'master', field }}
           />
         ))}
+        {MASTER_OUT_FIELDS.map((field) => (
+          <MixerKnob
+            key={field}
+            param={masterParam(field, master[field])}
+            value={master[field]}
+            edit={{ kind: 'master', field }}
+          />
+        ))}
+        {!isSurface() && <MonoCheck />}
       </span>
       {!isSurface() && <LoudnessReadout />}
     </div>

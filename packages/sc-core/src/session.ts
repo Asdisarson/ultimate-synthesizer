@@ -177,8 +177,13 @@ export interface RecordOptions {
   readonly onStarted?: () => void
 }
 
+/** Why the mono check changed (#188): the user switched it, or a recording starting switched it off. */
+export type MonoReason = 'user' | 'recording'
+
 export interface ScSessionEvents {
   state: (state: SessionState, detail?: string) => void
+  /** The mono check went on or off (#188). */
+  masterMono: (on: boolean, reason: MonoReason) => void
   post: (line: string) => void
   status: (status: ServerStatus) => void
   meter: (meter: MeterFrame) => void
@@ -300,6 +305,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
   #scsynthAdoptedMs = 0
   /** The check of the last /usyn/scsynthpid, in flight; reaping awaits it, so it can't miss its pid. */
   #scsynthReport: Promise<void> = Promise.resolve()
+  #masterMono = false
   #desiredVolumeDb = 0
   /** The master section's settings (#89): kept for this session's life, restored on every tree. */
   #masterSection: MasterSection = DEFAULT_MASTER_SECTION
@@ -531,6 +537,25 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     await this.#treeRebuilt(era, timeoutMs)
   }
 
+  /** Whether the mono check is on (#188). Never stored: a new session starts with it off. */
+  get masterMono(): boolean {
+    return this.#masterMono
+  }
+
+  /**
+   * The mono check (#188): hear the mix with its side taken out. A listening
+   * aid: it is not in the master section, and `record` switches it off, so no
+   * recording is ever mono because of it. Emits `masterMono` on a change.
+   */
+  setMasterMono(on: boolean, reason: MonoReason = 'user'): void {
+    if (this.#masterMono === on) return
+    this.#masterMono = on
+    if (this.#server && this.#masterNodeId !== null) {
+      this.#server.nSet(this.#masterNodeId, { mono: on ? 1 : 0 })
+    }
+    this.emit('masterMono', on, reason)
+  }
+
   setMasterVolume(db: number): void {
     const clamped = Math.max(-90, Math.min(6, db))
     this.#desiredVolumeDb = clamped
@@ -638,6 +663,8 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
   /** Record the master output to WAV and analyze it — how a caller "hears" the result. */
   async record(opts: RecordOptions): Promise<RecordingResult> {
     this.#assertReady()
+    // What is recorded is the mix, never the mono check of it (#188).
+    this.setMasterMono(false, 'recording')
     const seconds = Math.max(0.1, Math.min(60, opts.seconds))
     const safeName = (opts.name ?? `rec-${Date.now()}`).replace(/[^\w.-]/g, '_')
     const path = join(this.recordingsDir, safeName.endsWith('.wav') ? safeName : `${safeName}.wav`)
@@ -1187,6 +1214,8 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     if (this.#desiredVolumeDb !== 0) {
       this.#server?.nSet(nodeId, { volumeDb: this.#desiredVolumeDb })
     }
+    // A rebuilt master starts with the mono check off: put it back if it is on.
+    if (this.#masterMono) this.#server?.nSet(nodeId, { mono: 1 })
     // The new master node starts transparent: restore the section unless it is.
     if (!isDefaultMasterSection(this.#masterSection)) {
       this.#server?.nSet(nodeId, { ...this.#masterSection })

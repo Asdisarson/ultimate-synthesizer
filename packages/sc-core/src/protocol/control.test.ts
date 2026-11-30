@@ -16,6 +16,8 @@ const APP_STATE = {
   sessionState: 'off',
   booted: false,
   masterVolumeDb: 0,
+  masterMono: false,
+  masterMonoNote: null,
   lastEval: null,
   activeEngine: 'fm',
   perform: { engine: 'fm', performance: DEFAULT_PERFORMANCE, transpose: 0 },

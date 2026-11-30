@@ -21,6 +21,8 @@ describe('master section state (#89)', () => {
       compAttackMs: 10,
       compReleaseMs: 100,
       compMakeupDb: 0,
+      // The mix as wide as it is (#188).
+      width: 1,
     })
     expect(isDefaultMasterSection(DEFAULT_MASTER_SECTION)).toBe(true)
   })

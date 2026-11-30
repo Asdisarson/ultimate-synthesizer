@@ -433,11 +433,12 @@ s.doWhenBooted({
     // (one gain, from the louder channel), then the volume and the limiter. The
     // meter reads after all of it: what is heard and recorded. Every setting
     // starts transparent (flat EQ, ratio 1); Node sends the rest on each tree.
-    SynthDef("usyn-master", { |volumeDb = 0, ${masterControls}|
+    SynthDef("usyn-master", { |volumeDb = 0, mono = 0, ${masterControls}|
       var sig = In.ar(0, numOut).asArray;
       // A corner never nears Nyquist, whatever rate the device runs at.
       var maxHz = SampleRate.ir * 0.45;
       var loudBlock, loudWeight, loudPower, loudMean, loudOver;
+      var mid, side;
       sig = BLowShelf.ar(sig, lowHz.lag(0.05).min(maxHz), 1, lowDb.lag(0.05));
       sig = BPeakEQ.ar(sig, midHz.lag(0.05).min(maxHz), 1, midDb.lag(0.05));
       sig = BHiShelf.ar(sig, highHz.lag(0.05).min(maxHz), 1, highDb.lag(0.05));
@@ -445,6 +446,15 @@ s.doWhenBooted({
         compRatio.lag(0.05).reciprocal, compAttackMs * 0.001, compReleaseMs * 0.001)
         * compMakeupDb.lag(0.05).dbamp;
       sig = sig * volumeDb.dbamp;
+      // Width (#188): the side signal scaled, 0 to 2, on the first two
+      // channels. The mono check takes the side out whatever the width: a
+      // listening aid the session switches, never a stored setting. Before
+      // the limiter, so the ceiling holds at any width.
+      if(sig.size >= 2) {
+        mid = (sig[0] + sig[1]) * 0.5;
+        side = (sig[0] - sig[1]) * 0.5 * width.lag(0.05) * (1 - mono.lag(0.02));
+        sig = [mid + side, mid - side] ++ sig.copyToEnd(2);
+      };
       // Speaker/ear protection. Ceiling 0.99 sits below the analyzer's clip
       // threshold, so master-path recordings never report clipped — by design.
       // The tap before it (#183): a peak over the ceiling is the limiter working.

@@ -331,14 +331,30 @@ export async function driveMixerOff(app, client) {
         title: readout?.title ?? null,
         knobs: knobs?.querySelectorAll('.knob').length ?? 0,
         knobsCut: knobs ? knobs.scrollWidth - knobs.clientWidth : null,
+        // Width and the mono check (#188): the last knob, and a button that needs SC.
+        lastKnob: [...(knobs?.querySelectorAll('[data-param]') ?? [])].at(-1)?.dataset.param ?? null,
+        mono: (() => {
+          const button = knobs?.querySelector('[data-master="mono"]')
+          return button ? { pressed: button.getAttribute('aria-pressed'), disabled: button.disabled } : null
+        })(),
+        note: knobs?.querySelector('[data-master="mono"]')?.hasAttribute('data-note') ?? null,
+        // No knob's label or value is cut by its narrow cell.
+        cutLabels: [...(knobs?.querySelectorAll('[data-param] *') ?? [])]
+          .filter((el) => el.children.length === 0 && el.scrollWidth > el.clientWidth + 1)
+          .map((el) => el.textContent),
       }
     })()`)
     check(
-      'the Master row shows the loudness readout: M and S as dashes with SC off, in LUFS, its title saying what they are; the row keeps its eleven knobs in view',
+      'the Master row shows the loudness readout (M and S as dashes with SC off, in LUFS, its title saying what they are), Width as its twelfth knob and the Mono check, off and disabled with SC off, no note; every knob in view',
       JSON.stringify(loudness?.figures) === JSON.stringify(['M–', 'S–']) &&
         loudness.unit === 'LUFS' &&
         /400 ms/.test(loudness.title) &&
-        loudness.knobs === 11 &&
+        loudness.knobs === 12 &&
+        loudness.lastKnob === 'width' &&
+        loudness.mono?.pressed === 'false' &&
+        loudness.mono.disabled === true &&
+        loudness.note === false &&
+        loudness.cutLabels.length === 0 &&
         loudness.knobsCut <= 0,
       JSON.stringify(loudness),
     )

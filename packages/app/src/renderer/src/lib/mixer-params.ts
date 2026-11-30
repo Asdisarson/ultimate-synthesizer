@@ -289,6 +289,7 @@ const MASTER_INFO: Readonly<Record<keyof MasterSection, Info>> = {
   compAttackMs: ms('Attack'),
   compReleaseMs: ms('Release'),
   compMakeupDb: db('Makeup'),
+  width: pct('Width'),
 }
 
 /** The EQ's fields, then the compressor's, in the section's order. */
@@ -300,6 +301,9 @@ export const MASTER_COMP_FIELDS = [
   'compReleaseMs',
   'compMakeupDb',
 ] as const
+
+/** The master's own output controls, after the EQ and the compressor (#188). */
+export const MASTER_OUT_FIELDS = ['width'] as const
 
 export function masterParam(field: keyof MasterSection, fallback: number): MixerParam {
   const [min, max] = MASTER_RANGES[field]

@@ -62,6 +62,8 @@ const APP: AppUiState = {
   sessionState: 'ready',
   booted: true,
   masterVolumeDb: 0,
+  masterMono: false,
+  masterMonoNote: null,
   lastEval: null,
   activeEngine: 'subtractive',
   perform: { engine: 'subtractive', performance: DEFAULT_PERFORMANCE, transpose: 0 },

@@ -63,6 +63,9 @@ interface InstrumentHostEvents {
   event: (event: IpcEvent) => void
 }
 
+/** What the window and the post window say when a recording switches the mono check off (#188). */
+export const MONO_OFF_NOTE = 'Mono check off: a recording started.'
+
 /**
  * The slice of ScSession the host drives — the seam tests inject a fake
  * through. It is also the engine rack's port: notes and knobs go straight to
@@ -78,6 +81,9 @@ export interface HostSession extends RackPort {
   eval(code: string, timeoutMs?: number): Promise<EvalResult>
   stopAll(): Promise<void>
   setMasterVolume(db: number): void
+  /** The mono check (#188); optional so a session double need not have one. */
+  readonly masterMono?: boolean
+  setMasterMono?(on: boolean): void
   setMasterSection(patch: MasterPatch): MasterSection
   record(opts: RecordOptions): Promise<RecordingResult>
   dispose(): Promise<void>
@@ -236,6 +242,8 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   #attempt: BootAttempt | null = null
   #postBuffer = new PostBuffer()
   #masterVolumeDb = 0
+  /** Why the mono check last went off by itself; null once it is switched again or a new session starts (#188). */
+  #masterMonoNote: string | null = null
   #lastEval: string | null = null
   #disposed = false
   readonly #rack: EngineRack
@@ -435,6 +443,9 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
       sessionState: state,
       booted: state === 'ready',
       masterVolumeDb: this.#masterVolumeDb,
+      masterMono: this.#session?.masterMono ?? false,
+      // The note is the running session's: none without one.
+      masterMonoNote: this.#session ? this.#masterMonoNote : null,
       lastEval: this.#lastEval,
       activeEngine: this.#rack.activeEngine,
       perform: this.perform(),
@@ -607,6 +618,22 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
    */
   setMasterSection(patch: MasterPatch): MasterSection {
     return this.#mixRequest(() => this.#rack.setMasterSection(patch))
+  }
+
+  /**
+   * The mono check (#188): hear the mix in mono. A listening aid of the
+   * running SC, never stored: a new boot starts with it off, and a recording
+   * or capture starting switches it off (the note says so until it is
+   * switched again). Throws with SC off.
+   */
+  setMasterMono(on: boolean): void {
+    const session = this.#session
+    if (session?.state !== 'ready' || !session.setMasterMono) {
+      throw new Error('the mono check needs SuperCollider running')
+    }
+    this.#masterMonoNote = null
+    session.setMasterMono(on)
+    this.#emitState()
   }
 
   setVolume(db: number): void {
@@ -1054,6 +1081,16 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     // starts at 0 dB, and applies this once its master node exists.
     session.setMasterVolume(this.#masterVolumeDb)
     session.on('post', (line) => this.#post(line))
+    // A new session starts with the mono check off, and with no note about the last one's.
+    this.#masterMonoNote = null
+    session.on('masterMono', (on, reason) => {
+      // A recording is the mix, never the mono check of it: say why it went off,
+      // on the button and in the post window.
+      const byRecording = !on && reason === 'recording'
+      this.#masterMonoNote = byRecording ? MONO_OFF_NOTE : null
+      if (byRecording) this.#post(`[usyn] ${MONO_OFF_NOTE}`)
+      this.#emitState()
+    })
     session.on('status', (status) => this.emit('event', { kind: 'status', status }))
     session.on('meter', (meter) => this.emit('event', { kind: 'meter', meter }))
     session.on('audioDevice', (event) => this.#onAudioDevice(session, event))

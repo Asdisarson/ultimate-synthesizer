@@ -286,4 +286,8 @@ describe('surface policy: snapshot', () => {
       deviceNotice: null,
     })
   })
+
+  it('the mono check is the Mac’s: a surface may not call it (#188)', () => {
+    expect(surfaceChannelRole('sc:masterMono')).toBe('mac')
+  })
 })

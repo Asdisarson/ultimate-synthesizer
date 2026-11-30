@@ -78,6 +78,8 @@ export const INITIAL_INSTRUMENT_STATE: InstrumentState = {
     sessionState: 'off',
     booted: false,
     masterVolumeDb: 0,
+    masterMono: false,
+    masterMonoNote: null,
     lastEval: null,
     activeEngine: 'subtractive',
     perform: { engine: 'subtractive', performance: DEFAULT_PERFORMANCE, transpose: 0 },

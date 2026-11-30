@@ -459,7 +459,8 @@
 }
 
 .mixer-master-knobs {
-  --knob-cell: 62px;
+  /* Twelve knobs, the mono check and the loudness readout in one row at 1280 px (#188). */
+  --knob-cell: 50px;
   display: flex;
   align-items: center;
   gap: 2px;
@@ -467,7 +468,7 @@
   overflow: hidden;
 }
 
-/* Eleven knobs in one row: the label sits over the value. */
+/* Twelve knobs in one row: the label sits over the value. */
 .mixer-master .param {
   grid-template-columns: auto;
 }
@@ -728,4 +729,13 @@
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
+}
+
+/* ---------- The mono check's note (#188) ---------- */
+
+/* A recording switched it off: the button is marked until it is switched
+   again (its title says why). No text of its own: the Master row has no room. */
+.mixer-button[data-master="mono"][data-note] {
+  border-color: var(--warn);
+  color: var(--warn);
 }

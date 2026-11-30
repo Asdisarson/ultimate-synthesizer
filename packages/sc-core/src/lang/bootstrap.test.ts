@@ -249,6 +249,20 @@ describe('buildBootstrap', () => {
     expect((1 - k2 / q2 + k2 * k2) / c0).toBeCloseTo(0.99007225036621, 9)
   })
 
+  it('the master’s width scales the side of the first two channels, and the mono check takes it out, before the limiter (#188)', () => {
+    const def = defOf(code, 'usyn-master')
+    // `width` comes with the master section's controls; `mono` is the session's, not the section's.
+    expect(def).toMatch(/\|volumeDb = 0, mono = 0, .*width = 1\|/)
+    expect(def).toContain(
+      'side = (sig[0] - sig[1]) * 0.5 * width.lag(0.05) * (1 - mono.lag(0.02));',
+    )
+    expect(def).toContain('sig = [mid + side, mid - side] ++ sig.copyToEnd(2);')
+    // A mono boot has no side: the block is skipped.
+    expect(def).toContain('if(sig.size >= 2) {')
+    expect(def.indexOf('width.lag(0.05)')).toBeGreaterThan(def.indexOf('volumeDb.dbamp'))
+    expect(def.indexOf('width.lag(0.05)')).toBeLessThan(def.indexOf('Limiter.ar('))
+  })
+
   it('the master section runs EQ, compressor, volume, limiter, then meters and replaces bus 0 (#89)', () => {
     const def = defOf(code, 'usyn-master')
     const order = [

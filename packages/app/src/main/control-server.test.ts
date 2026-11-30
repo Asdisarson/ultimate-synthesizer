@@ -27,6 +27,8 @@ class FakeHost extends TypedEmitter<{ event: (event: IpcEvent) => void }> implem
     sessionState: 'ready',
     booted: true,
     masterVolumeDb: 0,
+    masterMono: false,
+    masterMonoNote: null,
     lastEval: null,
     activeEngine: 'subtractive',
     perform: { engine: 'subtractive', performance: DEFAULT_PERFORMANCE, transpose: 0 },

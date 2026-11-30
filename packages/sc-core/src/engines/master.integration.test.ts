@@ -1,7 +1,8 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { decodeWav } from '../audio/wav.js'
 import type { MeterFrame } from '../server/sc-server.js'
 import { ScSession } from '../session.js'
 import { ENGINE_IDS } from './catalog.js'
@@ -248,6 +249,71 @@ describe('the master section shapes everything heard and recorded (#89, real Sup
     for (const take of [loud, soft]) {
       expect(Math.abs(take.momentary - take.expected), what).toBeLessThan(0.1)
       expect(Math.abs(take.shortTerm - take.expected), what).toBeLessThan(0.1)
+    }
+  })
+
+  it('width and the mono check (#188): width 0 and mono each give equal channels; a recording started with mono on is stereo, and mono is off after it', async () => {
+    // A stereo source: a phaser on the voice's strip, its sides half a cycle apart.
+    rack.setInsert('subtractive', 0, { type: 'phaser', params: { rateHz: 10, depth: 1 } })
+    const sideOf = async (name: string) => {
+      const { path } = await session.record({
+        seconds: 1,
+        name,
+        onStarted: () => rack.noteOn(A3, 40, name),
+      })
+      rack.noteOff(A3, name)
+      await voicesUntil((voices) => voices.every((voice) => voice.source !== name))
+      const bytes = await readFile(path)
+      const wav = decodeWav(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength))
+      let sum = 0
+      for (let i = 0; i < wav.frames; i++) {
+        const side = (wav.samples[i * wav.channels] ?? 0) - (wav.samples[i * wav.channels + 1] ?? 0)
+        sum += side * side
+      }
+      const rms = Math.sqrt(sum / Math.max(1, wav.frames))
+      return rms <= 0 ? Number.NEGATIVE_INFINITY : 20 * Math.log10(rms)
+    }
+    try {
+      const stereo = await sideOf('width-1')
+      session.setMasterSection({ width: 0 })
+      const narrow = await sideOf('width-0')
+      session.setMasterSection({ width: 2 })
+      const wide = await sideOf('width-2')
+      session.setMasterSection({ width: 1 })
+
+      // The mono check, switched while nothing records: heard on the meter (L and R equal).
+      const reasons: string[] = []
+      const onMono = (on: boolean, reason: string) => reasons.push(`${on ? 'on' : 'off'}:${reason}`)
+      session.on('masterMono', onMono)
+      session.setMasterMono(true)
+      expect(session.masterMono).toBe(true)
+      const frames: MeterFrame[] = []
+      const onMeter = (frame: MeterFrame) => frames.push(frame)
+      session.on('meter', onMeter)
+      rack.noteOn(A3, 40, 'mono-meter')
+      await new Promise((resolve) => setTimeout(resolve, 600))
+      session.off('meter', onMeter)
+      rack.noteOff(A3, 'mono-meter')
+      await voicesUntil((voices) => voices.every((voice) => voice.source !== 'mono-meter'))
+      const last = frames[frames.length - 1]
+      const [left, right] = last?.rms ?? []
+
+      // A recording started with mono on: mono goes off first, and the take is stereo.
+      const recorded = await sideOf('mono-recorded')
+      session.off('masterMono', onMono)
+      const what = `side: width 1 ${stereo.toFixed(1)} dB, width 0 ${narrow.toFixed(1)} dB, width 2 ${wide.toFixed(1)} dB, recorded with mono on ${recorded.toFixed(1)} dB | mono meter L ${left} R ${right} | ${reasons.join(', ')}`
+      expect(stereo, what).toBeGreaterThan(-60)
+      expect(narrow, what).toBeLessThan(-70)
+      expect(wide - stereo, what).toBeGreaterThan(4.5)
+      expect(wide - stereo, what).toBeLessThan(7.5)
+      expect(left ?? 0, what).toBeGreaterThan(0.001)
+      expect(Math.abs((left ?? 0) - (right ?? 1)) / (left ?? 1), what).toBeLessThan(0.01)
+      expect(Math.abs(recorded - stereo), what).toBeLessThan(2)
+      expect(session.masterMono, what).toBe(false)
+      expect(reasons, what).toEqual(['on:user', 'off:recording'])
+    } finally {
+      session.setMasterMono(false)
+      rack.clearInsert('subtractive', 0)
     }
   })
 

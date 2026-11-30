@@ -160,6 +160,10 @@ export const appStateSchema = z.object({
   sessionState: z.string(),
   booted: z.boolean(),
   masterVolumeDb: z.number(),
+  /** The mono check (#188): a listening aid, never stored, off after a restart. */
+  masterMono: z.boolean(),
+  /** Why the mono check last went off by itself (a recording started), until it is switched again; else null. */
+  masterMonoNote: z.string().nullable(),
   lastEval: z.string().nullable(),
   activeEngine: engineIdSchema,
   /** The active engine's performance block and the transpose (50.9). */
