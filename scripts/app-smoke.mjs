@@ -40,8 +40,8 @@
  *                  The keyboard strip (app-smoke-strip.mjs, #28): key KeyA
  *                  lights C4 with SC off and up clears it; KeyZ shifts the
  *                  layout-following labels; real clicks on octave −/+ move
- *                  them; a real mouse drag across the keys plays and lights
- *                  nothing (display-only); a note past C7 shows an edge
+ *                  them; a real mouse press lights its key and a release
+ *                  clears it (#167); a note past C7 shows an edge
  *                  arrow; a blur clears a held key's light; real Option+Tab
  *                  and Option+Shift+Tab walk focus, wrapping, and a plain Tab
  *                  on a button moves none (#162). The live display

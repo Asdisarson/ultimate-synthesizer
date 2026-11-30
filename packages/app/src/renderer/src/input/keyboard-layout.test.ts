@@ -17,8 +17,12 @@ describe('readLayout', () => {
     expect(layout).toEqual({ Backslash: '+', Backquote: '°' })
   })
 
-  it('reads the 17 playing keys, Z / X, C / V, backslash and backquote', () => {
-    expect(LAYOUT_CODES).toHaveLength(23)
+  it('reads the 23 keys some layout plays, Z / X, C / V, backslash and backquote (#166)', () => {
+    expect(LAYOUT_CODES).toHaveLength(29)
+    expect(new Set(LAYOUT_CODES).size).toBe(29)
+    for (const code of ['KeyQ', 'KeyR', 'KeyI', 'Quote', 'BracketLeft', 'BracketRight']) {
+      expect(LAYOUT_CODES).toContain(code)
+    }
     expect(LAYOUT_CODES).toContain('Backslash')
     expect(LAYOUT_CODES).toContain('Backquote')
     expect(LAYOUT_CODES).toContain('Semicolon')

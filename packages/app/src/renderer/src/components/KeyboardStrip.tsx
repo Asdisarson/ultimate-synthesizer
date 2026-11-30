@@ -1,5 +1,5 @@
 /**
- * The display-only keyboard strip (D3, #28): five octaves, lit notes from
+ * The keyboard strip (D3, #28): five octaves, lit notes from
  * every source (held ones filled, sustained ones outlined), the computer key
  * that plays each note in musical typing — labelled as the user's keyboard
  * layout types it — a bar over the typing range, the typing octave and
@@ -9,11 +9,13 @@
  * marked in every octave; under chromatic it looks as it does without one.
  * The Hold tag (#165) sits on the Octave caption's line: backslash or a click
  * flips it, and the notes it keeps show in their own state.
- * Keys are not clickable — playing happens on the computer keyboard or a MIDI
- * controller.
+ * The keys play with the mouse too (#167, input/mouse-keys.ts): a press plays,
+ * a drag is a glissando, and how low on the key it lands is the velocity.
  */
-import { useMemo } from 'react'
+import { useMemo, useRef } from 'react'
 import { QWERTY_OCTAVE_MAX, QWERTY_OCTAVE_MIN } from '../../../shared/ipc-contract.js'
+import { useMouseKeys } from '../input/mouse-keys.js'
+import { typingRange } from '../input/qwerty.js'
 import {
   type EdgeNotes,
   edgeNotes,
@@ -31,12 +33,14 @@ import {
   holdStore,
   layoutStore,
   midiHeldStore,
+  mouseHeldStore,
+  showMouseHeld,
   toggleHold,
   typingHeldStore,
   useInput,
   useInstrument,
 } from '../state/app-stores.js'
-import { selectTypingVelocity } from '../state/input.js'
+import { selectTypingLayout, selectTypingVelocity } from '../state/input.js'
 import { type InstrumentState, keyboardNotesSelector, selectPerform } from '../state/instrument.js'
 import { useStore } from '../state/store.js'
 import { MidiIndicator } from './MidiIndicator.js'
@@ -60,7 +64,7 @@ const selectScale = (state: InstrumentState) => selectPerform(state).performance
 
 /**
  * The lit notes: the voices main reports — typing, MIDI, Claude — plus the
- * keys typing and MIDI hold right now, so a key lights the moment it goes down.
+ * keys typing, MIDI and the mouse hold right now, so a key lights the moment it goes down.
  */
 export function KeyboardStrip({
   octave,
@@ -72,6 +76,9 @@ export function KeyboardStrip({
   const voiceNotes = useInstrument(selectNotes)
   const typingHeld = useStore(typingHeldStore, itself)
   const midiHeld = useStore(midiHeldStore, itself)
+  const mouseHeld = useStore(mouseHeldStore, itself)
+  const bed = useRef<HTMLDivElement>(null)
+  useMouseKeys(bed, showMouseHeld)
   const layout = useStore(layoutStore, itself)
   const hold = useStore(holdStore, itself)
   const holdNotes = useStore(holdNotesStore, itself)
@@ -83,15 +90,20 @@ export function KeyboardStrip({
   )
   // Hold's notes light at once too (and count as held for the edge arrows).
   const { held, sustained } = useMemo(
-    () => litNotes(voiceNotes, [...new Set([...typingHeld, ...midiHeld, ...holdNotes])]),
-    [voiceNotes, typingHeld, midiHeld, holdNotes],
+    () =>
+      litNotes(voiceNotes, [...new Set([...typingHeld, ...midiHeld, ...mouseHeld, ...holdNotes])]),
+    [voiceNotes, typingHeld, midiHeld, mouseHeld, holdNotes],
   )
   const edges = useMemo(() => edgeNotes({ held, sustained }, LOW, HIGH), [held, sustained])
-  const labels = useMemo(() => typingLabels(octave, layout), [octave, layout])
+  // Labels and the range bar follow the typing layout (#166).
+  const typingLayout = useInput(selectTypingLayout)
+  const labels = useMemo(
+    () => typingLabels(octave, layout, typingLayout),
+    [octave, layout, typingLayout],
+  )
   const downKey = keyLabel('KeyZ', layout)
   const upKey = keyLabel('KeyX', layout)
-  const typingLow = (octave + 1) * 12
-  const typingHigh = typingLow + 16
+  const { low: typingLow, high: typingHigh } = typingRange(octave, typingLayout)
   // The typing range as a bar over the keys, clipped to the drawn range.
   const rangeFrom = whiteIndexOf(Math.max(LOW, typingLow))
   const rangeTo = whiteIndexOf(Math.min(HIGH, isBlackKey(typingHigh) ? typingHigh - 1 : typingHigh))
@@ -166,7 +178,7 @@ export function KeyboardStrip({
           />
         )}
         <EdgeArrow side="below" edge={edges.below} />
-        <div className="kb-bed">
+        <div className="kb-bed" ref={bed}>
           {KEYS.map((key) => {
             const state = keyState(key.midi, { held, sustained }, holdNotes)
             const left = key.black ? key.x - BLACK_WIDTH / 2 : key.x

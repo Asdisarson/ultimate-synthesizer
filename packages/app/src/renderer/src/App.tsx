@@ -18,6 +18,7 @@ import {
   holdStore,
   inputActions,
   midiSinks,
+  readTypingLayout,
   readTypingOctave,
   readTypingVelocity,
   showHoldNotes,
@@ -34,12 +35,16 @@ import { selectMixerOpen } from './state/view.js'
 import { useRenderCount } from './use-render-count.js'
 import { usyn } from './usyn-client.js'
 
-/** Backslash's Hold and backquote's tap (#165): stores for the app's lifetime. */
-const HOLD_AND_TAP = {
+/**
+ * Backslash's Hold and backquote's tap (#165), and the typing layout's reader (#166):
+ * stores for the app's lifetime.
+ */
+const TYPING_EXTRAS = {
   hold: holdStore,
   holdReset,
   onHoldNotes: showHoldNotes,
   onTap: tapTempo,
+  getLayout: readTypingLayout,
 }
 
 /**
@@ -90,7 +95,7 @@ export function App() {
     readTypingVelocity,
     inputActions.setVelocity,
     flushMidiWheels,
-    HOLD_AND_TAP,
+    TYPING_EXTRAS,
   )
   // A MIDI controller plays the same engine (#29); its state lives in the MIDI stores.
   useWebMidi(midiSinks)

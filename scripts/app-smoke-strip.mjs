@@ -12,9 +12,11 @@
  *                 the page's keyboard layout types on that key (US without
  *                 the Keyboard API)
  *     mouse       real clicks on the octave + / − move the labels; a real
- *                 press on the C4 key, dragged across D4 and E4, lights
- *                 nothing (with SC off a note could not sound anyway)
- *     edges       at octave 8, A plays C8 (108), past the strip's C7: a held
+ *                 press on the C4 key lights it at once with SC off and the
+ *                 release clears it, focus staying on the page; with the
+ *                 octave + button focused, a press, a drag and a release on
+ *                 the keys leave focus on it (#167)
+ *     edges      at octave 8, A plays C8 (108), past the strip's C7: a held
  *                 arrow at the right end, gone on keyup
  *     stuck keys  a window blur with A held clears its key
  *     velocity    real C twice reads 60 on the strip's velocity readout and in
@@ -45,7 +47,13 @@
  *                 spawned for the hermetic instance (app-smoke-mcp.mjs), in
  *                 app mode — lights its keys while they sound and clears
  *                 them after
- *     mouse       a real press dragged across the keys starts no voice
+ *     mouse       real mouse events (#167): a press low on C4 is a `mouse`
+ *                 voice in main, its release ends it; a drag C4 → E4 leaves
+ *                 only E4; a release above the strip ends it; a blur, a
+ *                 pointer cancel, a lost capture and a hidden page mid-press
+ *                 each end it, a page shown again does not; a typed and a
+ *                 MIDI (`midi:smoke`) C4 held meanwhile outlive the mouse
+ *                 release; focus stays on the page
  *     sustained   a note released under the pedal shows outlined
  *                 (`sustained`), and clears when the pedal lifts
  *     Tab pedal   real keys: Tab down, A and D down and up — the chord C4 E4
@@ -67,16 +75,20 @@
  *                 keeps and leaves Hold on; the strip is 101 px at 1280×800
  *     tap tempo   real keys (#165): four backquote taps 500 ms apart move
  *                 main's tempo from 90 to about 120 BPM
+ *     layouts     real picks in Settings and real keys (#166): Wicki-Hayden
+ *                 makes S play D4 and W G4 in main, moves the strip's labels
+ *                 and range, and is in main's settings; fourths makes S C♯4;
+ *                 back to Piano at the end
  *
  * Each returns one { label, ok, detail } per check, and leaves the typing
  * octave at 4 and no note held; driveStripScale puts back the scale it found
  * (a perform change marks the preset dirty: 50.3).
  */
 import { mcpFor, relaysToApp } from './app-smoke-mcp.mjs'
-import { click, until, waitFor } from './app-smoke-panel.mjs'
+import { click, pickWithMouse, until, waitFor } from './app-smoke-panel.mjs'
 
 const TIMEOUT_MS = 10_000
-/** How long a mouse drag on the keys gets to (not) start a voice — many 30 Hz voices frames. */
+/** How long a change that must not happen gets to show — many 30 Hz voices frames. */
 const NO_VOICE_SETTLE_MS = 500
 const STRIP = '.keyboard-strip'
 /** The strip's key for a MIDI note, as a page expression. */
@@ -117,25 +129,26 @@ async function centerOf(app, element) {
   })()`)
 }
 
-/**
- * A real left-button press on C4, dragged across to E4 and released: what the
- * strip lit during the drag and after.
- */
-async function dragAcrossKeys(app) {
-  const c4 = await centerOf(app, STRIP_KEY_AT(60))
-  const e4 = await centerOf(app, STRIP_KEY_AT(64))
-  if (!c4 || !e4) return { ok: false, c4, e4 }
-  await app.mouse({ type: 'mouseMoved', ...c4 })
-  await app.mouse({ type: 'mousePressed', ...c4, button: 'left', buttons: 1, clickCount: 1 })
-  for (let step = 1; step <= 4; step++) {
-    const x = c4.x + ((e4.x - c4.x) * step) / 4
-    await app.mouse({ type: 'mouseMoved', x, y: c4.y, button: 'left', buttons: 1 })
-  }
-  const litDuring = await app.eval(LIT)
-  await app.mouse({ type: 'mouseReleased', ...e4, button: 'left', buttons: 0, clickCount: 1 })
-  const litAfter = await app.eval(LIT)
-  return { ok: true, c4, e4, litDuring, litAfter }
+/** Real left-button mouse events at a point (#167): the press, a move with it held, the release. */
+const pressAt = async (app, at) => {
+  await app.mouse({ type: 'mouseMoved', ...at })
+  await app.mouse({ type: 'mousePressed', ...at, button: 'left', buttons: 1, clickCount: 1 })
 }
+const dragTo = (app, at) => app.mouse({ type: 'mouseMoved', ...at, button: 'left', buttons: 1 })
+const releaseAt = (app, at) =>
+  app.mouse({ type: 'mouseReleased', ...at, button: 'left', buttons: 0, clickCount: 1 })
+/** A point above the strip, off every key: where a release lands outside it. */
+const ABOVE_STRIP = `(() => {
+  const box = document.querySelector('${STRIP}')?.getBoundingClientRect()
+  return box ? { x: box.x + box.width / 2, y: Math.max(1, box.y - 30) } : null
+})()`
+/** Focus is on the page itself, as musical typing wants it. */
+const FOCUS_ON_PAGE = `document.activeElement === document.body`
+/** The notes main holds for the mouse source (#167), in order. */
+const mouseVoices = (app) =>
+  app.eval(
+    `window.usyn.invoke('sc:getSnapshot').then((s) => s.voices.filter((v) => v.source === 'mouse' && v.state === 'held').map((v) => v.note).sort((a, b) => a - b))`,
+  )
 
 /** Strip clauses with SC off (drive phase). */
 export async function driveStripOff(app) {
@@ -211,13 +224,63 @@ export async function driveStripOff(app) {
     JSON.stringify({ up, savedUp, down, savedDown }),
   )
 
-  // Real mouse on the keys: display-only (D3) — a press dragged across keys lights nothing.
-  // (With SC off the rack would drop a note anyway: the no-sound half is driveStripLive's.)
-  const drag = await dragAcrossKeys(app)
+  // Real mouse on the keys (#167): a press lights its key at once, SC off or not, and the
+  // release clears it; focus never leaves the page. (The sounding half is driveStripLive's.)
+  await app.eval(`document.activeElement?.blur()`)
+  const c4 = await centerOf(app, STRIP_KEY_AT(60))
+  let mouse = { c4 }
+  if (c4) {
+    await pressAt(app, c4)
+    const litOn = await waitFor(app, `${STATE_OF(60)} === 'held'`, TIMEOUT_MS)
+    const litSet = await app.eval(LIT)
+    const focusPressed = await app.eval(FOCUS_ON_PAGE)
+    await releaseAt(app, c4)
+    const clearedOff = await waitFor(app, `${LIT}.length === 0`, TIMEOUT_MS)
+    const focusAfter = await app.eval(FOCUS_ON_PAGE)
+    mouse = { c4, litOn, litSet, focusPressed, clearedOff, focusAfter }
+  }
   check(
-    'drive: a real mouse press on C4 dragged across to E4 lights no key — the strip is display-only (D3)',
-    drag.ok && JSON.stringify(drag.litDuring) === '[]' && JSON.stringify(drag.litAfter) === '[]',
-    JSON.stringify(drag),
+    'drive: a real mouse press on C4 lights it at once with SC off and the release clears it; document.activeElement stays the body (#167)',
+    mouse.litOn &&
+      JSON.stringify(mouse.litSet) === '["60:held"]' &&
+      mouse.focusPressed &&
+      mouse.clearedOff &&
+      mouse.focusAfter,
+    JSON.stringify(mouse),
+  )
+
+  // A press never moves focus: with a control focused (not the page, where a dropped focus
+  // would land anyway), a press, a drag and a release on the keys leave it on that control.
+  const e4 = await centerOf(app, STRIP_KEY_AT(64))
+  let kept = { c4, e4 }
+  if (c4 && e4) {
+    const FOCUSED = `document.activeElement === window.__smokeKeptFocus`
+    const focused = await app.eval(
+      `(window.__smokeKeptFocus = ${OCTAVE_BUTTON('up')}, window.__smokeKeptFocus?.focus(), ${FOCUSED})`,
+    )
+    await pressAt(app, c4)
+    const pressedLit = await waitFor(app, `${STATE_OF(60)} === 'held'`, TIMEOUT_MS)
+    const onPress = await app.eval(FOCUSED)
+    await dragTo(app, e4)
+    const dragLit = await waitFor(app, `${STATE_OF(64)} === 'held'`, TIMEOUT_MS)
+    const onDrag = await app.eval(FOCUSED)
+    await releaseAt(app, e4)
+    const cleared = await waitFor(app, `${LIT}.length === 0`, TIMEOUT_MS)
+    const onRelease = await app.eval(FOCUSED)
+    // Later clauses type with focus on the page.
+    await app.eval(`(document.activeElement?.blur(), delete window.__smokeKeptFocus)`)
+    kept = { focused, pressedLit, onPress, dragLit, onDrag, cleared, onRelease }
+  }
+  check(
+    'drive: with the octave + button focused, a real press on C4, a drag to E4 and the release leave document.activeElement on that button (#167)',
+    kept.focused &&
+      kept.pressedLit &&
+      kept.onPress &&
+      kept.dragLit &&
+      kept.onDrag &&
+      kept.cleared &&
+      kept.onRelease,
+    JSON.stringify(kept),
   )
 
   // Edge arrows: a lit note past C7.
@@ -444,6 +507,204 @@ async function optionTabAfterSelect(app) {
   }
 }
 
+/**
+ * The strip's keys with a real mouse and SC up (#167): a press low on C4 is a `mouse` voice
+ * in main and its release ends it; a drag C4 → E4 leaves only E4 held; a release above the
+ * strip ends it; a window blur, a pointer cancel, a lost capture and a hidden page mid-press
+ * each end it, and a page shown again ends nothing; a typed C4 and a MIDI C4 (`midi:smoke`,
+ * over `client`) held meanwhile are other sources, which the mouse release leaves sounding,
+ * and a blur ends a mouse press. Focus stays on the page
+ * throughout (driveStripOff checks a focused control keeps it).
+ */
+async function driveMouseKeysLive(app, client) {
+  const has = (expected) => async () => JSON.stringify(await mouseVoices(app)) === expected
+  const focus = []
+  const markFocus = async () => focus.push(await app.eval(FOCUS_ON_PAGE))
+  await app.eval(`document.activeElement?.blur()`)
+  const c4 = await centerOf(app, STRIP_KEY_AT(60))
+  const e4 = await centerOf(app, STRIP_KEY_AT(64))
+  const outside = await app.eval(ABOVE_STRIP)
+  if (!c4 || !e4 || !outside) {
+    return {
+      label: 'auto-boot: real mouse on the strip’s keys',
+      ok: false,
+      detail: JSON.stringify({ c4, e4, outside }),
+    }
+  }
+
+  // Press and release.
+  await pressAt(app, c4)
+  const pressed = await until(has('[60]'), TIMEOUT_MS)
+  const litPressed = await app.eval(STATE_OF(60))
+  await markFocus()
+  await releaseAt(app, c4)
+  const released = await until(has('[]'), TIMEOUT_MS)
+  await markFocus()
+
+  // A glissando: across D4 to E4, the old note ends as each new one starts.
+  await pressAt(app, c4)
+  const dragStart = await until(has('[60]'), TIMEOUT_MS)
+  for (let step = 1; step <= 4; step++) {
+    await dragTo(app, { x: c4.x + ((e4.x - c4.x) * step) / 4, y: c4.y })
+  }
+  const onlyE4 = await until(has('[64]'), TIMEOUT_MS)
+  // D4, crossed on the way, is released while its voice is still starting: wait for it to go.
+  await waitFor(app, `JSON.stringify(${LIT}) === '["64:held"]'`, TIMEOUT_MS)
+  const litDrag = await app.eval(LIT)
+  await markFocus()
+  // Let go above the strip, with no move first: the bed's capture still ends it.
+  await releaseAt(app, outside)
+  const releasedOutside =
+    (await until(has('[]'), TIMEOUT_MS)) &&
+    (await waitFor(app, `${STATE_OF(64)} === null`, TIMEOUT_MS))
+  await markFocus()
+
+  // A window blur mid-press ends the note; the late release sends nothing more.
+  await pressAt(app, c4)
+  const blurPressed = await until(has('[60]'), TIMEOUT_MS)
+  await app.eval(`window.dispatchEvent(new Event('blur'))`)
+  const endedOnBlur =
+    (await until(has('[]'), TIMEOUT_MS)) &&
+    (await waitFor(app, `${STATE_OF(60)} === null`, TIMEOUT_MS))
+  await releaseAt(app, c4)
+  await markFocus()
+
+  // Every other lost pointer-up path, dispatched on the bed mid-press: the reducer's tests
+  // can't see the listeners' wiring. The real release after each finds nothing to end.
+  const BED = `document.querySelector('${STRIP} .kb-bed')`
+  // The mouse's own pointer id, so the synthetic events are the press's.
+  await app.eval(
+    `window.__smokeMouseId ?? window.addEventListener('pointerdown', (e) => { window.__smokeMouseId = e.pointerId }, true)`,
+  )
+  const POINTER = (type) =>
+    `${BED}.dispatchEvent(new PointerEvent('${type}', { pointerId: window.__smokeMouseId ?? 1, pointerType: 'mouse', bubbles: true }))`
+  /**
+   * The page announced as `state`, as app-smoke.mjs's typing clause does it: the override
+   * lives only while the listeners run, so nothing after reads a page that is not the real
+   * one. `null` announces the real state again, for a listener that kept the last one.
+   */
+  const VISIBILITY = (state) =>
+    state === null
+      ? `document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))`
+      : `(Object.defineProperty(document, 'visibilityState', { value: '${state}', configurable: true }), document.dispatchEvent(new Event('visibilitychange', { bubbles: true })), delete document.visibilityState, document.visibilityState)`
+  const endsOn = async (dispatch) => {
+    await pressAt(app, c4)
+    const on = await until(has('[60]'), TIMEOUT_MS)
+    await app.eval(dispatch)
+    const ended =
+      (await until(has('[]'), TIMEOUT_MS)) &&
+      (await waitFor(app, `${STATE_OF(60)} === null`, TIMEOUT_MS))
+    await releaseAt(app, c4)
+    await markFocus()
+    return on && ended
+  }
+  const endedOnCancel = await endsOn(POINTER('pointercancel'))
+  const endedOnLost = await endsOn(POINTER('lostpointercapture'))
+  // A page shown again ends nothing; hidden, it ends the press. The real state is announced
+  // after: the scope view pauses while hidden (typing and MIDI hold nothing here).
+  await pressAt(app, c4)
+  const visiblePressed = await until(has('[60]'), TIMEOUT_MS)
+  await app.eval(VISIBILITY('visible'))
+  await new Promise((resolve) => setTimeout(resolve, NO_VOICE_SETTLE_MS))
+  const keptOnVisible = JSON.stringify(await mouseVoices(app)) === '[60]'
+  const restored = (await app.eval(VISIBILITY('hidden'))) === 'visible'
+  await app.eval(VISIBILITY(null))
+  const endedOnHidden =
+    restored &&
+    (await until(has('[]'), TIMEOUT_MS)) &&
+    (await waitFor(app, `${STATE_OF(60)} === null`, TIMEOUT_MS))
+  await releaseAt(app, c4)
+  await markFocus()
+
+  // Other sources on one pitch: the mouse's release ends its own C4, never typing's or MIDI's.
+  const heldBy = (source) => () =>
+    app.eval(
+      `window.usyn.invoke('sc:getSnapshot').then((s) => s.voices.some((v) => v.source === ${JSON.stringify(source)} && v.note === 60 && v.state === 'held'))`,
+    )
+  const typedC4 = heldBy('typing')
+  const midiC4 = heldBy('midi:smoke')
+  await client.request('engine', { op: 'noteOn', note: 60, velocity: 90, source: 'midi:smoke' })
+  const midi = await until(midiC4, TIMEOUT_MS)
+  await app.key('KeyA', 'down')
+  const typed = await until(typedC4, TIMEOUT_MS)
+  await pressAt(app, c4)
+  const both = await until(has('[60]'), TIMEOUT_MS)
+  await releaseAt(app, c4)
+  const mouseEnded = await until(has('[]'), TIMEOUT_MS)
+  const othersKept =
+    (await typedC4()) && (await midiC4()) && (await app.eval(STATE_OF(60))) === 'held'
+  await markFocus()
+  await app.key('KeyA', 'up')
+  // A blur ends a mouse press and releases the whole `mouse` source. `midiKept` is reported, not
+  // required: a blur also ends typing's and the MIDI inputs' notes by design (#29).
+  await pressAt(app, c4)
+  const midiBlurPressed = await until(has('[60]'), TIMEOUT_MS)
+  await app.eval(`window.dispatchEvent(new Event('blur'))`)
+  const mouseEndedOnBlur = await until(has('[]'), TIMEOUT_MS)
+  await releaseAt(app, c4)
+  const midiKept = (await midiC4()) && (await app.eval(STATE_OF(60))) === 'held'
+  await markFocus()
+  await client.request('engine', { op: 'noteOff', note: 60, source: 'midi:smoke' })
+  const allEnded = await waitFor(app, `${STATE_OF(60)} === null`, TIMEOUT_MS)
+
+  const steps = {
+    pressed,
+    litPressed,
+    released,
+    dragStart,
+    onlyE4,
+    litDrag,
+    releasedOutside,
+    blurPressed,
+    endedOnBlur,
+    endedOnCancel,
+    endedOnLost,
+    visiblePressed,
+    keptOnVisible,
+    endedOnHidden,
+    midi,
+    typed,
+    both,
+    mouseEnded,
+    othersKept,
+    midiBlurPressed,
+    mouseEndedOnBlur,
+    midiKept,
+    allEnded,
+    focus,
+  }
+  return {
+    label:
+      'auto-boot: real mouse (#167): a press low on C4 is a `mouse` voice in main and its release ends it; a drag C4 → E4 leaves only E4; a release above the strip ends it; a window blur, a pointer cancel, a lost capture and a hidden page mid-press each end it, a page shown again does not; a typed and a MIDI C4 held meanwhile outlive the mouse release; document.activeElement stays the body',
+    ok: Boolean(
+      pressed &&
+        litPressed === 'held' &&
+        released &&
+        dragStart &&
+        onlyE4 &&
+        JSON.stringify(litDrag) === '["64:held"]' &&
+        releasedOutside &&
+        blurPressed &&
+        endedOnBlur &&
+        endedOnCancel &&
+        endedOnLost &&
+        visiblePressed &&
+        keptOnVisible &&
+        endedOnHidden &&
+        midi &&
+        typed &&
+        both &&
+        mouseEnded &&
+        othersKept &&
+        midiBlurPressed &&
+        mouseEndedOnBlur &&
+        allEnded &&
+        focus.every(Boolean),
+    ),
+    detail: JSON.stringify(steps),
+  }
+}
+
 /** Strip clauses with SC up (auto-boot); `supportDir` is the hermetic instance's, for its MCP. */
 export async function driveStripLive(app, client, supportDir) {
   const checks = []
@@ -489,30 +750,7 @@ export async function driveStripLive(app, client, supportDir) {
     await mcp.close()
   }
 
-  // Display-only with SC up, where a note would sound: a real press dragged across the keys
-  // starts no voice. Proving an absence needs a window: a voice would be reported within one
-  // 30 Hz voices frame of its noteOn; this waits many of them.
-  const framesBefore = client.eventsOf('voices').length
-  const drag = await dragAcrossKeys(app)
-  await new Promise((resolve) => setTimeout(resolve, NO_VOICE_SETTLE_MS))
-  // Earlier notes may still be ending (released → gone): only a held voice would be the drag's.
-  const heldSince = client
-    .eventsOf('voices')
-    .slice(framesBefore)
-    .flatMap((frame) => frame.data.voices.filter((voice) => voice.state === 'held'))
-  const newFrames = heldSince.length
-  const voicesAfter = await app.eval(
-    `window.usyn.invoke('sc:getSnapshot').then((snapshot) => snapshot.voices.filter((voice) => voice.state === 'held').length)`,
-  )
-  check(
-    'auto-boot: a real mouse press on C4 dragged across to E4 plays no note (no voices event, no voice in main) and lights no key — display-only with SC up (D3)',
-    drag.ok &&
-      JSON.stringify(drag.litDuring) === '[]' &&
-      JSON.stringify(drag.litAfter) === '[]' &&
-      newFrames === 0 &&
-      voicesAfter === 0,
-    JSON.stringify({ ...drag, newFrames, voicesAfter }),
-  )
+  checks.push(await driveMouseKeysLive(app, client))
 
   // Sustained: a note let go under the pedal is outlined until the pedal lifts.
   const send = (cmd) => client.request('engine', cmd)
@@ -571,6 +809,7 @@ export async function driveStripLive(app, client, supportDir) {
 
   checks.push(await driveBendModKeys(app, client))
   checks.push(await driveChordPads(app))
+  checks.push(await driveTypingLayouts(app))
   // Last: Hold outlives a blur by design, so its clause turns it off before anything follows.
   checks.push(await driveHold(app))
   checks.push(await driveTapTempo(app))
@@ -581,6 +820,110 @@ const HOLD_TAG = `document.querySelector('${STRIP} .kb-hold')`
 const HOLD_ON = `(${HOLD_TAG}?.getAttribute('aria-pressed') === 'true')`
 /** The notes main holds (`held` voices), each once, in pitch order: Hold keeps a voice there. */
 const MAIN_HELD = `window.usyn.invoke('sc:getSnapshot').then((snapshot) => [...new Set(snapshot.voices.filter((voice) => voice.state === 'held').map((voice) => voice.note))].sort((a, b) => a - b))`
+
+// Settings' button and the typing layout pick (#166). Not openSettings from app-smoke-audio.mjs:
+// that module imports this one.
+const SETTINGS_BUTTON = `document.querySelector('button[aria-label="Settings"]')`
+const SETTINGS_OPEN = `(document.getElementById('settings-popover') !== null)`
+const LAYOUT_SELECT = `document.querySelector('#settings-popover .typing-layout-select')`
+const RANGE_WIDTH = `(document.querySelector('${STRIP} .kb-range')?.getBoundingClientRect().width ?? 0)`
+
+/**
+ * The typing layouts (#166), real picks in Settings and real keys with focus on the page, SC
+ * up: Wicki-Hayden makes S play D4 and W G4 in main, moves the strip's labels (W on G4, nothing
+ * on C♯4), widens the range bar, and is in main's settings; fourths makes S play C♯4; Piano puts
+ * W back on C♯4. Each pick lets go of focus. Leaves Piano, Settings closed and no note held.
+ */
+async function driveTypingLayouts(app) {
+  const steps = {}
+  const mainHeldIs = (notes) =>
+    until(
+      async () => JSON.stringify(await app.eval(MAIN_HELD)) === JSON.stringify(notes),
+      TIMEOUT_MS,
+    )
+  const savedLayout = () =>
+    app.eval(`window.usyn.invoke('sc:getSettings').then((settings) => settings.typingLayout)`)
+  /** Open Settings with its button, pick `layout` as the mouse does, and close it with Escape. */
+  const pick = async (layout) => {
+    if (!(await app.eval(SETTINGS_OPEN))) await click(app, SETTINGS_BUTTON)
+    const shown = await waitFor(app, `${LAYOUT_SELECT} && !${LAYOUT_SELECT}.disabled`, TIMEOUT_MS)
+    // The pick adds a row to Settings: it must still end inside the 1280×800 window.
+    const fits = await app.eval(
+      `(document.getElementById('settings-popover')?.getBoundingClientRect().bottom ?? Infinity) <= innerHeight`,
+    )
+    steps.popoverFits = (steps.popoverFits ?? true) && fits
+    await pickWithMouse(app, LAYOUT_SELECT, layout)
+    const saved = await until(async () => (await savedLayout()) === layout, TIMEOUT_MS)
+    const letGo = await waitFor(app, `document.activeElement !== ${LAYOUT_SELECT}`, TIMEOUT_MS)
+    await app.key('Escape')
+    const closed = await waitFor(app, `!${SETTINGS_OPEN}`, TIMEOUT_MS)
+    await app.eval(`document.activeElement?.blur()`)
+    return Boolean(shown && saved && letGo && closed)
+  }
+  /**
+   * A real key down and up: the notes main held while it was down, and none after, and the
+   * strip lit the same notes (its typing store, apart from main's voices, must follow the layout).
+   */
+  const play = async (code, notes) => {
+    await app.key(code, 'down')
+    const down = await mainHeldIs(notes)
+    const lit = await waitFor(
+      app,
+      `JSON.stringify(${LIT}) === ${JSON.stringify(JSON.stringify(notes.map((note) => `${note}:held`)))}`,
+      TIMEOUT_MS,
+    )
+    await app.key(code, 'up')
+    return { down, lit, up: await mainHeldIs([]) }
+  }
+  const sLabel = await expectedLabel(app, 'KeyS', 'S')
+  const wLabel = await expectedLabel(app, 'KeyW', 'W')
+  try {
+    steps.pianoRange = await app.eval(RANGE_WIDTH)
+    steps.wicki = await pick('wicki')
+    steps.wickiSaved = await savedLayout()
+    steps.wickiS = await play('KeyS', [62])
+    steps.wickiW = await play('KeyW', [67])
+    steps.wickiLabels = {
+      d4: await app.eval(LABEL_OF(62)),
+      g4: await app.eval(LABEL_OF(67)),
+      cSharp4: await app.eval(LABEL_OF(61)),
+    }
+    steps.wickiRange = await app.eval(RANGE_WIDTH)
+    steps.fourths = await pick('fourths')
+    steps.fourthsS = await play('KeyS', [61])
+    steps.fourthsLabel = await app.eval(LABEL_OF(61))
+    // Fourths spans 16 semitones, as Piano does: the bar goes back to Piano's width.
+    steps.fourthsRange = await app.eval(RANGE_WIDTH)
+  } finally {
+    steps.piano = await pick('piano')
+    steps.pianoSaved = await savedLayout()
+    steps.pianoLabel = await app.eval(LABEL_OF(61))
+  }
+  const played = (step) => step?.down && step.lit && step.up
+  return {
+    label:
+      'auto-boot: a real pick of Wicki-Hayden in Settings makes real S play D4 and W play G4 in main, moves the strip’s labels and widens its range, and is in main’s settings; fourths makes S play C♯4; Piano puts W back on C♯4; each pick lets go of focus (#166)',
+    ok: Boolean(
+      steps.wicki &&
+        steps.wickiSaved === 'wicki' &&
+        played(steps.wickiS) &&
+        played(steps.wickiW) &&
+        steps.wickiLabels.d4 === sLabel &&
+        steps.wickiLabels.g4 === wLabel &&
+        steps.wickiLabels.cSharp4 === null &&
+        steps.wickiRange > steps.pianoRange &&
+        steps.fourths &&
+        played(steps.fourthsS) &&
+        steps.fourthsLabel === sLabel &&
+        steps.fourthsRange === steps.pianoRange &&
+        steps.piano &&
+        steps.pianoSaved === 'piano' &&
+        steps.pianoLabel === wLabel &&
+        steps.popoverFits,
+    ),
+    detail: JSON.stringify({ ...steps, sLabel, wLabel }),
+  }
+}
 
 /**
  * Hold (#165), real keys with focus on the page and SC up: backslash on, A D G each pressed and

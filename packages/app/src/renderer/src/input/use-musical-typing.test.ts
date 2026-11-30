@@ -1,5 +1,6 @@
 import type { EngineCommandInput } from '@usyn/sc-core/engines'
 import { describe, expect, it } from 'vitest'
+import type { TypingLayout } from '../../../shared/ipc-contract.js'
 import { createStore } from '../state/store.js'
 import { attachMusicalTyping } from './use-musical-typing.js'
 
@@ -51,7 +52,12 @@ function element(
 function setup(startOctave = 4) {
   const target = new EventTarget()
   const sent: EngineCommandInput[] = []
-  const state = { octave: startOctave, velocity: 100, hidden: false }
+  const state = {
+    octave: startOctave,
+    velocity: 100,
+    hidden: false,
+    layout: 'piano' as TypingLayout,
+  }
   /** Every held-note set the strip was told about, in order. */
   const lit: (readonly number[])[] = []
   /** Every Option+Tab step asked for: true for backward. */
@@ -80,6 +86,7 @@ function setup(startOctave = 4) {
         state.octave = octave
       },
       getVelocity: () => state.velocity,
+      getLayout: () => state.layout,
       setVelocity: (velocity) => {
         state.velocity = velocity
       },
@@ -1621,5 +1628,166 @@ describe('attachMusicalTyping: tap tempo on backquote (#165)', () => {
     const { down } = setup()
     const event = down('Backquote', { shiftKey: true, key: '~', target: element('SELECT') })
     expect(event.defaultPrevented).toBe(true)
+  })
+})
+
+describe('attachMusicalTyping: typing layouts (#166)', () => {
+  it('plays the layout read at each key: Wicki-Hayden S is D4 and W is G4; fourths S is C♯4', () => {
+    const { sent, state, down, up } = setup()
+    state.layout = 'wicki'
+    down('KeyS')
+    up('KeyS')
+    down('KeyW')
+    up('KeyW')
+    state.layout = 'fourths'
+    down('KeyS')
+    up('KeyS')
+    expect(sent).toStrictEqual([on(62), off(62), on(67), off(67), on(61), off(61)])
+  })
+
+  it('the Q row’s new keys play in a grid layout and are kept from the page, Piano’s Q plays nothing', () => {
+    const { sent, state, down } = setup()
+    expect(down('KeyQ').defaultPrevented).toBe(false)
+    state.layout = 'wicki'
+    const events = ['KeyQ', 'KeyR', 'KeyI', 'Quote', 'BracketLeft', 'BracketRight'].map((code) =>
+      down(code),
+    )
+    expect(events.every((event) => event.defaultPrevented)).toBe(true)
+    expect(sent).toStrictEqual([on(65), on(71), on(79), on(80), on(85), on(87)])
+  })
+
+  it('in fourths Z / X still move the octave, and a key off the two rows plays nothing', () => {
+    const { sent, state, down, up } = setup()
+    state.layout = 'fourths'
+    down('KeyZ')
+    expect(state.octave).toBe(3)
+    down('KeyA')
+    up('KeyA')
+    down('KeyX')
+    down('KeyB')
+    expect(sent).toStrictEqual([on(48), off(48)])
+  })
+
+  it('two keys on one note (fourths H and Q are F4): both light it, each sends its own note-on, and it ends with the last key up', () => {
+    const { sent, state, down, up, litNow } = setup()
+    state.layout = 'fourths'
+    down('KeyH')
+    down('KeyQ')
+    expect(litNow()).toStrictEqual([65])
+    up('KeyH')
+    expect(litNow()).toStrictEqual([65])
+    expect(sent).toStrictEqual([on(65), on(65)])
+    up('KeyQ')
+    expect(litNow()).toStrictEqual([])
+    expect(sent).toStrictEqual([on(65), on(65), off(65)])
+  })
+
+  it('either key of a shared note plays it alone, and a layout change while a key is down still ends that key’s note', () => {
+    const { sent, state, down, up } = setup()
+    state.layout = 'fourths'
+    down('KeyQ')
+    up('KeyQ')
+    down('KeyS')
+    state.layout = 'wicki'
+    up('KeyS')
+    expect(sent).toStrictEqual([on(65), off(65), on(61), off(61)])
+  })
+
+  it('in Hold, a second key on the same note never ends the first’s (identity is the key)', () => {
+    const { sent, state, hold, down, up, holdingNow } = setup()
+    state.layout = 'fourths'
+    hold.set(true)
+    down('KeyH')
+    up('KeyH')
+    down('KeyQ')
+    up('KeyQ')
+    expect(holdingNow()).toStrictEqual([65])
+    down('KeyH')
+    up('KeyH')
+    expect(sent).toStrictEqual([on(65), on(65)])
+    down('KeyQ')
+    up('KeyQ')
+    expect(sent).toStrictEqual([on(65), on(65), off(65)])
+    expect(holdingNow()).toStrictEqual([])
+  })
+
+  it('in Hold, a key past note 127 after an octave step still ends the note it kept', () => {
+    const { sent, state, hold, down, up, holdingNow } = setup()
+    state.layout = 'wicki'
+    state.octave = 7
+    hold.set(true)
+    down('BracketRight')
+    up('BracketRight')
+    expect(holdingNow()).toStrictEqual([123])
+    down('KeyX')
+    expect(state.octave).toBe(8)
+    const event = down('BracketRight')
+    up('BracketRight')
+    expect(event.defaultPrevented).toBe(true)
+    expect(sent).toStrictEqual([on(123), off(123)])
+    expect(holdingNow()).toStrictEqual([])
+  })
+
+  it('in Hold, a key the new layout does not play still ends the note it kept', () => {
+    const { sent, state, hold, down, up, holdingNow } = setup()
+    state.layout = 'fourths'
+    hold.set(true)
+    down('KeyQ')
+    up('KeyQ')
+    state.layout = 'piano'
+    down('KeyQ')
+    up('KeyQ')
+    expect(sent).toStrictEqual([on(65), off(65)])
+    expect(holdingNow()).toStrictEqual([])
+  })
+
+  it('a key whose keyup was lost, pressed again where the layout plays nothing, ends its note', () => {
+    const { sent, state, down, up, litNow } = setup()
+    state.layout = 'fourths'
+    down('KeyQ')
+    state.layout = 'piano'
+    down('KeyQ')
+    expect(sent).toStrictEqual([on(65), off(65)])
+    expect(litNow()).toStrictEqual([])
+    up('KeyQ')
+    expect(sent).toStrictEqual([on(65), off(65)])
+  })
+
+  it('a key that plays nothing and holds nothing is left to the page', () => {
+    const { sent, down } = setup()
+    expect(down('KeyQ').defaultPrevented).toBe(false)
+    expect(sent).toStrictEqual([])
+  })
+
+  it('a focused select never gets the new playing keys for its type-ahead: they play instead', () => {
+    const { sent, state, down } = setup()
+    state.layout = 'wicki'
+    const select = element('SELECT')
+    const keys: [string, string][] = [
+      ['Quote', "'"],
+      ['BracketLeft', '['],
+      ['BracketRight', ']'],
+      ['KeyQ', 'q'],
+      ['KeyR', 'r'],
+      ['KeyI', 'i'],
+    ]
+    const events = keys.map(([code, key]) => down(code, { key, target: select }))
+    expect(events.every((event) => event.defaultPrevented)).toBe(true)
+    expect(sent).toHaveLength(6)
+  })
+
+  it('without a layout getter, typing plays Piano', () => {
+    const target = new EventTarget()
+    const sent: EngineCommandInput[] = []
+    const detach = attachMusicalTyping(target, {
+      send: (cmd) => sent.push(cmd),
+      getOctave: () => 4,
+      setOctave: () => {},
+      isHidden: () => false,
+    })
+    target.dispatchEvent(keyEvent('keydown', 'KeyW'))
+    target.dispatchEvent(keyEvent('keydown', 'KeyQ'))
+    expect(sent).toStrictEqual([on(61)])
+    detach()
   })
 })

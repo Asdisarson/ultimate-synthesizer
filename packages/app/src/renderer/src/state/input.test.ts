@@ -5,6 +5,7 @@ import {
   INITIAL_INPUT_STATE,
   selectAudioOutput,
   selectMidiInput,
+  selectTypingLayout,
   selectTypingOctave,
   selectTypingVelocity,
 } from './input.js'
@@ -16,6 +17,7 @@ const SAVED: AppSettings = {
   midiInput: null,
   qwertyOctave: 2,
   typingVelocity: 100,
+  typingLayout: 'piano',
   audioOutput: null,
   rollLocks: {},
 }
@@ -104,6 +106,37 @@ describe('input store', () => {
     errors.mockRestore()
   })
 
+  it('plays Piano until main’s settings load, then the saved layout (#166)', async () => {
+    const { main, store, actions } = setup()
+    main.getSettings.mockResolvedValueOnce({ ...SAVED, typingLayout: 'wicki' })
+    expect(selectTypingLayout(store.getState())).toBe('piano')
+    await actions.load()
+    expect(selectTypingLayout(store.getState())).toBe('wicki')
+  })
+
+  it('shows a layout pick at once and saves it; ignored before the settings load (#166)', async () => {
+    const { main, store, actions } = setup()
+    actions.setTypingLayout('fourths')
+    expect(main.setSettings).not.toHaveBeenCalled()
+    await actions.load()
+    actions.setTypingLayout('fourths')
+    expect(selectTypingLayout(store.getState())).toBe('fourths')
+    expect(main.setSettings.mock.calls).toEqual([[{ typingLayout: 'fourths' }]])
+  })
+
+  it('reports a layout main could not save, and keeps playing it (#166)', async () => {
+    const { main, store, actions } = setup()
+    await actions.load()
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    main.setSettings.mockRejectedValueOnce(new Error('settings are read-only'))
+    actions.setTypingLayout('wicki')
+    await vi.waitFor(() =>
+      expect(errors).toHaveBeenCalledWith(expect.stringContaining('typing layout')),
+    )
+    expect(selectTypingLayout(store.getState())).toBe('wicki')
+    errors.mockRestore()
+  })
+
   it('the MIDI input: unknown until the settings load, then the saved one (null = all inputs)', async () => {
     const { store, actions } = setup()
     expect(selectMidiInput(store.getState())).toBeUndefined()
@@ -166,7 +199,7 @@ describe('input store', () => {
     expect(store.getState().settings?.rollLocks).toEqual({ fm: ['tone'] })
   })
 
-  it('keeps a velocity, octave and MIDI input shown since when an older settings answer lands (#163)', async () => {
+  it('keeps a velocity, octave, MIDI input and typing layout shown since when an older settings answer lands (#163, #166)', async () => {
     const { main, store, actions } = setup()
     await actions.load()
     let answer: (settings: typeof SAVED) => void = () => {}
@@ -175,10 +208,12 @@ describe('input store', () => {
     actions.setVelocity(127)
     actions.setOctave(5)
     actions.setMidiInput('port-1')
+    actions.setTypingLayout('wicki')
     // Main answered the auto-boot patch before it took the others.
     answer({ ...SAVED, autoBoot: false })
     await saving
     expect(store.getState().settings?.autoBoot).toBe(false)
+    expect(selectTypingLayout(store.getState())).toBe('wicki')
     expect(selectTypingVelocity(store.getState())).toBe(127)
     expect(selectTypingOctave(store.getState())).toBe(5)
     expect(selectMidiInput(store.getState())).toBe('port-1')

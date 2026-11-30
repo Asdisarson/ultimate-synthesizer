@@ -64,6 +64,21 @@ export function isTypingVelocity(value: unknown): value is number {
   return (TYPING_VELOCITIES as readonly unknown[]).includes(value)
 }
 
+/**
+ * Musical typing's key layouts (#166): Piano (the A row white keys, the row above the
+ * black), Wicki-Hayden (a whole tone along a row; each Q-row key a fourth above the A key
+ * below-right of it and a fifth above the one below-left: Q = A + 5, W = A + 7) and fourths
+ * (a semitone along a row, the Q row a fourth above).
+ */
+export const TYPING_LAYOUTS = ['piano', 'wicki', 'fourths'] as const
+export type TypingLayout = (typeof TYPING_LAYOUTS)[number]
+export const TYPING_LAYOUT_DEFAULT: TypingLayout = 'piano'
+
+/** Whether `value` names one of the typing layouts. */
+export function isTypingLayout(value: unknown): value is TypingLayout {
+  return (TYPING_LAYOUTS as readonly unknown[]).includes(value)
+}
+
 /** App-level preferences persisted by main (`settings.json` in the app-support dir). */
 export interface AppSettings {
   readonly version: 1
@@ -75,6 +90,8 @@ export interface AppSettings {
   readonly qwertyOctave: number
   /** Musical typing: the velocity every typed note plays at, a rung of `TYPING_VELOCITIES` (#163). */
   readonly typingVelocity: number
+  /** Musical typing: which key plays which note (#166). */
+  readonly typingLayout: TypingLayout
   /**
    * The audio output scsynth plays on, as macOS names it (#65); null = the
    * system default, followed live. Changed through `sc:setSettings`: main

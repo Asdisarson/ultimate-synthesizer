@@ -101,6 +101,49 @@ describe('typingLabels with a layout', () => {
   })
 })
 
+describe('typingLabels per typing layout (#166)', () => {
+  it('Piano, given by name, labels as before', () => {
+    expect(typingLabels(4, null, 'piano')).toEqual(typingLabels(4))
+  })
+
+  it('Wicki-Hayden: the A row on the whole tones from C, the Q row on the odd notes from F', () => {
+    const labels = typingLabels(4, null, 'wicki')
+    expect([60, 62, 64, 66, 68, 70, 72, 74, 76, 78, 80].map((note) => labels.get(note))).toEqual([
+      ...'ASDFGHJKL;',
+      "'",
+    ])
+    expect(
+      [65, 67, 69, 71, 73, 75, 77, 79, 81, 83, 85, 87].map((note) => labels.get(note)).join(''),
+    ).toBe('QWERTYUIOP[]')
+    // No key plays C♯4, D♯4, or the whole tones past the A row's end.
+    for (const note of [61, 63, 82, 84, 86]) expect(labels.has(note)).toBe(false)
+    expect(labels.size).toBe(23)
+  })
+
+  it('fourths: a note two keys play shows the A-row key; past the A row, the Q row', () => {
+    const labels = typingLabels(4, null, 'fourths')
+    expect(Array.from({ length: 17 }, (_, i) => labels.get(60 + i)).join('')).toBe(
+      "ASDFGHJKL;'UIOP[]",
+    )
+    expect(labels.size).toBe(17)
+  })
+
+  it('names each key by what the user’s own keyboard types there', () => {
+    const labels = typingLabels(4, { KeyW: 'z', BracketLeft: 'ð', Quote: 'æ' }, 'wicki')
+    expect(labels.get(67)).toBe('Z')
+    expect(labels.get(85)).toBe('Ð')
+    expect(labels.get(80)).toBe('Æ')
+  })
+
+  it('labels the new keys by their US letters with no layout', () => {
+    expect(
+      ['KeyQ', 'KeyR', 'KeyI', 'Quote', 'BracketLeft', 'BracketRight'].map((code) =>
+        keyLabel(code, null),
+      ),
+    ).toEqual(['Q', 'R', 'I', "'", '[', ']'])
+  })
+})
+
 describe('litNotes', () => {
   it("adds the window's own held notes to main's, held over sustained", () => {
     const main = { held: [64], sustained: [60, 67] }

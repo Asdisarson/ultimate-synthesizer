@@ -954,9 +954,16 @@
   background: var(--accent-line);
 }
 
+/* The keys play with the mouse (#167): a press selects no text, starts no drag,
+   and a pen's drag across them is a glissando, not a pan. */
 .kb-bed {
   position: absolute;
   inset: 8px 0 0;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: none;
+  touch-action: none;
 }
 
 .key {
@@ -1028,7 +1035,8 @@
 
 /* States differ by shape, not by shades of blue: a held key is filled with the
    accent; a sustained one (still ringing on the pedal) keeps its own colour
-   inside an accent outline. Keys are display-only — no hover or press styling. */
+   inside an accent outline. No hover or press styling: a mouse press lights its
+   key as held, like a typed one (#167). */
 .key-white[data-state="held"],
 .key-black[data-state="held"] {
   background: var(--accent);

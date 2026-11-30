@@ -268,6 +268,13 @@ describe('renderer notes (stuck-note safety when the renderer dies)', () => {
     expect(releasedSources()).toEqual(['typing', 'midi:IAC Bus 1'])
   })
 
+  it('a mouse note on the strip’s keys is released with the rest: its own source, beside typing’s (#167)', async () => {
+    await fromRenderer({ op: 'noteOn', note: 60, velocity: 100, source: 'typing' })
+    await fromRenderer({ op: 'noteOn', note: 64, velocity: 127, source: 'mouse' })
+    await rendererNotes.releaseAll()
+    expect(releasedSources()).toEqual(['typing', 'mouse'])
+  })
+
   it('a chord pad press names its source too, so a dead renderer’s pads are released (#164)', async () => {
     await fromRenderer({
       op: 'pad',

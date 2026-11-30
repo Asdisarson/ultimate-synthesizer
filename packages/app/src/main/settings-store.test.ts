@@ -28,6 +28,7 @@ describe('SettingsStore', () => {
       midiInput: null,
       qwertyOctave: 4,
       typingVelocity: 100,
+      typingLayout: 'piano',
       audioOutput: null,
       rollLocks: {},
     })
@@ -48,6 +49,7 @@ describe('SettingsStore', () => {
       midiInput: 'IAC Bus 1',
       qwertyOctave: 2,
       typingVelocity: 100,
+      typingLayout: 'piano',
       audioOutput: null,
       rollLocks: {},
     })
@@ -88,6 +90,7 @@ describe('SettingsStore', () => {
       midiInput: null,
       qwertyOctave: 4,
       typingVelocity: 100,
+      typingLayout: 'piano',
       audioOutput: null,
       rollLocks: {},
     })
@@ -124,6 +127,7 @@ describe('SettingsStore', () => {
       midiInput: null,
       qwertyOctave: 3,
       typingVelocity: 100,
+      typingLayout: 'piano',
       audioOutput: null,
       rollLocks: {},
     })
@@ -171,6 +175,7 @@ describe('SettingsStore', () => {
       midiInput: null,
       qwertyOctave: 4,
       typingVelocity: 100,
+      typingLayout: 'piano',
       audioOutput: null,
       rollLocks: {},
     })
@@ -253,6 +258,7 @@ describe('autoBootEnabled', () => {
     midiInput: null,
     qwertyOctave: 4,
     typingVelocity: 100,
+    typingLayout: 'piano',
     audioOutput: null,
     rollLocks: {},
   } as const
@@ -330,6 +336,44 @@ describe('typingVelocity (#163)', () => {
       const store = await SettingsStore.open(path)
       expect(() => store.update({ typingVelocity: value })).toThrow()
       expect(store.get().typingVelocity).toBe(100)
+    },
+  )
+})
+
+describe('typingLayout (#166)', () => {
+  it('an older file plays Piano; a patch moves it and is kept across a reopen', async () => {
+    await writeFile(path, JSON.stringify({ version: 1, autoBoot: false }))
+    const store = await SettingsStore.open(path)
+    expect(store.get().typingLayout).toBe('piano')
+    expect(store.update({ typingLayout: 'wicki' }).typingLayout).toBe('wicki')
+    await store.flush()
+    expect((await SettingsStore.open(path)).get().typingLayout).toBe('wicki')
+    store.update({ typingLayout: 'fourths' })
+    await store.flush()
+    expect((await SettingsStore.open(path)).get().typingLayout).toBe('fourths')
+  })
+
+  it.each([
+    ['unknown', 'dvorak'],
+    ['not a string', 3],
+    ['null', null],
+  ])('reads a layout %s as Piano, never setting the file aside for it', async (_name, value) => {
+    await writeFile(
+      path,
+      JSON.stringify({ version: 1, autoBoot: false, qwertyOctave: 2, typingLayout: value }),
+    )
+    const store = await SettingsStore.open(path)
+    expect(store.get()).toMatchObject({ autoBoot: false, qwertyOctave: 2, typingLayout: 'piano' })
+    expect(store.loadOutcome).not.toMatchObject({ status: 'quarantined' })
+  })
+
+  it.each([['dvorak'], ['Piano'], [0], [null]])(
+    'a patch takes only a known layout (refuses %s)',
+    async (value) => {
+      const store = await SettingsStore.open(path)
+      expect(() => store.update({ typingLayout: value })).toThrow()
+      expect(() => store.update(structuredClone({ typingLayout: undefined }))).toThrow()
+      expect(store.get().typingLayout).toBe('piano')
     },
   )
 })

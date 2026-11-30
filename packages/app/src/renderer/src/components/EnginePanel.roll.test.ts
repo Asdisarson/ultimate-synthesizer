@@ -21,6 +21,7 @@ const SETTINGS: AppSettings = {
   midiInput: null,
   qwertyOctave: 4,
   typingVelocity: 100,
+  typingLayout: 'piano',
   audioOutput: null,
   rollLocks: { fm: ['source'] },
 }

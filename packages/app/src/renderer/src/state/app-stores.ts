@@ -6,11 +6,12 @@
  *   instrument  main's mirror: app state, rack, voices, status (+ local edits)
  *   meter       20 Hz meter frames, isolated from everything else
  *   log         the post window's 1000-line ring
- *   input       how the window plays: the typing octave (app settings)
+ *   input       how the window plays: the typing octave, velocity and layout (app settings)
  *   typingHeld  the notes musical typing holds now (the strip lights them at once)
  *   hold        Hold on or off, and the notes it keeps (#165; session state, not saved)
  *   midi        Web MIDI: its status and the connected inputs (the MIDI indicator)
  *   midiHeld    the notes MIDI holds down now (the strip lights them at once)
+ *   mouseHeld   the note a mouse press on the strip's keys holds now (#167, lit the same way)
  *   layout      what the user's keyboard layout types on each typing key (strip labels)
  *   view        what the panel area shows: the engine panel, or the mixer and its tab (#96)
  */
@@ -22,6 +23,7 @@ import {
   type ModSet,
   mappingFor,
 } from '@usyn/sc-core/engines'
+import type { TypingLayout } from '../../../shared/ipc-contract.js'
 import { type KeyboardLayout, readLayout } from '../input/keyboard-layout.js'
 import type { MidiStatus, WebMidiSinks } from '../input/use-web-midi.js'
 import type { MidiDevice } from '../input/web-midi.js'
@@ -32,6 +34,7 @@ import {
   INITIAL_INPUT_STATE,
   type InputState,
   selectMidiInput,
+  selectTypingLayout,
   selectTypingOctave,
   selectTypingVelocity,
 } from './input.js'
@@ -145,6 +148,10 @@ export const midiStore = createStore<MidiState>({ status: 'pending', reason: nul
 /** The notes MIDI holds down, in pitch order: lit at once, SC up or not (like typing's). */
 export const midiHeldStore = createStore<readonly number[]>([])
 
+/** The note a mouse press on the strip's keys holds (#167): lit at once, SC up or not. */
+export const mouseHeldStore = createStore<readonly number[]>([])
+export const showMouseHeld = (notes: readonly number[]): void => mouseHeldStore.set(notes)
+
 const midiActivityListeners = new Set<() => void>()
 
 /**
@@ -230,6 +237,9 @@ export const readTypingOctave = (): number => selectTypingOctave(inputStore.getS
 
 /** The typing velocity now, read the same way (C / V and every typed note, #163). */
 export const readTypingVelocity = (): number => selectTypingVelocity(inputStore.getState())
+
+/** The typing layout now, read the same way (which note each playing key starts, #166). */
+export const readTypingLayout = (): TypingLayout => selectTypingLayout(inputStore.getState())
 
 export function useInstrument<T>(selector: (state: InstrumentState) => T): T {
   return useStore(mirror.instrument, selector)

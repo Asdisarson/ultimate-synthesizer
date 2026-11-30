@@ -36,10 +36,14 @@
  * arp and voice mode treat them as keys still down. Hold going off ends them all; the
  * releases above clear them too, and leave Hold on, as does `holdReset` (main ended
  * them: Panic, SC stopping), which sends nothing. Backquote taps the tempo.
+ *
+ * The typing layout (#166) is read at each key, like the octave: it only picks which note
+ * a playing key starts. Everything else is keyed by code, so it works the same in every
+ * layout, and a key-up ends the note its own press started, whatever the layout is by then.
  */
 import type { EngineCommandInput } from '@usyn/sc-core/engines'
 import { useEffect, useLayoutEffect, useRef } from 'react'
-import { TYPING_VELOCITY_DEFAULT } from '../../../shared/ipc-contract.js'
+import { TYPING_VELOCITY_DEFAULT, type TypingLayout } from '../../../shared/ipc-contract.js'
 import { moveFocus } from '../lib/focus-order.js'
 import { usyn } from '../usyn-client.js'
 import { HeldNotes } from './held-notes.js'
@@ -146,6 +150,8 @@ export interface MusicalTypingOptions {
   readonly setOctave: (octave: number) => void
   /** The velocity typed notes play at now (#163); without it, the ladder's default. */
   readonly getVelocity?: () => number
+  /** The typing layout now (#166): which note a playing key starts. Without it, Piano. */
+  readonly getLayout?: () => TypingLayout
   /** C / V moved the velocity (already a rung of the ladder). Without it the keys change nothing. */
   readonly setVelocity?: (velocity: number) => void
   /**
@@ -354,6 +360,30 @@ export function attachMusicalTyping(target: EventTarget, opts: MusicalTypingOpti
   }
 
   /**
+   * A key that plays nothing now (another layout picked, or past note 127 after an octave
+   * step) but still holds a note it started: its press ends that note, as it would have, or
+   * the note sticks until a blur. False when the key holds nothing.
+   */
+  const endSilencedKey = (code: string): boolean => {
+    const wasKept = kept.has(code)
+    const stale = held.release(code)
+    if (!wasKept && stale === null) return false
+    if (stale !== null && !kept.notes().includes(stale)) {
+      opts.send({ op: 'noteOff', note: stale, source: TYPING_SOURCE })
+    }
+    if (wasKept) {
+      holdPresses.add(code)
+      const ended = kept.release(code)
+      if (ended !== null && !held.notes().includes(ended)) {
+        opts.send({ op: 'noteOff', note: ended, source: TYPING_SOURCE })
+      }
+    }
+    reportHeld()
+    reportKept()
+    return true
+  }
+
+  /**
    * C / V, 1 to 8 (no Shift): handled here, true. False for any other key, so it goes on
    * to the note keys. A repeat is kept from the page but does nothing.
    */
@@ -487,9 +517,10 @@ export function attachMusicalTyping(target: EventTarget, opts: MusicalTypingOpti
     if (onPadKey(event, key)) return
     if (onControlKey(event, key)) return
     const step = octaveStep(key.code)
-    const note = qwertyNote(key.code, opts.getOctave())
+    const note = qwertyNote(key.code, opts.getOctave(), opts.getLayout?.())
     if (step === 0 && note === null) {
-      if (selectTypeAhead) event.preventDefault()
+      // A repeat never gets here for a key still holding a note: the repeat guard took it.
+      if (selectTypeAhead || (!key.repeat && endSilencedKey(key.code))) event.preventDefault()
       return
     }
     // Ours, repeat or not: a focused control must not act on it too.
@@ -585,7 +616,8 @@ function sendToMain(cmd: EngineCommandInput): void {
  * `getVelocity` and `onVelocity` do the same for C / V's velocity (#163), and
  * `beforeWheel` sends MIDI's waiting wheel values before a bend or mod key's.
  * `extras` is Hold's switch and reset (one each for the app's lifetime), where
- * the notes it keeps go, and backquote's tap (#165).
+ * the notes it keeps go, and backquote's tap (#165); `getLayout` reads the typing
+ * layout (#166) at each key, as `getOctave` does.
  */
 export function useMusicalTyping(
   getOctave: () => number,
@@ -599,9 +631,10 @@ export function useMusicalTyping(
     readonly holdReset?: MusicalTypingOptions['holdReset']
     readonly onHoldNotes: (notes: readonly number[]) => void
     readonly onTap: () => void
+    readonly getLayout: () => TypingLayout
   },
 ): void {
-  const { hold, holdReset, onHoldNotes, onTap } = extras
+  const { hold, holdReset, onHoldNotes, onTap, getLayout } = extras
   const latest = useRef({
     getOctave,
     onOctave,
@@ -611,6 +644,7 @@ export function useMusicalTyping(
     beforeWheel,
     onHoldNotes,
     onTap,
+    getLayout,
   })
   useLayoutEffect(() => {
     latest.current = {
@@ -622,6 +656,7 @@ export function useMusicalTyping(
       beforeWheel,
       onHoldNotes,
       onTap,
+      getLayout,
     }
   })
   useEffect(
@@ -631,6 +666,7 @@ export function useMusicalTyping(
         getOctave: () => latest.current.getOctave(),
         setOctave: (next) => latest.current.onOctave(next),
         getVelocity: () => latest.current.getVelocity(),
+        getLayout: () => latest.current.getLayout(),
         setVelocity: (next) => latest.current.onVelocity(next),
         beforeWheel: () => latest.current.beforeWheel(),
         isHidden: () => document.visibilityState === 'hidden',
