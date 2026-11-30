@@ -3,8 +3,8 @@
  * are physical positions, so the map is the same on every layout: the A row
  * plays the white keys, the row above (W E · T Y U · O P) the black keys, and
  * Z / X move the octave. In Logic's layout (#163), C / V step the velocity,
- * 1 / 2 bend and 3 to 8 set the mod wheel. The keyboard strip's labels read the
- * same table.
+ * 1 / 2 bend and 3 to 8 set the mod wheel; with Shift, 1 to 8 are the chord
+ * pads (#164). The keyboard strip's labels read the same table.
  */
 import {
   QWERTY_OCTAVE_MAX,
@@ -90,4 +90,10 @@ const MOD_BY_CODE: ReadonlyMap<string, number> = new Map(
 
 export function modKeyValue(code: string): number | null {
   return MOD_BY_CODE.get(code) ?? null
+}
+
+/** The chord pad Shift + `code` plays (#164): 1 to 8 are pads 1 to 8; null for any other key. */
+export function padDegree(code: string): number | null {
+  const digit = /^Digit([1-8])$/.exec(code)?.[1]
+  return digit === undefined ? null : Number(digit)
 }

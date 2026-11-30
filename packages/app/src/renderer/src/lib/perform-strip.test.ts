@@ -31,9 +31,11 @@ import {
   splitDivision,
   stepBpm,
   stepTranspose,
+  stepWheelHint,
   toggleUserDegree,
   userScaleDegrees,
   voiceSummary,
+  wheelCanStep,
 } from './perform-strip.js'
 
 const block = (patch: Partial<PerformanceBlock> = {}): PerformanceBlock => ({
@@ -77,6 +79,24 @@ describe('pill summaries', () => {
     // A stored mask is the user scale (50.2); a full mask is chromatic all the same.
     expect(scaleSummary({ root: 4, mask: 0b101 })).toBe('E user')
     expect(scaleSummary({ root: 4, mask: 0xfff })).toBe('Off')
+  })
+
+  it('the stepped wheel hint (#170): it needs scale lock, else it says what the wheel does', () => {
+    const major = { root: 0, name: 'major' } as const
+    expect(stepWheelHint(block({ stepWheel: true }))).toBe('The wheel steps only under a scale.')
+    expect(stepWheelHint(block({ scale: major, stepWheel: false }))).toBe(
+      'The wheel bends smoothly.',
+    )
+    expect(stepWheelHint(block({ scale: major, stepWheel: true }))).toBe(
+      'The wheel moves each note up to two scale degrees.',
+    )
+  })
+
+  it('the stepped wheel switch is live only under a scale: a user scale of all twelve notes is chromatic', () => {
+    expect(wheelCanStep({ root: 0, name: 'major' })).toBe(true)
+    expect(wheelCanStep({ root: 0, name: 'chromatic' })).toBe(false)
+    expect(wheelCanStep({ root: 3, mask: 0xfff })).toBe(false)
+    expect(wheelCanStep({ root: 3, mask: 0x7ff })).toBe(true)
   })
 
   it('scale labels cover every named scale; the choice of a mask is the user scale', () => {

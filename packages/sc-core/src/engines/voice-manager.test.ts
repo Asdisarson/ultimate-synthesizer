@@ -1495,3 +1495,60 @@ describe('VoiceRouter: chords (#52)', () => {
     ])
   })
 })
+
+describe('gated voices (#170): what the stepped wheel retunes', () => {
+  const at = (nodeId: number, note: number, startAt: number | null = null) => ({
+    nodeId,
+    note,
+    startAt,
+    retune: null,
+    releaseAt: null,
+  })
+
+  it('lists held, pending and sustained voices with their start, never released or stolen ones', () => {
+    const vm = fm(2)
+    vm.noteOn('kbd', 60, 0.5)
+    vm.noteOn('arp', 64, 0.5, 5_000)
+    vm.sustain(true)
+    vm.noteOff('kbd', 60)
+    expect(vm.gated()).toEqual([at(1000, 60), at(1001, 64, 5_000)])
+    vm.sustain(false)
+    expect(vm.gated()).toEqual([at(1001, 64, 5_000)])
+    vm.nodeStarted(1001)
+    expect(vm.gated()).toEqual([at(1001, 64)])
+    // At the cap a new note steals the oldest: the stolen voice is not gated.
+    vm.noteOn('kbd', 67, 0.5)
+    vm.noteOn('kbd', 69, 0.5)
+    expect(vm.gated().map((v) => v.nodeId)).toEqual([1002, 1003])
+  })
+
+  it('a voice whose release is scheduled is gated until then, with its release time', () => {
+    const vm = fm(2)
+    vm.noteOn('arp', 60, 0.5, 5_000)
+    vm.nodeStarted(1000)
+    vm.noteOff('arp', 60, 5_040)
+    expect(vm.gated()).toEqual([{ ...at(1000, 60), releaseAt: 5_040 }])
+  })
+
+  it('a scheduled legato retune reports its time and the note sounding until then', () => {
+    const vm = fm(2)
+    vm.setVoiceMode('legato')
+    vm.noteOn('arp', 60, 0.5, 5_000)
+    vm.nodeStarted(1000)
+    vm.noteOn('arp', 64, 0.5, 5_040)
+    expect(vm.gated()).toEqual([{ ...at(1000, 64), retune: { at: 5_040, from: 60 } }])
+    // A retune at once leaves nothing scheduled.
+    vm.noteOn('kbd', 67, 0.5)
+    expect(vm.gated()).toEqual([at(1000, 67)])
+  })
+
+  it('the router reads one engine', () => {
+    const r = new VoiceRouter({
+      maxVoices: { subtractive: 4, fm: 4 },
+      nodeIds: new MonotonicAllocator(1000, 9999),
+    })
+    r.noteOn('subtractive', 'kbd', 60, 0.5)
+    r.noteOn('fm', 'kbd', 62, 0.5)
+    expect(r.gated('fm')).toEqual([at(1001, 62)])
+  })
+})

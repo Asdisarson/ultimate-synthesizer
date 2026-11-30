@@ -14,11 +14,18 @@
  * same releases lift the pedal: the rack's `releaseSource` lifts the source's
  * pedal with its notes, and Tab's keyup is honoured like any key's.
  *
- * Logic's layout (#163), outside a text field and with no Shift down (Shift+1–8
- * are the chord pads): C / V step the typing velocity, 1 / 2 held bend fully down
- * and up with a spring return, 3 to 8 set the mod wheel. Bend and mod are the
- * rack's one wheel value a MIDI wheel also moves: the last mover wins. The same
- * releases centre a bend these keys put on; the mod wheel stays where it is.
+ * Logic's layout (#163), outside a text field and with no Shift down: C / V step
+ * the typing velocity, 1 / 2 held bend fully down and up with a spring return, 3
+ * to 8 set the mod wheel. Bend and mod are the rack's one wheel value a MIDI
+ * wheel also moves: the last mover wins. The same releases centre a bend these
+ * keys put on; the mod wheel stays where it is.
+ *
+ * Shift + 1 to 8 are the chord pads (#164), outside a text field: a `pad` press
+ * at the typing octave and velocity, which the rack voices from its own scale
+ * and chord settings, and a release by degree alone, so the key-up lets go of
+ * what the press started (Shift let go first or not). A pad is a typing-source
+ * key like any other: Tab's pedal holds it, the same releases end it, and the
+ * strip lights its notes from main's voices.
  */
 import type { EngineCommandInput } from '@usyn/sc-core/engines'
 import { useEffect, useLayoutEffect, useRef } from 'react'
@@ -30,6 +37,7 @@ import {
   bendKeyValue,
   modKeyValue,
   octaveStep,
+  padDegree,
   qwertyNote,
   stepOctave,
   stepVelocity,
@@ -140,7 +148,8 @@ export interface MusicalTypingOptions {
   /**
    * The notes typing holds changed (pitch order): the keyboard strip lights
    * them at once, SC up or not (#28). Every release path reports here too —
-   * a lit key with no note behind it is a stuck note on screen.
+   * a lit key with no note behind it is a stuck note on screen. A chord pad's
+   * notes are not here: the rack builds them, so they light from main's voices.
    */
   readonly onHeld?: (notes: readonly number[]) => void
   /**
@@ -179,6 +188,8 @@ export function attachMusicalTyping(target: EventTarget, opts: MusicalTypingOpti
   // The bend keys down, in press order: the last one bends. Empty means typing holds no bend,
   // so a stray keyup or a release never moves a wheel a MIDI controller has taken since.
   let bendKeys: string[] = []
+  // The chord pads down (#164): key code → its degree, which its key-up lets go of.
+  const pads = new Map<string, number>()
 
   // Where Option+Tab goes on from when focus is on no control (focus dropped to the page): the
   // element that last took or lost focus (taking counts too: focus can drop to the page with no
@@ -205,6 +216,7 @@ export function attachMusicalTyping(target: EventTarget, opts: MusicalTypingOpti
   // One command for every held note, even ones this tracker lost track of; it lifts the pedal too.
   const releaseAll = () => {
     held.clear()
+    pads.clear()
     pedalDown = false
     optionTabPress = false
     pointerPressed = false
@@ -239,6 +251,27 @@ export function attachMusicalTyping(target: EventTarget, opts: MusicalTypingOpti
     } else if (modTo !== null) {
       sendWheel({ op: 'mod', value: modTo })
     }
+    return true
+  }
+
+  /** Shift + 1 to 8: a chord pad, handled here (true). A repeat is kept from the page but does nothing. */
+  const onPadKey = (event: Event, key: KeyFields): boolean => {
+    if (!key.shiftKey) return false
+    const degree = padDegree(key.code)
+    if (degree === null) return false
+    event.preventDefault()
+    if (key.repeat) return true
+    // A fresh press of a pad still held lost its keyup: let go of the old press first.
+    if (pads.has(key.code)) opts.send({ op: 'pad', degree, on: false, source: TYPING_SOURCE })
+    pads.set(key.code, degree)
+    opts.send({
+      op: 'pad',
+      degree,
+      on: true,
+      octave: opts.getOctave(),
+      velocity: velocityNow(),
+      source: TYPING_SOURCE,
+    })
     return true
   }
 
@@ -303,11 +336,12 @@ export function attachMusicalTyping(target: EventTarget, opts: MusicalTypingOpti
       return
     }
     // A key held while focus moved into a text field repeats there: kept out, it is still playing.
-    if (key.repeat && (bendKeys.includes(key.code) || held.has(key.code))) {
+    if (key.repeat && (bendKeys.includes(key.code) || held.has(key.code) || pads.has(key.code))) {
       event.preventDefault()
       return
     }
     if (isTypingZone(event.target)) return
+    if (onPadKey(event, key)) return
     if (onControlKey(event, key)) return
     const step = octaveStep(key.code)
     const note = qwertyNote(key.code, opts.getOctave())
@@ -340,6 +374,11 @@ export function attachMusicalTyping(target: EventTarget, opts: MusicalTypingOpti
       opts.send({ op: 'sustain', on: false, source: TYPING_SOURCE })
     }
     onBendKeyUp(code)
+    const degree = pads.get(code)
+    if (degree !== undefined) {
+      pads.delete(code)
+      opts.send({ op: 'pad', degree, on: false, source: TYPING_SOURCE })
+    }
     const note = held.release(code)
     if (note !== null) opts.send({ op: 'noteOff', note, source: TYPING_SOURCE })
     reportHeld()

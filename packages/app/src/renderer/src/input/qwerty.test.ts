@@ -3,6 +3,7 @@ import {
   bendKeyValue,
   modKeyValue,
   octaveStep,
+  padDegree,
   qwertyNote,
   stepOctave,
   stepVelocity,
@@ -118,5 +119,14 @@ describe('bendKeyValue / modKeyValue (#163, Logic’s layout)', () => {
     expect(modKeyValue('Digit2')).toBeNull()
     expect(modKeyValue('Digit9')).toBeNull()
     expect(modKeyValue('Digit0')).toBeNull()
+  })
+})
+
+describe('padDegree (#164, the chord pads)', () => {
+  it('1 to 8 are pads 1 to 8, by position; no other key is one', () => {
+    expect(['Digit1', 'Digit2', 'Digit5', 'Digit8'].map(padDegree)).toEqual([1, 2, 5, 8])
+    for (const code of ['Digit9', 'Digit0', 'Numpad1', 'KeyA', 'Minus']) {
+      expect(padDegree(code)).toBeNull()
+    }
   })
 })

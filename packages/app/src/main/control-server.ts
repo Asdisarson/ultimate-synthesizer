@@ -354,11 +354,12 @@ function isPedalOp(op: unknown): op is PedalOp {
 
 type ReleaseCommand =
   | { readonly op: 'noteOff'; readonly note: number; readonly source: string }
+  | { readonly op: 'pad'; readonly degree: number; readonly on: false; readonly source: string }
   | { readonly op: PedalOp; readonly on: false; readonly source: string }
 
 /**
- * One WS client's keys still held and pedals still down, from the engine
- * commands it sent (#62). A note-on or pedal-down counts from when it is sent
+ * One WS client's keys and chord pads (#164) still held and pedals still down,
+ * from the engine commands it sent (#62). A note-on or pedal-down counts from when it is sent
  * (a close while it runs still lets it go) and is forgotten if the host
  * refuses it; a note-off, pedal-up or releaseSource counts once it succeeded,
  * and allNotesOff forgets everything.
@@ -366,6 +367,8 @@ type ReleaseCommand =
 class PressedByClient {
   /** `note|source` → the key. */
   readonly #keys = new Map<string, { readonly note: number; readonly source: string }>()
+  /** `degree|source` → the pad. */
+  readonly #pads = new Map<string, { readonly degree: number; readonly source: string }>()
   readonly #pedals: Record<PedalOp, Set<string>> = {
     sustain: new Set(),
     sostenuto: new Set(),
@@ -376,13 +379,21 @@ class PressedByClient {
   sending(params: unknown): (ok: boolean) => void {
     const cmd = engineCommand(params)
     if (cmd === null) return () => {}
-    const { op, note, on, source } = cmd
+    const { op, note, degree, on, source } = cmd
     if (op === 'noteOn' && typeof note === 'number' && typeof source === 'string') {
       const id = `${note}|${source}`
       if (this.#keys.has(id)) return () => {}
       this.#keys.set(id, { note, source })
       return (ok) => {
         if (!ok) this.#keys.delete(id)
+      }
+    }
+    if (op === 'pad' && on === true && typeof degree === 'number' && typeof source === 'string') {
+      const id = `${degree}|${source}`
+      if (this.#pads.has(id)) return () => {}
+      this.#pads.set(id, { degree, source })
+      return (ok) => {
+        if (!ok) this.#pads.delete(id)
       }
     }
     if (isPedalOp(op) && on === true && typeof source === 'string') {
@@ -397,29 +408,37 @@ class PressedByClient {
       if (!ok) return
       if (op === 'noteOff' && typeof note === 'number' && typeof source === 'string') {
         this.#keys.delete(`${note}|${source}`)
+      } else if (op === 'pad' && on === false && typeof source === 'string') {
+        this.#pads.delete(`${degree}|${source}`)
       } else if (isPedalOp(op) && on === false && typeof source === 'string') {
         this.#pedals[op].delete(source)
       } else if (op === 'releaseSource' && typeof source === 'string') {
         for (const [id, key] of this.#keys) if (key.source === source) this.#keys.delete(id)
+        for (const [id, pad] of this.#pads) if (pad.source === source) this.#pads.delete(id)
         for (const pedal of PEDAL_OPS) this.#pedals[pedal].delete(source)
       } else if (op === 'allNotesOff') {
         this.#keys.clear()
+        this.#pads.clear()
         for (const pedal of PEDAL_OPS) this.#pedals[pedal].clear()
       }
     }
   }
 
-  /** What lets go of it all — note-offs first, then the pedals — and forget it. */
+  /** What lets go of it all — note-offs first, then the pads, then the pedals — and forget it. */
   releases(): ReleaseCommand[] {
     const commands: ReleaseCommand[] = [
       ...[...this.#keys.values()].map(
         ({ note, source }): ReleaseCommand => ({ op: 'noteOff', note, source }),
+      ),
+      ...[...this.#pads.values()].map(
+        ({ degree, source }): ReleaseCommand => ({ op: 'pad', degree, on: false, source }),
       ),
       ...PEDAL_OPS.flatMap((op) =>
         [...this.#pedals[op]].map((source): ReleaseCommand => ({ op, on: false, source })),
       ),
     ]
     this.#keys.clear()
+    this.#pads.clear()
     for (const op of PEDAL_OPS) this.#pedals[op].clear()
     return commands
   }
@@ -428,7 +447,7 @@ class PressedByClient {
 /** An engine command's fields, unvalidated (the rack validates it), or null if it is not an object. */
 function engineCommand(
   params: unknown,
-): { op?: unknown; note?: unknown; on?: unknown; source?: unknown } | null {
+): { op?: unknown; note?: unknown; degree?: unknown; on?: unknown; source?: unknown } | null {
   return typeof params === 'object' && params !== null ? params : null
 }
 

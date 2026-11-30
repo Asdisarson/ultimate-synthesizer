@@ -46,6 +46,8 @@ import {
   type EngineCommand,
   type EngineCommandInput,
   engineCommandSchema,
+  PAD_OCTAVE_MAX,
+  PAD_OCTAVE_MIN,
 } from './commands.js'
 import { InsertChains } from './inserts.js'
 import { type ControlChangeOutcome, MidiLearn } from './midi-learn.js'
@@ -117,11 +119,13 @@ import type { ClockState } from './perform/clock-schema.js'
 import {
   applyScaleChordPatch,
   liveNotes,
+  padNotes,
   type ScaleChordSettings,
   type ScaleChordSettingsPatch,
   scaleChordSettingsPatchSchema,
   transposeSchema,
 } from './perform/pipeline.js'
+import { PAD_DEGREE_MAX, PAD_DEGREE_MIN } from './perform/scale.js'
 import {
   applyPerformancePatch,
   type PerformanceBlock,
@@ -133,6 +137,7 @@ import {
   type VoiceModeSettingsPatch,
   voiceModeSettingsPatchSchema,
 } from './perform/voice-mode.js'
+import { steppedBend, steppingScale, wheelSteps } from './perform/wheel-steps.js'
 import type { PresetListing, PresetStatus } from './presets.js'
 import { ROLL_SEED_MAX, type RollMode, rollParams } from './randomize.js'
 import { ReturnNodes } from './returns.js'
@@ -549,6 +554,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   #active: EngineId = 'subtractive'
   #params: Record<EngineId, Record<string, number>>
   #bend = 0
+  /** Engines whose voices may carry a stepped bend of their own (#170): a select must re-send theirs. */
+  #steppedEngines = new Set<EngineId>()
   #mod = 0
   // Each engine's performance block (voice mode and glide, scale lock and
   // chord, arp) and the global transpose live in the store (#57): it is the
@@ -892,6 +899,10 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       case 'releaseSource':
         this.releaseSource(cmd.source)
         break
+      case 'pad':
+        if (cmd.on) this.padOn(cmd.degree, cmd.octave as number, cmd.velocity as number, cmd.source)
+        else this.padOff(cmd.degree, cmd.source)
+        break
       case 'sustain':
         this.sustain(cmd.on, cmd.source)
         break
@@ -958,6 +969,9 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#arp.engineSwitched()
     // A knob of the old engine waiting to learn has lost its panel (#93): a CC must not bind it unseen.
     this.#midiLearn.disarmUnless(engine)
+    // Held notes outlive a switch: a stepped engine's catch up with the wheel moved meanwhile,
+    // and one switched off while away takes the wheel's own bend (#170).
+    if (this.#steppingScale(engine) || this.#steppedEngines.has(engine)) this.#stepVoices(engine)
     this.#stateEvents.request()
   }
 
@@ -1157,8 +1171,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   /** `engine`'s (default: the active one's) scale lock and chord mode. */
   scaleChordSettings(engine: EngineId = this.#active): ScaleChordSettings {
     getEngine(engine)
-    const { scale, chord } = this.#store.performance(engine)
-    return { scale, chord }
+    const { scale, stepWheel, chord } = this.#store.performance(engine)
+    return { scale, stepWheel, chord }
   }
 
   /**
@@ -1258,8 +1272,19 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     if (engine === this.#active) {
       if (before.arp.on && !after.arp.on) this.#arp.clear()
       else this.#arp.refresh()
+      this.#wheelModeChanged(engine, steppingScale(before), steppingScale(after))
     }
     this.#stateEvents.request()
+  }
+
+  /**
+   * The stepped wheel (#170) turned on, off or moved to another scale on the
+   * active engine: its gated voices take their stepped bends, or the wheel's
+   * own once it is off — per voice, so a pending one gets it at its start and
+   * a tail keeps its bend; later smooth moves go to the group again.
+   */
+  #wheelModeChanged(engine: EngineId, before: SteppingScale, after: SteppingScale): void {
+    if (JSON.stringify(after) !== JSON.stringify(before)) this.#stepVoices(engine)
   }
 
   /**
@@ -1818,9 +1843,61 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
 
   /** Pitch wheel, normalized −1..1 (clamped); retunes the active engine's voices. */
   bend(value: number): void {
+    const steps = wheelSteps(this.#bend)
     this.#bend = clampFinite('bend', value, -1, 1)
-    this.#retune(this.#active, { bend: this.#bend })
+    // The stepped wheel (#170) sends per voice, and only when the step changes.
+    if (!this.#steppingScale(this.#active)) this.#retune(this.#active, { bend: this.#bend })
+    else if (wheelSteps(this.#bend) !== steps) this.#stepVoices(this.#active)
     this.#stateEvents.request()
+  }
+
+  /** The scale `engine`'s wheel steps in (#170), or null for the smooth wheel. */
+  #steppingScale(engine: EngineId): SteppingScale {
+    return steppingScale(this.#store.performance(engine))
+  }
+
+  /** The bend a voice of `engine` sounding `note` takes now: its own stepped one (#170), else the wheel's. */
+  #voiceBend(engine: EngineId, note: number): number {
+    const scale = this.#steppingScale(engine)
+    if (!scale) return this.#bend
+    this.#steppedEngines.add(engine)
+    return steppedBend(note, this.#bend, scale, getEngine(engine).bendRange)
+  }
+
+  /**
+   * Each gated voice of `engine` to the bend it takes now (#170, `#voiceBend`):
+   * the started ones in one immediate bundle, so a chord steps in one control
+   * block; a pending one in a bundle at its start, never before it exists (a
+   * stray `/n_set` there is "Node not found"). A timed legato retune still
+   * ahead takes the note sounding until then now, and its new note's bend in a
+   * bundle at the retune's time: sent after the retune's own, it lands after it
+   * (scsynth keeps equal timetags in order). Release tails keep their bend.
+   */
+  #stepVoices(engine: EngineId): void {
+    const port = this.#readyPort()
+    if (!port) return
+    if (!this.#steppingScale(engine)) this.#steppedEngines.delete(engine)
+    const now = this.#clock.now()
+    const immediate: OscMessage[] = []
+    const later = (at: number, message: OscMessage): void => {
+      try {
+        this.#scheduler?.at(at, [message])
+      } catch (err) {
+        // scsynth's queue is full: the voice keeps the bend it was last sent.
+        console.error(`[usyn] stepped bend not sent: ${err instanceof Error ? err.message : err}`)
+      }
+    }
+    for (const voice of this.#router.gated(engine)) {
+      if (voice.releaseAt !== null && voice.releaseAt <= now) continue
+      const set = (note: number) =>
+        nSetMessage(voice.nodeId, { bend: this.#voiceBend(engine, note) })
+      const retune = voice.retune !== null && voice.retune.at > now ? voice.retune : null
+      const first = set(retune ? retune.from : voice.note)
+      if (voice.startAt === null) immediate.push(first)
+      else later(voice.startAt, first)
+      if (retune) later(retune.at, set(voice.note))
+    }
+    if (immediate.length > 0) port.sendBundle(1n, immediate)
   }
 
   /** Mod wheel 0..1 (clamped); the active engine's SynthDef applies it to its macro target. */
@@ -1855,31 +1932,75 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
    */
   noteOn(note: number, rawVelocity: number, source: string): number | null {
     assertNote(note, rawVelocity)
+    const velocity = this.#liveVelocity(rawVelocity, source)
+    const engine = this.#active
+    const performance = this.#store.performance(engine)
+    const notes = liveNotes(note, this.#store.transpose, performance, {
+      chord: performance.voiceMode === 'poly',
+    })
+    return this.#liveKeyOn(engine, source, note, notes, velocity)
+  }
+
+  /**
+   * A chord pad (#164): `source` pressed pad `degree` (1–8), its root in MIDI
+   * `octave`. It sounds the active engine's Chord pill voicing on that degree
+   * of its Scale pill scale (C major when chromatic), chord mode and scale lock
+   * on or off (`padNotes`), past the chord stage but through transpose, the arp
+   * and voice mode. The pad is one key of its source, apart from every played
+   * note, so `padOff` releases what it started whatever changed since.
+   * Returns the lowest voice's node id, or null if nothing sounded.
+   */
+  padOn(degree: number, octave: number, rawVelocity: number, source: string): number | null {
+    assertPad(degree, octave, rawVelocity)
+    const velocity = this.#liveVelocity(rawVelocity, source)
+    const engine = this.#active
+    const performance = this.#store.performance(engine)
+    const notes = padNotes(degree, octave, this.#store.transpose, performance, {
+      chord: performance.voiceMode === 'poly',
+    })
+    return this.#liveKeyOn(engine, source, padKey(degree), notes, velocity)
+  }
+
+  /** `source` let go of pad `degree`: every voice its press started ends, and it leaves the arp's set. */
+  padOff(degree: number, source: string): void {
+    this.noteOff(padKey(degree), source)
+  }
+
+  /** A live key's velocity as it sounds: shaped for a MIDI input, softened under its source's soft pedal. */
+  #liveVelocity(rawVelocity: number, source: string): number {
     // Only a MIDI input's touch is shaped (#168), here before the arp, so a held
     // key's steps replay the shaped velocity; phrases and scheduled notes skip it.
     const shaped = isMidiNoteSource(source)
       ? applyVelocityCurve(rawVelocity, this.#velocityCurve)
       : rawVelocity
     // The soft pedal after the curve (#169): of the note's own source, on the note as it starts.
-    const velocity = this.#router.softFor(source)
+    return this.#router.softFor(source)
       ? applySoftPedal(shaped, this.#velocityCurve.softDepth)
       : shaped
-    const engine = this.#active
-    const performance = this.#store.performance(engine)
-    const notes = liveNotes(note, this.#store.transpose, performance, {
-      chord: performance.voiceMode === 'poly',
-    })
-    if (!performance.arp.on) return this.#noteOn(engine, note, velocity, source, undefined, notes)
+  }
+
+  /** Live key `key` of `source` sounds `notes` (the pipeline's), or joins the arp's set. */
+  #liveKeyOn(
+    engine: EngineId,
+    source: string,
+    key: number,
+    notes: readonly number[],
+    velocity: number,
+  ): number | null {
+    if (!this.#readyPort() || this.#unavailableReason(engine)) return null
+    if (!this.#store.performance(engine).arp.on) {
+      const intents = this.#router.chordOn(engine, source, key, notes, velocity)
+      this.#apply(intents)
+      return intents.find((intent) => intent.type !== 'release')?.nodeId ?? null
+    }
     // The arp (D4: after chord expansion): the key joins the held set; its
     // steps are voices of their own (source `arp`), so nothing sounds now. The
-    // assert at the top covers the shaped velocity too: a curve keeps 1–127 in 1–127.
-    if (this.#readyPort() && !this.#unavailableReason(engine)) {
-      this.#arp.keyDown(
-        source,
-        note,
-        notes.map((sounding) => ({ note: sounding, velocity })),
-      )
-    }
+    // caller's assert covers the shaped velocity too: a curve keeps 1–127 in 1–127.
+    this.#arp.keyDown(
+      source,
+      key,
+      notes.map((sounding) => ({ note: sounding, velocity })),
+    )
     return null
   }
 
@@ -2050,7 +2171,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     ): [number, Record<string, number>] =>
       intent.type === 'release'
         ? [intent.nodeId, { gate: intent.gate }]
-        : [intent.nodeId, { freq: midiToFreq(intent.note) }]
+        : [intent.nodeId, this.#retuneParams(intent.engine as EngineId, intent.note)]
     for (const intent of intents) {
       if (intent.type !== 'spawn') {
         const [nodeId, params] = message(intent)
@@ -2125,10 +2246,16 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       amp: velocityToAmp(velocity),
       glide: this.#store.performance(engine).glide,
       glideFrom: glideFrom === undefined ? 0 : midiToFreq(glideFrom),
-      bend: this.#bend,
+      bend: this.#voiceBend(engine, note),
       mod: this.#mod,
       out: this.#engineBus(engine),
     }
+  }
+
+  /** A legato retune's controls: the new pitch, and under the stepped wheel (#170) its own bend. */
+  #retuneParams(engine: EngineId, note: number): Record<string, number> {
+    const freq = midiToFreq(note)
+    return this.#steppingScale(engine) ? { freq, bend: this.#voiceBend(engine, note) } : { freq }
   }
 
   /** Engine's private bus on this generation's scsynth. */
@@ -2147,7 +2274,11 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       // A mapped param is never /n_set on the group: that would unmap every voice (#92).
       coalescer = new ParamCoalescer((merged) => {
         const mapped = this.#modulation.mappedParams(engine)
-        const rest = Object.fromEntries(Object.entries(merged).filter(([id]) => !mapped.has(id)))
+        // Nor a smooth bend still in the window once the stepped wheel took over (#170).
+        const stepped = this.#steppingScale(engine) !== null
+        const rest = Object.fromEntries(
+          Object.entries(merged).filter(([id]) => !mapped.has(id) && !(stepped && id === 'bend')),
+        )
         if (Object.keys(rest).length > 0) this.#readyPort()?.nSet(group, rest)
       })
       this.#coalescers.set(engine, coalescer)
@@ -2526,6 +2657,27 @@ function assertNote(note: number, velocity: number): void {
     throw new RangeError(`velocity ${velocity} is outside 1–127`)
   }
 }
+
+/**
+ * A chord pad's owner key (#164): past MIDI's notes, so a pad never shares a
+ * key with a note its source plays, and by degree alone, so the release finds
+ * what the press started whatever the octave, scale or voicing is by then.
+ */
+const PAD_KEY_BASE = 128
+const padKey = (degree: number) => PAD_KEY_BASE + degree
+
+function assertPad(degree: number, octave: number, velocity: number): void {
+  if (!Number.isInteger(degree) || degree < PAD_DEGREE_MIN || degree > PAD_DEGREE_MAX) {
+    throw new RangeError(`pad ${degree} is outside ${PAD_DEGREE_MIN}–${PAD_DEGREE_MAX}`)
+  }
+  if (!Number.isInteger(octave) || octave < PAD_OCTAVE_MIN || octave > PAD_OCTAVE_MAX) {
+    throw new RangeError(`pad octave ${octave} is outside ${PAD_OCTAVE_MIN}–${PAD_OCTAVE_MAX}`)
+  }
+  assertNote(0, velocity)
+}
+
+/** The scale a stepped wheel steps in, or null for the smooth wheel (#170). */
+type SteppingScale = ReturnType<typeof steppingScale>
 
 function assertTime(atMs: number): void {
   if (!Number.isFinite(atMs)) throw new RangeError(`note time ${atMs} must be a finite number`)

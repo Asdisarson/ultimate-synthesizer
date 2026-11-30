@@ -268,6 +268,20 @@ describe('renderer notes (stuck-note safety when the renderer dies)', () => {
     expect(releasedSources()).toEqual(['typing', 'midi:IAC Bus 1'])
   })
 
+  it('a chord pad press names its source too, so a dead renderer’s pads are released (#164)', async () => {
+    await fromRenderer({
+      op: 'pad',
+      degree: 3,
+      on: true,
+      octave: 4,
+      velocity: 100,
+      source: 'typing',
+    })
+    await fromRenderer({ op: 'pad', degree: 4, on: false, source: 'pad-off-only' })
+    await rendererNotes.releaseAll()
+    expect(releasedSources()).toEqual(['typing'])
+  })
+
   it('a source is the renderer’s from the moment its noteOn is sent, not once the host answers', async () => {
     // A crash while the host is still on the command must not leave its note behind.
     let answer = (_value: never) => {}

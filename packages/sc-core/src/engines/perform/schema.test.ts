@@ -16,6 +16,7 @@ const FULL: PerformanceBlock = {
   voiceMode: 'legato',
   glide: 0.35,
   scale: { root: 2, name: 'dorian' },
+  stepWheel: true,
   chord: { shape: 'user', spread: 2, user: [0, 2, 4, -7] },
   arp: {
     on: true,
@@ -34,6 +35,7 @@ describe('the performance block (50.2)', () => {
       voiceMode: 'poly',
       glide: 0,
       scale: { root: 0, name: 'chromatic' },
+      stepWheel: false,
       chord: { shape: 'none', spread: 0, user: [0] },
       arp: DEFAULT_ARP_SETTINGS,
     })
@@ -73,6 +75,18 @@ describe('the performance block (50.2)', () => {
       false,
     )
     expect(samePerformance(FULL, { ...FULL, scale: { root: 2, mask: 0b101 } })).toBe(false)
+    expect(samePerformance(FULL, { ...FULL, stepWheel: false })).toBe(false)
+  })
+
+  it('the stepped wheel switch (#170) patches on its own and keeps the rest', () => {
+    const patch = performancePatchSchema.parse({ stepWheel: true })
+    expect(applyPerformancePatch(DEFAULT_PERFORMANCE, patch)).toEqual({
+      ...DEFAULT_PERFORMANCE,
+      stepWheel: true,
+    })
+    expect(applyPerformancePatch(FULL, { glide: 0 }).stepWheel).toBe(true)
+    expect(performancePatchSchema.safeParse({ stepWheel: 'on' }).success).toBe(false)
+    expect(performanceSchema.safeParse({ ...FULL, stepWheel: undefined }).success).toBe(false)
   })
 })
 
@@ -143,6 +157,13 @@ describe('normalizePerformance: tolerant load (50.1)', () => {
     expect(normalizePerformance({ chord: { user: [] } }).chord.user).toEqual([0])
     expect(normalizePerformance({ chord: { user: ['a', null] } }).chord.user).toEqual([0])
     expect(normalizePerformance({ chord: { user: [3, 'a', 5] } }).chord.user).toEqual([3, 5])
+  })
+
+  it('the stepped wheel switch (#170) is additive: missing or not a boolean = off', () => {
+    const { stepWheel: _, ...before } = FULL
+    expect(normalizePerformance(before)).toEqual({ ...FULL, stepWheel: false })
+    expect(normalizePerformance({ ...FULL, stepWheel: 1 }).stepWheel).toBe(false)
+    expect(normalizePerformance({ ...FULL, stepWheel: true }).stepWheel).toBe(true)
   })
 
   it('a stored mask wins over a name when both are present (50.2)', () => {

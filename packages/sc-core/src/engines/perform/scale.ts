@@ -128,3 +128,39 @@ export type Scale = z.infer<typeof scaleSchema>
 export function scaleMask(scale: Scale): number {
   return 'name' in scale ? SCALE_MASKS[scale.name] : scale.mask
 }
+
+/** The chord pads' degrees (#164): Shift + 1 to 8, 8 the octave above 1. */
+export const PAD_DEGREE_MIN = 1
+export const PAD_DEGREE_MAX = 8
+
+/**
+ * The scale a chord pad reads its degrees in (#164): the Scale pill's, with
+ * scale lock on or off, but C major when it is chromatic, where a degree
+ * means nothing.
+ */
+export function padScale(scale: Scale): { readonly mask: number; readonly root: number } {
+  const mask = scaleMask(scale)
+  return isChromatic(mask) ? { mask: SCALE_MASKS.major, root: 0 } : { mask, root: scale.root }
+}
+
+/**
+ * The note of pad `degree` (1-8) in `scale`: 1 is the root in MIDI octave
+ * `octave` (the typing octave: C4 = 60 is octave 4), or the scale's first note
+ * above it when a user mask leaves the root out, 2 to 7 climb the scale
+ * (past the octave in a scale of fewer than seven notes), and 8 is always the
+ * octave above 1 — counted in the scale's own size, so an eight-note scale's
+ * eighth degree does not stand in for it.
+ */
+export function padDegreeNote(
+  degree: number,
+  octave: number,
+  scale: { readonly mask: number; readonly root: number },
+): number {
+  const { mask, root } = scale
+  const size = scaleSemitones(mask).length
+  // Degrees count from the root in MIDI's lowest octave (noteDegree), so this is the first scale
+  // note at or above the root in `octave`, also in a user mask without the root.
+  const first = (octave + 1) * size
+  const steps = degree === PAD_DEGREE_MAX ? size : degree - 1
+  return degreeNote(first + steps, mask, root)
+}

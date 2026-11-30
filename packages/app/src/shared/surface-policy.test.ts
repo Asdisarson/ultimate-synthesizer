@@ -97,6 +97,8 @@ describe('surface policy: engine commands', () => {
       { op: 'noteOn', note: 60, velocity: 100, source: 'x' },
       { op: 'noteOff', note: 60, source: 'x' },
       { op: 'releaseSource', source: 'x' },
+      { op: 'pad', degree: 1, on: true, octave: 4, velocity: 100, source: 'x' },
+      { op: 'pad', degree: 1, on: false, source: 'x' },
       { op: 'sustain', on: true },
       { op: 'sostenuto', on: true },
       { op: 'soft', on: true, source: 'x' },

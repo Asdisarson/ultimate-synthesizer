@@ -1883,6 +1883,7 @@ describe('EngineRack: the note pipeline — transpose, scale lock, chord (#52)',
     for (const engine of ENGINE_IDS) {
       expect(rack.scaleChordSettings(engine)).toEqual({
         scale: { root: 0, name: 'chromatic' },
+        stepWheel: false,
         chord: { shape: 'none', spread: 0, user: [0] },
       })
     }
@@ -1909,6 +1910,7 @@ describe('EngineRack: the note pipeline — transpose, scale lock, chord (#52)',
     const rack = makeRack()
     expect(rack.setScaleChordSettings({ chord: { spread: 2 } }, 'fm')).toEqual({
       scale: { root: 0, name: 'chromatic' },
+      stepWheel: false,
       chord: { shape: 'none', spread: 2, user: [0] },
     })
     expect(rack.scaleChordSettings().chord.spread).toBe(0)
@@ -1993,6 +1995,134 @@ describe('EngineRack: the note pipeline — transpose, scale lock, chord (#52)',
     expect(freqs(port)).toEqual([midiToFreq(62), midiToFreq(65), midiToFreq(69)])
     await rack.execute({ op: 'noteOff', note: 62, source: 'mcp' })
     expect(port.sets()).toHaveLength(3)
+  })
+})
+
+describe('EngineRack: chord pads (#164)', () => {
+  const freqs = (port: FakePort) => port.spawns().map((s) => s.params.freq)
+  const hz = (notes: number[]) => notes.map(midiToFreq)
+
+  it('a pad plays the Chord pill’s voicing on that degree of the Scale pill’s scale, chord mode and scale lock aside', () => {
+    const { rack, port } = playing()
+    rack.setScaleChordSettings({ scale: { root: 2, name: 'major' }, chord: { shape: 'seventh' } })
+    expect(rack.padOn(2, 4, 100, 'typing')).toBe(1000)
+    // E minor seventh in D major: E G B D.
+    expect(freqs(port)).toEqual(hz([64, 67, 71, 74]))
+    expect(rack.snapshot().voices.map((v) => [v.note, v.source])).toEqual([
+      [64, 'typing'],
+      [67, 'typing'],
+      [71, 'typing'],
+      [74, 'typing'],
+    ])
+  })
+
+  it('with chord mode on it is still one voicing, never a chord of chords', () => {
+    const { rack, port } = playing()
+    rack.setScaleChordSettings({ scale: { root: 0, name: 'major' }, chord: { shape: 'triad' } })
+    rack.padOn(5, 4, 100, 'typing')
+    expect(freqs(port)).toEqual(hz([67, 71, 74]))
+  })
+
+  it('with the scale chromatic (scale lock off) and no chord shape it plays C major’s degree note', () => {
+    const { rack, port } = playing()
+    rack.padOn(3, 4, 100, 'typing')
+    expect(freqs(port)).toEqual(hz([64]))
+  })
+
+  it('transpose moves it; scale lock never snaps it back', () => {
+    const { rack, port } = playing()
+    rack.setScaleChordSettings({ scale: { root: 0, name: 'major' }, chord: { shape: 'triad' } })
+    rack.setTranspose(1)
+    rack.padOn(1, 4, 100, 'typing')
+    expect(freqs(port)).toEqual(hz([61, 65, 68]))
+  })
+
+  it('the key-up releases what it started, though the scale, the voicing and the transpose changed meanwhile', () => {
+    const { rack, port } = playing()
+    rack.setScaleChordSettings({ scale: { root: 0, name: 'major' }, chord: { shape: 'triad' } })
+    rack.padOn(1, 4, 100, 'typing')
+    rack.setScaleChordSettings({ scale: { root: 9, name: 'blues' }, chord: { shape: 'ninth' } })
+    rack.setTranspose(7)
+    rack.padOff(1, 'typing')
+    expect(port.sets()).toEqual([
+      { op: '/n_set', nodeId: 1000, params: RELEASE },
+      { op: '/n_set', nodeId: 1001, params: RELEASE },
+      { op: '/n_set', nodeId: 1002, params: RELEASE },
+    ])
+  })
+
+  it('a pad never shares its notes with a played key of the same source', () => {
+    const { rack, port } = playing()
+    rack.setScaleChordSettings({ scale: { root: 0, name: 'major' }, chord: { shape: 'triad' } })
+    // A played C4 is a triad too: C E G, twice over, each owned by its own key.
+    rack.noteOn(60, 100, 'typing')
+    rack.padOn(1, 4, 100, 'typing')
+    expect(rack.snapshot().voices).toHaveLength(6)
+    rack.noteOff(60, 'typing')
+    expect(port.sets().map((set) => set.nodeId)).toEqual([1000, 1001, 1002])
+    rack.padOff(1, 'typing')
+    expect(rack.snapshot().voices.every((v) => v.state === 'released')).toBe(true)
+  })
+
+  it('its source’s pedal sustains it, and releaseSource lets it go', () => {
+    const { rack } = playing()
+    rack.setScaleChordSettings({ scale: { root: 0, name: 'major' }, chord: { shape: 'triad' } })
+    rack.sustain(true, 'typing')
+    rack.padOn(1, 4, 100, 'typing')
+    rack.padOff(1, 'typing')
+    expect(rack.snapshot().voices.map((v) => v.state)).toEqual([
+      'sustained',
+      'sustained',
+      'sustained',
+    ])
+    rack.releaseSource('typing')
+    expect(rack.snapshot().voices.map((v) => v.state)).toEqual(['released', 'released', 'released'])
+  })
+
+  it('mono plays the pad’s lowest note alone (49.6)', () => {
+    const { rack, port } = playing()
+    rack.setScaleChordSettings({ scale: { root: 0, name: 'major' }, chord: { shape: 'triad' } })
+    rack.setVoiceModeSettings({ voiceMode: 'mono' })
+    rack.padOn(4, 4, 100, 'typing')
+    expect(freqs(port)).toEqual(hz([65]))
+    rack.padOff(4, 'typing')
+    expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1000, params: RELEASE }])
+  })
+
+  it('a pad under its source’s soft pedal plays softer, like a played key (#169)', () => {
+    const { rack, port } = playing()
+    rack.soft(true, 'typing')
+    rack.padOn(1, 4, 100, 'typing')
+    rack.noteOn(72, 100, 'typing')
+    const [pad, key] = port.spawns().map((s) => s.params.amp)
+    expect(pad).toBe(key)
+    expect(pad).toBeLessThan(velocityToAmp(100) as number)
+  })
+
+  it('execute: pad on needs an octave and a velocity, pad off needs only the degree', async () => {
+    const { rack, port } = playing()
+    rack.setScaleChordSettings({ scale: { root: 0, name: 'major' }, chord: { shape: 'triad' } })
+    await rack.execute({
+      op: 'pad',
+      degree: 8,
+      on: true,
+      octave: 3,
+      velocity: 90,
+      source: 'typing',
+    })
+    expect(freqs(port)).toEqual(hz([60, 64, 67]))
+    await rack.execute({ op: 'pad', degree: 8, on: false, source: 'typing' })
+    expect(port.sets()).toHaveLength(3)
+    for (const bad of [
+      { op: 'pad', degree: 1, on: true, source: 'typing' },
+      { op: 'pad', degree: 1, on: true, octave: 4, source: 'typing' },
+      { op: 'pad', degree: 0, on: false, source: 'typing' },
+      { op: 'pad', degree: 9, on: false, source: 'typing' },
+      { op: 'pad', degree: 1, on: false, source: 'arp' },
+      { op: 'pad', degree: 1, on: true, octave: 10, velocity: 90, source: 'typing' },
+    ]) {
+      await expect(rack.execute(bad), JSON.stringify(bad)).rejects.toThrow()
+    }
   })
 })
 
@@ -2095,6 +2225,18 @@ describe('EngineRack: the arp (#56)', () => {
     rack.setTranspose(2)
     rack.noteOn(60, 100, 'kbd') // D: the triad D F A
     time.advanceTo(START + LEAD + 3 * STEP)
+    expect(notesOnly(port)).toEqual([62, 65, 69, 62])
+  })
+
+  it('a chord pad feeds the arp like a played chord, and its key-up takes it out (#164)', () => {
+    const { rack, port, time } = arpRack()
+    rack.setScaleChordSettings({ scale: { root: 0, name: 'major' }, chord: { shape: 'triad' } })
+    expect(rack.padOn(2, 4, 100, 'typing')).toBeNull()
+    expect(port.spawns()).toEqual([])
+    time.advanceTo(START + LEAD + 3 * STEP)
+    expect(notesOnly(port)).toEqual([62, 65, 69, 62])
+    rack.padOff(2, 'typing')
+    time.advanceTo(START + LEAD + 10 * STEP)
     expect(notesOnly(port)).toEqual([62, 65, 69, 62])
   })
 

@@ -61,6 +61,19 @@ export interface VoiceInfo {
   readonly state: VoiceState
 }
 
+/**
+ * A gated voice (`VoiceManager.gated`): `startAt` is its scheduled start until
+ * its `/n_go`, else null; `retune` a legato retune still scheduled (`from` sounds
+ * until `at`); `releaseAt` a release still scheduled.
+ */
+export interface GatedVoice {
+  readonly nodeId: number
+  readonly note: number
+  readonly startAt: number | null
+  readonly retune: { readonly at: number; readonly from: number } | null
+  readonly releaseAt: number | null
+}
+
 /** The pedal of a `sustain` that names no source: one pedal for every such caller, as before #29. */
 export const DEFAULT_PEDAL_SOURCE = 'default'
 
@@ -105,6 +118,10 @@ interface Voice {
    * then the node does not exist on the server.
    */
   startAt: number | null
+  /** The last timed legato retune (#170): `from` sounds until `at`. Null after an immediate one. */
+  retune: { at: number; from: number } | null
+  /** When a timed release lands (#170): its gate is open until then. Null for an immediate one. */
+  releaseAt: number | null
   /** The sostenuto pedals still down that caught it with its key down (#169): it rings past its key-up while any is. */
   readonly captured: Set<string>
 }
@@ -501,6 +518,23 @@ export class VoiceManager {
   }
 
   /**
+   * The voices whose gate is open or opens later: keyed ones, and released ones
+   * whose release is still scheduled (#170: the stepped wheel retunes these; a
+   * release tail keeps its bend). The caller tells which times have passed.
+   */
+  gated(): GatedVoice[] {
+    return [...this.#voices.values()]
+      .filter((voice) => isKeyed(voice) || (voice.state === 'released' && voice.releaseAt !== null))
+      .map(({ nodeId, note, startAt, retune, releaseAt }) => ({
+        nodeId,
+        note,
+        startAt,
+        retune: retune && { ...retune },
+        releaseAt,
+      }))
+  }
+
+  /**
    * Mono/legato: sound `note` — legato retunes the sounding voice, mono
    * force-releases it and spawns; with nothing sounding, both spawn.
    */
@@ -552,6 +586,8 @@ export class VoiceManager {
       startedAt: ++this.#clock,
       releasedAt: 0,
       startAt: at ?? null,
+      retune: null,
+      releaseAt: null,
       captured: new Set(),
     }
     this.#voices.set(nodeId, voice)
@@ -566,6 +602,8 @@ export class VoiceManager {
 
   /** Legato: move `voice` to the key (source, key), sounding `note` — never before its own start. */
   #retune(voice: Voice, source: string, key: number, note: number, at?: number): VoiceIntent {
+    const time = notBefore(voice, at)
+    voice.retune = time === undefined ? null : { at: time, from: voice.note }
     voice.source = source
     voice.key = key
     voice.note = note
@@ -573,10 +611,7 @@ export class VoiceManager {
     voice.captured.clear()
     if (voice.state === 'sustained') voice.state = voice.startAt === null ? 'held' : 'pending'
     this.#lastNote = note
-    return timed(
-      { type: 'retune', engine: this.engine, nodeId: voice.nodeId, note },
-      notBefore(voice, at),
-    )
+    return timed({ type: 'retune', engine: this.engine, nodeId: voice.nodeId, note }, time)
   }
 
   /** Whether a pedal keeps `voice` ringing once its key is up: any sustain pedal, or a sostenuto that caught it. */
@@ -596,12 +631,14 @@ export class VoiceManager {
   }
 
   #release(voice: Voice, at?: number): VoiceIntent {
+    const time = notBefore(voice, at)
     voice.state = 'released'
     voice.releasedAt = ++this.#clock
+    voice.releaseAt = time ?? null
     this.#disown(voice)
     return timed(
       { type: 'release', engine: this.engine, nodeId: voice.nodeId, gate: RELEASE_GATE },
-      notBefore(voice, at),
+      time,
     )
   }
 
@@ -882,6 +919,10 @@ export class VoiceRouter {
 
   voices(engine: string): VoiceInfo[] {
     return this.#manager(engine).voices()
+  }
+
+  gated(engine: string): GatedVoice[] {
+    return this.#manager(engine).gated()
   }
 
   reset(): void {

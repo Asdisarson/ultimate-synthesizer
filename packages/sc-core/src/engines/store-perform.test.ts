@@ -22,6 +22,7 @@ const FULL: PerformanceBlock = {
   voiceMode: 'legato',
   glide: 0.35,
   scale: { root: 2, name: 'dorian' },
+  stepWheel: true,
   chord: { shape: 'user', spread: 2, user: [0, 2, 4, -7] },
   arp: {
     on: true,

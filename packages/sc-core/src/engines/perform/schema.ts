@@ -46,7 +46,7 @@ import {
   voiceModeSettingsPatchSchema,
 } from './voice-mode.js'
 
-/** `{voiceMode, glide, scale, chord, arp}`: one engine's performance state, as a preset stores it. */
+/** `{voiceMode, glide, scale, stepWheel, chord, arp}`: one engine's performance state, as a preset stores it. */
 export interface PerformanceBlock extends VoiceModeSettings, ScaleChordSettings {
   readonly arp: ArpSettings
 }
@@ -64,6 +64,7 @@ export const performanceSchema = z
     voiceMode: z.enum(VOICE_MODES),
     glide: z.number().min(0).max(GLIDE_MAX_SECONDS),
     scale: scaleSchema,
+    stepWheel: z.boolean(),
     chord: chordSchema,
     arp: z
       .object({
@@ -101,6 +102,7 @@ export function applyPerformancePatch(
     voiceMode: patch.voiceMode ?? block.voiceMode,
     glide: patch.glide ?? block.glide,
     scale: patch.scale ?? block.scale,
+    stepWheel: patch.stepWheel ?? block.stepWheel,
     chord: { ...block.chord, ...patch.chord },
     arp: { ...block.arp, ...patch.arp },
   }
@@ -117,12 +119,13 @@ export function isDefaultPerformance(block: PerformanceBlock): boolean {
 
 /** A block as one string with a fixed key order, for comparing. */
 function canonical(block: PerformanceBlock): string {
-  const { voiceMode, glide, scale, chord, arp } = block
+  const { voiceMode, glide, scale, stepWheel, chord, arp } = block
   return JSON.stringify([
     voiceMode,
     glide,
     scale.root,
     'mask' in scale ? ['mask', scale.mask] : ['name', scale.name],
+    stepWheel,
     [chord.shape, chord.spread, chord.user],
     [arp.on, arp.mode, arp.octaves, arp.division, arp.gate, arp.swing, arp.latch],
   ])
@@ -139,6 +142,8 @@ export function normalizePerformance(raw: unknown): PerformanceBlock {
     voiceMode: oneOf(block.voiceMode, VOICE_MODES, defaults.voiceMode),
     glide: clamped(block.glide, 0, GLIDE_MAX_SECONDS, defaults.glide),
     scale: normalizeScale(block.scale),
+    // Additive (#170): a block saved before the switch plays the smooth wheel.
+    stepWheel: bool(block.stepWheel, defaults.stepWheel),
     chord: normalizeChord(block.chord),
     arp: normalizeArp(block.arp),
   }

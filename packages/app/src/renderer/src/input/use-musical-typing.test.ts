@@ -846,8 +846,6 @@ describe('attachMusicalTyping: velocity on C and V (#163)', () => {
   it.each([
     ['KeyC', 'C'],
     ['KeyV', 'V'],
-    ['Digit1', '!'],
-    ['Digit8', '*'],
   ])(
     'Shift+%s ("%s") on a focused select changes nothing and never reaches its type-ahead',
     (code, key) => {
@@ -905,12 +903,13 @@ describe('attachMusicalTyping: bend on 1 and 2 (#163)', () => {
   })
 
   it.each(['Digit1', 'Digit2', 'Digit3', 'Digit5', 'Digit8'])(
-    'Shift+%s is the chord pads’: no bend, no mod, nothing sent',
+    'Shift+%s is a chord pad: no bend, no mod',
     (code) => {
       const { sent, down, up } = setup()
       down(code, { shiftKey: true, key: '!' })
       up(code, { shiftKey: true, key: '!' })
-      expect(sent).toStrictEqual([])
+      expect(sent.some((cmd) => cmd.op === 'bend' || cmd.op === 'mod')).toBe(false)
+      expect(sent.map((cmd) => cmd.op)).toStrictEqual(['pad', 'pad'])
     },
   )
 
@@ -1029,5 +1028,161 @@ describe('attachMusicalTyping: mod wheel on 3 to 8 (#163)', () => {
     down('Digit4', { ctrlKey: true })
     down('Digit1', { altKey: true })
     expect(sent).toStrictEqual([])
+  })
+})
+
+const padOn = (degree: number, octave = 4, velocity = 100) => ({
+  op: 'pad',
+  degree,
+  on: true,
+  octave,
+  velocity,
+  source: 'typing',
+})
+const padOff = (degree: number) => ({ op: 'pad', degree, on: false, source: 'typing' })
+const SHIFT = { shiftKey: true, key: '!' }
+
+describe('attachMusicalTyping: chord pads on Shift + 1 to 8 (#164)', () => {
+  it('Shift+1 to 8 press pads 1 to 8 in the typing octave, and the key-up lets go; the page never sees them', () => {
+    const { sent, down, up } = setup()
+    const events = [1, 2, 3, 4, 5, 6, 7, 8].map((digit) => down(`Digit${digit}`, SHIFT))
+    for (const digit of [1, 2, 3, 4, 5, 6, 7, 8]) up(`Digit${digit}`, SHIFT)
+    expect(sent).toStrictEqual([
+      ...[1, 2, 3, 4, 5, 6, 7, 8].map((degree) => padOn(degree)),
+      ...[1, 2, 3, 4, 5, 6, 7, 8].map((degree) => padOff(degree)),
+    ])
+    expect(events.every((event) => event.defaultPrevented)).toBe(true)
+  })
+
+  it('plays at the typing velocity, in the octave the A key plays now', () => {
+    const { sent, state, down } = setup(2)
+    state.velocity = 60
+    down('Digit3', SHIFT)
+    expect(sent).toStrictEqual([padOn(3, 2, 60)])
+  })
+
+  it('Shift let go first: the digit’s key-up still lets go of the pad, and is never a bend key’s', () => {
+    const { sent, down, up } = setup()
+    down('Digit1', SHIFT)
+    up('Digit1', { key: '1' })
+    expect(sent).toStrictEqual([padOn(1), padOff(1)])
+  })
+
+  it('the release names only the degree: an octave moved while it is held does not change what it lets go', () => {
+    const { sent, down, up } = setup()
+    down('Digit5', SHIFT)
+    down('KeyX')
+    up('KeyX')
+    up('Digit5', SHIFT)
+    expect(sent).toStrictEqual([padOn(5), padOff(5)])
+  })
+
+  it('ignores key repeat, with Shift down or let go, and keeps the repeats from the page', () => {
+    const { sent, down } = setup()
+    down('Digit2', SHIFT)
+    const repeats = [
+      down('Digit2', { ...SHIFT, repeat: true }),
+      down('Digit2', { key: '2', repeat: true }),
+    ]
+    expect(sent).toStrictEqual([padOn(2)])
+    expect(repeats.every((event) => event.defaultPrevented)).toBe(true)
+  })
+
+  it('a pad pressed again without its key-up lets go of its old press first', () => {
+    const { sent, down } = setup()
+    down('Digit4', SHIFT)
+    down('Digit4', SHIFT)
+    expect(sent).toStrictEqual([padOn(4), padOff(4), padOn(4)])
+  })
+
+  it.each([
+    ['Ctrl', { ctrlKey: true }],
+    ['Option', { altKey: true }],
+  ])('%s+Shift+1 is no pad', (_name, init) => {
+    const { sent, down, up } = setup()
+    down('Digit1', { ...SHIFT, ...init })
+    up('Digit1', { ...SHIFT, ...init })
+    expect(sent).toStrictEqual([])
+  })
+
+  it('⌘ down releases a held pad with the rest of typing', () => {
+    const { sent, down, up } = setup()
+    down('Digit1', SHIFT)
+    down('MetaLeft', { key: 'Meta', metaKey: true, shiftKey: true })
+    up('Digit1', SHIFT)
+    expect(sent).toStrictEqual([padOn(1), RELEASE_ALL])
+  })
+
+  it('Shift+9 and Shift+0 are no pads', () => {
+    const { sent, down } = setup()
+    down('Digit9', { shiftKey: true, key: '(' })
+    down('Digit0', { shiftKey: true, key: ')' })
+    expect(sent).toStrictEqual([])
+  })
+
+  it('types into a text field or a typing zone, but a held pad’s key-up there still lets go', () => {
+    const { sent, down, up } = setup()
+    const typed = [
+      down('Digit1', { ...SHIFT, target: element('INPUT', { type: 'text' }) }),
+      down('Digit2', { ...SHIFT, target: element('DIV', { zone: true }) }),
+    ]
+    expect(typed.some((event) => event.defaultPrevented)).toBe(false)
+    expect(sent).toStrictEqual([])
+    down('Digit3', SHIFT)
+    up('Digit3', { ...SHIFT, target: element('TEXTAREA') })
+    expect(sent).toStrictEqual([padOn(3), padOff(3)])
+  })
+
+  it('plays with focus on a select, the key kept from its type-ahead', () => {
+    const { sent, down } = setup()
+    const event = down('Digit8', { shiftKey: true, key: '*', target: element('SELECT') })
+    expect(event.defaultPrevented).toBe(true)
+    expect(sent).toStrictEqual([padOn(8)])
+  })
+
+  it.each([
+    ['blur', (t: ReturnType<typeof setup>) => t.fire('blur')],
+    [
+      'the page hidden',
+      (t: ReturnType<typeof setup>) => {
+        t.state.hidden = true
+        t.fire('visibilitychange')
+      },
+    ],
+    ['detach', (t: ReturnType<typeof setup>) => t.detach()],
+  ])(
+    '%s releases a held pad (releaseSource), and its later key-up sends nothing',
+    (_name, release) => {
+      const t = setup()
+      t.down('Digit6', SHIFT)
+      release(t)
+      t.up('Digit6', SHIFT)
+      expect(t.sent).toStrictEqual([padOn(6), RELEASE_ALL])
+    },
+  )
+
+  it('a pad sustains under Tab’s pedal: both are the typing source’s', () => {
+    const { sent, down, up } = setup()
+    down('Tab', { key: 'Tab' })
+    down('Digit1', SHIFT)
+    up('Digit1', SHIFT)
+    up('Tab', { key: 'Tab' })
+    expect(sent).toStrictEqual([PEDAL_DOWN, padOn(1), padOff(1), PEDAL_UP])
+  })
+
+  it('lights nothing itself: the strip lights a pad’s notes from main’s voices', () => {
+    const { lit, down, up } = setup()
+    down('Digit1', SHIFT)
+    up('Digit1', SHIFT)
+    expect(lit).toStrictEqual([])
+  })
+
+  it('a pad and a played key are held apart', () => {
+    const { sent, down, up } = setup()
+    down('Digit1', SHIFT)
+    down('KeyA', { shiftKey: true })
+    up('Digit1', SHIFT)
+    up('KeyA')
+    expect(sent).toStrictEqual([padOn(1), on(60), padOff(1), off(60)])
   })
 })

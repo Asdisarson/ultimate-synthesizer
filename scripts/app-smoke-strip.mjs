@@ -55,6 +55,12 @@
  *                 over it +1, 2 up back to −1, 1 up centre; Shift+1 bends
  *                 nothing; 3 to 8 set mod 0 … 1 and stay; a window blur with
  *                 2 held centres the bend and leaves the mod
+ *     chord pads  real keys (#164), D major and a triad set through main's
+ *                 `sc:perform`: Shift+1 lights exactly D4 F♯4 A4 (one triad,
+ *                 not a chord of chords) and 1's key-up with Shift already let
+ *                 go clears all three; Shift+2 held across X (octave up) lights
+ *                 E4 G4 B4 and its key-up clears them; Shift+8 is D5 F♯5 A5;
+ *                 under Tab's pedal a pad rings on outlined until Tab comes up
  *
  * Each returns one { label, ok, detail } per check, and leaves the typing
  * octave at 4 and no note held; driveStripScale puts back the scale it found
@@ -558,7 +564,81 @@ export async function driveStripLive(app, client, supportDir) {
   )
 
   checks.push(await driveBendModKeys(app, client))
+  checks.push(await driveChordPads(app))
   return checks
+}
+
+/**
+ * Chord pads (#164), real keys with focus on the page and SC up: D major and a triad from main's
+ * perform state, the lit keys read off the strip (main's voices). Puts back the scale and chord it
+ * found, and leaves the typing octave at 4.
+ */
+async function driveChordPads(app) {
+  const perform = (params) =>
+    app.eval(`window.usyn.invoke('sc:perform', ${JSON.stringify(params)})`)
+  const litIs = (notes, state = 'held') =>
+    waitFor(
+      app,
+      `JSON.stringify(${LIT}) === ${JSON.stringify(JSON.stringify(notes.map((note) => `${note}:${state}`)))}`,
+      TIMEOUT_MS,
+    )
+  const before = (await perform({ action: 'get' }))?.performance
+  const steps = {}
+  try {
+    await perform({
+      action: 'set',
+      performance: { scale: { root: 2, name: 'major' }, chord: { shape: 'triad', spread: 0 } },
+    })
+    await app.eval(`document.activeElement?.blur()`)
+    // Pad 1 in D major: D4 F♯4 A4, the key-up coming after Shift was let go.
+    await app.key('Digit1', 'down', SHIFT)
+    steps.one = await litIs([62, 66, 69])
+    await app.key('Digit1', 'up')
+    steps.oneUp = await litIs([])
+    // Pad 2 held while X moves the octave: its key-up still lets go of E4 G4 B4.
+    await app.key('Digit2', 'down', SHIFT)
+    steps.two = await litIs([64, 67, 71])
+    await app.key('KeyX', 'press')
+    await app.key('Digit2', 'up', SHIFT)
+    steps.twoUp = await litIs([])
+    await app.key('KeyZ', 'press')
+    steps.octaveBack = (await app.eval(STEPPER)) === 'C4'
+    // Pad 8 is the octave above pad 1.
+    await app.key('Digit8', 'down', SHIFT)
+    steps.eight = await litIs([74, 78, 81])
+    await app.key('Digit8', 'up', SHIFT)
+    steps.eightUp = await litIs([])
+    // Tab's pedal holds a pad, as it holds a played key.
+    await app.key('Tab', 'down')
+    await app.key('Digit1', 'down', SHIFT)
+    await app.key('Digit1', 'up', SHIFT)
+    steps.sustained = await litIs([62, 66, 69], 'sustained')
+    await app.key('Tab', 'up')
+    steps.pedalUp = await litIs([])
+  } finally {
+    // A step that threw must not leave the pedal or a pad down for the clauses after it.
+    await app.key('Tab', 'up')
+    for (const code of ['Digit1', 'Digit2', 'Digit8']) await app.key(code, 'up')
+    if (before)
+      await perform({ action: 'set', performance: { scale: before.scale, chord: before.chord } })
+  }
+  const names = [
+    'one',
+    'oneUp',
+    'two',
+    'twoUp',
+    'octaveBack',
+    'eight',
+    'eightUp',
+    'sustained',
+    'pedalUp',
+  ]
+  return {
+    label:
+      'auto-boot: real keys (#164), D major with a triad: Shift+1 lights exactly D4 F♯4 A4 and 1 up (Shift let go first) clears them; Shift+2 held across X lights E4 G4 B4 and its key-up clears them; Shift+8 lights D5 F♯5 A5; under Tab a pad rings on outlined until Tab comes up',
+    ok: names.every((name) => steps[name] === true),
+    detail: JSON.stringify({ steps, arp: before?.arp?.on, lit: await app.eval(LIT) }),
+  }
 }
 
 /**
@@ -582,7 +662,7 @@ async function driveBendModKeys(app, client) {
   steps.backDown = await wheelsAre(-1)
   await app.key('Digit1', 'up')
   steps.centre = await wheelsAre(0)
-  // Shift+1 is the chord pads' (the next ticket): no bend.
+  // Shift+1 is a chord pad (#164): no bend.
   await app.key('Digit1', 'down', SHIFT)
   await new Promise((resolve) => setTimeout(resolve, NO_VOICE_SETTLE_MS))
   steps.shiftNoBend = (await rack())?.bend === 0

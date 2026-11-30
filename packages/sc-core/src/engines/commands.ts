@@ -7,6 +7,7 @@ import {
   MIDI_CHANNEL_MIN,
 } from './mix/midi-learn.js'
 import { velocityCurvePatchSchema } from './mix/velocity-curve.js'
+import { PAD_DEGREE_MAX, PAD_DEGREE_MIN } from './perform/scale.js'
 import { PARAM_GROUP_IDS, ROLL_MODES, ROLL_SEED_MAX } from './randomize.js'
 
 /**
@@ -45,6 +46,9 @@ const source = z
   .refine((value) => value !== ARP_SOURCE, {
     message: `source '${ARP_SOURCE}' is reserved for the arp's own step voices`,
   })
+/** A chord pad's octave: MIDI's, C-1 (0) to C9 (120). */
+export const PAD_OCTAVE_MIN = -1
+export const PAD_OCTAVE_MAX = 9
 /** A bare param id — the `engine.param` namespacing is resolved before a command is built. */
 const paramId = z.string().regex(/^[a-z][A-Za-z0-9]*$/)
 const presetName = z.string().trim().min(1).max(MAX_PRESET_NAME)
@@ -132,6 +136,24 @@ export const engineCommandSchema = z.discriminatedUnion('op', [
   /** Routed to whichever engine owns the note, so held notes ring out across a switch. */
   z.strictObject({ op: z.literal('noteOff'), note: midiNote, source }),
   z.strictObject({ op: z.literal('releaseSource'), source }),
+  /**
+   * A chord pad (#164): `source` pressed or let go of pad `degree`, which the
+   * rack voices from the active engine's scale and chord settings, its root in
+   * MIDI `octave` (C4 = 60 is octave 4). A press needs the octave and a
+   * velocity; a release needs neither: it lets go of what the press started.
+   */
+  z
+    .strictObject({
+      op: z.literal('pad'),
+      degree: z.int().min(PAD_DEGREE_MIN).max(PAD_DEGREE_MAX),
+      on: z.boolean(),
+      octave: z.int().min(PAD_OCTAVE_MIN).max(PAD_OCTAVE_MAX).optional(),
+      velocity: velocity.optional(),
+      source,
+    })
+    .refine((cmd) => !cmd.on || (cmd.octave !== undefined && cmd.velocity !== undefined), {
+      message: 'a pad press needs an octave and a velocity',
+    }),
   /**
    * `source`'s pedal (#29): a note-off sustains while any source's pedal is
    * down. Without a source it is the one default pedal.

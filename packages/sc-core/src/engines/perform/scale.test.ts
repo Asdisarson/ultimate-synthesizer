@@ -5,6 +5,8 @@ import {
   isChromatic,
   maskFromSemitones,
   noteDegree,
+  padDegreeNote,
+  padScale,
   SCALE_MASKS,
   SCALE_NAMES,
   type ScaleName,
@@ -159,5 +161,50 @@ describe('scaleSchema (48.1)', () => {
     ]) {
       expect(scaleSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false)
     }
+  })
+})
+
+describe('chord pads: the pad scale and a pad degree’s note (#164)', () => {
+  it('is the Scale pill’s scale and root, or C major when it is chromatic', () => {
+    expect(padScale({ root: 2, name: 'dorian' })).toEqual({ mask: SCALE_MASKS.dorian, root: 2 })
+    expect(padScale({ root: 4, mask: 0b1000_1001 })).toEqual({ mask: 0b1000_1001, root: 4 })
+    expect(padScale({ root: 7, name: 'chromatic' })).toEqual({ mask: SCALE_MASKS.major, root: 0 })
+    expect(padScale({ root: 0, mask: CHROMATIC_MASK })).toEqual({
+      mask: SCALE_MASKS.major,
+      root: 0,
+    })
+  })
+
+  it('degree 1 is the root in the typing octave (C4 = octave 4), 2 to 7 climb the scale', () => {
+    const cMajor = { mask: SCALE_MASKS.major, root: C }
+    expect([1, 2, 3, 4, 5, 6, 7].map((degree) => padDegreeNote(degree, 4, cMajor))).toEqual([
+      60, 62, 64, 65, 67, 69, 71,
+    ])
+    const dMajor = { mask: SCALE_MASKS.major, root: D }
+    expect(padDegreeNote(1, 4, dMajor)).toBe(62)
+    expect(padDegreeNote(7, 4, dMajor)).toBe(73)
+    expect(padDegreeNote(1, -1, cMajor)).toBe(0)
+  })
+
+  it('degree 8 is the octave above 1 in every scale, an eight-note one too', () => {
+    expect(padDegreeNote(8, 4, { mask: SCALE_MASKS.major, root: C })).toBe(72)
+    expect(padDegreeNote(8, 4, { mask: SCALE_MASKS.minorPentatonic, root: 9 })).toBe(81)
+    // Diminished holds eight notes: its eighth degree is A♯, not the octave.
+    expect(padDegreeNote(8, 4, { mask: SCALE_MASKS.diminished, root: C })).toBe(72)
+  })
+
+  it('wraps into the next octave in a scale of fewer than seven notes', () => {
+    const pentatonic = { mask: SCALE_MASKS.majorPentatonic, root: C }
+    expect([1, 2, 3, 4, 5, 6, 7].map((degree) => padDegreeNote(degree, 4, pentatonic))).toEqual([
+      60, 62, 64, 67, 69, 72, 74,
+    ])
+  })
+
+  it('in a user mask without the root, starts on its first note above the root, in the typing octave', () => {
+    // C major without C: pad 1 is D4, never D0.
+    const noRoot = { mask: SCALE_MASKS.major & ~1, root: C }
+    expect([1, 2, 7, 8].map((degree) => padDegreeNote(degree, 4, noRoot))).toEqual([62, 64, 74, 74])
+    expect(padDegreeNote(1, 4, { mask: 0b10, root: C })).toBe(61)
+    expect(padDegreeNote(1, 3, { mask: 0b1_0001_0000, root: D })).toBe(54)
   })
 })

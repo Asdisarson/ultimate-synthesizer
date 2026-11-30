@@ -611,6 +611,7 @@ const STORED: PerformanceBlock = {
   voiceMode: 'mono',
   glide: 0.3,
   scale: { root: 2, name: 'dorian' },
+  stepWheel: true,
   chord: { shape: 'triad', spread: 0, user: [0] },
   arp: { ...DEFAULT_PERFORMANCE.arp, on: true, mode: 'upDown', octaves: 2 },
 }
@@ -634,7 +635,11 @@ describe('the performance block is store-backed (#57, 50.3, 50.6)', () => {
     const store = await openStore()
     const rack = makeRack({ store })
     expect(rack.voiceModeSettings()).toEqual({ voiceMode: 'mono', glide: 0.3 })
-    expect(rack.scaleChordSettings()).toEqual({ scale: STORED.scale, chord: STORED.chord })
+    expect(rack.scaleChordSettings()).toEqual({
+      scale: STORED.scale,
+      stepWheel: true,
+      chord: STORED.chord,
+    })
     expect(rack.arpSettings()).toEqual(STORED.arp)
     expect(rack.arpSettings('fm')).toEqual(DEFAULT_PERFORMANCE.arp)
     expect(rack.transpose).toBe(5)
@@ -846,6 +851,7 @@ describe('the whole performance block, read and patched at once (#58, 50.7)', ()
       voiceMode: 'mono',
       glide: 0.25,
       scale: { root: 2, name: 'dorian' },
+      stepWheel: true,
       chord: { spread: 1 },
       arp: { on: true, division: '1/8t' },
     })
@@ -853,6 +859,7 @@ describe('the whole performance block, read and patched at once (#58, 50.7)', ()
       voiceMode: 'mono',
       glide: 0.25,
       scale: { root: 2, name: 'dorian' },
+      stepWheel: true,
       chord: { ...DEFAULT_PERFORMANCE.chord, spread: 1 },
       arp: { ...DEFAULT_PERFORMANCE.arp, on: true, division: '1/8t' },
     })

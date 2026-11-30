@@ -100,8 +100,8 @@ export function rendererBackLine(whileGone: { heldBack: number; sent: number }):
   return `[usyn] the window's page is back: ${whileGone.heldBack} events held back while its renderer was gone, ${whileGone.sent} sent to it`
 }
 
-/** The ops a dying renderer can leave behind: a note, a pedal (#169: three), the pitch wheel. */
-const TRACKED_OPS = new Set(['noteOn', 'sustain', 'sostenuto', 'soft', 'bend'])
+/** The ops a dying renderer can leave behind: a note or a pad (#164), a pedal (#169: three), the wheel. */
+const TRACKED_OPS = new Set(['noteOn', 'pad', 'sustain', 'sostenuto', 'soft', 'bend'])
 
 /** The pedal ops, in the order a dead renderer's are lifted: the sustain pedal first, as before #169. */
 const PEDAL_OPS = ['sustain', 'sostenuto', 'soft'] as const
@@ -195,8 +195,9 @@ export function registerIpc(
   ipcMain.handle('sc:engine', (_event, cmd: unknown, origin: unknown) => {
     // Recorded before the host runs it: a crash mid-command still releases the note.
     const tracked = trackedCommand(cmd)
-    if (tracked?.op === 'noteOn') rendererSources.add(tracked.source)
-    else if (tracked?.op === 'sustain' || tracked?.op === 'sostenuto' || tracked?.op === 'soft') {
+    if (tracked?.op === 'noteOn' || (tracked?.op === 'pad' && tracked.on)) {
+      rendererSources.add(tracked.source)
+    } else if (tracked?.op === 'sustain' || tracked?.op === 'sostenuto' || tracked?.op === 'soft') {
       if (tracked.on) rendererPedals[tracked.op].add(tracked.source)
       else rendererPedals[tracked.op].delete(tracked.source)
     } else if (tracked?.op === 'bend') rendererBent = tracked.value !== 0

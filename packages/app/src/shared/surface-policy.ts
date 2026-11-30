@@ -70,6 +70,8 @@ const ENGINE_OP_ROLES = {
   noteOn: 'refused',
   noteOff: 'refused',
   releaseSource: 'refused',
+  // A chord pad is a note too (#164).
+  pad: 'refused',
   sustain: 'refused',
   // The other two pedals (#169), as the sustain pedal.
   sostenuto: 'refused',
