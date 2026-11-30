@@ -1,7 +1,7 @@
 import { type InsertType, RESONATOR_RATIO_SETS, RESONATOR_RATIOS } from '../mix/inserts.js'
 
 /**
- * The inserts' bodies (#90; the waveshaper #140, the resonator #175), core
+ * The inserts' bodies (#90; the waveshaper #140, the resonator #175, the width #176), core
  * UGens only. Each is an sclang function body that reads `dry` (the engine
  * bus, stereo) and the insert's own params as controls of the same name, and returns only the fully wet stereo signal; the
  * shared wrapper (synthdefs.ts `insertSynthDefs`) blends it with `dry` by
@@ -95,4 +95,20 @@ var times = (sets.flop.collect { |column| Select.kr(ratios, column) } * rootHz.l
   .min(SampleRate.ir * 0.45).reciprocal;
 var combs = times.collect { |time| CombC.ar(dry, 0.03, time, decay) * (1 - (0.001 ** (2 * time / decay))).sqrt };
 HPF.ar(combs.sum, 20) * 0.5 * outDb.lag(0.05).dbamp`,
+
+  // The width (#176): the right delayed first (Haas: a centred source gets a
+  // side; faded in over the first 0.5 ms, so at 0 the right is itself and not
+  // a one-sample comb), then mid and side. The side is split as
+  // high = side − LPF(side), so the two bands sum back to the side exactly,
+  // and only the high band is kept and scaled: below the corner the channels
+  // are equal, the mid is never filtered, and at width 1 with the corner at
+  // its lowest the output is the input. The slope below the corner is the
+  // split's, 6 dB per octave.
+  width: `var amount = (haasMs.lag(0.05) * 2).clip(0, 1);
+var late = DelayC.ar(dry[1], 0.03, (haasMs.lag(0.05) * 0.001).max(0.0005));
+var right = (dry[1] * (1 - amount)) + (late * amount);
+var mid = (dry[0] + right) * 0.5;
+var side = (dry[0] - right) * 0.5;
+var wide = (side - LPF.ar(side, monoHz.lag(0.05).min(SampleRate.ir * 0.45))) * width.lag(0.05);
+[mid + wide, mid - wide] * outDb.lag(0.05).dbamp`,
 }

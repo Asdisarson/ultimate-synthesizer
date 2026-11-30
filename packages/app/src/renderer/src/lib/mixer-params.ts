@@ -82,6 +82,7 @@ export const INSERT_LABELS: Readonly<Record<InsertType, string>> = {
   gate: 'Gate',
   shaper: 'Waveshaper',
   resonator: 'Resonator',
+  width: 'Width',
 }
 
 /** The chip's word: short enough for four in a row. */
@@ -97,6 +98,7 @@ export const INSERT_SHORT: Readonly<Record<InsertType, string>> = {
   gate: 'Gate',
   shaper: 'Shaper',
   resonator: 'Reson',
+  width: 'Width',
 }
 
 /** The waveshaper's curves as the editor words them, in sc-core's `SHAPER_CURVES` order. */
@@ -166,6 +168,12 @@ export const INSERT_PARAM_INFO: Readonly<Record<InsertType, Readonly<Record<stri
     rootHz: hz('Root'),
     decayMs: ms('Decay'),
     ratios: { label: 'Ratios', unit: '', kind: 'choice', choices: RESONATOR_RATIO_LABELS },
+    outDb: db('Output'),
+  },
+  width: {
+    width: pct('Width'),
+    monoHz: hz('Mono below'),
+    haasMs: { label: 'Haas', unit: 'ms' },
     outDb: db('Output'),
   },
 }

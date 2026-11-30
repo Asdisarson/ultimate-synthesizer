@@ -416,6 +416,22 @@ describe('insert SynthDefs (#90)', () => {
     expect(body).toContain('HPF.ar(combs.sum, 20)')
   })
 
+  it('the width: Haas on the right before the mid/side split, the side scaled above a corner split as side − LPF(side), the delay within its buffer (#176)', () => {
+    const body = INSERT_BODIES.width
+    // The Haas delay comes first, so width 0 is mono whatever the delay.
+    expect(body.indexOf('DelayC.ar(dry[1], 0.03')).toBeGreaterThan(-1)
+    expect(body.indexOf('DelayC.ar(dry[1], 0.03')).toBeLessThan(body.indexOf('var mid'))
+    const haas = insertParamSpecs('width').find((spec) => spec.id === 'haasMs')
+    expect((haas?.max ?? 1000) / 1000).toBeLessThanOrEqual(0.03)
+    // At 0 ms the right is the undelayed right: the delayed copy is faded out, not a one-sample comb.
+    expect(body).toContain('(haasMs.lag(0.05) * 2).clip(0, 1)')
+    // The bands sum flat: the high side is the side minus its low-pass, and the mid is untouched.
+    expect(body).toContain('side - LPF.ar(side, monoHz.lag(0.05).min(SampleRate.ir * 0.45))')
+    expect(body).toContain('[mid + wide, mid - wide]')
+    expect(body).toContain('width.lag(0.05)')
+    expect(body).toContain('outDb.lag(0.05).dbamp')
+  })
+
   it('install code builds every insert alongside the engines, each in its own try', () => {
     const code = buildInstallCode([...engineSynthDefs(), ...defs])
     for (const def of defs) expect(code).toContain(`install.("${def.name}", {`)

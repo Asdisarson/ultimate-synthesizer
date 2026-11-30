@@ -700,6 +700,23 @@ describe('synth_mix resonator (#175)', () => {
   })
 })
 
+describe('synth_mix width (#176)', () => {
+  it('the tool text gives the width its params, and a width goes in a slot neutral at its defaults', async () => {
+    const { tools } = await client.listTools()
+    const mix = tools.find((t) => t.name === 'synth_mix')?.description ?? ''
+    expect(mix).toMatch(/width \(width 0–2, monoHz 20–1000, haasMs 0–25, outDb -24–6, mix 0–1\)/)
+    const { payload, isError } = await call('synth_mix', {
+      action: 'set',
+      inserts: { fm: [{ slot: 2, type: 'width', params: { width: 0 } }] },
+    })
+    expect(isError).toBe(false)
+    expect(payload.inserts.fm[2]).toMatchObject({
+      type: 'width',
+      params: { width: 0, monoHz: 20, haasMs: 0, outDb: 0, mix: 1 },
+    })
+  })
+})
+
 describe('synth_mod (#95)', () => {
   const CUTOFF = { kind: 'param', engine: 'subtractive', param: 'cutoff' } as const
 

@@ -501,6 +501,31 @@ export async function driveMixerOff(app, client) {
         ratiosAfter.overflowX === 0,
       JSON.stringify({ resonatorIn, ratiosShown, ratiosPicked, ratiosAfter }),
     )
+    // The width (#176): four knobs and the Mix, no pick, the panel still unscrolled.
+    await pickWithMouse(app, `${EDITOR}?.querySelector('select')`, 'width')
+    const widthIn = await until(async () => (await mix()).inserts.fm[0]?.type === 'width')
+    const widthShown = await waitFor(
+      app,
+      `(() => {
+        const knobs = [...document.querySelectorAll('.insert-editor .insert-knobs .param')]
+        if (${CHIP('fm', 0)}?.textContent.trim() !== 'Width' || knobs.length === 0) return null
+        return {
+          knobs: knobs.map((knob) => knob.dataset.param),
+          picks: document.querySelectorAll('.insert-editor .insert-pick').length,
+          ...${PANEL_FIT},
+        }
+      })()`,
+    )
+    check(
+      'a width in the slot editor: Width, Mono below, Haas, Output and the Mix as knobs, no pick, the panel unscrolled',
+      widthIn &&
+        JSON.stringify(widthShown?.knobs) ===
+          JSON.stringify(['width', 'monoHz', 'haasMs', 'outDb', 'mix']) &&
+        widthShown.picks === 0 &&
+        widthShown.overflow === 0 &&
+        widthShown.overflowX === 0,
+      JSON.stringify({ widthIn, widthShown }),
+    )
     await click(app, EDITOR_BUTTON('Clear'))
     await until(async () => (await mix()).inserts.fm[0] === null)
     await app.key('Escape', 'press')

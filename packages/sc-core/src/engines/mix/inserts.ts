@@ -1,6 +1,6 @@
 /**
- * Inserts (#90): the nine effects of 75.2, the waveshaper (#140) and the
- * resonator (#175), that go in a channel strip's four slots, any one in any
+ * Inserts (#90): the nine effects of 75.2, the waveshaper (#140), the
+ * resonator (#175) and the width (#176), that go in a channel strip's four slots, any one in any
  * slot. Each is its own SynthDef (`usyn-insert-<type>`,
  * engines/defs/inserts.ts) whose controls are these params, under the same
  * names, plus `bus`, `bypass` and `delta`. Ranges and defaults are this ticket's,
@@ -23,6 +23,7 @@ export const INSERT_TYPES = [
   'gate',
   'shaper',
   'resonator',
+  'width',
 ] as const
 export type InsertType = (typeof INSERT_TYPES)[number]
 
@@ -148,6 +149,15 @@ const PARAMS: Readonly<Record<InsertType, readonly InsertParamSpec[]>> = {
     p('decayMs', 50, 4000, 1000),
     pick('ratios', RESONATOR_RATIOS, 0),
     p('outDb', -24, 6, -6),
+  ],
+  // The side signal scaled 0 (mono) to 2, made mono below `monoHz` (at 20 Hz:
+  // nothing is), and a Haas delay on the right for a centred source. Neutral
+  // at its defaults.
+  width: [
+    p('width', 0, 2, 1),
+    p('monoHz', 20, 1000, 20),
+    p('haasMs', 0, 25, 0),
+    p('outDb', -24, 6, 0),
   ],
 }
 

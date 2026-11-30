@@ -137,6 +137,22 @@ describe('mixer params', () => {
     expect(decay?.def).toMatchObject({ unit: 's', curve: 'exp' })
   })
 
+  it('the width: Width in % up to 200, Mono below in Hz, Haas a time, and a trim (#176)', () => {
+    expect(INSERT_LABELS.width).toBe('Width')
+    expect(INSERT_SHORT.width).toBe('Width')
+    const width = insertParam('width', 'width')
+    expect(width?.def).toMatchObject({ label: 'Width', unit: '%', min: 0, max: 2, default: 1 })
+    expect(insertParam('width', 'monoHz')?.def).toMatchObject({
+      label: 'Mono below',
+      unit: 'Hz',
+      curve: 'exp',
+    })
+    const haas = insertParam('width', 'haasMs')
+    expect(haas?.def).toMatchObject({ label: 'Haas', unit: 's' })
+    expect(haas?.scale).toBe(1000)
+    expect(insertParam('width', 'outDb')?.def).toMatchObject({ label: 'Output', unit: 'dB' })
+  })
+
   it('makes bitcrusher bits an integer knob with step 1', () => {
     const bits = insertParam('bitcrusher', 'bits')
     expect(bits?.def.kind).toBe('int')

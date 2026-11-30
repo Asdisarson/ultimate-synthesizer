@@ -12,7 +12,7 @@ import {
 } from './inserts.js'
 
 describe('insert catalog (#90)', () => {
-  it('has the nine inserts of 75.2, the waveshaper (#140) and the resonator (#175), each with its own def', () => {
+  it('has the nine inserts of 75.2, the waveshaper (#140), the resonator (#175) and the width (#176), each with its own def', () => {
     expect(INSERT_TYPES).toEqual([
       'drive',
       'eq',
@@ -25,8 +25,9 @@ describe('insert catalog (#90)', () => {
       'gate',
       'shaper',
       'resonator',
+      'width',
     ])
-    expect(new Set(INSERT_TYPES.map(insertDefName)).size).toBe(11)
+    expect(new Set(INSERT_TYPES.map(insertDefName)).size).toBe(12)
     expect(insertDefName('drive')).toBe('usyn-insert-drive')
   })
 
@@ -65,6 +66,7 @@ describe('insert catalog (#90)', () => {
       gate: 1,
       shaper: 1,
       resonator: 1,
+      width: 1,
     })
     // The same array each call: the specs are built once.
     expect(insertParamSpecs('drive')).toBe(insertParamSpecs('drive'))
@@ -159,5 +161,20 @@ describe('insert patches (#90)', () => {
     expect(() => applyInsertPatch(newInsert('resonator'), { params: { rootHz: 20 } })).toThrow(
       RangeError,
     )
+  })
+
+  it('the width: side level 0 to 2 (100 % by default), mono below a corner, a Haas delay and a trim; neutral at its defaults (#176)', () => {
+    const specs = insertParamSpecs('width')
+    expect(specs.map((spec) => spec.id)).toEqual(['width', 'monoHz', 'haasMs', 'outDb', 'mix'])
+    expect(specs.find((spec) => spec.id === 'width')).toMatchObject({ min: 0, max: 2, default: 1 })
+    // At its lowest the corner is under the audible band: nothing is made mono.
+    expect(specs.find((spec) => spec.id === 'monoHz')).toMatchObject({ min: 20, default: 20 })
+    expect(specs.find((spec) => spec.id === 'haasMs')).toMatchObject({
+      min: 0,
+      max: 25,
+      default: 0,
+    })
+    expect(specs.find((spec) => spec.id === 'outDb')).toMatchObject({ default: 0 })
+    expect(specs.some((spec) => spec.choices)).toBe(false)
   })
 })

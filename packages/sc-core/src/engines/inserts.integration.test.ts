@@ -145,6 +145,15 @@ function sideDb(data: WavData): number {
   return rms <= 0 ? Number.NEGATIVE_INFINITY : 20 * Math.log10(rms)
 }
 
+/** L − R as a one-channel take, for a band measure of the side alone. */
+function sideOf(data: WavData): WavData {
+  const samples = new Float32Array(data.frames)
+  for (let i = 0; i < data.frames; i++) {
+    samples[i] = (data.samples[i * data.channels] ?? 0) - (data.samples[i * data.channels + 1] ?? 0)
+  }
+  return { ...data, channels: 1, samples }
+}
+
 /** One second (or `seconds`) of the mix with A3 held from the moment it starts. */
 async function heldTake(name: string, seconds = 1) {
   await probe.sync()
@@ -408,6 +417,79 @@ describe('inserts on real SuperCollider (#90)', () => {
     } finally {
       rack.setParams({ noise: 0, sub: 0.3, cutoff: 2000 })
     }
+  })
+
+  it('width: 0 makes the channels equal, 100 % leaves the sound as it was, the low band goes mono below the corner, and Haas gives a centred source a side (#176)', async () => {
+    // A stereo source: the phaser's sides sweep half a cycle apart; at 10 Hz a
+    // 1 s take averages ten sweeps, so two takes compare.
+    rack.setInsert(ENGINE, 0, { type: 'phaser', params: { rateHz: 10, depth: 1, mix: 0.5 } })
+    await insertNodesSettled([insertDefName('phaser')])
+    const stereo = await heldTake('width-stereo')
+    rack.setInsert(ENGINE, 1, { type: 'width' })
+    await insertNodesSettled([insertDefName('phaser'), insertDefName('width')])
+    const neutral = await heldTake('width-100')
+    rack.setInsert(ENGINE, 1, { params: { width: 0 } })
+    const mono = await heldTake('width-0')
+    rack.setInsert(ENGINE, 1, { params: { width: 2 } })
+    const wide = await heldTake('width-200')
+
+    // The low band: a dark voice (most of it under 300 Hz) against a 1 kHz corner.
+    rack.setParams({ cutoff: 300 })
+    let low: Take
+    let lowMono: Take
+    try {
+      rack.setInsert(ENGINE, 1, { params: { width: 1 } })
+      low = await heldTake('width-low')
+      rack.setInsert(ENGINE, 1, { params: { monoHz: 1000 } })
+      lowMono = await heldTake('width-low-mono')
+    } finally {
+      rack.setParams({ cutoff: 2000 })
+    }
+
+    // Haas on a centred source: the phaser out, the width alone.
+    rack.clearInsert(ENGINE, 0)
+    rack.setInsert(ENGINE, 1, { params: { monoHz: 20, haasMs: 0 } })
+    await insertNodesSettled([insertDefName('width')])
+    const centred = await heldTake('width-centred')
+    rack.setInsert(ENGINE, 1, { params: { haasMs: 15 } })
+    const haas = await heldTake('width-haas')
+
+    const side = (take: Take) => sideDb(take.wav)
+    const what = [
+      `stereo ${heard(stereo)} side ${side(stereo).toFixed(1)}`,
+      `100 % ${heard(neutral)} side ${side(neutral).toFixed(1)}`,
+      `0 % side ${side(mono).toFixed(1)}`,
+      `200 % side ${side(wide).toFixed(1)}`,
+      `low ${heard(low)} side ${side(low).toFixed(1)}`,
+      `low mono ${heard(lowMono)} side ${side(lowMono).toFixed(1)}`,
+      `centred side ${side(centred).toFixed(1)}`,
+      `haas ${heard(haas)} side ${side(haas).toFixed(1)}`,
+    ].join(' | ')
+    // The source is stereo to begin with.
+    expect(side(stereo), what).toBeGreaterThan(-60)
+    // 100 %, the corner at its lowest: the bands sum flat, level and side as they came in.
+    expect(Math.abs(neutral.analysis.rmsDb - stereo.analysis.rmsDb), what).toBeLessThan(1)
+    expect(Math.abs(side(neutral) - side(stereo)), what).toBeLessThan(1.5)
+    // 0: equal channels.
+    expect(mono.analysis.silent, what).toBe(false)
+    expect(side(mono), what).toBeLessThan(-70)
+    // 200 %: twice the side.
+    expect(side(wide) - side(neutral), what).toBeGreaterThan(4.5)
+    expect(side(wide) - side(neutral), what).toBeLessThan(7.5)
+    // Below the corner the channels come together; the mid is not filtered.
+    // Read at A3's fundamental, 220 Hz, a fifth of the corner: the split's
+    // 6 dB per octave takes ≈ 10 dB off the side there (the harmonics nearer
+    // the corner lose less, so the whole side is the weaker measure).
+    const sideAt220 = (take: Take) => bandDb(sideOf(take.wav), 220, 0.2, 0.95)
+    const lowDrop = sideAt220(low) - sideAt220(lowMono)
+    expect(lowDrop, `side at 220 Hz down ${lowDrop.toFixed(1)} dB | ${what}`).toBeGreaterThan(7)
+    expect(side(low) - side(lowMono), what).toBeGreaterThan(3)
+    expect(wide.analysis.clipped, what).toBe(false)
+    expect(Math.abs(lowMono.analysis.rmsDb - low.analysis.rmsDb), what).toBeLessThan(1.5)
+    // A centred source has no side until the Haas delay gives it one.
+    expect(side(centred), what).toBeLessThan(-70)
+    expect(side(haas), what).toBeGreaterThan(-50)
+    expect(haas.analysis.clipped, what).toBe(false)
   })
 
   it('reorder and bypass under a held note: no gap, no failure, no stray node', async () => {
