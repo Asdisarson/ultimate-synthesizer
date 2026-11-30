@@ -54,6 +54,16 @@ export interface DelayReturn {
   /** A low-pass on the repeats, Hz. */
   readonly dampHz: number
   readonly levelDb: number
+  /**
+   * The loop held (#185): its input cut, its feedback at 1, its damping open,
+   * and its time kept where it was while the tempo moves. Stored with the mix.
+   */
+  readonly freeze: boolean
+  /**
+   * The echo slowed to a stop while this is on (#186): a held control, never
+   * stored (a loaded mix always has it off).
+   */
+  readonly brake: boolean
 }
 
 export interface Returns {
@@ -66,7 +76,15 @@ export const RETURN_LEVEL_MAX_DB = 6
 
 export const DEFAULT_RETURNS: Returns = {
   reverb: { type: 'freeverb', size: 0.6, damp: 0.5, levelDb: 0 },
-  delay: { division: '1/8', feedback: 0.4, pingPong: false, dampHz: 6000, levelDb: 0 },
+  delay: {
+    division: '1/8',
+    feedback: 0.4,
+    pingPong: false,
+    dampHz: 6000,
+    levelDb: 0,
+    freeze: false,
+    brake: false,
+  },
 }
 
 const level = z.number().min(RETURN_LEVEL_MIN_DB).max(RETURN_LEVEL_MAX_DB).exactOptional()
@@ -106,6 +124,8 @@ export const delayPatchSchema = z
     pingPong: z.boolean().exactOptional(),
     dampHz: z.number().min(DELAY_RANGES.dampHz[0]).max(DELAY_RANGES.dampHz[1]).exactOptional(),
     levelDb: level,
+    freeze: z.boolean().exactOptional(),
+    brake: z.boolean().exactOptional(),
   })
   .strict()
 export type DelayPatch = z.infer<typeof delayPatchSchema>
@@ -116,6 +136,16 @@ export function applyReverbPatch(reverb: ReverbReturn, patch: ReverbPatch): Reve
 
 export function applyDelayPatch(delay: DelayReturn, patch: DelayPatch): DelayReturn {
   return { ...delay, ...patch }
+}
+
+/** The returns as the store keeps them: the brake is a held control, never stored (#186). */
+export function storedReturns(returns: Returns): Returns {
+  return returns.delay.brake ? { ...returns, delay: { ...returns.delay, brake: false } } : returns
+}
+
+/** While frozen or braking the delay keeps the time it has: a tempo or division change lands after (#185, #186). */
+export function delayTimeHeld(delay: DelayReturn): boolean {
+  return delay.freeze || delay.brake
 }
 
 /** The longest delay the return holds (seconds): a bar at 60 BPM. A longer division is held here, off its grid. */

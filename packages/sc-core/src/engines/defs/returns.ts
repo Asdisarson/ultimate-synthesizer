@@ -3,6 +3,7 @@ import {
   DELAY_DEF_NAME,
   DELAY_MAX_SECONDS,
   DELAY_MIN_SECONDS,
+  DELAY_RANGES,
   RETURN_METER_IDS,
   type ReverbType,
   reverbDefName,
@@ -54,17 +55,47 @@ export function reverbDef(type: ReverbType, stereoOut = true): string {
  * `DELAY_MAX_SECONDS`. Feedback through LocalIn/LocalOut adds one control
  * block (≈ 1.3 ms at 48 kHz) to every repeat after the first.
  */
+/**
+ * The brake's envelope (#186). With the attack's curve of 3 the head's speed
+ * goes from 5 % to 100 % of the tape's over the fall, so the echo ends at a
+ * standstill: that fixes the distance at 0.317 × the time.
+ */
+const BRAKE_DOWN_SECONDS = 1.2
+const BRAKE_BEHIND_SECONDS = 0.38
+const BRAKE_UP_SECONDS = 0.4
+
 export function delayDef(stereoOut = true): string {
-  return `SynthDef("${DELAY_DEF_NAME}", { |bus = 0, delayTime = 0.25, feedback = 0.4, pingPong = 0, dampHz = 6000, levelDb = 0, on = 0|
+  // Freeze (#185): the input is cut, the loop's gain goes to 1 and its damping
+  // opens to the top of its range. The loop passes a soft clip then (linear
+  // under half scale, so a held chord keeps its level; a tanh would take a
+  // little off every pass), which holds a loop that was fed hot.
+  // Brake (#186): while held the read head falls behind along an envelope
+  // (${BRAKE_BEHIND_SECONDS} s in ${BRAKE_DOWN_SECONDS} s, slowly at first: the echo's pitch falls to a stop as
+  // the head's speed reaches the tape's) while the echo fades out; the input
+  // is still written. Released, the head comes back in ${BRAKE_UP_SECONDS} s (under an
+  // octave up at its fastest) as the echo fades in. The envelope is bounded
+  // and ends at exactly 0, however long the brake was held. A frozen loop
+  // ignores the brake: slowing the head would write the slowed sound back
+  // into a loop that never decays.
+  // Both ride lags or envelopes, so neither clicks.
+  return `SynthDef("${DELAY_DEF_NAME}", { |bus = 0, delayTime = 0.25, feedback = 0.4, pingPong = 0, dampHz = 6000, levelDb = 0, on = 0, freeze = 0, brake = 0|
   var in = In.ar(bus, 2);
   var fb = LocalIn.ar(2);
-  var time = delayTime.lag(0.1).clip(${DELAY_MIN_SECONDS}, ${DELAY_MAX_SECONDS});
+  var held = freeze.lag(0.05);
+  var braking = brake * (1 - freeze);
+  var stop = EnvGen.ar(Env.asr(${BRAKE_DOWN_SECONDS}, 1, ${BRAKE_UP_SECONDS}, [3, -3]), braking);
+  var quiet = EnvGen.ar(Env.asr(${BRAKE_DOWN_SECONDS}, 1, ${BRAKE_UP_SECONDS}, [-2, 2]), braking);
+  var behind = stop * ${BRAKE_BEHIND_SECONDS};
+  var time = (delayTime.lag(0.1) + behind).clip(${DELAY_MIN_SECONDS}, ${DELAY_MAX_SECONDS});
   var pp = pingPong.lag(0.05);
-  var feedIn = (in * (1 - pp)) + ([Mix(in) * 0.5, 0] * pp);
+  var feedIn = ((in * (1 - pp)) + ([Mix(in) * 0.5, 0] * pp)) * (1 - held);
   var crossed = (fb * (1 - pp)) + (fb.reverse * pp);
-  var wet = DelayC.ar(feedIn + (crossed * feedback.lag(0.05)), ${DELAY_MAX_SECONDS}, time);
-  wet = LPF.ar(wet, dampHz.lag(0.05).min(SampleRate.ir * 0.45));
+  var gain = feedback.lag(0.05).blend(1, held);
+  var loop = crossed * gain;
+  var wet = DelayC.ar(feedIn + (loop * (1 - held)) + (loop.softclip * held), ${DELAY_MAX_SECONDS}, time);
+  wet = LPF.ar(wet, dampHz.lag(0.05).blend(${DELAY_RANGES.dampHz[1]}, held).min(SampleRate.ir * 0.45));
   LocalOut.ar(wet);
+  wet = wet * (1 - quiet);
   ${out(stereoOut, RETURN_METER_IDS.delay)}
 })`
 }

@@ -165,6 +165,7 @@ export {
   type DelayReturn,
   delayPatchSchema,
   delaySeconds,
+  delayTimeHeld,
   RETURN_LEVEL_MAX_DB,
   RETURN_LEVEL_MIN_DB,
   RETURN_METER_IDS,

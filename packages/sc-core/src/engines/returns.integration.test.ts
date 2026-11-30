@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { envelopeOnsets } from '../audio/spectrum.js'
-import { levelTrack, peakTrack } from '../audio/tracks.js'
+import { levelTrack, peakTrack, pitchTrack } from '../audio/tracks.js'
 import { decodeWav, type WavData } from '../audio/wav.js'
 import { OscUdpPort } from '../osc/udp.js'
 import type { PerformanceClock } from '../perform/clock.js'
@@ -275,6 +275,106 @@ describe('the returns on real SuperCollider (#91)', () => {
     const levels = levelTrack(wav, 0.05).slice(1, -5)
     expect(Math.min(...levels.map((point) => point.db))).toBeGreaterThan(-60)
     await returnsSettled(['usyn-return-gverb', 'usyn-return-delay'])
+  })
+
+  it('freeze (#185): a frozen loop is still within 3 dB after 30 s, a tempo change does not re-time it, and unfreezing decays as before', async () => {
+    rack.setDelay({ feedback: 0.6 })
+    rack.setStrip(ENGINE, { sendDelay: 0.9 })
+    const delayNode = async () =>
+      (await returnsNodes()).find((entry) => entry.def === 'usyn-return-delay')?.node ?? -1
+    let frozenTime = Number.NaN
+    // The note fills the loop for 0.6 s; frozen at 0.8 s; the tempo moves at 5 s; let go at 30.5 s.
+    const { wav } = await take('delay-freeze', 33, 600, async () => {
+      await step(800)
+      rack.setDelay({ freeze: true })
+      await step(4200)
+      ;(rack.clock as PerformanceClock).set({ bpm: 90 })
+      await step(1000)
+      frozenTime = await controlOf(await delayNode(), 'delayTime')
+      // A second, louder burst at 12 s, into the frozen loop: it must not enter.
+      await step(6000)
+      rack.noteOn(A3 + 7, 110, 'returns-freeze-late')
+      await step(300)
+      rack.noteOff(A3 + 7, 'returns-freeze-late')
+      // The brake at 16 s for a second: a frozen loop ignores it.
+      await step(3700)
+      rack.setDelay({ brake: true })
+      await step(1000)
+      rack.setDelay({ brake: false })
+      await step(13500)
+      rack.setDelay({ freeze: false })
+    })
+    const early = loudestDb(wav, 1.5, 2.5)
+    const late = loudestDb(wav, 29, 30)
+    const after = loudestDb(wav, 32.3, 32.9)
+    const what = `early ${early.toFixed(1)} dB, at 30 s ${late.toFixed(1)} dB, 2 s after unfreezing ${after.toFixed(1)} dB, time while frozen ${frozenTime}`
+    expect(early, what).toBeGreaterThan(-50)
+    expect(Math.abs(late - early), what).toBeLessThan(3)
+    // The burst at 12 s is heard dry and is gone when it ends: the loop is as loud after as before.
+    expect(Math.abs(loudestDb(wav, 13.2, 14.5) - loudestDb(wav, 10, 11.5)), what).toBeLessThan(1.5)
+    // The brake at 16 s neither silenced the frozen loop nor changed it.
+    expect(Math.abs(loudestDb(wav, 16.6, 17) - loudestDb(wav, 14.5, 15.5)), what).toBeLessThan(1.5)
+    expect(Math.abs(loudestDb(wav, 18, 19.5) - loudestDb(wav, 14.5, 15.5)), what).toBeLessThan(1.5)
+    // Still an eighth at 120 BPM a second after the clock went to 90.
+    expect(frozenTime, what).toBeCloseTo(0.25, 3)
+    // Let go, the loop decays again (feedback 0.6), and takes the clock's time.
+    expect(late - after, what).toBeGreaterThan(12)
+    expect(await controlOf(await delayNode(), 'delayTime'), what).toBeCloseTo(1 / 3, 2)
+    expect(clickAt(wav), what).toBeNull()
+  })
+
+  it('freeze (#185): new notes do not enter a frozen loop', async () => {
+    rack.setDelay({ feedback: 0.6, freeze: true })
+    rack.setStrip(ENGINE, { sendDelay: 0.9 })
+    const frozen = await take('delay-frozen-empty', 1.5, 60)
+    // The burst itself, then nothing: no repeat was written.
+    expect(loudestDb(frozen.wav, 0.5, 1.4)).toBeLessThan(-70)
+    rack.setDelay({ freeze: false })
+    const open = await take('delay-open', 1.5, 60)
+    expect(loudestDb(open.wav, 0.5, 1.4)).toBeGreaterThan(-55)
+  })
+
+  it('brake (#186): held, the echo falls in pitch to silence; released, it comes back at the set time without a click; a tempo change waits for the release', async () => {
+    rack.setDelay({ feedback: 0.85 })
+    rack.setStrip(ENGINE, { sendDelay: 0.9 })
+    const delayNode = async () =>
+      (await returnsNodes()).find((entry) => entry.def === 'usyn-return-delay')?.node ?? -1
+    let heldTime = Number.NaN
+    // A 300 ms burst; the brake goes on at 1 s and off at 3.5 s; the tempo moves at 2 s.
+    const { wav } = await take('delay-brake', 6, 300, async () => {
+      await step(1000)
+      rack.setDelay({ brake: true })
+      await step(1000)
+      ;(rack.clock as PerformanceClock).set({ bpm: 90 })
+      await step(500)
+      heldTime = await controlOf(await delayNode(), 'delayTime')
+      await step(1000)
+      rack.setDelay({ brake: false })
+    })
+    const before = loudestDb(wav, 0.6, 1.0)
+    const held = loudestDb(wav, 2.8, 3.4)
+    const back = loudestDb(wav, 4.5, 5.5)
+    // No DC left in the loop: the take's mean is nothing beside its level.
+    const mean = Math.abs(wav.samples.reduce((sum, sample) => sum + sample, 0) / wav.samples.length)
+    // The echo's pitch as the brake bites: the lowest reading while it is still heard.
+    const falling = pitchTrack(wav)
+      .filter((point) => point.t >= 1.3 && point.t <= 2.1 && point.hz !== null)
+      .map((point) => point.hz as number)
+    const lowest = falling.length > 0 ? Math.min(...falling) : Number.NaN
+    const what = `echo before ${before.toFixed(1)} dB, held ${held.toFixed(1)} dB, back ${back.toFixed(1)} dB, lowest pitch while braking ${lowest.toFixed(0)} Hz, time while held ${heldTime}`
+    expect(before, what).toBeGreaterThan(-50)
+    expect(held, what).toBeLessThan(-70)
+    // A3 is 220 Hz: the braking echo is heard well under it before it is gone.
+    expect(lowest, what).toBeLessThan(200)
+    // Released: the loop was written all along, and it is heard again, within
+    // what 3.5 s of feedback 0.85 leaves of it (14 passes, 20 dB) and not above it.
+    expect(back, what).toBeGreaterThan(before - 30)
+    expect(back, what).toBeLessThan(before)
+    expect(mean, `mean ${mean} | ${what}`).toBeLessThan(0.001)
+    expect(clickAt(wav), what).toBeNull()
+    // The tempo change waited: an eighth at 120 while held, at 90 after.
+    expect(heldTime, what).toBeCloseTo(0.25, 3)
+    expect(await controlOf(await delayNode(), 'delayTime'), what).toBeCloseTo(1 / 3, 2)
   })
 
   it('ping-pong spreads the repeats across the sides; straight repeats stay centred', async () => {

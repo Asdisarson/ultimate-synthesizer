@@ -718,3 +718,14 @@
   font-size: 10px;
   letter-spacing: 0.04em;
 }
+
+/* ---------- The delay's brake (#186) ---------- */
+
+/* A hold: the whole gesture is the button's. A finger that drifts must not
+   start a pan (which cancels the pointer), nor a long press a callout. */
+.mixer-button[data-delay="brake"] {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}

@@ -12,6 +12,7 @@ import {
   type DelayReturn,
   delayPatchSchema,
   delaySeconds,
+  delayTimeHeld,
   REVERB_RETURN,
   type Returns,
   type ReverbPatch,
@@ -80,6 +81,8 @@ export class ReturnNodes {
     this.#bpm = bpm
     const port = this.#live()
     if (!port || this.#delayNode === null || this.#delayTimeSent === null) return
+    // A frozen or braking delay keeps its time: the new tempo lands when it lets go (setDelay).
+    if (delayTimeHeld(this.#returns.delay)) return
     // Against the time the node has, not the last tempo's: small steps add up.
     const now = delaySeconds(this.#returns.delay.division, bpm)
     if (Math.abs(now - this.#delayTimeSent) < DELAY_TIME_EPSILON) return
@@ -205,6 +208,10 @@ export class ReturnNodes {
       this.#spawnDelay()
     } else {
       const controls = this.#delayControls()
+      // Held (frozen or braking), the node keeps the time it has; let go, it gets the time of now.
+      if (delayTimeHeld(next) && this.#delayTimeSent !== null) {
+        controls.delayTime = this.#delayTimeSent
+      }
       const changed = diff(controls, {
         ...this.#delayControlsOf(before),
         delayTime: this.#delayTimeSent ?? Number.NaN,
@@ -261,6 +268,8 @@ export class ReturnNodes {
       pingPong: delay.pingPong ? 1 : 0,
       dampHz: delay.dampHz,
       levelDb: delay.levelDb,
+      freeze: delay.freeze ? 1 : 0,
+      brake: delay.brake ? 1 : 0,
     }
   }
 

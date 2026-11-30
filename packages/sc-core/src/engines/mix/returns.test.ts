@@ -6,7 +6,9 @@ import {
   DELAY_MAX_SECONDS,
   delayPatchSchema,
   delaySeconds,
+  delayTimeHeld,
   reverbPatchSchema,
+  storedReturns,
 } from './returns.js'
 
 describe('returns state (#91)', () => {
@@ -48,5 +50,19 @@ describe('delaySeconds (#91)', () => {
   it('never exceeds the return’s longest delay, nor drops to nothing', () => {
     expect(delaySeconds('1/1', 20)).toBe(DELAY_MAX_SECONDS)
     expect(delaySeconds('1/32t', 990)).toBeGreaterThan(0)
+  })
+
+  it('freeze and brake (#185, #186): both off by default, patched as booleans; the store never keeps a brake; either holds the delay’s time', () => {
+    expect(DEFAULT_RETURNS.delay).toMatchObject({ freeze: false, brake: false })
+    const braking = applyDelayPatch(DEFAULT_RETURNS.delay, { brake: true, freeze: true })
+    expect(braking).toMatchObject({ brake: true, freeze: true })
+    expect(() => delayPatchSchema.parse({ freeze: 1 })).toThrow()
+    const returns = { ...DEFAULT_RETURNS, delay: braking }
+    expect(storedReturns(returns).delay).toMatchObject({ brake: false, freeze: true })
+    // Nothing to strip: the same object.
+    expect(storedReturns(DEFAULT_RETURNS)).toBe(DEFAULT_RETURNS)
+    expect(delayTimeHeld(DEFAULT_RETURNS.delay)).toBe(false)
+    expect(delayTimeHeld({ ...DEFAULT_RETURNS.delay, freeze: true })).toBe(true)
+    expect(delayTimeHeld({ ...DEFAULT_RETURNS.delay, brake: true })).toBe(true)
   })
 })

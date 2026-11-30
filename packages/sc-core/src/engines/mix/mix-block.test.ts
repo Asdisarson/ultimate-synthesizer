@@ -18,6 +18,18 @@ import { DEFAULT_RETURNS } from './returns.js'
 import { DEFAULT_STRIP } from './strip.js'
 
 describe('normalizeMix (#94)', () => {
+  it('freeze is stored with the mix; a mix stored before it has it off; the brake never comes back on (#185, #186)', () => {
+    const frozen = normalizeMix({ returns: { delay: { freeze: true, brake: true } } })
+    expect(frozen.returns.delay.freeze).toBe(true)
+    expect(frozen.returns.delay.brake).toBe(false)
+    expect(normalizeMix({ returns: { delay: { feedback: 0.5 } } }).returns.delay).toMatchObject({
+      feedback: 0.5,
+      freeze: false,
+      brake: false,
+    })
+    expect(normalizeMix({ returns: { delay: { freeze: 'yes' } } }).returns.delay.freeze).toBe(false)
+  })
+
   it('nothing, or junk, is the default mix, and every part of it reads as default', () => {
     expect(normalizeMix(undefined)).toEqual(DEFAULT_MIX)
     expect(normalizeMix([])).toEqual(DEFAULT_MIX)

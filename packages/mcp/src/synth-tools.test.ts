@@ -343,6 +343,26 @@ describe('synth_load_sample', () => {
 })
 
 describe('top-level tool inputs are strict', () => {
+  it('synth_mix freezes and brakes the delay return; the tool text says the brake is held and never stored (#185, #186)', async () => {
+    const { tools } = await client.listTools()
+    const schema = JSON.stringify(tools.find((t) => t.name === 'synth_mix')?.inputSchema ?? {})
+    expect(schema).toMatch(/hold the loop as it is/)
+    expect(schema).toMatch(/never stored: always set it false after/)
+    const frozen = await call('synth_mix', {
+      action: 'set',
+      returns: { delay: { freeze: true, brake: true } },
+    })
+    expect(frozen.isError).toBe(false)
+    expect(frozen.payload.returns.delay).toMatchObject({ freeze: true, brake: true })
+    const released = await call('synth_mix', {
+      action: 'set',
+      returns: { delay: { freeze: false, brake: false } },
+    })
+    expect(released.payload.returns.delay).toMatchObject({ freeze: false, brake: false })
+    const bad = await call('synth_mix', { action: 'set', returns: { delay: { freeze: 1 } } })
+    expect(bad.isError).toBe(true)
+  })
+
   it.each([
     ['synth_select_engine', { engine: 'fm', engin: 'fm' }, 'engin'],
     ['synth_set_params', { params: { 'fm.index': 4 }, enigne: 'fm' }, 'enigne'],

@@ -423,6 +423,18 @@ const delayInput = z
     pingPong: z.boolean().optional().describe('repeats alternate sides'),
     dampHz: ranged(DELAY_RANGES.dampHz).describe('a low-pass on the repeats, Hz'),
     levelDb: returnLevelInput,
+    freeze: z
+      .boolean()
+      .optional()
+      .describe(
+        'hold the loop as it is: nothing new goes in, it does not decay, and it keeps its time while the tempo or the division moves (they land on unfreeze); stored with the mix',
+      ),
+    brake: z
+      .boolean()
+      .optional()
+      .describe(
+        'true slows the echo to a stop (its pitch falls to silence) until it is set false again, when it comes back; a held control, never stored: always set it false after',
+      ),
   })
   .describe('the delay return, field by field')
 

@@ -343,6 +343,37 @@ export async function driveMixerOff(app, client) {
       JSON.stringify(loudness),
     )
 
+    // Freeze and Brake on the delay row (#185, #186): Freeze reaches main with SC off and comes back off; the row holds its buttons.
+    const DELAY_ROW = `document.querySelector('.mixer-return[data-return="delay"]')`
+    await click(app, `${DELAY_ROW}?.querySelector('[data-delay="freeze"]')`)
+    const frozen = await until(async () => (await mix()).returns.delay.freeze === true)
+    const freezeLit = await waitFor(
+      app,
+      `${DELAY_ROW}?.querySelector('[data-delay="freeze"]')?.getAttribute('aria-pressed') === 'true'`,
+    )
+    await click(app, `${DELAY_ROW}?.querySelector('[data-delay="freeze"]')`)
+    const thawed = await until(async () => (await mix()).returns.delay.freeze === false)
+    const delayRow = await app.eval(`(() => {
+      const row = ${DELAY_ROW}
+      const chips = row?.querySelector('.mixer-chips')
+      return {
+        brake: row?.querySelector('[data-delay="brake"]')?.getAttribute('aria-pressed') ?? null,
+        cut: chips ? chips.scrollWidth - chips.clientWidth : null,
+        ...${PANEL_FIT},
+      }
+    })()`)
+    check(
+      'the delay row has Freeze and Brake: Freeze goes on in main and lights, then off again; Brake is off; the row holds them without a cut and the panel is unscrolled',
+      frozen &&
+        Boolean(freezeLit) &&
+        thawed &&
+        delayRow?.brake === 'false' &&
+        delayRow.cut <= 0 &&
+        delayRow.overflow === 0 &&
+        delayRow.overflowX === 0,
+      JSON.stringify({ frozen, freezeLit, thawed, delayRow }),
+    )
+
     // Fit: both tabs at both sizes; the strip list doesn't scroll with nothing open.
     const fits = []
     for (const [width, height] of [

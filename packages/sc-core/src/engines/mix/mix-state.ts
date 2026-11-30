@@ -113,6 +113,8 @@ export const mixStateSchema: z.ZodType<MixState> = z.object({
       pingPong: z.boolean(),
       dampHz: z.number(),
       levelDb: z.number(),
+      freeze: z.boolean(),
+      brake: z.boolean(),
     }),
   }),
   master: masterStateSchema,

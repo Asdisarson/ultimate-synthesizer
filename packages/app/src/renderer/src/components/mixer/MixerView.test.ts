@@ -86,6 +86,32 @@ describe('MixerView', () => {
     expect(strips()).toHaveLength(7)
   })
 
+  it('the delay row: Freeze toggles, Brake is held (down sends it on, up or a lost pointer sends it off, once) (#185, #186)', () => {
+    const row = host.querySelector('.mixer-return[data-return="delay"]') as HTMLElement
+    const freeze = row.querySelector('[data-delay="freeze"]') as HTMLButtonElement
+    const brake = row.querySelector('[data-delay="brake"]') as HTMLButtonElement
+    expect(freeze.getAttribute('aria-pressed')).toBe('false')
+    expect(brake.getAttribute('aria-pressed')).toBe('false')
+    act(() => freeze.click())
+    const pointer = (type: string) =>
+      act(() => {
+        brake.dispatchEvent(new Event(type, { bubbles: true }))
+      })
+    pointer('pointerdown')
+    pointer('pointerup')
+    // Already let go: a lost capture after the up sends nothing more.
+    pointer('lostpointercapture')
+    pointer('pointerdown')
+    pointer('pointercancel')
+    expect(invoke.mock.calls).toEqual([
+      ['sc:mix', { action: 'set', returns: { delay: { freeze: true } } }],
+      ['sc:mix', { action: 'set', returns: { delay: { brake: true } } }],
+      ['sc:mix', { action: 'set', returns: { delay: { brake: false } } }],
+      ['sc:mix', { action: 'set', returns: { delay: { brake: true } } }],
+      ['sc:mix', { action: 'set', returns: { delay: { brake: false } } }],
+    ])
+  })
+
   it('a strip’s M and S buttons send the mute and solo sets', () => {
     const mute = strip('fm').querySelector('[data-tone="mute"]') as HTMLButtonElement
     const solo = strip('fm').querySelector('[data-tone="solo"]') as HTMLButtonElement

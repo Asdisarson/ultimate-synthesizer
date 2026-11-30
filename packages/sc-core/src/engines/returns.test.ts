@@ -89,6 +89,8 @@ describe('ReturnNodes (#91)', () => {
           pingPong: 0,
           dampHz: 6000,
           levelDb: 0,
+          freeze: 0,
+          brake: 0,
           bus: DELAY_BUS,
           on: 0,
         },
@@ -117,6 +119,43 @@ describe('ReturnNodes (#91)', () => {
     nodes.setTempo(60)
     nodes.setTempo(60)
     expect(port.sent).toEqual([{ op: '/n_set', node: 7001, params: { delayTime: 0.5 } }])
+  })
+
+  it('freeze (#185): the node is told, a tempo or division change is held back while frozen, and lands on unfreeze', () => {
+    const { nodes, port } = returns()
+    nodes.spawnAll()
+    port.sent.length = 0
+    expect(nodes.setDelay({ freeze: true }).freeze).toBe(true)
+    expect(port.sent).toEqual([{ op: '/n_set', node: 7001, params: { freeze: 1 } }])
+    port.sent.length = 0
+    // Frozen: the loop keeps its time whatever the clock or the division does.
+    nodes.setTempo(60)
+    nodes.setDelay({ division: '1/4' })
+    expect(port.sent).toEqual([])
+    // Unfrozen: the time of now (a quarter at 60 BPM) goes with it.
+    nodes.setDelay({ freeze: false })
+    expect(port.sent).toEqual([{ op: '/n_set', node: 7001, params: { delayTime: 1, freeze: 0 } }])
+  })
+
+  it('brake (#186): held, the node is told and a tempo change waits; released, the change lands', () => {
+    const { nodes, port } = returns()
+    nodes.spawnAll()
+    port.sent.length = 0
+    nodes.setDelay({ brake: true })
+    expect(port.sent).toEqual([{ op: '/n_set', node: 7001, params: { brake: 1 } }])
+    port.sent.length = 0
+    nodes.setTempo(60)
+    expect(port.sent).toEqual([])
+    nodes.setDelay({ brake: false })
+    expect(port.sent).toEqual([{ op: '/n_set', node: 7001, params: { delayTime: 0.5, brake: 0 } }])
+    // Other knobs still move while it is held.
+    port.sent.length = 0
+    nodes.setDelay({ brake: true })
+    nodes.setDelay({ feedback: 0.7 })
+    expect(port.sent).toEqual([
+      { op: '/n_set', node: 7001, params: { brake: 1 } },
+      { op: '/n_set', node: 7001, params: { feedback: 0.7 } },
+    ])
   })
 
   it('small tempo steps add up: the delay time is sent once it has moved from the time last sent', () => {

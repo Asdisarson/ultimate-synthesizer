@@ -513,8 +513,34 @@ describe('return SynthDefs (#91)', () => {
 
   it('the delay’s time is lagged (a tempo change glides, never zips) and bounded at 4 s', () => {
     const delay = returnSynthDefs().find((def) => def.name === 'usyn-return-delay')
-    expect(delay?.code).toContain('delayTime.lag(0.1).clip(0.001, 4)')
+    expect(delay?.code).toContain('(delayTime.lag(0.1) + behind).clip(0.001, 4)')
     expect(delay?.code).toContain('DelayC.ar(')
+  })
+
+  it('freeze (#185): the input is cut, the loop’s gain goes to 1 through a soft clip and the damping opens, all on one lag', () => {
+    const code = returnSynthDefs().find((def) => def.name === 'usyn-return-delay')?.code ?? ''
+    expect(code).toContain('freeze = 0')
+    expect(code).toContain('var held = freeze.lag(0.05);')
+    // Nothing new enters a frozen loop.
+    expect(code).toMatch(/var feedIn = \(.*\) \* \(1 - held\);/)
+    // The knob's feedback (0.9 at most) while playing, 1 while frozen.
+    expect(code).toContain('var gain = feedback.lag(0.05).blend(1, held);')
+    expect(code).toContain('(loop * (1 - held)) + (loop.softclip * held)')
+    expect(code).toContain('dampHz.lag(0.05).blend(18000, held).min(SampleRate.ir * 0.45)')
+  })
+
+  it('brake (#186): the read head falls behind along a bounded envelope while the echo fades, inside the delay’s own def; a frozen loop ignores it', () => {
+    const code = returnSynthDefs().find((def) => def.name === 'usyn-return-delay')?.code ?? ''
+    expect(code).toContain('brake = 0')
+    // Frozen, the brake does nothing: a slowed head would be written back into a loop that never decays.
+    expect(code).toContain('var braking = brake * (1 - freeze);')
+    // 0.38 s behind in 1.2 s, back in 0.4 s: an envelope, so it is bounded and ends at 0.
+    expect(code).toContain('var stop = EnvGen.ar(Env.asr(1.2, 1, 0.4, [3, -3]), braking);')
+    expect(code).toContain('var behind = stop * 0.38;')
+    expect(code).not.toContain('Integrator')
+    // The fade is after LocalOut: the loop itself is not silenced.
+    expect(code.indexOf('LocalOut.ar(wet);')).toBeLessThan(code.indexOf('wet = wet * (1 - quiet);'))
+    expect(returnSynthDefs().filter((def) => def.name.includes('delay'))).toHaveLength(1)
   })
 
   it('on a mono output every return sums its wet signal to bus 0, never bus 1', () => {

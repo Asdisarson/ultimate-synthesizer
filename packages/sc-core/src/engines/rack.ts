@@ -87,7 +87,14 @@ import type {
   ModulationState,
 } from './mix/modulation.js'
 import { targetKey } from './mix/modulation.js'
-import type { DelayPatch, DelayReturn, Returns, ReverbPatch, ReverbReturn } from './mix/returns.js'
+import {
+  type DelayPatch,
+  type DelayReturn,
+  type Returns,
+  type ReverbPatch,
+  type ReverbReturn,
+  storedReturns,
+} from './mix/returns.js'
 import {
   applyStripPatch,
   defaultStrips,
@@ -1482,7 +1489,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
 
   #syncReturns(): void {
     if (this.#restoring) return
-    this.#store.setReturns(this.#returns.state())
+    this.#store.setReturns(storedReturns(this.#returns.state()))
   }
 
   #syncMaster(): void {

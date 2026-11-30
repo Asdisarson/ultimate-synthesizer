@@ -18,7 +18,7 @@ import {
   type ReverbType,
   type StripState,
 } from '@usyn/sc-core/engines'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { stripTarget } from '../../lib/midi-learn-view.js'
 import {
   delayParam,
@@ -242,6 +242,54 @@ function ReverbRow({ mix }: { mix: MixState }) {
   )
 }
 
+/**
+ * The delay's brake (#186): a hold button. While it is down the echo slows to
+ * a stop; let go, it comes back. Main's state is what lights it, and a press
+ * that ends anywhere (the pointer leaves, is cancelled, the window loses it)
+ * lets go: a brake is never left on by a lost pointer-up.
+ */
+function BrakeButton({ braking }: { braking: boolean }) {
+  const held = useRef(false)
+  const set = (brake: boolean) => {
+    if (held.current === brake) return
+    held.current = brake
+    mixActions.mix({ returns: { delay: { brake } } })
+  }
+  // Unmounted while held (the mixer closed under the finger): let go.
+  useEffect(
+    () => () => {
+      if (held.current) mixActions.mix({ returns: { delay: { brake: false } } })
+    },
+    [],
+  )
+  return (
+    <button
+      type="button"
+      className="button mixer-button"
+      data-tone="on"
+      data-delay="brake"
+      aria-pressed={braking}
+      title="Brake: hold to slow the echo to a stop; let go and it comes back."
+      onPointerDown={(event) => {
+        event.currentTarget.setPointerCapture?.(event.pointerId)
+        set(true)
+      }}
+      onPointerUp={() => set(false)}
+      onPointerCancel={() => set(false)}
+      onLostPointerCapture={() => set(false)}
+      onBlur={() => set(false)}
+      onKeyDown={(event) => {
+        if ((event.key === ' ' || event.key === 'Enter') && !event.repeat) set(true)
+      }}
+      onKeyUp={(event) => {
+        if (event.key === ' ' || event.key === 'Enter') set(false)
+      }}
+    >
+      Brake
+    </button>
+  )
+}
+
 function DelayRow({ mix }: { mix: MixState }) {
   const { delay } = mix.returns
   return (
@@ -264,6 +312,18 @@ function DelayRow({ mix }: { mix: MixState }) {
         >
           Ping-pong
         </button>
+        <button
+          type="button"
+          className="button mixer-button"
+          data-tone="on"
+          data-delay="freeze"
+          aria-pressed={delay.freeze}
+          title="Freeze: hold the loop as it is. Nothing new goes in, and it keeps its time while the tempo moves."
+          onClick={() => mixActions.mix({ returns: { delay: { freeze: !delay.freeze } } })}
+        >
+          Freeze
+        </button>
+        <BrakeButton braking={delay.brake} />
       </span>
       <span className="mixer-knobs">
         <MixerKnob

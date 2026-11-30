@@ -180,6 +180,9 @@ export function normalizeReturns(raw: unknown): Returns {
       division: isDivision(delay.division) ? delay.division : defaults.delay.division,
       feedback: clamped(delay.feedback, ...DELAY_RANGES.feedback, defaults.delay.feedback),
       pingPong: bool(delay.pingPong, defaults.delay.pingPong),
+      // A mix stored before #185 has no freeze: off. The brake is never stored: always off.
+      freeze: bool(delay.freeze, defaults.delay.freeze),
+      brake: false,
       dampHz: clamped(delay.dampHz, ...DELAY_RANGES.dampHz, defaults.delay.dampHz),
       levelDb: clamped(
         delay.levelDb,
@@ -332,6 +335,7 @@ function canonicalReturns({ reverb, delay }: Returns): unknown[] {
     delay.pingPong,
     delay.dampHz,
     delay.levelDb,
+    delay.freeze,
   ]
 }
 
