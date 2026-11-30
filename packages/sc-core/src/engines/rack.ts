@@ -533,10 +533,12 @@ function gridMoved(last: ClockState, state: ClockState, nowMs: number): boolean 
  * leaves the current sample playing. The engine is unavailable until its
  * first sample of the generation has loaded.
  *
- * Known limit: a note started in the instant between CmdPeriod freeing the
- * tree and ServerTree rebuilding it targets a missing group; scsynth `/fail`s
- * the `/s_new` (with no node id), so that voice is tracked until the next
- * generation without ever sounding.
+ * A live note while a CmdPeriod rebuilds the tree (from `cmdPeriod` to the
+ * `master` of the rebuilt tree) is held back and sent on that tree: between
+ * CmdPeriod freeing the tree and ServerTree rebuilding it, its `/s_new` would
+ * target a missing group, and scsynth `/fail`s it with no node id, no `/n_go`
+ * and no `/n_end` — the voice would stay in the list for ever. The voice's own
+ * release, retune or steal in that window waits with it, in order.
  */
 export class EngineRack extends TypedEmitter<EngineRackEvents> {
   #port: RackPort | null = null
@@ -550,6 +552,11 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   /** Bumped whenever a generation starts or ends — async work from an older one is dropped. */
   #generation = 0
   #disposed = false
+  /**
+   * A CmdPeriod began and its rebuilt tree (`master`) has not come yet: the immediate voice
+   * sends wait here, in order, and go out on the rebuilt tree (#onMaster). Null otherwise.
+   */
+  #heldBack: ((port: RackPort) => void)[] | null = null
 
   #active: EngineId = 'subtractive'
   #params: Record<EngineId, Record<string, number>>
@@ -2154,6 +2161,12 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     }
   }
 
+  /** An immediate voice send: at once, or held back while a CmdPeriod rebuilds the tree (#heldBack). */
+  #sendNow(port: RackPort, send: (port: RackPort) => void): void {
+    if (this.#heldBack) this.#heldBack.push(send)
+    else send(port)
+  }
+
   /**
    * #apply's sends. A bundle that cannot be scheduled (scsynth's queue full,
    * MAX_SCHEDULED_BUNDLES; or a packet over the UDP ceiling — it is encoded
@@ -2175,7 +2188,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     for (const intent of intents) {
       if (intent.type !== 'spawn') {
         const [nodeId, params] = message(intent)
-        if (intent.at === undefined) port.nSet(nodeId, params)
+        if (intent.at === undefined) this.#sendNow(port, (to) => to.nSet(nodeId, params))
         else queue(bundles, intent.at, intent, nSetMessage(nodeId, params))
         continue
       }
@@ -2188,13 +2201,11 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         .voiceMaps(engine)
         .map((m) => nMapMessage(intent.nodeId, m.param, m.bus))
       if (intent.at === undefined) {
-        if (maps.length === 0) port.sNew(def, intent.nodeId, ADD_TO_TAIL, group, params)
-        else {
-          port.sendBundle(1n, [
-            sNewMessage(def, intent.nodeId, ADD_TO_TAIL, group, params),
-            ...maps,
-          ])
-        }
+        const nodeId = intent.nodeId
+        this.#sendNow(port, (to) => {
+          if (maps.length === 0) to.sNew(def, nodeId, ADD_TO_TAIL, group, params)
+          else to.sendBundle(1n, [sNewMessage(def, nodeId, ADD_TO_TAIL, group, params), ...maps])
+        })
         this.#samples.voiceSpawned(engine, intent.nodeId)
       } else {
         queue(
@@ -2214,7 +2225,10 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         failure ??= err
         for (const intent of bundle.intents) {
           if (intent.type === 'spawn') this.#router.abandon(intent.nodeId)
-          else if (this.#router.started(intent.nodeId)) port.nSet(...message(intent))
+          else if (this.#router.started(intent.nodeId)) {
+            const [nodeId, params] = message(intent)
+            this.#sendNow(port, (to) => to.nSet(nodeId, params))
+          }
         }
         continue
       }
@@ -2319,6 +2333,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   #onCmdPeriod = (): void => {
     // CmdPeriod frees our insert, return and modulation nodes; the rebuilt tree gets them again (#onMaster).
     for (const nodes of this.#treeNodes) nodes.treeGone()
+    // Live voice sends wait for the rebuilt tree (#heldBack); a second CmdPeriod keeps the queue.
+    this.#heldBack ??= []
     // Panic stops the arp (47.4), sending nothing: CmdPeriod frees every node.
     const arpHeld = this.#arp.holding
     this.#arp.clear({ release: false })
@@ -2355,6 +2371,11 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       this.#spawnTreeNodes()
       void this.#freeStrays()
     }
+    // The tree is on the server: the live voice sends held back since the CmdPeriod go out now.
+    const heldBack = this.#heldBack
+    this.#heldBack = null
+    const port = this.#readyPort()
+    if (heldBack && port) for (const send of heldBack) send(port)
     if (this.#router.dropUnstarted()) {
       this.#voiceEvents.request()
       const dropped = this.#router.droppedCount
@@ -2427,6 +2448,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     if (!port) return
     this.#live = true
     this.#strayBefore = null
+    this.#heldBack = null
     const generation = ++this.#generation
     this.#router.reset()
     // A fresh view, not a reset: an install still running from the old
@@ -2500,6 +2522,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#live = false
     this.#generation += 1
     this.#insertTree = null
+    // What waited for the rebuilt tree is for voices this generation forgets: none goes out.
+    this.#heldBack = null
     this.#installs.abort()
     this.#router.reset()
     for (const coalescer of this.#coalescers.values()) coalescer.dispose()

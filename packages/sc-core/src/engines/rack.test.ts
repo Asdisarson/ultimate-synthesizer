@@ -1755,6 +1755,49 @@ describe('EngineRack: scheduled notes (#54)', () => {
   })
 })
 
+describe('EngineRack: a live note while a CmdPeriod rebuilds the tree', () => {
+  // Panic with Hold (the window's releaseSource, then stopAll), then the next key at once: its
+  // /s_new must not reach scsynth between CmdPeriod freeing the tree and ServerTree rebuilding
+  // it, where it targets a missing group — scsynth /fails it, with no /n_go and no /n_end
+  // (session.ts), and the voice stays in the list for ever.
+  it('holds the spawn and its release back until the rebuilt tree (master), in order', () => {
+    const { rack, port } = playing()
+    rack.noteOn(60, 100, 'typing')
+    rack.noteOn(64, 100, 'typing')
+    rack.releaseSource('typing')
+    port.emit('cmdPeriod', 1)
+    // CmdPeriod's free-all ends the two released voices.
+    port.endNode(1000)
+    port.endNode(1001)
+    const before = port.sent.length
+    rack.noteOn(60, 100, 'typing')
+    rack.noteOff(60, 'typing')
+    expect(port.sent.length).toBe(before)
+    port.master()
+    expect(port.sent.slice(before).map((s) => [s.op, s.nodeId])).toEqual([
+      ['/s_new', 1002],
+      ['/n_set', 1002],
+    ])
+    expect(port.sets().at(-1)).toEqual({ op: '/n_set', nodeId: 1002, params: RELEASE })
+    port.endNode(1002)
+    expect(voiceStates(rack)).toEqual([])
+  })
+
+  it('sends at once again after the rebuild, and drops what it held back if SC stops first', () => {
+    const { rack, port } = playing()
+    port.emit('cmdPeriod', 1)
+    port.master()
+    rack.noteOn(60, 100, 'typing')
+    expect(port.spawns().map((s) => s.nodeId)).toEqual([1000])
+    port.emit('cmdPeriod', 1)
+    rack.noteOn(62, 100, 'typing')
+    port.setState('crashed')
+    port.setState('ready')
+    port.master()
+    expect(port.spawns().map((s) => s.nodeId)).toEqual([1000])
+  })
+})
+
 describe('EngineRack: voice modes and glide (#53)', () => {
   const T = 1_700_000_000_000.5
   const C4 = 60
