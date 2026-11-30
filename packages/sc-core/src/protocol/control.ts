@@ -62,7 +62,7 @@ export const controlMethodSchema = z.enum([
   'perform',
   /** Get the clock's status, set its tempo and source, or tap the tempo (`clockParamsSchema`). */
   'clock',
-  /** Get the mix, or set part of it: strips, insert slots, returns, master section (`mixParamsSchema`, #95). */
+  /** Get the mix, or set part of it: strips, insert slots, returns, master section, delta listen (`mixParamsSchema`, #95, #174). */
   'mix',
   /** Get the modulation, or set part of it: LFOs, follower, macro knobs, assignments (`modParamsSchema`, #95). */
   'mod',
@@ -166,7 +166,7 @@ export const appStateSchema = z.object({
   perform: performStateSchema,
   /** The clock's status when the state was read (50.9); the window follows the `clock` event. */
   clock: clockStatusSchema,
-  /** The mix: strips, insert slots, returns and the master section (#95); the `mix` event follows it. */
+  /** The mix: strips, insert slots, returns, the master section and delta listen (#95, #174); the `mix` event follows it. */
   mix: mixStateSchema,
   /** The modulation: LFOs, follower, macro knobs and assignments (#95); the `mod` event follows it. */
   mod: modStateSchema,

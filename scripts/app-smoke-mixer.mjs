@@ -559,6 +559,35 @@ export async function driveMixerOff(app, client) {
         bandsShown.overflowX === 0,
       JSON.stringify({ bandsIn, bandsShown }),
     )
+    // The pack's other types (#177 to #179): each goes in from the select, its chip and knobs as its spec says.
+    for (const [type, chip, knobs] of [
+      ['transient', 'Trans', ['attackDb', 'sustainDb', 'detectMs', 'outDb', 'mix']],
+      ['lofi', 'Lo-fi', ['crackle', 'hiss', 'hissHz', 'sagDb', 'sagHz', 'mix']],
+      [
+        'envfilter',
+        'Env flt',
+        ['cutoffHz', 'resonance', 'sensDb', 'depthOct', 'attackMs', 'releaseMs', 'mix'],
+      ],
+    ]) {
+      await pickWithMouse(app, `${EDITOR}?.querySelector('select')`, type)
+      const typeIn = await until(async () => (await mix()).inserts.fm[0]?.type === type)
+      const shown = await waitFor(
+        app,
+        `(() => {
+          const knobs = [...document.querySelectorAll('.insert-editor .insert-knobs .param')]
+          if (${CHIP('fm', 0)}?.textContent.trim() !== ${JSON.stringify(chip)} || knobs.length === 0) return null
+          return { knobs: knobs.map((knob) => knob.dataset.param), ...${PANEL_FIT} }
+        })()`,
+      )
+      check(
+        `a ${type} in the slot editor: its chip reads ${chip}, its knobs in spec order with the Mix last, the panel unscrolled`,
+        typeIn &&
+          JSON.stringify(shown?.knobs) === JSON.stringify(knobs) &&
+          shown.overflow === 0 &&
+          shown.overflowX === 0,
+        JSON.stringify({ typeIn, shown }),
+      )
+    }
     await click(app, EDITOR_BUTTON('Clear'))
     await until(async () => (await mix()).inserts.fm[0] === null)
     await app.key('Escape', 'press')

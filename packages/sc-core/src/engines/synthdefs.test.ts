@@ -435,7 +435,7 @@ describe('insert SynthDefs (#90)', () => {
   it('the transient shaper: a fast envelope minus a slow one, as a share of the fast, blends the attack and sustain gains; the gain is smoothed (#177)', () => {
     const body = INSERT_BODIES.transient
     // One detector for both channels: the image never shifts.
-    expect(body).toContain('dry[0].abs.max(dry[1].abs)')
+    expect(body).toContain(String.raw`var level = dry.abs.reduce(\max);`)
     // The fast envelope's fall is fixed, long against a low note's period: little ripple.
     expect(body).toContain('var fast = Amplitude.ar(level, 0.001, 0.1)')
     // The slow envelope is the fast one lagged: on a held tone the two meet, and the tail keeps its level.
@@ -464,7 +464,7 @@ describe('insert SynthDefs (#90)', () => {
   it('the envelope filter: its own detector on the insert’s input, the cutoff up an octave curve, never past 0.45 × the sample rate (#179)', () => {
     const body = INSERT_BODIES.envfilter
     // The detector reads the insert's own dry input, the louder channel, with the knobs' attack and release.
-    expect(body).toContain('Amplitude.kr(dry[0].abs.max(dry[1].abs), ')
+    expect(body).toContain(String.raw`Amplitude.kr(dry.abs.reduce(\max), `)
     expect(body).toContain('(attackMs * 0.001)')
     expect(body).toContain('(releaseMs * 0.001)')
     // Sensitivity scales the level into 0..1; depth is octaves above the resting cutoff.

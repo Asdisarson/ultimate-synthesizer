@@ -127,7 +127,7 @@ var wide = (side - LPF.ar(side, monoHz.lag(0.05).min(SampleRate.ir * 0.45))) * w
   // tone would take some of the attack gain. The gain is smoothed 2 ms and
   // has no lookahead: a sound that starts at full level passes its first
   // millisecond at the sustain gain.
-  transient: `var level = dry[0].abs.max(dry[1].abs);
+  transient: String.raw`var level = dry.abs.reduce(\max);
 var time = (detectMs * 0.001).lag(0.05);
 var fast = Amplitude.ar(level, 0.001, 0.1);
 var slow = Lag.ar(fast, time * 3);
@@ -152,7 +152,7 @@ var sag = LFNoise2.kr(sagHz.lag(0.05)).range(-1, 0).clip(-1, 0);
   // knobs' attack and release. The level times the sensitivity, held to 0..1,
   // lifts the cutoff along an octave curve, never past 0.45 × the sample rate.
   // Resonance as the autofilter's: the master limiter holds its peak.
-  envfilter: `var level = Amplitude.kr(dry[0].abs.max(dry[1].abs), (attackMs * 0.001), (releaseMs * 0.001));
+  envfilter: String.raw`var level = Amplitude.kr(dry.abs.reduce(\max), (attackMs * 0.001), (releaseMs * 0.001));
 var env = (level * sensDb.lag(0.05).dbamp).clip(0, 1);
 var freq = (cutoffHz.lag(0.05) * (2 ** (env * depthOct.lag(0.05))))
   .clip(20, SampleRate.ir * 0.45);

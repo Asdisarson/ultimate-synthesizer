@@ -559,7 +559,7 @@ describe('inserts on real SuperCollider (#90)', () => {
         expect(takes[attackDb]?.analysis.clipped, `${attackDb}: ${what}`).toBe(false)
       }
     } finally {
-      rack.setParams({ attack: 0.01 })
+      rack.setParams({ attack: 0.005 })
     }
   })
 
