@@ -82,6 +82,8 @@ describe('surface policy: engine commands', () => {
       { op: 'select', engine: 'fm' },
       { op: 'setParams', params: { cutoff: 800 } },
       { op: 'mod', value: 0.5 },
+      { op: 'randomize', mode: 'mutate' },
+      { op: 'randomize', mode: 'back' },
       { op: 'presets', action: 'list' },
       { op: 'presets', action: 'load', name: 'Warm Pad' },
       { op: 'presets', action: 'init' },

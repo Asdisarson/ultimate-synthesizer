@@ -234,6 +234,7 @@ import {
   typeText,
   USER_OPTIONS,
 } from './app-smoke-presets.mjs'
+import { driveRollBar } from './app-smoke-roll.mjs'
 import { driveSampleDropLive, driveSampleDropOff } from './app-smoke-samples.mjs'
 import { driveScopeLive, driveScopeOff } from './app-smoke-scope.mjs'
 import { driveStripLive, driveStripOff, driveStripScale } from './app-smoke-strip.mjs'
@@ -784,6 +785,10 @@ async function drive(instance) {
   } finally {
     presetClient.close()
   }
+
+  // The roll bar (#142): Randomize, Back and a group lock (app-smoke-roll.mjs).
+  phase = 'drive: roll bar'
+  for (const { label, ok, detail } of await driveRollBar(app)) driveCheck(label, ok, detail)
 
   // The sample drop zone (#31), SC off: the remembered sample named, a drop refused inline,
   // a drop elsewhere ignored (app-smoke-samples.mjs).

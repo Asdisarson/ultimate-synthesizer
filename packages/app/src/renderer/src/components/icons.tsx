@@ -126,6 +126,18 @@ export function CloseIcon() {
   )
 }
 
+/** A padlock, shut or open: a group locked against rolls, or not (#142). */
+export function LockIcon({ open = false }: { open?: boolean }) {
+  return (
+    <Icon size={14}>
+      <rect x="5" y="9" width="10" height="7" rx="1.5" />
+      <path
+        d={open ? 'M7.5 9 V6.5 a2.5 2.5 0 0 1 4.6 -1.3' : 'M7.5 9 V6.5 a2.5 2.5 0 0 1 5 0 V9'}
+      />
+    </Icon>
+  )
+}
+
 export function ChevronIcon() {
   return (
     <Icon size={14}>

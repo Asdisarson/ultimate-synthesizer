@@ -82,6 +82,8 @@ const ENGINE_OP_ROLES = {
   unlearn: 'refused',
   // Takes an absolute path on the Mac.
   loadSample: 'refused',
+  // A roll changes the engine's params and nothing else (#142); the locks it rolls under are the Mac's.
+  randomize: 'surface',
   // Per action: PRESET_ACTION_ROLES.
   presets: 'surface',
 } as const satisfies Record<EngineCommand['op'], SurfaceRole>

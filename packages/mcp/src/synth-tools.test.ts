@@ -133,6 +133,7 @@ describe('the tool list', () => {
         'synth_perform',
         'synth_play_notes',
         'synth_presets',
+        'synth_randomize',
         'synth_select_engine',
         'synth_set_params',
       ].sort(),
@@ -348,6 +349,7 @@ describe('top-level tool inputs are strict', () => {
     ['synth_play_notes', { notes: [{ note: 'C4' }], captrue: true }, 'captrue'],
     ['synth_load_sample', { path: '/Users/someone/kick.wav', engnie: 'sampler' }, 'engnie'],
     ['synth_presets', { action: 'list', engien: 'fm' }, 'engien'],
+    ['synth_randomize', { mode: 'mutate', sede: 3 }, 'sede'],
     ['synth_list_engines', { verbose: true }, 'verbose'],
     ['synth_mix', { action: 'get', engine: 'fm' }, 'engine'],
     ['synth_mod', { action: 'set', macro: [{ index: 0, value: 1 }] }, 'macro'],
@@ -357,6 +359,45 @@ describe('top-level tool inputs are strict', () => {
     expect(text).toContain(key)
     expect(backend.engine).not.toHaveBeenCalled()
     expect(backend.boot).not.toHaveBeenCalled()
+  })
+})
+
+describe('synth_randomize (#142)', () => {
+  it('rolls the engine with SC off: the seed repeats the roll, back undoes it, locks hold', async () => {
+    const before = rack.snapshot().params.fm
+    const one = await call('synth_randomize', { mode: 'randomize', engine: 'fm', seed: 5 })
+    expect(one.isError).toBeFalsy()
+    expect(one.payload).toMatchObject({
+      engine: 'fm',
+      rolled: 'randomize',
+      seed: 5,
+      canGoBack: true,
+    })
+    expect(Object.keys(one.payload.moved).length).toBeGreaterThan(2)
+    expect(one.payload.params).toMatchObject(one.payload.moved)
+    expect(one.payload.params.attack).toBe(before.attack) // the envelope is locked by default
+    expect(backend.boot).not.toHaveBeenCalled()
+
+    const back = await call('synth_randomize', { mode: 'back', engine: 'fm' })
+    expect(back.payload.params).toEqual(before)
+    expect(back.payload).toMatchObject({ rolled: 'back', seed: null, canGoBack: false })
+
+    const again = await call('synth_randomize', { mode: 'randomize', engine: 'fm', seed: 5 })
+    expect(again.payload.moved).toEqual(one.payload.moved)
+
+    const locked = await call('synth_randomize', {
+      mode: 'mutate',
+      engine: 'fm',
+      locked: ['source', 'tone', 'motion', 'env', 'amp'],
+    })
+    expect(locked.payload.moved).toEqual({})
+    expect(typeof locked.payload.seed).toBe('number')
+  })
+
+  it('refuses a spread past 1 and an unknown group', async () => {
+    expect((await call('synth_randomize', { mode: 'mutate', spread: 2 })).isError).toBe(true)
+    expect((await call('synth_randomize', { mode: 'mutate', locked: ['fx'] })).isError).toBe(true)
+    expect(backend.engine).not.toHaveBeenCalled()
   })
 })
 

@@ -28,6 +28,7 @@ describe('SettingsStore', () => {
       midiInput: null,
       qwertyOctave: 4,
       audioOutput: null,
+      rollLocks: {},
     })
     expect(store.loadOutcome).toEqual({ status: 'missing' })
   })
@@ -46,6 +47,7 @@ describe('SettingsStore', () => {
       midiInput: 'IAC Bus 1',
       qwertyOctave: 2,
       audioOutput: null,
+      rollLocks: {},
     })
   })
 
@@ -84,6 +86,7 @@ describe('SettingsStore', () => {
       midiInput: null,
       qwertyOctave: 4,
       audioOutput: null,
+      rollLocks: {},
     })
   })
 
@@ -118,6 +121,7 @@ describe('SettingsStore', () => {
       midiInput: null,
       qwertyOctave: 3,
       audioOutput: null,
+      rollLocks: {},
     })
     expect(store.get()).toEqual(next)
     expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(next)
@@ -163,6 +167,7 @@ describe('SettingsStore', () => {
       midiInput: null,
       qwertyOctave: 4,
       audioOutput: null,
+      rollLocks: {},
     })
     expect(existsSync(path)).toBe(false)
   })
@@ -243,6 +248,7 @@ describe('autoBootEnabled', () => {
     midiInput: null,
     qwertyOctave: 4,
     audioOutput: null,
+    rollLocks: {},
   } as const
   const off = { ...on, autoBoot: false }
 
@@ -256,5 +262,33 @@ describe('autoBootEnabled', () => {
     ['boots: USYN_NO_AUTOBOOT empty', on, { USYN_NO_AUTOBOOT: '' }, true],
   ])('%s', (_label, settings, env, expected) => {
     expect(autoBootEnabled(settings, env)).toBe(expected)
+  })
+})
+
+describe('rollLocks (#142)', () => {
+  it('an older file has none; a patch replaces the whole record and is kept across a reopen', async () => {
+    await writeFile(path, JSON.stringify({ version: 1, autoBoot: false }))
+    const store = await SettingsStore.open(path)
+    expect(store.get().rollLocks).toEqual({})
+    store.update({ rollLocks: { fm: ['tone'], physical: [] } })
+    store.update({ rollLocks: { fm: ['tone', 'env'] } })
+    await store.flush()
+    expect((await SettingsStore.open(path)).get().rollLocks).toEqual({ fm: ['tone', 'env'] })
+  })
+
+  it('reads locks tolerantly, never setting the file aside for them; a patch is checked strictly', async () => {
+    await writeFile(
+      path,
+      JSON.stringify({
+        version: 1,
+        autoBoot: false,
+        rollLocks: { fm: ['amp', 'fx'], organ: ['tone'] },
+      }),
+    )
+    const store = await SettingsStore.open(path)
+    expect(store.get()).toMatchObject({ autoBoot: false, rollLocks: { fm: ['amp'] } })
+    expect(() => store.update({ rollLocks: { fm: ['fx'] } })).toThrow()
+    expect(() => store.update({ rollLocks: { organ: ['tone'] } })).toThrow()
+    expect(store.get().rollLocks).toEqual({ fm: ['amp'] })
   })
 })

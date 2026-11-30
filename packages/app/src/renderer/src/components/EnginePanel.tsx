@@ -17,6 +17,7 @@ import {
   type EngineCommandInput,
   type EngineDef,
   type ParamDef,
+  type RollLocks,
 } from '@usyn/sc-core/engines'
 import { type CSSProperties, memo, useMemo, useState } from 'react'
 import { knobLearn, paramTarget } from '../lib/midi-learn-view.js'
@@ -27,18 +28,22 @@ import {
   type PresetChoiceDeps,
   savePreset,
 } from '../lib/preset-choice.js'
+import { isRollLocked, roll, toggleRollLock } from '../lib/roll.js'
 import { isSurface } from '../lib/surface-mode.js'
-import { paramEditor, useInstrument } from '../state/app-stores.js'
+import { inputActions, paramEditor, useInput, useInstrument } from '../state/app-stores.js'
+import { selectRollLocks } from '../state/input.js'
 import { engineParamsSelector, selectMod } from '../state/instrument.js'
 import { useRenderCount } from '../use-render-count.js'
 import { usyn } from '../usyn-client.js'
 import { type EnvelopeEdit, EnvelopeView } from './EnvelopeView.js'
 import { ENGINE_DESCRIPTIONS, macroReach } from './engine-copy.js'
+import { LockIcon } from './icons.js'
 import type { KnobMenuActions } from './KnobMenu.js'
 import { MacroRow } from './MacroRow.js'
 import { EffectsRow } from './mixer/EffectsRow.js'
 import { ParamControl } from './ParamControl.js'
 import { type PresetActions, PresetBar } from './PresetBar.js'
+import { type RollActions, RollBar } from './RollBar.js'
 import { SampleDropZone } from './SampleDropZone.js'
 import type { WaveMarker } from './SampleWave.js'
 import { useDismissLayer } from './use-dismiss-layer.js'
@@ -57,8 +62,40 @@ function sendLearn(cmd: EngineCommandInput): void {
 }
 
 /** The params the sample overview marks, in order across it. */
+const NO_LOCKS: RollLocks = {}
 const SAMPLER_MARKERS = ['start', 'end'] as const
 const GRANULAR_MARKERS = ['position'] as const
+
+/** A group's roll lock (#142): pressed, Mutate and Randomize leave the group's knobs alone. */
+function GroupLock({
+  label,
+  locked,
+  disabled,
+  onToggle,
+}: {
+  label: string
+  locked: boolean
+  disabled: boolean
+  onToggle: () => void
+}) {
+  return (
+    <button
+      type="button"
+      className="group-lock"
+      aria-pressed={locked}
+      aria-label={`Keep ${label} out of rolls`}
+      title={
+        locked
+          ? `${label} stays put when you Mutate or Randomize`
+          : `${label} rolls with Mutate and Randomize`
+      }
+      disabled={disabled}
+      onClick={onToggle}
+    >
+      <LockIcon open={!locked} />
+    </button>
+  )
+}
 
 /** Memoized: the app re-rendering (a volume change, a settings read) leaves the panel be. */
 export const EnginePanel = memo(function EnginePanel({ engine }: { engine: EngineDef }) {
@@ -88,6 +125,17 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
       remove: (name) => deletePreset(engine, name, deps),
     }
   }, [engine])
+  const rollActions = useMemo<RollActions>(
+    () => ({
+      roll: (mode, spread) =>
+        roll(engine, mode, { editor: paramEditor, send: (cmd) => usyn.engine(cmd) }, spread),
+    }),
+    [engine],
+  )
+  const canGoBack = useInstrument((state) => state.rack?.rollBack?.includes(engine.id) ?? false)
+  const storedLocks = useInput(selectRollLocks)
+  const locksLoaded = storedLocks !== undefined
+  const rollLocks = storedLocks ?? NO_LOCKS
   const editParam = (id: string, value: number, held: boolean) =>
     held ? paramEditor.drag(engine.id, id, value) : paramEditor.set(engine.id, id, value)
   const layout = panelLayout(engine)
@@ -162,6 +210,7 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
           <h2 id="engine-title">{engine.label}</h2>
           <p title={ENGINE_DESCRIPTIONS[engine.id]}>{ENGINE_DESCRIPTIONS[engine.id]}</p>
         </div>
+        <RollBar engine={engine} canGoBack={canGoBack} actions={rollActions} />
         <PresetBar
           engine={engine}
           status={presetStatus}
@@ -196,7 +245,22 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
               }
               aria-label={group.label}
             >
-              <h3 className="module-title">{group.label}</h3>
+              <div className="module-head">
+                <h3 className="module-title">{group.label}</h3>
+                {
+                  // The locks are the Mac's (settings.json): the surface rolls under them, and shows none.
+                  !isSurface() && (
+                    <GroupLock
+                      label={group.label}
+                      locked={isRollLocked(rollLocks, engine.id, group.id)}
+                      disabled={!locksLoaded}
+                      onToggle={() =>
+                        inputActions.setRollLocks(toggleRollLock(rollLocks, engine.id, group.id))
+                      }
+                    />
+                  )
+                }
+              </div>
               <div className="group-body">
                 {group.envelopeCells > 0 && (
                   <EnvelopeView

@@ -86,6 +86,24 @@ move.
 | granular | `usyn-granular` · 8 · spray +0.5 | `position`, `root`, `density` (1–200/s), `size` (0.01–0.5 s), `scan` (−1–1 × real time), `spray`, `pitchJitter` (0–12 st), `spread` | Cloud, Frozen, Stutter |
 | physical | `usyn-phys-string` / `-bar` / `-tube`, picked per note by `model` · 16 · brightness +0.5 | `model` (String, Bar, Tube; read at note-on), `material` (bar), `breath` (tube), `noise`, `brightness`, `decayTime` (0.1–10 s), `damping` | Nylon Pluck (string), Marimba (bar), Breathy Flute (tube) |
 
+- **Rolls** (#142). The roll bar beside the preset bar finds a sound without turning every
+  knob. **Mutate** nudges each unlocked knob by up to the Spread (Subtle 5 %, Medium 15 %, Wild
+  35 % of its travel, so an `exp` knob moves evenly by ear); **Randomize** throws each anywhere in
+  its safe range, and the selectors with it (the physical `model`, `unison`, the sampler's
+  `loop`); **Back** puts back every param the last roll replaced (one step, per engine, in the
+  rack's memory: forgotten on a preset load, Init or a restart). A roll is one `setParams`: a
+  modulated knob moves its assignment's centre, a note-on param waits for the next note, the
+  preset turns dirty. Safe ranges keep a blind roll playable: resonance and FM feedback stay in
+  the lower 70 % of their range, noise in the lower half, the cutoff above 150 Hz, the level
+  between −18 and 0 dB; `root` and `tune` never roll. Each group's header has a lock; a locked
+  group's knobs stay put. **Envelope and Amp are locked by default**, so a roll changes the tone,
+  not the loudness or the feel of the keys (with the Envelope unlocked a rolled slow attack can
+  open after a struck bar has rung out: silence). Locks are per engine, in `settings.json`
+  (`rollLocks`), edited on the Mac; the iPad has the roll bar and rolls under the Mac's locks,
+  as an MCP roll that names none does. Every roll has a seed (`engines/randomize.ts`,
+  mulberry32): the same seed on the same params is the same roll, which is what
+  `synth_randomize` returns and takes. `randomize.integration.test.ts` rolls every engine on
+  real SuperCollider under the default locks: each roll sounds, none clips.
 - **Unison** (#140). A subtractive or wavetable voice stacks `unison` copies of its oscillator,
   spread evenly over ±`detune`/2 cents and, by `spread`, across the stereo field (0 keeps them all
   in the middle). Two copies with no spread is what both engines always were, so no preset
@@ -287,7 +305,7 @@ Mac keeps making all the sound; the iPad plays no notes and runs no code.
 4. Unplugging the iPad turns the surface off. Nothing listens while it is off.
 
 On the iPad: every engine's knobs, the engine macros, the mixer and its effects, the
-modulation tab, the performance strip, presets (load, Init, Save; Save asks before it
+modulation tab, the performance strip, the roll bar (Mutate, Randomize, Back, under the Mac's locks), presets (load, Init, Save; Save asks before it
 overwrites) and engine switching, Stop all and the master level. Drag a knob or fader up and
 down (320 px for the full range), slide the finger sideways off it for fine steps, double-tap
 to reset. A control under your finger ignores changes from the Mac or the MCP until you let
@@ -399,7 +417,7 @@ ephemeral control port (`packages/app/src/main/app-paths.ts`, `packages/mcp/src/
 |---|---|
 | `state.json` | the active engine, each engine's last params, preset, sample, performance block and effects block (its channel strip's inserts and sends, and the assignments onto the engine, #94), the global clock (`bpm`, `source`) and `transpose`, and the mix (`mix`: the strips' level, pan, mute and solo, the returns, the master section, the modulators, macro knobs and the assignments onto a strip's level or pan, and the MIDI learn mappings). Each block and each part of the mix is written only off its defaults. Shared by the app and headless MCP (`packages/sc-core/src/engines/store.ts`) |
 | `presets.json` | user presets, each with its performance block and its effects block. Loading a preset restores its processing and never moves the mix; an effect change marks it dirty. Factory presets live in the catalog, never on disk (a few carry an effects block: Warm Pad, Bell, Morph Pad, Shimmer Choir, Nylon Pluck) |
-| `settings.json` | app only: `autoBoot`, `midiInput`, `qwertyOctave`, `audioOutput` (`packages/app/src/main/settings-store.ts`) |
+| `settings.json` | app only: `autoBoot`, `midiInput`, `qwertyOctave`, `audioOutput`, `rollLocks` (the groups each engine's rolls leave alone, #142) (`packages/app/src/main/settings-store.ts`) |
 | `surfaces.json` | app only, mode 0600: the remembered iPads of the control surface (#98), each with its USB serial, the SHA-256 of its browser's cookie, and whether it is **Always** (`packages/app/src/main/surface/surface-devices.ts`) |
 | `run/` | the app's run dir: `control.json` (the lockfile, with the WS port and token), `session.lock`, `pids.json`, `bootstrap.scd`, `eval.scd`, `sclang_conf.yaml`, `sclang-home/` |
 | `run-mcp-<pid>/` | each headless MCP server's own run dir (#40). At startup an MCP server deletes the run dirs of MCP servers that are gone, after stopping the SC each one left running (`packages/mcp/src/run-dirs.ts`) |
@@ -477,6 +495,7 @@ returns the analysis (peak/RMS dB, pitch, spectral summary). Claude hears what i
 | `synth_play_notes` | a timed phrase (note names, C4 = MIDI 60, or numbers; up to 128 notes within 30 s), optionally on `engine`; `capture: true` records and analyzes it | yes |
 | `synth_load_sample` | load a sound file into sampler or granular by absolute path; `null` goes back to `a11wlk01.wav` | yes |
 | `synth_presets` | `list`, `load`, `save`, `delete`, `init`; shared with the app's preset bar | never |
+| `synth_randomize` | roll an engine's knobs: `mutate` (by a `spread`), `randomize` or `back`; `locked` groups stay put (default: the app's locks; headless, the envelope and the amp); returns the `seed`, what moved and the params, and the same seed repeats the roll | never |
 | `synth_perform` | `get`, or `set` part of an engine's performance block (voice mode, glide, scale lock, chord, arp; the active engine or `engine`) and the global `transpose`; one bad field changes nothing | never |
 | `synth_clock` | `get` the clock (bpm, source, locked, running, sync), `set` the tempo (20–300) and source, `tap` | never |
 | `synth_mix` | `get` the mix, or `set` part of it: each strip (level, pan, mute, solo, sends), each insert slot (type, bypass, params, or clear) and its order (`moves`), the reverb and delay returns, the master section; one bad field changes nothing | never |

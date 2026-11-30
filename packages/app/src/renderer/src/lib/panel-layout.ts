@@ -9,7 +9,7 @@
  * cells — where the rows also hold the same number of modules, every column of
  * the envelope row shares the sound row's pitch.
  */
-import { type EngineDef, PARAM_GROUPS, type ParamDef } from '@usyn/sc-core/engines'
+import { type EngineDef, PARAM_GROUPS, type ParamDef, type ParamGroup } from '@usyn/sc-core/engines'
 
 /** The envelope drawing's narrowest width, in knob cells. */
 export const ENVELOPE_MIN_CELLS = 3
@@ -23,7 +23,7 @@ const ROW_OF_GROUP: Readonly<Record<(typeof PARAM_GROUPS)[number]['id'], 0 | 1>>
 }
 
 export interface GroupLayout {
-  readonly id: string
+  readonly id: ParamGroup
   readonly label: string
   readonly params: readonly ParamDef[]
   /** Knob cells the group spans, its envelope drawing included. */

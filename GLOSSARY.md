@@ -78,6 +78,14 @@ _Avoid_: Transport, timer, metronome
 How an engine allocates voices to notes: poly, mono or legato.
 _Avoid_: Play mode, polyphony mode
 
+**Roll**:
+A change of an engine's unlocked knobs in one go, from a seed: a Mutate (a nudge around where they are) or a Randomize (anywhere in their safe ranges). Back undoes the last one.
+_Avoid_: Dice, shuffle, random patch
+
+**Roll lock**:
+A param group kept out of an engine's rolls; the Envelope and the Amp are locked until unlocked.
+_Avoid_: Freeze, pin, protect
+
 **Unison**:
 How many detuned copies of its oscillator one voice of the subtractive or wavetable engine stacks (one to seven); a copy is not a voice.
 _Avoid_: Unison voices, supersaw, stack size

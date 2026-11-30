@@ -168,6 +168,12 @@ Where things are:
   conversion. Never `Date.now()` (it quantizes a timetag by up to 1 ms). The renderer's MIDI
   stamps are on the page's `performance.now()` and reach main only through the clock-offset
   handshake (`input/midi-clock.ts`, `ClockHandshake`).
+- **A roll goes through `rack.setParams`** (#142, `engines/randomize.ts` is the pure roll, `rack.roll`
+  applies it): never around it, or a modulated param is `/n_set` while mapped and a note-on param
+  is retuned. Only main reads the roll locks (`settings.rollLocks`); it fills them into a
+  `randomize` that names none (`InstrumentHost.#withRollLocks`), so the window and the surface
+  send none. The roll bar's Spread pick is `.roll-spread`, never `.preset-select`: that class is
+  how the preset bar's select is found (smokes, tests).
 - **Unison is one SynthDef per count** (#140, `engines/defs/unison.ts`): `unison` picks the def
   per note (`unisonDefs` in the catalog; two copies keep the plain name), so no body reads it and
   a voice never runs copies it doesn't sound. Don't turn it into one def with gated copies.

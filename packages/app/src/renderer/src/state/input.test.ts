@@ -15,6 +15,7 @@ const SAVED: AppSettings = {
   midiInput: null,
   qwertyOctave: 2,
   audioOutput: null,
+  rollLocks: {},
 }
 
 function setup() {
@@ -116,6 +117,20 @@ describe('input store', () => {
     // Reported like the octave and the MIDI input, not swallowed.
     expect(errors).toHaveBeenCalledWith(expect.stringContaining('invalid patch'))
     errors.mockRestore()
+  })
+
+  it('keeps roll locks shown since when an older settings answer lands (#142)', async () => {
+    const { main, store, actions } = setup()
+    await actions.load()
+    let answer: (settings: typeof SAVED) => void = () => {}
+    main.setSettings.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+    const saving = actions.setAutoBoot(false)
+    actions.setRollLocks({ fm: ['tone'] })
+    // Main answered the auto-boot patch before it took the locks.
+    answer({ ...SAVED, autoBoot: false })
+    await saving
+    expect(store.getState().settings?.autoBoot).toBe(false)
+    expect(store.getState().settings?.rollLocks).toEqual({ fm: ['tone'] })
   })
 
   it('shows the audio output main holds once it answers — the pick waits for main (#65)', async () => {

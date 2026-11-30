@@ -197,6 +197,7 @@
 
 :root[data-surface] .button,
 :root[data-surface] .preset-select select,
+:root[data-surface] .roll-spread select,
 :root[data-surface] .mixer-select select {
   min-height: var(--surface-hit);
   padding-inline: 14px;
@@ -204,12 +205,14 @@
 }
 
 :root[data-surface] .preset-select select,
+:root[data-surface] .roll-spread select,
 :root[data-surface] .mixer-select select {
   height: var(--surface-hit);
   padding-right: 34px;
 }
 
-:root[data-surface] .preset-select .icon {
+:root[data-surface] .preset-select .icon,
+:root[data-surface] .roll-spread .icon {
   right: 12px;
 }
 
