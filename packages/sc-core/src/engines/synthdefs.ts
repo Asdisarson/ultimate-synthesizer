@@ -7,6 +7,7 @@ import {
   synthDefNames,
 } from './catalog.js'
 import { ADDITIVE_BODY } from './defs/additive.js'
+import { DRUM_BODIES } from './defs/drum.js'
 import { FM_BODY } from './defs/fm.js'
 import { GRANULAR_BODY } from './defs/granular.js'
 import { INSERT_BODIES } from './defs/inserts.js'
@@ -101,6 +102,7 @@ const BODIES: Readonly<Record<string, string>> = {
   'usyn-phys-bar': BAR_BODY,
   'usyn-phys-tube': TUBE_BODY,
   'usyn-vowel': VOWEL_BODY,
+  ...DRUM_BODIES,
 }
 
 /** Default values of the reserved controls the rack sets on every voice. */

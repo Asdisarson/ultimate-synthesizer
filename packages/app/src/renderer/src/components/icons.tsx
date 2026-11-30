@@ -63,6 +63,13 @@ const ENGINE_GLYPHS: Record<EngineId, ReactNode> = {
       <path d="M2 13 H4 M16 13 H18" />
     </>
   ),
+  // A drum from the side, two sticks over it.
+  drum: (
+    <>
+      <path d="M4 9.5 H16 V15 Q10 17.5 4 15 Z" />
+      <path d="M6 3 L9.5 7 M14 3 L10.5 7" />
+    </>
+  ),
   // An open mouth: three formant peaks over one line.
   vowel: (
     <>

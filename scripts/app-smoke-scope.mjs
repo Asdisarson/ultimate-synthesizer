@@ -82,7 +82,7 @@ export async function driveScopeOff(app) {
       'drive: at 1280×800 the display slot is hidden and watches nothing on every engine (#38)',
     ok:
       small !== null &&
-      Object.keys(small).length === 8 &&
+      Object.keys(small).length === 9 &&
       Object.values(small).every((e) => e.shown === 'false' && e.watching === false),
     detail: JSON.stringify(small),
   })

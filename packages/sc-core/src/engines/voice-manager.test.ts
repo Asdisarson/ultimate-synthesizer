@@ -1584,3 +1584,56 @@ describe('gated voices (#170): what the stepped wheel retunes', () => {
     expect(r.gated('fm')).toEqual([at(1001, 62)])
   })
 })
+
+describe('one-shot engines (the Drum, #194)', () => {
+  const drum = (mode: 'mono' | 'legato') => {
+    const vm = new VoiceManager({
+      engine: 'drum',
+      maxVoices: 4,
+      nodeIds: new MonotonicAllocator(1000, 9999),
+      oneShot: true,
+    })
+    vm.setVoiceMode(mode)
+    return vm
+  }
+
+  it('legato never retunes a ringing hit: the second key cuts it and spawns its own', () => {
+    const vm = drum('legato')
+    vm.noteOn('kbd', 60, 0.5)
+    expect(vm.noteOn('kbd', 62, 0.5)).toEqual([steal(1000, 'drum'), spawn(1001, 62, 0.5, 'drum')])
+  })
+
+  it.each(['mono', 'legato'] as const)(
+    '%s: letting the top key go never replays the key still held under it',
+    (mode) => {
+      const vm = drum(mode)
+      vm.noteOn('kbd', 60, 0.5)
+      vm.noteOn('kbd', 62, 0.5)
+      const intents = vm.noteOff('kbd', 62)
+      expect(intents.filter((intent) => intent.type === 'spawn')).toEqual([])
+      expect(intents.filter((intent) => intent.type === 'retune')).toEqual([])
+    },
+  )
+
+  it('a hit that ended by itself leaves nothing to cut: the next key just spawns', () => {
+    const vm = drum('mono')
+    vm.noteOn('kbd', 60, 0.5)
+    vm.nodeEnded(1000)
+    expect(vm.noteOn('kbd', 62, 0.5)).toEqual([spawn(1001, 62, 0.5, 'drum')])
+    // The key-up of the ended hit finds no voice.
+    expect(vm.noteOff('kbd', 60)).toEqual([])
+  })
+
+  it('the router marks the engines it is told are one-shots, and no other', () => {
+    const router = new VoiceRouter({ maxVoices: { fm: 4, drum: 4 }, oneShot: ['drum'] })
+    router.setVoiceMode('fm', 'legato')
+    router.setVoiceMode('drum', 'legato')
+    router.noteOn('fm', 'kbd', 60, 0.5)
+    router.noteOn('drum', 'kbd', 60, 0.5)
+    expect(router.noteOn('fm', 'kbd', 62, 0.5).map((intent) => intent.type)).toEqual(['retune'])
+    expect(router.noteOn('drum', 'kbd', 62, 0.5).map((intent) => intent.type)).toEqual([
+      'release',
+      'spawn',
+    ])
+  })
+})

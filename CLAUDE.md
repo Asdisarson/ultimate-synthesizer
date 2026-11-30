@@ -202,6 +202,15 @@ Where things are:
   `randomize` that names none (`InstrumentHost.#withRollLocks`), so the window and the surface
   send none. The roll bar's Spread pick is `.roll-spread`, never `.preset-select`: that class is
   how the preset bar's select is found (smokes, tests).
+- **The Drum's voices are one-shots** (#194, `EngineDef.oneShot`, `engines/defs/drum.ts`): a
+  piece ends by its own envelope and ignores `gate` 0; a steal's negative gate goes to an
+  envelope of its own as the raw control (never a comparison: a steal can land in the voice's
+  first block, and only EnvGen's forced release ends an envelope that never opened). The voice
+  manager never retunes a one-shot (legato plays as mono) and never replays the key under one
+  let go. In Kit the note picks the def (`SynthDefSelector.byNote`, `synthDefFor(engine,
+  params, note)`), after transpose, scale lock and chord; the rack checks every piece's def
+  before it calls the engine playable. An engine without the four ADSR params gets no drawn
+  envelope (`panel-layout.ts`).
 - **Unison is one SynthDef per count** (#140, `engines/defs/unison.ts`): `unison` picks the def
   per note (`unisonDefs` in the catalog; two copies keep the plain name), so no body reads it and
   a voice never runs copies it doesn't sound. Don't turn it into one def with gated copies.

@@ -283,13 +283,13 @@ export async function driveMixerOff(app, client) {
       })()`,
     )
     check(
-      "the rail's Mixer item (none in the header) swaps the engine panel for the mixer and is the rail's current item: eight strips in rail order, three returns, the master row, eight macro knobs, no current engine on the rail",
+      "the rail's Mixer item (none in the header) swaps the engine panel for the mixer and is the rail's current item: nine strips in rail order, three returns, the master row, eight macro knobs, no current engine on the rail",
       opened?.pressed === 'true' &&
         opened.inRail &&
         !opened.inHeader &&
         !opened.panel &&
         opened.strips.join() ===
-          'subtractive,fm,wavetable,additive,sampler,granular,physical,vowel' &&
+          'subtractive,fm,wavetable,additive,sampler,granular,physical,vowel,drum' &&
         opened.returns.join() === 'reverb,delay,drive' &&
         opened.master &&
         opened.bank === 8 &&
@@ -316,7 +316,7 @@ export async function driveMixerOff(app, client) {
       limiter?.light?.on === 'false' &&
         limiter.light.label === 'Limiter idle' &&
         /approximate/.test(limiter.light.title) &&
-        limiter.marks.length === 8 &&
+        limiter.marks.length === 9 &&
         limiter.marks.every((on) => on === 'false') &&
         limiter.clipped.length === 0 &&
         limiter.border === '1px',
@@ -439,7 +439,7 @@ export async function driveMixerOff(app, client) {
 
     // Fit: every tab at both sizes. The strip list holds seven rows at 1280×800 and scrolls
     // past that (the user's pick on #193); the returns, the master and the bank never move.
-    const ENGINE_ROWS = 8
+    const ENGINE_ROWS = 9
     const STRIP_ROW_PX = 43
     const fits = []
     for (const [width, height] of [

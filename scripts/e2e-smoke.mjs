@@ -87,6 +87,7 @@ const ENGINES = [
   'granular',
   'physical',
   'vowel',
+  'drum',
 ]
 const VELOCITY = 60
 const NOTE_SECONDS = 1
@@ -132,6 +133,8 @@ const SIGNATURES = {
   granular: { note: 'A3', hz: null, minPeakDb: -40, minRmsDb: -57, maxSilent: 0.53 },
   physical: { note: 'D4', hz: 293.66, minPeakDb: -34, minRmsDb: -60, maxSilent: 0.85 },
   vowel: { note: 'F3', hz: 174.61, minPeakDb: -34, minRmsDb: -47, maxSilent: 0.4 },
+  // Kit: C is the kick, a one-shot (no pitch asked of it).
+  drum: { note: 'C3', hz: null, minPeakDb: -40, minRmsDb: -62, maxSilent: 0.95 },
 }
 /**
  * Every factory preset (three per engine), on its engine's note. Worst measured: peak

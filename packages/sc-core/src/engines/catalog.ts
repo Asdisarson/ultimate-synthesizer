@@ -9,6 +9,7 @@
  * `{ cutoff: 800 }` retunes every voice, with no mapping table to drift.
  */
 
+import { DRUM_DEFS, DRUM_KIT_MAP } from './defs/drum.js'
 import { DEFAULT_UNISON, MAX_UNISON } from './defs/unison.js'
 import type { InsertType } from './mix/inserts.js'
 import type { AssignmentRequest } from './mix/modulation.js'
@@ -28,6 +29,7 @@ export const ENGINE_IDS = [
   'granular',
   'physical',
   'vowel',
+  'drum',
 ] as const
 export type EngineId = (typeof ENGINE_IDS)[number]
 
@@ -92,6 +94,16 @@ export interface ParamDef {
 export interface SynthDefSelector {
   readonly byParam: string
   readonly defs: readonly string[]
+  /**
+   * The Drum's Kit map (#194): while `param` reads `value`, the note picks the
+   * def instead of `byParam`, by its pitch class (an index into `defs` for each
+   * of C to B).
+   */
+  readonly byNote?: {
+    readonly param: string
+    readonly value: number
+    readonly byPitchClass: readonly number[]
+  }
 }
 
 /** The mod wheel's target: applied inside the SynthDef via `mod`; the knob never moves. */
@@ -143,6 +155,11 @@ export interface EngineDef {
   readonly needs: readonly EngineNeed[]
   /** Semitones at full pitch-bend deflection (bend is sent normalized −1..1). */
   readonly bendRange: number
+  /**
+   * Its voices are one-shots (the Drum, #194): each ends by itself and ignores
+   * the key's release, so a sounding voice can't be moved to another key.
+   */
+  readonly oneShot?: true
   readonly params: readonly ParamDef[]
   readonly presets: readonly PresetDef[]
 }
@@ -824,6 +841,157 @@ export const ENGINES: readonly EngineDef[] = [
       },
     ],
   },
+  {
+    id: 'drum',
+    label: 'Drum',
+    synthDef: {
+      byParam: 'piece',
+      defs: DRUM_DEFS,
+      // Kit: the key picks the piece, in every octave.
+      byNote: { param: 'map', value: 0, byPitchClass: DRUM_KIT_MAP },
+    },
+    voiceCap: 16,
+    macro: { target: 'punch', label: 'Punch +0.5' },
+    needs: [],
+    bendRange: 2,
+    oneShot: true,
+    params: [
+      param('map', 'Map', 'source', {
+        kind: 'choice',
+        min: 0,
+        max: 1,
+        default: 0,
+        step: 1,
+        choices: ['Kit', 'Pitched'],
+        scope: 'noteOn',
+      }),
+      // Pitched plays this piece on every key; Kit ignores it.
+      param('piece', 'Piece', 'source', {
+        kind: 'choice',
+        min: 0,
+        max: 5,
+        default: 0,
+        step: 1,
+        choices: ['Kick', 'Snare', 'Hat', 'Open', 'Tom', 'Clap'],
+        scope: 'noteOn',
+      }),
+      amount('punch', 'Punch', 'source', 0.5),
+      param('kickTune', 'Kick Tune', 'tone', {
+        min: -24,
+        max: 24,
+        default: 0,
+        step: 0.01,
+        unit: 'st',
+      }),
+      param('snareTune', 'Snare Tune', 'tone', {
+        min: -24,
+        max: 24,
+        default: 0,
+        step: 0.01,
+        unit: 'st',
+      }),
+      param('hatTune', 'Hat Tune', 'tone', {
+        min: -24,
+        max: 24,
+        default: 0,
+        step: 0.01,
+        unit: 'st',
+      }),
+      param('openTune', 'Open Tune', 'tone', {
+        min: -24,
+        max: 24,
+        default: 0,
+        step: 0.01,
+        unit: 'st',
+      }),
+      param('tomTune', 'Tom Tune', 'tone', {
+        min: -24,
+        max: 24,
+        default: 0,
+        step: 0.01,
+        unit: 'st',
+      }),
+      param('clapTune', 'Clap Tune', 'tone', {
+        min: -24,
+        max: 24,
+        default: 0,
+        step: 0.01,
+        unit: 'st',
+      }),
+      param('kickDecay', 'Kick Decay', 'env', {
+        min: 0.02,
+        max: 3,
+        default: 0.35,
+        step: 0.001,
+        curve: 'exp',
+        unit: 's',
+      }),
+      param('snareDecay', 'Snare Decay', 'env', {
+        min: 0.02,
+        max: 2,
+        default: 0.2,
+        step: 0.001,
+        curve: 'exp',
+        unit: 's',
+      }),
+      param('hatDecay', 'Hat Decay', 'env', {
+        min: 0.02,
+        max: 1,
+        default: 0.05,
+        step: 0.001,
+        curve: 'exp',
+        unit: 's',
+      }),
+      param('openDecay', 'Open Decay', 'env', {
+        min: 0.02,
+        max: 3,
+        default: 0.4,
+        step: 0.001,
+        curve: 'exp',
+        unit: 's',
+      }),
+      param('tomDecay', 'Tom Decay', 'env', {
+        min: 0.02,
+        max: 3,
+        default: 0.3,
+        step: 0.001,
+        curve: 'exp',
+        unit: 's',
+      }),
+      param('clapDecay', 'Clap Decay', 'env', {
+        min: 0.02,
+        max: 2,
+        default: 0.25,
+        step: 0.001,
+        curve: 'exp',
+        unit: 's',
+      }),
+      level(),
+    ],
+    presets: [
+      { name: 'Box Kit', params: { punch: 0.6, kickDecay: 0.45, openDecay: 0.5, tomDecay: 0.35 } },
+      {
+        name: 'Tight Kit',
+        params: {
+          punch: 0.8,
+          kickTune: 4,
+          kickDecay: 0.18,
+          snareTune: 3,
+          snareDecay: 0.12,
+          hatDecay: 0.03,
+          openDecay: 0.18,
+          tomTune: 5,
+          tomDecay: 0.16,
+          clapDecay: 0.12,
+        },
+        effects: { sends: { drive: 0.2 } },
+      },
+      {
+        name: 'Sub Kick Bass',
+        params: { map: 1, piece: 0, punch: 0.3, kickDecay: 1.2 },
+      },
+    ],
+  },
 ]
 
 export function getEngine(id: EngineId): EngineDef {
@@ -873,9 +1041,22 @@ export function synthDefNames(engine: EngineDef): readonly string[] {
  * clamped onto the def list (unset or non-finite → the selector's default), so a
  * stray value still plays something instead of `/s_new`-ing an undefined def.
  */
-export function synthDefFor(engine: EngineDef, params: Readonly<Record<string, number>>): string {
+export function synthDefFor(
+  engine: EngineDef,
+  params: Readonly<Record<string, number>>,
+  note?: number,
+): string {
   if (typeof engine.synthDef === 'string') return engine.synthDef
-  const { byParam, defs } = engine.synthDef
+  const { byParam, defs, byNote } = engine.synthDef
+  if (
+    byNote &&
+    note !== undefined &&
+    Math.round(params[byNote.param] ?? Number.NaN) === byNote.value
+  ) {
+    const piece = byNote.byPitchClass[((Math.round(note) % 12) + 12) % 12]
+    const def = piece === undefined ? undefined : defs[piece]
+    if (def !== undefined) return def
+  }
   const fallback = engine.params.find((p) => p.id === byParam)?.default ?? 0
   const raw = params[byParam]
   const value = typeof raw === 'number' && Number.isFinite(raw) ? raw : fallback

@@ -548,7 +548,7 @@ export function registerSynthTools(server: McpServer, manager: BackendManager): 
     {
       title: 'List synth engines',
       description:
-        "The instrument's synthesis engines (subtractive, fm, wavetable, additive, sampler, granular, physical, vowel): each one's params with ranges, units and current values, its factory and user presets, whether it is active and playable now. One engine is active at a time. Never boots SC.",
+        "The instrument's synthesis engines (subtractive, fm, wavetable, additive, sampler, granular, physical, vowel, drum): each one's params with ranges, units and current values, its factory and user presets, whether it is active and playable now. One engine is active at a time. Never boots SC.",
       inputSchema: z.strictObject({}),
     },
     async () => {

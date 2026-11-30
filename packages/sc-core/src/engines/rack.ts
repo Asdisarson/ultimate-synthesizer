@@ -733,6 +733,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#router = new VoiceRouter({
       maxVoices: Object.fromEntries(ENGINES.map((engine) => [engine.id, engine.voiceCap])),
       nodeIds: opts.nodeIds,
+      oneShot: ENGINES.filter((engine) => engine.oneShot).map((engine) => engine.id),
     })
     // Each engine's stored voice mode and glide, in the voice manager from the
     // first note (no voices yet, so nothing to release). Nothing is written.
@@ -2306,7 +2307,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         continue
       }
       const engine = intent.engine as EngineId
-      const def = synthDefFor(getEngine(engine), this.#params[engine])
+      const def = synthDefFor(getEngine(engine), this.#params[engine], intent.note)
       const group = engineGroupId(engine)
       const params = this.#spawnParams(engine, intent.note, intent.velocity, intent.glideFrom)
       // A mapped param reads its assignment's bus: the /n_maps ride in the voice's own bundle (#92).
@@ -2710,10 +2711,16 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   /** Why `engine` can't sound now (null: it can). A reason that will clear ends in `…` (isPreparing). */
   #unavailableReason(engine: EngineId): string | null {
     if (!this.#live) return 'SuperCollider is not running'
-    const def = synthDefFor(getEngine(engine), this.#params[engine])
-    const failure = this.#defFailures.get(def)
-    if (failure !== undefined) return `SynthDef ${def} failed to install: ${failure}`
-    if (!this.#installedDefs.has(def)) return `SynthDef ${def} is not installed`
+    // Every def a note could pick: the one the params name, and under a note
+    // map (the Drum's Kit, #194) each of the engine's, since any key may come.
+    const catalog = getEngine(engine)
+    const noteMapped = typeof catalog.synthDef !== 'string' && catalog.synthDef.byNote !== undefined
+    const defs = noteMapped ? synthDefNames(catalog) : [synthDefFor(catalog, this.#params[engine])]
+    for (const def of defs) {
+      const failure = this.#defFailures.get(def)
+      if (failure !== undefined) return `SynthDef ${def} failed to install: ${failure}`
+      if (!this.#installedDefs.has(def)) return `SynthDef ${def} is not installed`
+    }
     for (const [installer, status] of this.#installerStatus) {
       if (!installer.engines.includes(engine)) continue
       return status.kind === 'running'

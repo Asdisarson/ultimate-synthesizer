@@ -6,7 +6,7 @@
  * app, and drives them over CDP. The launches below run one after another, each quit
  * with SIGTERM (a graceful quit):
  *
- *   drive          USYN_NO_AUTOBOOT=1. The instrument shell renders (8 engines in
+ *   drive          USYN_NO_AUTOBOOT=1. The instrument shell renders (9 engines in
  *                  the rail, knobs, the keyboard strip), the renderer logged no
  *                  errors, a screenshot lands in .run/screens/, every driver
  *                  command works against real Chromium, and at 1280×800 every
@@ -761,8 +761,8 @@ async function drive(instance) {
     keys: document.querySelectorAll('.keyboard-strip .key').length,
   })`)
   driveCheck(
-    'drive: instrument shell renders: 8 engines in the rail, knobs, keyboard strip',
-    shell?.rail.length === 8 && shell.knobs > 0 && shell.keys > 0,
+    'drive: instrument shell renders: 9 engines in the rail, knobs, keyboard strip',
+    shell?.rail.length === 9 && shell.knobs > 0 && shell.keys > 0,
     JSON.stringify(shell),
   )
 
@@ -1145,7 +1145,7 @@ async function driveSnapshotReload(instance) {
     await app.eval('window.__smokeOldPage = true; setTimeout(() => location.reload(), 0); true')
     const after = await waitAcrossReload(
       app,
-      `window.__smokeOldPage !== true && document.querySelectorAll('.rail-item').length === 8 && (${ACTIVE_RAIL_LABEL} ?? 'none')`,
+      `window.__smokeOldPage !== true && document.querySelectorAll('.rail-item').length === 9 && (${ACTIVE_RAIL_LABEL} ?? 'none')`,
       CALL_TIMEOUT_MS,
     )
     const errors = await app.errors()

@@ -97,6 +97,12 @@ export interface VoiceManagerOptions {
   readonly maxVoices: number
   /** Must never reuse an id (see MonotonicAllocator); shared by every engine. */
   readonly nodeIds: NodeIdSource
+  /**
+   * The engine's voices are one-shots (#194): they can't be retuned to another
+   * key (the hit already happened), so legato plays as mono, and a key let go
+   * never replays the key under it.
+   */
+  readonly oneShot?: boolean
 }
 
 interface Voice {
@@ -216,6 +222,8 @@ export class VoiceManager {
   /** Unstarted voices the last tree rebuild dropped: one that starts after all is ended at once (`reclaim`). */
   #dropped = new Set<number>()
 
+  readonly #oneShot: boolean
+
   constructor(opts: VoiceManagerOptions) {
     if (!Number.isInteger(opts.maxVoices) || opts.maxVoices < 1) {
       throw new Error(`invalid maxVoices ${opts.maxVoices} for engine '${opts.engine}'`)
@@ -223,6 +231,7 @@ export class VoiceManager {
     this.engine = opts.engine
     this.maxVoices = opts.maxVoices
     this.#nodeIds = opts.nodeIds
+    this.#oneShot = opts.oneShot === true
   }
 
   /**
@@ -543,7 +552,7 @@ export class VoiceManager {
    */
   #play(source: string, key: number, note: number, velocity: number, at?: number): VoiceIntent[] {
     const sounding = this.#sounding
-    if (this.#mode === 'legato' && sounding) {
+    if (this.#mode === 'legato' && sounding && !this.#oneShot) {
       return [this.#retune(sounding, source, key, note, at)]
     }
     const intents: VoiceIntent[] = []
@@ -558,7 +567,8 @@ export class VoiceManager {
    */
   #returnToHeld(at?: number, force = false): VoiceIntent[] {
     const top = this.#keys.at(-1)
-    if (top) return this.#play(top.source, top.key, top.note, top.velocity, at)
+    // A one-shot under a key still held has had its hit: coming back to it plays nothing.
+    if (top && !this.#oneShot) return this.#play(top.source, top.key, top.note, top.velocity, at)
     const sounding = this.#sounding
     if (!sounding || !isKeyed(sounding)) return []
     if (!force && this.#kept(sounding)) {
@@ -754,6 +764,8 @@ export interface VoiceRouterOptions {
   /** Voice cap per engine id, e.g. `{ subtractive: 16, granular: 8 }`. */
   readonly maxVoices: Readonly<Record<string, number>>
   readonly nodeIds?: NodeIdSource
+  /** The engines whose voices are one-shots (`VoiceManagerOptions.oneShot`). */
+  readonly oneShot?: readonly string[]
 }
 
 /**
@@ -771,7 +783,8 @@ export class VoiceRouter {
   constructor(opts: VoiceRouterOptions) {
     const nodeIds = opts.nodeIds ?? createVoiceNodeIdAllocator()
     for (const [engine, maxVoices] of Object.entries(opts.maxVoices)) {
-      this.#managers.set(engine, new VoiceManager({ engine, maxVoices, nodeIds }))
+      const oneShot = opts.oneShot?.includes(engine) === true
+      this.#managers.set(engine, new VoiceManager({ engine, maxVoices, nodeIds, oneShot }))
     }
   }
 

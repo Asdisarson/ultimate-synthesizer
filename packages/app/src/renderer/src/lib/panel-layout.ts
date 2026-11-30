@@ -56,6 +56,11 @@ export function cellsFor(param: ParamDef): number {
 const sumCells = (params: readonly ParamDef[]) => params.reduce((sum, p) => sum + cellsFor(p), 0)
 
 export function panelLayout(engine: EngineDef): PanelLayout {
+  // The drawn ADSR needs its four params: the Drum's Envelope group is decays only (#194).
+  const hasAdsr = ['attack', 'decay', 'sustain', 'release'].every((id) =>
+    engine.params.some((p) => p.id === id),
+  )
+  const envelopeBase = hasAdsr ? ENVELOPE_MIN_CELLS : 0
   const groups = PARAM_GROUPS.map((group) => ({
     id: group.id,
     label: group.label,
@@ -64,7 +69,7 @@ export function panelLayout(engine: EngineDef): PanelLayout {
   })).filter((group) => group.params.length > 0)
 
   const baseCells = (group: (typeof groups)[number]) =>
-    sumCells(group.params) + (group.id === 'env' ? ENVELOPE_MIN_CELLS : 0)
+    sumCells(group.params) + (group.id === 'env' ? envelopeBase : 0)
   const rowTotals = [0, 1].map((row) =>
     groups.filter((g) => g.row === row).reduce((sum, g) => sum + baseCells(g), 0),
   )
@@ -76,7 +81,7 @@ export function panelLayout(engine: EngineDef): PanelLayout {
       groups: groups
         .filter((g) => g.row === row)
         .map((g): GroupLayout => {
-          const envelopeCells = g.id === 'env' ? ENVELOPE_MIN_CELLS + slack : 0
+          const envelopeCells = g.id === 'env' && hasAdsr ? ENVELOPE_MIN_CELLS + slack : 0
           return {
             id: g.id,
             label: g.label,

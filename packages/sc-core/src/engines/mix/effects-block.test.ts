@@ -278,6 +278,7 @@ describe('the factory presets’ effects blocks', () => {
       'vowel/Choir Ah',
       'vowel/Ooh Pad',
       'vowel/Vox Lead',
+      'drum/Tight Kit',
     ])
   })
 
