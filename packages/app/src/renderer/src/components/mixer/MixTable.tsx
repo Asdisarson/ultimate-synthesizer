@@ -30,12 +30,14 @@ import {
   stripParam,
 } from '../../lib/mixer-params.js'
 import { assignmentOn } from '../../lib/mixer-view.js'
+import { isSurface } from '../../lib/surface-mode.js'
 import { mixActions, useInstrument } from '../../state/app-stores.js'
 import { selectMix, selectModulation } from '../../state/instrument.js'
 import { EngineGlyph } from '../icons.js'
 import { InsertEditor } from './InsertEditor.js'
 import { LevelFader } from './LevelFader.js'
 import { LimiterLight, LoudestMark } from './LimiterLight.js'
+import { LoudnessReadout } from './LoudnessReadout.js'
 import { MixerKnob } from './MixerKnob.js'
 import { MixerSelect } from './MixerSelect.js'
 import { SlotChip } from './SlotChip.js'
@@ -314,6 +316,7 @@ function MasterRow({ mix }: { mix: MixState }) {
           />
         ))}
       </span>
+      {!isSurface() && <LoudnessReadout />}
     </div>
   )
 }

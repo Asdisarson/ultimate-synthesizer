@@ -215,6 +215,31 @@ describe('ScServer accepts packets only from the scsynth port', () => {
     expect(frames).toHaveLength(2)
   })
 
+  it("folds the master's loudness into its next frame, and drops a reading that is not a number (#184)", async () => {
+    const frames: MeterFrame[] = []
+    const three = new Promise<void>((resolve) => {
+      server.on('meter', (frame) => {
+        frames.push(frame)
+        if (frames.length === 3) resolve()
+      })
+    })
+    const send = (address: string, args: number[]) =>
+      scsynth.send({ address, args }, { port: session.port })
+    send('/usyn/meter', [1000, 3, 0.5, 0.25])
+    setTimeout(() => {
+      send('/usyn/meter/loud', [1000, -1, -23.5, -24.25])
+      send('/usyn/meter', [1000, 3, 0.5, 0.25])
+      send('/usyn/meter/loud', [1000, -1, Number.NaN, -24])
+      send('/usyn/meter', [1000, 3, 0.5, 0.25])
+    }, 20)
+    await three
+    expect(frames[0]?.loudness).toBeUndefined()
+    expect(frames[1]?.loudness).toEqual({ momentary: -23.5, shortTerm: -24.25 })
+    // The bad reading changed nothing: the last good one stands.
+    expect(frames[2]?.loudness).toEqual({ momentary: -23.5, shortTerm: -24.25 })
+    expect(frames).toHaveLength(3)
+  })
+
   it('dispose() fails a pending request at once, so a later reply from the old port is never taken', async () => {
     // After scsynth dies its port is free for anyone; a request in flight must
     // not resolve with whatever arrives from there.

@@ -201,6 +201,56 @@ describe('the master section shapes everything heard and recorded (#89, real Sup
     expect(quiet.length).toBeLessThan(40)
   })
 
+  it('loudness (#184): a 1 kHz reference tone reads its level on both figures, and a 20 dB step moves them 20 dB', async () => {
+    // BS.1770's reference: a 1 kHz sine, the same in both channels, reads its
+    // peak level in dBFS (the K-weighting lifts 1 kHz by the 0.691 dB the formula takes off).
+    // The test tone is panned centre, equal power: each channel is amp × √½.
+    const read = async (amp: number) => {
+      const tone = session.playTestTone(1000, amp)
+      try {
+        // Until the 3 s figure has stopped moving: two readings half a second apart within 0.02 dB.
+        const frame = await new Promise<MeterFrame>((resolve, reject) => {
+          let seen: { at: number; shortTerm: number } | null = null
+          const timer = setTimeout(() => {
+            session.off('meter', onMeter)
+            reject(new Error('the short-term loudness never settled'))
+          }, 15_000)
+          const onMeter = (meter: MeterFrame) => {
+            const shortTerm = meter.loudness?.shortTerm
+            if (shortTerm === undefined || shortTerm < -60) return
+            const now = performance.now()
+            if (seen && now - seen.at < 500) return
+            if (seen && Math.abs(shortTerm - seen.shortTerm) < 0.02) {
+              clearTimeout(timer)
+              session.off('meter', onMeter)
+              resolve(meter)
+              return
+            }
+            seen = { at: now, shortTerm }
+          }
+          session.on('meter', onMeter)
+        })
+        if (!frame.loudness) throw new Error('no loudness in the meter frames')
+        return { ...frame.loudness, expected: 20 * Math.log10(amp * Math.SQRT1_2) }
+      } finally {
+        tone.free()
+      }
+    }
+    const loud = await read(0.5)
+    const soft = await read(0.05)
+    const what = `at 0.5: momentary ${loud.momentary.toFixed(2)}, short-term ${loud.shortTerm.toFixed(2)}, expected ${loud.expected.toFixed(2)} | at 0.05: momentary ${soft.momentary.toFixed(2)}, short-term ${soft.shortTerm.toFixed(2)}, expected ${soft.expected.toFixed(2)}`
+    process.stderr.write(`[loudness] ${what}\n`)
+    // dB for dB.
+    expect(Math.abs(loud.momentary - soft.momentary - 20), what).toBeLessThan(0.2)
+    expect(Math.abs(loud.shortTerm - soft.shortTerm - 20), what).toBeLessThan(0.2)
+    // Against the reference: the ticket's bar is 0.5 dB, which is what lets the
+    // readout say LUFS; with the standard's own filters it lands within 0.1.
+    for (const take of [loud, soft]) {
+      expect(Math.abs(take.momentary - take.expected), what).toBeLessThan(0.1)
+      expect(Math.abs(take.shortTerm - take.expected), what).toBeLessThan(0.1)
+    }
+  })
+
   it('survives a CmdPeriod: the rebuilt master node gets the settings back', async () => {
     const open = await heldTake('master-before-cmdperiod')
     session.setMasterSection({ compThresholdDb: -40, compRatio: 10, compAttackMs: 1 })

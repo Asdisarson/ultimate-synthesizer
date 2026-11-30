@@ -38,6 +38,7 @@ export {
   SHAPER_CURVES,
 } from './inserts.js'
 export { LIMITER_CEILING, type LimiterWork, LOUDEST_WITHIN_DB, limiterWork } from './limiter.js'
+export { formatLoudness, LOUDNESS_QUIET, LOUDNESS_UNIT } from './loudness.js'
 export {
   applyMasterPatch,
   DEFAULT_MASTER_SECTION,

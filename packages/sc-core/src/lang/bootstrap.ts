@@ -17,7 +17,11 @@ import {
   STRIPS_GROUP,
   stripNodeIds,
 } from '../server/layout.js'
-import { PRE_LIMITER_METER_ADDRESS, STRIP_METER_ADDRESS } from '../server/sc-server.js'
+import {
+  LOUDNESS_METER_ADDRESS,
+  PRE_LIMITER_METER_ADDRESS,
+  STRIP_METER_ADDRESS,
+} from '../server/sc-server.js'
 import { EVAL_REPLY_STATUS, escapeScString } from './eval-protocol.js'
 
 /**
@@ -433,6 +437,7 @@ s.doWhenBooted({
       var sig = In.ar(0, numOut).asArray;
       // A corner never nears Nyquist, whatever rate the device runs at.
       var maxHz = SampleRate.ir * 0.45;
+      var loudBlock, loudWeight, loudPower, loudMean, loudOver;
       sig = BLowShelf.ar(sig, lowHz.lag(0.05).min(maxHz), 1, lowDb.lag(0.05));
       sig = BPeakEQ.ar(sig, midHz.lag(0.05).min(maxHz), 1, midDb.lag(0.05));
       sig = BHiShelf.ar(sig, highHz.lag(0.05).min(maxHz), 1, highDb.lag(0.05));
@@ -448,6 +453,42 @@ s.doWhenBooted({
       // the limiting does, not seconds after.
       SendPeakRMS.kr(sig, 20, 0.1, '${PRE_LIMITER_METER_ADDRESS}');
       sig = Limiter.ar(sig, ${LIMITER_CEILING});
+      // Loudness (#184) of what is heard: BS.1770's K-weighting (a +4 dB high
+      // shelf at 1682 Hz, then a 38 Hz high-pass), the channels' mean squares
+      // summed, over the last 400 ms and the last 3 s, as 10·log10 − 0.691.
+      // The two stages are the standard's own, their coefficients worked out
+      // from its analogue prototypes for the rate the device runs at (SOS: the
+      // feedback terms are negated, as SOS adds them). A BHiShelf is close but
+      // not the same curve: it reads 0.25 dB low at 1 kHz.
+      // The mean square is taken a control block at a time (a running sum of
+      // one block of samples, read once a block), so the windows are sums of
+      // a few hundred control values, not of 144 000 samples. Sent before the
+      // master's own reply, like the tap above.
+      loudBlock = s.options.blockSize;
+      loudWeight = { |in|
+        var k = (pi * 1681.974450955533 / SampleRate.ir).tan;
+        var q = 0.7071752369554196;
+        var vh = 10 ** (3.999843853973347 / 20);
+        var vb = vh ** 0.4996667741545416;
+        var a0 = 1 + (k / q) + (k * k);
+        var shelf = SOS.ar(in,
+          (vh + (vb * k / q) + (k * k)) / a0,
+          (2 * ((k * k) - vh)) / a0,
+          (vh - (vb * k / q) + (k * k)) / a0,
+          (2 * (1 - (k * k))) / a0,
+          ((k / q) - 1 - (k * k)) / a0);
+        var k2 = (pi * 38.13547087602444 / SampleRate.ir).tan;
+        var q2 = 0.5003270373238773;
+        var c0 = 1 + (k2 / q2) + (k2 * k2);
+        SOS.ar(shelf, 1, -2, 1, (2 * (1 - (k2 * k2))) / c0, ((k2 / q2) - 1 - (k2 * k2)) / c0)
+      };
+      loudPower = loudWeight.(sig).squared.sum;
+      loudMean = A2K.kr(RunningSum.ar(loudPower, loudBlock)) / loudBlock;
+      loudOver = { |seconds|
+        var blocks = (ControlRate.ir * seconds).round.max(1);
+        ((RunningSum.kr(loudMean, blocks) / blocks).max(1e-10).log10 * 10) - 0.691
+      };
+      SendReply.kr(Impulse.kr(20), '${LOUDNESS_METER_ADDRESS}', [loudOver.(0.4), loudOver.(3)]);
       SendPeakRMS.kr(sig, 20, 3, '/usyn/meter');
       ReplaceOut.ar(0, sig);
     }).add;

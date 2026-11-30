@@ -321,6 +321,28 @@ export async function driveMixerOff(app, client) {
       JSON.stringify(limiter),
     )
 
+    // The loudness readout (#184): on the Master row, dashes with SC off, and the row's knobs still all in view.
+    const loudness = await app.eval(`(() => {
+      const readout = document.querySelector('.mixer-master .loudness')
+      const knobs = document.querySelector('.mixer-master .mixer-master-knobs')
+      return {
+        figures: [...(readout?.querySelectorAll('.loudness-figure') ?? [])].map((el) => el.textContent),
+        unit: readout?.querySelector('.loudness-unit')?.textContent ?? null,
+        title: readout?.title ?? null,
+        knobs: knobs?.querySelectorAll('.knob').length ?? 0,
+        knobsCut: knobs ? knobs.scrollWidth - knobs.clientWidth : null,
+      }
+    })()`)
+    check(
+      'the Master row shows the loudness readout: M and S as dashes with SC off, in LUFS, its title saying what they are; the row keeps its eleven knobs in view',
+      JSON.stringify(loudness?.figures) === JSON.stringify(['M–', 'S–']) &&
+        loudness.unit === 'LUFS' &&
+        /400 ms/.test(loudness.title) &&
+        loudness.knobs === 11 &&
+        loudness.knobsCut <= 0,
+      JSON.stringify(loudness),
+    )
+
     // Fit: both tabs at both sizes; the strip list doesn't scroll with nothing open.
     const fits = []
     for (const [width, height] of [

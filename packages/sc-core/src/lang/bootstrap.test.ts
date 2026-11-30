@@ -222,6 +222,33 @@ describe('buildBootstrap', () => {
     expect(defOf(mono, 'usyn-strip')).toContain('Out.ar(0, Mix(sig))')
   })
 
+  it('loudness is K-weighted with the standard’s two stages, their coefficients from the device’s rate (#184)', () => {
+    const def = defOf(code, 'usyn-master')
+    // The shelf's and the high-pass's corners, as BS.1770 gives them.
+    expect(def).toContain('(pi * 1681.974450955533 / SampleRate.ir).tan')
+    expect(def).toContain('(pi * 38.13547087602444 / SampleRate.ir).tan')
+    expect(def).toContain('10 ** (3.999843853973347 / 20)')
+    // Two SOS stages, the high-pass's numerator 1, −2, 1; no stock shelf (it is a different curve).
+    expect(def).toContain('SOS.ar(shelf, 1, -2, 1, ')
+    expect(def).not.toContain('BHiShelf.ar(sig, 1681')
+    // In JS, the same formulas at 48 kHz give the standard's published coefficients.
+    const k = Math.tan((Math.PI * 1681.974450955533) / 48000)
+    const q = 0.7071752369554196
+    const vh = 10 ** (3.999843853973347 / 20)
+    const vb = vh ** 0.4996667741545416
+    const a0 = 1 + k / q + k * k
+    expect((vh + (vb * k) / q + k * k) / a0).toBeCloseTo(1.53512485958697, 9)
+    expect((2 * (k * k - vh)) / a0).toBeCloseTo(-2.69169618940638, 9)
+    expect((vh - (vb * k) / q + k * k) / a0).toBeCloseTo(1.19839281085285, 9)
+    expect((2 * (k * k - 1)) / a0).toBeCloseTo(-1.69065929318241, 9)
+    expect((1 - k / q + k * k) / a0).toBeCloseTo(0.73248077421585, 9)
+    const k2 = Math.tan((Math.PI * 38.13547087602444) / 48000)
+    const q2 = 0.5003270373238773
+    const c0 = 1 + k2 / q2 + k2 * k2
+    expect((2 * (k2 * k2 - 1)) / c0).toBeCloseTo(-1.99004745483398, 9)
+    expect((1 - k2 / q2 + k2 * k2) / c0).toBeCloseTo(0.99007225036621, 9)
+  })
+
   it('the master section runs EQ, compressor, volume, limiter, then meters and replaces bus 0 (#89)', () => {
     const def = defOf(code, 'usyn-master')
     const order = [
@@ -234,6 +261,9 @@ describe('buildBootstrap', () => {
       // The tap before the limiter (#183), then the limiter, then the master's own meter.
       "SendPeakRMS.kr(sig, 20, 0.1, '/usyn/meter/pre')",
       'Limiter.ar(sig, 0.99)',
+      // Loudness (#184) reads what the limiter lets through, K-weighted, and replies before the meter.
+      'loudPower = loudWeight.(sig).squared.sum',
+      "SendReply.kr(Impulse.kr(20), '/usyn/meter/loud', [loudOver.(0.4), loudOver.(3)])",
       "SendPeakRMS.kr(sig, 20, 3, '/usyn/meter')",
       'ReplaceOut.ar(0, sig)',
     ].map((part) => def.indexOf(part))
