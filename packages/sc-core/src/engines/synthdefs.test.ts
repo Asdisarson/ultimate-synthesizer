@@ -474,6 +474,20 @@ describe('insert SynthDefs (#90)', () => {
     expect(body).toContain('RLPF.ar(dry, freq, 1 - resonance.lag(0.05))')
   })
 
+  it('the two-band dynamics: a fourth-order split whose bands sum flat, one compressor per band keyed by its own band (#180)', () => {
+    const body = INSERT_BODIES.multiband
+    // Two second-order Butterworths in a row each way (Linkwitz–Riley): the bands sum back flat.
+    expect(body).toContain('var low = LPF.ar(LPF.ar(dry, cross), cross)')
+    expect(body).toContain('var high = HPF.ar(HPF.ar(dry, cross), cross)')
+    expect(body).toContain('crossHz.lag(0.05).min(SampleRate.ir * 0.45)')
+    // Each band's detector is that band, its louder channel: the bass never ducks the highs.
+    expect(body).toContain(String.raw`Compander.ar(band, band.abs.reduce(\max), `)
+    expect(body).toContain(
+      'squash.(low, lowThresholdDb, lowRatio) + squash.(high, highThresholdDb, highRatio)',
+    )
+    expect(body).toContain('makeupDb.lag(0.05).dbamp')
+  })
+
   it('install code builds every insert alongside the engines, each in its own try', () => {
     const code = buildInstallCode([...engineSynthDefs(), ...defs])
     for (const def of defs) expect(code).toContain(`install.("${def.name}", {`)

@@ -1,7 +1,7 @@
 /**
  * Inserts (#90): the nine effects of 75.2, the waveshaper (#140), the
- * resonator (#175), the width (#176), the transient shaper (#177), the lo-fi bed (#178) and the envelope filter
- * (#179), that go in a channel strip's four slots, any one in any
+ * resonator (#175), the width (#176), the transient shaper (#177), the lo-fi bed (#178), the envelope filter
+ * (#179) and the two-band dynamics (#180), that go in a channel strip's four slots, any one in any
  * slot. Each is its own SynthDef (`usyn-insert-<type>`,
  * engines/defs/inserts.ts) whose controls are these params, under the same
  * names, plus `bus`, `bypass` and `delta`. Ranges and defaults are this ticket's,
@@ -28,6 +28,7 @@ export const INSERT_TYPES = [
   'transient',
   'lofi',
   'envfilter',
+  'multiband',
 ] as const
 export type InsertType = (typeof INSERT_TYPES)[number]
 
@@ -191,6 +192,18 @@ const PARAMS: Readonly<Record<InsertType, readonly InsertParamSpec[]>> = {
     p('depthOct', 0, 8, 4),
     p('attackMs', 1, 200, 10),
     p('releaseMs', 10, 2000, 200),
+  ],
+  // A split at `crossHz` and a compressor on each band, keyed by that band
+  // alone; one attack and release for both. At ratio 1 a band passes as it is.
+  multiband: [
+    p('crossHz', 60, 5000, 200),
+    p('lowThresholdDb', -60, 0, -20),
+    p('lowRatio', 1, 20, 4),
+    p('highThresholdDb', -60, 0, -20),
+    p('highRatio', 1, 20, 2),
+    p('attackMs', 0.1, 100, 10),
+    p('releaseMs', 10, 1000, 100),
+    p('makeupDb', 0, 24, 0),
   ],
 }
 

@@ -526,6 +526,39 @@ export async function driveMixerOff(app, client) {
         widthShown.overflowX === 0,
       JSON.stringify({ widthIn, widthShown }),
     )
+    // The two-band dynamics (#180) has the most knobs of any insert, nine: the editor still fits.
+    await pickWithMouse(app, `${EDITOR}?.querySelector('select')`, 'multiband')
+    const bandsIn = await until(async () => (await mix()).inserts.fm[0]?.type === 'multiband')
+    const bandsShown = await waitFor(
+      app,
+      `(() => {
+        const knobs = [...document.querySelectorAll('.insert-editor .insert-knobs .param')]
+        if (${CHIP('fm', 0)}?.textContent.trim() !== '2-band' || knobs.length === 0) return null
+        const view = ${EDITOR_VIEW}
+        const area = document.querySelector('.panel-area').getBoundingClientRect()
+        const box = document.querySelector('.insert-editor').getBoundingClientRect()
+        return {
+          ...view,
+          knobs: knobs.length,
+          last: knobs.at(-1)?.dataset.param ?? null,
+          inside: box.left >= area.left - 1 && box.right <= area.right + 1,
+          ...${PANEL_FIT},
+        }
+      })()`,
+    )
+    check(
+      'a two-band dynamics in the slot editor: nine knobs with the Mix last, the editor inside the panel, the fixed rows in view and the panel unscrolled',
+      bandsIn &&
+        bandsShown?.knobs === 9 &&
+        bandsShown.last === 'mix' &&
+        bandsShown.inside &&
+        bandsShown.returns &&
+        bandsShown.master &&
+        bandsShown.bank &&
+        bandsShown.overflow === 0 &&
+        bandsShown.overflowX === 0,
+      JSON.stringify({ bandsIn, bandsShown }),
+    )
     await click(app, EDITOR_BUTTON('Clear'))
     await until(async () => (await mix()).inserts.fm[0] === null)
     await app.key('Escape', 'press')

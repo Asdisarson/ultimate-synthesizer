@@ -176,6 +176,22 @@ describe('mixer params', () => {
     })
   })
 
+  it('the two-band dynamics: Crossover, a threshold and ratio per band, Attack, Release and Makeup (#180)', () => {
+    expect(INSERT_LABELS.multiband).toBe('Two-band dynamics')
+    expect(INSERT_SHORT.multiband).toBe('2-band')
+    expect(insertParams('multiband').map((param) => param.def.label)).toEqual([
+      'Crossover',
+      'Low thresh',
+      'Low ratio',
+      'High thresh',
+      'High ratio',
+      'Attack',
+      'Release',
+      'Makeup',
+      'Mix',
+    ])
+  })
+
   it('the width: Width in % up to 200, Mono below in Hz, Haas a time, and a trim (#176)', () => {
     expect(INSERT_LABELS.width).toBe('Width')
     expect(INSERT_SHORT.width).toBe('Width')

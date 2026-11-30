@@ -1,7 +1,7 @@
 import { type InsertType, RESONATOR_RATIO_SETS, RESONATOR_RATIOS } from '../mix/inserts.js'
 
 /**
- * The inserts' bodies (#90; the waveshaper #140, the resonator #175, the width #176, the transient shaper #177, the lo-fi bed #178, the envelope filter #179), core
+ * The inserts' bodies (#90; the waveshaper #140, the resonator #175, the width #176, the transient shaper #177, the lo-fi bed #178, the envelope filter #179, the two-band dynamics #180), core
  * UGens only. Each is an sclang function body that reads `dry` (the engine
  * bus, stereo) and the insert's own params as controls of the same name, and returns only the fully wet stereo signal; the
  * shared wrapper (synthdefs.ts `insertSynthDefs`) blends it with `dry` by
@@ -157,4 +157,25 @@ var env = (level * sensDb.lag(0.05).dbamp).clip(0, 1);
 var freq = (cutoffHz.lag(0.05) * (2 ** (env * depthOct.lag(0.05))))
   .clip(20, SampleRate.ir * 0.45);
 RLPF.ar(dry, freq, 1 - resonance.lag(0.05))`,
+
+  // The two-band dynamics (#180): a fourth-order split (two second-order
+  // Butterworths in a row each way, Linkwitz–Riley: the bands sum back flat in
+  // level, with the split's phase turn), then the compressor insert's
+  // Compander on each band, its detector that band's louder channel, so a
+  // loud bass note never ducks the highs. Both bands share the attack and
+  // the release; the makeup comes after the sum. The phase turn is half a
+  // cycle at the crossover: blended with the dry (a mix under 1) the two
+  // cancel there, and delta listen plays that difference. It is an insert to
+  // run fully wet.
+  multiband: String.raw`var cross = crossHz.lag(0.05).min(SampleRate.ir * 0.45);
+var low = LPF.ar(LPF.ar(dry, cross), cross);
+var high = HPF.ar(HPF.ar(dry, cross), cross);
+var attack = (attackMs * 0.001).lag(0.05);
+var release = (releaseMs * 0.001).lag(0.05);
+var squash = { |band, thresholdDb, ratio|
+  Compander.ar(band, band.abs.reduce(\max), thresholdDb.lag(0.05).dbamp, 1,
+    ratio.lag(0.05).reciprocal, attack, release)
+};
+(squash.(low, lowThresholdDb, lowRatio) + squash.(high, highThresholdDb, highRatio))
+  * makeupDb.lag(0.05).dbamp`,
 }

@@ -12,7 +12,7 @@ import {
 } from './inserts.js'
 
 describe('insert catalog (#90)', () => {
-  it('has the nine inserts of 75.2 (#90), the waveshaper (#140), the resonator (#175), the width (#176), the transient shaper (#177), the lo-fi bed (#178) and the envelope filter (#179), each with its own def', () => {
+  it('has the nine inserts of 75.2 (#90), the waveshaper (#140), the resonator (#175), the width (#176), the transient shaper (#177), the lo-fi bed (#178), the envelope filter (#179) and the two-band dynamics (#180), each with its own def', () => {
     expect(INSERT_TYPES).toEqual([
       'drive',
       'eq',
@@ -29,8 +29,9 @@ describe('insert catalog (#90)', () => {
       'transient',
       'lofi',
       'envfilter',
+      'multiband',
     ])
-    expect(new Set(INSERT_TYPES.map(insertDefName)).size).toBe(15)
+    expect(new Set(INSERT_TYPES.map(insertDefName)).size).toBe(16)
     expect(insertDefName('drive')).toBe('usyn-insert-drive')
   })
 
@@ -73,6 +74,7 @@ describe('insert catalog (#90)', () => {
       transient: 1,
       lofi: 1,
       envfilter: 1,
+      multiband: 1,
     })
     // The same array each call: the specs are built once.
     expect(insertParamSpecs('drive')).toBe(insertParamSpecs('drive'))
@@ -231,5 +233,24 @@ describe('insert patches (#90)', () => {
     expect(specs.find((spec) => spec.id === 'depthOct')).toMatchObject({ min: 0, max: 8 })
     expect(specs.find((spec) => spec.id === 'resonance')).toMatchObject({ min: 0, max: 0.95 })
     expect(specs.find((spec) => spec.id === 'sensDb')?.min).toBe(0)
+  })
+
+  it('the two-band dynamics: a crossover, a threshold and ratio per band, one attack and release, and a makeup (#180)', () => {
+    const specs = insertParamSpecs('multiband')
+    expect(specs.map((spec) => spec.id)).toEqual([
+      'crossHz',
+      'lowThresholdDb',
+      'lowRatio',
+      'highThresholdDb',
+      'highRatio',
+      'attackMs',
+      'releaseMs',
+      'makeupDb',
+      'mix',
+    ])
+    for (const id of ['lowRatio', 'highRatio']) {
+      expect(specs.find((spec) => spec.id === id)).toMatchObject({ min: 1, max: 20 })
+    }
+    expect(specs.find((spec) => spec.id === 'makeupDb')).toMatchObject({ min: 0, default: 0 })
   })
 })

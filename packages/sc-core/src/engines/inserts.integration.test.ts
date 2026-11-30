@@ -672,6 +672,49 @@ describe('inserts on real SuperCollider (#90)', () => {
     expect(Math.abs(top.analysis.rmsDb - loudDry.analysis.rmsDb), topHeard).toBeLessThan(3)
   })
 
+  it('two-band dynamics: at ratio 1 the output is the input across the crossover, and a loud low band is reduced without moving the high band (#180)', async () => {
+    // A3's partials sit either side of a 600 Hz crossover: 220 and 440 Hz below, 880 Hz and up above.
+    const LOW_HZ = 220
+    const HIGH_HZ = 1760
+    const at = (take: Take, hz: number) => bandDb(take.wav, hz, 0.3, 0.95)
+    const dry = await heldTake('multiband-dry', 1, 120)
+    rack.setInsert(ENGINE, 0, {
+      type: 'multiband',
+      params: { crossHz: 600, lowRatio: 1, highRatio: 1 },
+    })
+    await insertNodesSettled([insertDefName('multiband')])
+    const flat = await heldTake('multiband-flat', 1, 120)
+    // The low band squeezed hard, the high band left alone.
+    rack.setInsert(ENGINE, 0, { params: { lowThresholdDb: -50, lowRatio: 10 } })
+    const squeezed = await heldTake('multiband-low', 1, 120)
+    const bands = (take: Take) =>
+      `${at(take, LOW_HZ).toFixed(1)} / ${at(take, 440).toFixed(1)} / ${at(take, 880).toFixed(1)} / ${at(take, HIGH_HZ).toFixed(1)}`
+    const what = `220 / 440 / 880 / 1760 Hz: dry ${bands(dry)} | ratio 1 ${bands(flat)} | low squeezed ${bands(squeezed)} | ${heard(dry)} | ${heard(flat)} | ${heard(squeezed)}`
+    // Ratio 1 either side: every partial, the two beside the crossover too, within 0.5 dB of the input.
+    for (const hz of [LOW_HZ, 440, 880, HIGH_HZ]) {
+      expect(Math.abs(at(flat, hz) - at(dry, hz)), `${hz} Hz: ${what}`).toBeLessThan(0.5)
+    }
+    expect(Math.abs(flat.analysis.rmsDb - dry.analysis.rmsDb), what).toBeLessThan(0.5)
+    // The loud low band comes down; the high band stays where it was.
+    expect(at(flat, LOW_HZ) - at(squeezed, LOW_HZ), what).toBeGreaterThan(6)
+    expect(Math.abs(at(squeezed, HIGH_HZ) - at(flat, HIGH_HZ)), what).toBeLessThan(1)
+
+    // Each band is keyed by itself. With the crossover at 3 kHz the high band
+    // is the voice's faint top (its filter is at 2 kHz), far under a −30 dB
+    // threshold, while the whole voice is far over it: a high compressor keyed
+    // by anything but its own band would take that top down by many dB.
+    const TOP_HZ = 3080
+    rack.setInsert(ENGINE, 0, {
+      params: { crossHz: 3000, lowThresholdDb: -20, lowRatio: 1, highRatio: 1 },
+    })
+    const topFlat = await heldTake('multiband-top-flat', 1, 120)
+    rack.setInsert(ENGINE, 0, { params: { highThresholdDb: -30, highRatio: 10 } })
+    const topKeyed = await heldTake('multiband-top-keyed', 1, 120)
+    const top = `3080 Hz: ratio 1 ${at(topFlat, TOP_HZ).toFixed(1)} | high ratio 10 at −30 dB ${at(topKeyed, TOP_HZ).toFixed(1)} | peak ${topFlat.analysis.peakDb.toFixed(1)} | ${what}`
+    expect(topFlat.analysis.peakDb, top).toBeGreaterThan(-24)
+    expect(Math.abs(at(topKeyed, TOP_HZ) - at(topFlat, TOP_HZ)), top).toBeLessThan(1.5)
+  })
+
   it('reorder and bypass under a held note: no gap, no failure, no stray node', async () => {
     const failures: string[] = []
     const onPost = (line: string) => {

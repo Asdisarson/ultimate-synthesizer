@@ -747,6 +747,16 @@ describe('synth_mix envfilter (#179)', () => {
   })
 })
 
+describe('synth_mix multiband (#180)', () => {
+  it('the tool text gives the two-band dynamics its params', async () => {
+    const { tools } = await client.listTools()
+    const mix = tools.find((t) => t.name === 'synth_mix')?.description ?? ''
+    expect(mix).toMatch(
+      /multiband \(crossHz 60–5000, lowThresholdDb -60–0, lowRatio 1–20, highThresholdDb -60–0, highRatio 1–20, attackMs 0.1–100, releaseMs 10–1000, makeupDb 0–24, mix 0–1\)/,
+    )
+  })
+})
+
 describe('synth_mod (#95)', () => {
   const CUTOFF = { kind: 'param', engine: 'subtractive', param: 'cutoff' } as const
 
