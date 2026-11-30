@@ -17,6 +17,10 @@
  *     edges       at octave 8, A plays C8 (108), past the strip's C7: a held
  *                 arrow at the right end, gone on keyup
  *     stuck keys  a window blur with A held clears its key
+ *     velocity    real C twice reads 60 on the strip's velocity readout and in
+ *                 settings.json's typingVelocity, V twice back to 100;
+ *                 Shift+C leaves it; the readout sits beside the octave
+ *                 stepper on its line, inside the strip's first column (#163)
  *     focus       Option+Tab moves `document.activeElement` (from the page to
  *                 a control, then on), Option+Shift+Tab back; from the page's
  *                 first tab stop Option+Shift+Tab wraps to its last, and
@@ -47,6 +51,10 @@
  *     Tab pedal   real keys: Tab down, A and D down and up — the chord C4 E4
  *                 rings on outlined (`sustained`) after its keys are up; Tab
  *                 up releases both (#162)
+ *     bend / mod  real keys (#163): 1 held reads bend −1 in main, 2 pressed
+ *                 over it +1, 2 up back to −1, 1 up centre; Shift+1 bends
+ *                 nothing; 3 to 8 set mod 0 … 1 and stay; a window blur with
+ *                 2 held centres the bend and leaves the mod
  *
  * Each returns one { label, ok, detail } per check, and leaves the typing
  * octave at 4 and no note held; driveStripScale puts back the scale it found
@@ -70,6 +78,7 @@ const EDGES = `[...document.querySelectorAll('${STRIP} .kb-edge')].map((el) => e
 /** The midi numbers of the strip's keys matching `selector` (e.g. `[data-root]`). */
 const KEYS_WITH = (selector) =>
   `[...document.querySelectorAll('${STRIP} .key${selector}')].map((el) => Number(el.dataset.midi))`
+const VELOCITY = `document.querySelector('${STRIP} .kb-velocity')?.textContent`
 const OCTAVE_BUTTON = (dir) =>
   `document.querySelector('${STRIP} .stepper-button[aria-label^="Octave ${dir}"]')`
 /** CDP's modifier bits for `app.key`: what makes the page see altKey / shiftKey. */
@@ -233,8 +242,67 @@ export async function driveStripOff(app) {
     JSON.stringify({ heldBeforeBlur, clearedOnBlur }),
   )
 
+  checks.push(await driveTypingVelocity(app))
   checks.push(await driveOptionTab(app))
   return checks
+}
+
+/**
+ * C / V step the typing velocity (#163), with real keys and focus on the page: the strip's
+ * readout and settings.json follow, Shift+C changes nothing, and the readout fits beside the
+ * octave without a second line.
+ */
+async function driveTypingVelocity(app) {
+  const savedVelocity = () =>
+    app.eval(`window.usyn.invoke('sc:getSettings').then((settings) => settings.typingVelocity)`)
+  await app.eval(`document.activeElement?.blur()`)
+  const start = { shown: await app.eval(VELOCITY), saved: await savedVelocity() }
+  await app.key('KeyC', 'press')
+  await app.key('KeyC', 'press')
+  const down =
+    (await waitFor(app, `${VELOCITY} === '60'`, TIMEOUT_MS)) &&
+    (await until(async () => (await savedVelocity()) === 60, TIMEOUT_MS))
+  await app.key('KeyC', 'press', SHIFT)
+  const shiftKept = (await app.eval(VELOCITY)) === '60' && (await savedVelocity()) === 60
+  await app.key('KeyV', 'press')
+  await app.key('KeyV', 'press')
+  const up =
+    (await waitFor(app, `${VELOCITY} === '100'`, TIMEOUT_MS)) &&
+    (await until(async () => (await savedVelocity()) === 100, TIMEOUT_MS))
+  // Beside the octave stepper, inside the strip's first column, on the same line.
+  const fit = await app.eval(`(() => {
+    const start = document.querySelector('${STRIP} .kb-start')
+    const octave = document.querySelector('${STRIP} .kb-start > .kb-side')?.getBoundingClientRect()
+    const readout = document.querySelector('${STRIP} .kb-velocity')?.getBoundingClientRect()
+    const stepper = document.querySelector('${STRIP} .stepper')?.getBoundingClientRect()
+    const keys = document.querySelector('${STRIP} .kb-keys')?.getBoundingClientRect()
+    if (!start || !octave || !readout || !stepper || !keys) return null
+    return {
+      // No second line: the pair is exactly as tall as the octave group alone.
+      oneLine: Math.abs(start.getBoundingClientRect().height - octave.height) <= 1,
+      noOverflow: start.scrollWidth <= start.clientWidth,
+      sameLine: Math.abs(readout.bottom - stepper.bottom) <= 1,
+      beside: readout.left >= stepper.right,
+      beforeKeys: readout.right <= keys.left,
+    }
+  })()`)
+  return {
+    label:
+      'drive: real C C step the typing velocity 100 → 60 on the strip and in settings.json, Shift+C leaves it, V V back to 100; the readout sits beside the octave on one line, adding no line to the strip (#163)',
+    ok: Boolean(
+      start.shown === '100' &&
+        start.saved === 100 &&
+        down &&
+        shiftKept &&
+        up &&
+        fit?.oneLine &&
+        fit.noOverflow &&
+        fit.sameLine &&
+        fit.beside &&
+        fit.beforeKeys,
+    ),
+    detail: JSON.stringify({ start, down, shiftKept, up, fit }),
+  }
 }
 
 /**
@@ -489,7 +557,56 @@ export async function driveStripLive(app, client, supportDir) {
     JSON.stringify({ tabHeld, ringsOn, mainSustained, focusKept, released }),
   )
 
+  checks.push(await driveBendModKeys(app, client))
   return checks
+}
+
+/**
+ * 1 / 2 bend and 3 to 8 set the mod wheel (#163), real keys with focus on the page, read from
+ * main's rack over the WS. Leaves the bend centred and the mod at 0.
+ */
+async function driveBendModKeys(app, client) {
+  const rack = async () => (await client.request('engine', { op: 'list' })).result?.state
+  const wheelsAre = (bend, mod) =>
+    until(async () => {
+      const state = await rack()
+      return state?.bend === bend && (mod === undefined || state.mod === mod)
+    }, TIMEOUT_MS)
+  await app.eval(`document.activeElement?.blur()`)
+  const steps = {}
+  await app.key('Digit1', 'down')
+  steps.down = await wheelsAre(-1)
+  await app.key('Digit2', 'down')
+  steps.overUp = await wheelsAre(1)
+  await app.key('Digit2', 'up')
+  steps.backDown = await wheelsAre(-1)
+  await app.key('Digit1', 'up')
+  steps.centre = await wheelsAre(0)
+  // Shift+1 is the chord pads' (the next ticket): no bend.
+  await app.key('Digit1', 'down', SHIFT)
+  await new Promise((resolve) => setTimeout(resolve, NO_VOICE_SETTLE_MS))
+  steps.shiftNoBend = (await rack())?.bend === 0
+  await app.key('Digit1', 'up', SHIFT)
+  const mods = []
+  // Each key moves the mod off the value before it (it starts at 0), so none passes untouched.
+  for (const digit of [4, 5, 6, 7, 3, 8]) {
+    await app.key(`Digit${digit}`, 'press')
+    mods.push(await wheelsAre(0, (digit - 3) / 5))
+  }
+  // A blur with 2 held centres the bend; the mod stays at 1.
+  await app.key('Digit2', 'down')
+  steps.heldUp = await wheelsAre(1, 1)
+  await app.eval(`window.dispatchEvent(new Event('blur'))`)
+  steps.blurCentres = await wheelsAre(0, 1)
+  await app.key('Digit2', 'up')
+  await app.key('Digit3', 'press')
+  steps.modBack = await wheelsAre(0, 0)
+  return {
+    label:
+      'auto-boot: real keys: 1 held bends −1 in main, 2 over it +1, 2 up back to −1, 1 up centre; Shift+1 bends nothing; 3 to 8 set the mod 0, 0.2 … 1; a blur with 2 held centres the bend and leaves the mod (#163)',
+    ok: Object.values(steps).every(Boolean) && mods.every(Boolean),
+    detail: JSON.stringify({ steps, mods, state: await rack() }),
+  }
 }
 
 /** Scale shading and the root mark (48.8, #64), SC off: main's perform state drives the strip. */

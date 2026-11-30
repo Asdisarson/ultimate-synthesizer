@@ -15,6 +15,8 @@
  * one per target (and per controller) stays. Browser-safe: no `node:*` (the
  * engines subpath's test walks the graph).
  */
+
+import { z } from 'zod'
 import { ENGINE_IDS, type EngineId, getEngine, isEngineId } from '../catalog.js'
 import { isDivision } from '../perform/divisions.js'
 import { bool, clamped, list, oneOf, record } from '../tolerant.js'
@@ -26,6 +28,9 @@ import {
   type MasterSection,
 } from './master.js'
 import {
+  CC_SOFT,
+  CC_SOSTENUTO,
+  isLearnable,
   type LearnTarget,
   learnTargetKey,
   type MidiMapping,
@@ -234,12 +239,31 @@ export function normalizeStoredModulation(raw: unknown): StoredModulation {
  * (the last one in the file).
  */
 export function normalizeMidiMappings(raw: unknown): readonly MidiMapping[] {
+  return keptMappings(raw, midiMappingSchema)
+}
+
+/** A mapping as it was before #169 made CC66 and CC67 pedals: only to read them back out. */
+const prePedalMappingSchema = midiMappingSchema.extend({
+  controller: z
+    .number()
+    .int()
+    .refine((controller) => isLearnable(controller) || isPedalController(controller)),
+})
+
+function isPedalController(controller: unknown): boolean {
+  return controller === CC_SOSTENUTO || controller === CC_SOFT
+}
+
+function keptMappings(
+  raw: unknown,
+  schema: typeof midiMappingSchema | typeof prePedalMappingSchema,
+): readonly MidiMapping[] {
   // The last mapping on a controller or a knob wins, as a learn would and as
   // `MidiLearn.load` keeps them: a file loads the same through either.
   const byController = new Map<string, MidiMapping>()
   const byKnob = new Map<string, MidiMapping>()
   for (const item of list(raw)) {
-    const parsed = midiMappingSchema.safeParse(item)
+    const parsed = schema.safeParse(item)
     if (!parsed.success || !isKnob(parsed.data.target)) continue
     byController.set(mappingKey(parsed.data.channel, parsed.data.controller), parsed.data)
     byKnob.set(learnTargetKey(parsed.data.target), parsed.data)
@@ -247,6 +271,28 @@ export function normalizeMidiMappings(raw: unknown): readonly MidiMapping[] {
   return [...byController.values()].filter(
     (mapping) => byKnob.get(learnTargetKey(mapping.target)) === mapping,
   )
+}
+
+/**
+ * The mappings in a file's mix on the sostenuto or the soft pedal's controller
+ * (#169) that a load would have kept before: learnable then, pedals now, so
+ * `normalizeMix` drops them, and the app says so once in the post log. Junk,
+ * a bad channel or a duplicate was never a mapping, so it is not counted.
+ */
+export function pedalMappings(rawMix: unknown): readonly MidiMapping[] {
+  return keptMappings(record(rawMix).midi, prePedalMappingSchema).filter((mapping) =>
+    isPedalController(mapping.controller),
+  )
+}
+
+/** How many `pedalMappings` a file's mix holds: the notice's count. */
+export function pedalMappingsIn(rawMix: unknown): number {
+  return pedalMappings(rawMix).length
+}
+
+/** The post log's one line for the mappings a load dropped on those two pedals. */
+export function pedalMappingNotice(count: number): string {
+  return `[usyn] dropped ${count} MIDI mapping${count === 1 ? '' : 's'} on CC66/CC67: they are the sostenuto and soft pedals now, which can’t be learned`
 }
 
 /** What a MIDI mapping may move (midi-learn.ts): a continuous or whole-number param, any insert param, a strip control, a macro knob. */

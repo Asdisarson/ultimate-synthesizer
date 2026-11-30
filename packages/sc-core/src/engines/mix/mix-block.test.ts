@@ -10,6 +10,7 @@ import {
   normalizeMidiMappings,
   normalizeMix,
   normalizeStoredModulation,
+  pedalMappingsIn,
   storedModulationOf,
 } from './mix-block.js'
 import { DEFAULT_MODULATION } from './modulation.js'
@@ -176,22 +177,45 @@ describe('normalizeMix (#94)', () => {
   })
 
   it('velocity: a part of its own beside the mappings, each field on its own (#168)', () => {
-    expect(DEFAULT_MIX.velocity).toEqual({ curve: 'linear', fixed: 100 })
+    expect(DEFAULT_MIX.velocity).toEqual({ curve: 'linear', fixed: 100, softDepth: 0.6 })
     expect(normalizeMix({ velocity: { curve: 'fixed', fixed: 90 } }).velocity).toEqual({
       curve: 'fixed',
       fixed: 90,
+      softDepth: 0.6,
     })
     // A bad curve or fixed velocity falls back alone; the mappings beside it are untouched.
     const mix = normalizeMix({
       velocity: { curve: 'steep', fixed: 500 },
       midi: [{ channel: 1, controller: 74, target: { kind: 'macro', index: 0 } }],
     })
-    expect(mix.velocity).toEqual({ curve: 'linear', fixed: 127 })
+    expect(mix.velocity).toEqual({ curve: 'linear', fixed: 127, softDepth: 0.6 })
     expect(mix.midi).toHaveLength(1)
     expect(normalizeMix({ velocity: 'hard' }).velocity).toEqual(DEFAULT_MIX.velocity)
     expect(
-      isDefaultMixPart({ ...DEFAULT_MIX, velocity: { curve: 'hard', fixed: 100 } }, 'velocity'),
+      isDefaultMixPart(
+        { ...DEFAULT_MIX, velocity: { curve: 'hard', fixed: 100, softDepth: 0.6 } },
+        'velocity',
+      ),
     ).toBe(false)
+  })
+
+  it('a mapping on the sostenuto or soft pedal is dropped, and counted for the notice (#169)', () => {
+    const macro = { kind: 'macro', index: 0 } as const
+    const raw = {
+      midi: [
+        { channel: 1, controller: 66, target: macro },
+        { channel: 2, controller: 67, target: { kind: 'macro', index: 1 } },
+        { channel: 1, controller: 74, target: { kind: 'macro', index: 2 } },
+        { channel: 1, controller: 64, target: { kind: 'macro', index: 3 } },
+      ],
+    }
+    expect(normalizeMix(raw).midi).toEqual([
+      { channel: 1, controller: 74, target: { kind: 'macro', index: 2 } },
+    ])
+    // Only the two that were learnable before #169: a CC64 one never was.
+    expect(pedalMappingsIn(raw)).toBe(2)
+    expect(pedalMappingsIn({ midi: 'junk' })).toBe(0)
+    expect(pedalMappingsIn(undefined)).toBe(0)
   })
 })
 

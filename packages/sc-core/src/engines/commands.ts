@@ -137,6 +137,13 @@ export const engineCommandSchema = z.discriminatedUnion('op', [
    * down. Without a source it is the one default pedal.
    */
   z.strictObject({ op: z.literal('sustain'), on: z.boolean(), source: source.optional() }),
+  /**
+   * `source`'s sostenuto (#169, CC66): holds the notes of its source sounding
+   * as it goes down. Without a source it is the default pedal.
+   */
+  z.strictObject({ op: z.literal('sostenuto'), on: z.boolean(), source: source.optional() }),
+  /** `source`'s soft pedal (#169, CC67): its live notes started while down play softer. */
+  z.strictObject({ op: z.literal('soft'), on: z.boolean(), source: source.optional() }),
   /** Normalized wheel position; the engine's `bendRange` turns it into semitones. */
   z.strictObject({ op: z.literal('bend'), value: z.number().min(-1).max(1) }),
   z.strictObject({ op: z.literal('mod'), value: z.number().min(0).max(1) }),
@@ -144,7 +151,8 @@ export const engineCommandSchema = z.discriminatedUnion('op', [
   /**
    * A control change from a MIDI input (#93): it binds the knob waiting to
    * learn, or moves the knob mapped to it (pickup permitting). The wheel
-   * (CC1) and the pedal (CC64) arrive as `mod` and `sustain`, never as this.
+   * (CC1) and the pedals (CC64, CC66, CC67) arrive as `mod`, `sustain`,
+   * `sostenuto` and `soft`, never as this.
    */
   z.strictObject({
     op: z.literal('cc'),
@@ -156,8 +164,15 @@ export const engineCommandSchema = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('learn'), target: learnTargetSchema.nullable() }),
   /** Drop the knob's mapping (#93). */
   z.strictObject({ op: z.literal('unlearn'), target: learnTargetSchema }),
-  /** The curve a MIDI input's notes play through (#168); `fixed` sets the fixed curve's velocity, kept otherwise. */
-  z.strictObject({ op: z.literal('velocityCurve'), ...velocityCurvePatchSchema.shape }),
+  /**
+   * The curve a MIDI input's notes play through (#168) and the soft pedal's
+   * depth (#169); each field left out is kept, but one with none is a sender's bug.
+   */
+  z
+    .strictObject({ op: z.literal('velocityCurve'), ...velocityCurvePatchSchema.shape })
+    .refine(({ op: _op, ...patch }) => Object.keys(patch).length > 0, {
+      message: 'a velocity curve patch needs a curve, a fixed velocity or a soft depth',
+    }),
   /** A timed phrase on the active engine; `capture` records it and returns the analysis. */
   z.strictObject({
     op: z.literal('playNotes'),

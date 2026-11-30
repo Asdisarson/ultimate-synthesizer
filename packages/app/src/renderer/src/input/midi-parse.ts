@@ -8,6 +8,7 @@
  *   note-on velocity 0, note-off noteOff (a note-off's release velocity is
  *                                dropped — the noteOff command has none)
  *   CC64                         sustain: ≥ 64 is down
+ *   CC66, CC67                   sostenuto, soft (#169): ≥ 64 is down
  *   CC1                          mod wheel, 0..1
  *   pitch bend (14-bit)          −1..1, centre 8192 = 0, both ends reach ±1
  *   CC120, CC123, CC124–127      allNotesOff (all sound off, all notes off,
@@ -22,12 +23,20 @@
  * malformed ones are null: no command, no activity.
  */
 
-import { CC_CHANNEL_MODE_FIRST, CC_MOD_WHEEL, CC_SUSTAIN } from '@usyn/sc-core/engines'
+import {
+  CC_CHANNEL_MODE_FIRST,
+  CC_MOD_WHEEL,
+  CC_SOFT,
+  CC_SOSTENUTO,
+  CC_SUSTAIN,
+} from '@usyn/sc-core/engines'
 
 export type MidiMessage = { readonly channel: number } & (
   | { readonly type: 'noteOn'; readonly note: number; readonly velocity: number }
   | { readonly type: 'noteOff'; readonly note: number }
   | { readonly type: 'sustain'; readonly on: boolean }
+  | { readonly type: 'sostenuto'; readonly on: boolean }
+  | { readonly type: 'soft'; readonly on: boolean }
   | { readonly type: 'bend'; readonly value: number }
   | { readonly type: 'mod'; readonly value: number }
   | { readonly type: 'cc'; readonly controller: number; readonly value: number }
@@ -98,6 +107,8 @@ export function parseMidi(data: ArrayLike<number>): MidiMessage | null {
 
 function controlChange(channel: number, controller: number, value: number): MidiMessage {
   if (controller === CC_SUSTAIN) return { type: 'sustain', channel, on: value >= 64 }
+  if (controller === CC_SOSTENUTO) return { type: 'sostenuto', channel, on: value >= 64 }
+  if (controller === CC_SOFT) return { type: 'soft', channel, on: value >= 64 }
   if (controller === CC_MOD_WHEEL) return { type: 'mod', channel, value: value / 127 }
   if (controller >= CC_CHANNEL_MODE_FIRST) {
     // Channel-mode messages (120–127): none is a knob.

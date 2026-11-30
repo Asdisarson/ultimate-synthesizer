@@ -52,6 +52,18 @@ export const QWERTY_OCTAVE_MIN = -1
 export const QWERTY_OCTAVE_MAX = 8
 export const QWERTY_OCTAVE_DEFAULT = 4
 
+/**
+ * Musical typing's velocity ladder (#163): C steps down it, V up. Main accepts only
+ * these; 100 is the velocity every typed note had before the ladder.
+ */
+export const TYPING_VELOCITIES = [20, 40, 60, 80, 100, 127] as const
+export const TYPING_VELOCITY_DEFAULT = 100
+
+/** Whether `value` is a rung of the typing velocity ladder. */
+export function isTypingVelocity(value: unknown): value is number {
+  return (TYPING_VELOCITIES as readonly unknown[]).includes(value)
+}
+
 /** App-level preferences persisted by main (`settings.json` in the app-support dir). */
 export interface AppSettings {
   readonly version: 1
@@ -61,6 +73,8 @@ export interface AppSettings {
   readonly midiInput: string | null
   /** Musical typing: the octave the A key plays C in (C4 = MIDI 60). */
   readonly qwertyOctave: number
+  /** Musical typing: the velocity every typed note plays at, a rung of `TYPING_VELOCITIES` (#163). */
+  readonly typingVelocity: number
   /**
    * The audio output scsynth plays on, as macOS names it (#65); null = the
    * system default, followed live. Changed through `sc:setSettings`: main

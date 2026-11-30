@@ -64,6 +64,15 @@ export interface VoiceInfo {
 /** The pedal of a `sustain` that names no source: one pedal for every such caller, as before #29. */
 export const DEFAULT_PEDAL_SOURCE = 'default'
 
+/**
+ * Whether `pedal`'s sostenuto or soft pedal (#169) reaches a note of `source`:
+ * its own notes, and `midi`'s every input's (`midi:1`…: the inputs share one
+ * pedal, web-midi.ts). The default pedal names no source, so it reaches all.
+ */
+export function pedalCovers(pedal: string, source: string): boolean {
+  return pedal === DEFAULT_PEDAL_SOURCE || source === pedal || source.startsWith(`${pedal}:`)
+}
+
 export interface NodeIdSource {
   alloc(): number
 }
@@ -96,6 +105,8 @@ interface Voice {
    * then the node does not exist on the server.
    */
   startAt: number | null
+  /** The sostenuto pedals still down that caught it with its key down (#169): it rings past its key-up while any is. */
+  readonly captured: Set<string>
 }
 
 /** A key physically held down, for mono and legato's return stack. */
@@ -140,6 +151,13 @@ interface HeldKey {
  * voices are released when the last pedal comes up. A `sustain` without a
  * source works the one default pedal (DEFAULT_PEDAL_SOURCE).
  *
+ * The sostenuto pedal (#169, CC66) is per source as well, but holds only the
+ * voices of its source (`pedalCovers`) sounding as it goes down (key down, or
+ * kept by the sustain pedal): each rings past its key-up until it comes up. A key
+ * pressed after it releases as usual, and so does a captured key pressed
+ * again (a fresh voice). It composes with the sustain pedal: a voice keeps
+ * ringing while either holds it, and shows `sustained` either way.
+ *
  * Voice modes (#49): `poly` is all of the above. `mono` and `legato` play one
  * voice per engine from a stack of the keys physically held, across every
  * source, in press order: the last key pressed sounds, and releasing it
@@ -162,6 +180,8 @@ export class VoiceManager {
   #owned = new Map<string, Voice[]>()
   /** The sources whose pedal is down. */
   #pedals = new Set<string>()
+  /** The sources whose sostenuto pedal is down (#169). */
+  #sostenutos = new Set<string>()
   #clock = 0
   #mode: VoiceMode = 'poly'
   /** Seconds; only whether it is on matters here (the rack sends the control). */
@@ -279,11 +299,12 @@ export class VoiceManager {
     const voices = (this.#owned.get(ownerKey(source, note)) ?? []).filter(
       (voice) => voice.state === 'held' || voice.state === 'pending',
     )
-    if (this.#pedals.size > 0) {
-      for (const voice of voices) voice.state = 'sustained'
-      return []
+    const intents: VoiceIntent[] = []
+    for (const voice of voices) {
+      if (this.#kept(voice)) voice.state = 'sustained'
+      else intents.push(this.#release(voice, at))
     }
-    return voices.map((voice) => this.#release(voice, at))
+    return intents
   }
 
   /** Whether any source's pedal is down. */
@@ -291,19 +312,53 @@ export class VoiceManager {
     return this.#pedals.size > 0
   }
 
-  /** `source`'s pedal down or up; sustained voices are released once no pedal is down. */
+  /** Whether any source's sustain or sostenuto pedal is down. */
+  get pedalsDown(): boolean {
+    return this.#pedals.size > 0 || this.#sostenutos.size > 0
+  }
+
+  /** `source`'s pedal down or up; sustained voices are released once no pedal is down, unless a sostenuto holds them. */
   sustain(on: boolean, source: string = DEFAULT_PEDAL_SOURCE): VoiceIntent[] {
     if (on) {
       this.#pedals.add(source)
       return []
     }
     if (!this.#pedals.delete(source) || this.#pedals.size > 0) return []
-    return this.#releaseWhere((voice) => voice.state === 'sustained')
+    return this.#releaseWhere((voice) => voice.state === 'sustained' && !this.#kept(voice))
+  }
+
+  /**
+   * `source`'s sostenuto down or up (#169). Down, it catches the voices of its
+   * source sounding now — held, still pending, or kept by the sustain pedal
+   * after their key-up, as a piano's sostenuto catches dampers already up;
+   * never one released — and a second down catches nothing more. Up, it lets
+   * them go: one whose key is already up is released, unless the sustain
+   * pedal or another sostenuto still holds it.
+   */
+  sostenuto(on: boolean, source: string = DEFAULT_PEDAL_SOURCE): VoiceIntent[] {
+    if (on) {
+      if (this.#sostenutos.has(source)) return []
+      this.#sostenutos.add(source)
+      for (const voice of this.#voices.values()) {
+        const sounding =
+          voice.state === 'held' || voice.state === 'pending' || voice.state === 'sustained'
+        if (sounding && pedalCovers(source, voice.source)) voice.captured.add(source)
+      }
+      return []
+    }
+    if (!this.#sostenutos.delete(source)) return []
+    const intents: VoiceIntent[] = []
+    for (const voice of [...this.#voices.values()]) {
+      if (!voice.captured.delete(source)) continue
+      if (voice.state === 'sustained' && !this.#kept(voice)) intents.push(this.#release(voice))
+    }
+    return intents
   }
 
   /** Every pedal up, releasing nothing (all notes off: so no dead source's pedal stays down). */
   liftPedals(): void {
     this.#pedals.clear()
+    this.#liftSostenutos()
   }
 
   /**
@@ -317,10 +372,10 @@ export class VoiceManager {
       this.#keys = this.#keys.filter((key) => key.source !== source)
       const sounding = this.#sounding
       const returned = sounding?.source === source ? this.#returnToHeld(undefined, true) : []
-      return [...returned, ...this.sustain(false, source)]
+      return [...returned, ...this.sustain(false, source), ...this.sostenuto(false, source)]
     }
     const released = this.#releaseWhere((voice) => voice.source === source && isKeyed(voice))
-    return [...released, ...this.sustain(false, source)]
+    return [...released, ...this.sustain(false, source), ...this.sostenuto(false, source)]
   }
 
   /** Release every held or sustained voice of every source now, pedal or not (all notes off). */
@@ -428,6 +483,7 @@ export class VoiceManager {
     this.#voices.clear()
     this.#owned.clear()
     this.#pedals.clear()
+    this.#sostenutos.clear()
     this.#keys = []
     this.#sounding = null
     this.#lastNote = null
@@ -468,7 +524,7 @@ export class VoiceManager {
     if (top) return this.#play(top.source, top.key, top.note, top.velocity, at)
     const sounding = this.#sounding
     if (!sounding || !isKeyed(sounding)) return []
-    if (!force && this.#pedals.size > 0) {
+    if (!force && this.#kept(sounding)) {
       sounding.state = 'sustained'
       return []
     }
@@ -496,6 +552,7 @@ export class VoiceManager {
       startedAt: ++this.#clock,
       releasedAt: 0,
       startAt: at ?? null,
+      captured: new Set(),
     }
     this.#voices.set(nodeId, voice)
     const from = this.#lastNote
@@ -512,12 +569,24 @@ export class VoiceManager {
     voice.source = source
     voice.key = key
     voice.note = note
+    // The key it plays now came after any sostenuto went down: it releases as usual.
+    voice.captured.clear()
     if (voice.state === 'sustained') voice.state = voice.startAt === null ? 'held' : 'pending'
     this.#lastNote = note
     return timed(
       { type: 'retune', engine: this.engine, nodeId: voice.nodeId, note },
       notBefore(voice, at),
     )
+  }
+
+  /** Whether a pedal keeps `voice` ringing once its key is up: any sustain pedal, or a sostenuto that caught it. */
+  #kept(voice: Voice): boolean {
+    return this.#pedals.size > 0 || voice.captured.size > 0
+  }
+
+  #liftSostenutos(): void {
+    this.#sostenutos.clear()
+    for (const voice of this.#voices.values()) voice.captured.clear()
   }
 
   /** The voice left the server (or never will reach it): drop it everywhere. */
@@ -656,6 +725,8 @@ export interface VoiceRouterOptions {
  */
 export class VoiceRouter {
   #managers = new Map<string, VoiceManager>()
+  /** The sources whose soft pedal is down (#169): the rack asks before a live note's velocity. */
+  #softs = new Set<string>()
 
   constructor(opts: VoiceRouterOptions) {
     const nodeIds = opts.nodeIds ?? createVoiceNodeIdAllocator()
@@ -697,6 +768,30 @@ export class VoiceRouter {
     return this.#everyEngine((manager) => manager.sustain(on, source))
   }
 
+  /** `source`'s sostenuto, in every engine (VoiceManager.sostenuto). */
+  sostenuto(on: boolean, source: string = DEFAULT_PEDAL_SOURCE): VoiceIntent[] {
+    return this.#everyEngine((manager) => manager.sostenuto(on, source))
+  }
+
+  /** `source`'s soft pedal down or up (#169): it changes nothing sounding, only notes started while it is down. */
+  soft(on: boolean, source: string = DEFAULT_PEDAL_SOURCE): void {
+    if (on) this.#softs.add(source)
+    else this.#softs.delete(source)
+  }
+
+  /** Whether a soft pedal that reaches `source`'s notes is down (`pedalCovers`). */
+  softFor(source: string): boolean {
+    for (const pedal of this.#softs) if (pedalCovers(pedal, source)) return true
+    return false
+  }
+
+  /** Whether any source's sustain, sostenuto or soft pedal is down: what a lift has to lift. */
+  get pedalsDown(): boolean {
+    if (this.#softs.size > 0) return true
+    for (const manager of this.#managers.values()) if (manager.pedalsDown) return true
+    return false
+  }
+
   voiceMode(engine: string): VoiceMode {
     return this.#manager(engine).voiceMode
   }
@@ -717,10 +812,13 @@ export class VoiceRouter {
   }
 
   liftPedals(): void {
+    this.#softs.clear()
     for (const manager of this.#managers.values()) manager.liftPedals()
   }
 
+  /** Every voice of `source` released, and its sustain, sostenuto and soft pedal lifted. */
   releaseSource(source: string): VoiceIntent[] {
+    this.#softs.delete(source)
     return this.#everyEngine((manager) => manager.releaseSource(source))
   }
 
@@ -787,6 +885,7 @@ export class VoiceRouter {
   }
 
   reset(): void {
+    this.#softs.clear()
     for (const manager of this.#managers.values()) manager.reset()
   }
 

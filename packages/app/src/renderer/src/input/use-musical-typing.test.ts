@@ -50,20 +50,27 @@ function element(
 function setup(startOctave = 4) {
   const target = new EventTarget()
   const sent: EngineCommandInput[] = []
-  const state = { octave: startOctave, hidden: false }
+  const state = { octave: startOctave, velocity: 100, hidden: false }
   /** Every held-note set the strip was told about, in order. */
   const lit: (readonly number[])[] = []
   /** Every Option+Tab step asked for: true for backward. */
   const focusMoves: boolean[] = []
   /** The starting point each Option+Tab step was given. */
   const focusStarts: unknown[] = []
+  /** How many commands had gone out at each flush of MIDI's waiting wheel values. */
+  const flushedAt: number[] = []
   const attach = () =>
     attachMusicalTyping(target, {
       send: (cmd) => sent.push(cmd),
+      beforeWheel: () => flushedAt.push(sent.length),
       onHeld: (notes) => lit.push(notes),
       getOctave: () => state.octave,
       setOctave: (octave) => {
         state.octave = octave
+      },
+      getVelocity: () => state.velocity,
+      setVelocity: (velocity) => {
+        state.velocity = velocity
       },
       isHidden: () => state.hidden,
       moveFocus: (backward, from) => {
@@ -93,6 +100,7 @@ function setup(startOctave = 4) {
     litNow,
     focusMoves,
     focusStarts,
+    flushedAt,
     attach,
     detach,
     down,
@@ -328,14 +336,13 @@ describe('attachMusicalTyping: text entry', () => {
   it.each([
     ['KeyI', 'i'],
     ['KeyB', 'b'],
-    ['KeyC', 'c'],
     ['KeyM', 'm'],
     ['KeyQ', 'q'],
     ['KeyR', 'r'],
-    ['KeyV', 'v'],
     ['KeyN', 'n'],
     ['KeyI', 'I'],
-    ['Digit1', '1'],
+    ['Digit9', '9'],
+    ['Digit0', '0'],
     ['Minus', '-'],
   ])(
     'a focused select never gets a printable non-playing key (%s "%s") for its type-ahead — it would load a preset',
@@ -764,5 +771,263 @@ describe('attachMusicalTyping: Option+Tab moves focus', () => {
     down('KeyA', { altKey: true })
     expect(sent).toStrictEqual([])
     expect(focusMoves).toStrictEqual([])
+  })
+})
+
+const bend = (value: number) => ({ op: 'bend', value })
+const mod = (value: number) => ({ op: 'mod', value })
+
+describe('attachMusicalTyping: velocity on C and V (#163)', () => {
+  it('C steps the typing velocity down and V up the ladder, and the page never sees the key', () => {
+    const { sent, state, down, up } = setup()
+    const c = down('KeyC')
+    expect(c.defaultPrevented).toBe(true)
+    expect(state.velocity).toBe(80)
+    up('KeyC')
+    down('KeyV')
+    up('KeyV')
+    down('KeyV')
+    expect(state.velocity).toBe(127)
+    expect(sent).toStrictEqual([])
+  })
+
+  it('notes play at the typing velocity now', () => {
+    const { sent, state, down } = setup()
+    state.velocity = 40
+    down('KeyA')
+    expect(sent).toStrictEqual([{ ...on(60), velocity: 40 }])
+  })
+
+  it('stops at either end of the ladder without a change', () => {
+    const { state, down, up } = setup()
+    state.velocity = 20
+    down('KeyC')
+    up('KeyC')
+    expect(state.velocity).toBe(20)
+    state.velocity = 127
+    down('KeyV')
+    expect(state.velocity).toBe(127)
+  })
+
+  it('a held C repeating steps once: the repeats are kept from the page but change nothing', () => {
+    const { state, down } = setup()
+    down('KeyC')
+    const repeat = down('KeyC', { repeat: true })
+    expect(repeat.defaultPrevented).toBe(true)
+    expect(state.velocity).toBe(80)
+  })
+
+  it.each([
+    ['Shift', { shiftKey: true, key: 'C' }],
+    ['Ctrl', { ctrlKey: true }],
+    ['Option', { altKey: true }],
+  ])('%s+C leaves the velocity', (_name, init) => {
+    const { sent, state, down } = setup()
+    down('KeyC', init)
+    down('KeyV', { ...init, key: 'V' })
+    expect(state.velocity).toBe(100)
+    expect(sent).toStrictEqual([])
+  })
+
+  it('types into a text field, never stepping the velocity', () => {
+    const { state, down } = setup()
+    const event = down('KeyC', { target: element('INPUT', { type: 'text' }) })
+    expect(event.defaultPrevented).toBe(false)
+    expect(state.velocity).toBe(100)
+  })
+
+  it('steps with focus on a select: the key never reaches its type-ahead', () => {
+    const { state, down } = setup()
+    const event = down('KeyV', { key: 'v', target: element('SELECT') })
+    expect(event.defaultPrevented).toBe(true)
+    expect(state.velocity).toBe(127)
+  })
+
+  it.each([
+    ['KeyC', 'C'],
+    ['KeyV', 'V'],
+    ['Digit1', '!'],
+    ['Digit8', '*'],
+  ])(
+    'Shift+%s ("%s") on a focused select changes nothing and never reaches its type-ahead',
+    (code, key) => {
+      const { sent, state, down } = setup()
+      const event = down(code, { key, shiftKey: true, target: element('SELECT') })
+      expect(event.defaultPrevented).toBe(true)
+      expect(state.velocity).toBe(100)
+      expect(sent).toStrictEqual([])
+    },
+  )
+})
+
+describe('attachMusicalTyping: bend on 1 and 2 (#163)', () => {
+  it('1 held bends fully down and its release springs back to centre', () => {
+    const { sent, down, up } = setup()
+    const event = down('Digit1', { key: '1' })
+    expect(event.defaultPrevented).toBe(true)
+    expect(sent).toStrictEqual([bend(-1)])
+    up('Digit1', { key: '1' })
+    expect(sent).toStrictEqual([bend(-1), bend(0)])
+  })
+
+  it('2 held bends fully up', () => {
+    const { sent, down, up } = setup()
+    down('Digit2', { key: '2' })
+    up('Digit2', { key: '2' })
+    expect(sent).toStrictEqual([bend(1), bend(0)])
+  })
+
+  it('with both held the last pressed wins; letting it go returns to the other', () => {
+    const { sent, down, up } = setup()
+    down('Digit1')
+    down('Digit2')
+    up('Digit2')
+    up('Digit1')
+    expect(sent).toStrictEqual([bend(-1), bend(1), bend(-1), bend(0)])
+  })
+
+  it('letting go of the earlier key while the later is held changes nothing', () => {
+    const { sent, down, up } = setup()
+    down('Digit1')
+    down('Digit2')
+    up('Digit1')
+    expect(sent).toStrictEqual([bend(-1), bend(1)])
+    up('Digit2')
+    expect(sent).toStrictEqual([bend(-1), bend(1), bend(0)])
+  })
+
+  it('a bend key repeating sends nothing more', () => {
+    const { sent, down } = setup()
+    down('Digit2')
+    const repeat = down('Digit2', { repeat: true })
+    expect(repeat.defaultPrevented).toBe(true)
+    expect(sent).toStrictEqual([bend(1)])
+  })
+
+  it.each(['Digit1', 'Digit2', 'Digit3', 'Digit5', 'Digit8'])(
+    'Shift+%s is the chord pads’: no bend, no mod, nothing sent',
+    (code) => {
+      const { sent, down, up } = setup()
+      down(code, { shiftKey: true, key: '!' })
+      up(code, { shiftKey: true, key: '!' })
+      expect(sent).toStrictEqual([])
+    },
+  )
+
+  it('a bend key’s release is honoured with Shift down and in a text field', () => {
+    const { sent, down, up } = setup()
+    down('Digit1')
+    up('Digit1', { shiftKey: true, key: '!' })
+    down('Digit2')
+    up('Digit2', { target: element('TEXTAREA') })
+    expect(sent).toStrictEqual([bend(-1), bend(0), bend(1), bend(0)])
+  })
+
+  it('types into a text field, never bending', () => {
+    const { sent, down } = setup()
+    const event = down('Digit1', { key: '1', target: element('INPUT', { type: 'search' }) })
+    expect(event.defaultPrevented).toBe(false)
+    expect(sent).toStrictEqual([])
+  })
+
+  it.each([
+    ['blur', (t: ReturnType<typeof setup>) => t.fire('blur')],
+    [
+      'the page hidden',
+      (t: ReturnType<typeof setup>) => {
+        t.state.hidden = true
+        t.fire('visibilitychange')
+      },
+    ],
+    ['⌘ down', (t: ReturnType<typeof setup>) => t.down('MetaLeft', { key: 'Meta', metaKey: true })],
+    ['detach', (t: ReturnType<typeof setup>) => t.detach()],
+  ])('%s centres a bend typing put on, and leaves the mod wheel', (_name, release) => {
+    const t = setup()
+    t.down('Digit5')
+    t.down('Digit1')
+    release(t)
+    expect(t.sent).toStrictEqual([mod(0.4), bend(-1), RELEASE_ALL, bend(0)])
+    // The keys' own keyups come later: the bend is already centre, nothing more is sent.
+    t.up('Digit1')
+    t.up('Digit5')
+    expect(t.sent).toStrictEqual([mod(0.4), bend(-1), RELEASE_ALL, bend(0)])
+  })
+
+  it('a release with no bend key down sends no bend (a MIDI wheel keeps its place)', () => {
+    const { sent, down, up, fire } = setup()
+    down('Digit2')
+    up('Digit2')
+    fire('blur')
+    expect(sent).toStrictEqual([bend(1), bend(0), RELEASE_ALL])
+  })
+
+  it('a fresh press of a bend key whose keyup was lost bends again, as the last pressed', () => {
+    const { sent, down, up } = setup()
+    down('Digit1')
+    down('Digit2')
+    // Digit1's keyup never came; it goes down again.
+    down('Digit1')
+    expect(sent).toStrictEqual([bend(-1), bend(1), bend(-1)])
+    up('Digit1')
+    expect(sent).toStrictEqual([bend(-1), bend(1), bend(-1), bend(1)])
+    up('Digit2')
+    expect(sent.at(-1)).toStrictEqual(bend(0))
+  })
+
+  it('a held key’s repeats never type into a text field focus moved to; a fresh press there types', () => {
+    const { sent, down } = setup()
+    down('Digit2', { key: '2' })
+    down('KeyA')
+    const field = element('INPUT', { type: 'text' })
+    expect(down('Digit2', { key: '2', repeat: true, target: field }).defaultPrevented).toBe(true)
+    expect(down('KeyA', { repeat: true, target: field }).defaultPrevented).toBe(true)
+    expect(down('Digit5', { key: '5', target: field }).defaultPrevented).toBe(false)
+    expect(down('Digit5', { key: '5', repeat: true, target: field }).defaultPrevented).toBe(false)
+    expect(sent).toStrictEqual([bend(1), on(60)])
+  })
+
+  it('MIDI’s waiting wheel values go out before each bend and mod typing sends: the last mover wins', () => {
+    const { sent, flushedAt, down, up, fire } = setup()
+    down('Digit5')
+    down('Digit1')
+    up('Digit1')
+    down('Digit2')
+    fire('blur')
+    expect(sent).toStrictEqual([mod(0.4), bend(-1), bend(0), bend(1), RELEASE_ALL, bend(0)])
+    // Flushed with nothing of typing's sent yet past each of its wheel sends.
+    expect(flushedAt).toStrictEqual([0, 1, 2, 3, 5])
+  })
+})
+
+describe('attachMusicalTyping: mod wheel on 3 to 8 (#163)', () => {
+  it('3 to 8 set the mod wheel to 0, 0.2, 0.4, 0.6, 0.8 and 1; their keyups send nothing', () => {
+    const { sent, down, up } = setup()
+    for (const digit of [3, 4, 5, 6, 7, 8]) {
+      const event = down(`Digit${digit}`, { key: String(digit) })
+      expect(event.defaultPrevented).toBe(true)
+      up(`Digit${digit}`, { key: String(digit) })
+    }
+    expect(sent).toStrictEqual([mod(0), mod(0.2), mod(0.4), mod(0.6), mod(0.8), mod(1)])
+  })
+
+  it('a mod key repeating sends nothing more', () => {
+    const { sent, down } = setup()
+    down('Digit8')
+    down('Digit8', { repeat: true })
+    expect(sent).toStrictEqual([mod(1)])
+  })
+
+  it('9 and 0 do nothing', () => {
+    const { sent, down } = setup()
+    expect(down('Digit9', { key: '9' }).defaultPrevented).toBe(false)
+    down('Digit0', { key: '0' })
+    expect(sent).toStrictEqual([])
+  })
+
+  it('Ctrl or Option with a digit does nothing', () => {
+    const { sent, down } = setup()
+    down('Digit4', { ctrlKey: true })
+    down('Digit1', { altKey: true })
+    expect(sent).toStrictEqual([])
   })
 })

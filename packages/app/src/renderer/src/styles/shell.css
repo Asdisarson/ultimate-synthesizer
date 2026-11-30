@@ -646,6 +646,34 @@
   padding-left: var(--space-5);
 }
 
+/* The octave and the typing velocity side by side: a second line would make the strip taller (#163). */
+.kb-start {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-2);
+  min-width: 0;
+  padding-left: var(--space-5);
+}
+
+.kb-start > .kb-side {
+  padding-left: 0;
+}
+
+.kb-readout {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  height: 28px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-3);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .kb-side-end {
   align-items: flex-end;
   padding-left: 0;

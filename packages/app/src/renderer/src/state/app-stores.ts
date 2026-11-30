@@ -31,6 +31,7 @@ import {
   type InputState,
   selectMidiInput,
   selectTypingOctave,
+  selectTypingVelocity,
 } from './input.js'
 import type { InstrumentState } from './instrument.js'
 import { createMirrorStores, storesTarget } from './mirror.js'
@@ -126,8 +127,25 @@ export const midiActivity = {
   },
 }
 
+// MIDI's flush of its waiting bend and mod while it is connected; nothing before or after.
+let flushMidiWheelsNow: () => void = () => {}
+
+/**
+ * Musical typing calls it before each bend or mod it sends (#163): MIDI's wheel values wait for
+ * the next frame, and an older one sent after a key's would win over the last mover.
+ */
+export const flushMidiWheels = (): void => flushMidiWheelsNow()
+
 /** Where Web MIDI (input/use-web-midi.ts) reads its input choice and reports to — one, stable object. */
 export const midiSinks: WebMidiSinks = {
+  wheels: {
+    register: (flush) => {
+      flushMidiWheelsNow = flush
+      return () => {
+        if (flushMidiWheelsNow === flush) flushMidiWheelsNow = () => {}
+      }
+    },
+  },
   selection: {
     get: () => selectMidiInput(inputStore.getState()),
     subscribe: (listener) => inputStore.subscribe(listener),
@@ -176,6 +194,9 @@ export const paramEditor = createParamEditor(mirror.instrument, (cmd) => usyn.en
 
 /** The typing octave now, read outside React (musical typing's key handlers). */
 export const readTypingOctave = (): number => selectTypingOctave(inputStore.getState())
+
+/** The typing velocity now, read the same way (C / V and every typed note, #163). */
+export const readTypingVelocity = (): number => selectTypingVelocity(inputStore.getState())
 
 export function useInstrument<T>(selector: (state: InstrumentState) => T): T {
   return useStore(mirror.instrument, selector)

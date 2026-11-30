@@ -1,18 +1,23 @@
 import { describe, expect, it } from 'vitest'
 import {
+  applySoftPedal,
   applyVelocityCurve,
+  DEFAULT_SOFT_DEPTH,
   DEFAULT_VELOCITY_CURVE,
   isDefaultVelocityCurve,
   isMidiNoteSource,
   normalizeVelocityCurve,
+  storedVelocityCurve,
   VELOCITY_CURVES,
   type VelocityCurveSetting,
+  velocityCurvePatchSchema,
 } from './velocity-curve.js'
 
-const setting = (curve: VelocityCurveSetting['curve'], fixed = 100): VelocityCurveSetting => ({
-  curve,
-  fixed,
-})
+const setting = (
+  curve: VelocityCurveSetting['curve'],
+  fixed = 100,
+  softDepth = DEFAULT_SOFT_DEPTH,
+): VelocityCurveSetting => ({ curve, fixed, softDepth })
 
 describe('applyVelocityCurve (#168)', () => {
   it('linear passes every velocity through', () => {
@@ -91,6 +96,42 @@ describe('normalizeVelocityCurve (#168)', () => {
   it('a kept fixed velocity on another curve is not the default', () => {
     expect(isDefaultVelocityCurve(setting('linear', 50))).toBe(false)
     expect(isDefaultVelocityCurve(setting('soft'))).toBe(false)
+  })
+
+  it('the soft depth (#169) defaults to 0.6, clamped into 0.1–1, and off the default is not the default', () => {
+    expect(DEFAULT_SOFT_DEPTH).toBe(0.6)
+    expect(DEFAULT_VELOCITY_CURVE.softDepth).toBe(0.6)
+    expect(normalizeVelocityCurve({ curve: 'hard' })).toEqual(setting('hard'))
+    expect(normalizeVelocityCurve({ softDepth: 0.75 })).toEqual(setting('linear', 100, 0.75))
+    expect(normalizeVelocityCurve({ softDepth: 0 })).toEqual(setting('linear', 100, 0.1))
+    expect(normalizeVelocityCurve({ softDepth: 3 })).toEqual(setting('linear', 100, 1))
+    expect(normalizeVelocityCurve({ softDepth: 'quiet' })).toEqual(DEFAULT_VELOCITY_CURVE)
+    expect(isDefaultVelocityCurve(setting('linear', 100, 0.5))).toBe(false)
+  })
+})
+
+describe('the soft pedal (#169)', () => {
+  it('scales a velocity by the depth, whole and never below 1', () => {
+    expect(applySoftPedal(100, 0.6)).toBe(60)
+    expect(applySoftPedal(127, 1)).toBe(127)
+    expect(applySoftPedal(1, 0.1)).toBe(1)
+    expect(applySoftPedal(5, 0.1)).toBe(1)
+    for (let v = 1; v <= 127; v++) {
+      const out = applySoftPedal(v, 0.37)
+      expect(Number.isInteger(out) && out >= 1 && out <= v).toBe(true)
+    }
+  })
+
+  it('a file keeps the depth only off its default; a patch may set it alone', () => {
+    expect(storedVelocityCurve(setting('fixed', 90))).toEqual({ curve: 'fixed', fixed: 90 })
+    expect(storedVelocityCurve(setting('linear', 100, 0.4))).toEqual({
+      curve: 'linear',
+      fixed: 100,
+      softDepth: 0.4,
+    })
+    expect(velocityCurvePatchSchema.parse({ softDepth: 0.25 })).toEqual({ softDepth: 0.25 })
+    expect(() => velocityCurvePatchSchema.parse({ softDepth: 0.09 })).toThrow()
+    expect(() => velocityCurvePatchSchema.parse({ softDepth: 1.01 })).toThrow()
   })
 })
 

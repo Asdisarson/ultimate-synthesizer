@@ -12,11 +12,13 @@ describe('readLayout', () => {
     expect(layout).toEqual({ KeyA: 'q', Semicolon: 'm', KeyZ: 'w' })
   })
 
-  it('reads the 17 playing keys and Z / X', () => {
-    expect(LAYOUT_CODES).toHaveLength(19)
+  it('reads the 17 playing keys, Z / X and C / V', () => {
+    expect(LAYOUT_CODES).toHaveLength(21)
     expect(LAYOUT_CODES).toContain('Semicolon')
     expect(LAYOUT_CODES).toContain('KeyZ')
     expect(LAYOUT_CODES).toContain('KeyX')
+    expect(LAYOUT_CODES).toContain('KeyC')
+    expect(LAYOUT_CODES).toContain('KeyV')
   })
 
   it('is null without the Keyboard API, or when it refuses (the strip shows US labels)', async () => {

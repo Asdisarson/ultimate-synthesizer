@@ -513,7 +513,7 @@ describe('EngineRack: notes', () => {
     const { rack, port } = playing()
     expect(rack.snapshot().velocityCurve).toEqual(DEFAULT_VELOCITY_CURVE)
     const { state } = await rack.execute({ op: 'velocityCurve', curve: 'hard' })
-    expect(state.velocityCurve).toEqual({ curve: 'hard', fixed: 100 })
+    expect(state.velocityCurve).toEqual({ curve: 'hard', fixed: 100, softDepth: 0.6 })
     const ampOf = (index: number) => port.spawns()[index]?.params.amp
     rack.noteOn(60, 64, 'midi:1')
     rack.noteOn(62, 64, 'typing')
@@ -530,10 +530,10 @@ describe('EngineRack: notes', () => {
     expect(ampOf(4)).toBe(velocityToAmp(20))
     // The fixed velocity is kept when the curve moves on, and the patch is checked whole.
     rack.setVelocityCurve({ curve: 'soft' })
-    expect(rack.snapshot().velocityCurve).toEqual({ curve: 'soft', fixed: 20 })
+    expect(rack.snapshot().velocityCurve).toEqual({ curve: 'soft', fixed: 20, softDepth: 0.6 })
     await expect(rack.execute({ op: 'velocityCurve', curve: 'fixed', fixed: 0 })).rejects.toThrow()
     expect(() => rack.setVelocityCurve({ curve: 'steep' } as never)).toThrow()
-    expect(rack.snapshot().velocityCurve).toEqual({ curve: 'soft', fixed: 20 })
+    expect(rack.snapshot().velocityCurve).toEqual({ curve: 'soft', fixed: 20, softDepth: 0.6 })
   })
 
   it('note-off releases the voice through its envelope (gate 0)', () => {
@@ -722,6 +722,96 @@ describe('EngineRack: notes', () => {
     rack.noteOn(62, 100, 'kbd')
     rack.noteOff(62, 'kbd')
     expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1001, params: RELEASE }])
+  })
+
+  it('sostenuto holds the notes down as it goes down; later ones release as usual (#169)', async () => {
+    const { rack, port } = playing()
+    rack.noteOn(60, 100, 'midi:1')
+    await rack.execute({ op: 'sostenuto', on: true, source: 'midi' })
+    rack.noteOn(64, 100, 'midi:1')
+    rack.noteOff(60, 'midi:1')
+    rack.noteOff(64, 'midi:1')
+    expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1001, params: RELEASE }])
+    // Shown as the pedal's: the keyboard strip outlines it like a sustained note.
+    expect(voiceStates(rack)).toEqual([
+      ['subtractive', 1000, 'sustained'],
+      ['subtractive', 1001, 'released'],
+    ])
+    await rack.execute({ op: 'sostenuto', on: false, source: 'midi' })
+    expect(port.sets().at(-1)).toEqual({ op: '/n_set', nodeId: 1000, params: RELEASE })
+  })
+
+  it('the soft pedal plays a live note of its source softer, after the curve; a sounding one keeps its level (#169)', async () => {
+    const { rack, port } = playing()
+    const ampOf = (index: number) => port.spawns()[index]?.params.amp
+    rack.noteOn(60, 100, 'midi:1')
+    await rack.execute({ op: 'soft', on: true, source: 'midi' })
+    expect(port.sets()).toEqual([])
+    rack.noteOn(62, 100, 'midi:1')
+    rack.noteOn(64, 100, 'typing')
+    expect(ampOf(0)).toBe(velocityToAmp(100))
+    expect(ampOf(1)).toBe(velocityToAmp(60))
+    expect(ampOf(2)).toBe(velocityToAmp(100))
+    // After the curve: hard turns 64 into 32, the pedal at 0.5 into 16.
+    await rack.execute({ op: 'velocityCurve', curve: 'hard', softDepth: 0.5 })
+    rack.noteOn(65, 64, 'midi:2')
+    expect(ampOf(3)).toBe(velocityToAmp(16))
+    // Never below velocity 1.
+    await rack.execute({ op: 'velocityCurve', curve: 'fixed', fixed: 1, softDepth: 0.1 })
+    rack.noteOn(67, 127, 'midi:1')
+    expect(ampOf(4)).toBe(velocityToAmp(1))
+    // A patch that leaves the depth out keeps it.
+    rack.setVelocityCurve({ curve: 'linear' })
+    expect(rack.snapshot().velocityCurve).toEqual({ curve: 'linear', fixed: 1, softDepth: 0.1 })
+    await rack.execute({ op: 'soft', on: false, source: 'midi' })
+    rack.noteOn(69, 100, 'midi:1')
+    expect(ampOf(5)).toBe(velocityToAmp(100))
+  })
+
+  it('a soft pedal with no source plays every source softer (#169)', async () => {
+    const { rack, port } = playing()
+    const ampOf = (index: number) => port.spawns()[index]?.params.amp
+    await rack.execute({ op: 'soft', on: true })
+    rack.noteOn(60, 100, 'typing')
+    rack.noteOn(62, 100, 'midi:1')
+    expect(ampOf(0)).toBe(velocityToAmp(60))
+    expect(ampOf(1)).toBe(velocityToAmp(60))
+    await rack.execute({ op: 'soft', on: false })
+    rack.noteOn(64, 100, 'typing')
+    expect(ampOf(2)).toBe(velocityToAmp(100))
+  })
+
+  it('releaseSource, all notes off and Panic lift the sostenuto and soft pedals too (#169)', async () => {
+    const { rack, port } = playing()
+    const ampOf = (index: number) => port.spawns()[index]?.params.amp
+    rack.sostenuto(true, 'kbd')
+    rack.soft(true, 'kbd')
+    rack.releaseSource('kbd')
+    rack.noteOn(60, 100, 'kbd')
+    expect(ampOf(0)).toBe(velocityToAmp(100))
+    rack.noteOff(60, 'kbd')
+    expect(port.sets()).toEqual([{ op: '/n_set', nodeId: 1000, params: RELEASE }])
+
+    rack.noteOn(62, 100, 'kbd')
+    rack.sostenuto(true, 'kbd')
+    rack.soft(true, 'kbd')
+    rack.allNotesOff()
+    rack.noteOn(64, 100, 'kbd')
+    expect(ampOf(2)).toBe(velocityToAmp(100))
+    rack.noteOff(64, 'kbd')
+    expect(port.sets().at(-1)).toEqual({ op: '/n_set', nodeId: 1002, params: RELEASE })
+
+    rack.noteOn(65, 100, 'kbd')
+    rack.sostenuto(true, 'kbd')
+    rack.soft(true, 'kbd')
+    const sent = port.sets().length
+    port.master()
+    expect(port.sets()).toHaveLength(sent)
+    port.endNode(1003)
+    rack.noteOn(67, 100, 'kbd')
+    expect(ampOf(4)).toBe(velocityToAmp(100))
+    rack.noteOff(67, 'kbd')
+    expect(port.sets().at(-1)).toEqual({ op: '/n_set', nodeId: 1004, params: RELEASE })
   })
 
   it('a new scsynth generation starts with every pedal up (#33 review, M1)', () => {
@@ -2030,6 +2120,26 @@ describe('EngineRack: the arp (#56)', () => {
     expect(rack.snapshot().voices.map((v) => v.state)).toEqual(['sustained'])
     rack.sustain(false, 'midi')
     expect(rack.snapshot().voices.map((v) => v.state)).toEqual(['released'])
+  })
+
+  it('a key pressed under the soft pedal steps the arp softer for as long as it is held (#169)', () => {
+    const { rack, port, time } = arpRack()
+    const ampsOf = () =>
+      port.bundles.flatMap((b) =>
+        b.messages.filter((m) => m.address === '/s_new').map((m) => argOf(m, 'amp')),
+      )
+    rack.soft(true, 'kbd')
+    rack.noteOn(60, 100, 'kbd')
+    // The pedal up before the steps: the key went in soft, so its steps stay soft.
+    rack.soft(false, 'kbd')
+    rack.noteOn(64, 100, 'kbd')
+    time.advanceTo(START + LEAD + 3 * STEP)
+    expect(ampsOf()).toEqual([
+      velocityToAmp(60),
+      velocityToAmp(100),
+      velocityToAmp(60),
+      velocityToAmp(100),
+    ])
   })
 
   it("releaseSource removes that source's keys from the set; a latched set survives it", () => {

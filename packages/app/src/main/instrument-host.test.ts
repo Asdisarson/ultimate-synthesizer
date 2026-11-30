@@ -631,6 +631,67 @@ describe('InstrumentHost engine store', () => {
     }
   })
 
+  it("a soft pedal through the host's engine command plays the next MIDI note softer (#169)", async () => {
+    const boot = controlledBoot()
+    const host = new InstrumentHost({ createSession: boot.createSession })
+    const booted = host.boot()
+    await boot.attached
+    boot.succeed()
+    await booted
+    const ampOf = (index: number) =>
+      (voiceSpawns(boot.session)[index]?.[4] as Record<string, number> | undefined)?.amp
+    await host.engine({ op: 'noteOn', note: 60, velocity: 60, source: 'midi:1' }, 'ui')
+    await host.engine({ op: 'soft', on: true, source: 'midi' }, 'ui')
+    await host.engine({ op: 'noteOn', note: 62, velocity: 100, source: 'midi:1' }, 'ui')
+    await host.engine({ op: 'soft', on: false, source: 'midi' }, 'ui')
+    await host.engine({ op: 'noteOn', note: 64, velocity: 100, source: 'midi:1' }, 'ui')
+    // At the default depth 0.6, 100 plays as 60 did; pedal up, as 100 again.
+    expect(ampOf(1)).toBe(ampOf(0))
+    expect(ampOf(2)).toBeGreaterThan(ampOf(1) ?? 1)
+    await host.dispose()
+  })
+
+  it('says once in the post log that it dropped the mappings on the sostenuto and soft pedals (#169)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'usyn-host-pedals-'))
+    try {
+      const target = { kind: 'macro', index: 0 }
+      await writeFile(
+        join(dir, 'state.json'),
+        JSON.stringify({
+          version: 1,
+          mix: {
+            midi: [
+              { channel: 1, controller: 66, target },
+              { channel: 1, controller: 67, target: { kind: 'macro', index: 1 } },
+            ],
+          },
+        }),
+        'utf8',
+      )
+      const opts = { debounceMs: 60_000, onError: () => {} }
+      const host = new InstrumentHost({
+        createSession: hangingBoot().createSession,
+        store: await EngineStore.open(dir, opts),
+      })
+      const lines = host.postLog(100).filter((line) => line.includes('CC66'))
+      expect(lines).toEqual([
+        '[usyn] dropped 2 MIDI mappings on CC66/CC67: they are the sostenuto and soft pedals now, which can’t be learned',
+      ])
+      expect(host.snapshot(0).engine.midiLearn.mappings).toEqual([])
+      await host.dispose()
+
+      // A store that held none says nothing.
+      const quiet = new InstrumentHost({
+        createSession: hangingBoot().createSession,
+        store: await EngineStore.open(dir, opts),
+      })
+      expect(quiet.postLog(100).some((line) => line.includes('CC66'))).toBe(false)
+      await quiet.dispose()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('flushes the store even when stopping SC fails, so a quit never loses the last edits', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'usyn-host-store-'))
     try {

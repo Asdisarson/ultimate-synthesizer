@@ -153,7 +153,8 @@
  *                  loads SC's bundled a11wlk01.wav, from a copy in the
  *                  instance's audio dir, into a buffer of its own); window.open is
  *                  denied and navigation away is cancelled; the renderer is
- *                  crashed holding a key, the pedal and a bend — main releases
+ *                  crashed holding a key, the pedal and a bend (a MIDI wheel
+ *                  moved and back at centre, then the typed 2 key, #163) — main releases
  *                  them and reloads the window, which comes back Ready and
  *                  follows main again (a WS select, meter frames: #33), and
  *                  main's "page is back" line says it sent the dead frame
@@ -219,6 +220,7 @@ import { driveEnvelope } from './app-smoke-envelope.mjs'
 import { driveKnob } from './app-smoke-knob.mjs'
 import { driveMcpLive, driveMcpOff } from './app-smoke-mcp.mjs'
 import {
+  centreMidiBendForCrash,
   driveMidiLive,
   driveMidiPermissions,
   holdPedalForCrash,
@@ -1684,6 +1686,16 @@ async function driveRendererCrash(instance) {
     const frames = () => client.eventsOf('voices')
     // A MIDI input holds the pedal down and the bend off-centre: main must reset both (#29).
     const pedalHeld = await holdPedalForCrash(app, client)
+    // Then the MIDI wheel back at centre and the typed bend key 2 held (#163): the only
+    // off-centre bend at the crash is typing's, so the reset shows main tracked it.
+    const midiCentred = await centreMidiBendForCrash(app, client)
+    await app.key('Digit2', 'down')
+    const typedBend =
+      midiCentred &&
+      (await until(
+        async () => (await client.request('engine', { op: 'list' })).result?.state?.bend === 1,
+        CALL_TIMEOUT_MS,
+      ))
     await app.key('KeyJ', 'down')
     const held = await until(
       () => frames().some((frame) => typingVoices(frame).includes('subtractive:71:held')),
@@ -1702,9 +1714,9 @@ async function driveRendererCrash(instance) {
     )
     const pedal = await pedalResetAfterCrash(client)
     driveCheck(
-      'auto-boot: the renderer crashes with a MIDI pedal down and the bend off-centre — main lifts the pedal and centres the bend (render-process-gone, #29)',
-      pedalHeld && crashed && pedal.reset,
-      JSON.stringify({ pedalHeld, crashed, ...pedal }),
+      'auto-boot: the renderer crashes with a MIDI pedal down and the bend off-centre by the typed 2 key alone (the MIDI wheel moved and back at centre) — main lifts the pedal and centres the bend (render-process-gone, #29, #163)',
+      pedalHeld && typedBend && crashed && pedal.reset,
+      JSON.stringify({ pedalHeld, typedBend, crashed, ...pedal }),
     )
 
     // The window comes back (#33): main reloads it, and the new page mirrors

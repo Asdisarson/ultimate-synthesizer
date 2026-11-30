@@ -43,6 +43,8 @@ const US_LABELS: ReadonlyMap<string, string> = new Map([
   ...TYPING_KEYS.map(({ code, label }): [string, string] => [code, label]),
   ['KeyZ', 'Z'],
   ['KeyX', 'X'],
+  ['KeyC', 'C'],
+  ['KeyV', 'V'],
 ])
 
 /**

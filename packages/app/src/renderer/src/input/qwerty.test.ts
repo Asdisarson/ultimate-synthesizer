@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { octaveStep, qwertyNote, stepOctave, TYPING_KEYS } from './qwerty.js'
+import {
+  bendKeyValue,
+  modKeyValue,
+  octaveStep,
+  qwertyNote,
+  stepOctave,
+  stepVelocity,
+  TYPING_KEYS,
+  velocityStep,
+} from './qwerty.js'
 
 describe('qwertyNote', () => {
   // Hand-derived: C4 = 60, so octave 4 puts A on 60; the row climbs a semitone per key.
@@ -67,5 +76,47 @@ describe('octaveStep / stepOctave', () => {
 describe('TYPING_KEYS', () => {
   it('labels each key by the letter printed on a US keyboard, in semitone order', () => {
     expect(TYPING_KEYS.map((key) => key.label).join('')).toBe('AWSEDFTGYHUJKOLP;')
+  })
+})
+
+describe('velocityStep / stepVelocity (#163)', () => {
+  it('C steps the velocity down, V up; every other key leaves it', () => {
+    expect(velocityStep('KeyC')).toBe(-1)
+    expect(velocityStep('KeyV')).toBe(1)
+    expect(velocityStep('KeyZ')).toBe(0)
+    expect(velocityStep('KeyB')).toBe(0)
+  })
+
+  it('walks the ladder 20 40 60 80 100 127 and stops at either end', () => {
+    expect(stepVelocity(100, -1)).toBe(80)
+    expect(stepVelocity(100, 1)).toBe(127)
+    expect(stepVelocity(20, -1)).toBe(20)
+    expect(stepVelocity(127, 1)).toBe(127)
+    expect(stepVelocity(40, 1)).toBe(60)
+  })
+
+  it('a velocity off the ladder steps to the next rung that way', () => {
+    expect(stepVelocity(90, 1)).toBe(100)
+    expect(stepVelocity(90, -1)).toBe(80)
+    expect(stepVelocity(5, -1)).toBe(20)
+    expect(stepVelocity(127.5, 1)).toBe(127)
+  })
+})
+
+describe('bendKeyValue / modKeyValue (#163, Logic’s layout)', () => {
+  it('1 bends fully down, 2 fully up; no other key bends', () => {
+    expect(bendKeyValue('Digit1')).toBe(-1)
+    expect(bendKeyValue('Digit2')).toBe(1)
+    expect(bendKeyValue('Digit3')).toBeNull()
+    expect(bendKeyValue('Numpad1')).toBeNull()
+  })
+
+  it('3 to 8 set the mod wheel in six even steps; no other key does', () => {
+    expect(['Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8'].map(modKeyValue)).toEqual([
+      0, 0.2, 0.4, 0.6, 0.8, 1,
+    ])
+    expect(modKeyValue('Digit2')).toBeNull()
+    expect(modKeyValue('Digit9')).toBeNull()
+    expect(modKeyValue('Digit0')).toBeNull()
   })
 })

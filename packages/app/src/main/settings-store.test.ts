@@ -27,6 +27,7 @@ describe('SettingsStore', () => {
       autoBoot: true,
       midiInput: null,
       qwertyOctave: 4,
+      typingVelocity: 100,
       audioOutput: null,
       rollLocks: {},
     })
@@ -46,6 +47,7 @@ describe('SettingsStore', () => {
       autoBoot: false,
       midiInput: 'IAC Bus 1',
       qwertyOctave: 2,
+      typingVelocity: 100,
       audioOutput: null,
       rollLocks: {},
     })
@@ -85,6 +87,7 @@ describe('SettingsStore', () => {
       autoBoot: false,
       midiInput: null,
       qwertyOctave: 4,
+      typingVelocity: 100,
       audioOutput: null,
       rollLocks: {},
     })
@@ -120,6 +123,7 @@ describe('SettingsStore', () => {
       autoBoot: false,
       midiInput: null,
       qwertyOctave: 3,
+      typingVelocity: 100,
       audioOutput: null,
       rollLocks: {},
     })
@@ -166,6 +170,7 @@ describe('SettingsStore', () => {
       autoBoot: true,
       midiInput: null,
       qwertyOctave: 4,
+      typingVelocity: 100,
       audioOutput: null,
       rollLocks: {},
     })
@@ -247,6 +252,7 @@ describe('autoBootEnabled', () => {
     autoBoot: true,
     midiInput: null,
     qwertyOctave: 4,
+    typingVelocity: 100,
     audioOutput: null,
     rollLocks: {},
   } as const
@@ -291,4 +297,39 @@ describe('rollLocks (#142)', () => {
     expect(() => store.update({ rollLocks: { organ: ['tone'] } })).toThrow()
     expect(store.get().rollLocks).toEqual({ fm: ['amp'] })
   })
+})
+
+describe('typingVelocity (#163)', () => {
+  it('an older file plays at 100; a patch moves it and is kept across a reopen', async () => {
+    await writeFile(path, JSON.stringify({ version: 1, autoBoot: false }))
+    const store = await SettingsStore.open(path)
+    expect(store.get().typingVelocity).toBe(100)
+    expect(store.update({ typingVelocity: 40 }).typingVelocity).toBe(40)
+    await store.flush()
+    expect((await SettingsStore.open(path)).get().typingVelocity).toBe(40)
+  })
+
+  it.each([
+    ['off the ladder', 90],
+    ['above MIDI', 200],
+    ['not a number', 'loud'],
+    ['null', null],
+  ])('reads a velocity %s as 100, never setting the file aside for it', async (_name, value) => {
+    await writeFile(
+      path,
+      JSON.stringify({ version: 1, autoBoot: false, qwertyOctave: 2, typingVelocity: value }),
+    )
+    const store = await SettingsStore.open(path)
+    expect(store.get()).toMatchObject({ autoBoot: false, qwertyOctave: 2, typingVelocity: 100 })
+    expect(store.loadOutcome).not.toMatchObject({ status: 'quarantined' })
+  })
+
+  it.each([[90], [0], [128], [100.5], ['100']])(
+    'a patch takes only a rung of the ladder (refuses %s)',
+    async (value) => {
+      const store = await SettingsStore.open(path)
+      expect(() => store.update({ typingVelocity: value })).toThrow()
+      expect(store.get().typingVelocity).toBe(100)
+    },
+  )
 })

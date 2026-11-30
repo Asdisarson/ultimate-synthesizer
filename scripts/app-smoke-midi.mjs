@@ -17,9 +17,12 @@
  *                 Enter in its field (main says fixed 90); with the Code
  *                 drawer open, Escape in the field leaves it open; back to
  *                 the starting setting (Linear)
+ *     soft depth  Settings' Soft pedal pick (#169): 40% by a real pick (main
+ *                 says 0.4, the select lets go of focus), then back to 60%
  *
  *   driveMidiLive(app, client)   auto-boot, SC up (master at −90 dB):
- *     fake MIDI, notes, pedal, wheels, CC123, unplug mid-note (with the
+ *     fake MIDI, notes, pedal, wheels (a MIDI wheel moved after the typed
+ *     bend and mod keys takes over, #163), CC123, unplug mid-note (with the
  *     pedal down, typing must still release), blur, choosing one input,
  *     the LED re-rendering nothing. MIDI learn (#93): a real
  *     right-click on the Cutoff knob opens its menu; Learn MIDI
@@ -28,6 +31,9 @@
  *     it once it crosses the knob (pickup), and the badge shows
  *     the controller; Unlearn frees it; Escape stops a knob
  *     waiting. A WS client's velocityCurve request is refused (#168).
+ *     Sostenuto (CC66, #169): only the note held as it goes down rings
+ *     past its key-up (outlined); the soft pedal (CC67) plays a note and
+ *     lets it go as usual; neither ever binds a knob waiting to learn.
  *     Leaves one fake input plugged
  *     (`smoke-keys`), every note released and the pedal up.
  *
@@ -36,6 +42,7 @@
  * Each drive* returns one { label, ok, detail } per check.
  */
 import { fromNorm, getEngine } from '@usyn/sc-core/engines'
+import { openSettings } from './app-smoke-audio.mjs'
 import { centerOf, click, KNOB, pickWithMouse, until, waitFor } from './app-smoke-panel.mjs'
 
 const TIMEOUT_MS = 10_000
@@ -154,6 +161,46 @@ export async function driveMidiPermissions(app) {
     JSON.stringify(probe),
   )
   for (const entry of await driveVelocityCurveOff(app)) checks.push(entry)
+  for (const entry of await driveSoftDepthOff(app)) checks.push(entry)
+  return checks
+}
+
+const SOFT_DEPTH_SELECT = `document.querySelector('#settings-popover .soft-depth-select')`
+
+/**
+ * Drive phase, SC off: the soft pedal's depth in Settings (#169), by a real
+ * pick. Leaves main's depth as it found it (60%) and Settings closed.
+ */
+async function driveSoftDepthOff(app) {
+  const checks = []
+  const check = (label, ok, detail) =>
+    checks.push({ label: `drive: soft pedal depth: ${label}`, ok: Boolean(ok), detail })
+  const depthIs = async (depth) => {
+    let last = null
+    const ok = await until(async () => {
+      last = await mainCurve(app)
+      return last?.softDepth === depth
+    })
+    return { ok, last }
+  }
+  const opened = await openSettings(app)
+  const shown = await waitFor(
+    app,
+    `${SOFT_DEPTH_SELECT} && !${SOFT_DEPTH_SELECT}.disabled && ${SOFT_DEPTH_SELECT}.value`,
+  )
+  await pickWithMouse(app, SOFT_DEPTH_SELECT, '0.4')
+  const forty = await depthIs(0.4)
+  const letGo = await waitFor(app, `document.activeElement !== ${SOFT_DEPTH_SELECT}`)
+  const label = await app.eval(`${SOFT_DEPTH_SELECT}?.selectedOptions[0]?.textContent ?? null`)
+  await pickWithMouse(app, SOFT_DEPTH_SELECT, '0.6')
+  const back = await depthIs(0.6)
+  await app.key('Escape')
+  const closed = await waitFor(app, `document.getElementById('settings-popover') === null`)
+  check(
+    'Settings shows the Soft pedal pick at 60%; picking 40% sets main’s depth to 0.4 and lets go of focus; 60% puts it back',
+    opened && shown === '0.6' && forty.ok && letGo && label === '40%' && back.ok && closed,
+    JSON.stringify({ opened, shown, forty: forty.last, letGo, label, back: back.last, closed }),
+  )
   return checks
 }
 
@@ -387,6 +434,50 @@ export async function driveMidiLive(app, client) {
     }),
   )
 
+  // Sostenuto (CC66, #169): the note held as it goes down rings past its key-up, outlined
+  // like a sustained one; a note pressed after it releases at once; pedal-up ends the first.
+  await play(PRIMARY, 0x90, 65, 100)
+  await until(() => has(lastMidi(), 'subtractive:65:held'), TIMEOUT_MS)
+  await play(PRIMARY, 0xb0, 66, 127)
+  await play(PRIMARY, 0x90, 67, 100)
+  await until(() => has(lastMidi(), 'subtractive:67:held'), TIMEOUT_MS)
+  await play(PRIMARY, 0x80, 65, 0)
+  await play(PRIMARY, 0x80, 67, 0)
+  const sostenuto = {}
+  sostenuto.caught = await until(
+    () => has(lastMidi(), 'subtractive:65:sustained') && !has(lastMidi(), 'subtractive:67:held'),
+    TIMEOUT_MS,
+  )
+  sostenuto.laterReleased = !has(lastMidi(), 'subtractive:67:sustained')
+  sostenuto.outlined = await waitFor(app, `${STATE_OF(65)} === 'sustained'`, TIMEOUT_MS)
+  sostenuto.laterCleared = await waitFor(app, `${STATE_OF(67)} === null`, TIMEOUT_MS)
+  // It is no sustain pedal: main's sustain stays up.
+  sostenuto.sustainUp = (await rack())?.sustain === false
+  await play(PRIMARY, 0xb0, 66, 0)
+  sostenuto.released = await until(() => !has(lastMidi(), 'subtractive:65:sustained'), TIMEOUT_MS)
+  sostenuto.cleared = await waitFor(app, `${STATE_OF(65)} === null`, TIMEOUT_MS)
+  check(
+    'auto-boot: CC66 (sostenuto) holds only the note held as it went down — outlined on the strip, sustain still off in main — while the note pressed after it releases at once; CC66 < 64 ends the held one (#169)',
+    Object.values(sostenuto).every(Boolean),
+    JSON.stringify({ sostenuto, last: lastMidi() }),
+  )
+
+  // The soft pedal (CC67, #169): this proves only that a note under it plays and lets go as
+  // usual, and pedal-up leaves nothing held. Voice frames carry no velocity, so it can't see
+  // the level: the rack's and the host's unit tests prove the note is softer.
+  await play(PRIMARY, 0xb0, 67, 127)
+  await play(PRIMARY, 0x90, 69, 100)
+  const softHeld = await until(() => has(lastMidi(), 'subtractive:69:held'), TIMEOUT_MS)
+  await play(PRIMARY, 0x80, 69, 0)
+  const softEnded = await until(() => !has(lastMidi(), 'subtractive:69:held'), TIMEOUT_MS)
+  await play(PRIMARY, 0xb0, 67, 0)
+  const softCleared = await waitFor(app, `${STATE_OF(69)} === null`, TIMEOUT_MS)
+  check(
+    'auto-boot: a MIDI note played under CC67 (the soft pedal) is held and ends on its note-off, never sustained (#169)',
+    softHeld && softEnded && softCleared && !has(lastMidi(), 'subtractive:69:sustained'),
+    JSON.stringify({ softHeld, softEnded, softCleared, last: lastMidi() }),
+  )
+
   // Wheels: pitch bend (14-bit) → −1..1 and CC1 → 0..1 reach the rack; centred again.
   await play(PRIMARY, 0xe0, 0x7f, 0x7f)
   await play(PRIMARY, 0xb0, 1, 127)
@@ -404,6 +495,29 @@ export async function driveMidiLive(app, client) {
     'auto-boot: pitch bend full up reaches main as bend 1 and the mod wheel as mod 1; centred, both read 0 (#29)',
     wheels && centred,
     JSON.stringify({ wheels, centred, state: await rack() }),
+  )
+
+  // The typed bend and mod keys and a MIDI wheel share one value (#163): the last mover wins.
+  // Real key 2 held bends +1, the MIDI wheel moved then takes it to −1 with the key still down;
+  // key 8 sets mod 1 and the MIDI mod wheel moved after takes it to 0.
+  const wheelIs = (field, value) => until(async () => (await rack())?.[field] === value, TIMEOUT_MS)
+  await app.eval(`document.activeElement?.blur()`)
+  const takeover = {}
+  await app.key('Digit2', 'down')
+  takeover.keyBends = await wheelIs('bend', 1)
+  await play(PRIMARY, 0xe0, 0x00, 0x00)
+  takeover.midiTakesBend = await wheelIs('bend', -1)
+  await app.key('Digit2', 'up')
+  takeover.keyUpCentres = await wheelIs('bend', 0)
+  await app.key('Digit8', 'press')
+  takeover.keyMods = await wheelIs('mod', 1)
+  await play(PRIMARY, 0xb0, 1, 0)
+  takeover.midiTakesMod = await wheelIs('mod', 0)
+  await play(PRIMARY, 0xe0, 0x00, 0x40)
+  check(
+    'auto-boot: real key 2 bends +1 and a MIDI pitch wheel moved while it is held takes the bend to −1; key 8 sets mod 1 and the MIDI mod wheel moved after takes it to 0 — one shared value, the last mover wins (#163)',
+    Object.values(takeover).every(Boolean),
+    JSON.stringify({ takeover, state: await rack() }),
   )
 
   // CC123: this input's notes end; an MCP note playing beside them does not.
@@ -613,15 +727,19 @@ export async function driveMidiLive(app, client) {
   const typed = await until(() => (lastTyping() ?? []).length > 0)
   await app.key('KeyA', 'up')
   await until(() => (lastTyping() ?? []).length === 0)
-  // The pedal and the wheel do their own jobs; neither binds.
+  // The pedals and the wheel do their own jobs; none binds (CC66, CC67: #169).
   await play(PRIMARY, 0xb0, 64, 127)
   await play(PRIMARY, 0xb0, 1, 127)
+  await play(PRIMARY, 0xb0, 66, 127)
+  await play(PRIMARY, 0xb0, 67, 127)
   await play(PRIMARY, 0xb0, 64, 0)
   await play(PRIMARY, 0xb0, 1, 0)
+  await play(PRIMARY, 0xb0, 66, 0)
+  await play(PRIMARY, 0xb0, 67, 0)
   await sleep(100)
   const stillWaiting = await learnState()
   check(
-    'auto-boot: MIDI learn: a right-click on Cutoff opens its menu (Learn MIDI; the menu takes no focus); Learn arms the knob, typing still plays, and the pedal and the wheel bind nothing (#93)',
+    'auto-boot: MIDI learn: a right-click on Cutoff opens its menu (Learn MIDI; the menu takes no focus); Learn arms the knob, typing still plays, and the pedals (CC64, CC66, CC67, #169) and the wheel bind nothing (#93)',
     JSON.stringify(menuItems) === '["Learn MIDI"]' &&
       noFocus &&
       armed &&
@@ -726,6 +844,15 @@ export async function holdPedalForCrash(app, client) {
     const state = (await client.request('engine', { op: 'list' })).result?.state
     return state?.sustain === true && state.bend === -1
   }, TIMEOUT_MS)
+}
+
+/** The plugged input's wheel back at centre, in main too: a later off-centre bend is another input's. */
+export async function centreMidiBendForCrash(app, client) {
+  await app.eval(`window.__fakeMidi.send('${PRIMARY}', [0xe0, 0x00, 0x40])`)
+  return until(
+    async () => (await client.request('engine', { op: 'list' })).result?.state?.bend === 0,
+    TIMEOUT_MS,
+  )
 }
 
 /** After it: main lifted the pedal and centred the bend the dead renderer left (#29). */

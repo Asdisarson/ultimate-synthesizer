@@ -12,9 +12,11 @@ import { handBackFocus, useDismissLayer } from './components/use-dismiss-layer.j
 import { useMusicalTyping } from './input/use-musical-typing.js'
 import { useWebMidi } from './input/use-web-midi.js'
 import {
+  flushMidiWheels,
   inputActions,
   midiSinks,
   readTypingOctave,
+  readTypingVelocity,
   showTypingHeld,
   useInput,
   useInstrument,
@@ -68,7 +70,14 @@ export function App() {
 
   // One typing octave for the keys, the strip's labels and −/+, and settings.json.
   // The held notes go to their own store: the strip reads it, App never re-renders for it.
-  useMusicalTyping(readTypingOctave, inputActions.setOctave, showTypingHeld)
+  useMusicalTyping(
+    readTypingOctave,
+    inputActions.setOctave,
+    showTypingHeld,
+    readTypingVelocity,
+    inputActions.setVelocity,
+    flushMidiWheels,
+  )
   // A MIDI controller plays the same engine (#29); its state lives in the MIDI stores.
   useWebMidi(midiSinks)
 

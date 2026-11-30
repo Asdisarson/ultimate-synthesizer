@@ -13,13 +13,28 @@
  * Option+Tab and Option+Shift+Tab move focus instead, in Tab's old order. The
  * same releases lift the pedal: the rack's `releaseSource` lifts the source's
  * pedal with its notes, and Tab's keyup is honoured like any key's.
+ *
+ * Logic's layout (#163), outside a text field and with no Shift down (Shift+1–8
+ * are the chord pads): C / V step the typing velocity, 1 / 2 held bend fully down
+ * and up with a spring return, 3 to 8 set the mod wheel. Bend and mod are the
+ * rack's one wheel value a MIDI wheel also moves: the last mover wins. The same
+ * releases centre a bend these keys put on; the mod wheel stays where it is.
  */
 import type { EngineCommandInput } from '@usyn/sc-core/engines'
 import { useEffect, useLayoutEffect, useRef } from 'react'
+import { TYPING_VELOCITY_DEFAULT } from '../../../shared/ipc-contract.js'
 import { moveFocus } from '../lib/focus-order.js'
 import { usyn } from '../usyn-client.js'
 import { HeldNotes } from './held-notes.js'
-import { octaveStep, QWERTY_VELOCITY, qwertyNote, stepOctave } from './qwerty.js'
+import {
+  bendKeyValue,
+  modKeyValue,
+  octaveStep,
+  qwertyNote,
+  stepOctave,
+  stepVelocity,
+  velocityStep,
+} from './qwerty.js'
 
 /** The voice manager's owner for every musical-typing note. */
 export const TYPING_SOURCE = 'typing'
@@ -84,7 +99,7 @@ export function isTypingZone(target: unknown): boolean {
  * Space, with no ⌘/Ctrl down. Chromium's select jumps to the first option
  * starting with it and fires `change` — on the preset select that is a real
  * preset load (or Init) that replaces the patch, from a key that plays no note
- * (I, B, C, M, Q, R, V, N, digits…). So musical typing swallows those while a
+ * (I, B, M, Q, R, N, 9, 0, Shift+C…). So musical typing swallows those while a
  * select has focus. What a keyboard user needs to drive a select they tabbed
  * to stays theirs: arrows, Home/End, Enter, Space and Escape (Space is the
  * only one-character `key` among them, and it is excluded; Tab is the pedal
@@ -111,6 +126,15 @@ export interface MusicalTypingOptions {
   readonly getOctave: () => number
   /** Z / X moved the octave (already clamped). */
   readonly setOctave: (octave: number) => void
+  /** The velocity typed notes play at now (#163); without it, the ladder's default. */
+  readonly getVelocity?: () => number
+  /** C / V moved the velocity (already a rung of the ladder). Without it the keys change nothing. */
+  readonly setVelocity?: (velocity: number) => void
+  /**
+   * Called before each bend or mod these keys send: MIDI's wheel values wait for the next frame,
+   * so it sends them first — or an older MIDI move would land after the key's and win.
+   */
+  readonly beforeWheel?: () => void
   /** Whether the page is hidden now (`document.visibilityState === 'hidden'`). */
   readonly isHidden: () => boolean
   /**
@@ -151,6 +175,10 @@ export function attachMusicalTyping(target: EventTarget, opts: MusicalTypingOpti
   let pedalDown = false
   // Whether the Tab press now down began as Option+Tab: all of it is a focus move, Option let go or not.
   let optionTabPress = false
+  const velocityNow = () => opts.getVelocity?.() ?? TYPING_VELOCITY_DEFAULT
+  // The bend keys down, in press order: the last one bends. Empty means typing holds no bend,
+  // so a stray keyup or a release never moves a wheel a MIDI controller has taken since.
+  let bendKeys: string[] = []
 
   // Where Option+Tab goes on from when focus is on no control (focus dropped to the page): the
   // element that last took or lost focus (taking counts too: focus can drop to the page with no
@@ -169,6 +197,11 @@ export function attachMusicalTyping(target: EventTarget, opts: MusicalTypingOpti
     pointerPressed = false
   }
 
+  const sendWheel = (cmd: { op: 'bend' | 'mod'; value: number }) => {
+    opts.beforeWheel?.()
+    opts.send(cmd)
+  }
+
   // One command for every held note, even ones this tracker lost track of; it lifts the pedal too.
   const releaseAll = () => {
     held.clear()
@@ -176,7 +209,48 @@ export function attachMusicalTyping(target: EventTarget, opts: MusicalTypingOpti
     optionTabPress = false
     pointerPressed = false
     opts.send({ op: 'releaseSource', source: TYPING_SOURCE })
+    if (bendKeys.length > 0) {
+      bendKeys = []
+      sendWheel({ op: 'bend', value: 0 })
+    }
     reportHeld()
+  }
+
+  /**
+   * C / V, 1 to 8 (no Shift): handled here, true. False for any other key, so it goes on
+   * to the note keys. A repeat is kept from the page but does nothing.
+   */
+  const onControlKey = (event: Event, key: KeyFields): boolean => {
+    if (key.shiftKey) return false
+    const step = velocityStep(key.code)
+    const bendTo = bendKeyValue(key.code)
+    const modTo = modKeyValue(key.code)
+    if (step === 0 && bendTo === null && modTo === null) return false
+    event.preventDefault()
+    if (key.repeat) return true
+    if (step !== 0) {
+      const velocity = stepVelocity(velocityNow(), step)
+      if (velocity !== velocityNow()) opts.setVelocity?.(velocity)
+    } else if (bendTo !== null) {
+      // A fresh press of a key still listed lost its keyup: it is the last pressed now.
+      bendKeys = bendKeys.filter((code) => code !== key.code)
+      bendKeys.push(key.code)
+      sendWheel({ op: 'bend', value: bendTo })
+    } else if (modTo !== null) {
+      sendWheel({ op: 'mod', value: modTo })
+    }
+    return true
+  }
+
+  /** A bend key let go: back to the one still held, else centre — unless another key was bending. */
+  const onBendKeyUp = (code: string) => {
+    const at = bendKeys.indexOf(code)
+    if (at === -1) return
+    const wasBending = at === bendKeys.length - 1
+    bendKeys.splice(at, 1)
+    if (!wasBending) return
+    const still = bendKeys.at(-1)
+    sendWheel({ op: 'bend', value: still === undefined ? 0 : (bendKeyValue(still) ?? 0) })
   }
 
   /** Tab down: Option+Tab moves focus, plain (or Shift) Tab outside a text field is the pedal. */
@@ -228,7 +302,13 @@ export function attachMusicalTyping(target: EventTarget, opts: MusicalTypingOpti
       if (selectTypeAhead) event.preventDefault()
       return
     }
+    // A key held while focus moved into a text field repeats there: kept out, it is still playing.
+    if (key.repeat && (bendKeys.includes(key.code) || held.has(key.code))) {
+      event.preventDefault()
+      return
+    }
     if (isTypingZone(event.target)) return
+    if (onControlKey(event, key)) return
     const step = octaveStep(key.code)
     const note = qwertyNote(key.code, opts.getOctave())
     if (step === 0 && note === null) {
@@ -247,7 +327,7 @@ export function attachMusicalTyping(target: EventTarget, opts: MusicalTypingOpti
     for (const stale of held.press(key.code, note)) {
       opts.send({ op: 'noteOff', note: stale, source: TYPING_SOURCE })
     }
-    opts.send({ op: 'noteOn', note, velocity: QWERTY_VELOCITY, source: TYPING_SOURCE })
+    opts.send({ op: 'noteOn', note, velocity: velocityNow(), source: TYPING_SOURCE })
     reportHeld()
   }
 
@@ -259,6 +339,7 @@ export function attachMusicalTyping(target: EventTarget, opts: MusicalTypingOpti
       pedalDown = false
       opts.send({ op: 'sustain', on: false, source: TYPING_SOURCE })
     }
+    onBendKeyUp(code)
     const note = held.release(code)
     if (note !== null) opts.send({ op: 'noteOff', note, source: TYPING_SOURCE })
     reportHeld()
@@ -306,15 +387,20 @@ function sendToMain(cmd: EngineCommandInput): void {
  * octave, and a change the store refuses (settings not loaded yet) plays on in
  * the octave it kept. Z / X call `onOctave`; each change to the held notes
  * calls `onHeld` (the notes the keyboard strip lights before main reports a voice).
+ * `getVelocity` and `onVelocity` do the same for C / V's velocity (#163), and
+ * `beforeWheel` sends MIDI's waiting wheel values before a bend or mod key's.
  */
 export function useMusicalTyping(
   getOctave: () => number,
   onOctave: (octave: number) => void,
   onHeld: (notes: readonly number[]) => void,
+  getVelocity: () => number,
+  onVelocity: (velocity: number) => void,
+  beforeWheel: () => void,
 ): void {
-  const latest = useRef({ getOctave, onOctave, onHeld })
+  const latest = useRef({ getOctave, onOctave, onHeld, getVelocity, onVelocity, beforeWheel })
   useLayoutEffect(() => {
-    latest.current = { getOctave, onOctave, onHeld }
+    latest.current = { getOctave, onOctave, onHeld, getVelocity, onVelocity, beforeWheel }
   })
   useEffect(
     () =>
@@ -322,6 +408,9 @@ export function useMusicalTyping(
         send: sendToMain,
         getOctave: () => latest.current.getOctave(),
         setOctave: (next) => latest.current.onOctave(next),
+        getVelocity: () => latest.current.getVelocity(),
+        setVelocity: (next) => latest.current.onVelocity(next),
+        beforeWheel: () => latest.current.beforeWheel(),
         isHidden: () => document.visibilityState === 'hidden',
         onHeld: (notes) => latest.current.onHeld(notes),
         moveFocus: (backward, from) => {

@@ -71,6 +71,9 @@ const ENGINE_OP_ROLES = {
   noteOff: 'refused',
   releaseSource: 'refused',
   sustain: 'refused',
+  // The other two pedals (#169), as the sustain pedal.
+  sostenuto: 'refused',
+  soft: 'refused',
   allNotesOff: 'refused',
   playNotes: 'refused',
   // A playing gesture; the mod wheel is allowed (#103).

@@ -98,6 +98,8 @@ describe('surface policy: engine commands', () => {
       { op: 'noteOff', note: 60, source: 'x' },
       { op: 'releaseSource', source: 'x' },
       { op: 'sustain', on: true },
+      { op: 'sostenuto', on: true },
+      { op: 'soft', on: true, source: 'x' },
       { op: 'allNotesOff' },
       { op: 'playNotes', notes: [{ note: 60, start: 0, duration: 0.1 }] },
       { op: 'bend', value: 0.2 },

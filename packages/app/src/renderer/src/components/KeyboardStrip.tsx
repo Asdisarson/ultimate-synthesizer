@@ -2,7 +2,8 @@
  * The display-only keyboard strip (D3, #28): five octaves, lit notes from
  * every source (held ones filled, sustained ones outlined), the computer key
  * that plays each note in musical typing — labelled as the user's keyboard
- * layout types it — a bar over the typing range, the typing octave, edge
+ * layout types it — a bar over the typing range, the typing octave and
+ * velocity (#163, side by side so the strip keeps its height), edge
  * arrows for lit notes past either end, and the MIDI input. With the active
  * engine's scale set (48.8), out-of-scale keys are shaded and the root is
  * marked in every octave; under chromatic it looks as it does without one.
@@ -22,7 +23,14 @@ import {
   typingLabels,
 } from '../lib/keyboard.js'
 import { noteName } from '../lib/param-display.js'
-import { layoutStore, midiHeldStore, typingHeldStore, useInstrument } from '../state/app-stores.js'
+import {
+  layoutStore,
+  midiHeldStore,
+  typingHeldStore,
+  useInput,
+  useInstrument,
+} from '../state/app-stores.js'
+import { selectTypingVelocity } from '../state/input.js'
 import { type InstrumentState, keyboardNotesSelector, selectPerform } from '../state/instrument.js'
 import { useStore } from '../state/store.js'
 import { MidiIndicator } from './MidiIndicator.js'
@@ -60,6 +68,7 @@ export function KeyboardStrip({
   const midiHeld = useStore(midiHeldStore, itself)
   const layout = useStore(layoutStore, itself)
   const scale = useInstrument(selectScale)
+  const velocity = useInput(selectTypingVelocity)
   const marks = useMemo(
     () => new Map(KEYS.map((key) => [key.midi, scaleKeyMark(key.midi, scale)])),
     [scale],
@@ -81,33 +90,44 @@ export function KeyboardStrip({
 
   return (
     <section className="keyboard-strip" aria-label="Keyboard">
-      <div className="kb-side">
-        <span className="kb-caption">Octave</span>
-        <div className="stepper">
-          <button
-            type="button"
-            className="stepper-button"
-            aria-label={`Octave down (${downKey})`}
-            disabled={octave <= QWERTY_OCTAVE_MIN}
-            onClick={() => onOctave(octave - 1)}
-          >
-            −
-          </button>
+      <div className="kb-start">
+        <div className="kb-side">
+          <span className="kb-caption">Octave</span>
+          <div className="stepper">
+            <button
+              type="button"
+              className="stepper-button"
+              aria-label={`Octave down (${downKey})`}
+              disabled={octave <= QWERTY_OCTAVE_MIN}
+              onClick={() => onOctave(octave - 1)}
+            >
+              −
+            </button>
+            <span
+              className="stepper-value"
+              title={`The ${keyLabel('KeyA', layout)} key plays this note`}
+            >
+              {noteName(typingLow)}
+            </span>
+            <button
+              type="button"
+              className="stepper-button"
+              aria-label={`Octave up (${upKey})`}
+              disabled={octave >= QWERTY_OCTAVE_MAX}
+              onClick={() => onOctave(octave + 1)}
+            >
+              +
+            </button>
+          </div>
+        </div>
+        <div className="kb-side">
+          <span className="kb-caption">Velocity</span>
           <span
-            className="stepper-value"
-            title={`The ${keyLabel('KeyA', layout)} key plays this note`}
+            className="kb-readout kb-velocity"
+            title={`Typed notes play at this velocity: ${keyLabel('KeyC', layout)} down, ${keyLabel('KeyV', layout)} up`}
           >
-            {noteName(typingLow)}
+            {velocity}
           </span>
-          <button
-            type="button"
-            className="stepper-button"
-            aria-label={`Octave up (${upKey})`}
-            disabled={octave >= QWERTY_OCTAVE_MAX}
-            onClick={() => onOctave(octave + 1)}
-          >
-            +
-          </button>
         </div>
       </div>
 

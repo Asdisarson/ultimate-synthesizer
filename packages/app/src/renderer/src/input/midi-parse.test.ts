@@ -24,6 +24,13 @@ describe('parseMidi', () => {
     ['CC64 64 = pedal down', [0xb0, 64, 64], { type: 'sustain', channel: 1, on: true }],
     ['CC64 63 = pedal up', [0xb0, 64, 63], { type: 'sustain', channel: 1, on: false }],
     ['CC64 0 = pedal up, channel 4', [0xb3, 64, 0], { type: 'sustain', channel: 4, on: false }],
+    // CC66 sostenuto and CC67 soft (#169): pedals like CC64, never a learnable cc.
+    ['CC66 64 = sostenuto down', [0xb0, 66, 64], { type: 'sostenuto', channel: 1, on: true }],
+    ['CC66 63 = sostenuto up', [0xb2, 66, 63], { type: 'sostenuto', channel: 3, on: false }],
+    ['CC67 127 = soft down', [0xb0, 67, 127], { type: 'soft', channel: 1, on: true }],
+    ['CC67 0 = soft up', [0xb0, 67, 0], { type: 'soft', channel: 1, on: false }],
+    ['CC65 is still a knob', [0xb0, 65, 10], { type: 'cc', channel: 1, controller: 65, value: 10 }],
+    ['CC68 is still a knob', [0xb0, 68, 10], { type: 'cc', channel: 1, controller: 68, value: 10 }],
     // CC1 mod wheel → 0..1.
     ['CC1 0', [0xb0, 1, 0], { type: 'mod', channel: 1, value: 0 }],
     ['CC1 127', [0xb0, 1, 127], { type: 'mod', channel: 1, value: 1 }],

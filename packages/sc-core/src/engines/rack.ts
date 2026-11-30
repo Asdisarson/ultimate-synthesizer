@@ -97,6 +97,7 @@ import {
   stripPatchSchema,
 } from './mix/strip.js'
 import {
+  applySoftPedal,
   applyVelocityCurve,
   DEFAULT_VELOCITY_CURVE,
   isMidiNoteSource,
@@ -894,6 +895,12 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       case 'sustain':
         this.sustain(cmd.on, cmd.source)
         break
+      case 'sostenuto':
+        this.sostenuto(cmd.on, cmd.source)
+        break
+      case 'soft':
+        this.soft(cmd.on, cmd.source)
+        break
       case 'bend':
         this.bend(cmd.value)
         break
@@ -1555,10 +1562,13 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#stateEvents.request()
   }
 
-  /** Pick the curve (and the fixed curve's velocity, kept when left out); a bad patch throws and changes nothing. */
+  /**
+   * Pick the curve, the fixed curve's velocity or the soft pedal's depth (#169),
+   * each kept when left out; a bad patch throws and changes nothing.
+   */
   setVelocityCurve(patch: VelocityCurvePatch): VelocityCurveSetting {
-    const { curve, fixed } = velocityCurvePatchSchema.parse(patch)
-    this.#velocityCurve = { curve, fixed: fixed ?? this.#velocityCurve.fixed }
+    const parsed = velocityCurvePatchSchema.parse(patch)
+    this.#velocityCurve = { ...this.#velocityCurve, ...parsed }
     this.#syncVelocityCurve()
     this.#stateEvents.request()
     return this.#velocityCurve
@@ -1826,6 +1836,16 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#stateEvents.request()
   }
 
+  /** `source`'s sostenuto (#169): holds the notes of its source sounding now, until it comes up. */
+  sostenuto(on: boolean, source?: string): void {
+    this.#apply(this.#router.sostenuto(on, source))
+  }
+
+  /** `source`'s soft pedal (#169): live notes of its source started while it is down play softer. */
+  soft(on: boolean, source?: string): void {
+    this.#router.soft(on, source)
+  }
+
   /**
    * A live note (D3): `source` pressed key `note` on the active engine. It
    * passes the note pipeline first — transpose, scale lock, then chord mode in
@@ -1837,9 +1857,13 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     assertNote(note, rawVelocity)
     // Only a MIDI input's touch is shaped (#168), here before the arp, so a held
     // key's steps replay the shaped velocity; phrases and scheduled notes skip it.
-    const velocity = isMidiNoteSource(source)
+    const shaped = isMidiNoteSource(source)
       ? applyVelocityCurve(rawVelocity, this.#velocityCurve)
       : rawVelocity
+    // The soft pedal after the curve (#169): of the note's own source, on the note as it starts.
+    const velocity = this.#router.softFor(source)
+      ? applySoftPedal(shaped, this.#velocityCurve.softDepth)
+      : shaped
     const engine = this.#active
     const performance = this.#store.performance(engine)
     const notes = liveNotes(note, this.#store.transpose, performance, {
@@ -2207,7 +2231,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         `[usyn] CmdPeriod: dropped ${dropped} unstarted voice${dropped === 1 ? '' : 's'}`,
       )
     }
-    if (!this.#router.sustained) return
+    // Sostenuto and soft too (#169): none may outlive the Panic.
+    if (!this.#router.pedalsDown) return
     this.#router.liftPedals()
     this.#stateEvents.request()
   }

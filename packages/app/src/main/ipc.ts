@@ -73,9 +73,9 @@ export interface IpcHost
 export interface RendererNotes {
   /**
    * Release every one of them, pedal or not — for when the renderer is gone and
-   * no keyup or note-off will ever arrive — then lift the sustain pedal and
-   * centre the pitch bend if the renderer (its MIDI input) left them so. Never
-   * rejects: a failed release is logged. The scope its display slot watched
+   * no keyup or note-off will ever arrive — then lift the sustain, sostenuto
+   * and soft pedals and centre the pitch bend if the renderer (its MIDI input)
+   * left them so. Never rejects: a failed release is logged. The scope its display slot watched
    * stops too: a gone page never sends the unwatch (a new page watches anew).
    * So does the MIDI clock it followed: lost, its last tempo held (#55).
    */
@@ -100,8 +100,12 @@ export function rendererBackLine(whileGone: { heldBack: number; sent: number }):
   return `[usyn] the window's page is back: ${whileGone.heldBack} events held back while its renderer was gone, ${whileGone.sent} sent to it`
 }
 
-/** The ops a dying renderer can leave behind: a note, the pedal, the pitch wheel. */
-const TRACKED_OPS = new Set(['noteOn', 'sustain', 'bend'])
+/** The ops a dying renderer can leave behind: a note, a pedal (#169: three), the pitch wheel. */
+const TRACKED_OPS = new Set(['noteOn', 'sustain', 'sostenuto', 'soft', 'bend'])
+
+/** The pedal ops, in the order a dead renderer's are lifted: the sustain pedal first, as before #169. */
+const PEDAL_OPS = ['sustain', 'sostenuto', 'soft'] as const
+type PedalOp = (typeof PEDAL_OPS)[number]
 
 /**
  * A valid command main must undo if the renderer dies — else null (an invalid
@@ -147,7 +151,11 @@ export function registerIpc(
   // The pedals the renderer (its MIDI input: `midi`) left down — undefined is
   // the default pedal — and whether it left the one pitch wheel off-centre, so
   // a dead renderer's are reset too (#29).
-  const rendererPedals = new Set<string | undefined>()
+  const rendererPedals: Record<PedalOp, Set<string | undefined>> = {
+    sustain: new Set(),
+    sostenuto: new Set(),
+    soft: new Set(),
+  }
   let rendererBent = false
 
   ipcMain.handle('sc:boot', () => host.boot())
@@ -188,9 +196,9 @@ export function registerIpc(
     // Recorded before the host runs it: a crash mid-command still releases the note.
     const tracked = trackedCommand(cmd)
     if (tracked?.op === 'noteOn') rendererSources.add(tracked.source)
-    else if (tracked?.op === 'sustain') {
-      if (tracked.on) rendererPedals.add(tracked.source)
-      else rendererPedals.delete(tracked.source)
+    else if (tracked?.op === 'sustain' || tracked?.op === 'sostenuto' || tracked?.op === 'soft') {
+      if (tracked.on) rendererPedals[tracked.op].add(tracked.source)
+      else rendererPedals[tracked.op].delete(tracked.source)
     } else if (tracked?.op === 'bend') rendererBent = tracked.value !== 0
     return host.engine(cmd, windowOrigin(origin))
   })
@@ -307,11 +315,13 @@ export function registerIpc(
       // After its notes: lifting the pedal then ends only what other sources left
       // sustained on it — a pedal left down would defer every later note-off.
       const resets: Promise<void>[] = []
-      for (const source of rendererPedals) {
-        resets.push(run({ op: 'sustain', on: false, ...(source && { source }) }, 'sustain pedal'))
+      for (const op of PEDAL_OPS) {
+        for (const source of rendererPedals[op]) {
+          resets.push(run({ op, on: false, ...(source && { source }) }, `${op} pedal`))
+        }
+        rendererPedals[op].clear()
       }
       if (rendererBent) resets.push(run({ op: 'bend', value: 0 }, 'pitch bend'))
-      rendererPedals.clear()
       rendererBent = false
       await Promise.all(resets)
     },

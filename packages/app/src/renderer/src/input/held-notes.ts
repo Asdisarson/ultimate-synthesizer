@@ -16,6 +16,11 @@ export class HeldNotes {
     return this.#noteByKey.size
   }
 
+  /** Whether `code` is down holding a note. */
+  has(code: string): boolean {
+    return this.#noteByKey.has(code)
+  }
+
   /** The notes held now, each once, in pitch order (what the keyboard strip lights). */
   notes(): number[] {
     return [...this.#holders.keys()].sort((a, b) => a - b)

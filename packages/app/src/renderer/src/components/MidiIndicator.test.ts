@@ -16,7 +16,7 @@ declare global {
 }
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
-const FIXED_80: VelocityCurveSetting = { curve: 'fixed', fixed: 80 }
+const FIXED_80: VelocityCurveSetting = { curve: 'fixed', fixed: 80, softDepth: 0.6 }
 
 let host: HTMLDivElement
 let root: Root
@@ -113,7 +113,7 @@ describe('VelocityCurvePick (#168)', () => {
     await act(async () => {
       field().blur()
     })
-    render({ curve: 'fixed', fixed: 90 })
+    render({ ...FIXED_80, fixed: 90 })
     expect(field().value).toBe('90')
   })
 })

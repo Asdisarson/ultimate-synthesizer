@@ -20,6 +20,7 @@ const SETTINGS: AppSettings = {
   autoBoot: false,
   midiInput: null,
   qwertyOctave: 4,
+  typingVelocity: 100,
   audioOutput: null,
   rollLocks: { fm: ['source'] },
 }

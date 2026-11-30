@@ -1097,13 +1097,17 @@ describe('the mix and each engine’s effects block are store-backed (#94)', () 
     const store = await openStore()
     const rack = makeRack({ store })
     rack.setVelocityCurve({ curve: 'fixed', fixed: 70 })
-    expect(store.mix().velocity).toEqual({ curve: 'fixed', fixed: 70 })
+    // The soft pedal's depth (#169) rides in the same part.
+    rack.setVelocityCurve({ softDepth: 0.3 })
+    const kept = { curve: 'fixed', fixed: 70, softDepth: 0.3 }
+    expect(store.mix().velocity).toEqual(kept)
     expect(() => rack.setVelocityCurve({ curve: 'fixed', fixed: 200 })).toThrow()
-    expect(store.mix().velocity).toEqual({ curve: 'fixed', fixed: 70 })
+    expect(() => rack.setVelocityCurve({ softDepth: 0 })).toThrow()
+    expect(store.mix().velocity).toEqual(kept)
     await store.flush()
 
     const again = makeRack({ store: await openStore() })
-    expect(again.snapshot().velocityCurve).toEqual({ curve: 'fixed', fixed: 70 })
+    expect(again.snapshot().velocityCurve).toEqual(kept)
   })
 
   it('a refused patch writes nothing', async () => {

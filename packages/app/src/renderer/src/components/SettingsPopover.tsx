@@ -1,6 +1,7 @@
 import { type Ref, type RefObject, useEffect, useId, useState } from 'react'
 import { outputOptions, pickedOutput, selectedOutputValue } from '../lib/audio-output.js'
-import { surface, useSurface } from '../state/app-stores.js'
+import { softDepthOptions } from '../lib/velocity-curve-view.js'
+import { surface, useInstrument, useSurface, velocityCurveActions } from '../state/app-stores.js'
 import { NO_IPADS, rememberedRows, selectRemembered } from '../state/surface-status.js'
 import type { AppSettings, AudioOutputList } from '../usyn-client.js'
 import { ChevronIcon } from './icons.js'
@@ -110,6 +111,7 @@ export function SettingsPopover({
           <ChevronIcon />
         </div>
       </div>
+      <SoftDepthSetting />
       <div className="setting-row setting-row-stacked">
         <div className="setting-text">
           <span className="setting-name">iPads</span>
@@ -147,6 +149,51 @@ export function SettingsPopover({
             ))}
           </ul>
         )}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * The soft pedal's depth (#169): main's, in the rack's velocity setting (the
+ * hardware setup's, beside the curve), sent through the window-only
+ * `velocityCurve` op.
+ */
+function SoftDepthSetting() {
+  const depth = useInstrument((state) => state.rack?.velocityCurve.softDepth)
+  const id = useId()
+  return (
+    <div className="setting-row setting-row-stacked">
+      <div className="setting-text">
+        <label className="setting-name" htmlFor={id}>
+          Soft pedal
+        </label>
+        <span className="setting-hint">
+          A MIDI note played with the soft pedal down plays at this share of its velocity.
+        </span>
+      </div>
+      <div className="setting-select">
+        <select
+          id={id}
+          className="soft-depth-select"
+          value={depth === undefined ? '' : String(depth)}
+          disabled={depth === undefined}
+          // Lets go of focus after a pick, as the Output select does.
+          onChange={(event) => {
+            const softDepth = Number(event.currentTarget.value)
+            event.currentTarget.blur()
+            void velocityCurveActions.set({ softDepth })
+          }}
+        >
+          {depth === undefined && <option value="" />}
+          {depth !== undefined &&
+            softDepthOptions(depth).map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+        </select>
+        <ChevronIcon />
       </div>
     </div>
   )

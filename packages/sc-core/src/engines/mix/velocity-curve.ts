@@ -7,7 +7,9 @@ import { clamped, oneOf, record } from '../tolerant.js'
  * MIDI learn mappings (never a preset's), kept in the mix's `velocity` part.
  * It shapes live notes of a MIDI input only (`isMidiNoteSource`): typing, the
  * MCP, the surface, phrases and the arp's own steps keep what they send.
- * Browser-safe: zod and the tolerant reads.
+ * Beside it, the soft pedal's depth (#169): a live note started while its
+ * source's soft pedal is down plays at its velocity times the depth, after the
+ * curve. Browser-safe: zod and the tolerant reads.
  */
 
 export const VELOCITY_CURVES = ['soft', 'linear', 'hard', 'fixed'] as const
@@ -17,22 +19,34 @@ export interface VelocityCurveSetting {
   readonly curve: VelocityCurve
   /** The velocity a `fixed` curve plays, 1–127; kept on the other curves so a switch back remembers it. */
   readonly fixed: number
+  /** What the soft pedal (#169) scales a note's velocity by, 0.1–1. */
+  readonly softDepth: number
 }
 
 export const VELOCITY_MIN = 1
 export const VELOCITY_MAX = 127
 
-export const DEFAULT_VELOCITY_CURVE: VelocityCurveSetting = { curve: 'linear', fixed: 100 }
+export const SOFT_DEPTH_MIN = 0.1
+export const SOFT_DEPTH_MAX = 1
+/** About what a piano's una corda takes off. */
+export const DEFAULT_SOFT_DEPTH = 0.6
+
+export const DEFAULT_VELOCITY_CURVE: VelocityCurveSetting = {
+  curve: 'linear',
+  fixed: 100,
+  softDepth: DEFAULT_SOFT_DEPTH,
+}
 
 /** The power each bending curve raises the normalized velocity to: below 1 lifts light touches, above 1 needs a harder strike. */
 const EXPONENTS = { soft: 0.5, hard: 2 } as const
 
 const fixedVelocity = z.int().min(VELOCITY_MIN).max(VELOCITY_MAX)
 
-/** A `velocityCurve` command's fields: the curve, and optionally the fixed velocity. */
+/** A `velocityCurve` command's fields, each optional: what a patch leaves out is kept. */
 export const velocityCurvePatchSchema = z.strictObject({
-  curve: z.enum(VELOCITY_CURVES),
+  curve: z.enum(VELOCITY_CURVES).exactOptional(),
   fixed: fixedVelocity.exactOptional(),
+  softDepth: z.number().min(SOFT_DEPTH_MIN).max(SOFT_DEPTH_MAX).exactOptional(),
 })
 export type VelocityCurvePatch = z.infer<typeof velocityCurvePatchSchema>
 
@@ -52,6 +66,11 @@ export function applyVelocityCurve(velocity: number, setting: VelocityCurveSetti
   }
 }
 
+/** `velocity` (1–127) under the soft pedal: scaled by `depth`, whole, never below 1. */
+export function applySoftPedal(velocity: number, depth: number): number {
+  return Math.max(VELOCITY_MIN, Math.round(velocity * depth))
+}
+
 /**
  * Whether a live note's source is a MIDI input: each input plays as `midi:<n>`
  * (the renderer's web-midi.ts), and `midi` is their shared pedal.
@@ -66,11 +85,22 @@ export function normalizeVelocityCurve(raw: unknown): VelocityCurveSetting {
   return {
     curve: oneOf(setting.curve, VELOCITY_CURVES, DEFAULT_VELOCITY_CURVE.curve),
     fixed: clamped(setting.fixed, VELOCITY_MIN, VELOCITY_MAX, DEFAULT_VELOCITY_CURVE.fixed, true),
+    softDepth: clamped(setting.softDepth, SOFT_DEPTH_MIN, SOFT_DEPTH_MAX, DEFAULT_SOFT_DEPTH),
   }
 }
 
 export function isDefaultVelocityCurve(setting: VelocityCurveSetting): boolean {
   return (
-    setting.curve === DEFAULT_VELOCITY_CURVE.curve && setting.fixed === DEFAULT_VELOCITY_CURVE.fixed
+    setting.curve === DEFAULT_VELOCITY_CURVE.curve &&
+    setting.fixed === DEFAULT_VELOCITY_CURVE.fixed &&
+    setting.softDepth === DEFAULT_SOFT_DEPTH
   )
+}
+
+/** The setting as a file keeps it: the depth only off its default, so a #168 file reads the same. */
+export function storedVelocityCurve(
+  setting: VelocityCurveSetting,
+): Omit<VelocityCurveSetting, 'softDepth'> & { softDepth?: number } {
+  const { softDepth, ...curve } = setting
+  return softDepth === DEFAULT_SOFT_DEPTH ? curve : setting
 }

@@ -352,6 +352,19 @@ describe('ControlServer engine method', () => {
     ws.close()
   })
 
+  it('a sostenuto or soft with no source works the `mcp` pedal too (#169)', async () => {
+    const ws = await connect({ token: server.token })
+    await request(ws, 'engine', { op: 'sostenuto', on: true })
+    await request(ws, 'engine', { op: 'soft', on: false })
+    await request(ws, 'engine', { op: 'soft', on: true, source: 'looper' })
+    expect(host.engine.mock.calls).toEqual([
+      [{ op: 'sostenuto', on: true, source: 'mcp' }, 'mcp'],
+      [{ op: 'soft', on: false, source: 'mcp' }, 'mcp'],
+      [{ op: 'soft', on: true, source: 'looper' }, 'mcp'],
+    ])
+    ws.close()
+  })
+
   it('a sustain naming its source keeps it', async () => {
     const ws = await connect({ token: server.token })
     await request(ws, 'engine', { op: 'sustain', on: false, source: 'looper' })
@@ -723,6 +736,35 @@ describe('ControlServer stuck-note safety for live notes (#58)', () => {
       [{ op: 'noteOff', note: 60, source: 'mcp' }, 'mcp'],
       [{ op: 'sustain', on: false, source: 'mcp' }, 'mcp'],
     ])
+  })
+
+  it('a sostenuto or soft pedal the client left down goes up when it goes, after the sustain pedal (#169)', async () => {
+    const ws = await client()
+    await request(ws, 'engine', { op: 'soft', on: true })
+    await request(ws, 'engine', { op: 'sostenuto', on: true })
+    await request(ws, 'engine', { op: 'sustain', on: true })
+    await request(ws, 'engine', { op: 'sostenuto', on: true, source: 'mcp:b' })
+    await request(ws, 'engine', { op: 'sostenuto', on: false, source: 'mcp:b' })
+    host.engine.mockClear()
+    ws.close()
+    await vi.waitFor(() => expect(host.engine).toHaveBeenCalledTimes(3))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(host.engine.mock.calls).toEqual([
+      [{ op: 'sustain', on: false, source: 'mcp' }, 'mcp'],
+      [{ op: 'sostenuto', on: false, source: 'mcp' }, 'mcp'],
+      [{ op: 'soft', on: false, source: 'mcp' }, 'mcp'],
+    ])
+  })
+
+  it('releaseSource forgets the sostenuto and soft pedals it lifted (#169)', async () => {
+    const ws = await client()
+    await request(ws, 'engine', { op: 'sostenuto', on: true })
+    await request(ws, 'engine', { op: 'soft', on: true })
+    await request(ws, 'engine', { op: 'releaseSource', source: 'mcp' })
+    host.engine.mockClear()
+    ws.close()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(host.engine).not.toHaveBeenCalled()
   })
 
   it('a close while a note-on is still running releases that note too', async () => {

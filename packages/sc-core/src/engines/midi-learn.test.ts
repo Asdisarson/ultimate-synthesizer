@@ -55,7 +55,7 @@ describe('MidiLearn (#93)', () => {
   it('the wheel, the pedal and channel-mode messages never bind: the knob keeps waiting', () => {
     const { learn } = rack()
     learn.learn(macro)
-    for (const cc of [1, 64, 120, 121, 123, 127]) {
+    for (const cc of [1, 64, 66, 67, 120, 121, 123, 127]) {
       expect(learn.controlChange(1, cc, 100)).toEqual({ kind: 'none' })
       expect(learn.state().learning).toEqual(macro)
     }
@@ -235,6 +235,7 @@ describe('MidiLearn (#93)', () => {
     ])
     expect(learn.state().mappings).toEqual([{ channel: 2, controller: 20, target: res }])
     expect(() => learn.load([{ channel: 1, controller: 64, target: cutoff }])).toThrow()
+    expect(() => learn.load([{ channel: 1, controller: 66, target: cutoff }])).toThrow()
     expect(() =>
       learn.load([
         { channel: 1, controller: 7, target: { kind: 'param', engine: 'fm', param: 'x' } },
