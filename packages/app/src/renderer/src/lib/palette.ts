@@ -62,6 +62,15 @@ export function paletteCommands(ctx: PaletteContext): PaletteCommand[] {
       kind: 'Layout',
       run: () => ctx.setRailNarrow(!ctx.railNarrow),
     },
+    {
+      id: 'view:perform',
+      label: 'Performance mode: scope, macros and keys',
+      kind: 'View',
+      run: () => {
+        ctx.showScope()
+        ctx.setRailNarrow(true)
+      },
+    },
     { id: 'help:keys', label: 'Key map', kind: 'Help', run: ctx.showKeyMap },
   ]
   // Panic needs SC: offered only while it runs.

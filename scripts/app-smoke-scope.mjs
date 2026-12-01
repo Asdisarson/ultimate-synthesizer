@@ -247,6 +247,44 @@ export async function driveScopeOff(app) {
     detail: JSON.stringify({ railWide, railNarrow, railBack }),
   })
 
+  // #224: compact density draws the panel smaller, which gives the display its room at 1280×800.
+  const setDensity = (density) =>
+    app.eval(`(async () => {
+      document.querySelector('[aria-label="Settings"]').click()
+      await new Promise((resolve) => setTimeout(resolve, 250))
+      document.querySelector('.segment[data-density="${density}"]').click()
+      await new Promise((resolve) => setTimeout(resolve, 400))
+      document.querySelector('[aria-label="Settings"]').click()
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      return document.querySelector('.app').dataset.density ?? 'comfortable'
+    })()`)
+  const knobSize = () =>
+    app.eval(
+      `Math.round(document.querySelector('.engine-panel .knob').getBoundingClientRect().width)`,
+    )
+  const knobBefore = await knobSize()
+  const nowCompact = await setDensity('compact')
+  const compact = await perEngine(app)
+  const knobCompact = await knobSize()
+  const nowComfortable = await setDensity('comfortable')
+  const knobAfter = await knobSize()
+  const sampled = ['Sampler', 'Granular']
+  checks.push({
+    label:
+      'drive: compact density (Settings) draws smaller knobs, no panel scrolls at 1280×800, and the display slot shows on the engines without a sample; comfortable puts the size back (#224)',
+    ok:
+      nowCompact === 'compact' &&
+      knobCompact < knobBefore &&
+      compact !== null &&
+      Object.values(compact).every((e) => e.scroll === 0) &&
+      Object.entries(compact).every(([name, e]) =>
+        sampled.includes(name) ? e.shown === 'false' : e.shown === 'true',
+      ) &&
+      nowComfortable === 'comfortable' &&
+      knobAfter === knobBefore,
+    detail: `knob ${knobBefore} → ${knobCompact} → ${knobAfter}, ${JSON.stringify(compact)}`,
+  })
+
   // The Scope view: the whole panel area at the smallest window, idle while SC is off.
   await click(app, SCOPE_ITEM)
   const viewIdle = await waitFor(

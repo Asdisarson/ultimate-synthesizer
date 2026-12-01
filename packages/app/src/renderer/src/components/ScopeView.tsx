@@ -23,6 +23,7 @@ import { selectScopeSource } from '../state/view.js'
 import { useRenderCount } from '../use-render-count.js'
 import { usyn } from '../usyn-client.js'
 import { ChevronIcon } from './icons.js'
+import { MacroBank } from './mixer/MacroBank.js'
 import { createScopeView, type ScopeView as ScopeCanvasView } from './scope-canvas.js'
 
 /** Both screens as one PNG, on the view's own background: what Save picture hands to main. */
@@ -191,6 +192,7 @@ export const ScopeView = memo(function ScopeView() {
         <div className="scope-screen">
           <canvas ref={spectrum} role="img" aria-label="Live spectrum, 20 Hz to 20 kHz" />
         </div>
+        <MacroBank />
       </section>
     </div>
   )

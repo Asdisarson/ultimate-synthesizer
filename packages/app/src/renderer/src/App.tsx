@@ -1,5 +1,5 @@
 import { ENGINES, type EngineId, getEngine } from '@usyn/sc-core/engines'
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { CodeDrawer } from './components/CodeDrawer.js'
 import { EnginePanel } from './components/EnginePanel.js'
 import { EngineRail } from './components/EngineRail.js'
@@ -75,6 +75,10 @@ export function App() {
   const panel = useView(selectPanel)
   // The window's own preferences (`ui-prefs.ts`): the rail's width, and more as the pack lands.
   const ui = useInput(selectUi)
+  // The interface's size (#224): the whole page zoomed, so every measure scales together.
+  useEffect(() => {
+    document.documentElement.style.zoom = ui.scale === 1 ? '' : String(ui.scale)
+  }, [ui.scale])
   const [busy, setBusy] = useState(false)
   const [codeOpen, setCodeOpen] = useState(false)
   const codeButton = useRef<HTMLButtonElement>(null)
@@ -127,7 +131,7 @@ export function App() {
   }
 
   return (
-    <div className="app">
+    <div className="app" data-density={ui.density === 'compact' ? 'compact' : undefined}>
       <Header
         uiState={uiState}
         busy={busy}

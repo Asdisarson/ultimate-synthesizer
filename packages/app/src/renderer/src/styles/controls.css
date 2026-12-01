@@ -1192,6 +1192,15 @@
   color: var(--danger-text);
 }
 
+/*
+ * Compact density (#224): every size of the panel comes from --fit, the height
+ * past the floor, so a share of it draws the whole panel smaller: knobs,
+ * gaps and paddings together. What it gives back is the slot's under the panel.
+ */
+.app[data-density="compact"] .engine-panel {
+  --fit: calc(max(0px, 100cqh - var(--floor)) * 0.45);
+}
+
 /* ---------- Live display slot (#38) ---------- */
 
 /*
@@ -1205,6 +1214,27 @@
   position: relative;
   flex: 1 1 0;
   min-height: 0;
+  /* Its own height decides what it carries: the display, the macro knobs (#224), or nothing. */
+  container: band / size;
+}
+
+/*
+ * The band under the panel put to use (#224): where the slot is too low for the
+ * display but has a row's height (64 to 111 px: a window a little taller than
+ * 800 px), the eight macro knobs sit in it. In the same place, so it is never
+ * both. At 1280×800 the slot is 45 px and carries nothing; in compact density
+ * it is high enough for the display.
+ */
+.band-macros {
+  position: absolute;
+  inset: -4px 24px auto;
+  display: none;
+}
+
+@container band (min-height: 64px) and (max-height: 111px) {
+  .band-macros {
+    display: block;
+  }
 }
 
 /* The panel's own bottom padding is the gap above; the panel's side padding on the sides. */
@@ -1288,6 +1318,11 @@
   min-width: 0;
   min-height: 0;
   padding: 12px 16px 16px;
+}
+
+/* The macro knobs at the Scope view's foot (#224): with the keys below, a view to play from. */
+.scope-view-module .macro-bank {
+  margin-top: var(--space-3);
 }
 
 .scope-screen-title {
