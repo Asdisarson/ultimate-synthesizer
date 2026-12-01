@@ -26,7 +26,7 @@ import { createStore, useStore } from '../state/store.js'
 import { usyn } from '../usyn-client.js'
 import { useDismissLayer } from './use-dismiss-layer.js'
 
-export type Overlay = 'palette' | 'keys' | null
+export type Overlay = 'palette' | 'keys' | 'tour' | null
 export const overlayStore = createStore<Overlay>(null)
 const close = () => overlayStore.set(null)
 const NO_PRESETS: readonly string[] = []
@@ -79,6 +79,7 @@ function Palette({ onPanic }: { onPanic: () => void }) {
         redo: () => undoActions.redo(engineId),
         setRailNarrow: (narrow) => inputActions.setUi({ railNarrow: narrow }),
         showKeyMap: () => overlayStore.set('keys'),
+        showTour: () => overlayStore.set('tour'),
       }),
     [engine, engineId, userPresets, booted, railNarrow, onPanic],
   )
@@ -174,6 +175,102 @@ function KeyMapSheet() {
   )
 }
 
+/** The tour's stops (#223): what to look at, and one or two lines on it. */
+export const TOUR_STEPS: readonly {
+  readonly target: string
+  readonly title: string
+  readonly text: string
+}[] = [
+  {
+    target: '.rail',
+    title: 'The rail',
+    text: 'Eleven engines, each a different way of making sound. Pick one to see its panel; Mixer and Scope swap the panel for their view.',
+  },
+  {
+    target: '.keyboard-strip',
+    title: 'The keys',
+    text: 'Your computer keyboard plays: the A row is the white keys, the row above the black ones. Z and X move the octave. A MIDI keyboard plays too.',
+  },
+  {
+    target: '.roll-bar',
+    title: 'Mutate and Randomize',
+    text: 'Mutate nudges the knobs, Randomize throws them all. Back takes the last roll away, and the padlocks keep a group out of it.',
+  },
+  {
+    target: '.rail-mixer',
+    title: 'The Mixer',
+    text: 'Every engine has a strip: level, pan, four insert effects and three sends. The Modulation tab has the LFOs and the eight macro knobs.',
+  },
+  {
+    target: '.rail-scope',
+    title: 'The Scope',
+    text: 'The live waveform and spectrum of what you play. The small one in the header is always on.',
+  },
+]
+
+/**
+ * The tour: a card that walks the window's five places, with a ring around
+ * the one it is talking about. Asked for from Settings or the palette, never
+ * shown on its own; finishing or closing it marks it seen.
+ */
+function Tour() {
+  const [at, setAt] = useState(0)
+  const [ring, setRing] = useState<DOMRect | null>(null)
+  const step = TOUR_STEPS[at] as (typeof TOUR_STEPS)[number]
+  const done = () => {
+    inputActions.setUi({ seenTour: true })
+    close()
+  }
+  useDismissLayer(true, done)
+  useLayoutEffect(() => {
+    const measure = () =>
+      setRing(document.querySelector(step.target)?.getBoundingClientRect() ?? null)
+    measure()
+    window.addEventListener('resize', measure)
+    return () => window.removeEventListener('resize', measure)
+  }, [step])
+  const last = at === TOUR_STEPS.length - 1
+  return (
+    <div className="tour">
+      {ring && (
+        <div
+          className="tour-ring"
+          style={{ left: ring.left, top: ring.top, width: ring.width, height: ring.height }}
+        />
+      )}
+      <div className="tour-card" role="dialog" aria-label="A tour of the window">
+        <p className="tour-count">
+          {at + 1} of {TOUR_STEPS.length}
+        </p>
+        <h2 className="popover-title">{step.title}</h2>
+        <p className="tour-text">{step.text}</p>
+        <div className="tour-buttons">
+          <button type="button" className="button" data-tour="close" onClick={done}>
+            Close
+          </button>
+          <button
+            type="button"
+            className="button"
+            data-tour="back"
+            disabled={at === 0}
+            onClick={() => setAt(at - 1)}
+          >
+            Back
+          </button>
+          <button
+            type="button"
+            className="button button-primary"
+            data-tour="next"
+            onClick={() => (last ? done() : setAt(at + 1))}
+          >
+            {last ? 'Done' : 'Next'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 /** Mounted once by the app: listens for the two chords and shows the sheet that is open. */
 export function Overlays({ onPanic }: { onPanic: () => void }) {
   const open = useStore(overlayStore, itself)
@@ -191,5 +288,6 @@ export function Overlays({ onPanic }: { onPanic: () => void }) {
   }, [])
   if (open === 'palette') return <Palette onPanic={onPanic} />
   if (open === 'keys') return <KeyMapSheet />
+  if (open === 'tour') return <Tour />
   return null
 }

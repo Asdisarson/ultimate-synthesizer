@@ -15,6 +15,7 @@ import { selectTypingLayout, selectUi } from '../state/input.js'
 import { NO_IPADS, rememberedRows, selectRemembered } from '../state/surface-status.js'
 import type { AppSettings, AudioOutputList } from '../usyn-client.js'
 import { ChevronIcon } from './icons.js'
+import { overlayStore } from './Overlays.js'
 import { Switch } from './Switch.js'
 
 /**
@@ -123,6 +124,7 @@ export function SettingsPopover({
       </div>
       <TypingLayoutSetting />
       <WindowSettings />
+      <TourSetting />
       <SoftDepthSetting />
       <div className="setting-row setting-row-stacked">
         <div className="setting-text">
@@ -167,6 +169,31 @@ export function SettingsPopover({
 }
 
 /** The typing layouts' names in the pick (#166), in `TYPING_LAYOUTS` order. */
+/** The tour (#223): asked for here; a dot on the Settings button says it has not been taken yet. */
+function TourSetting() {
+  const seen = useInput(selectUi).seenTour
+  return (
+    <div className="setting-row">
+      <div className="setting-text">
+        <span className="setting-name">Tour of the window</span>
+        <span className="setting-hint">
+          {seen
+            ? 'Five stops: the rail, the keys, rolls, the Mixer, the Scope.'
+            : 'New here? Five short stops.'}
+        </span>
+      </div>
+      <button
+        type="button"
+        className="button"
+        data-action="tour"
+        onClick={() => overlayStore.set('tour')}
+      >
+        {seen ? 'Show again' : 'Take the tour'}
+      </button>
+    </div>
+  )
+}
+
 const DENSITY_NAMES: Readonly<Record<UiDensity, string>> = {
   comfortable: 'Comfortable',
   compact: 'Compact',

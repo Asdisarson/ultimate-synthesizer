@@ -29,6 +29,7 @@ export interface PaletteContext {
   readonly redo: () => void
   readonly setRailNarrow: (narrow: boolean) => void
   readonly showKeyMap: () => void
+  readonly showTour: () => void
 }
 
 export function paletteCommands(ctx: PaletteContext): PaletteCommand[] {
@@ -72,6 +73,7 @@ export function paletteCommands(ctx: PaletteContext): PaletteCommand[] {
       },
     },
     { id: 'help:keys', label: 'Key map', kind: 'Help', run: ctx.showKeyMap },
+    { id: 'help:tour', label: 'Tour of the window', kind: 'Help', run: ctx.showTour },
   ]
   // Panic needs SC: offered only while it runs.
   if (ctx.booted) {

@@ -34,6 +34,8 @@ export interface ParamControlProps {
   /** The knob's MIDI learn state and what its menu does (#93); a switch or a choice has none. */
   readonly learn?: KnobLearn
   readonly learnActions?: KnobMenuActions
+  /** One line on what the control does (#223): its tooltip. */
+  readonly help?: string
   /** The loaded preset's value for this param, where the window knows it (#213). */
   readonly presetValue?: number
   /** The knob as a modulation target (#215); a switch or a choice is none. */
@@ -50,6 +52,7 @@ export function ParamControl({
   learnActions: macActions,
   presetValue,
   modulation,
+  help,
 }: ParamControlProps) {
   const surface = isSurface()
   const learn = surface ? UNLEARNED : macLearn
@@ -83,7 +86,7 @@ export function ParamControl({
       data-learning={learn.learning || undefined}
       data-changed={changed || undefined}
       style={{ '--cells': cellsFor(param) } as CSSProperties}
-      title={[hint, midi && `${midi} moves it`].filter(Boolean).join('. ') || undefined}
+      title={[help, hint, midi && `${midi} moves it`].filter(Boolean).join('. ') || undefined}
     >
       <div className="param-control">
         {isKnob ? (

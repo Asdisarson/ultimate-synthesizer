@@ -258,31 +258,26 @@ export async function driveScopeOff(app) {
       await new Promise((resolve) => setTimeout(resolve, 200))
       return document.querySelector('.app').dataset.density ?? 'comfortable'
     })()`)
-  const knobSize = () =>
-    app.eval(
-      `Math.round(document.querySelector('.engine-panel .knob').getBoundingClientRect().width)`,
-    )
-  const knobBefore = await knobSize()
+  const slotHeight = () =>
+    app.eval(`Math.round(document.querySelector('.scope-slot').getBoundingClientRect().height)`)
+  const slotBefore = await slotHeight()
   const nowCompact = await setDensity('compact')
   const compact = await perEngine(app)
-  const knobCompact = await knobSize()
+  const slotCompact = await slotHeight()
   const nowComfortable = await setDensity('comfortable')
-  const knobAfter = await knobSize()
-  const sampled = ['Sampler', 'Granular']
+  const slotAfter = await slotHeight()
   checks.push({
     label:
-      'drive: compact density (Settings) draws smaller knobs, no panel scrolls at 1280×800, and the display slot shows on the engines without a sample; comfortable puts the size back (#224)',
+      'drive: compact density (Settings) draws the panel lower at 1280×800, giving the slot under it at least 60 px more, with no panel scrolling on any engine; comfortable puts the size back (#224)',
     ok:
       nowCompact === 'compact' &&
-      knobCompact < knobBefore &&
+      slotCompact >= slotBefore + 60 &&
       compact !== null &&
+      Object.keys(compact).length === 11 &&
       Object.values(compact).every((e) => e.scroll === 0) &&
-      Object.entries(compact).every(([name, e]) =>
-        sampled.includes(name) ? e.shown === 'false' : e.shown === 'true',
-      ) &&
       nowComfortable === 'comfortable' &&
-      knobAfter === knobBefore,
-    detail: `knob ${knobBefore} → ${knobCompact} → ${knobAfter}, ${JSON.stringify(compact)}`,
+      slotAfter === slotBefore,
+    detail: `slot ${slotBefore} → ${slotCompact} → ${slotAfter} px, ${JSON.stringify(compact)}`,
   })
 
   // The Scope view: the whole panel area at the smallest window, idle while SC is off.

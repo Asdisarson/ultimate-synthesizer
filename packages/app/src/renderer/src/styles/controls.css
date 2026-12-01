@@ -176,6 +176,11 @@
   min-width: 0;
 }
 
+/* The status line (#223) takes the description's line: brighter, so the change is seen. */
+.engine-heading p.engine-status {
+  color: var(--text-primary);
+}
+
 .engine-heading p {
   margin-top: 3px;
   overflow: hidden;
@@ -1198,7 +1203,7 @@
  * gaps and paddings together. What it gives back is the slot's under the panel.
  */
 .app[data-density="compact"] .engine-panel {
-  --fit: calc(max(0px, 100cqh - var(--floor)) * 0.45);
+  --fit: calc(max(0px, 100cqh - var(--floor)) * 0.3);
 }
 
 /* ---------- Live display slot (#38) ---------- */

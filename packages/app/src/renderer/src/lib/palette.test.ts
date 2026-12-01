@@ -18,6 +18,7 @@ function context(over: Partial<PaletteContext> = {}): PaletteContext {
     redo: vi.fn(),
     setRailNarrow: vi.fn(),
     showKeyMap: vi.fn(),
+    showTour: vi.fn(),
     ...over,
   }
 }

@@ -157,6 +157,8 @@ export function Header(props: HeaderProps) {
   useRenderCount('header')
   const { uiState, busy } = props
   const [settingsOpen, setSettingsOpen] = useState(false)
+  // Until the tour has been taken, the Settings button says so (#223); unknown while settings load.
+  const tourUnseen = props.settings ? !props.settings.ui.seenTour : false
   const settingsButton = useRef<HTMLButtonElement>(null)
   const settingsPopover = useRef<HTMLDivElement>(null)
   // Escape, a click outside and the toggle all close it; focus inside goes back to the button.
@@ -224,7 +226,7 @@ export function Header(props: HeaderProps) {
             <button
               ref={settingsButton}
               type="button"
-              className="button button-icon"
+              className="button button-icon settings-button"
               aria-label="Settings"
               aria-expanded={settingsOpen}
               aria-controls={settingsOpen ? SETTINGS_ID : undefined}
@@ -232,6 +234,8 @@ export function Header(props: HeaderProps) {
               onClick={() => (settingsOpen ? closeSettings() : setSettingsOpen(true))}
             >
               <SlidersIcon />
+              {/* The tour has not been taken (#223): a dot, and its row is in the popover. */}
+              {tourUnseen && <span className="settings-dot" aria-hidden="true" />}
             </button>
             {settingsOpen && (
               <SettingsPopover

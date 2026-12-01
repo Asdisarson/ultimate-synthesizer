@@ -25,6 +25,8 @@ import { type CSSProperties, memo, useMemo, useState } from 'react'
 import { knobLearn, paramTarget } from '../lib/midi-learn-view.js'
 import { assignmentOn, KNOB_ASSIGN_DEPTH, modRing } from '../lib/mixer-view.js'
 import { panelLayout } from '../lib/panel-layout.js'
+import { formatParamValue } from '../lib/param-display.js'
+import { paramHelp } from '../lib/param-help.js'
 import {
   choosePreset,
   deletePreset,
@@ -219,6 +221,12 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
   }
   // What the loaded preset holds, where the window knows it: a knob off it wears a dot (#213).
   const baseline = useMemo(() => presetBaseline(engine, presetStatus), [engine, presetStatus])
+  // The control under the pointer, for the status line (#223).
+  const [hovered, setHovered] = useState<string | null>(null)
+  const hoveredParam = hovered ? engine.params.find((param) => param.id === hovered) : undefined
+  const status = hoveredParam
+    ? `${hoveredParam.label} ${formatParamValue(hoveredParam, paramValue(hoveredParam))}: ${paramHelp(engine.id, hoveredParam)}`
+    : null
   // Stable for the panel's life: one set of menu actions per param.
   const learnActions = useMemo(() => {
     const actions = new Map<string, KnobMenuActions>()
@@ -239,6 +247,11 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
       className="engine-panel"
       data-engine={engine.id}
       aria-labelledby="engine-title"
+      onPointerOver={(event) => {
+        const id = (event.target as Element).closest?.('[data-param]')?.getAttribute('data-param')
+        setHovered(id ?? null)
+      }}
+      onPointerLeave={() => setHovered(null)}
       data-sample={layout.hasSample}
       style={
         {
@@ -256,7 +269,14 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
             {!isSurface() && <UndoButtons engine={engine.id} />}
             {!isSurface() && <AbToggle engine={engine.id} values={values} />}
           </div>
-          <p title={ENGINE_DESCRIPTIONS[engine.id]}>{ENGINE_DESCRIPTIONS[engine.id]}</p>
+          {/* The status line (#223): the control under the pointer, its exact value and what it
+              does, in the description's own line; the description again once the pointer leaves. */}
+          <p
+            className={status ? 'engine-status' : undefined}
+            title={status ?? ENGINE_DESCRIPTIONS[engine.id]}
+          >
+            {status ?? ENGINE_DESCRIPTIONS[engine.id]}
+          </p>
         </div>
         <RollBar engine={engine} canGoBack={canGoBack} actions={rollActions} />
         <PresetBar
@@ -344,6 +364,7 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
                     mod={modFor(param)}
                     learn={knobLearn(midiLearn, paramTarget(engine.id, param.id))}
                     learnActions={learnActions.get(param.id)}
+                    help={paramHelp(engine.id, param)}
                     presetValue={baseline?.[param.id]}
                     modulation={modulationFor(param)}
                   />
