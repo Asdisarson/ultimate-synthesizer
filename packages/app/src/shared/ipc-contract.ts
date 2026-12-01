@@ -328,6 +328,8 @@ export interface IpcCommands {
    * not an engine id is the output.
    */
   'sc:scopeSource': (source: ScopeSource) => Promise<void>
+  /** The scope's frames carry the two sides (half the length each) or their mix. Never stored. */
+  'sc:scopeStereo': (on: boolean) => Promise<void>
   /**
    * Change the clock's settings (#55): the internal tempo (20-300) and the
    * source. Rejects (changing nothing) unless the patch is valid.
@@ -418,6 +420,7 @@ const IPC_CHANNEL_ALLOWLIST = {
   'sc:pickSample': true,
   'sc:scope': true,
   'sc:scopeSource': true,
+  'sc:scopeStereo': true,
   'sc:setClock': true,
   'sc:clockHandshake': true,
   'sc:clockFollow': true,

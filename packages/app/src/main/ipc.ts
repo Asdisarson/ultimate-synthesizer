@@ -61,6 +61,7 @@ export interface IpcHost
     | 'snapshot'
     | 'watchScope'
     | 'setScopeSource'
+    | 'setScopeStereo'
     | 'setClock'
     | 'clockHandshake'
     | 'clockFollow'
@@ -286,6 +287,8 @@ export function registerIpc(
 
   // The display slot: only a literal `true` watches.
   ipcMain.handle('sc:scope', (_event, on: unknown) => host.watchScope(on === true))
+  // The two sides kept apart, for the Scope view's stereo picture: only a literal `true`.
+  ipcMain.handle('sc:scopeStereo', (_event, on: unknown) => host.setScopeStereo(on === true))
   // What it reads: an engine id, or the output for anything else.
   ipcMain.handle('sc:scopeSource', (_event, source: unknown) =>
     host.setScopeSource(isScopeSource(source) ? source : 'output'),
@@ -372,6 +375,7 @@ export function registerIpc(
       host.watchScope(false)
       // The Scope view that picked an engine is gone with it: the next page starts on the output.
       host.setScopeSource('output')
+      host.setScopeStereo(false)
       // Its MIDI clock follower is gone with it: nothing will report a loss now (46.2).
       host.clockPageGone()
       const sources = [...rendererSources]

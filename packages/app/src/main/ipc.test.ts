@@ -41,6 +41,7 @@ class FakeHost extends TypedEmitter<{ event: (event: IpcEvent) => void }> {
   engine = vi.fn(async (cmd: unknown, _origin: string) => ({ ran: cmd }) as never)
   watchScope = vi.fn((_on: boolean) => {})
   setScopeSource = vi.fn((_source: string) => {})
+  setScopeStereo = vi.fn((_on: boolean) => {})
   setClock = vi.fn((patch: unknown) => ({ set: patch }) as never)
   clockHandshake = vi.fn((_page: unknown) => {})
   clockFollow = vi.fn((_update: unknown) => {})
@@ -737,6 +738,21 @@ describe("the display slot's scope (#38)", () => {
     await rendererNotes.releaseAll()
     expect(host.watchScope).toHaveBeenCalledWith(false)
     expect(host.setScopeSource).toHaveBeenCalledWith('output')
+    expect(host.setScopeStereo).toHaveBeenCalledWith(false)
+  })
+
+  it('sc:scopeStereo is on only for a literal true', async () => {
+    const stereo = handlers.get('sc:scopeStereo')
+    for (const [arg, on] of [
+      [true, true],
+      [false, false],
+      ['true', false],
+      [1, false],
+    ] as const) {
+      host.setScopeStereo.mockClear()
+      await stereo?.(RENDERER, arg)
+      expect(host.setScopeStereo).toHaveBeenCalledWith(on)
+    }
   })
 })
 

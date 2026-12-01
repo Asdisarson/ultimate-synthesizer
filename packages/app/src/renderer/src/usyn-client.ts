@@ -86,6 +86,8 @@ export const usyn = {
   scope: (on: boolean): Promise<void> => window.usyn.invoke('sc:scope', on),
   /** What the scope reads: the output, or one engine before its inserts (the Scope view's pick). */
   scopeSource: (source: ScopeSource): Promise<void> => window.usyn.invoke('sc:scopeSource', source),
+  /** The scope's frames carry the two sides apart (the stereo picture) or their mix. */
+  scopeStereo: (on: boolean): Promise<void> => window.usyn.invoke('sc:scopeStereo', on),
   /** Load sample…: main's own file dialog, then a load into `engine`; null if cancelled. */
   pickSample: (engine: EngineId): Promise<EngineResult | null> =>
     window.usyn.invoke('sc:pickSample', engine),

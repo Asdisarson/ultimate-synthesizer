@@ -45,7 +45,9 @@ export function PresetBrowser({
     return () => window.removeEventListener('pointerdown', onPointer)
   }, [onClose])
 
-  // The row whose tags are being typed (#219), as `engine:name`; one at a time.
+  // The row whose tags are being typed (#219), as `section:engine:name`: a preset can sit in
+  // several sections (a starred recent), and only the row pressed opens its field. Two fields
+  // would take focus from each other, and each closes when it loses it.
   const [tagging, setTagging] = useState<string | null>(null)
   // What the last export or import did, said in the browser's foot.
   const [filed, setFiled] = useState<
@@ -115,11 +117,11 @@ export function PresetBrowser({
                     className="preset-tag"
                     aria-label={`Tags of ${row.name}`}
                     title="Tags: words to find this preset by"
-                    onClick={() => setTagging(`${row.engine}:${row.name}`)}
+                    onClick={() => setTagging(`${section.id}:${row.engine}:${row.name}`)}
                   >
                     #
                   </button>
-                  {tagging === `${row.engine}:${row.name}` && (
+                  {tagging === `${section.id}:${row.engine}:${row.name}` && (
                     <input
                       className="preset-tag-field"
                       type="text"

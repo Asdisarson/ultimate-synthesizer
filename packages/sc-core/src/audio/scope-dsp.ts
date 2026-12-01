@@ -21,6 +21,47 @@ export const SPECTRUM_FLOOR_DB = -200
 export interface ScopeFrame {
   readonly samples: Float32Array
   readonly sampleRate: number
+  /**
+   * The two sides, where the tap reads in stereo (the Scope view's stereo
+   * picture): `samples` is then their mean, and all three are half a frame
+   * long (SCOPE_STEREO_FRAMES).
+   */
+  readonly left?: Float32Array
+  readonly right?: Float32Array
+}
+
+/** Samples per side of a stereo frame: the two sides share the ring a mono frame fills. */
+export const SCOPE_STEREO_FRAMES = SCOPE_FRAMES / 2
+
+/**
+ * The stereo tap's buffer as two frames, oldest first: the ring's first half
+ * is the left side, its second the right, and the last slot the index of the
+ * newest sample of each. Throws on a reply that can't be one.
+ */
+export function unrollStereo(
+  raw: ArrayLike<number>,
+  frames: number = SCOPE_STEREO_FRAMES,
+): { left: Float32Array; right: Float32Array; mono: Float32Array } {
+  if (raw.length !== frames * 2 + 1) {
+    throw new RangeError(`scope ring: expected length ${frames * 2 + 1}, got ${raw.length}`)
+  }
+  const newest = raw[frames * 2] as number
+  if (!Number.isInteger(newest) || newest < 0 || newest >= frames) {
+    throw new RangeError(`scope ring: phase slot ${newest} names no index of ${frames}`)
+  }
+  const left = new Float32Array(frames)
+  const right = new Float32Array(frames)
+  const mono = new Float32Array(frames)
+  const start = newest + 1
+  for (let k = 0; k < frames; k++) {
+    const at = (start + k) % frames
+    const l = raw[at] as number
+    const r = raw[frames + at] as number
+    left[k] = l
+    right[k] = r
+    mono[k] = (l + r) / 2
+  }
+  return { left, right, mono }
 }
 
 export interface FrameSpectrum {

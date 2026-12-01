@@ -7,6 +7,7 @@ import {
   createScopeView,
   type ScopeDebug,
   SLOT_MIN_HEIGHT_PX,
+  stereoCorrelation,
 } from './scope-canvas.js'
 
 /**
@@ -287,5 +288,43 @@ describe('createScopeView', () => {
     runFrames(11_000)
     expect(slot.dataset.shown).toBe('false')
     expect(watch.mock.calls.at(-1)).toEqual([false])
+  })
+
+  it('the stereo picture says how alike the two sides are, and waits for them on a mono frame (#212)', () => {
+    const slot = document.createElement('div')
+    const canvas = document.createElement('canvas')
+    slot.append(canvas)
+    document.body.append(slot)
+    const rect = () => ({ width: 400, height: slotHeight }) as DOMRect
+    slot.getBoundingClientRect = rect
+    canvas.getBoundingClientRect = rect
+    const recording = recordingContext()
+    canvas.getContext = (() => recording.context) as never
+    const store = createStore<ScopeFrame | null>(null)
+    const view = createScopeView(slot, [{ canvas, mode: 'scope' }], {
+      frames: store,
+      watch: async () => {},
+    })
+    view.setScreenMode(0, 'stereo')
+    expect(window.__usynScope?.mode).toBe('stereo')
+    const tone = sine(0.5).subarray(0, SCOPE_FRAMES / 2)
+    store.set({ samples: tone, sampleRate: SR })
+    runFrames()
+    expect(recording.texts).toContain('waiting for the two sides')
+
+    store.set({ samples: tone, left: tone, right: tone, sampleRate: SR })
+    runFrames(10_100)
+    expect(recording.texts.at(-1)).toBe('peak −6 dBFS · correlation +1.00')
+    const flipped = tone.map((v) => -v)
+    store.set({ samples: tone, left: tone, right: flipped, sampleRate: SR })
+    runFrames(10_200)
+    expect(recording.texts.at(-1)).toBe('peak −6 dBFS · correlation −1.00')
+  })
+
+  it('stereoCorrelation is +1 for one signal on both sides, about 0 for unrelated ones, null in silence', () => {
+    const a = sine(0.5, 440)
+    expect(stereoCorrelation(a, a)).toBeCloseTo(1, 6)
+    expect(Math.abs(stereoCorrelation(a, sine(0.5, 997)) as number)).toBeLessThan(0.1)
+    expect(stereoCorrelation(new Float32Array(64), new Float32Array(64))).toBeNull()
   })
 })

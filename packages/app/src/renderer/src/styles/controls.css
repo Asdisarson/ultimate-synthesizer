@@ -1394,6 +1394,31 @@
   margin-top: var(--space-3);
 }
 
+/* A screen's two picks (#212), where its title was: the one shown is brighter and underlined. */
+.scope-pick {
+  display: flex;
+  gap: var(--space-3);
+  margin: var(--space-2) 0 var(--space-1);
+}
+
+.scope-pick-option {
+  padding: 0 0 1px;
+  border: 0;
+  background: transparent;
+  color: var(--text-tertiary);
+  font: var(--weight-medium) var(--text-sm) / 16px var(--font-ui);
+  appearance: none;
+}
+
+.scope-pick-option:hover {
+  color: var(--text-primary);
+}
+
+.scope-pick-option[data-selected="true"] {
+  color: var(--text-primary);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
 .scope-screen-title {
   margin: var(--space-2) 0 var(--space-1);
   color: var(--text-tertiary);

@@ -6,6 +6,7 @@ import {
   SCOPE_FRAMES,
   SPECTRUM_FLOOR_DB,
   unrollRing,
+  unrollStereo,
 } from './scope-dsp.js'
 
 const SR = 48_000
@@ -104,5 +105,22 @@ describe('frameRms', () => {
   it('is amp/√2 for a sine and 0 for silence', () => {
     expect(frameRms(sine(1000, 0.5))).toBeCloseTo(0.5 / Math.SQRT2, 2)
     expect(frameRms(new Float32Array(16))).toBe(0)
+  })
+})
+
+describe("unrollStereo (the stereo tap's ring)", () => {
+  it('gives each side oldest first from its half of the ring, and their mean', () => {
+    // 4 frames a side, the newest written at index 1: the oldest is index 2.
+    const raw = [10, 11, 12, 13, 20, 21, 22, 23, 1]
+    const { left, right, mono } = unrollStereo(raw, 4)
+    expect([...left]).toEqual([12, 13, 10, 11])
+    expect([...right]).toEqual([22, 23, 20, 21])
+    expect([...mono]).toEqual([17, 18, 15, 16])
+  })
+
+  it('refuses a reply of another length or with a phase outside a side', () => {
+    expect(() => unrollStereo([0, 0, 0, 0, 0], 4)).toThrow(RangeError)
+    expect(() => unrollStereo([0, 0, 0, 0, 0, 0, 0, 0, 4], 4)).toThrow(RangeError)
+    expect(() => unrollStereo([0, 0, 0, 0, 0, 0, 0, 0, 1.5], 4)).toThrow(RangeError)
   })
 })

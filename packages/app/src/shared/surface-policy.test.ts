@@ -59,6 +59,7 @@ describe('surface policy: channels', () => {
       'sc:pickSample',
       'sc:scope',
       'sc:scopeSource',
+      'sc:scopeStereo',
       'sc:listAudioOutputs',
       'sc:useDefaultOutputOnce',
       'sc:dismissDeviceNotice',

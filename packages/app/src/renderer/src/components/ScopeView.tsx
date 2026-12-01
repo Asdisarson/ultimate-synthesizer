@@ -53,6 +53,57 @@ type Saved =
   | { readonly kind: 'saved'; readonly file: string }
   | { readonly kind: 'failed' }
 
+type UpperMode = 'scope' | 'stereo'
+type LowerMode = 'spectrum' | 'spectrogram'
+const UPPER: readonly (readonly [UpperMode, string])[] = [
+  ['scope', 'Waveform'],
+  ['stereo', 'Stereo'],
+]
+const LOWER: readonly (readonly [LowerMode, string])[] = [
+  ['spectrum', 'Spectrum'],
+  ['spectrogram', 'Over time'],
+]
+
+/** One screen's pick: two words on the line its title had, the one shown underlined. */
+function ScreenPick({
+  label,
+  options,
+  value,
+  onPick,
+}: {
+  label: string
+  options: readonly (readonly [string, string])[]
+  value: string
+  onPick: (mode: string) => void
+}) {
+  return (
+    // biome-ignore lint/a11y/useSemanticElements: a fieldset can't take the tab look
+    <div className="scope-pick" role="group" aria-label={label}>
+      {options.map(([mode, name]) => (
+        <button
+          key={mode}
+          type="button"
+          className="scope-pick-option"
+          data-mode={mode}
+          data-selected={mode === value}
+          aria-pressed={mode === value}
+          onClick={() => onPick(mode)}
+        >
+          {name}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+const sendStereo = (on: boolean) => {
+  usyn.scopeStereo(on).catch((err: unknown) => {
+    console.error(
+      `[usyn] could not switch the scope's stereo capture: ${err instanceof Error ? err.message : String(err)}`,
+    )
+  })
+}
+
 const sendSource = (source: ScopeSource) => {
   usyn.scopeSource(source).catch((err: unknown) => {
     console.error(
@@ -107,6 +158,19 @@ export const ScopeView = memo(function ScopeView() {
   useEffect(() => {
     view.current?.setFrozen(frozen)
   }, [frozen])
+
+  // What each screen draws (#212). The stereo picture needs the two sides apart: main's tap
+  // reads them so while it is picked, and mixes them again when it is not or the view goes.
+  const [upper, setUpper] = useState<UpperMode>('scope')
+  const [lower, setLower] = useState<LowerMode>('spectrum')
+  useEffect(() => {
+    view.current?.setScreenMode(0, upper)
+    sendStereo(upper === 'stereo')
+  }, [upper])
+  useEffect(() => {
+    view.current?.setScreenMode(1, lower)
+  }, [lower])
+  useEffect(() => () => sendStereo(false), [])
 
   // Main's tap follows the pick while the view is up, and goes back to the output with it.
   useEffect(() => {
@@ -183,14 +247,39 @@ export const ScopeView = memo(function ScopeView() {
             Freeze
           </button>
         </header>
-        <h4 className="scope-screen-title">Waveform</h4>
+        {/* Each screen shows one of two things (#212), picked on its own line. */}
+        <ScreenPick
+          label="Upper screen"
+          options={UPPER}
+          value={upper}
+          onPick={(mode) => setUpper(mode as UpperMode)}
+        />
         <div className="scope-screen">
-          <canvas ref={waveform} role="img" aria-label="Live waveform" />
+          <canvas
+            ref={waveform}
+            role="img"
+            aria-label={
+              upper === 'scope' ? 'Live waveform' : 'The two sides against each other, live'
+            }
+          />
           <span className="scope-idle">No signal — SuperCollider is off</span>
         </div>
-        <h4 className="scope-screen-title">Spectrum</h4>
+        <ScreenPick
+          label="Lower screen"
+          options={LOWER}
+          value={lower}
+          onPick={(mode) => setLower(mode as LowerMode)}
+        />
         <div className="scope-screen">
-          <canvas ref={spectrum} role="img" aria-label="Live spectrum, 20 Hz to 20 kHz" />
+          <canvas
+            ref={spectrum}
+            role="img"
+            aria-label={
+              lower === 'spectrum'
+                ? 'Live spectrum, 20 Hz to 20 kHz'
+                : 'The spectrum over time, 20 Hz to 20 kHz'
+            }
+          />
         </div>
         <MacroBank />
       </section>

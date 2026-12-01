@@ -45,6 +45,19 @@ Where things are:
   directly, so main's one switch goes off with the last watcher. It must stay cheap: no
   spectrum, about 20 draws a second, the pitch measured every `BARE_PERIOD_HOLD_MS`. It is the
   one thing in the header that shrinks (`.header-end` never does), and it hides under 72 px. The smoke drives both in `scripts/app-smoke-scope.mjs`.
+- The interface pack (map #206; README, The window): the window's own preferences are one
+  block of `settings.json`, `ui` (`shared/ui-prefs.ts`, set whole through `inputActions.setUi`),
+  read tolerantly. Undo is the window's (`lib/param-history.ts`, `state/undo.ts`): it watches
+  the params main reports and sets values back through `setParams`. The sheets over the window
+  (`components/Overlays.tsx`: the palette, the key map, the tour) open on chords with ⌘ and
+  take focus only in the palette's text field. Files the window makes are written by main
+  under its own names in `<support dir>/pictures` and `/exports` (`main/pictures.ts`,
+  `main/preset-files.ts`): **a page sends pixels or an engine id, never a path**, and an
+  imported preset's values still go through `setParams`. The scope tap has a third def,
+  `usyn-scope-tap-stereo`: the two sides in the two halves of the same ring
+  (`unrollStereo`), so a stereo frame is half as long. **A new control in the header or the
+  performance strip must give way** (the mini scope and the held-notes readout are what
+  shrink); a new param needs a line in `lib/param-help.ts` (a test fails without one).
 - The mixer view (#96): `packages/app/src/renderer/src/components/mixer/` (`MixerView` with the
   Mix, Buses and Modulation tabs, `MixTable` rows, `BusTab` for the returns' and the master's
   insert chains (#190), `LimiterLight`, `LoudnessReadout`, `InsertEditor`, `ModTab`, `MacroBank`, `EffectsRow`

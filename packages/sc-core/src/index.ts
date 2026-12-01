@@ -244,6 +244,7 @@ export {
   SCOPE_REPLY_TIMEOUT_MS,
   SCOPE_TAP_BUS_DEF,
   SCOPE_TAP_DEF,
+  SCOPE_TAP_STEREO_DEF,
   type ScopeClock,
   type ScopeSource,
   ScopeTap,

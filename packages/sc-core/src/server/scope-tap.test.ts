@@ -12,6 +12,7 @@ import {
   SCOPE_POLL_MS,
   SCOPE_TAP_BUS_DEF,
   SCOPE_TAP_DEF,
+  SCOPE_TAP_STEREO_DEF,
   type ScopeClock,
   ScopeTap,
 } from './scope-tap.js'
@@ -675,6 +676,58 @@ describe('ScopeTap', () => {
 
   it('its node id is outside the effect ids the rack sweeps for strays in STRIPS after a CmdPeriod', () => {
     expect(SCOPE_TAP_NODE).toBeLessThan(EFFECT_NODE_ID_BASE)
+  })
+
+  it("stereo places the two-sided tap, on the output or an engine's bus, and its frames carry both sides at half the length", async () => {
+    const { clock, port, tap, frames } = await rig()
+    tap.setStereo(true)
+    tap.watch(true)
+    await clock.advance(0)
+    expect(port.news.at(-1)).toEqual({
+      def: SCOPE_TAP_STEREO_DEF,
+      nodeId: SCOPE_TAP_NODE,
+      addAction: ADD_AFTER,
+      target: MASTER,
+      params: { buf: 256, bus: 0 },
+    })
+    // Left is the ring's first half (k), right its second (1000 + k); the newest at index 2.
+    const half = SCOPE_FRAMES / 2
+    port.answer(2, (k) => (k < half ? k : 1000 + (k - half)))
+    await clock.advance(0)
+    const frame = frames.at(-1)
+    expect(frame?.left).toHaveLength(half)
+    expect(frame?.right).toHaveLength(half)
+    expect(frame?.samples).toHaveLength(half)
+    expect(frame?.left?.[0]).toBe(3)
+    expect(frame?.right?.[0]).toBe(1003)
+    expect(frame?.samples[0]).toBe(503)
+
+    tap.setSource('fm')
+    await clock.advance(0)
+    expect(port.news.at(-1)).toMatchObject({
+      def: SCOPE_TAP_STEREO_DEF,
+      addAction: ADD_TO_HEAD,
+      target: STRIPS_GROUP,
+      params: { buf: 256, bus: ENGINE_BUSES[ENGINE_IDS.indexOf('fm')] },
+    })
+  })
+
+  it('back to mono places the mono tap again, and a reply read from the stereo ring is dropped', async () => {
+    const { clock, port, tap, frames } = await rig()
+    tap.setStereo(true)
+    tap.watch(true)
+    await clock.advance(0)
+    tap.setStereo(false)
+    await clock.advance(0)
+    expect(port.news.map((n) => n.def)).toEqual([SCOPE_TAP_STEREO_DEF, SCOPE_TAP_DEF])
+    port.answer()
+    await clock.advance(SCOPE_POLL_MS)
+    expect(frames).toHaveLength(0)
+    port.answer(9)
+    await clock.advance(0)
+    expect(frames).toHaveLength(1)
+    expect(frames[0]?.left).toBeUndefined()
+    expect(frames[0]?.samples).toHaveLength(SCOPE_FRAMES)
   })
 
   it('knows a source: the output or an engine id, nothing else', () => {

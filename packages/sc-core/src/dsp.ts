@@ -10,6 +10,7 @@ export {
   frameSpectrum,
   peakFrequency,
   SCOPE_FRAMES,
+  SCOPE_STEREO_FRAMES,
   type ScopeFrame,
   SPECTRUM_FLOOR_DB,
   unrollRing,

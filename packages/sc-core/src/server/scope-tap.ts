@@ -1,4 +1,4 @@
-import { SCOPE_FRAMES, type ScopeFrame, unrollRing } from '../audio/scope-dsp.js'
+import { SCOPE_FRAMES, type ScopeFrame, unrollRing, unrollStereo } from '../audio/scope-dsp.js'
 import { ENGINE_IDS, type EngineId } from '../engines/catalog.js'
 import type { EngineInstaller, InstallContext, RackPort } from '../engines/rack.js'
 import { TypedEmitter } from '../util/typed-emitter.js'
@@ -10,6 +10,8 @@ import { ADD_AFTER, ADD_TO_HEAD } from './sc-server.js'
 export const SCOPE_TAP_DEF = 'usyn-scope-tap'
 /** The tap on one engine's private bus (lang/bootstrap.ts): its voices, before any insert. */
 export const SCOPE_TAP_BUS_DEF = 'usyn-scope-tap-bus'
+/** The tap that keeps the two sides apart (lang/bootstrap.ts): the output's, or an engine's bus. */
+export const SCOPE_TAP_STEREO_DEF = 'usyn-scope-tap-stereo'
 
 /** What the tap reads: what the speakers get, or one engine on its own. */
 export type ScopeSource = 'output' | EngineId
@@ -75,6 +77,8 @@ interface Generation {
   ringUsed: boolean
   /** Bumped on each placement: a `/b_getn` sent before the latest one is stale. */
   placement: number
+  /** Whether the tap placed last writes the two sides: how its ring is read. */
+  placedStereo: boolean
   timer: unknown
   inFlight: boolean
   readonly onMaster: () => void
@@ -126,6 +130,7 @@ export class ScopeTap extends TypedEmitter<ScopeTapEvents> {
   #generation: Generation | null = null
   #wanted = false
   #source: ScopeSource = 'output'
+  #stereo = false
   #disposed = false
 
   /** Hand this to the rack (EngineRackOptions.installers): it runs once per scsynth generation. */
@@ -155,6 +160,24 @@ export class ScopeTap extends TypedEmitter<ScopeTapEvents> {
   setSource(source: ScopeSource): void {
     if (this.#disposed || source === this.#source) return
     this.#source = source
+    const generation = this.#generation
+    if (!generation || !this.#wanted) return
+    this.#stop(generation)
+    this.#start(generation)
+  }
+
+  get stereo(): boolean {
+    return this.#stereo
+  }
+
+  /**
+   * Keep the two sides apart (the Scope view's stereo picture) or mix them;
+   * idempotent. A stereo frame carries `left` and `right` at half the length.
+   * Changed while watching, the tap is placed again like a source change.
+   */
+  setStereo(on: boolean): void {
+    if (this.#disposed || on === this.#stereo) return
+    this.#stereo = on
     const generation = this.#generation
     if (!generation || !this.#wanted) return
     this.#stop(generation)
@@ -196,6 +219,7 @@ export class ScopeTap extends TypedEmitter<ScopeTapEvents> {
       zeroing: false,
       ringUsed: false,
       placement: 0,
+      placedStereo: false,
       timer: null,
       inFlight: false,
       onMaster: () => {
@@ -349,7 +373,16 @@ export class ScopeTap extends TypedEmitter<ScopeTapEvents> {
       this.#source === 'output'
         ? undefined
         : port.buses.engineBuses[ENGINE_IDS.indexOf(this.#source)]
-    if (bus === undefined) {
+    generation.placedStereo = this.#stereo
+    if (this.#stereo) {
+      // The same two places as the mono taps; bus 0 is the output.
+      const params = { buf: ring.bufnum, bus: bus ?? 0 }
+      if (bus === undefined) {
+        port.sNew(SCOPE_TAP_STEREO_DEF, SCOPE_TAP_NODE, ADD_AFTER, master, params)
+      } else {
+        port.sNew(SCOPE_TAP_STEREO_DEF, SCOPE_TAP_NODE, ADD_TO_HEAD, STRIPS_GROUP, params)
+      }
+    } else if (bus === undefined) {
       port.sNew(SCOPE_TAP_DEF, SCOPE_TAP_NODE, ADD_AFTER, master, { buf: ring.bufnum })
     } else {
       // Head of STRIPS: after ENGINES (every voice), before the first insert.
@@ -404,7 +437,12 @@ export class ScopeTap extends TypedEmitter<ScopeTapEvents> {
         SCOPE_FRAMES + 1,
         SCOPE_REPLY_TIMEOUT_MS,
       )
-      frame = { samples: unrollRing(raw, SCOPE_FRAMES), sampleRate: ring.sampleRate }
+      if (generation.placedStereo) {
+        const { left, right, mono } = unrollStereo(raw)
+        frame = { samples: mono, left, right, sampleRate: ring.sampleRate }
+      } else {
+        frame = { samples: unrollRing(raw, SCOPE_FRAMES), sampleRate: ring.sampleRate }
+      }
     } catch {
       // A lost reply, a malformed one, or a server going away: skip the frame.
     } finally {

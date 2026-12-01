@@ -667,6 +667,12 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     this.#scope.setSource(source)
   }
 
+  /** The scope keeps the two sides apart (the Scope view's stereo picture) or mixes them. */
+  setScopeStereo(on: boolean): void {
+    if (this.#disposed) return
+    this.#scope.setStereo(on)
+  }
+
   async record(seconds: number, name?: string): Promise<RecordingResult> {
     const session = await this.#ready()
     const take = await session.record({ seconds, name })
