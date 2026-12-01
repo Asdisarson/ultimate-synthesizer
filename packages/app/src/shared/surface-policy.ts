@@ -36,6 +36,8 @@ const CHANNEL_ROLES = {
   'sc:masterMono': 'mac',
   'sc:record': 'mac',
   'sc:revealRecording': 'mac',
+  'sc:saveScopePicture': 'mac',
+  'sc:revealPicture': 'mac',
   'sc:getState': 'surface',
   // The post log may carry anything eval'd code prints.
   'sc:postLog': 'refused',

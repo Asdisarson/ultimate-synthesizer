@@ -494,6 +494,26 @@ async function driveScopeViewLive(app) {
     detail: `picked ${JSON.stringify(picked)}, output rms ${outputRms}, raw ${raw?.rms}, fm ${other?.rms}, output again ${mixed?.rms}`,
   })
 
+  // #211: the tuner in the waveform's label needs a lock, so it is read on the raw engine;
+  // Save picture writes one PNG under the instance's own pictures folder.
+  await pick('subtractive')
+  await waitFor(app, `${SCOPE}?.lockHz !== null && ${SCOPE}.rms > ${RAW_RMS}`)
+  await click(app, `document.querySelector('.scope-save')`)
+  const savedName = await waitFor(
+    app,
+    `(() => { const text = document.querySelector('.scope-saved')?.textContent ?? ''; return /scope-\\d{8}-\\d{6}(-\\d+)?\\.png/.exec(text)?.[0] ?? null })()`,
+  )
+  await pick('output')
+  await waitFor(app, `${SCOPE}?.rms > 0 && ${SCOPE}.rms < ${RAW_RMS} / 100`)
+  checks.push({
+    label:
+      'auto-boot: Save picture writes the two screens as one PNG, named by main, with a way to show it (#211)',
+    ok:
+      typeof savedName === 'string' &&
+      (await app.eval(`document.querySelector('.scope-reveal') !== null`)) === true,
+    detail: `saved ${savedName}`,
+  })
+
   // Freeze: the watch ends, main sends nothing, and the picture stays past the release.
   await click(app, FREEZE)
   const frozen = await waitFor(app, `${SCOPE}?.frozen === true && ${SCOPE}.watching === false`)

@@ -4,6 +4,7 @@
  * The FFT itself is sc-core's (`@usyn/sc-core/dsp`).
  */
 import { type FrameSpectrum, SPECTRUM_FLOOR_DB } from '@usyn/sc-core/dsp'
+import { noteName } from './param-display.js'
 
 export const SPECTRUM_MIN_HZ = 20
 export const SPECTRUM_MAX_HZ = 20_000
@@ -235,9 +236,90 @@ export function findLockedStart(samples: ArrayLike<number>, period: number, span
   return Math.max(0, start)
 }
 
+/** How many samples each side the trace's interpolation reads (a Lanczos window). */
+const SINC_REACH = 4
+
+/**
+ * The signal between its samples (#211): band-limited interpolation, a sinc
+ * under a Lanczos window, so the few samples of a high note's cycle draw as
+ * the curve they stand for and not as straight segments. `position` is in
+ * samples, fractional; outside the array reads as silence.
+ */
+export function sampleBetween(samples: ArrayLike<number>, position: number): number {
+  const base = Math.floor(position)
+  const offset = position - base
+  if (offset === 0) return (samples[base] as number | undefined) ?? 0
+  let sum = 0
+  for (let k = -SINC_REACH + 1; k <= SINC_REACH; k++) {
+    const sample = samples[base + k] as number | undefined
+    if (sample === undefined) continue
+    const x = Math.PI * (offset - k)
+    sum += sample * ((Math.sin(x) / x) * (Math.sin(x / SINC_REACH) / (x / SINC_REACH)))
+  }
+  return sum
+}
+
+/** The note a pitch is nearest, and how far off it is: "A3 +4 ct" (A4 = 440 Hz). */
+export function tunerLabel(hz: number): string {
+  const midi = 69 + 12 * Math.log2(hz / 440)
+  const note = Math.round(midi)
+  const cents = Math.round((midi - note) * 100)
+  const off = cents === 0 ? '±0' : cents > 0 ? `+${cents}` : `−${-cents}`
+  return `${noteName(note)} ${off} ct`
+}
+
+/** Where on the spectrum's log axis `x` of `width` pixels sits, in Hz. */
+export function spectrumHzAt(x: number, width: number): number {
+  return SPECTRUM_MIN_HZ * Math.exp((Math.min(1, Math.max(0, x / width)) || 0) * LOG_SPAN)
+}
+
+/** How long a column's highest level stands on the spectrum, and how fast it falls after. */
+export const SPECTRUM_PEAK_HOLD_MS = 1500
+export const SPECTRUM_PEAK_FALL_DB_PER_S = 24
+
+/** A spectrum's held peaks: per column, the level and when it was reached. */
+export interface SpectrumPeaks {
+  readonly levels: Float32Array
+  readonly at: Float64Array
+}
+
+/**
+ * The peak line (#211): each column keeps its highest level for
+ * SPECTRUM_PEAK_HOLD_MS, then falls at SPECTRUM_PEAK_FALL_DB_PER_S until the
+ * spectrum meets it again. A new size starts over.
+ */
+export function holdSpectrumPeaks(
+  peaks: SpectrumPeaks | null,
+  columns: ArrayLike<number>,
+  now: number,
+  elapsedMs: number,
+): SpectrumPeaks {
+  const count = columns.length
+  const held =
+    peaks && peaks.levels.length === count
+      ? peaks
+      : { levels: new Float32Array(count).fill(SPECTRUM_BOTTOM_DB), at: new Float64Array(count) }
+  const fall = (SPECTRUM_PEAK_FALL_DB_PER_S * Math.max(0, elapsedMs)) / 1000
+  for (let i = 0; i < count; i++) {
+    const level = columns[i] as number
+    if (level >= (held.levels[i] as number)) {
+      held.levels[i] = level
+      held.at[i] = now
+    } else if (now - (held.at[i] as number) > SPECTRUM_PEAK_HOLD_MS) {
+      held.levels[i] = Math.max(level, (held.levels[i] as number) - fall)
+    }
+  }
+  return held
+}
+
 /** The locked trace's part of the label: how much it shows and of what pitch. */
 export function lockLabel(hz: number): string {
-  return `${LOCK_CYCLES} cycles · ${hz >= 1000 ? `${(hz / 1000).toFixed(2)} kHz` : `${Math.round(hz)} Hz`}`
+  return `${LOCK_CYCLES} cycles · ${hzLabel(hz)} · ${tunerLabel(hz)}`
+}
+
+/** A frequency as the scope's labels show it: whole Hz, or kHz to two decimals. */
+export function hzLabel(hz: number): string {
+  return hz >= 1000 ? `${(hz / 1000).toFixed(2)} kHz` : `${Math.round(hz)} Hz`
 }
 
 /** The scope's auto-gain stops here (−60 dBFS): anything quieter is drawn at that gain, small. */

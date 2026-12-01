@@ -276,6 +276,13 @@ export interface IpcCommands {
   /** The mono check (#188): on or off. Needs SC running; never stored. */
   'sc:masterMono': (on: boolean) => Promise<void>
   'sc:record': (seconds: number) => Promise<RecordingResult>
+  /**
+   * Save the scope's picture (#211): a PNG data URL of what the window drew. Main checks it,
+   * names the file and writes it under its own `pictures` folder; resolves with the file's name.
+   */
+  'sc:saveScopePicture': (png: string) => Promise<string>
+  /** Show the picture saved last in Finder; false when there is none yet. Takes no path. */
+  'sc:revealPicture': () => Promise<boolean>
   /** Show the take recorded last in Finder; false when there is none yet. Takes no path. */
   'sc:revealRecording': () => Promise<boolean>
   'sc:getState': () => Promise<AppUiState>
@@ -384,6 +391,8 @@ const IPC_CHANNEL_ALLOWLIST = {
   'sc:setVolume': true,
   'sc:masterMono': true,
   'sc:revealRecording': true,
+  'sc:saveScopePicture': true,
+  'sc:revealPicture': true,
   'sc:record': true,
   'sc:getState': true,
   'sc:postLog': true,

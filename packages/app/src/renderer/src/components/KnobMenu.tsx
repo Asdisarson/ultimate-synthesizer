@@ -63,11 +63,14 @@ function Menu({ learn, actions, value, modulation, onClose }: KnobMenuProps) {
     return () => window.removeEventListener('pointerdown', onPointer)
   }, [onClose])
 
-  // Opens under the knob, or over it where the window has no room below (the macro bank's knobs).
+  // Opens under the knob, or over it where the panel area has no room below (the macro bank's knobs).
   const [up, setUp] = useState(false)
   useLayoutEffect(() => {
     const box = menu.current?.getBoundingClientRect()
-    if (box && box.bottom > window.innerHeight - 8) setUp(true)
+    // The panel area ends where the performance and keyboard strips begin: they would cover it.
+    const floor =
+      menu.current?.closest('.panel-area')?.getBoundingClientRect().bottom ?? window.innerHeight
+    if (box && box.bottom > floor - 4) setUp(true)
   }, [])
 
   const pick = (action: () => void) => () => {

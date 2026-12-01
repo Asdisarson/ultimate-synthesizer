@@ -13,6 +13,7 @@ import { fileAudioOutputs } from './fake-audio-outputs.js'
 import { InstrumentHost } from './instrument-host.js'
 import { type RendererNotes, recoverWhenRendererGone, registerIpc } from './ipc.js'
 import { installPermissionHandlers, MIDI_WITHOUT_SYSEX_SWITCH } from './permissions.js'
+import { createPictureSaver } from './pictures.js'
 import { quitOnce, runQuitSequence } from './quit-sequence.js'
 import { askToReload as promptReload } from './reload-prompt.js'
 import { samplePicker } from './sample-picker.js'
@@ -221,7 +222,15 @@ if (!singleInstance) {
     )
     const sequencer = new EventSequencer(host)
     surface = startSurface(host, sequencer)
-    rendererNotes = registerIpc(host, settings, () => window, pickSampleFile, sequencer, surface)
+    rendererNotes = registerIpc(
+      host,
+      settings,
+      () => window,
+      pickSampleFile,
+      sequencer,
+      surface,
+      createPictureSaver(join(appEnv.supportDir, 'pictures')),
+    )
     controlServer = await ControlServer.start(host, appEnv.runDir, appEnv.controlPort)
     createWindow()
     if (autoBootEnabled(settings.get())) {

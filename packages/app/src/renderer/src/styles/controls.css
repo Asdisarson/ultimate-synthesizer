@@ -1008,10 +1008,39 @@
 }
 
 /* A lone segment: the group's frame is its own. */
-button.scope-freeze {
+button.scope-freeze,
+button.scope-save {
   padding: 3px 10px;
   border: 1px solid var(--border-subtle);
   background: var(--surface-inset);
+}
+
+/* The header's free middle: where a saved picture went, pushed to the buttons' side. */
+.scope-saved {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
+.scope-reveal {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  text-decoration: underline;
+  appearance: none;
+}
+
+.scope-view .scope-screen canvas {
+  cursor: crosshair;
 }
 
 button.scope-freeze[data-selected="true"] {

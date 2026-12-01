@@ -49,6 +49,8 @@ describe('surface policy: channels', () => {
       'sc:quit',
       'sc:record',
       'sc:revealRecording',
+      'sc:saveScopePicture',
+      'sc:revealPicture',
       'sc:getSettings',
       'sc:setSettings',
       'sc:pickSample',

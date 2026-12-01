@@ -1,3 +1,4 @@
+import { basename } from 'node:path'
 import { isScopeSource } from '@usyn/sc-core'
 import {
   arpSettingsPatchSchema,
@@ -36,6 +37,7 @@ import {
 import { clockSetPatchSchema } from './clock-set-schema.js'
 import { EventSequencer } from './event-sequencer.js'
 import type { InstrumentHost } from './instrument-host.js'
+import { type PictureSaver, pngFromDataUrl } from './pictures.js'
 import type { SettingsStore } from './settings-store.js'
 import { surfaceRequestSchema } from './surface/surface-controller.js'
 
@@ -148,6 +150,8 @@ export function registerIpc(
   sequencer: EventSequencer = new EventSequencer(host),
   /** The control surface's switch (#98); without one, no iPad is ever noticed. */
   surface?: { request(request: SurfaceRequest): SurfaceStatus },
+  /** Where the scope's saved pictures go (#211); without one, saving is refused. */
+  pictures?: PictureSaver,
 ): RendererNotes {
   // Only the renderer's: MCP notes reach the host over the WS, never through here.
   const rendererSources = new Set<string>()
@@ -178,6 +182,18 @@ export function registerIpc(
   ipcMain.handle('sc:record', (_event, seconds: unknown) =>
     host.record(recordParamsSchema.parse({ seconds }).seconds),
   )
+  // The scope's picture (#211): pixels in, a file name out; the path stays main's.
+  let lastPicture: string | null = null
+  ipcMain.handle('sc:saveScopePicture', async (_event, png: unknown) => {
+    if (!pictures) throw new Error('pictures are not available')
+    lastPicture = await pictures.save(pngFromDataUrl(png))
+    return basename(lastPicture)
+  })
+  ipcMain.handle('sc:revealPicture', () => {
+    if (lastPicture === null) return false
+    shell.showItemInFolder(lastPicture)
+    return true
+  })
   // Show the take recorded last in Finder: the path is main's own, never the page's.
   ipcMain.handle('sc:revealRecording', () => {
     const path = host.lastRecording

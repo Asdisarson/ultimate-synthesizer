@@ -7,6 +7,8 @@
  * output, which is what the slot under the panel shows). The waveform locks to
  * the note: two cycles of it whenever the sound has a steady pitch. Freeze
  * holds the picture on the frame last drawn, and a frozen view watches nothing.
+ * The spectrum keeps a line at its recent peaks and reads out what is under
+ * the pointer; Save picture hands both screens to main as one PNG (#211).
  *
  * The same canvas driver as the slot under the engine panel (#38,
  * scope-canvas.ts), given two screens: frames are drawn outside React, and
@@ -23,6 +25,33 @@ import { usyn } from '../usyn-client.js'
 import { ChevronIcon } from './icons.js'
 import { createScopeView, type ScopeView as ScopeCanvasView } from './scope-canvas.js'
 
+/** Both screens as one PNG, on the view's own background: what Save picture hands to main. */
+function pictureOf(root: HTMLElement, canvases: readonly HTMLCanvasElement[]): string | null {
+  const gap = 12
+  const width = Math.max(...canvases.map((canvas) => canvas.width))
+  const height = canvases.reduce((sum, canvas) => sum + canvas.height, gap * (canvases.length - 1))
+  if (!(width > 0 && height > 0)) return null
+  const sheet = document.createElement('canvas')
+  sheet.width = width
+  sheet.height = height
+  const context = sheet.getContext('2d')
+  if (!context) return null
+  const screen = root.querySelector('.scope-screen')
+  context.fillStyle = (screen && getComputedStyle(screen).backgroundColor) || '#111'
+  context.fillRect(0, 0, width, height)
+  let y = 0
+  for (const canvas of canvases) {
+    context.drawImage(canvas, 0, y)
+    y += canvas.height + gap
+  }
+  return sheet.toDataURL('image/png')
+}
+
+type Saved =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'saved'; readonly file: string }
+  | { readonly kind: 'failed' }
+
 const sendSource = (source: ScopeSource) => {
   usyn.scopeSource(source).catch((err: unknown) => {
     console.error(
@@ -34,6 +63,23 @@ const sendSource = (source: ScopeSource) => {
 export const ScopeView = memo(function ScopeView() {
   useRenderCount('scope-view')
   const [frozen, setFrozen] = useState(false)
+  const [saved, setSaved] = useState<Saved>({ kind: 'none' })
+  const savePicture = () => {
+    const png =
+      root.current && waveform.current && spectrum.current
+        ? pictureOf(root.current, [waveform.current, spectrum.current])
+        : null
+    if (!png) return
+    usyn.saveScopePicture(png).then(
+      (file) => setSaved({ kind: 'saved', file }),
+      (err: unknown) => {
+        console.error(
+          `[usyn] could not save the scope's picture: ${err instanceof Error ? err.message : String(err)}`,
+        )
+        setSaved({ kind: 'failed' })
+      },
+    )
+  }
   const source = useView(selectScopeSource)
   const root = useRef<HTMLDivElement>(null)
   const waveform = useRef<HTMLCanvasElement>(null)
@@ -46,7 +92,7 @@ export const ScopeView = memo(function ScopeView() {
       root.current,
       [
         { canvas: waveform.current, mode: 'scope', lock: true },
-        { canvas: spectrum.current, mode: 'spectrum' },
+        { canvas: spectrum.current, mode: 'spectrum', study: true },
       ],
       { frames: mirror.scope, watch: scopeWatch.watcher() },
     )
@@ -94,6 +140,29 @@ export const ScopeView = memo(function ScopeView() {
             </select>
             <ChevronIcon />
           </label>
+          <span className="scope-saved" role="status">
+            {saved.kind === 'saved' && (
+              <>
+                Saved {saved.file}
+                <button
+                  type="button"
+                  className="scope-reveal"
+                  onClick={() => void usyn.revealPicture()}
+                >
+                  Show in Finder
+                </button>
+              </>
+            )}
+            {saved.kind === 'failed' && 'The picture could not be saved'}
+          </span>
+          <button
+            type="button"
+            className="segment scope-save"
+            title="Save both screens as a PNG picture"
+            onClick={savePicture}
+          >
+            Save picture
+          </button>
           <button
             type="button"
             className="segment scope-freeze"

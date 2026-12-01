@@ -19,6 +19,8 @@ import {
   findLockedStart,
   findPeriod,
   findTrigger,
+  holdSpectrumPeaks,
+  hzLabel,
   LOCK_CYCLES,
   lockLabel,
   SCOPE_SPAN,
@@ -26,11 +28,15 @@ import {
   SPECTRUM_MAX_HZ,
   SPECTRUM_MIN_HZ,
   SPECTRUM_TOP_DB,
+  type SpectrumPeaks,
+  sampleBetween,
   scopeGain,
   scopeLabel,
   scopePeak,
   smoothColumns,
   spectrumColumns,
+  spectrumHzAt,
+  tunerLabel,
 } from '../lib/scope-view.js'
 import type { Store } from '../state/store.js'
 
@@ -97,6 +103,11 @@ export interface ScopeScreen {
   readonly mode: ScopeMode
   /** A scope trace that shows LOCK_CYCLES of the note when it has a steady pitch (the Scope view). */
   readonly lock?: boolean
+  /**
+   * A spectrum that keeps a line at each column's highest level for a while,
+   * and reads out the frequency, level and note under the pointer (the Scope view).
+   */
+  readonly study?: boolean
 }
 
 /** How one view differs from the slot under the engine panel (every field optional). */
@@ -129,6 +140,10 @@ interface Screen {
   readonly context: CanvasRenderingContext2D | null
   mode: ScopeMode
   readonly lock: boolean
+  readonly study: boolean
+  peaks: SpectrumPeaks | null
+  /** Where the pointer is over this screen, in its own pixels; null when it is elsewhere. */
+  pointerX: number | null
   width: number
   height: number
   columns: Float32Array | null
@@ -144,11 +159,14 @@ export function createScopeView(
   const minHeight = options.minHeight ?? SLOT_MIN_HEIGHT_PX
   const minWidth = options.minWidth ?? 1
   const bare = options.bare ?? false
-  const screens: Screen[] = screenSpecs.map(({ canvas, mode, lock = false }) => ({
+  const screens: Screen[] = screenSpecs.map(({ canvas, mode, lock = false, study = false }) => ({
     canvas,
     context: canvas.getContext('2d'),
     mode,
     lock,
+    study,
+    peaks: null,
+    pointerX: null,
     width: 0,
     height: 0,
     columns: null,
@@ -235,6 +253,16 @@ export function createScopeView(
             : smoothColumns(screen.smoothed, screen.columns, now - smoothedAt)
         }
         drawSpectrum(context, palette, screen.smoothed, width, height)
+        if (screen.study) {
+          // A frozen picture keeps the peaks it had.
+          if (!debug.frozen || !screen.peaks) {
+            screen.peaks = holdSpectrumPeaks(screen.peaks, screen.smoothed, now, now - smoothedAt)
+          }
+          drawPeakLine(context, palette, screen.peaks.levels, width, height)
+          if (screen.pointerX !== null) {
+            drawReadout(context, palette, screen.smoothed, screen.pointerX, width, height)
+          }
+        }
       } else {
         drawScope(
           context,
@@ -298,6 +326,7 @@ export function createScopeView(
       screen.canvas.height = Math.round(screen.height * ratio)
       screen.columns = null
       screen.smoothed = null
+      screen.peaks = null
     }
     palette = readPalette(slot)
     updateWatch()
@@ -322,6 +351,25 @@ export function createScopeView(
     debug.frames += 1
     redraw()
   })
+  // The pointer over a study screen: its readout follows it, on a frozen picture too.
+  const pointerOff: (() => void)[] = []
+  for (const screen of screens) {
+    if (!screen.study) continue
+    const onMove = (event: PointerEvent) => {
+      screen.pointerX = event.clientX - screen.canvas.getBoundingClientRect().left
+      redraw()
+    }
+    const onLeave = () => {
+      screen.pointerX = null
+      redraw()
+    }
+    screen.canvas.addEventListener('pointermove', onMove)
+    screen.canvas.addEventListener('pointerleave', onLeave)
+    pointerOff.push(() => {
+      screen.canvas.removeEventListener('pointermove', onMove)
+      screen.canvas.removeEventListener('pointerleave', onLeave)
+    })
+  }
   const onVisibility = () => updateWatch()
   document.addEventListener('visibilitychange', onVisibility)
   reducedQuery.addEventListener('change', redraw)
@@ -349,6 +397,7 @@ export function createScopeView(
       observer.disconnect()
       if (resizeFrame !== null) cancelAnimationFrame(resizeFrame)
       unsubscribe()
+      for (const off of pointerOff) off()
       document.removeEventListener('visibilitychange', onVisibility)
       reducedQuery.removeEventListener('change', redraw)
       if (raf !== null) cancelAnimationFrame(raf)
@@ -445,6 +494,55 @@ function drawSpectrum(
   c.stroke()
 }
 
+/** The peak line over the spectrum: each column's highest level of the last moments. */
+function drawPeakLine(
+  c: CanvasRenderingContext2D,
+  p: Palette,
+  levels: Float32Array,
+  w: number,
+  h: number,
+): void {
+  const count = levels.length
+  c.beginPath()
+  for (let i = 0; i < count; i++) {
+    const level = levels[i] as number
+    const x = (i / (count - 1)) * w
+    const y = level <= SPECTRUM_FLOOR_DB ? h : dbToY(level, h)
+    if (i === 0) c.moveTo(x, y)
+    else c.lineTo(x, y)
+  }
+  c.strokeStyle = p.label
+  c.lineWidth = 1
+  c.stroke()
+}
+
+/** What is under the pointer on the spectrum: a hairline, and its frequency, level and note. */
+function drawReadout(
+  c: CanvasRenderingContext2D,
+  p: Palette,
+  levels: Float32Array,
+  pointerX: number,
+  w: number,
+  h: number,
+): void {
+  const x = Math.min(w, Math.max(0, pointerX))
+  const hz = spectrumHzAt(x, w)
+  const level = levels[Math.round((x / w) * (levels.length - 1))] ?? SPECTRUM_BOTTOM_DB
+  c.strokeStyle = p.label
+  c.lineWidth = 1
+  c.beginPath()
+  c.moveTo(Math.round(x) + 0.5, 0)
+  c.lineTo(Math.round(x) + 0.5, h)
+  c.stroke()
+  const db = level <= SPECTRUM_BOTTOM_DB ? 'below −96 dB' : `−${Math.round(-level)} dB`
+  const text = `${hzLabel(hz)} · ${db} · ${tunerLabel(hz)}`
+  c.font = p.font
+  c.textBaseline = 'top'
+  c.fillStyle = p.label
+  const textWidth = c.measureText(text).width
+  c.fillText(text, x + 8 + textWidth > w ? x - 8 - textWidth : x + 8, 4)
+}
+
 /**
  * The trace: SCOPE_SPAN samples from the trigger (or the newest, free-running),
  * or — locked to a note — LOCK_CYCLES of its period from the same point of
@@ -476,7 +574,14 @@ function drawScope(
   const y = (v: number) => mid - Math.max(-1 / gain, Math.min(1 / gain, v)) * scale
   const perPixel = span / w
   c.beginPath()
-  if (perPixel <= 1) {
+  if (perPixel < 0.5) {
+    // Fewer than a sample every two pixels: the curve between the samples, not straight segments.
+    for (let x = 0; x <= w; x += 2) {
+      const value = sampleBetween(samples, start + (x / w) * span)
+      if (x === 0) c.moveTo(x, y(value))
+      else c.lineTo(x, y(value))
+    }
+  } else if (perPixel <= 1) {
     const last = Math.min(samples.length - 1 - start, Math.floor(span))
     for (let i = 0; i <= last; i++) {
       const x = (i / span) * w

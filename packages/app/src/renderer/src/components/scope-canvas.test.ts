@@ -227,7 +227,7 @@ describe('createScopeView', () => {
     const locked = setup('locked')
     locked.store.set({ samples: sine(0.5, 220), sampleRate: SR })
     runFrames()
-    expect(locked.texts.at(-1)).toBe('peak −6 dBFS · 2 cycles · 220 Hz')
+    expect(locked.texts.at(-1)).toBe('peak −6 dBFS · 2 cycles · 220 Hz · A3 ±0 ct')
     expect(window.__usynScope?.lockHz).toBeCloseTo(220, 0)
 
     // Too low for two cycles: the fixed span, and no pitch claimed.
