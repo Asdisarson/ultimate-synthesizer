@@ -27,6 +27,12 @@ Where things are:
   `sc-core/src/engines/commands.ts`: the rack voices a pad (`padOn`, `perform/pipeline.ts`
   `padNotes`), the voice manager keeps the pedals, and the velocity curve and soft depth are
   `engines/mix/velocity-curve.ts`. The stepped wheel's steps are `engines/perform/wheel-steps.ts`.
+- The Scope view: `components/ScopeView.tsx`, the rail's Scope item (`state/view.ts` `panel`:
+  `engine`, `mixer` or `scope`; the Mac's window only, the surface's rail has no such item).
+  It and the slot under the engine panel (`ScopeSlot.tsx`, #38) share one canvas driver,
+  `components/scope-canvas.ts`: one view, one watch, one `window.__usynScope`, one or more
+  screens drawn from the same frame. Only one of the two is ever mounted. A frozen view takes
+  no frame and watches nothing. The smoke drives both in `scripts/app-smoke-scope.mjs`.
 - The mixer view (#96): `packages/app/src/renderer/src/components/mixer/` (`MixerView` with the
   Mix, Buses and Modulation tabs, `MixTable` rows, `BusTab` for the returns' and the master's
   insert chains (#190), `LimiterLight`, `LoudnessReadout`, `InsertEditor`, `ModTab`, `MacroBank`, `EffectsRow`

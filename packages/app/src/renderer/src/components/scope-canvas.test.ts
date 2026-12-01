@@ -92,20 +92,25 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
-function setup(mode: 'scope' | 'spectrum' = 'scope') {
+function setup(...modes: Array<'scope' | 'spectrum'>) {
   const slot = document.createElement('div')
-  const canvas = document.createElement('canvas')
-  slot.append(canvas)
   document.body.append(slot)
   const rect = () => ({ width: 400, height: slotHeight }) as DOMRect
   slot.getBoundingClientRect = rect
-  canvas.getBoundingClientRect = rect
-  const { context, texts } = recordingContext()
-  canvas.getContext = (() => context) as never
+  const texts: string[][] = []
+  const screens = (modes.length > 0 ? modes : (['scope'] as const)).map((mode) => {
+    const canvas = document.createElement('canvas')
+    slot.append(canvas)
+    canvas.getBoundingClientRect = rect
+    const recording = recordingContext()
+    canvas.getContext = (() => recording.context) as never
+    texts.push(recording.texts)
+    return { canvas, mode }
+  })
   const store = createStore<ScopeFrame | null>(null)
   const watch = vi.fn(async (_on: boolean) => {})
-  const view = createScopeView(slot, canvas, { frames: store, watch }, mode)
-  return { slot, store, watch, view, texts }
+  const view = createScopeView(slot, screens, { frames: store, watch })
+  return { slot, store, watch, view, texts: texts[0] as string[], allTexts: texts }
 }
 
 describe('createScopeView', () => {
@@ -160,5 +165,56 @@ describe('createScopeView', () => {
     const drawsBefore = window.__usynScope?.frames
     store.set({ samples: sine(0.5), sampleRate: SR })
     expect(window.__usynScope?.frames).toBe(drawsBefore)
+  })
+
+  it('draws every screen from one frame: the waveform and the spectrum together', () => {
+    const { store, allTexts } = setup('scope', 'spectrum')
+    expect(window.__usynScope?.screens).toBe(2)
+    store.set({ samples: sine(0.5), sampleRate: SR })
+    runFrames()
+    expect(window.__usynScope?.draws).toBeGreaterThan(0)
+    // The waveform's peak label on the first screen, the spectrum's axis on the second.
+    expect(allTexts[0]?.at(-1)).toBe('peak −6 dBFS')
+    expect(allTexts[1]).toContain('1k')
+    expect(window.__usynScope?.peakHz).toBeGreaterThan(415)
+  })
+
+  it('freeze holds the frame last drawn and stops watching; unfreeze runs again', () => {
+    const { slot, store, watch, view, texts } = setup('scope')
+    store.set({ samples: sine(0.5), sampleRate: SR })
+    runFrames()
+    view.setFrozen(true)
+    runFrames(10_100)
+    expect(window.__usynScope?.frozen).toBe(true)
+    expect(slot.dataset.frozen).toBe('true')
+    expect(watch.mock.calls.at(-1)).toEqual([false])
+    expect(texts.at(-1)).toBe('peak −6 dBFS')
+
+    // A new frame, and the store emptied by the stopped watch: the picture stays.
+    const frames = window.__usynScope?.frames
+    store.set({ samples: sine(0.05), sampleRate: SR })
+    store.set(null)
+    runFrames(10_200)
+    expect(window.__usynScope?.frames).toBe(frames)
+    expect(slot.dataset.live).toBe('true')
+    expect(texts.at(-1)).toBe('peak −6 dBFS')
+
+    view.setFrozen(false)
+    expect(watch.mock.calls.at(-1)).toEqual([true])
+    store.set({ samples: sine(0.05), sampleRate: SR })
+    runFrames(10_300)
+    expect(texts.at(-1)).toBe('peak −26 dBFS')
+  })
+
+  it('a frozen view stays unwatched when the window comes back, and dispose unwatches once', () => {
+    const { watch, view } = setup('scope', 'spectrum')
+    view.setFrozen(true)
+    visibility = 'hidden'
+    document.dispatchEvent(new Event('visibilitychange'))
+    visibility = 'visible'
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(watch.mock.calls).toEqual([[true], [false]])
+    view.dispose()
+    expect(watch.mock.calls).toEqual([[true], [false]])
   })
 })

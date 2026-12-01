@@ -20,7 +20,7 @@ export function SurfaceApp() {
   const engineId = useInstrument(selectActiveEngine)
   const mixerOpen = useView(selectMixerOpen)
   const selectEngine = useCallback((engine: EngineId) => {
-    viewActions.closeMixer()
+    viewActions.showEngine()
     usyn.engine({ op: 'select', engine }).catch((err: unknown) => {
       console.error(
         `[usyn] could not select ${engine}: ${err instanceof Error ? err.message : err}`,

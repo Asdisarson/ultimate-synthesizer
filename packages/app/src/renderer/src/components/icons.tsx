@@ -143,6 +143,15 @@ export function MixerIcon() {
   )
 }
 
+/** A wave on a baseline: the Scope view. */
+export function ScopeIcon() {
+  return (
+    <Icon size={18}>
+      <path d="M2.5 10 H4 C5.4 10 5.6 4 7 4 S8.6 16 10 16 S11.6 6.5 13 6.5 S14.6 10 16 10 H17.5" />
+    </Icon>
+  )
+}
+
 export function CloseIcon() {
   return (
     <Icon size={16}>

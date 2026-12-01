@@ -77,6 +77,11 @@ headless run dir in the instance's dir:
   The live display slot (`scripts/app-smoke-scope.mjs`, #38): at 1280×800 it is hidden and
   watches nothing on every engine; at 1600×1000 it shows (idle, "SuperCollider is off") on the
   engines without a sample and stays hidden on Sampler and Granular, with no panel scrolling.
+  The Scope view (the rail's `.scope-toggle`, the view `.scope-view`, its button `.scope-freeze`):
+  at 1280×800 it replaces the panel with two sized screens, idle while SC is off, nothing
+  scrolls and the rail still fits; SC up, a held A4 draws on both (`__usynScope.screens` 2),
+  Freeze stops the watch and main's frames and holds the picture past the release, and an
+  engine picked on the rail brings its panel back.
   The performance strip (`scripts/app-smoke-perform.mjs`, #60): a 32 px row over the keys, its
   pills Voice, Scale, Chord, Arp, Transpose and Clock in that order; real clicks on the Arp label and its Latch tag toggle the arp and latch in main; a pill
   opens its panel, one at a time, Esc closes it with focus back on the pill, and a press outside

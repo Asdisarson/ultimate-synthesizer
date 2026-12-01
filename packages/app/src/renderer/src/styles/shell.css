@@ -508,7 +508,7 @@
   list-style: none;
 }
 
-:is(.rail-item, .rail-mixer) {
+:is(.rail-item, .rail-mixer, .rail-scope) {
   position: relative;
   display: flex;
   align-items: center;
@@ -526,26 +526,26 @@
   cursor: default;
 }
 
-:is(.rail-item, .rail-mixer) .icon {
+:is(.rail-item, .rail-mixer, .rail-scope) .icon {
   color: var(--text-tertiary);
 }
 
-:is(.rail-item, .rail-mixer):hover {
+:is(.rail-item, .rail-mixer, .rail-scope):hover {
   background: var(--surface-2);
   color: var(--text-primary);
 }
 
-:is(.rail-item, .rail-mixer)[aria-current="true"] {
+:is(.rail-item, .rail-mixer, .rail-scope)[aria-current="true"] {
   background: var(--surface-3);
   color: var(--text-primary);
 }
 
-:is(.rail-item, .rail-mixer)[aria-current="true"] .icon {
+:is(.rail-item, .rail-mixer, .rail-scope)[aria-current="true"] .icon {
   color: var(--accent);
 }
 
 /* The active marker sits on the rail's left edge. */
-:is(.rail-item, .rail-mixer)[aria-current="true"]::before {
+:is(.rail-item, .rail-mixer, .rail-scope)[aria-current="true"]::before {
   content: "";
   position: absolute;
   top: 10px;
