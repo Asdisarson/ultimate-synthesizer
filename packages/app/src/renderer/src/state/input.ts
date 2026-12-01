@@ -4,6 +4,7 @@
  * (`settings.json`), so the octave the keys play and the one saved are one value. Settings have no
  * event channel: the window reads them once at start and writes its changes.
  */
+
 import type { RollLocks } from '@usyn/sc-core/engines'
 import {
   type AppSettings,
@@ -13,6 +14,7 @@ import {
   TYPING_VELOCITY_DEFAULT,
   type TypingLayout,
 } from '../../../shared/ipc-contract.js'
+import { DEFAULT_UI_PREFS, type UiPrefs } from '../../../shared/ui-prefs.js'
 import type { Store } from './store.js'
 
 export interface InputState {
@@ -47,6 +49,9 @@ export const selectMidiInput = (state: InputState): string | null | undefined =>
 export const selectAudioOutput = (state: InputState): string | null | undefined =>
   state.settings === null ? undefined : state.settings.audioOutput
 
+/** The window's own preferences: the defaults until the settings load. */
+export const selectUi = (state: InputState): UiPrefs => state.settings?.ui ?? DEFAULT_UI_PREFS
+
 /** The groups each engine's rolls leave alone (#142): the record, or undefined until the settings load. */
 export const selectRollLocks = (state: InputState): RollLocks | undefined =>
   state.settings?.rollLocks
@@ -80,6 +85,8 @@ export interface InputActions {
   setAudioOutput(output: string | null): Promise<void>
   /** Replace the roll locks (the whole record): shown at once, then saved. Ignored until the settings load. */
   setRollLocks(locks: RollLocks): void
+  /** Change parts of the window's own preferences (`ui-prefs.ts`); the rest stay. */
+  setUi(patch: Partial<UiPrefs>): void
 }
 
 export function createInputActions(store: Store<InputState>, main: SettingsSource): InputActions {
@@ -153,6 +160,16 @@ export function createInputActions(store: Store<InputState>, main: SettingsSourc
     },
     async setAudioOutput(audioOutput) {
       await confirm({ audioOutput }, 'the audio output')
+    },
+    setUi(patch) {
+      const { settings } = store.getState()
+      if (!settings) return
+      const ui = { ...settings.ui, ...patch }
+      show({ ...settings, ui })
+      main.setSettings({ ui }).catch((err: unknown) => {
+        const reason = err instanceof Error ? err.message : String(err)
+        console.error(`[usyn] could not save the window's preferences: ${reason}`)
+      })
     },
     setRollLocks(rollLocks) {
       const { settings } = store.getState()

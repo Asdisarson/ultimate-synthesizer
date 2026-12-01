@@ -540,6 +540,41 @@
   background: var(--surface-1);
 }
 
+/* The first heading and the rail's own toggle (#208) share a line. */
+.rail-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.rail-narrow {
+  display: grid;
+  width: 18px;
+  height: 18px;
+  margin: -2px var(--space-2) 0 0;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-tertiary);
+  appearance: none;
+}
+
+.rail-narrow:hover {
+  background: var(--surface-2);
+  color: var(--text-primary);
+}
+
+/* The chevron points at what the press does: left to narrow, right to widen. */
+.rail-narrow .icon {
+  transform: rotate(90deg);
+}
+
+.rail-narrow[aria-pressed="true"] .icon {
+  transform: rotate(-90deg);
+}
+
 .rail-heading {
   margin-bottom: var(--space-2);
   padding: 0 var(--space-3);
@@ -652,6 +687,54 @@
   height: 100%;
   background: var(--accent);
   transform-origin: left;
+}
+
+/*
+ * The rail as icons only (#208): the workspace alone narrows it, so the
+ * strips under it keep their first column. Names go to tooltips; the level
+ * meters and the ringing dot stay; headings and counts go. While the rail
+ * carries a surface notice (an iPad asking to connect) it is wide again: a
+ * question to the user is never folded away.
+ */
+.workspace[data-rail="narrow"]:not(:has(.rail .surface-notice)) {
+  --rail-width: 56px;
+}
+
+.workspace[data-rail="narrow"]:not(:has(.rail .surface-notice))
+  .rail
+  :is(.rail-label, .rail-voices, .rail-heading) {
+  display: none;
+}
+
+.workspace[data-rail="narrow"]:not(:has(.rail .surface-notice)) .rail-head {
+  justify-content: center;
+  margin-bottom: var(--space-2);
+}
+
+.workspace[data-rail="narrow"]:not(:has(.rail .surface-notice)) .rail-narrow {
+  margin-right: 0;
+}
+
+.workspace[data-rail="narrow"]:not(:has(.rail .surface-notice))
+  :is(.rail-item, .rail-mixer, .rail-scope) {
+  justify-content: center;
+  padding: 0;
+}
+
+.workspace[data-rail="narrow"]:not(:has(.rail .surface-notice)) .rail-mixer {
+  margin-top: var(--space-3);
+}
+
+.workspace[data-rail="narrow"]:not(:has(.rail .surface-notice)) .ringing-dot {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  margin: 0;
+}
+
+.workspace[data-rail="narrow"]:not(:has(.rail .surface-notice)) .rail-meter {
+  right: 8px;
+  left: 8px;
 }
 
 /* A size container: the engine panel scales its knobs and spacing from the

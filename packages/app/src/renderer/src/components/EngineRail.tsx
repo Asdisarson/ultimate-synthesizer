@@ -2,7 +2,7 @@ import type { EngineDef, EngineId } from '@usyn/sc-core/engines'
 import { surface, useInstrument, useSurface } from '../state/app-stores.js'
 import { ringingEnginesSelector, voiceCountsSelector } from '../state/instrument.js'
 import { selectSurfaceNotice } from '../state/surface-status.js'
-import { EngineGlyph, MixerIcon, ScopeIcon } from './icons.js'
+import { ChevronIcon, EngineGlyph, MixerIcon, ScopeIcon } from './icons.js'
 import { RailMeter } from './RailMeter.js'
 import { SurfaceNotice } from './SurfaceNotice.js'
 
@@ -39,6 +39,8 @@ export function EngineRail({
   onMixer,
   scopeOpen = false,
   onScope,
+  narrow = false,
+  onNarrow,
 }: {
   engines: readonly EngineDef[]
   active: EngineId | null
@@ -49,12 +51,32 @@ export function EngineRail({
   scopeOpen?: boolean
   /** The Scope item was pressed: open the Scope view, or go back to the engine panel. */
   onScope?: () => void
+  /** The rail as icons only (#208); the toggle shows only where `onNarrow` is given. */
+  narrow?: boolean
+  onNarrow?: (narrow: boolean) => void
 }) {
   const ringing = useInstrument(selectRinging)
   const voiceCounts = useInstrument(selectVoiceCounts)
   return (
     <nav className="rail" aria-label={onScope ? 'Engines, mixer and scope' : 'Engines and mixer'}>
-      <h2 className="rail-heading">Engines</h2>
+      <div className="rail-head">
+        <h2 className="rail-heading">Engines</h2>
+        {onNarrow && (
+          <button
+            type="button"
+            className="rail-narrow"
+            aria-pressed={narrow}
+            aria-label={narrow ? 'Show the engine names' : 'Show icons only'}
+            title={narrow ? 'Show the engine names' : 'Icons only: more room for the panel'}
+            onClick={(event) => {
+              onNarrow(!narrow)
+              event.currentTarget.blur()
+            }}
+          >
+            <ChevronIcon />
+          </button>
+        )}
+      </div>
       <ul className="rail-list">
         {engines.map((engine, index) => {
           const isActive = engine.id === active
@@ -66,6 +88,7 @@ export function EngineRail({
                 type="button"
                 className="rail-item"
                 aria-current={isActive ? 'true' : undefined}
+                title={narrow ? engine.label : undefined}
                 onClick={() => onSelect(engine.id)}
               >
                 <EngineGlyph engine={engine.id} />

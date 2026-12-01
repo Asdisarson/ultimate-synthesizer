@@ -18,6 +18,7 @@ import {
   TYPING_LAYOUTS,
   TYPING_VELOCITY_DEFAULT,
 } from '../shared/ipc-contract.js'
+import { DEFAULT_UI_PREFS, normalizeUiPrefs } from '../shared/ui-prefs.js'
 import { resolveAppEnv } from './app-paths.js'
 
 const fields = {
@@ -54,6 +55,8 @@ const settingsSchema: z.ZodType<AppSettings> = z.object({
   // #142: read tolerantly (an engine or a group this build doesn't know is dropped), so a
   // file from a build with other engines or groups is never set aside for its locks.
   rollLocks: z.unknown().optional().transform(normalizeRollLocks),
+  // The window's own block (#206): tolerant too, a field it doesn't know takes its default.
+  ui: z.unknown().optional().transform(normalizeUiPrefs),
 })
 
 /**
@@ -69,6 +72,8 @@ const patchSchema = z.strictObject({
   typingLayout: fields.typingLayout.exactOptional(),
   audioOutput: fields.audioOutput.exactOptional(),
   rollLocks: fields.rollLocks.exactOptional(),
+  // Normalized, never refused: the block is the window's taste, and a bad part of it is dropped.
+  ui: z.unknown().transform(normalizeUiPrefs).exactOptional(),
 })
 
 function defaultSettings(): AppSettings {
@@ -81,6 +86,7 @@ function defaultSettings(): AppSettings {
     typingLayout: TYPING_LAYOUT_DEFAULT,
     audioOutput: null,
     rollLocks: {},
+    ui: DEFAULT_UI_PREFS,
   }
 }
 

@@ -1,5 +1,6 @@
 // Type-only imports: this module is bundled into the preload and the renderer,
 // where sc-core's main entry (node:dgram, child_process…) must never load.
+
 import type {
   AudioOutput,
   EngineResult,
@@ -32,6 +33,7 @@ import type {
   PerformParams,
   PerformState,
 } from '@usyn/sc-core/protocol'
+import type { UiPrefs } from './ui-prefs.js'
 
 /**
  * The typed contract between main, preload, and renderer — one module imported
@@ -104,6 +106,8 @@ export interface AppSettings {
    * has the defaults (`DEFAULT_ROLL_LOCKS`). A patch replaces the whole record.
    */
   readonly rollLocks: RollLocks
+  /** How the window is laid out and what it remembers (`ui-prefs.ts`). A patch replaces the block. */
+  readonly ui: UiPrefs
 }
 
 /**

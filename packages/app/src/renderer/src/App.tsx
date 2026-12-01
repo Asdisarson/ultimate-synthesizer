@@ -30,7 +30,7 @@ import {
   useView,
   viewActions,
 } from './state/app-stores.js'
-import { selectSettings, selectTypingOctave } from './state/input.js'
+import { selectSettings, selectTypingOctave, selectUi } from './state/input.js'
 import { selectActiveEngine, selectApp } from './state/instrument.js'
 import { selectPanel } from './state/view.js'
 import { useRenderCount } from './use-render-count.js'
@@ -72,6 +72,8 @@ export function App() {
   const typingOctave = useInput(selectTypingOctave)
   // The mixer view (#96) or the Scope view in place of the engine panel; the rail's engine still plays.
   const panel = useView(selectPanel)
+  // The window's own preferences (`ui-prefs.ts`): the rail's width, and more as the pack lands.
+  const ui = useInput(selectUi)
   const [busy, setBusy] = useState(false)
   const [codeOpen, setCodeOpen] = useState(false)
   const codeButton = useRef<HTMLButtonElement>(null)
@@ -143,7 +145,7 @@ export function App() {
         onAutoBoot={(on) => void inputActions.setAutoBoot(on)}
         onAudioOutput={(output) => void inputActions.setAudioOutput(output)}
       />
-      <div className="workspace">
+      <div className="workspace" data-rail={ui.railNarrow ? 'narrow' : undefined}>
         <EngineRail
           engines={ENGINES}
           active={panel === 'engine' ? engineId : null}
@@ -152,6 +154,8 @@ export function App() {
           onMixer={viewActions.toggleMixer}
           scopeOpen={panel === 'scope'}
           onScope={viewActions.toggleScope}
+          narrow={ui.railNarrow}
+          onNarrow={setRailNarrow}
         />
         {/* The drawer is a sheet over the panel: the covered panel is dimmed and inert,
             so Tab can't land on controls behind it. Musical typing stays global. */}
@@ -185,6 +189,8 @@ export function App() {
     </div>
   )
 }
+
+const setRailNarrow = (railNarrow: boolean) => inputActions.setUi({ railNarrow })
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err)

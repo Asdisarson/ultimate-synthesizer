@@ -3,6 +3,7 @@ import { chmod, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DEFAULT_UI_PREFS } from '../shared/ui-prefs.js'
 import { autoBootEnabled, SettingsStore, settingsPath } from './settings-store.js'
 
 let dir: string
@@ -31,6 +32,7 @@ describe('SettingsStore', () => {
       typingLayout: 'piano',
       audioOutput: null,
       rollLocks: {},
+      ui: DEFAULT_UI_PREFS,
     })
     expect(store.loadOutcome).toEqual({ status: 'missing' })
   })
@@ -52,6 +54,7 @@ describe('SettingsStore', () => {
       typingLayout: 'piano',
       audioOutput: null,
       rollLocks: {},
+      ui: DEFAULT_UI_PREFS,
     })
   })
 
@@ -93,6 +96,7 @@ describe('SettingsStore', () => {
       typingLayout: 'piano',
       audioOutput: null,
       rollLocks: {},
+      ui: DEFAULT_UI_PREFS,
     })
   })
 
@@ -130,6 +134,7 @@ describe('SettingsStore', () => {
       typingLayout: 'piano',
       audioOutput: null,
       rollLocks: {},
+      ui: DEFAULT_UI_PREFS,
     })
     expect(store.get()).toEqual(next)
     expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(next)
@@ -178,6 +183,7 @@ describe('SettingsStore', () => {
       typingLayout: 'piano',
       audioOutput: null,
       rollLocks: {},
+      ui: DEFAULT_UI_PREFS,
     })
     expect(existsSync(path)).toBe(false)
   })
@@ -261,6 +267,7 @@ describe('autoBootEnabled', () => {
     typingLayout: 'piano',
     audioOutput: null,
     rollLocks: {},
+    ui: DEFAULT_UI_PREFS,
   } as const
   const off = { ...on, autoBoot: false }
 
@@ -295,6 +302,7 @@ describe('rollLocks (#142)', () => {
         version: 1,
         autoBoot: false,
         rollLocks: { fm: ['amp', 'fx'], kazoo: ['tone'] },
+        ui: DEFAULT_UI_PREFS,
       }),
     )
     const store = await SettingsStore.open(path)

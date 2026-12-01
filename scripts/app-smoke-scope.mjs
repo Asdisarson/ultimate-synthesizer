@@ -205,6 +205,48 @@ export async function driveScopeOff(app) {
   await click(app, SCOPE_ITEM)
   await waitFor(app, `${VIEW} === null && ${MINI} !== null`)
 
+  // #208: the rail as icons only. The workspace alone narrows; the strips keep their column.
+  const railState = () =>
+    app.eval(`(async () => {
+      const rail = document.querySelector('.rail').getBoundingClientRect()
+      const area = document.querySelector('.panel-area')
+      const strip = document.querySelector('.kb-start').getBoundingClientRect()
+      const label = document.querySelector('.rail-item .rail-label')
+      return {
+        rail: Math.round(rail.width),
+        scroll: area.scrollHeight - area.clientHeight,
+        stripColumn: Math.round(strip.width),
+        label: getComputedStyle(label).display,
+        items: document.querySelectorAll('.rail-item').length,
+        saved: (await window.usyn.invoke('sc:getSettings')).ui.railNarrow,
+      }
+    })()`)
+  const railWide = await railState()
+  await click(app, `document.querySelector('.rail-narrow')`)
+  await waitFor(app, `document.querySelector('.workspace').dataset.rail === 'narrow'`)
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  const railNarrow = await railState()
+  await click(app, `document.querySelector('.rail-narrow')`)
+  await waitFor(app, `document.querySelector('.workspace').dataset.rail === undefined`)
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  const railBack = await railState()
+  checks.push({
+    label:
+      "drive: the rail's toggle folds it to icons (56 px, names hidden, eleven engines still there), the panel still fits, the strips keep their column, and the choice is saved; a second press brings the names back (#208)",
+    ok:
+      railWide?.rail >= 180 &&
+      railWide.saved === false &&
+      railNarrow?.rail === 56 &&
+      railNarrow.label === 'none' &&
+      railNarrow.items === 11 &&
+      railNarrow.scroll === 0 &&
+      railNarrow.stripColumn === railWide.stripColumn &&
+      railNarrow.saved === true &&
+      railBack?.rail === railWide.rail &&
+      railBack.saved === false,
+    detail: JSON.stringify({ railWide, railNarrow, railBack }),
+  })
+
   // The Scope view: the whole panel area at the smallest window, idle while SC is off.
   await click(app, SCOPE_ITEM)
   const viewIdle = await waitFor(

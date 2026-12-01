@@ -1,9 +1,11 @@
 // @vitest-environment happy-dom
+
 import { getEngine } from '@usyn/sc-core/engines'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppSettings } from '../../../shared/ipc-contract.js'
+import { DEFAULT_UI_PREFS } from '../../../shared/ui-prefs.js'
 import { inputActions, mirror } from '../state/app-stores.js'
 import { INITIAL_INSTRUMENT_STATE } from '../state/instrument.js'
 import { EnginePanel } from './EnginePanel.js'
@@ -24,6 +26,7 @@ const SETTINGS: AppSettings = {
   typingLayout: 'piano',
   audioOutput: null,
   rollLocks: { fm: ['source'] },
+  ui: DEFAULT_UI_PREFS,
 }
 
 const invoke = vi.fn(async (channel: string, ...args: unknown[]) => {
