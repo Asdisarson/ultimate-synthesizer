@@ -65,6 +65,9 @@ const SUBTRACTIVE_DEFAULTS = {
   spread: 0,
   sub: 0.3,
   noise: 0,
+  sync: 0,
+  syncRatio: 2,
+  syncEnv: 0.5,
   cutoff: 2000,
   res: 0.2,
   envAmt: 0.3,
@@ -236,6 +239,10 @@ describe('EngineStore.open', () => {
       'sampler',
       'granular',
       'physical',
+      'vowel',
+      'drum',
+      'organ',
+      'fm4',
     ])
     expect(Object.keys(engines.subtractive ?? {}).sort()).toEqual(['params', 'preset'])
     expect(engines.granular).toEqual({

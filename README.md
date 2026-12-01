@@ -16,7 +16,7 @@ the MCP boots its own headless SC session.
 |---|---|
 | `packages/sc-core` | The SC connection layer: sclang process supervision, OSC codec (hand-rolled), eval protocol, recording + WAV and spectral analysis, WS control protocol schemas. Also the engines (`src/engines/`): catalog, SynthDefs, the rack and its voice manager, sample import, and the store for engine state and presets |
 | `packages/mcp` | MCP server (stdio): the `sc_*`, `app_*` and `synth_*` tools (see MCP below) |
-| `packages/app` | Electron app, the instrument: a header (session and storage pills, the audio-output notice, Boot/Quit SC, Panic, master fader and meters, Code and Settings buttons), the engine rail, the engine panel (presets, knobs, envelope view, the macro row with the one-line effects row beside it), the mixer view (the Mixer item on the rail swaps it in for the engine panel: a Mix tab of seven channel-strip rows, the three returns and the master section, a Buses tab with the returns' and the master's insert chains, a Modulation tab, and the macro bank under all three), the performance strip, the keyboard strip (it shows every source's notes and plays with the mouse), a live scope slot on large windows, and the Code drawer (eval box and post window). The scope's label is the trace's true peak in whole dBFS, or "silent" once that rounds below −90 dBFS (`lib/scope-view.ts`, `scopeLabel`). A selected segment carries a 2 px accent underline, so its state doesn't rest on the fill's contrast alone (`styles/base.css`). Graphite dark with azure accents, system font, 1280×800 minimum. Main runs the WS control server the MCP connects to, and, for an iPad on a USB cable, the control surface's own server (README, Playing) |
+| `packages/app` | Electron app, the instrument: a header (session and storage pills, the audio-output notice, Boot/Quit SC, Panic, master fader and meters, Code and Settings buttons), the engine rail, the engine panel (presets, knobs, envelope view, the macro row with the one-line effects row beside it), the mixer view (the Mixer item on the rail swaps it in for the engine panel: a Mix tab with a channel-strip row for each of the eleven engines (seven show at 1280×800 and the list scrolls; the returns, the master and the macro bank stay put), the three returns and the master section, a Buses tab with the returns' and the master's insert chains, a Modulation tab, and the macro bank under all three), the performance strip, the keyboard strip (it shows every source's notes and plays with the mouse), a live scope slot on large windows, and the Code drawer (eval box and post window). The scope's label is the trace's true peak in whole dBFS, or "silent" once that rounds below −90 dBFS (`lib/scope-view.ts`, `scopeLabel`). A selected segment carries a 2 px accent underline, so its state doesn't rest on the fill's contrast alone (`styles/base.css`). Graphite dark with azure accents, system font, 1280×800 minimum. Main runs the WS control server the MCP connects to, and, for an iPad on a USB cable, the control surface's own server (README, Playing) |
 
 ## Requirements
 
@@ -64,7 +64,8 @@ no notice in it; never set it otherwise. `npm run dev` does not serve the contro
 
 ## Engines
 
-Seven engines, one active at a time (the rail, `synth_select_engine`). Notes held on the
+Eleven engines, one active at a time (the rail, `synth_select_engine`): the first seven and
+the engine pack's four (Vowel, Drum, Organ, FM 4; #192). Notes held on the
 old engine ring out after a switch. The catalog, `packages/sc-core/src/engines/catalog.ts`,
 is the one description of every engine: the app's panels, the rack and the MCP tools all
 read it. A param id is the SynthDef control name, so `/n_set` on an engine's group retunes
@@ -72,30 +73,52 @@ every voice. The SynthDef bodies are in `packages/sc-core/src/engines/defs/`. Th
 UGens only, no sc3-plugins (D4).
 
 Every engine also has an envelope (`attack`, `decay`, `sustain`, `release`) and `level` (dB,
-−60 to +6). Pitch bend is ±2 semitones. Velocity sets the voice's `amp`, linear up to 0.3 at
+−60 to +6); the Drum has the level only (each piece has its own Decay, and the panel draws no
+envelope for it). Pitch bend is ±2 semitones. Velocity sets the voice's `amp`, linear up to 0.3 at
 127. The mod wheel acts inside the SynthDef on the engine's macro target; the knob doesn't
 move.
 
 | Engine | SynthDef · voices · mod wheel | Params (besides envelope and level) | Factory presets |
 |---|---|---|---|
-| subtractive | `usyn-subtractive`, or `-u1`, `-u3`…`-u7` by `unison` · 16 · cutoff +4 oct | `shape` (saw → pulse), `pw`, `detune` (ct), `unison` (1–7; read at note-on), `spread`, `sub`, `noise`, `cutoff` (30 Hz–18 kHz), `res`, `envAmt` (−1–1, ×5 oct), `keyTrack` | Warm Pad, Acid Bass, Bright Lead |
+| subtractive | `usyn-subtractive`, or `-u1`, `-u3`…`-u7` by `unison` · 16 · cutoff +4 oct | `shape` (saw → pulse), `pw`, `detune` (ct), `unison` (1–7; read at note-on), `spread`, `sub`, `noise`, `sync` (hard sync, #197: each copy is a saw restarted at its own pitch; the shape is the saw then), `syncRatio` (1–8: how much faster the restarted saw runs), `syncEnv` (the envelope sweeps that up to two octaves more), `cutoff` (30 Hz–18 kHz), `res`, `envAmt` (−1–1, ×5 oct), `keyTrack` | Warm Pad, Acid Bass, Bright Lead |
 | fm | `usyn-fm` · 16 · index +8 | `ratio` (0.25–16), `feedback` (full knob = 0.95 rad), `index` (0–20), `indexEnv`, `modDecay` (0.01–10 s) | E-Piano, Bell, Growl Bass |
 | wavetable | `usyn-wavetable`, or `-u1`, `-u3`…`-u7` by `unison` · 16 · position +0.5 | `position`, `detune`, `unison` (1–7; read at note-on), `spread`, `cutoff`, `res`, `lfoRate` (0.01–20 Hz), `lfoDepth` | Morph Pad, Digital Pluck, Glass Lead |
 | additive | `usyn-additive` · 16 · tilt × (1 − mod) | `partials` (1–32), `stretch` (0–0.05), `tilt` (0–3; partial k at k^−tilt), `evenLevel`, `shimmer` | Organ, Hollow Clarinet, Shimmer Choir |
 | sampler | `usyn-sampler` · 16 · cutoff +4 oct | `root` (MIDI 24–96), `tune` (±24 st), `start` and `end` (what plays lies between them; both live), `loop` (that stretch repeats), `cutoff`, `res` | Tape Voice, Looped Texture, Low Drone |
-| granular | `usyn-granular` · 8 · spray +0.5 | `position`, `root`, `density` (1–200/s), `size` (0.01–0.5 s), `scan` (−1–1 × real time), `spray`, `pitchJitter` (0–12 st), `spread` | Cloud, Frozen, Stutter |
+| granular | `usyn-granular` · 8 · spray +0.5 | `position`, `root`, `density` (1–200/s), `lock` (#198: the grains start at the note's frequency × `lockRatio`, 0.25–4, instead of at `density`: a buzz in tune, held to 100 grains sounding at once), `size` (0.01–0.5 s), `scan` (−1–1 × real time), `spray`, `pitchJitter` (0–12 st), `spread` | Cloud, Frozen, Stutter |
 | physical | `usyn-phys-string` / `-bar` / `-tube`, picked per note by `model` · 16 · brightness +0.5 | `model` (String, Bar, Tube; read at note-on), `material` (bar), `breath` (tube), `noise`, `brightness`, `decayTime` (0.1–10 s), `damping` | Nylon Pluck (string), Marimba (bar), Breathy Flute (tube) |
+| vowel | `usyn-vowel` · 16 · vowel +2 | `vowel` (0–4: a, e, i, o, u, morphing between neighbours), `size` (±12 st: all three formants together), `width` (0.5–4 ×: the peaks' bandwidth), `bright` (the upper two peaks' level), `vibrato` (0–100 ct), `vibRate` (0.5–12 Hz) | Choir Ah, Ooh Pad, Vox Lead |
+| drum | `usyn-drum-kick` / `-snare` / `-hat` / `-open` / `-tom` / `-clap`, picked per note · 16 · punch +0.5 | `map` (Kit: the key picks the piece; Pitched: `piece` on every key, in pitch; both read at note-on), `piece`, `punch` (the attack), and per piece a Tune (±24 st) and a Decay: `kickTune`, `kickDecay`, `snareTune`… No envelope: a piece ends by itself | Box Kit, Tight Kit, Sub Kick Bass |
+| organ | `usyn-organ` · 16 · vibrato +0.5 | `draw1`…`draw9` (the drawbars: 16', 5 1/3', 8', 4', 2 2/3', 2', 1 3/5', 1 1/3', 1'), `click` (at note-on only), `vibrato` | Jazz Trio, Full Gospel, Soft Flutes (each with the rotary insert in slot 1) |
+| fm4 | `usyn-fourop-a1`…`-a8`, picked per note by `algorithm` · 16 · feedback +0.5 | `algorithm` (1–8; read at note-on, held notes keep theirs), `feedback` (operator 4's own; full knob = 0.95 rad), and per operator `ratio1`…`4` (0.25–16), `level1`…`4`, `attack1`…`4`, `decay1`…`4` (to silence; at the top, 30 s, the level holds instead) | Tine Piano, Brass Stack, Glass Bells |
+
+- **The Drum** (#194). Six pieces, each a one-shot: it rings out by its own Decay however long
+  the key is held, and a key let go never cuts it. **Kit** maps every octave the same way: C
+  kick, C♯ D E snare, D♯ clap, F G A B four toms, F♯ G♯ closed hat, A♯ open hat. **Pitched**
+  plays the chosen piece on every key at the key's pitch, so a long kick is a bass line in
+  tune. In Kit a key is a piece, not a pitch: Transpose, scale lock and chord mode leave it
+  alone (a chord pad still plays its chord's notes, each a piece); a closed hat does not cut
+  an open one; mono and legato both cut the ringing hit
+  when a new key comes.
+- **FM 4** (#196). Four sine operators and eight routings (the classic four-operator set).
+  A carrier's level is its loudness; a modulator's is its index (8 rad at full). 1: 4→3→2→1.
+  2: 3 and 4 into 2, then 1. 3: 3→2→1 with 4 into 1. 4: 4→3→1 with 2 into 1. 5: two pairs,
+  2→1 and 4→3. 6: 4 into 1, 2 and 3. 7: 4→3, with 1 and 2 plain. 8: four plain sines. The
+  operators' envelopes fire once per voice, so in legato a retuned note has no new attack.
+- **The Organ** (#195). Pulling a drawbar out makes it louder (the sum is not normalized). Its
+  speaker is the **rotary** insert, which any engine can use.
 
 - **Rolls** (#142). The roll bar beside the preset bar finds a sound without turning every
   knob. **Mutate** nudges each unlocked knob by up to the Spread (Subtle 5 %, Medium 15 %, Wild
   35 % of its travel, so an `exp` knob moves evenly by ear); **Randomize** throws each anywhere in
   its safe range, and the selectors with it (the physical `model`, `unison`, the sampler's
-  `loop`); **Back** puts back every param the last roll replaced (one step, per engine, in the
+  `loop`, the Drum's `piece`, FM 4's `algorithm`, `sync`, `lock`; never the Drum's `map`); **Back** puts back every param the last roll replaced (one step, per engine, in the
   rack's memory: forgotten on a preset load, Init or a restart). A roll is one `setParams`: a
   modulated knob moves its assignment's centre, a note-on param waits for the next note, the
   preset turns dirty. Safe ranges keep a blind roll playable: resonance and FM feedback stay in
   the lower 70 % of their range, noise in the lower half, the cutoff above 150 Hz, the level
-  between −18 and 0 dB; `root` and `tune` never roll. Each group's header has a lock; a locked
+  between −18 and 0 dB, FM 4's first operator (a carrier in every algorithm) at half or more;
+  `root` and `tune` never roll. Each group's header has a lock; a locked
   group's knobs stay put. **Envelope and Amp are locked by default**, so a roll changes the tone,
   not the loudness or the feel of the keys (with the Envelope unlocked a rolled slow attack can
   open after a struck bar has rung out: silence). Locks are per engine, in `settings.json`
@@ -292,6 +315,10 @@ notes follow Logic's layout (#146).
     ratio each, one Attack and Release, a Makeup), each keyed by its own band, so a loud bass
     note never ducks the highs. Run it at Mix 100 %: the split turns the phase at the crossover,
     and blended with the dry the two cancel there.
+  - **Rotary speaker** (#195): mono in, two microphones out. A horn above 800 Hz (a Doppler
+    delay and a level swing) and a drum below (a level swing, a little slower). Speed runs from
+    Slow (0) to Fast (1), each with its own rate, and the rotor takes about a second to get
+    there: a speed change glides. Speed is a knob, so a controller or a macro can move it.
   The returns and master pack (#182) adds, on the Mix tab:
   - **Limiter light and clip finder** (#183): a *Limit* light on the Master row, lit while the
     master's limiter is holding the mix down, and a dot on each strip row that was among the
@@ -553,7 +580,7 @@ ephemeral control port (`packages/app/src/main/app-paths.ts`, `packages/mcp/src/
 | Path | What |
 |---|---|
 | `state.json` | the active engine, each engine's last params, preset, sample, performance block and effects block (its channel strip's inserts and sends, and the assignments onto the engine, #94), the global clock (`bpm`, `source`) and `transpose`, and the mix (`mix`: the strips' level, pan, mute and solo, the three returns, the master section, the returns' and the master's insert chains (`inserts`, #190), the modulators, macro knobs and the assignments onto a strip's level or pan or onto one of those chains' inserts, the MIDI learn mappings, and `velocity`: the velocity curve, its fixed velocity and the soft pedal's depth, #168, #169). Each block and each part of the mix is written only off its defaults. Shared by the app and headless MCP (`packages/sc-core/src/engines/store.ts`) |
-| `presets.json` | user presets, each with its performance block and its effects block. Loading a preset restores its processing and never moves the mix; an effect change marks it dirty. Factory presets live in the catalog, never on disk (a few carry an effects block: Warm Pad, Bell, Morph Pad, Shimmer Choir, Nylon Pluck) |
+| `presets.json` | user presets, each with its performance block and its effects block. Loading a preset restores its processing and never moves the mix; an effect change marks it dirty. Factory presets live in the catalog, never on disk (some carry an effects block: Warm Pad, Bell, Morph Pad, Shimmer Choir, Nylon Pluck, the Vowel's and the Organ's three, Tight Kit, Tine Piano, Glass Bells) |
 | `settings.json` | app only: `autoBoot`, `midiInput`, `qwertyOctave`, `typingVelocity` (a rung of the typing ladder, default 100, #163), `typingLayout` (`piano`, `wicki` or `fourths`, #166), `audioOutput`, `rollLocks` (the groups each engine's rolls leave alone, #142) (`packages/app/src/main/settings-store.ts`) |
 | `surfaces.json` | app only, mode 0600: the remembered iPads of the control surface (#98), each with its USB serial, the SHA-256 of its browser's cookie, and whether it is **Always** (`packages/app/src/main/surface/surface-devices.ts`) |
 | `run/` | the app's run dir: `control.json` (the lockfile, with the WS port and token), `session.lock`, `pids.json`, `bootstrap.scd`, `eval.scd`, `sclang_conf.yaml`, `sclang-home/` |
@@ -737,12 +764,14 @@ with the real, built MCP server (`scripts/app-smoke-mcp.mjs`).
   ├─ ENGINES 999_990_000           right after group 1
   │   ├─ subtractive 999_990_001   one child group per engine, in rail order
   │   ├─ …
-  │   └─ physical    999_990_007
+  │   ├─ physical    999_990_007
+  │   └─ vowel 999_990_020, drum 021, organ 022, fm4 023   an engine past the seventh: its own id block (#193)
   ├─ STRIPS 999_990_008            after ENGINES: one channel strip per engine (#88); 009 kept for the returns
   │   ├─ (each engine's inserts, up to 4, in slot order just before its strip; ids from the effect node allocator)
   │   ├─ subtractive 999_990_010   its engine's private bus → level, pan, mute/solo → the mix (bus 0)
   │   ├─ …
-  │   └─ physical    999_990_016
+  │   ├─ physical    999_990_016
+  │   └─ vowel 999_990_040, drum 041, organ 042, fm4 043
   ├─ RETURNS 999_990_009           after STRIPS: what the strips send to (#91)
   │   ├─ usyn-return-duck          first: the reverb's duck detector, on the engines' buses (#187)
   │   ├─ RETURN INSERTS 999_990_017  the returns' insert chains, each on its return's bus (#190)
@@ -1177,6 +1206,8 @@ file's mode and hash, the keepalive), `packages/app/src/shared/surface-policy.te
 `npm run smoke:app`'s surface clause.
 
 ## Roadmap
+
+The **engine pack** ([#192](https://github.com/Asdisarson/ultimate-synthesizer/issues/192)) added the Vowel, Drum, Organ and FM 4 engines, the rotary insert, hard sync on Subtractive and the grain lock on Granular: eleven engines in all.
 
 **P2**, the seven engines and the instrument-first UI described above, is on `main` (wayfinder
 map [#1](https://github.com/Asdisarson/ultimate-synthesizer/issues/1), PR

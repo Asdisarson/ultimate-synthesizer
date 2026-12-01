@@ -7,7 +7,9 @@ import {
   synthDefNames,
 } from './catalog.js'
 import { ADDITIVE_BODY } from './defs/additive.js'
+import { DRUM_BODIES } from './defs/drum.js'
 import { FM_BODY } from './defs/fm.js'
+import { FM4_BODIES } from './defs/fm4.js'
 import { GRANULAR_BODY } from './defs/granular.js'
 import { INSERT_BODIES } from './defs/inserts.js'
 import {
@@ -20,11 +22,13 @@ import {
   MACRO_DEF,
   MACRO_DEF_NAME,
 } from './defs/modulation.js'
+import { ORGAN_BODY } from './defs/organ.js'
 import { BAR_BODY, STRING_BODY, TUBE_BODY } from './defs/physical.js'
 import { delayDef, driveDef, duckDetectorDef, reverbDef } from './defs/returns.js'
 import { SAMPLER_BODY } from './defs/sampler.js'
 import { subtractiveBody } from './defs/subtractive.js'
 import { MAX_UNISON } from './defs/unison.js'
+import { VOWEL_BODY } from './defs/vowel.js'
 import { wavetableBody } from './defs/wavetable.js'
 import { INSERT_TYPES, type InsertType, insertDefName, insertParamSpecs } from './mix/inserts.js'
 import {
@@ -99,6 +103,10 @@ const BODIES: Readonly<Record<string, string>> = {
   'usyn-phys-string': STRING_BODY,
   'usyn-phys-bar': BAR_BODY,
   'usyn-phys-tube': TUBE_BODY,
+  'usyn-vowel': VOWEL_BODY,
+  ...DRUM_BODIES,
+  'usyn-organ': ORGAN_BODY,
+  ...FM4_BODIES,
 }
 
 /** Default values of the reserved controls the rack sets on every voice. */

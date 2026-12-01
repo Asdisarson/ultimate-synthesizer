@@ -5,11 +5,12 @@
  *
  *   driveMixerOff(app, client)   drive phase, SC off:
  *     open        a real click on the rail's Mixer item swaps the engine
- *                 panel for the mixer (seven strip rows in rail order, the two
+ *                 panel for the mixer (eleven strip rows in rail order, the three
  *                 returns, the master row, the macro bank); the rail shows no
  *                 current engine while it is open
  *     fit         the three tabs fit 1280×800 and 1600×1000 without the panel area
- *                 scrolling, and the strip list doesn't scroll with nothing open
+ *                 scrolling; the strip list shows seven whole rows at 1280×800 and ten
+ *                 at 1600×1000, and scrolls past them (#193)
  *     mute        a real click on FM's M reaches main (`mix get`) and a WS
  *                 client's `mix` event; a second click clears it
  *     fader       ArrowUp on FM's level fader moves its level in main by one
@@ -282,12 +283,13 @@ export async function driveMixerOff(app, client) {
       })()`,
     )
     check(
-      "the rail's Mixer item (none in the header) swaps the engine panel for the mixer and is the rail's current item: seven strips in rail order, three returns, the master row, eight macro knobs, no current engine on the rail",
+      "the rail's Mixer item (none in the header) swaps the engine panel for the mixer and is the rail's current item: eleven strips in rail order, three returns, the master row, eight macro knobs, no current engine on the rail",
       opened?.pressed === 'true' &&
         opened.inRail &&
         !opened.inHeader &&
         !opened.panel &&
-        opened.strips.join() === 'subtractive,fm,wavetable,additive,sampler,granular,physical' &&
+        opened.strips.join() ===
+          'subtractive,fm,wavetable,additive,sampler,granular,physical,vowel,drum,organ,fm4' &&
         opened.returns.join() === 'reverb,delay,drive' &&
         opened.master &&
         opened.bank === 8 &&
@@ -314,7 +316,7 @@ export async function driveMixerOff(app, client) {
       limiter?.light?.on === 'false' &&
         limiter.light.label === 'Limiter idle' &&
         /approximate/.test(limiter.light.title) &&
-        limiter.marks.length === 7 &&
+        limiter.marks.length === 11 &&
         limiter.marks.every((on) => on === 'false') &&
         limiter.clipped.length === 0 &&
         limiter.border === '1px',
@@ -435,7 +437,11 @@ export async function driveMixerOff(app, client) {
       JSON.stringify({ frozen, freezeLit, thawed, delayRow }),
     )
 
-    // Fit: both tabs at both sizes; the strip list doesn't scroll with nothing open.
+    // Fit: every tab at both sizes. The strip list holds seven rows at 1280×800 and ten at
+    // 1600×1000 and scrolls past that (the user's pick on #193); the returns, the master and
+    // the bank never move. All eleven show from a window about 1012 px tall.
+    const ENGINE_ROWS = 11
+    const STRIP_ROW_PX = 43
     const fits = []
     for (const [width, height] of [
       [1280, 800],
@@ -451,9 +457,14 @@ export async function driveMixerOff(app, client) {
     await app.size(1280, 800)
     await click(app, TAB('mix'))
     check(
-      'the three tabs fit 1280×800 and 1600×1000 without scrolling, the strip list included',
+      'the three tabs fit 1280×800 and 1600×1000 with the panel unscrolled; the strip list scrolls past seven whole rows at 1280×800 (#193) and past ten at 1600×1000 (the eleventh is 12 px short there)',
       fits.length === 6 &&
-        fits.every((fit) => fit.overflow === 0 && fit.overflowX === 0 && (fit.strips ?? 0) === 0),
+        fits.every(
+          (fit) =>
+            fit.overflow === 0 &&
+            fit.overflowX === 0 &&
+            (fit.strips ?? 0) <= STRIP_ROW_PX * (ENGINE_ROWS - (fit.size === '1280x800' ? 7 : 10)),
+        ),
       JSON.stringify(fits),
     )
 
@@ -754,6 +765,7 @@ export async function driveMixerOff(app, client) {
         'Env flt',
         ['cutoffHz', 'resonance', 'sensDb', 'depthOct', 'attackMs', 'releaseMs', 'mix'],
       ],
+      ['rotary', 'Rotary', ['speed', 'slowHz', 'fastHz', 'depth', 'mix']],
     ]) {
       await pickWithMouse(app, `${EDITOR}?.querySelector('select')`, type)
       const typeIn = await until(async () => (await mix()).inserts.fm[0]?.type === type)

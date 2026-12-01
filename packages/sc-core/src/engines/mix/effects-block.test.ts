@@ -275,6 +275,15 @@ describe('the factory presets’ effects blocks', () => {
       'wavetable/Morph Pad',
       'additive/Shimmer Choir',
       'physical/Nylon Pluck',
+      'vowel/Choir Ah',
+      'vowel/Ooh Pad',
+      'vowel/Vox Lead',
+      'drum/Tight Kit',
+      'organ/Jazz Trio',
+      'organ/Full Gospel',
+      'organ/Soft Flutes',
+      'fm4/Tine Piano',
+      'fm4/Glass Bells',
     ])
   })
 

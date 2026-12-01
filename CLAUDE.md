@@ -6,8 +6,8 @@ SuperCollider workstation: Electron app + MCP server sharing one live instrument
 knob fast path. Full architecture rationale in README.md.
 
 Where things are:
-- Engines: `packages/sc-core/src/engines/`. `catalog.ts` holds the seven engines' params,
-  macros and 21 factory presets (README, Engines); `defs/*.ts` are the SynthDef bodies;
+- Engines: `packages/sc-core/src/engines/`. `catalog.ts` holds the eleven engines' params,
+  macros and 33 factory presets (README, Engines); `defs/*.ts` are the SynthDef bodies;
   `rack.ts` plays them; `voice-manager.ts` does polyphony and stealing; `store.ts` writes
   `state.json` / `presets.json`.
 - Node tree and ids: `sc-core/src/server/layout.ts` (groups) and `server/allocators.ts`
@@ -79,6 +79,14 @@ Where things are:
   frees every block it holds. README, Architecture notes.
 - **Engine nodes go in the constant groups of `server/layout.ts`** (ENGINES 999_990_000, one
   child per engine), with ids from `allocators.ts`. Voice ids are never reused.
+- **An engine past the seventh takes its group and strip ids from the later blocks** (#193,
+  `LATER_ENGINE_GROUPS` 999_990_020 and `LATER_STRIP_NODES` 999_990_040 in `server/layout.ts`,
+  twenty each): the first seven's runs (001…007, 010…016) are packed against STRIPS, RETURNS
+  and the insert groups, and never move. Buses, meter ids and the returns' buses derive from
+  `ENGINE_IDS.length`; a new engine needs a row in `engine-copy.ts`, a glyph in `icons.tsx`
+  and a signature in `scripts/e2e-smoke.mjs`. The mixer's strip list scrolls past seven rows
+  at 1280×800 and past ten at 1600×1000 (the user's pick): the returns, the master and the
+  bank stay fixed.
 - **A voice writes its engine's private bus, never bus 0** (#87). The rack sets `out` last in
   `#spawnParams` and never retunes it. Each engine's node in STRIPS 999_990_008 (right after
   ENGINES, ids 999_990_010…016, built by `~usynSpawnTree`) is its channel strip `usyn-strip`
@@ -195,6 +203,20 @@ Where things are:
   `randomize` that names none (`InstrumentHost.#withRollLocks`), so the window and the surface
   send none. The roll bar's Spread pick is `.roll-spread`, never `.preset-select`: that class is
   how the preset bar's select is found (smokes, tests).
+- **The Drum's voices are one-shots** (#194, `EngineDef.oneShot`, `engines/defs/drum.ts`): a
+  piece ends by its own envelope and ignores `gate` 0; a steal's negative gate goes to an
+  envelope of its own as the raw control (never a comparison: a steal can land in the voice's
+  first block, and only EnvGen's forced release ends an envelope that never opened). The voice
+  manager never retunes a one-shot (legato plays as mono) and never replays the key under one
+  let go. In Kit the note picks the def (`SynthDefSelector.byNote`, `synthDefFor(engine,
+  params, note)`), and a live key skips transpose, scale lock and chord (`#noteMapped`: a key is
+  a piece, not a pitch; a chord pad and a phrase play their notes as they are); the rack checks every piece's def
+  before it calls the engine playable. An engine without the four ADSR params gets no drawn
+  envelope (`panel-layout.ts`).
+- **`FM4_ALGORITHMS` only grows at the end** (#196, `engines/defs/fm4.ts`): the index is what a
+  preset stores, one SynthDef per algorithm (`usyn-fourop-a1`…), picked per note. Operator 4
+  alone has feedback, and no algorithm feeds it; every carrier has its own `LeakDC`. A def name
+  has no digit in its first word and none leading a later one (`catalog.test.ts`, `DEF_NAME`).
 - **Unison is one SynthDef per count** (#140, `engines/defs/unison.ts`): `unison` picks the def
   per note (`unisonDefs` in the catalog; two copies keep the plain name), so no body reads it and
   a voice never runs copies it doesn't sound. Don't turn it into one def with gated copies.
@@ -235,6 +257,12 @@ Where things are:
   or replace something; the smoke's fit checks will say.
 - **An insert may sound with no note** (the lo-fi bed, #178): never assume an idle engine's bus
   is silent once a chain is on it.
+- **The roll never throws the Drum's `map`** (`NEVER_ROLLED`, `engines/randomize.ts`), and keeps
+  FM 4's `level1` at half or more (a carrier in every algorithm). Randomize throws every other
+  pick and switch; Mutate none. A new engine's pick that changes what the keys are goes in
+  `NEVER_ROLLED`; a knob that can silence the patch gets a `SAFE_RANGES` row.
+- **The rotary's speed is a knob, and its rate is what is lagged** (#195, `defs/inserts.ts`):
+  never the phase, or a speed change jumps the swing. `INSERT_TYPES` only grows at the end.
 - **An insert param with `choices` is a pick, not a knob** (`InsertParamSpec.choices`, the
   waveshaper's `curve`, the resonator's `ratios`): a whole index, read unlagged, refused as a modulation target and by MIDI
   learn, drawn as a select. **`LFO_SHAPES` only grows at the end**: the index is what is stored

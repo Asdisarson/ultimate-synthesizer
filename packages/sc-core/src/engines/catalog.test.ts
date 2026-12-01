@@ -87,7 +87,11 @@ function catalogIssues(engines: readonly EngineDef[]): string[] {
       else if (group < lastGroup) issues.push(`${at}: listed out of group order`)
       else lastGroup = group
     }
+    // The ADSR is all four or none: an engine with none is one-shots (the Drum, #194).
+    const adsr = ['attack', 'decay', 'sustain', 'release']
+    const oneShot = adsr.every((id) => !byId.has(id))
     for (const id of REQUIRED) {
+      if (oneShot && adsr.includes(id)) continue
       if (!byId.has(id)) issues.push(`${e}: missing required param ${id}`)
     }
 
@@ -369,7 +373,7 @@ describe('ENGINES', () => {
     expect(catalogIssues(ENGINES)).toEqual([])
   })
 
-  it('lists the seven engines in rail order', () => {
+  it('lists the engines in rail order: the first seven, then the engine pack’s (#193)', () => {
     expect(ENGINES.map((engine) => engine.id)).toEqual([
       'subtractive',
       'fm',
@@ -378,6 +382,10 @@ describe('ENGINES', () => {
       'sampler',
       'granular',
       'physical',
+      'vowel',
+      'drum',
+      'organ',
+      'fm4',
     ])
   })
 
@@ -392,6 +400,9 @@ describe('ENGINES', () => {
         'spread',
         'sub',
         'noise',
+        'sync',
+        'syncRatio',
+        'syncEnv',
         'cutoff',
         'res',
         'envAmt',
@@ -401,17 +412,52 @@ describe('ENGINES', () => {
       wavetable: ['position', 'lfoRate', 'lfoDepth', 'detune', 'unison', 'spread', 'cutoff', 'res'],
       additive: ['partials', 'tilt', 'evenLevel', 'stretch', 'shimmer'],
       sampler: ['root', 'tune', 'start', 'end', 'loop', 'cutoff', 'res'],
-      granular: ['density', 'size', 'position', 'spray', 'scan', 'pitchJitter', 'spread', 'root'],
+      granular: [
+        'lock',
+        'lockRatio',
+        'density',
+        'size',
+        'position',
+        'spray',
+        'scan',
+        'pitchJitter',
+        'spread',
+        'root',
+      ],
       // The table's resonator `decay` would collide with the ADSR `decay` control.
       physical: ['model', 'brightness', 'decayTime', 'damping', 'material', 'breath', 'noise'],
+      vowel: ['vowel', 'size', 'width', 'bright', 'vibrato', 'vibRate'],
+      drum: ['map', 'piece', 'punch'],
+      fm4: [
+        'algorithm',
+        'feedback',
+        ...[1, 2, 3, 4].flatMap((n) => [`ratio${n}`, `level${n}`, `attack${n}`, `decay${n}`]),
+      ],
+      organ: [
+        'draw1',
+        'draw2',
+        'draw3',
+        'draw4',
+        'draw5',
+        'draw6',
+        'draw7',
+        'draw8',
+        'draw9',
+        'click',
+        'vibrato',
+      ],
     }
+    // The Drum has no ADSR: each piece has a Tune and a Decay of its own.
+    const pieces = ['kick', 'snare', 'hat', 'open', 'tom', 'clap']
+    const drumOwn = [...pieces.map((p) => `${p}Tune`), ...pieces.map((p) => `${p}Decay`), 'level']
     for (const [id, designParams] of Object.entries(expected)) {
       const ids = getEngine(id as EngineId).params.map((p) => p.id)
-      expect(ids.sort(), id).toEqual([...designParams, ...env].sort())
+      const rest = id === 'drum' ? drumOwn : env
+      expect(ids.sort(), id).toEqual([...designParams, ...rest].sort())
     }
   })
 
-  it('ships the 21 factory presets named in the design', () => {
+  it('ships three factory presets per engine, by name', () => {
     const names = Object.fromEntries(ENGINES.map((e) => [e.id, e.presets.map((p) => p.name)]))
     expect(names).toEqual({
       subtractive: ['Warm Pad', 'Acid Bass', 'Bright Lead'],
@@ -421,6 +467,10 @@ describe('ENGINES', () => {
       sampler: ['Tape Voice', 'Looped Texture', 'Low Drone'],
       granular: ['Cloud', 'Frozen', 'Stutter'],
       physical: ['Nylon Pluck', 'Marimba', 'Breathy Flute'],
+      vowel: ['Choir Ah', 'Ooh Pad', 'Vox Lead'],
+      drum: ['Box Kit', 'Tight Kit', 'Sub Kick Bass'],
+      organ: ['Jazz Trio', 'Full Gospel', 'Soft Flutes'],
+      fm4: ['Tine Piano', 'Brass Stack', 'Glass Bells'],
     })
   })
 
@@ -441,6 +491,10 @@ describe('ENGINES', () => {
       sampler: 'cutoff',
       granular: 'spray',
       physical: 'brightness',
+      vowel: 'vowel',
+      drum: 'punch',
+      organ: 'vibrato',
+      fm4: 'feedback',
     })
   })
 
@@ -454,6 +508,10 @@ describe('ENGINES', () => {
       sampler: 16,
       granular: 8,
       physical: 16,
+      vowel: 16,
+      drum: 16,
+      organ: 16,
+      fm4: 16,
     })
   })
 
@@ -467,6 +525,10 @@ describe('ENGINES', () => {
       sampler: ['sample'],
       granular: ['sample'],
       physical: [],
+      vowel: [],
+      drum: [],
+      organ: [],
+      fm4: [],
     })
   })
 })
@@ -648,7 +710,7 @@ describe('factory performance blocks (50.4)', () => {
     })
   })
 
-  it('the other 17 factory presets play the defaults, and every block passes the full schema', () => {
+  it('the other factory presets play the defaults, and every block passes the full schema', () => {
     const special = new Set(['Acid Bass', 'Digital Pluck', 'Shimmer Choir', 'Stutter'])
     let others = 0
     for (const engine of ENGINES) {
@@ -660,6 +722,49 @@ describe('factory performance blocks (50.4)', () => {
         expect(performance, `${engine.id}/${preset.name}`).toEqual(DEFAULT_PERFORMANCE)
       }
     }
-    expect(others).toBe(17)
+    expect(others).toBe(ENGINES.length * 3 - special.size)
+  })
+})
+
+describe('the Drum’s per-note SynthDef (#194)', () => {
+  const drum = getEngine('drum')
+  const kit = { map: 0, piece: 4 }
+
+  it('in Kit the key picks the piece, the same in every octave, whatever Piece says', () => {
+    const names = (notes: number[]) => notes.map((note) => synthDefFor(drum, kit, note))
+    // C C♯ D D♯ E F F♯ G G♯ A A♯ B
+    expect(names([60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71])).toEqual([
+      'usyn-drum-kick',
+      'usyn-drum-snare',
+      'usyn-drum-snare',
+      'usyn-drum-clap',
+      'usyn-drum-snare',
+      'usyn-drum-tom',
+      'usyn-drum-hat',
+      'usyn-drum-tom',
+      'usyn-drum-hat',
+      'usyn-drum-tom',
+      'usyn-drum-open',
+      'usyn-drum-tom',
+    ])
+    expect(names([36, 48, 0, 120])).toEqual(Array(4).fill('usyn-drum-kick'))
+    expect(synthDefFor(drum, kit, 127)).toBe('usyn-drum-tom')
+  })
+
+  it('in Pitched every key plays the chosen piece', () => {
+    for (const note of [36, 61, 66, 70]) {
+      expect(synthDefFor(drum, { map: 1, piece: 0 }, note)).toBe('usyn-drum-kick')
+      expect(synthDefFor(drum, { map: 1, piece: 3 }, note)).toBe('usyn-drum-open')
+    }
+  })
+
+  it('with no note (is the engine playable?) it answers by Piece, and every piece is a def to install', () => {
+    expect(synthDefFor(drum, kit)).toBe('usyn-drum-tom')
+    expect(synthDefNames(drum)).toHaveLength(6)
+  })
+
+  it('an engine without a note map ignores the note', () => {
+    expect(synthDefFor(getEngine('physical'), { model: 1 }, 60)).toBe('usyn-phys-bar')
+    expect(synthDefFor(getEngine('fm'), {}, 60)).toBe('usyn-fm')
   })
 })

@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { ENGINES, type EngineDef, getEngine, synthDefNames } from './catalog.js'
+import { ENGINE_IDS, ENGINES, type EngineDef, getEngine, synthDefNames } from './catalog.js'
 import { ADDITIVE_BODY } from './defs/additive.js'
 import { FM_BODY } from './defs/fm.js'
 import { INSERT_BODIES } from './defs/inserts.js'
-import { SUBTRACTIVE_BODY } from './defs/subtractive.js'
+import { SUBTRACTIVE_BODY, subtractiveBody } from './defs/subtractive.js'
 import { MAX_UNISON, unisonPositions, unisonStack } from './defs/unison.js'
 import { WAVETABLE_BODY } from './defs/wavetable.js'
 import {
@@ -520,7 +520,7 @@ describe('return SynthDefs (#91)', () => {
   it('duck (#187): the detector follows every engine’s bus onto a control bus, never bus 0; both reverbs fall by it, up to 24 dB', () => {
     const detector = returnSynthDefs().find((def) => def.name === 'usyn-return-duck')?.code ?? ''
     // One input per engine, each a control: Node gives it the engine buses.
-    expect(detector).toContain('in0 = 0, in1 = 0, in2 = 0, in3 = 0, in4 = 0, in5 = 0, in6 = 0|')
+    expect(detector).toContain(`${ENGINE_IDS.map((_, i) => `in${i} = 0`).join(', ')}|`)
     expect(detector).toContain('.collect { |in| In.ar(in, 2) }.sum')
     expect(detector).not.toContain('In.ar(0')
     expect(detector).toContain('Out.kr(bus, Amplitude.kr(')
@@ -543,8 +543,10 @@ describe('return SynthDefs (#91)', () => {
     expect(drive).toContain(
       String.raw`Compander.ar(wet, wet.abs.reduce(\max), -18.dbamp, 1, 1 / 4, 0.005, 0.1)`,
     )
-    // The strips' meters, then the reverb's and the delay's: the drive's is the tenth.
-    expect(drive).toContain("SendPeakRMS.kr(wet, 20, 3, '/usyn/meter/strip', 9);")
+    // The strips' meters, then the reverb's and the delay's, then the drive's.
+    expect(drive).toContain(
+      `SendPeakRMS.kr(wet, 20, 3, '/usyn/meter/strip', ${ENGINE_IDS.length + 2});`,
+    )
   })
 
   it('the delay’s time is lagged (a tempo change glides, never zips) and bounded at 4 s', () => {
@@ -675,6 +677,27 @@ describe('unison (#140)', () => {
         expect(def.code, def.name).toContain(`[${unisonPositions(index + 1).join(', ')}].collect`)
         expect(def.code, def.name).toMatch(/Balance2\.ar\(sig\[0\], sig\[1\], pan\)/)
       }
+    },
+  )
+})
+
+describe('hard sync on Subtractive (#197)', () => {
+  it.each([1, 2, 7])(
+    '%i copies: Sync off passes the stack as it always was; on, each copy is a SyncSaw at its own pitch',
+    (voices) => {
+      const body = subtractiveBody(voices)
+      // The plain oscillator is the expression the engine always had.
+      expect(body).toContain(
+        'var plain = XFade2.ar(Saw.ar(pitch * ratio), Pulse.ar(pitch * ratio, pw), (shape * 2) - 1);',
+      )
+      expect(body).toContain('Select.ar(sync, [plain, synced])')
+      // The master is the copy's pitch (the note stays the note); the slave is held under 0.45 x the rate.
+      expect(body).toContain(
+        'var synced = SyncSaw.ar(pitch * ratio, (pitch * ratio * slave).min(SampleRate.ir * 0.45));',
+      )
+      // The ADSR sweeps the slave up to two octaves through Sync Env.
+      expect(body).toContain('var slave = syncRatio * (2 ** (env * syncEnv * 2));')
+      expect(body.indexOf('var env =')).toBeLessThan(body.indexOf('var slave ='))
     },
   )
 })

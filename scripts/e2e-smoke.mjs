@@ -78,7 +78,19 @@ const EXPECTED_TOOLS = [
   'synth_select_engine',
   'synth_set_params',
 ]
-const ENGINES = ['subtractive', 'fm', 'wavetable', 'additive', 'sampler', 'granular', 'physical']
+const ENGINES = [
+  'subtractive',
+  'fm',
+  'wavetable',
+  'additive',
+  'sampler',
+  'granular',
+  'physical',
+  'vowel',
+  'drum',
+  'organ',
+  'fm4',
+]
 const VELOCITY = 60
 const NOTE_SECONDS = 1
 /** f0 (the analysis' autocorrelation estimate) within ±3% of the expected period. */
@@ -106,6 +118,7 @@ const MIN_HARMONICITY = 0.9
  * | sampler     | A3   | −22.7   | −36.4  | 0.219         | (speech sample)     |
  * | granular    | A3   | −28.0   | −45.1  | 0.376         | (speech sample)     |
  * | physical    | D4   | −22.4   | −47.8  | 0.670         | 294.5 | 0.982       |
+ * | vowel       | F3   | −21.8   | −34.8  | 0.200         | 174.5 | 0.995       |
  *
  * Thresholds: peak and RMS 12 dB under the worst (silence is −∞, and a missing
  * voice reads below −80); silent frames 0.15 over the worst (the plucked
@@ -121,9 +134,15 @@ const SIGNATURES = {
   sampler: { note: 'A3', hz: null, minPeakDb: -35, minRmsDb: -49, maxSilent: 0.4 },
   granular: { note: 'A3', hz: null, minPeakDb: -40, minRmsDb: -57, maxSilent: 0.53 },
   physical: { note: 'D4', hz: 293.66, minPeakDb: -34, minRmsDb: -60, maxSilent: 0.85 },
+  vowel: { note: 'F3', hz: 174.61, minPeakDb: -34, minRmsDb: -47, maxSilent: 0.4 },
+  // Kit: C is the kick, a one-shot (no pitch asked of it).
+  drum: { note: 'C3', hz: null, minPeakDb: -40, minRmsDb: -62, maxSilent: 0.95 },
+  // 88 8000 000: the 16' bar puts the period an octave under the A3 it plays.
+  organ: { note: 'A3', hz: 110, minPeakDb: -40, minRmsDb: -50, maxSilent: 0.4 },
+  fm4: { note: 'C4', hz: 261.63, minPeakDb: -38, minRmsDb: -48, maxSilent: 0.4 },
 }
 /**
- * Every factory preset (21), on its engine's note. Worst measured: peak
+ * Every factory preset (three per engine), on its engine's note. Worst measured: peak
  * −30.4 dB (granular Stutter), RMS −49.3 dB (physical Nylon Pluck), silent
  * frames 0.826 (wavetable Digital Pluck: 0.27 s of sound in a 1.75 s clip).
  * One floor for all: 12 dB under on level, and not all silent frames (a
@@ -346,7 +365,7 @@ async function synthDefSizes() {
 async function synthWithScOff() {
   const listed = await call('synth_list_engines')
   check(
-    'synth_list_engines lists the 7 engines with SC off',
+    'synth_list_engines lists every engine with SC off',
     JSON.stringify(listed.engines?.map((engine) => engine.id)) === JSON.stringify(ENGINES),
     `active ${listed.activeEngine}`,
   )
@@ -552,7 +571,7 @@ async function headlessArp() {
 async function mixWithScOff() {
   const mix = await call('synth_mix', { action: 'get' })
   check(
-    'synth_mix get answers the default mix with SC off: 7 strips at unity, 28 empty slots, a flat master',
+    'synth_mix get answers the default mix with SC off: every strip at unity, every slot empty, a flat master',
     mix.mode === 'headless' &&
       ENGINES.every(
         (engine) =>
@@ -790,7 +809,8 @@ async function synthWithSc() {
   check(
     'after the boot every engine is playable (wavetables built, samples loaded)',
     listed.engines?.length === ENGINES.length && unplayable.length === 0,
-    unplayable.map((engine) => `${engine.id}: ${engine.unavailable}`).join('; ') || 'all 7',
+    unplayable.map((engine) => `${engine.id}: ${engine.unavailable}`).join('; ') ||
+      `all ${ENGINES.length}`,
   )
 
   for (const engine of ENGINES) {

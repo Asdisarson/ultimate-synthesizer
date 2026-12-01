@@ -19,7 +19,7 @@ function RailSurfaceStatus() {
 }
 
 /**
- * The seven engines in catalog order, then the mixer. One engine is active
+ * The engines in catalog order, then the mixer. One engine is active
  * (none while the mixer view is up, #96), and a dot marks any other with notes
  * still sounding — held, or ringing out after a switch. The Mixer item swaps
  * the panel for the mixer view and back; an engine picked while it is up

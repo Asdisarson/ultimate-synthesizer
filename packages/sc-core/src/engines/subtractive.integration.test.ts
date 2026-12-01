@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { WavAnalysis } from '../audio/analyze.js'
+import { fft } from '../audio/fft.js'
+import { decodeWav } from '../audio/wav.js'
 import { numericArgs } from '../osc/types.js'
 import { OscUdpPort } from '../osc/udp.js'
 import { engineGroupId } from '../server/layout.js'
@@ -358,6 +360,59 @@ describe('the subtractive engine through the EngineRack (real SuperCollider)', (
     expect(await synthsIn(GROUP)).toEqual([])
     rack.attach(session) // back on the same session: it plays again
     expect(rack.snapshot().unavailable.subtractive).toBeUndefined()
+  })
+
+  it('hard sync (#197): the note stays the note, the tone is brighter, and the envelope sweeps it', async () => {
+    const open = { ...STEADY, cutoff: 18000, res: 0 }
+    // The plain saw, then the same note with the slave two and a half times faster: same f0, more on top.
+    rack.setParams({ ...open, sync: 0 })
+    const plain = await holding('sync-off', () => take('sync-off'))
+    // 2.5, not a whole number: there a synced saw is just a saw that much higher.
+    rack.setParams({ ...open, sync: 1, syncRatio: 2.5, syncEnv: 0 })
+    const synced = await holding('sync-on', () => take('sync-on'))
+    within(plain.f0Hz, 220, 0.03)
+    within(synced.f0Hz, 220, 0.03)
+    expect(synced.spectrum?.centroidHz as number).toBeGreaterThan(
+      (plain.spectrum?.centroidHz as number) * 1.3,
+    )
+
+    // The sweep: the ADSR falls from 1 to 0.25 over half a second, and the slave with it
+    // (two octaves at Sync Env 1), so the tone is brighter at the start than later on.
+    rack.setParams({ ...open, sync: 1, syncRatio: 2, syncEnv: 1, decay: 0.5, sustain: 0.25 })
+    await probe.sync()
+    const recording = session.record({ seconds: 1.2, name: 'sync-sweep' })
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    const sweep = await holding('sync-sweep', async () => {
+      const { path } = await recording
+      const buf = await readFile(path)
+      return decodeWav(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength))
+    })
+    const centroid = (fromSec: number) => {
+      const size = 4096
+      const start = Math.round(fromSec * sweep.sampleRate)
+      const re = new Float64Array(size)
+      const im = new Float64Array(size)
+      for (let n = 0; n < size; n++) {
+        const hann = 0.5 - 0.5 * Math.cos((2 * Math.PI * n) / size)
+        re[n] = (sweep.samples[(start + n) * sweep.channels] as number) * hann
+      }
+      fft(re, im)
+      let weighted = 0
+      let total = 0
+      for (let k = 1; k < size / 2; k++) {
+        const power = (re[k] as number) ** 2 + (im[k] as number) ** 2
+        weighted += power * k
+        total += power
+      }
+      return ((weighted / total) * sweep.sampleRate) / size
+    }
+    // The note starts 0.2 to 0.35 s into the take (the recorder's own start is not exact):
+    // find it, then compare just after it with half a second later.
+    let onset = 0
+    while (Math.abs(sweep.samples[onset * sweep.channels] as number) < 0.005) onset += 1
+    const at = onset / sweep.sampleRate
+    expect(centroid(at + 0.02)).toBeGreaterThan(centroid(at + 0.6) * 1.5)
+    rack.setParams(STEADY)
   })
 
   it('disposes cleanly, leaving no SC processes behind', async () => {

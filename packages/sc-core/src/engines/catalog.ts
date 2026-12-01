@@ -9,6 +9,8 @@
  * `{ cutoff: 800 }` retunes every voice, with no mapping table to drift.
  */
 
+import { DRUM_DEFS, DRUM_KIT_MAP } from './defs/drum.js'
+import { FM4_DEFS } from './defs/fm4.js'
 import { DEFAULT_UNISON, MAX_UNISON } from './defs/unison.js'
 import type { InsertType } from './mix/inserts.js'
 import type { AssignmentRequest } from './mix/modulation.js'
@@ -27,6 +29,10 @@ export const ENGINE_IDS = [
   'sampler',
   'granular',
   'physical',
+  'vowel',
+  'drum',
+  'organ',
+  'fm4',
 ] as const
 export type EngineId = (typeof ENGINE_IDS)[number]
 
@@ -91,6 +97,16 @@ export interface ParamDef {
 export interface SynthDefSelector {
   readonly byParam: string
   readonly defs: readonly string[]
+  /**
+   * The Drum's Kit map (#194): while `param` reads `value`, the note picks the
+   * def instead of `byParam`, by its pitch class (an index into `defs` for each
+   * of C to B).
+   */
+  readonly byNote?: {
+    readonly param: string
+    readonly value: number
+    readonly byPitchClass: readonly number[]
+  }
 }
 
 /** The mod wheel's target: applied inside the SynthDef via `mod`; the knob never moves. */
@@ -142,6 +158,11 @@ export interface EngineDef {
   readonly needs: readonly EngineNeed[]
   /** Semitones at full pitch-bend deflection (bend is sent normalized −1..1). */
   readonly bendRange: number
+  /**
+   * Its voices are one-shots (the Drum, #194): each ends by itself and ignores
+   * the key's release, so a sounding voice can't be moved to another key.
+   */
+  readonly oneShot?: true
   readonly params: readonly ParamDef[]
   readonly presets: readonly PresetDef[]
 }
@@ -253,9 +274,10 @@ const level = (): ParamDef =>
   param('level', 'Level', 'amp', { min: -60, max: 6, default: 0, step: 0.1, unit: 'dB' })
 
 /**
- * The seven engines, in engine-rail order. Param sets, voice caps and macro
- * targets follow the "Engine designs" table of the design grill (#2); each
- * engine ships exactly three factory presets.
+ * The engines, in engine-rail order: the first seven, then the engine pack's
+ * (#193). The first seven's param sets, voice caps and macro targets follow
+ * the "Engine designs" table of the design grill (#2); each engine ships
+ * exactly three factory presets.
  */
 export const ENGINES: readonly EngineDef[] = [
   {
@@ -274,6 +296,18 @@ export const ENGINES: readonly EngineDef[] = [
       unisonSpread(),
       amount('sub', 'Sub', 'source', 0.3),
       amount('noise', 'Noise', 'source', 0),
+      // Hard sync (#197): the stack becomes saws restarted at the note's pitch,
+      // running `syncRatio` times faster, swept up by the envelope.
+      param('sync', 'Sync', 'source', { kind: 'toggle', min: 0, max: 1, default: 0, step: 1 }),
+      param('syncRatio', 'Sync Ratio', 'source', {
+        min: 1,
+        max: 8,
+        default: 2,
+        step: 0.001,
+        curve: 'exp',
+        unit: 'x',
+      }),
+      amount('syncEnv', 'Sync Env', 'source', 0.5),
       cutoff(2000),
       resonance(0.2),
       amount('envAmt', 'Env Amount', 'tone', 0.3, { min: -1 }), // ×5 octaves of cutoff sweep
@@ -623,6 +657,17 @@ export const ENGINES: readonly EngineDef[] = [
         curve: 'exp',
         unit: '/s',
       }),
+      // Lock (#198): the grains start at the note's frequency times the ratio,
+      // not at Density.
+      param('lock', 'Lock', 'source', { kind: 'toggle', min: 0, max: 1, default: 0, step: 1 }),
+      param('lockRatio', 'Lock Ratio', 'source', {
+        min: 0.25,
+        max: 4,
+        default: 1,
+        step: 0.001,
+        curve: 'exp',
+        unit: 'x',
+      }),
       param('size', 'Grain Size', 'source', {
         min: 0.01,
         max: 0.5,
@@ -746,6 +791,491 @@ export const ENGINES: readonly EngineDef[] = [
       },
     ],
   },
+  {
+    id: 'vowel',
+    label: 'Vowel',
+    synthDef: 'usyn-vowel',
+    voiceCap: 16,
+    macro: { target: 'vowel', label: 'Vowel +2' },
+    needs: [],
+    bendRange: 2,
+    params: [
+      // 0 a, 1 e, 2 i, 3 o, 4 u: the knob morphs between neighbours.
+      param('vowel', 'Vowel', 'source', { min: 0, max: 4, default: 0, step: 0.01 }),
+      param('size', 'Size', 'source', { min: -12, max: 12, default: 0, step: 0.01, unit: 'st' }),
+      param('width', 'Width', 'tone', {
+        min: 0.5,
+        max: 4,
+        default: 1,
+        step: 0.01,
+        curve: 'exp',
+        unit: 'x',
+      }),
+      amount('bright', 'Bright', 'tone', 0.7),
+      param('vibrato', 'Vibrato', 'motion', {
+        min: 0,
+        max: 100,
+        default: 12,
+        step: 0.1,
+        unit: 'ct',
+      }),
+      param('vibRate', 'Vib Rate', 'motion', {
+        min: 0.5,
+        max: 12,
+        default: 5.2,
+        step: 0.01,
+        curve: 'exp',
+        unit: 'Hz',
+      }),
+      ...envelope({ attack: 0.06, decay: 0.4, sustain: 0.85, release: 0.35 }),
+      level(),
+    ],
+    presets: [
+      {
+        name: 'Choir Ah',
+        params: { vowel: 0, bright: 0.6, vibrato: 16, attack: 0.25, sustain: 0.9, release: 0.9 },
+        effects: { sends: { reverb: 0.45 } },
+      },
+      {
+        name: 'Ooh Pad',
+        params: {
+          vowel: 3.6,
+          size: -2,
+          width: 1.6,
+          bright: 0.45,
+          vibrato: 8,
+          vibRate: 4.4,
+          attack: 0.6,
+          release: 1.4,
+        },
+        effects: { sends: { reverb: 0.5, delay: 0.15 } },
+      },
+      {
+        name: 'Vox Lead',
+        params: {
+          vowel: 1.4,
+          size: 3,
+          width: 0.8,
+          bright: 0.9,
+          vibrato: 22,
+          vibRate: 5.8,
+          attack: 0.01,
+          decay: 0.3,
+          sustain: 0.75,
+          release: 0.2,
+        },
+        effects: { sends: { delay: 0.25 } },
+      },
+    ],
+  },
+  {
+    id: 'drum',
+    label: 'Drum',
+    synthDef: {
+      byParam: 'piece',
+      defs: DRUM_DEFS,
+      // Kit: the key picks the piece, in every octave.
+      byNote: { param: 'map', value: 0, byPitchClass: DRUM_KIT_MAP },
+    },
+    voiceCap: 16,
+    macro: { target: 'punch', label: 'Punch +0.5' },
+    needs: [],
+    bendRange: 2,
+    oneShot: true,
+    params: [
+      param('map', 'Map', 'source', {
+        kind: 'choice',
+        min: 0,
+        max: 1,
+        default: 0,
+        step: 1,
+        choices: ['Kit', 'Pitched'],
+        scope: 'noteOn',
+      }),
+      // Pitched plays this piece on every key; Kit ignores it.
+      param('piece', 'Piece', 'source', {
+        kind: 'choice',
+        min: 0,
+        max: 5,
+        default: 0,
+        step: 1,
+        choices: ['Kick', 'Snare', 'Hat', 'Open', 'Tom', 'Clap'],
+        scope: 'noteOn',
+      }),
+      amount('punch', 'Punch', 'source', 0.5),
+      param('kickTune', 'Kick Tune', 'tone', {
+        min: -24,
+        max: 24,
+        default: 0,
+        step: 0.01,
+        unit: 'st',
+      }),
+      param('snareTune', 'Snare Tune', 'tone', {
+        min: -24,
+        max: 24,
+        default: 0,
+        step: 0.01,
+        unit: 'st',
+      }),
+      param('hatTune', 'Hat Tune', 'tone', {
+        min: -24,
+        max: 24,
+        default: 0,
+        step: 0.01,
+        unit: 'st',
+      }),
+      param('openTune', 'Open Tune', 'tone', {
+        min: -24,
+        max: 24,
+        default: 0,
+        step: 0.01,
+        unit: 'st',
+      }),
+      param('tomTune', 'Tom Tune', 'tone', {
+        min: -24,
+        max: 24,
+        default: 0,
+        step: 0.01,
+        unit: 'st',
+      }),
+      param('clapTune', 'Clap Tune', 'tone', {
+        min: -24,
+        max: 24,
+        default: 0,
+        step: 0.01,
+        unit: 'st',
+      }),
+      param('kickDecay', 'Kick Decay', 'env', {
+        min: 0.02,
+        max: 3,
+        default: 0.35,
+        step: 0.001,
+        curve: 'exp',
+        unit: 's',
+      }),
+      param('snareDecay', 'Snare Decay', 'env', {
+        min: 0.02,
+        max: 2,
+        default: 0.2,
+        step: 0.001,
+        curve: 'exp',
+        unit: 's',
+      }),
+      param('hatDecay', 'Hat Decay', 'env', {
+        min: 0.02,
+        max: 1,
+        default: 0.05,
+        step: 0.001,
+        curve: 'exp',
+        unit: 's',
+      }),
+      param('openDecay', 'Open Decay', 'env', {
+        min: 0.02,
+        max: 3,
+        default: 0.4,
+        step: 0.001,
+        curve: 'exp',
+        unit: 's',
+      }),
+      param('tomDecay', 'Tom Decay', 'env', {
+        min: 0.02,
+        max: 3,
+        default: 0.3,
+        step: 0.001,
+        curve: 'exp',
+        unit: 's',
+      }),
+      param('clapDecay', 'Clap Decay', 'env', {
+        min: 0.02,
+        max: 2,
+        default: 0.25,
+        step: 0.001,
+        curve: 'exp',
+        unit: 's',
+      }),
+      level(),
+    ],
+    presets: [
+      { name: 'Box Kit', params: { punch: 0.6, kickDecay: 0.45, openDecay: 0.5, tomDecay: 0.35 } },
+      {
+        name: 'Tight Kit',
+        params: {
+          punch: 0.8,
+          kickTune: 4,
+          kickDecay: 0.18,
+          snareTune: 3,
+          snareDecay: 0.12,
+          hatDecay: 0.03,
+          openDecay: 0.18,
+          tomTune: 5,
+          tomDecay: 0.16,
+          clapDecay: 0.12,
+        },
+        effects: { sends: { drive: 0.2 } },
+      },
+      {
+        name: 'Sub Kick Bass',
+        params: { map: 1, piece: 0, punch: 0.3, kickDecay: 1.2 },
+      },
+    ],
+  },
+  {
+    id: 'organ',
+    label: 'Organ',
+    synthDef: 'usyn-organ',
+    voiceCap: 16,
+    macro: { target: 'vibrato', label: 'Vibrato +0.5' },
+    needs: [],
+    bendRange: 2,
+    params: [
+      // The nine drawbars in console order, by footage (defs/organ.ts).
+      amount('draw1', "16'", 'source', 1),
+      amount('draw2', "5 1/3'", 'source', 1),
+      amount('draw3', "8'", 'source', 1),
+      amount('draw4', "4'", 'source', 0),
+      amount('draw5', "2 2/3'", 'source', 0),
+      amount('draw6', "2'", 'source', 0),
+      amount('draw7', "1 3/5'", 'source', 0),
+      amount('draw8', "1 1/3'", 'source', 0),
+      amount('draw9', "1'", 'source', 0),
+      amount('click', 'Click', 'tone', 0.3),
+      amount('vibrato', 'Vibrato', 'motion', 0),
+      ...envelope({ attack: 0.003, decay: 0.05, sustain: 1, release: 0.04 }),
+      level(),
+    ],
+    presets: [
+      {
+        // 88 8000 000 and a slow rotor.
+        name: 'Jazz Trio',
+        params: { click: 0.45 },
+        effects: { inserts: [{ type: 'rotary', params: { speed: 0 } }], sends: { reverb: 0.15 } },
+      },
+      {
+        // Every bar out, the rotor fast.
+        name: 'Full Gospel',
+        params: {
+          draw1: 1,
+          draw2: 1,
+          draw3: 1,
+          draw4: 1,
+          draw5: 1,
+          draw6: 1,
+          draw7: 1,
+          draw8: 1,
+          draw9: 1,
+          click: 0.2,
+          level: -4,
+        },
+        effects: {
+          inserts: [{ type: 'rotary', params: { speed: 1, depth: 0.8 } }],
+          sends: { reverb: 0.25, drive: 0.04 },
+        },
+      },
+      {
+        // 00 8400 020: flutes, no click, a little vibrato.
+        name: 'Soft Flutes',
+        params: {
+          draw1: 0,
+          draw2: 0,
+          draw3: 1,
+          draw4: 0.5,
+          draw5: 0,
+          draw6: 0,
+          draw7: 0,
+          draw8: 0.25,
+          draw9: 0,
+          click: 0,
+          vibrato: 0.25,
+          attack: 0.02,
+          release: 0.12,
+        },
+        effects: {
+          inserts: [{ type: 'rotary', params: { speed: 0, depth: 0.4 } }],
+          sends: { reverb: 0.35 },
+        },
+      },
+    ],
+  },
+  {
+    id: 'fm4',
+    label: 'FM 4',
+    synthDef: { byParam: 'algorithm', defs: FM4_DEFS },
+    voiceCap: 16,
+    macro: { target: 'feedback', label: 'Feedback +0.5' },
+    needs: [],
+    bendRange: 2,
+    params: [
+      // The routing (defs/fm4.ts): a new note takes it, a held one keeps its own.
+      param('algorithm', 'Algorithm', 'source', {
+        kind: 'choice',
+        min: 0,
+        max: 7,
+        default: 0,
+        step: 1,
+        choices: ['1', '2', '3', '4', '5', '6', '7', '8'],
+        scope: 'noteOn',
+      }),
+      amount('feedback', 'Feedback', 'source', 0), // operator 4's own
+      param('ratio1', 'Ratio 1', 'tone', {
+        min: 0.25,
+        max: 16,
+        default: 1,
+        step: 0.001,
+        curve: 'exp',
+        unit: 'x',
+      }),
+      param('ratio2', 'Ratio 2', 'tone', {
+        min: 0.25,
+        max: 16,
+        default: 1,
+        step: 0.001,
+        curve: 'exp',
+        unit: 'x',
+      }),
+      param('ratio3', 'Ratio 3', 'tone', {
+        min: 0.25,
+        max: 16,
+        default: 1,
+        step: 0.001,
+        curve: 'exp',
+        unit: 'x',
+      }),
+      param('ratio4', 'Ratio 4', 'tone', {
+        min: 0.25,
+        max: 16,
+        default: 1,
+        step: 0.001,
+        curve: 'exp',
+        unit: 'x',
+      }),
+      amount('level1', 'Level 1', 'tone', 1),
+      amount('level2', 'Level 2', 'tone', 0.3),
+      amount('level3', 'Level 3', 'tone', 0),
+      amount('level4', 'Level 4', 'tone', 0),
+      // Each operator's own envelope, under the voice's ADSR: up, then down to silence;
+      // at the top of Decay (30 s) the level holds.
+      param('attack1', 'Attack 1', 'env', {
+        min: 0.001,
+        max: 5,
+        default: 0.001,
+        step: 0.001,
+        curve: 'exp',
+        unit: 's',
+      }),
+      param('attack2', 'Attack 2', 'env', {
+        min: 0.001,
+        max: 5,
+        default: 0.001,
+        step: 0.001,
+        curve: 'exp',
+        unit: 's',
+      }),
+      param('attack3', 'Attack 3', 'env', {
+        min: 0.001,
+        max: 5,
+        default: 0.001,
+        step: 0.001,
+        curve: 'exp',
+        unit: 's',
+      }),
+      param('attack4', 'Attack 4', 'env', {
+        min: 0.001,
+        max: 5,
+        default: 0.001,
+        step: 0.001,
+        curve: 'exp',
+        unit: 's',
+      }),
+      param('decay1', 'Decay 1', 'env', {
+        min: 0.01,
+        max: 30,
+        default: 30,
+        step: 0.001,
+        curve: 'exp',
+        unit: 's',
+      }),
+      param('decay2', 'Decay 2', 'env', {
+        min: 0.01,
+        max: 30,
+        default: 30,
+        step: 0.001,
+        curve: 'exp',
+        unit: 's',
+      }),
+      param('decay3', 'Decay 3', 'env', {
+        min: 0.01,
+        max: 30,
+        default: 30,
+        step: 0.001,
+        curve: 'exp',
+        unit: 's',
+      }),
+      param('decay4', 'Decay 4', 'env', {
+        min: 0.01,
+        max: 30,
+        default: 30,
+        step: 0.001,
+        curve: 'exp',
+        unit: 's',
+      }),
+      ...envelope({ attack: 0.002, decay: 0.3, sustain: 1, release: 0.3 }),
+      level(),
+    ],
+    presets: [
+      {
+        // Two pairs: a bell-like tine over a soft body.
+        name: 'Tine Piano',
+        params: {
+          algorithm: 4,
+          ratio2: 14,
+          level2: 0.25,
+          decay2: 0.25,
+          level3: 0.8,
+          level4: 0.2,
+          decay4: 1.5,
+          decay1: 4,
+          decay3: 5,
+          release: 0.5,
+        },
+        effects: { sends: { reverb: 0.2 } },
+      },
+      {
+        // A chain with feedback at the top: the stack opens as the note starts.
+        name: 'Brass Stack',
+        params: {
+          algorithm: 0,
+          feedback: 0.6,
+          level2: 0.35,
+          attack2: 0.08,
+          level3: 0.2,
+          attack3: 0.12,
+          level4: 0.15,
+          attack: 0.04,
+          release: 0.2,
+        },
+      },
+      {
+        // One modulator at an uneven ratio into three carriers.
+        name: 'Glass Bells',
+        params: {
+          algorithm: 5,
+          ratio2: 2,
+          ratio3: 4,
+          ratio4: 3.5,
+          level2: 0.6,
+          level3: 0.4,
+          level4: 0.35,
+          decay1: 6,
+          decay2: 4,
+          decay3: 2.5,
+          decay4: 5,
+          sustain: 0.6,
+          release: 3,
+        },
+        effects: { sends: { reverb: 0.45, delay: 0.15 } },
+      },
+    ],
+  },
 ]
 
 export function getEngine(id: EngineId): EngineDef {
@@ -795,9 +1325,22 @@ export function synthDefNames(engine: EngineDef): readonly string[] {
  * clamped onto the def list (unset or non-finite → the selector's default), so a
  * stray value still plays something instead of `/s_new`-ing an undefined def.
  */
-export function synthDefFor(engine: EngineDef, params: Readonly<Record<string, number>>): string {
+export function synthDefFor(
+  engine: EngineDef,
+  params: Readonly<Record<string, number>>,
+  note?: number,
+): string {
   if (typeof engine.synthDef === 'string') return engine.synthDef
-  const { byParam, defs } = engine.synthDef
+  const { byParam, defs, byNote } = engine.synthDef
+  if (
+    byNote &&
+    note !== undefined &&
+    Math.round(params[byNote.param] ?? Number.NaN) === byNote.value
+  ) {
+    const piece = byNote.byPitchClass[((Math.round(note) % 12) + 12) % 12]
+    const def = piece === undefined ? undefined : defs[piece]
+    if (def !== undefined) return def
+  }
   const fallback = engine.params.find((p) => p.id === byParam)?.default ?? 0
   const raw = params[byParam]
   const value = typeof raw === 'number' && Number.isFinite(raw) ? raw : fallback

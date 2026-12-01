@@ -25,6 +25,12 @@
  * grains lands near a sparse one's level instead of 10× louder. Every divisor
  * is guarded (`BufFrames` ≥ 1) so no setting divides by zero.
  *
+ * Lock (#198): with `lock` on the grains start at the note's own frequency
+ * times `lockRatio` instead of at `density`, so the cloud has a comb at that
+ * pitch: a buzz in tune. The rate stops at 100 grains sounding at once
+ * (100 / `size`), so a long grain on a high note buzzes lower than the note:
+ * the Size knob stays the player's. With `lock` off nothing changes.
+ *
  * sclang, appended to the generated control preamble (synthdefs.ts), so every
  * control is already a var of its own name — the body never redeclares one
  * (`spread`, `size`, `position`…). No backslash symbols, and every mixed
@@ -32,7 +38,9 @@
  * left to right.
  */
 export const GRANULAR_BODY = `var env = EnvGen.kr(Env.adsr(attack, decay, sustain, release), gate, doneAction: 2);
-var trig = Impulse.ar(density);
+var pitchRate = (freq * (bend * bendRange).midiratio * lockRatio).min(100 / size);
+var grains = Select.kr(lock, [density, pitchRate]);
+var trig = Impulse.ar(grains);
 var frames = BufFrames.kr(buf).max(1);
 var rate = (freq / root.midicps) * ((bend * bendRange).midiratio);
 var jitter = TRand.ar(pitchJitter.neg, pitchJitter, trig).midiratio;
@@ -40,6 +48,6 @@ var head = Phasor.ar(0, (scan * BufRateScale.kr(buf)) / frames, 0, 1);
 var width = (spray + (mod * 0.5)).clip(0, 1);
 var pos = (position + head + (TRand.ar(-0.5, 0.5, trig) * width)).wrap(0, 1);
 var grainPan = (pan + TRand.ar(spread.neg, spread, trig)).clip(-1, 1);
-var gain = 1 / ((density * size).max(1).sqrt);
+var gain = 1 / ((grains * size).max(1).sqrt);
 var sig = GrainBuf.ar(2, trig, size, buf, rate * jitter, pos, 2, grainPan) * gain * env * amp * level.dbamp;
 OffsetOut.ar(out, sig);`

@@ -63,6 +63,31 @@ const ENGINE_GLYPHS: Record<EngineId, ReactNode> = {
       <path d="M2 13 H4 M16 13 H18" />
     </>
   ),
+  // Four operators: a stack of three feeding one.
+  fm4: (
+    <>
+      <rect x="3" y="3" width="5" height="5" rx="1" />
+      <rect x="12" y="3" width="5" height="5" rx="1" />
+      <rect x="3" y="12" width="5" height="5" rx="1" />
+      <rect x="12" y="12" width="5" height="5" rx="1" />
+      <path d="M8 5.5 H12 M14.5 8 V12 M12 14.5 H8" />
+    </>
+  ),
+  // Drawbars pulled out to different lengths.
+  organ: <path d="M4 4 V13 M7 4 V9 M10 4 V15 M13 4 V7 M16 4 V11 M2.5 4 H17.5" />,
+  // A drum from the side, two sticks over it.
+  drum: (
+    <>
+      <path d="M4 9.5 H16 V15 Q10 17.5 4 15 Z" />
+      <path d="M6 3 L9.5 7 M14 3 L10.5 7" />
+    </>
+  ),
+  // An open mouth: three formant peaks over one line.
+  vowel: (
+    <>
+      <path d="M2 15.5 Q4 15.5 5 9 Q6 15.5 8.5 15.5 Q10 15.5 11 5 Q12 15.5 13.5 15.5 Q14.5 15.5 15.5 11 Q16.5 15.5 18 15.5" />
+    </>
+  ),
 }
 
 export function EngineGlyph({ engine }: { engine: EngineId }) {

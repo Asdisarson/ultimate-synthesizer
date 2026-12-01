@@ -178,4 +178,25 @@ var squash = { |band, thresholdDb, ratio|
 };
 (squash.(low, lowThresholdDb, lowRatio) + squash.(high, highThresholdDb, highRatio))
   * makeupDb.lag(0.05).dbamp`,
+
+  // A rotary speaker (#195), mono in, two microphones out. The input splits
+  // at 800 Hz (the highs are the input minus the lows: flat when summed as
+  // they are, a few dB of moving colour near 800 Hz once the horn is delayed):
+  // the horn takes the highs, a Doppler delay of 1.5 ms ± 0.7 and a level
+  // swing, the two sides half a turn apart; the drum takes the lows with a
+  // level swing only, a little slower. `speed` picks the rate between `slowHz`
+  // (0) and `fastHz` (1) on a ratio scale, and the rate, not the phase, is
+  // lagged (Lag's 3 s to −60 dB: most of the way in about a second): the
+  // rotor's weight, so a speed change glides and the swing never jumps.
+  rotary: `var slow = slowHz.lag(0.05);
+var rate = Lag.kr(slow * ((fastHz.lag(0.05) / slow) ** speed.lag(0.05)), 3);
+var amount = depth.lag(0.05);
+var mono = dry.sum * 0.5;
+var low = LPF.ar(LPF.ar(mono, 800), 800);
+var high = mono - low;
+var turn = SinOsc.kr(rate, [0, pi]);
+var near = SinOsc.kr(rate, [0.5pi, 1.5pi]);
+var horn = DelayC.ar(high, 0.01, 0.0015 + (turn * amount * 0.0007)) * (1 + (near * amount * 0.5));
+var drum = low * (1 + (SinOsc.kr(rate * 0.83, [0.5pi, 1.5pi]) * amount * 0.3));
+horn + drum`,
 }

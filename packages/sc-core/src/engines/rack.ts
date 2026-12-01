@@ -733,6 +733,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#router = new VoiceRouter({
       maxVoices: Object.fromEntries(ENGINES.map((engine) => [engine.id, engine.voiceCap])),
       nodeIds: opts.nodeIds,
+      oneShot: ENGINES.filter((engine) => engine.oneShot).map((engine) => engine.id),
     })
     // Each engine's stored voice mode and glide, in the voice manager from the
     // first note (no voices yet, so nothing to release). Nothing is written.
@@ -2038,6 +2039,32 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#apply(this.#router.sostenuto(on, source))
   }
 
+  /**
+   * How long `engine` rings after a note's end, for a capture's tail: its
+   * release, or for one-shots (the Drum, #194), which have none, the longest
+   * of its pieces' decays.
+   */
+  #ringSeconds(engine: EngineId): number {
+    const params = this.#params[engine]
+    if (!getEngine(engine).oneShot) return params.release ?? 0
+    const decays = Object.entries(params).filter(([id]) => id.endsWith('Decay'))
+    return Math.max(0, ...decays.map(([, seconds]) => seconds))
+  }
+
+  /**
+   * Whether the note picks `engine`'s SynthDef now (the Drum in Kit, #194):
+   * then a key is a piece, not a pitch, and the pitch stages of the note
+   * pipeline (transpose, scale lock, chord) leave it alone.
+   */
+  #noteMapped(engine: EngineId): boolean {
+    const { synthDef } = getEngine(engine)
+    if (typeof synthDef === 'string' || !synthDef.byNote) return false
+    return (
+      Math.round(this.#params[engine][synthDef.byNote.param] ?? Number.NaN) ===
+      synthDef.byNote.value
+    )
+  }
+
   /** `source`'s soft pedal (#169): live notes of its source started while it is down play softer. */
   soft(on: boolean, source?: string): void {
     this.#router.soft(on, source)
@@ -2055,9 +2082,12 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     const velocity = this.#liveVelocity(rawVelocity, source)
     const engine = this.#active
     const performance = this.#store.performance(engine)
-    const notes = liveNotes(note, this.#store.transpose, performance, {
-      chord: performance.voiceMode === 'poly',
-    })
+    // In Kit a key is a piece: transposed or snapped to a scale it would be another piece.
+    const notes = this.#noteMapped(engine)
+      ? [note]
+      : liveNotes(note, this.#store.transpose, performance, {
+          chord: performance.voiceMode === 'poly',
+        })
     return this.#liveKeyOn(engine, source, note, notes, velocity)
   }
 
@@ -2221,7 +2251,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         return played
       }
       const recording = await port.record({
-        seconds: captureSeconds(notes, this.#params[engine].release ?? 0),
+        seconds: captureSeconds(notes, this.#ringSeconds(engine)),
         name: `play-${engine}-${Date.now()}`,
         onStarted: start,
       })
@@ -2306,7 +2336,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         continue
       }
       const engine = intent.engine as EngineId
-      const def = synthDefFor(getEngine(engine), this.#params[engine])
+      const def = synthDefFor(getEngine(engine), this.#params[engine], intent.note)
       const group = engineGroupId(engine)
       const params = this.#spawnParams(engine, intent.note, intent.velocity, intent.glideFrom)
       // A mapped param reads its assignment's bus: the /n_maps ride in the voice's own bundle (#92).
@@ -2710,10 +2740,16 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   /** Why `engine` can't sound now (null: it can). A reason that will clear ends in `…` (isPreparing). */
   #unavailableReason(engine: EngineId): string | null {
     if (!this.#live) return 'SuperCollider is not running'
-    const def = synthDefFor(getEngine(engine), this.#params[engine])
-    const failure = this.#defFailures.get(def)
-    if (failure !== undefined) return `SynthDef ${def} failed to install: ${failure}`
-    if (!this.#installedDefs.has(def)) return `SynthDef ${def} is not installed`
+    // Every def a note could pick: the one the params name, and under a note
+    // map (the Drum's Kit, #194) each of the engine's, since any key may come.
+    const catalog = getEngine(engine)
+    const noteMapped = typeof catalog.synthDef !== 'string' && catalog.synthDef.byNote !== undefined
+    const defs = noteMapped ? synthDefNames(catalog) : [synthDefFor(catalog, this.#params[engine])]
+    for (const def of defs) {
+      const failure = this.#defFailures.get(def)
+      if (failure !== undefined) return `SynthDef ${def} failed to install: ${failure}`
+      if (!this.#installedDefs.has(def)) return `SynthDef ${def} is not installed`
+    }
     for (const [installer, status] of this.#installerStatus) {
       if (!installer.engines.includes(engine)) continue
       return status.kind === 'running'

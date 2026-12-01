@@ -30,13 +30,15 @@ export function createSessionBuses(numOut: number): AudioBusSet {
  *   ├─ ENGINES 999_990_000          after MODULATION (added right after group 1)
  *   │   ├─ subtractive 999_990_001  one child group per engine, in engine-rail order
  *   │   ├─ …
- *   │   └─ physical    999_990_007
+ *   │   ├─ physical    999_990_007
+ *   │   └─ vowel       999_990_020  an engine past the seventh: ids from a block of its own (#193)
  *   ├─ STRIPS 999_990_008           right after ENGINES: one strip per engine (#87, #88)
  *   │   (returns 999_990_009 follows: the reverb and the delay the strips send to, #91)
  *   │   ├─ (subtractive's inserts)  up to four, slot order, just before its strip (#90)
  *   │   ├─ subtractive 999_990_010  reads the engine's private bus, writes the mix (bus 0)
  *   │   ├─ …
- *   │   └─ physical    999_990_016
+ *   │   ├─ physical    999_990_016
+ *   │   └─ vowel       999_990_040
  *   ├─ (RETURNS 999_990_009: the duck detector first, then the returns' inserts 999_990_017, then the returns)
  *   ├─ MASTER INSERTS 999_990_018   right after RETURNS: the master's insert chain, on the mix (#190)
  *   ├─ usyn-master                  root tail: the master section — EQ, compressor, volume, limiter, meters (#89)
@@ -68,16 +70,30 @@ export const MODULATION_GROUP = 999_989_999
  */
 export const SCOPE_TAP_NODE = 999_990_100
 
-/** The id `first + engine's rail index`: one per engine, in rail order. */
-function perEngineId(first: number, engine: EngineId): number {
+/**
+ * The first seven engines' ids are `first + rail index`, as they always were
+ * (groups 999_990_001…007, strips 999_990_010…016). Those two runs are packed
+ * against STRIPS 008, RETURNS 009 and the insert groups 017 and 018, so an
+ * engine past the seventh (#193) takes its ids from a block of its own, by its
+ * index past the seventh: groups from 999_990_020, strips from 999_990_040.
+ * Twenty each, well under the scope tap's 999_990_100.
+ */
+const PACKED_ENGINES = 7
+export const LATER_ENGINE_GROUPS = 999_990_020
+export const LATER_STRIP_NODES = 999_990_040
+const LATER_ENGINES_MAX = 20
+
+function perEngineId(first: number, later: number, engine: EngineId): number {
   const index = ENGINE_IDS.indexOf(engine)
   if (index === -1) throw new Error(`unknown engine: ${engine}`)
-  return first + index
+  if (index < PACKED_ENGINES) return first + index
+  if (index - PACKED_ENGINES >= LATER_ENGINES_MAX) throw new Error(`no node ids left for ${engine}`)
+  return later + (index - PACKED_ENGINES)
 }
 
 /** The group an engine's voices are spawned into (`/n_set` on it retunes every voice). */
 export function engineGroupId(engine: EngineId): number {
-  return perEngineId(ENGINES_GROUP + 1, engine)
+  return perEngineId(ENGINES_GROUP + 1, LATER_ENGINE_GROUPS, engine)
 }
 
 /** Every engine group, in engine-rail order (the order they sit inside ENGINES). */
@@ -110,7 +126,7 @@ export const MASTER_INSERTS_GROUP = 999_990_018
 
 /** Engine's channel strip node in STRIPS_GROUP: its bus into the mix (#88). */
 export function stripNodeId(engine: EngineId): number {
-  return perEngineId(RETURNS_GROUP + 1, engine)
+  return perEngineId(RETURNS_GROUP + 1, LATER_STRIP_NODES, engine)
 }
 
 /** Every strip node, in engine-rail order (the order they sit inside STRIPS_GROUP). */

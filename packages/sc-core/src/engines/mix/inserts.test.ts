@@ -12,7 +12,7 @@ import {
 } from './inserts.js'
 
 describe('insert catalog (#90)', () => {
-  it('has the nine inserts of 75.2 (#90), the waveshaper (#140), the resonator (#175), the width (#176), the transient shaper (#177), the lo-fi bed (#178), the envelope filter (#179) and the two-band dynamics (#180), each with its own def', () => {
+  it('has the nine inserts of 75.2 (#90), the waveshaper (#140), the resonator (#175), the width (#176), the transient shaper (#177), the lo-fi bed (#178), the envelope filter (#179), the two-band dynamics (#180) and the rotary speaker (#195), each with its own def', () => {
     expect(INSERT_TYPES).toEqual([
       'drive',
       'eq',
@@ -30,8 +30,9 @@ describe('insert catalog (#90)', () => {
       'lofi',
       'envfilter',
       'multiband',
+      'rotary',
     ])
-    expect(new Set(INSERT_TYPES.map(insertDefName)).size).toBe(16)
+    expect(new Set(INSERT_TYPES.map(insertDefName)).size).toBe(17)
     expect(insertDefName('drive')).toBe('usyn-insert-drive')
   })
 
@@ -75,6 +76,7 @@ describe('insert catalog (#90)', () => {
       lofi: 1,
       envfilter: 1,
       multiband: 1,
+      rotary: 1,
     })
     // The same array each call: the specs are built once.
     expect(insertParamSpecs('drive')).toBe(insertParamSpecs('drive'))
@@ -252,5 +254,20 @@ describe('insert patches (#90)', () => {
       expect(specs.find((spec) => spec.id === id)).toMatchObject({ min: 1, max: 20 })
     }
     expect(specs.find((spec) => spec.id === 'makeupDb')).toMatchObject({ min: 0, default: 0 })
+  })
+})
+
+describe('the rotary speaker (#195)', () => {
+  it('a speed between a slow and a fast rate, a depth, and the wrapper’s mix; all knobs, so the speed can be learned and modulated', () => {
+    const specs = insertParamSpecs('rotary')
+    expect(specs.map((spec) => spec.id)).toEqual(['speed', 'slowHz', 'fastHz', 'depth', 'mix'])
+    expect(specs.every((spec) => spec.choices === undefined)).toBe(true)
+    expect(defaultInsertParams('rotary')).toEqual({
+      speed: 0,
+      slowHz: 0.8,
+      fastHz: 6.6,
+      depth: 0.6,
+      mix: 1,
+    })
   })
 })

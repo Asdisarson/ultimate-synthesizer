@@ -161,7 +161,7 @@ export function describeEngine(def: EngineDef, state: RackSnapshot) {
   }
 }
 
-/** The engine's state after a command: compact — one engine, not all seven. */
+/** The engine's state after a command: compact — one engine, not every one. */
 function engineState(state: RackSnapshot, engine: EngineId) {
   return {
     activeEngine: state.activeEngine,
@@ -219,6 +219,10 @@ function presetsCommand(
 ): EngineCommandInput {
   if (action === 'list' || action === 'init') return { op: 'presets', action, engine }
   if (name === undefined) throw new Error(`presets ${action} needs a name`)
+  // One return per action: TypeScript stops matching a union-typed `action`
+  // against the command's variants once actions × engines passes 25 (#193).
+  if (action === 'load') return { op: 'presets', action, engine, name }
+  if (action === 'save') return { op: 'presets', action, engine, name }
   return { op: 'presets', action, engine, name }
 }
 
@@ -544,7 +548,7 @@ export function registerSynthTools(server: McpServer, manager: BackendManager): 
     {
       title: 'List synth engines',
       description:
-        "The instrument's seven synthesis engines (subtractive, fm, wavetable, additive, sampler, granular, physical): each one's params with ranges, units and current values, its factory and user presets, whether it is active and playable now. One engine is active at a time. Never boots SC.",
+        "The instrument's synthesis engines (subtractive, fm, wavetable, additive, sampler, granular, physical, vowel, drum, organ, fm4): each one's params with ranges, units and current values, its factory and user presets, whether it is active and playable now. One engine is active at a time. Never boots SC.",
       inputSchema: z.strictObject({}),
     },
     async () => {
@@ -582,7 +586,7 @@ export function registerSynthTools(server: McpServer, manager: BackendManager): 
     'synth_randomize',
     {
       title: 'Roll the engine knobs',
-      description: `Find a sound without turning every knob. mutate nudges the engine's knobs around where they are, by up to \`spread\` of each knob's travel (default ${DEFAULT_ROLL_SPREAD}); randomize throws them anywhere in a safe range (and the selectors with them: the physical model, the unison count, the sampler's loop); back puts the engine's params back to how they were before the last roll (one step: knobs turned since go back too; forgotten on a preset load or Init; with nothing kept it changes nothing and answers moved {} and canGoBack false). Knobs in a locked group stay put: groups are ${PARAM_GROUP_IDS.join(', ')}; with no \`locked\`, the app's own locks apply (headless: ${DEFAULT_ROLL_LOCKS.join(' and ')}), and \`locked: []\` rolls everything. Root and tune never roll. The reply gives the seed, what moved and the engine's params: the same seed on the same params is the same roll, so keep the seed of a roll you like. In app mode the knobs move. Works with SC off; never boots it. Play it with synth_play_notes.`,
+      description: `Find a sound without turning every knob. mutate nudges the engine's knobs around where they are, by up to \`spread\` of each knob's travel (default ${DEFAULT_ROLL_SPREAD}); randomize throws them anywhere in a safe range (and the picks and switches with them: the physical model, the unison count, the sampler's loop, the drum's piece, fm4's algorithm, sync, lock; never the drum's map); back puts the engine's params back to how they were before the last roll (one step: knobs turned since go back too; forgotten on a preset load or Init; with nothing kept it changes nothing and answers moved {} and canGoBack false). Knobs in a locked group stay put: groups are ${PARAM_GROUP_IDS.join(', ')}; with no \`locked\`, the app's own locks apply (headless: ${DEFAULT_ROLL_LOCKS.join(' and ')}), and \`locked: []\` rolls everything. Root and tune never roll. The reply gives the seed, what moved and the engine's params: the same seed on the same params is the same roll, so keep the seed of a roll you like. In app mode the knobs move. Works with SC off; never boots it. Play it with synth_play_notes.`,
       inputSchema: z.strictObject({
         mode: z.enum([...ROLL_MODES, 'back']),
         engine: engineId.optional().describe('default: the active engine'),
