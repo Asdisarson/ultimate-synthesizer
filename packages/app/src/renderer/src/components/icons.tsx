@@ -152,6 +152,25 @@ export function ScopeIcon() {
   )
 }
 
+/** A curved arrow back, and its mirror forward. */
+export function UndoIcon() {
+  return (
+    <Icon size={14}>
+      <path d="M7 5 L3.5 8.5 L7 12" />
+      <path d="M4 8.5 H11.5 A4.5 4.5 0 0 1 11.5 17.5 H8" />
+    </Icon>
+  )
+}
+
+export function RedoIcon() {
+  return (
+    <Icon size={14}>
+      <path d="M13 5 L16.5 8.5 L13 12" />
+      <path d="M16 8.5 H8.5 A4.5 4.5 0 0 0 8.5 17.5 H12" />
+    </Icon>
+  )
+}
+
 /** Three lines with their bullets: a list to browse. */
 export function ListIcon() {
   return (

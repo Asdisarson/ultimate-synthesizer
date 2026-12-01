@@ -47,6 +47,7 @@ import { shareEqual } from './share.js'
 import { createStore, useStore } from './store.js'
 import { createSurfaceStore, type SurfaceState } from './surface-status.js'
 import { syncWithMain } from './sync.js'
+import { createUndo } from './undo.js'
 import { createViewActions, INITIAL_VIEW_STATE, type ViewState } from './view.js'
 
 export const mirror = createMirrorStores()
@@ -234,6 +235,15 @@ async function loadLayout(): Promise<void> {
 
 /** Knob edits: shown at once, sent to main at most once per frame (the engine panel's controls). */
 export const paramEditor = createParamEditor(mirror.instrument, (cmd) => usyn.engine(cmd))
+
+/** Undo and redo for the knobs (#221): the Mac's; the surface page keeps no history. */
+const undo = createUndo({
+  instrument: mirror.instrument,
+  flush: () => paramEditor.flush(),
+  send: (cmd) => usyn.engine(cmd),
+})
+export const undoStore = undo.store
+export const undoActions = undo.actions
 
 /** The typing octave now, read outside React (musical typing's key handlers). */
 export const readTypingOctave = (): number => selectTypingOctave(inputStore.getState())

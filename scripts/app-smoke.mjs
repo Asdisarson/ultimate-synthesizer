@@ -2182,6 +2182,38 @@ async function driveLiveSession(instance) {
       `first ${firstFactory}, open ${JSON.stringify(browserOpen)}, narrowed to ${narrowed}, starred ${starred}, loaded ${loaded}, remembered ${remembered}`,
     )
 
+    phase = 'auto-boot: undo and redo'
+    // #221: a change that has settled is one step back, and one step forward again.
+    const UNDO = (action) =>
+      `document.querySelector('.engine-undo-button[data-action="${action}"]')`
+    const cutoffValue = async () =>
+      (await client.request('engine', { op: 'list' })).result?.state?.params?.subtractive?.cutoff
+    const cutoffStart = await cutoffValue()
+    await client.request('engine', {
+      op: 'setParams',
+      engine: 'subtractive',
+      params: { cutoff: 640 },
+    })
+    const undoReady = await waitFor(app, `${UNDO('undo')}?.disabled === false`, CALL_TIMEOUT_MS)
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    await app.eval(`${UNDO('undo')}.click()`)
+    const undone = await until(async () => (await cutoffValue()) === cutoffStart, CALL_TIMEOUT_MS)
+    const redoReady = await waitFor(app, `${UNDO('redo')}?.disabled === false`, CALL_TIMEOUT_MS)
+    await app.eval(`${UNDO('redo')}.click()`)
+    const redone = await until(async () => (await cutoffValue()) === 640, CALL_TIMEOUT_MS)
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    await app.eval(`${UNDO('undo')}.click()`)
+    const restored = await until(async () => (await cutoffValue()) === cutoffStart, CALL_TIMEOUT_MS)
+    driveCheck(
+      "auto-boot: a change to Cutoff can be undone from the engine's Undo button, redone, and undone again; the values are exact (#221)",
+      undoReady === true &&
+        undone === true &&
+        redoReady === true &&
+        redone === true &&
+        restored === true,
+      `start ${cutoffStart}, undo ready ${undoReady}, undone ${undone}, redo ready ${redoReady}, redone ${redone}, restored ${restored}`,
+    )
+
     phase = 'auto-boot: unread-error badge'
     const badgeBefore = Number(await app.eval(CODE_BADGE)) || 0
     // An error the eval's own reply can't carry: one in a routine, which sclang

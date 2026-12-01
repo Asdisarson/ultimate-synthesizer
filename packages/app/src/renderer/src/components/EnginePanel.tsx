@@ -57,6 +57,7 @@ import { type PresetActions, PresetBar } from './PresetBar.js'
 import { type RollActions, RollBar } from './RollBar.js'
 import { SampleDropZone } from './SampleDropZone.js'
 import type { WaveMarker } from './SampleWave.js'
+import { UndoButtons } from './UndoButtons.js'
 import { useDismissLayer } from './use-dismiss-layer.js'
 
 /** A module's horizontal chrome (padding + border) and the widest gap — for the width cap. */
@@ -248,7 +249,10 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
     >
       <header className="engine-head">
         <div className="engine-heading">
-          <h2 id="engine-title">{engine.label}</h2>
+          <div className="engine-title-row">
+            <h2 id="engine-title">{engine.label}</h2>
+            {!isSurface() && <UndoButtons engine={engine.id} />}
+          </div>
           <p title={ENGINE_DESCRIPTIONS[engine.id]}>{ENGINE_DESCRIPTIONS[engine.id]}</p>
         </div>
         <RollBar engine={engine} canGoBack={canGoBack} actions={rollActions} />
