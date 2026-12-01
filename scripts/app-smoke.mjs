@@ -2329,6 +2329,58 @@ async function driveLiveSession(instance) {
       `palette ${JSON.stringify(paletteOpen)}, first ${firstRow}, ran ${ranIt}, closed ${paletteGone}, key map ${keyMapOpen}, closed ${keyMapGone}`,
     )
 
+    phase = 'auto-boot: tooltips, status line, tour'
+    // #223: a knob explains itself, the status line follows the pointer, the tour walks five stops.
+    const helpTitle = await app.eval(`${PARAM('cutoff')}.getAttribute('title')`)
+    await app.eval(
+      `${PARAM('cutoff')}.querySelector('.knob').dispatchEvent(new PointerEvent('pointerover', { bubbles: true }))`,
+    )
+    const statusLine = await waitFor(
+      app,
+      `document.querySelector('.engine-heading p.engine-status')?.textContent ?? null`,
+      CALL_TIMEOUT_MS,
+    )
+    await app.eval(
+      `document.querySelector('.engine-panel').dispatchEvent(new PointerEvent('pointerleave', { bubbles: false }))`,
+    )
+    const dotBefore = await app.eval(`document.querySelector('.settings-dot') !== null`)
+    await app.eval(`document.querySelector('button[aria-label="Settings"]').click()`)
+    await waitFor(app, `document.querySelector('[data-action="tour"]') !== null`, CALL_TIMEOUT_MS)
+    await app.eval(`document.querySelector('[data-action="tour"]').click()`)
+    const stops = []
+    for (let i = 0; i < 5; i++) {
+      const stop = await waitFor(
+        app,
+        `(() => {
+          const card = document.querySelector('.tour-card')
+          const ring = document.querySelector('.tour-ring')?.getBoundingClientRect()
+          return card?.querySelector('.tour-count')?.textContent === '${i + 1} of 5' && ring?.width > 0
+            ? card.querySelector('.popover-title').textContent : null
+        })()`,
+        CALL_TIMEOUT_MS,
+      )
+      stops.push(stop)
+      await app.eval(`document.querySelector('.tour-card [data-tour="next"]').click()`)
+    }
+    const tourGone = await waitFor(app, `document.querySelector('.tour') === null`, CALL_TIMEOUT_MS)
+    const tourSeen = await until(
+      async () => (await app.eval(`window.usyn.invoke('sc:getSettings')`))?.ui?.seenTour === true,
+      CALL_TIMEOUT_MS,
+    )
+    const dotAfter = await app.eval(`document.querySelector('.settings-dot') !== null`)
+    await app.key('Escape', 'press')
+    driveCheck(
+      'auto-boot: Cutoff says what it does in its tooltip and, under the pointer, in the status line with its value; the tour walks its five stops with a ring on each, and taking it clears the dot on Settings (#223)',
+      /filter/.test(helpTitle ?? '') &&
+        /^Cutoff .*: .*filter/.test(statusLine ?? '') &&
+        dotBefore === true &&
+        stops.join() === 'The rail,The keys,Mutate and Randomize,The Mixer,The Scope' &&
+        tourGone === true &&
+        tourSeen === true &&
+        dotAfter === false,
+      `title ${JSON.stringify(helpTitle)}, status ${JSON.stringify(statusLine)}, dot ${dotBefore} → ${dotAfter}, stops ${stops.join()}, gone ${tourGone}, seen ${tourSeen}`,
+    )
+
     phase = 'auto-boot: unread-error badge'
     const badgeBefore = Number(await app.eval(CODE_BADGE)) || 0
     // An error the eval's own reply can't carry: one in a routine, which sclang
