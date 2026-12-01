@@ -83,6 +83,45 @@ export function adsrPoints(env: Adsr, box: EnvelopeBox): Point[] {
   ]
 }
 
+/** How long the live dot takes to cross the sustain plateau before it waits at its end. */
+export const PLATEAU_CROSS_MS = 1000
+
+/**
+ * Where a held note is on the drawing (#216): along the attack and the decay
+ * by the time held, across the plateau, then waiting at its end; once let go,
+ * down the release by the time since. Null when the release is over. The
+ * release is drawn from the sustain level, as the drawing has it: a note let
+ * go mid-attack is shown there too, not at the level it really fell from.
+ */
+export function adsrLivePoint(
+  env: Adsr,
+  box: EnvelopeBox,
+  heldMs: number,
+  releasedMs: number | null,
+): Point | null {
+  const [start, peak, decayEnd, sustainEnd, end] = adsrPoints(env, box) as [
+    Point,
+    Point,
+    Point,
+    Point,
+    Point,
+  ]
+  const along = (from: Point, to: Point, share: number): Point => {
+    const t = Math.min(1, Math.max(0, share))
+    return { x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t }
+  }
+  const ms = (seconds: number) => Math.max(1, (Number.isFinite(seconds) ? seconds : 0) * 1000)
+  if (releasedMs !== null) {
+    const release = ms(env.release)
+    return releasedMs >= release ? null : along(sustainEnd, end, releasedMs / release)
+  }
+  const attack = ms(env.attack)
+  const decay = ms(env.decay)
+  if (heldMs < attack) return along(start, peak, heldMs / attack)
+  if (heldMs < attack + decay) return along(peak, decayEnd, (heldMs - attack) / decay)
+  return along(decayEnd, sustainEnd, (heldMs - attack - decay) / PLATEAU_CROSS_MS)
+}
+
 /** The three dots of the drawing, in the order `adsrPoints` returns them after the start. */
 export const ADSR_NODES = ['peak', 'decayEnd', 'sustainEnd'] as const
 export type AdsrNode = (typeof ADSR_NODES)[number]

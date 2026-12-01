@@ -330,6 +330,25 @@ export function voiceCountsSelector(): (state: InstrumentState) => readonly numb
   })
 }
 
+/** One engine's sounding voices, as the envelope's live dot needs them: the node and whether its key is still down. */
+export interface EngineVoice {
+  readonly nodeId: number
+  readonly gated: boolean
+}
+
+export function engineVoicesSelector(
+  engine: EngineId,
+): (state: InstrumentState) => readonly EngineVoice[] {
+  return voicesSelector((voices) =>
+    voices
+      .filter((voice) => voice.engine === engine)
+      .map((voice) => ({
+        nodeId: voice.nodeId,
+        gated: voice.state === 'held' || voice.state === 'sustained',
+      })),
+  )
+}
+
 /** The notes the keyboard strip lights: held ones (filled) and pedal-sustained ones (outlined). */
 export interface KeyboardNotes {
   readonly held: readonly number[]

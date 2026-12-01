@@ -623,6 +623,106 @@
   background: var(--surface-inset);
 }
 
+/* Where the newest held note is on its envelope (#216): filled, so it is told from the dots you drag. */
+.envelope-live {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  margin: -3.5px 0 0 -3.5px;
+  border-radius: 50%;
+  background: var(--text-primary);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  pointer-events: none;
+}
+
+.envelope-view[data-large] .envelope-live {
+  width: 11px;
+  height: 11px;
+  margin: -5.5px 0 0 -5.5px;
+}
+
+/* ---------- Engine pictures (#216): a group's own settings drawn in its row's spare cells ---------- */
+
+.engine-picture {
+  position: relative;
+  flex: var(--picture-cells) 1 calc(var(--picture-cells) * var(--knob-cell) - var(--space-3));
+  min-width: 0;
+  height: calc(var(--knob-size) + var(--label-gap) + 33px);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-inset);
+}
+
+.engine-picture[data-picture="drumDecays"] {
+  margin-right: var(--space-3);
+}
+
+/* FM 4's diagram: one knob cell, square, beside the algorithm's own control. */
+.engine-picture[data-picture="fm4Algorithm"] {
+  flex: 0 0 auto;
+  width: var(--knob-size);
+  height: var(--knob-size);
+  margin-left: var(--space-2);
+  align-self: flex-start;
+}
+
+.engine-picture svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.engine-picture[data-picture="drumDecays"] svg {
+  height: calc(100% - 16px);
+}
+
+.engine-picture-fill {
+  fill: var(--accent-soft);
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+
+.engine-picture-line {
+  stroke: var(--text-tertiary);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.engine-picture-op {
+  fill: var(--surface-3);
+  stroke: var(--text-tertiary);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+/* A carrier is heard: the accent outline and a stronger fill, never the colour alone (it also sits on the bottom row). */
+[data-carrier="true"] .engine-picture-op {
+  fill: var(--accent-soft);
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+
+.engine-picture-text {
+  fill: var(--text-primary);
+  font: 7px var(--font-ui);
+}
+
+.engine-picture-labels {
+  position: absolute;
+  right: 6px;
+  bottom: 2px;
+  left: 6px;
+  display: grid;
+  grid-auto-columns: 1fr;
+  grid-auto-flow: column;
+  color: var(--text-tertiary);
+  font-size: 10px;
+  line-height: 14px;
+  text-align: left;
+}
+
 .envelope-view[data-large] .envelope-node {
   width: 13px;
   height: 13px;

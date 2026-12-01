@@ -44,6 +44,7 @@ import { selectRollLocks } from '../state/input.js'
 import { engineParamsSelector, selectMod, selectModulation } from '../state/instrument.js'
 import { useRenderCount } from '../use-render-count.js'
 import { usyn } from '../usyn-client.js'
+import { DrumDecays, Fm4Diagram } from './EnginePictures.js'
 import { type EnvelopeEdit, EnvelopeView } from './EnvelopeView.js'
 import { ENGINE_DESCRIPTIONS, macroReach } from './engine-copy.js'
 import { LockIcon } from './icons.js'
@@ -275,6 +276,7 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
                 {
                   '--group-cells': group.cells,
                   '--envelope-cells': group.envelopeCells,
+                  '--picture-cells': group.picture?.cells ?? 0,
                 } as CSSProperties
               }
               aria-label={group.label}
@@ -305,8 +307,10 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
                       release: values.release ?? 0,
                     }}
                     edit={envelopeEdit}
+                    live={engine.id}
                   />
                 )}
+                {group.picture?.kind === 'drumDecays' && <DrumDecays values={values} />}
                 {group.params.map((param) => (
                   <ParamControl
                     key={param.id}
@@ -321,6 +325,9 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
                     modulation={modulationFor(param)}
                   />
                 ))}
+                {group.picture?.kind === 'fm4Algorithm' && (
+                  <Fm4Diagram algorithm={values.algorithm ?? 0} />
+                )}
               </div>
             </section>
           ))}
