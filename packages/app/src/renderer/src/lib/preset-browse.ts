@@ -11,6 +11,8 @@ export interface BrowseRow {
   readonly engine: EngineId
   readonly name: string
   readonly starred: boolean
+  /** The user's tags on it (#219). */
+  readonly tags: readonly string[]
   /** The engine's label, on a row that is not the browsed engine's (a recent). */
   readonly from?: string
 }
@@ -21,21 +23,31 @@ export interface BrowseSection {
   readonly rows: readonly BrowseRow[]
 }
 
-const matches = (name: string, query: string) =>
-  query === '' || name.toLowerCase().includes(query.toLowerCase())
+/** Every word typed is in the name or is the start of one of the row's tags. */
+const matches = (row: BrowseRow, query: string) => {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  const name = row.name.toLowerCase()
+  return words.every((word) => name.includes(word) || row.tags.some((tag) => tag.startsWith(word)))
+}
 
 /** The sections with at least one row, in order. `query` is matched anywhere in a name, any case. */
 export function browsePresets(
   engine: EngineDef,
   userNames: readonly string[],
-  prefs: Pick<UiPrefs, 'favourites' | 'recents'>,
+  prefs: Pick<UiPrefs, 'favourites' | 'recents'> & Partial<Pick<UiPrefs, 'tags'>>,
   query: string,
 ): BrowseSection[] {
   const text = query.trim()
   const starredOn = (id: EngineId) => new Set(prefs.favourites[id] ?? [])
   const mine = starredOn(engine.id)
   const known = new Set([...engine.presets.map((preset) => preset.name), ...userNames])
-  const row = (name: string): BrowseRow => ({ engine: engine.id, name, starred: mine.has(name) })
+  const tagsOf = (id: EngineId, name: string) => prefs.tags?.[id]?.[name] ?? []
+  const row = (name: string): BrowseRow => ({
+    engine: engine.id,
+    name,
+    starred: mine.has(name),
+    tags: tagsOf(engine.id, name),
+  })
   // A recent whose preset is gone (a deleted user preset of this engine) is left out.
   const recents = prefs.recents
     .filter((recent: RecentPreset) => recent.engine !== engine.id || known.has(recent.name))
@@ -44,6 +56,7 @@ export function browsePresets(
         engine: recent.engine,
         name: recent.name,
         starred: starredOn(recent.engine).has(recent.name),
+        tags: tagsOf(recent.engine, recent.name),
         ...(recent.engine !== engine.id && { from: getEngine(recent.engine).label }),
       }),
     )
@@ -58,6 +71,6 @@ export function browsePresets(
     { id: 'user', title: 'User', rows: userNames.map(row) },
   ]
   return sections
-    .map((section) => ({ ...section, rows: section.rows.filter((r) => matches(r.name, text)) }))
+    .map((section) => ({ ...section, rows: section.rows.filter((r) => matches(r, text)) }))
     .filter((section) => section.rows.length > 0)
 }

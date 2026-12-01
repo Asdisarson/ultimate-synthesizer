@@ -287,6 +287,14 @@ export interface IpcCommands {
   'sc:saveScopePicture': (png: string) => Promise<string>
   /** Show the picture saved last in Finder; false when there is none yet. Takes no path. */
   'sc:revealPicture': () => Promise<boolean>
+  /**
+   * Presets as files (#219). Export writes the engine's knob values under main's own
+   * `exports` folder and resolves with the file's name. Import opens main's own file dialog,
+   * loads the preset it holds as a new user preset and resolves with where it went; null on a cancel.
+   */
+  'sc:exportPreset': (engine: EngineId) => Promise<string>
+  'sc:revealExport': () => Promise<boolean>
+  'sc:importPreset': () => Promise<{ engine: EngineId; name: string } | null>
   /** Show the take recorded last in Finder; false when there is none yet. Takes no path. */
   'sc:revealRecording': () => Promise<boolean>
   'sc:getState': () => Promise<AppUiState>
@@ -395,6 +403,9 @@ const IPC_CHANNEL_ALLOWLIST = {
   'sc:setVolume': true,
   'sc:masterMono': true,
   'sc:revealRecording': true,
+  'sc:exportPreset': true,
+  'sc:revealExport': true,
+  'sc:importPreset': true,
   'sc:saveScopePicture': true,
   'sc:revealPicture': true,
   'sc:record': true,

@@ -14,6 +14,7 @@ import { InstrumentHost } from './instrument-host.js'
 import { type RendererNotes, recoverWhenRendererGone, registerIpc } from './ipc.js'
 import { installPermissionHandlers, MIDI_WITHOUT_SYSEX_SWITCH } from './permissions.js'
 import { createPictureSaver } from './pictures.js'
+import { createPresetFiles } from './preset-files.js'
 import { quitOnce, runQuitSequence } from './quit-sequence.js'
 import { askToReload as promptReload } from './reload-prompt.js'
 import { samplePicker } from './sample-picker.js'
@@ -230,6 +231,14 @@ if (!singleInstance) {
       sequencer,
       surface,
       createPictureSaver(join(appEnv.supportDir, 'pictures')),
+      createPresetFiles(
+        join(appEnv.supportDir, 'exports'),
+        {
+          showOpenDialog: (parent, options) =>
+            parent ? dialog.showOpenDialog(parent, options) : dialog.showOpenDialog(options),
+        },
+        () => window,
+      ),
     )
     controlServer = await ControlServer.start(host, appEnv.runDir, appEnv.controlPort)
     createWindow()

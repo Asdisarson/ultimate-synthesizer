@@ -36,6 +36,10 @@ const CHANNEL_ROLES = {
   'sc:masterMono': 'mac',
   'sc:record': 'mac',
   'sc:revealRecording': 'mac',
+  // Files are the Mac's (#219): no path and no dialog ever comes from a surface.
+  'sc:exportPreset': 'mac',
+  'sc:revealExport': 'mac',
+  'sc:importPreset': 'mac',
   'sc:saveScopePicture': 'mac',
   'sc:revealPicture': 'mac',
   'sc:getState': 'surface',

@@ -61,6 +61,12 @@ export const usyn = {
   saveScopePicture: (png: string): Promise<string> =>
     window.usyn.invoke('sc:saveScopePicture', png),
   revealPicture: (): Promise<boolean> => window.usyn.invoke('sc:revealPicture'),
+  /** Presets as files (#219): main writes, names and reads them; no path crosses. */
+  exportPreset: (engine: EngineId): Promise<string> =>
+    window.usyn.invoke('sc:exportPreset', engine),
+  revealExport: (): Promise<boolean> => window.usyn.invoke('sc:revealExport'),
+  importPreset: (): Promise<{ engine: EngineId; name: string } | null> =>
+    window.usyn.invoke('sc:importPreset'),
   /** Show the take recorded last in Finder (main knows its path); false when there is none. */
   revealRecording: (): Promise<boolean> => window.usyn.invoke('sc:revealRecording'),
   getState: (): Promise<AppUiState> => window.usyn.invoke('sc:getState'),

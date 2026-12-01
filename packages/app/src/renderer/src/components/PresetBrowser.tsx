@@ -7,10 +7,11 @@
  */
 import type { EngineDef, EngineId } from '@usyn/sc-core/engines'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { withFavourite } from '../../../shared/ui-prefs.js'
+import { cleanTags, withFavourite, withTags } from '../../../shared/ui-prefs.js'
 import { type BrowseRow, browsePresets } from '../lib/preset-browse.js'
 import { inputActions, useInput } from '../state/app-stores.js'
 import { selectUi } from '../state/input.js'
+import { usyn } from '../usyn-client.js'
 import { useDismissLayer } from './use-dismiss-layer.js'
 
 export function PresetBrowser({
@@ -44,6 +45,17 @@ export function PresetBrowser({
     return () => window.removeEventListener('pointerdown', onPointer)
   }, [onClose])
 
+  // The row whose tags are being typed (#219), as `engine:name`; one at a time.
+  const [tagging, setTagging] = useState<string | null>(null)
+  // What the last export or import did, said in the browser's foot.
+  const [filed, setFiled] = useState<
+    | { readonly kind: 'exported'; readonly file: string }
+    | { readonly kind: 'imported'; readonly name: string }
+    | { readonly kind: 'failed'; readonly reason: string }
+    | null
+  >(null)
+  const failed = (err: unknown) =>
+    setFiled({ kind: 'failed', reason: err instanceof Error ? err.message : String(err) })
   const sections = browsePresets(engine, userNames, ui, query)
   const star = (row: BrowseRow) =>
     inputActions.setUi({
@@ -93,13 +105,100 @@ export function PresetBrowser({
                     onClick={() => onPick(row.engine, row.name)}
                   >
                     <span className="preset-pick-name">{row.name}</span>
+                    {row.tags.length > 0 && (
+                      <span className="preset-tags">{row.tags.join(' · ')}</span>
+                    )}
                     {row.from && <span className="preset-pick-from">{row.from}</span>}
                   </button>
+                  <button
+                    type="button"
+                    className="preset-tag"
+                    aria-label={`Tags of ${row.name}`}
+                    title="Tags: words to find this preset by"
+                    onClick={() => setTagging(`${row.engine}:${row.name}`)}
+                  >
+                    #
+                  </button>
+                  {tagging === `${row.engine}:${row.name}` && (
+                    <input
+                      className="preset-tag-field"
+                      type="text"
+                      data-typing-zone
+                      spellCheck={false}
+                      // biome-ignore lint/a11y/noAutofocus: the field appears because the user asked to type
+                      autoFocus
+                      placeholder="pad, dark, slow"
+                      aria-label={`Tags of ${row.name}, separated by commas`}
+                      defaultValue={row.tags.join(', ')}
+                      onBlur={() => setTagging(null)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') {
+                          inputActions.setUi({
+                            tags: withTags(
+                              ui.tags,
+                              row.engine,
+                              row.name,
+                              cleanTags(event.currentTarget.value),
+                            ),
+                          })
+                          setTagging(null)
+                        } else if (event.key === 'Escape') setTagging(null)
+                        else return
+                        event.preventDefault()
+                        event.stopPropagation()
+                      }}
+                    />
+                  )}
                 </li>
               ))}
             </ul>
           </section>
         ))}
+      </div>
+      {/* Presets as files (#219): main writes, names and reads them. */}
+      <div className="preset-files">
+        <button
+          type="button"
+          className="button"
+          data-action="export"
+          title={`Save ${engine.label}'s knobs as they are now to a file`}
+          onClick={() =>
+            usyn
+              .exportPreset(engine.id)
+              .then((file) => setFiled({ kind: 'exported', file }), failed)
+          }
+        >
+          Export
+        </button>
+        <button
+          type="button"
+          className="button"
+          data-action="import"
+          title="Load a preset from a file, as a new preset of its engine"
+          onClick={() =>
+            usyn
+              .importPreset()
+              .then((done) => done && setFiled({ kind: 'imported', name: done.name }), failed)
+          }
+        >
+          Import…
+        </button>
+        <span className="preset-filed" role="status">
+          {filed?.kind === 'exported' && (
+            <>
+              Saved {filed.file}
+              <button
+                type="button"
+                className="scope-reveal"
+                onClick={() => void usyn.revealExport()}
+              >
+                Show in Finder
+              </button>
+            </>
+          )}
+          {filed?.kind === 'imported' && `Imported as “${filed.name}”`}
+          {filed?.kind === 'failed' && `Could not: ${filed.reason}`}
+        </span>
       </div>
     </div>
   )

@@ -2,6 +2,7 @@ import { basename } from 'node:path'
 import { isScopeSource } from '@usyn/sc-core'
 import {
   arpSettingsPatchSchema,
+  clampParam,
   clockFollowSchema,
   clockHandshakeSchema,
   type EngineCommand,
@@ -38,6 +39,7 @@ import { clockSetPatchSchema } from './clock-set-schema.js'
 import { EventSequencer } from './event-sequencer.js'
 import type { InstrumentHost } from './instrument-host.js'
 import { type PictureSaver, pngFromDataUrl } from './pictures.js'
+import { importName, type PresetFiles, presetFile } from './preset-files.js'
 import type { SettingsStore } from './settings-store.js'
 import { surfaceRequestSchema } from './surface/surface-controller.js'
 
@@ -152,6 +154,8 @@ export function registerIpc(
   surface?: { request(request: SurfaceRequest): SurfaceStatus },
   /** Where the scope's saved pictures go (#211); without one, saving is refused. */
   pictures?: PictureSaver,
+  /** Presets as files (#219); without it, export and import are refused. */
+  presetFiles?: PresetFiles,
 ): RendererNotes {
   // Only the renderer's: MCP notes reach the host over the WS, never through here.
   const rendererSources = new Set<string>()
@@ -193,6 +197,41 @@ export function registerIpc(
     if (lastPicture === null) return false
     shell.showItemInFolder(lastPicture)
     return true
+  })
+  // Presets as files (#219). Export: main reads the engine's own values and names the file.
+  // Import: main's own dialog picks the file; its values go through the rack like any knob.
+  let lastExport: string | null = null
+  ipcMain.handle('sc:exportPreset', async (_event, engine: unknown) => {
+    if (!presetFiles) throw new Error('preset files are not available')
+    const id = engineIdSchema.parse(engine)
+    const { state } = await host.engine({ op: 'list' }, 'ui')
+    const name = state.presets[id]?.name ?? 'Init'
+    lastExport = await presetFiles.export(presetFile(id, name, state.params[id]))
+    return basename(lastExport)
+  })
+  ipcMain.handle('sc:revealExport', () => {
+    if (lastExport === null) return false
+    shell.showItemInFolder(lastExport)
+    return true
+  })
+  ipcMain.handle('sc:importPreset', async () => {
+    if (!presetFiles) throw new Error('preset files are not available')
+    const file = await presetFiles.import()
+    if (!file) return null
+    const def = getEngine(file.engine)
+    // Only the params this engine has, each inside its range: a file sets nothing else.
+    const params: Record<string, number> = {}
+    for (const param of def.params) {
+      const value = file.params[param.id]
+      if (value !== undefined) params[param.id] = clampParam(param, value)
+    }
+    await host.engine({ op: 'select', engine: file.engine }, 'ui')
+    await host.engine({ op: 'presets', action: 'init', engine: file.engine }, 'ui')
+    const { state } = await host.engine({ op: 'setParams', engine: file.engine, params }, 'ui')
+    const taken = [...def.presets.map((preset) => preset.name), ...state.userPresets[file.engine]]
+    const name = importName(file.name, taken)
+    await host.engine({ op: 'presets', action: 'save', engine: file.engine, name }, 'ui')
+    return { engine: file.engine, name }
   })
   // Show the take recorded last in Finder: the path is main's own, never the page's.
   ipcMain.handle('sc:revealRecording', () => {

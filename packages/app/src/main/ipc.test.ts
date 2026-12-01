@@ -603,6 +603,79 @@ describe('renderer-crash recovery (#23, #33)', () => {
   })
 })
 
+describe('presets as files (#219)', () => {
+  const BELL = {
+    format: 'ultimate-synthesizer-preset',
+    version: 1,
+    engine: 'fm',
+    name: 'Bell',
+  } as const
+
+  function withFiles(imported: unknown) {
+    handlers.clear()
+    const files = {
+      export: vi.fn(async () => '/support/exports/fm - Bell.usynpreset.json'),
+      import: vi.fn(async () => imported as never),
+    }
+    registerIpc(
+      host satisfies IpcHost,
+      settings,
+      () => window as never,
+      pickSampleFile,
+      undefined,
+      undefined,
+      undefined,
+      files,
+    )
+    return files
+  }
+  const listState = {
+    state: {
+      presets: { fm: { name: 'Bell', factory: false, dirty: false } },
+      params: { fm: { ratio: 3.5, index: 4 } },
+      userPresets: { fm: ['Bell'] },
+    },
+  }
+
+  it("export writes the engine's own values under main's name and answers with the file name only", async () => {
+    const files = withFiles(null)
+    host.engine.mockResolvedValue(listState as never)
+    expect(await handlers.get('sc:exportPreset')?.(RENDERER, 'fm')).toBe(
+      'fm - Bell.usynpreset.json',
+    )
+    expect(files.export).toHaveBeenCalledWith({ ...BELL, params: { ratio: 3.5, index: 4 } })
+    await expect(handlers.get('sc:exportPreset')?.(RENDERER, '../etc')).rejects.toThrow()
+  })
+
+  it("import sets only the engine's own params, clamped, and saves under a free name", async () => {
+    withFiles({ ...BELL, params: { ratio: 3.5, index: 1e9, notAParam: 1 } })
+    host.engine.mockClear()
+    host.engine.mockResolvedValue(listState as never)
+    expect(await handlers.get('sc:importPreset')?.(RENDERER)).toEqual({
+      engine: 'fm',
+      name: 'Bell 2',
+    })
+    const sent = host.engine.mock.calls.map(([cmd]) => cmd as Record<string, unknown>)
+    expect(sent.map((cmd) => cmd.op)).toEqual(['select', 'presets', 'setParams', 'presets'])
+    const set = sent[2]?.params as Record<string, number>
+    expect(set.ratio).toBe(3.5)
+    expect(set.notAParam).toBeUndefined()
+    expect(set.index).toBeLessThan(1e9)
+    expect(sent[3]).toMatchObject({ action: 'save', engine: 'fm', name: 'Bell 2' })
+  })
+
+  it('a cancelled import does nothing, and without the files both are refused', async () => {
+    withFiles(null)
+    host.engine.mockClear()
+    expect(await handlers.get('sc:importPreset')?.(RENDERER)).toBeNull()
+    expect(host.engine).not.toHaveBeenCalled()
+    handlers.clear()
+    registerIpc(host satisfies IpcHost, settings, () => window as never, pickSampleFile)
+    await expect(handlers.get('sc:importPreset')?.(RENDERER)).rejects.toThrow(/not available/)
+    await expect(handlers.get('sc:exportPreset')?.(RENDERER, 'fm')).rejects.toThrow(/not available/)
+  })
+})
+
 describe('the record button (#210)', () => {
   it("sc:revealRecording shows main's own last take and takes no path from the page", async () => {
     const reveal = handlers.get('sc:revealRecording')

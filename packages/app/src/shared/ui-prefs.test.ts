@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
+  cleanTags,
   DEFAULT_UI_PREFS,
   MAX_RECENT_PRESETS,
   normalizeUiPrefs,
   withFavourite,
   withRecent,
+  withTags,
 } from './ui-prefs.js'
 
 describe("the window's preferences (#206)", () => {
@@ -37,6 +39,7 @@ describe("the window's preferences (#206)", () => {
       seenTour: true,
       favourites: { fm: ['Bell'] },
       recents: [{ engine: 'fm', name: 'Bell' }],
+      tags: {},
     })
     expect(normalizeUiPrefs({ scale: 3, density: 'huge', railNarrow: 'yes' })).toEqual(
       DEFAULT_UI_PREFS,
@@ -64,5 +67,20 @@ describe("the window's preferences (#206)", () => {
     favourites = withFavourite(favourites, 'fm', 'Glass', false)
     favourites = withFavourite(favourites, 'fm', 'Bell', false)
     expect(favourites).toEqual({})
+  })
+
+  it('tags are cleaned as typed, kept per engine and preset, and cleared by an empty list (#219)', () => {
+    expect(cleanTags(' Pad, dark  pad ,PAD,, ')).toEqual(['pad', 'dark pad'])
+    expect(cleanTags(3)).toEqual([])
+    let tags = withTags({}, 'fm', 'Bell', ['bright', 'bell'])
+    tags = withTags(tags, 'fm', 'Glass', ['bright'])
+    expect(tags).toEqual({ fm: { Bell: ['bright', 'bell'], Glass: ['bright'] } })
+    tags = withTags(tags, 'fm', 'Bell', [])
+    tags = withTags(tags, 'fm', 'Glass', [])
+    expect(tags).toEqual({})
+    expect(
+      normalizeUiPrefs({ tags: { fm: { Bell: ['Bright', 7, ''], '': ['x'] }, nope: { a: ['b'] } } })
+        .tags,
+    ).toEqual({ fm: { Bell: ['bright'] } })
   })
 })

@@ -54,8 +54,21 @@ describe('browsePresets (#218)', () => {
     )
     expect(sections[0]?.id).toBe('recent')
     expect(sections[0]?.rows).toEqual([
-      { engine: 'drum', name: 'Kit', starred: true, from: 'Drum' },
-      { engine: 'fm', name: 'Mine', starred: false },
+      { engine: 'drum', name: 'Kit', starred: true, tags: [], from: 'Drum' },
+      { engine: 'fm', name: 'Mine', starred: false, tags: [] },
     ])
+  })
+
+  it('a tag finds its presets by its start, alone or with a word of the name (#219)', () => {
+    const prefs = { ...none, tags: { fm: { Mine: ['dark pad', 'slow'], Other: ['bright'] } } }
+    const names = (query: string) =>
+      browsePresets(fm, ['Mine', 'Other'], prefs, query).flatMap((section) =>
+        section.rows.map((row) => row.name),
+      )
+    expect(names('dark')).toEqual(['Mine'])
+    expect(names('slo mi')).toEqual(['Mine'])
+    expect(names('bri')).toEqual(['Other'])
+    expect(names('pad')).toEqual([])
+    expect(browsePresets(fm, ['Mine'], prefs, '')[1]?.rows[0]?.tags).toEqual(['dark pad', 'slow'])
   })
 })

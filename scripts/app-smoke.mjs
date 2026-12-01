@@ -2381,6 +2381,52 @@ async function driveLiveSession(instance) {
       `title ${JSON.stringify(helpTitle)}, status ${JSON.stringify(statusLine)}, dot ${dotBefore} → ${dotAfter}, stops ${stops.join()}, gone ${tourGone}, seen ${tourSeen}`,
     )
 
+    phase = 'auto-boot: preset tags and export'
+    // #219: a tag typed on a preset finds it; Export writes the engine's knobs to a file main names.
+    await app.eval(`document.querySelector('.preset-browse').click()`)
+    await waitFor(app, `document.querySelector('.preset-browser') !== null`, CALL_TIMEOUT_MS)
+    await app.eval(
+      `document.querySelector('.preset-browser section[data-section="factory"] .preset-tag').click()`,
+    )
+    await waitFor(app, `document.querySelector('.preset-tag-field') !== null`, CALL_TIMEOUT_MS)
+    await app.eval(`(() => {
+      const input = document.querySelector('.preset-tag-field')
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'Smoke Tag, keeper')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    })()`)
+    const tagged = await waitFor(
+      app,
+      `document.querySelector('.preset-browser section[data-section="factory"] .preset-tags')?.textContent ?? null`,
+      CALL_TIMEOUT_MS,
+    )
+    await app.eval(`(() => {
+      const input = document.querySelector('.preset-search')
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'keep')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })()`)
+    const foundByTag = await waitFor(
+      app,
+      `document.querySelectorAll('.preset-browser section[data-section="factory"] .preset-pick').length === 1`,
+      CALL_TIMEOUT_MS,
+    )
+    await app.eval(`document.querySelector('.preset-browser [data-action="export"]').click()`)
+    const exported = await waitFor(
+      app,
+      `/Saved (subtractive - .+\\.usynpreset\\.json)/.exec(document.querySelector('.preset-filed')?.textContent ?? '')?.[1] ?? null`,
+      CALL_TIMEOUT_MS,
+    )
+    await app.key('Escape', 'press')
+    await app.eval(`(async () => {
+      const settings = await window.usyn.invoke('sc:getSettings')
+      await window.usyn.invoke('sc:setSettings', { ui: { ...settings.ui, tags: {} } })
+    })()`)
+    driveCheck(
+      "auto-boot: a tag typed on a preset is shown on it and finds it by its start; Export writes the engine's knobs to a file named by main (#219)",
+      tagged === 'smoke tag · keeper' && foundByTag === true && typeof exported === 'string',
+      `tags ${JSON.stringify(tagged)}, found by tag ${foundByTag}, exported ${exported}`,
+    )
+
     phase = 'auto-boot: unread-error badge'
     const badgeBefore = Number(await app.eval(CODE_BADGE)) || 0
     // An error the eval's own reply can't carry: one in a routine, which sclang

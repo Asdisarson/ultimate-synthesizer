@@ -36,6 +36,8 @@ export interface UiPrefs {
   readonly favourites: Readonly<Partial<Record<EngineId, readonly string[]>>>
   /** The presets loaded last, newest first, across engines (#218). */
   readonly recents: readonly RecentPreset[]
+  /** The user's tags on presets, per engine and preset name (#219): lower case, each once. */
+  readonly tags: Readonly<Partial<Record<EngineId, Readonly<Record<string, readonly string[]>>>>>
 }
 
 export const DEFAULT_UI_PREFS: UiPrefs = {
@@ -45,6 +47,7 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   seenTour: false,
   favourites: {},
   recents: [],
+  tags: {},
 }
 
 const isEngine = (value: unknown): value is EngineId =>
@@ -74,6 +77,18 @@ export function normalizeUiPrefs(value: unknown): UiPrefs {
       if (recents.length === MAX_RECENT_PRESETS) break
     }
   }
+  const tags: Partial<Record<EngineId, Record<string, string[]>>> = {}
+  if (typeof raw.tags === 'object' && raw.tags !== null) {
+    for (const [engine, byName] of Object.entries(raw.tags)) {
+      if (!isEngine(engine) || typeof byName !== 'object' || byName === null) continue
+      const kept: Record<string, string[]> = {}
+      for (const [name, list] of Object.entries(byName).slice(0, MAX_FAVOURITES)) {
+        const clean = isName(name) ? cleanTags(list) : []
+        if (clean.length > 0) kept[name] = clean
+      }
+      if (Object.keys(kept).length > 0) tags[engine] = kept
+    }
+  }
   return {
     railNarrow: raw.railNarrow === true,
     scale: (UI_SCALES as readonly unknown[]).includes(raw.scale) ? (raw.scale as UiScale) : 1,
@@ -83,7 +98,38 @@ export function normalizeUiPrefs(value: unknown): UiPrefs {
     seenTour: raw.seenTour === true,
     favourites,
     recents,
+    tags,
   }
+}
+
+/** The most tags one preset carries, and a tag's longest. */
+export const MAX_TAGS = 8
+const MAX_TAG = 24
+
+/** Tags as typed ("Pad, dark  pad") made a clean list: trimmed, lower case, each once, capped. */
+export function cleanTags(value: unknown): string[] {
+  const parts = Array.isArray(value) ? value : typeof value === 'string' ? value.split(',') : []
+  const seen = new Set<string>()
+  for (const part of parts) {
+    if (typeof part !== 'string') continue
+    const tag = part.trim().toLowerCase().replace(/\s+/g, ' ').slice(0, MAX_TAG)
+    if (tag) seen.add(tag)
+    if (seen.size === MAX_TAGS) break
+  }
+  return [...seen]
+}
+
+/** `tags` with a preset's tags set (an empty list clears them). */
+export function withTags(
+  tags: UiPrefs['tags'],
+  engine: EngineId,
+  name: string,
+  list: readonly string[],
+): UiPrefs['tags'] {
+  const { [name]: _dropped, ...others } = tags[engine] ?? {}
+  const mine = list.length > 0 ? { ...others, [name]: [...list] } : others
+  const { [engine]: _engine, ...rest } = tags
+  return Object.keys(mine).length > 0 ? { ...rest, [engine]: mine } : rest
 }
 
 /** `recents` with a preset put first (and once), trimmed to the cap. */

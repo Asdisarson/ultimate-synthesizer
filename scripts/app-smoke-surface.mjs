@@ -318,10 +318,10 @@ export async function driveSurface(app) {
   await waitFor(app, `document.getElementById('settings-popover') !== null`)
   const listed = await app.eval(IPADS_TEXT)
   check('Settings lists the remembered "Test iPad"', listed.includes('Test iPad'), listed)
-  await click(
-    app,
-    `[...document.querySelectorAll('#settings-popover .ipad-row button')].find((el) => el.textContent === 'Forget')`,
-  )
+  // Settings scrolls at 1280×800 since it grew (#224): bring the row into view, as a user would.
+  const FORGET = `[...document.querySelectorAll('#settings-popover .ipad-row button')].find((el) => el.textContent === 'Forget')`
+  await app.eval(`${FORGET}.scrollIntoView({ block: 'nearest' })`)
+  await click(app, FORGET)
   const forgotten = await waitFor(
     app,
     `(${IPADS_TEXT}).includes('No iPad is remembered. Plug one in with a USB cable to use it as a control surface.')`,
