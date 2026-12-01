@@ -2095,6 +2095,8 @@ async function driveLiveSession(instance) {
       const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
       set.call(input, '0.5')
       input.dispatchEvent(new Event('input', { bubbles: true }))
+      // The hand lets go: from here the wheel shows what main reports again.
+      input.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }))
     })()`)
     const wheeled = await until(
       async () => (await client.request('engine', { op: 'list' })).result?.state?.mod === 0.5,
