@@ -1,14 +1,25 @@
 import { describe, expect, it } from 'vitest'
 import { SCOPE_FRAMES } from '../audio/scope-dsp.js'
+import { ENGINE_IDS } from '../engines/catalog.js'
 import type { RackPort } from '../engines/rack.js'
 import type { OscMessage } from '../osc/types.js'
 import type { ScSessionEvents, SessionState } from '../session.js'
 import { TypedEmitter } from '../util/typed-emitter.js'
-import { BufnumAllocator } from './allocators.js'
-import { SCOPE_TAP_NODE } from './layout.js'
-import { SCOPE_POLL_MS, SCOPE_TAP_DEF, type ScopeClock, ScopeTap } from './scope-tap.js'
+import { BufnumAllocator, EFFECT_NODE_ID_BASE } from './allocators.js'
+import { SCOPE_TAP_NODE, STRIPS_GROUP } from './layout.js'
+import {
+  isScopeSource,
+  SCOPE_POLL_MS,
+  SCOPE_TAP_BUS_DEF,
+  SCOPE_TAP_DEF,
+  type ScopeClock,
+  ScopeTap,
+} from './scope-tap.js'
 
 const ADD_AFTER = 3
+const ADD_TO_HEAD = 0
+/** Engine i's private stereo bus in the fake session. */
+const ENGINE_BUSES = ENGINE_IDS.map((_, index) => 100 + index * 2)
 const MASTER = 4242
 
 /** A clock the test moves by hand. */
@@ -63,6 +74,7 @@ interface PendingRead {
 class FakePort extends TypedEmitter<ScSessionEvents> {
   state: SessionState = 'ready'
   masterNodeId: number | null = MASTER
+  readonly buses = { engineBuses: ENGINE_BUSES }
   readonly buffers: OscMessage[] = []
   readonly news: {
     def: string
@@ -595,6 +607,82 @@ describe('ScopeTap', () => {
       expect(port.news).toHaveLength(1)
       expect(port.frees).toEqual([SCOPE_TAP_NODE])
     })
+  })
+
+  it('an engine source places the bus tap at the head of STRIPS on that engine’s bus', async () => {
+    const { clock, port, tap } = await rig()
+    tap.setSource('fm')
+    expect(tap.source).toBe('fm')
+    // Nobody watches: choosing a source sends nothing.
+    await clock.advance(0)
+    expect(port.news).toEqual([])
+    tap.watch(true)
+    await clock.advance(0)
+    expect(port.news).toEqual([
+      {
+        def: SCOPE_TAP_BUS_DEF,
+        nodeId: SCOPE_TAP_NODE,
+        addAction: ADD_TO_HEAD,
+        target: STRIPS_GROUP,
+        params: { buf: 256, bus: ENGINE_BUSES[ENGINE_IDS.indexOf('fm')] },
+      },
+    ])
+  })
+
+  it('a source changed while watching frees the tap, zeroes the ring and places the new one; the old source’s reply is dropped', async () => {
+    const { clock, port, tap, frames } = await rig()
+    tap.watch(true)
+    await clock.advance(0)
+    expect(port.reads).toHaveLength(1)
+    tap.setSource('subtractive')
+    await clock.advance(0)
+    expect(port.frees).toEqual([SCOPE_TAP_NODE])
+    expect(port.log()).toEqual(['/b_alloc 256', '/b_zero 256'])
+    expect(port.news.map((n) => [n.def, n.target])).toEqual([
+      [SCOPE_TAP_DEF, MASTER],
+      [SCOPE_TAP_BUS_DEF, STRIPS_GROUP],
+    ])
+    // The output's read, answered after the switch: never a frame of the engine's.
+    port.answer()
+    await clock.advance(SCOPE_POLL_MS)
+    expect(frames).toHaveLength(0)
+    port.answer()
+    await clock.advance(0)
+    expect(frames).toHaveLength(1)
+    // The same source again changes nothing.
+    tap.setSource('subtractive')
+    await clock.advance(0)
+    expect(port.news).toHaveLength(2)
+  })
+
+  it('a rebuilt tree places the tap on the chosen source again, and back on the output it sits after the master', async () => {
+    const { clock, port, tap } = await rig()
+    tap.setSource('drum')
+    tap.watch(true)
+    await clock.advance(0)
+    port.announceMaster(5151)
+    await clock.advance(0)
+    expect(port.news.map((n) => n.def)).toEqual([SCOPE_TAP_BUS_DEF, SCOPE_TAP_BUS_DEF])
+    tap.setSource('output')
+    await clock.advance(0)
+    expect(port.news.at(-1)).toMatchObject({
+      def: SCOPE_TAP_DEF,
+      addAction: ADD_AFTER,
+      target: 5151,
+      params: { buf: 256 },
+    })
+  })
+
+  it('its node id is outside the effect ids the rack sweeps for strays in STRIPS after a CmdPeriod', () => {
+    expect(SCOPE_TAP_NODE).toBeLessThan(EFFECT_NODE_ID_BASE)
+  })
+
+  it('knows a source: the output or an engine id, nothing else', () => {
+    expect(isScopeSource('output')).toBe(true)
+    for (const id of ENGINE_IDS) expect(isScopeSource(id)).toBe(true)
+    for (const bad of ['master', 'reverb', '', 0, null, undefined, { id: 'fm' }]) {
+      expect(isScopeSource(bad)).toBe(false)
+    }
   })
 
   it('dispose stops everything', async () => {

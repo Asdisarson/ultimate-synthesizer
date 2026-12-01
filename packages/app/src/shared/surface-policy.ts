@@ -45,6 +45,7 @@ const CHANNEL_ROLES = {
   'sc:pickSample': 'mac',
   // The output display is hidden on the surface (#101), so it never watches.
   'sc:scope': 'mac',
+  'sc:scopeSource': 'mac',
   'sc:setClock': 'surface',
   // Would overwrite main's offset to the Mac page's clock.
   'sc:clockHandshake': 'refused',

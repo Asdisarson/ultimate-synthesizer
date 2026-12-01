@@ -32,7 +32,19 @@ Where things are:
   It and the slot under the engine panel (`ScopeSlot.tsx`, #38) share one canvas driver,
   `components/scope-canvas.ts`: one view, one watch, one `window.__usynScope`, one or more
   screens drawn from the same frame. Only one of the two is ever mounted. A frozen view takes
-  no frame and watches nothing. The smoke drives both in `scripts/app-smoke-scope.mjs`.
+  no frame and watches nothing. The view's waveform is note-locked (`lock` on its screen:
+  `findPeriod` and `findLockedStart` in `lib/scope-view.ts`; the slot's never is). Its source
+  list (`sc:scopeSource`, `ScopeTap.setSource`, `server/scope-tap.ts`) reads the output or one
+  engine: **the engine tap is `usyn-scope-tap-bus` at the head of STRIPS**, after every voice
+  and before every insert, with the same fixed node id and ring as the output tap. The source
+  is the window's (never stored, `mac` on the surface), and the view sends `output` when it
+  unmounts. The capture stays 2048 samples: its `/b_getn` reply is one UDP packet.
+  The header's mini scope (`components/MiniScope.tsx`, `window.__usynMiniScope`) is a third,
+  bare view, on whenever the window is visible and the Scope view is not up: **every scope view
+  takes its `watch` from `scopeWatch.watcher()`** (`state/scope-watch.ts`), never `usyn.scope`
+  directly, so main's one switch goes off with the last watcher. It must stay cheap: no
+  spectrum, about 20 draws a second, the pitch measured every `BARE_PERIOD_HOLD_MS`. It is the
+  one thing in the header that shrinks (`.header-end` never does), and it hides under 72 px. The smoke drives both in `scripts/app-smoke-scope.mjs`.
 - The mixer view (#96): `packages/app/src/renderer/src/components/mixer/` (`MixerView` with the
   Mix, Buses and Modulation tabs, `MixTable` rows, `BusTab` for the returns' and the master's
   insert chains (#190), `LimiterLight`, `LoudnessReadout`, `InsertEditor`, `ModTab`, `MacroBank`, `EffectsRow`

@@ -9,6 +9,7 @@ import type {
   RackVoice,
   RecordingResult,
   ScopeFrame,
+  ScopeSource,
   ServerStatus,
 } from '@usyn/sc-core'
 import type {
@@ -301,6 +302,12 @@ export interface IpcCommands {
    */
   'sc:scope': (on: boolean) => Promise<void>
   /**
+   * What the scope reads: the output (after the master) or one engine's voices
+   * before its inserts — the Scope view's pick. Never stored; anything that is
+   * not an engine id is the output.
+   */
+  'sc:scopeSource': (source: ScopeSource) => Promise<void>
+  /**
    * Change the clock's settings (#55): the internal tempo (20-300) and the
    * source. Rejects (changing nothing) unless the patch is valid.
    */
@@ -383,6 +390,7 @@ const IPC_CHANNEL_ALLOWLIST = {
   'sc:getSnapshot': true,
   'sc:pickSample': true,
   'sc:scope': true,
+  'sc:scopeSource': true,
   'sc:setClock': true,
   'sc:clockHandshake': true,
   'sc:clockFollow': true,

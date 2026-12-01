@@ -1,12 +1,22 @@
 import { SCOPE_FRAMES, type ScopeFrame, unrollRing } from '../audio/scope-dsp.js'
+import { ENGINE_IDS, type EngineId } from '../engines/catalog.js'
 import type { EngineInstaller, InstallContext, RackPort } from '../engines/rack.js'
 import { TypedEmitter } from '../util/typed-emitter.js'
 import type { BufnumAllocator } from './allocators.js'
-import { SCOPE_TAP_NODE } from './layout.js'
-import { ADD_AFTER } from './sc-server.js'
+import { SCOPE_TAP_NODE, STRIPS_GROUP } from './layout.js'
+import { ADD_AFTER, ADD_TO_HEAD } from './sc-server.js'
 
 /** The tap's SynthDef (lang/bootstrap.ts): post-master mono mix → ring + phase slot. */
 export const SCOPE_TAP_DEF = 'usyn-scope-tap'
+/** The tap on one engine's private bus (lang/bootstrap.ts): its voices, before any insert. */
+export const SCOPE_TAP_BUS_DEF = 'usyn-scope-tap-bus'
+
+/** What the tap reads: what the speakers get, or one engine on its own. */
+export type ScopeSource = 'output' | EngineId
+
+export function isScopeSource(value: unknown): value is ScopeSource {
+  return value === 'output' || (ENGINE_IDS as readonly unknown[]).includes(value)
+}
 /** The shortest time from one `/b_getn` to the next: at most ~30 frames a second. */
 export const SCOPE_POLL_MS = 33
 /** A `/b_getn` not answered by then is given up; the next poll asks again. */
@@ -95,6 +105,14 @@ interface Generation {
  * `/b_alloc` or `/b_query` fails is `/b_free`d, and its bufnum goes back to
  * the generation once scsynth confirms (kept reserved if it doesn't).
  *
+ * The source (`setSource`) is the output, read after the master as above, or
+ * one engine: then the tap is `usyn-scope-tap-bus` at the head of STRIPS, on
+ * that engine's private bus — after every voice, before every insert, strip
+ * and return, so it is the engine as its panel makes it. One node, one id and
+ * one ring either way: a source changed while watching frees the tap and
+ * places it again through the same zeroed-ring path as a re-watch, so no
+ * frame of the old source is ever emitted as the new one's.
+ *
  * Known limit (like the rack's notes): a watch that begins in the instant
  * between CmdPeriod freeing the tree and its rebuild targets the old master,
  * and scsynth `/fail`s that `/s_new`; the rebuild then places the tap. A lost
@@ -107,6 +125,7 @@ export class ScopeTap extends TypedEmitter<ScopeTapEvents> {
   readonly #clock: ScopeClock
   #generation: Generation | null = null
   #wanted = false
+  #source: ScopeSource = 'output'
   #disposed = false
 
   /** Hand this to the rack (EngineRackOptions.installers): it runs once per scsynth generation. */
@@ -126,6 +145,20 @@ export class ScopeTap extends TypedEmitter<ScopeTapEvents> {
 
   get watching(): boolean {
     return this.#wanted
+  }
+
+  get source(): ScopeSource {
+    return this.#source
+  }
+
+  /** Read the output or one engine; idempotent. Kept across generations and watches. */
+  setSource(source: ScopeSource): void {
+    if (this.#disposed || source === this.#source) return
+    this.#source = source
+    const generation = this.#generation
+    if (!generation || !this.#wanted) return
+    this.#stop(generation)
+    this.#start(generation)
   }
 
   /** Start (true) or stop (false) tapping and polling; idempotent. */
@@ -312,7 +345,19 @@ export class ScopeTap extends TypedEmitter<ScopeTapEvents> {
     const { port, ring } = generation
     const master = port.masterNodeId
     if (generation.placed || generation.placing || !ring || master === null) return
-    port.sNew(SCOPE_TAP_DEF, SCOPE_TAP_NODE, ADD_AFTER, master, { buf: ring.bufnum })
+    const bus =
+      this.#source === 'output'
+        ? undefined
+        : port.buses.engineBuses[ENGINE_IDS.indexOf(this.#source)]
+    if (bus === undefined) {
+      port.sNew(SCOPE_TAP_DEF, SCOPE_TAP_NODE, ADD_AFTER, master, { buf: ring.bufnum })
+    } else {
+      // Head of STRIPS: after ENGINES (every voice), before the first insert.
+      port.sNew(SCOPE_TAP_BUS_DEF, SCOPE_TAP_NODE, ADD_TO_HEAD, STRIPS_GROUP, {
+        buf: ring.bufnum,
+        bus,
+      })
+    }
     // Placed (and polled) once its /n_go says scsynth started it.
     generation.placing = true
     generation.freed = false

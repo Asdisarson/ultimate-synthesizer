@@ -16,7 +16,11 @@ import {
 } from '@usyn/sc-core/dsp'
 import {
   createDrawPacer,
+  findLockedStart,
+  findPeriod,
   findTrigger,
+  LOCK_CYCLES,
+  lockLabel,
   SCOPE_SPAN,
   SPECTRUM_BOTTOM_DB,
   SPECTRUM_MAX_HZ,
@@ -55,11 +59,15 @@ export interface ScopeDebug {
   peakHz: number | null
   peakDb: number | null
   rms: number | null
+  /** The pitch the last locked trace was drawn at (null: not locked, or no steady pitch). */
+  lockHz: number | null
 }
 
 declare global {
   interface Window {
     __usynScope?: ScopeDebug
+    /** The header's mini scope, beside whichever of the slot and the Scope view is up. */
+    __usynMiniScope?: ScopeDebug
   }
 }
 
@@ -75,6 +83,9 @@ const GRID_HZ = [100, 1000, 10_000]
 const GRID_LABELS = ['100', '1k', '10k']
 const GRID_DB = [-24, -48, -72]
 
+/** How long a bare view keeps a measured period before it measures again. */
+export const BARE_PERIOD_HOLD_MS = 200
+
 export interface ScopeViewDeps {
   readonly frames: Pick<Store<ScopeFrame | null>, 'getState' | 'subscribe'>
   readonly watch: (on: boolean) => Promise<void>
@@ -84,6 +95,25 @@ export interface ScopeViewDeps {
 export interface ScopeScreen {
   readonly canvas: HTMLCanvasElement
   readonly mode: ScopeMode
+  /** A scope trace that shows LOCK_CYCLES of the note when it has a steady pitch (the Scope view). */
+  readonly lock?: boolean
+}
+
+/** How one view differs from the slot under the engine panel (every field optional). */
+export interface ScopeViewOptions {
+  /** Shown (and watching) from this size: the slot's SLOT_MIN_HEIGHT_PX, any width, by default. */
+  readonly minHeight?: number
+  readonly minWidth?: number
+  /**
+   * A scope trace with no level text, for a screen too small to carry it — and,
+   * with no spectrum screen, no spectrum analysis either (the debug state's
+   * peak stays null): such a view is on all the time, and must cost little.
+   */
+  readonly bare?: boolean
+  /** The shortest time between two draws; DRAW_INTERVAL_MS by default. */
+  readonly drawIntervalMs?: number
+  /** Where the app driver reads this view's state; `window.__usynScope` by default. */
+  readonly debug?: (state: ScopeDebug) => void
 }
 
 export interface ScopeView {
@@ -98,6 +128,7 @@ interface Screen {
   readonly canvas: HTMLCanvasElement
   readonly context: CanvasRenderingContext2D | null
   mode: ScopeMode
+  readonly lock: boolean
   width: number
   height: number
   columns: Float32Array | null
@@ -108,17 +139,22 @@ export function createScopeView(
   slot: HTMLElement,
   screenSpecs: readonly ScopeScreen[],
   deps: ScopeViewDeps,
+  options: ScopeViewOptions = {},
 ): ScopeView {
-  const screens: Screen[] = screenSpecs.map(({ canvas, mode }) => ({
+  const minHeight = options.minHeight ?? SLOT_MIN_HEIGHT_PX
+  const minWidth = options.minWidth ?? 1
+  const bare = options.bare ?? false
+  const screens: Screen[] = screenSpecs.map(({ canvas, mode, lock = false }) => ({
     canvas,
     context: canvas.getContext('2d'),
     mode,
+    lock,
     width: 0,
     height: 0,
     columns: null,
     smoothed: null,
   }))
-  const pacer = createDrawPacer()
+  const pacer = createDrawPacer(options.drawIntervalMs)
   const reducedQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
   const debug: ScopeDebug = {
     shown: false,
@@ -133,8 +169,10 @@ export function createScopeView(
     peakHz: null,
     peakDb: null,
     rms: null,
+    lockHz: null,
   }
-  window.__usynScope = debug
+  if (options.debug) options.debug(debug)
+  else window.__usynScope = debug
 
   let palette = readPalette(slot)
   let ratio = 1
@@ -142,6 +180,7 @@ export function createScopeView(
   /** The frame last drawn, and the one a frozen view keeps drawing. */
   let drawn: ScopeFrame | null = null
   let held: ScopeFrame | null = null
+  let heldPeriod: { readonly at: number; readonly period: number | null } | null = null
   let fresh = true
   let raf: number | null = null
   let timer: number | null = null
@@ -164,7 +203,18 @@ export function createScopeView(
     const frame = debug.frozen ? held : deps.frames.getState()
     drawn = frame
     // One analysis per frame, whatever the screens show: the debug hook reads its peak.
-    const spectrum = frame ? frameSpectrum(frame.samples, frame.sampleRate) : null
+    const analysed = !bare || screens.some((screen) => screen.mode === 'spectrum')
+    const spectrum = frame && analysed ? frameSpectrum(frame.samples, frame.sampleRate) : null
+    // One period per frame too, and only where a locked trace is drawn.
+    const locking = frame !== null && screens.some((s) => s.lock && s.mode === 'scope')
+    // A bare view is on all the time: it measures the pitch a few times a second
+    // and keeps it in between (the start of the trace is still found every frame).
+    if (!locking) heldPeriod = null
+    else if (!bare || heldPeriod === null || now - heldPeriod.at >= BARE_PERIOD_HOLD_MS) {
+      heldPeriod = { at: now, period: frame ? findPeriod(frame.samples) : null }
+    }
+    const period = heldPeriod?.period ?? null
+    debug.lockHz = frame && period ? frame.sampleRate / period : null
     for (const screen of screens) {
       const { context, width, height } = screen
       if (!context || width === 0 || height === 0) continue
@@ -172,9 +222,10 @@ export function createScopeView(
       context.clearRect(0, 0, width, height)
       if (screen.mode === 'spectrum') drawSpectrumGrid(context, palette, width, height)
       else drawScopeGrid(context, palette, width, height)
-      if (!frame || !spectrum) {
+      if (!frame) {
         screen.smoothed = null
       } else if (screen.mode === 'spectrum') {
+        if (!spectrum) continue
         const count = Math.max(2, Math.floor(width / 2))
         screen.columns = spectrumColumns(spectrum, count, screen.columns ?? undefined)
         // A frozen picture never falls: a redraw of the held frame keeps the columns it showed.
@@ -185,7 +236,15 @@ export function createScopeView(
         }
         drawSpectrum(context, palette, screen.smoothed, width, height)
       } else {
-        drawScope(context, palette, frame.samples, width, height)
+        drawScope(
+          context,
+          palette,
+          frame.samples,
+          width,
+          height,
+          screen.lock && period ? { period, hz: frame.sampleRate / period } : null,
+          bare,
+        )
       }
     }
     smoothedAt = now
@@ -228,7 +287,7 @@ export function createScopeView(
 
   const resize = () => {
     const box = slot.getBoundingClientRect()
-    debug.shown = box.height >= SLOT_MIN_HEIGHT_PX && box.width > 0
+    debug.shown = box.height >= minHeight && box.width >= minWidth
     slot.dataset.shown = String(debug.shown)
     ratio = window.devicePixelRatio || 1
     for (const screen of screens) {
@@ -386,34 +445,49 @@ function drawSpectrum(
   c.stroke()
 }
 
-/** The triggered trace: SCOPE_SPAN samples from the trigger (or the newest, free-running). */
+/**
+ * The trace: SCOPE_SPAN samples from the trigger (or the newest, free-running),
+ * or — locked to a note — LOCK_CYCLES of its period from the same point of
+ * the cycle every frame.
+ */
 function drawScope(
   c: CanvasRenderingContext2D,
   p: Palette,
   samples: Float32Array,
   w: number,
   h: number,
+  lock: { readonly period: number; readonly hz: number } | null,
+  bare: boolean,
 ): void {
-  const trigger = findTrigger(samples, SCOPE_SPAN)
-  const start = trigger >= 0 ? trigger : samples.length - SCOPE_SPAN
+  // A locked span falls between samples: the last pixel is the cycle's end, not a sample's.
+  const span = lock ? lock.period * LOCK_CYCLES : SCOPE_SPAN
+  const whole = Math.min(samples.length, Math.ceil(span))
+  let start: number
+  if (lock) {
+    start = findLockedStart(samples, lock.period, span)
+  } else {
+    const trigger = findTrigger(samples, SCOPE_SPAN)
+    start = trigger >= 0 ? trigger : samples.length - SCOPE_SPAN
+  }
   const mid = h / 2
   // Auto-gain: the trace fills the screen from −60 dBFS up (quieter stays small); the label says its peak.
-  const gain = scopeGain(samples, start, SCOPE_SPAN)
+  const gain = scopeGain(samples, start, whole)
   const scale = (h / 2) * 0.92 * gain
-  const perPixel = SCOPE_SPAN / w
+  const y = (v: number) => mid - Math.max(-1 / gain, Math.min(1 / gain, v)) * scale
+  const perPixel = span / w
   c.beginPath()
   if (perPixel <= 1) {
-    for (let i = 0; i < SCOPE_SPAN; i++) {
-      const x = (i / (SCOPE_SPAN - 1)) * w
-      const y = mid - Math.max(-1 / gain, Math.min(1 / gain, samples[start + i] as number)) * scale
-      if (i === 0) c.moveTo(x, y)
-      else c.lineTo(x, y)
+    const last = Math.min(samples.length - 1 - start, Math.floor(span))
+    for (let i = 0; i <= last; i++) {
+      const x = (i / span) * w
+      if (i === 0) c.moveTo(x, y(samples[start + i] as number))
+      else c.lineTo(x, y(samples[start + i] as number))
     }
   } else {
     // More samples than pixels: each column draws its min…max, so no peak is lost.
     for (let x = 0; x < w; x++) {
       const from = start + Math.floor(x * perPixel)
-      const to = Math.min(start + SCOPE_SPAN, start + Math.floor((x + 1) * perPixel))
+      const to = Math.min(start + whole, start + Math.floor((x + 1) * perPixel))
       let lo = 1
       let hi = -1
       for (let i = from; i < to; i++) {
@@ -421,22 +495,22 @@ function drawScope(
         if (v < lo) lo = v
         if (v > hi) hi = v
       }
-      const yHi = mid - Math.max(-1 / gain, Math.min(1 / gain, hi)) * scale
-      const yLo = mid - Math.max(-1 / gain, Math.min(1 / gain, lo)) * scale
-      if (x === 0) c.moveTo(x, yHi)
-      else c.lineTo(x, yHi)
-      c.lineTo(x, yLo)
+      if (x === 0) c.moveTo(x, y(hi))
+      else c.lineTo(x, y(hi))
+      c.lineTo(x, y(lo))
     }
   }
   c.strokeStyle = p.line
   c.lineWidth = 1.5
   c.lineJoin = 'round'
   c.stroke()
+  if (bare) return
   c.fillStyle = p.label
   c.font = p.font
   c.textBaseline = 'top'
   // The true peak, not 1 / gain: the gain stops at −60 dBFS, the label doesn't (#33).
-  c.fillText(scopeLabel(scopePeak(samples, start, SCOPE_SPAN)), 6, 4)
+  const level = scopeLabel(scopePeak(samples, start, whole))
+  c.fillText(lock ? `${level} · ${lockLabel(lock.hz)}` : level, 6, 4)
 }
 
 function errorText(err: unknown): string {

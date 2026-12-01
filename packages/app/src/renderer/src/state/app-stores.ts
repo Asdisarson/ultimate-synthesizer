@@ -42,6 +42,7 @@ import type { InstrumentState } from './instrument.js'
 import { createMirrorStores, storesTarget } from './mirror.js'
 import { createMixEditor, type MixOverrides } from './mix-editor.js'
 import { createParamEditor } from './param-editor.js'
+import { createScopeWatch } from './scope-watch.js'
 import { shareEqual } from './share.js'
 import { createStore, useStore } from './store.js'
 import { createSurfaceStore, type SurfaceState } from './surface-status.js'
@@ -58,6 +59,8 @@ export const surface = createSurfaceStore(usyn)
 /** The engine panel or the mixer (#96): the window's own, never main's. */
 export const viewStore = createStore<ViewState>(INITIAL_VIEW_STATE)
 export const viewActions = createViewActions(viewStore)
+/** Main's one scope switch, shared by every place the window shows the scope. */
+export const scopeWatch = createScopeWatch((on) => usyn.scope(on))
 
 /** Mixer knob and fader edits: shown at once, one `mix` and one `mod` set per frame at most (#96). */
 export const mixEditor = createMixEditor(mirror.instrument, {

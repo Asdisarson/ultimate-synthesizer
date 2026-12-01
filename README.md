@@ -16,7 +16,7 @@ the MCP boots its own headless SC session.
 |---|---|
 | `packages/sc-core` | The SC connection layer: sclang process supervision, OSC codec (hand-rolled), eval protocol, recording + WAV and spectral analysis, WS control protocol schemas. Also the engines (`src/engines/`): catalog, SynthDefs, the rack and its voice manager, sample import, and the store for engine state and presets |
 | `packages/mcp` | MCP server (stdio): the `sc_*`, `app_*` and `synth_*` tools (see MCP below) |
-| `packages/app` | Electron app, the instrument: a header (session and storage pills, the audio-output notice, Boot/Quit SC, Panic, master fader and meters, Code and Settings buttons), the engine rail, the engine panel (presets, knobs, envelope view, the macro row with the one-line effects row beside it), the mixer view (the Mixer item on the rail swaps it in for the engine panel: a Mix tab with a channel-strip row for each of the eleven engines (seven show at 1280×800 and the list scrolls; the returns, the master and the macro bank stay put), the three returns and the master section, a Buses tab with the returns' and the master's insert chains, a Modulation tab, and the macro bank under all three), the performance strip, the keyboard strip (it shows every source's notes and plays with the mouse), the Scope view (the Scope item on the rail swaps it in for the engine panel: the live waveform over the live spectrum of the output, at any window size and on every engine, with a Freeze button that holds the picture), a live scope slot under the panel on large windows, and the Code drawer (eval box and post window). The scope's label is the trace's true peak in whole dBFS, or "silent" once that rounds below −90 dBFS (`lib/scope-view.ts`, `scopeLabel`). A selected segment carries a 2 px accent underline, so its state doesn't rest on the fill's contrast alone (`styles/base.css`). Graphite dark with azure accents, system font, 1280×800 minimum. Main runs the WS control server the MCP connects to, and, for an iPad on a USB cable, the control surface's own server (README, Playing) |
+| `packages/app` | Electron app, the instrument: a header (session and storage pills, the audio-output notice, Boot/Quit SC, the mini scope (a small live waveform of the output, locked to the note, that opens the Scope view on a click and gives way first when the header is full: about 84 px wide at 1280 px with SC up), Panic, master fader and meters, Code and Settings buttons), the engine rail, the engine panel (presets, knobs, envelope view, the macro row with the one-line effects row beside it), the mixer view (the Mixer item on the rail swaps it in for the engine panel: a Mix tab with a channel-strip row for each of the eleven engines (seven show at 1280×800 and the list scrolls; the returns, the master and the macro bank stay put), the three returns and the master section, a Buses tab with the returns' and the master's insert chains, a Modulation tab, and the macro bank under all three), the performance strip, the keyboard strip (it shows every source's notes and plays with the mouse), the Scope view (the Scope item on the rail swaps it in for the engine panel: the live waveform over the live spectrum of the output, at any window size and on every engine, with a list that picks the output or one engine on its own, the waveform locked to two cycles of the note, and a Freeze button that holds the picture), a live scope slot under the panel on large windows, and the Code drawer (eval box and post window). The scope's label is the trace's true peak in whole dBFS, or "silent" once that rounds below −90 dBFS (`lib/scope-view.ts`, `scopeLabel`). A selected segment carries a 2 px accent underline, so its state doesn't rest on the fill's contrast alone (`styles/base.css`). Graphite dark with azure accents, system font, 1280×800 minimum. Main runs the WS control server the MCP connects to, and, for an iPad on a USB cable, the control surface's own server (README, Playing) |
 
 ## Requirements
 
@@ -779,7 +779,8 @@ with the real, built MCP server (`scripts/app-smoke-mcp.mjs`).
   ├─ MASTER INSERTS 999_990_018    after RETURNS: the master's insert chain, on the mix (#190)
   ├─ usyn-master                   root tail: master section (#89) — 3-band EQ, glue compressor,
   │                                volume, width (#188), Limiter (0.99), then the SendPeakRMS meters (a peak tap before the limiter and the loudness figures ride in the same frame, #183, #184)
-  ├─ usyn-scope-tap 999_990_100    after the master, only while the window watches (#38)
+  ├─ usyn-scope-tap 999_990_100    after the master, only while the window watches (#38);
+  │                                 for an engine source it is usyn-scope-tap-bus at the head of STRIPS
   └─ recorder                      Server.record adds it at the root tail, after the master
   ```
 
@@ -1224,5 +1225,10 @@ Next: **P3** step sequencer/groovebox, on the same `Clock` and `Scheduler` the a
 plus workstation views (server dashboard, node tree, buffer manager) along the way. A live
 spectrum/scope landed in #38. It shows only when the window leaves room beside the panel
 (not at 1280×800), and not on Sampler and Granular. The Scope view on the rail shows both
-at any size: the waveform (about 21 ms, locked to the start of a cycle, scaled to fit) over
-the spectrum (20 Hz to 20 kHz). Frozen, it watches nothing and costs nothing.
+at any size: the waveform over the spectrum (20 Hz to 20 kHz). The waveform locks to the
+note: when the sound has a steady pitch it shows two cycles of it, measured from the sound
+itself (`lib/scope-view.ts`, `findPeriod`), from about 70 Hz up at 48 kHz (two cycles and a
+stable start must fit the 2048-sample capture); a lower note, noise or a drum gets the fixed
+21 ms. Its list picks what is read: the output, or one engine's voices before its inserts,
+strip, sends and the master (`usyn-scope-tap-bus` at the head of STRIPS). The pick is the
+window's, never stored. Frozen, it watches nothing and costs nothing.

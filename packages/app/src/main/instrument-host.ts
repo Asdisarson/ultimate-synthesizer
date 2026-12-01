@@ -14,6 +14,7 @@ import {
   type RecordingResult,
   type RecordOptions,
   ScDeviceError,
+  type ScopeSource,
   ScopeTap,
   ScSession,
   type ScSessionEvents,
@@ -653,6 +654,16 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   watchScope(on: boolean): void {
     if (this.#disposed) return
     this.#scope.watch(on)
+  }
+
+  /**
+   * What the scope reads (the Scope view's pick): the output, or one engine's
+   * voices before its inserts. The window's own, never stored: a new page
+   * starts on the output.
+   */
+  setScopeSource(source: ScopeSource): void {
+    if (this.#disposed) return
+    this.#scope.setSource(source)
   }
 
   async record(seconds: number, name?: string): Promise<RecordingResult> {

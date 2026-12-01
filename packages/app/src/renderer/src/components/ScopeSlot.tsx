@@ -11,9 +11,8 @@
  * changes.
  */
 import { memo, useEffect, useRef, useState } from 'react'
-import { mirror } from '../state/app-stores.js'
+import { mirror, scopeWatch } from '../state/app-stores.js'
 import { useRenderCount } from '../use-render-count.js'
-import { usyn } from '../usyn-client.js'
 import { createScopeView, type ScopeMode, type ScopeView } from './scope-canvas.js'
 
 const MODES: readonly { readonly id: ScopeMode; readonly label: string }[] = [
@@ -34,7 +33,7 @@ export const ScopeSlot = memo(function ScopeSlot() {
     const created = createScopeView(
       slot.current,
       [{ canvas: canvas.current, mode: initialMode.current }],
-      { frames: mirror.scope, watch: usyn.scope },
+      { frames: mirror.scope, watch: scopeWatch.watcher() },
     )
     view.current = created
     return () => {

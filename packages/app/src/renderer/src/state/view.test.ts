@@ -16,7 +16,7 @@ function setup() {
 describe('view state', () => {
   it('starts on the engine panel', () => {
     const { store } = setup()
-    expect(store.getState()).toEqual({ panel: 'engine', tab: 'mix' })
+    expect(store.getState()).toEqual({ panel: 'engine', tab: 'mix', scopeSource: 'output' })
     expect(selectMixerOpen(store.getState())).toBe(false)
     expect(selectScopeOpen(store.getState())).toBe(false)
   })
@@ -37,7 +37,7 @@ describe('view state', () => {
     actions.toggleScope()
     expect(store.getState().panel).toBe('scope')
     actions.openMixer('mod')
-    expect(store.getState()).toEqual({ panel: 'mixer', tab: 'mod' })
+    expect(store.getState()).toMatchObject({ panel: 'mixer', tab: 'mod' })
   })
 
   it('showEngine leaves either view, keeps the mixer tab, and changes nothing on the engine panel', () => {
@@ -45,9 +45,22 @@ describe('view state', () => {
     actions.openMixer('bus')
     actions.toggleScope()
     actions.showEngine()
-    expect(store.getState()).toEqual({ panel: 'engine', tab: 'bus' })
+    expect(store.getState()).toMatchObject({ panel: 'engine', tab: 'bus' })
     const before = store.getState()
     actions.showEngine()
+    expect(store.getState()).toBe(before)
+  })
+
+  it('keeps the Scope view’s source while another panel shows', () => {
+    const { store, actions } = setup()
+    actions.toggleScope()
+    actions.setScopeSource('fm')
+    actions.openMixer()
+    actions.showEngine()
+    actions.toggleScope()
+    expect(store.getState()).toMatchObject({ panel: 'scope', scopeSource: 'fm' })
+    const before = store.getState()
+    actions.setScopeSource('fm')
     expect(store.getState()).toBe(before)
   })
 })

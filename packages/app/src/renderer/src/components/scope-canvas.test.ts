@@ -2,7 +2,12 @@
 import { SCOPE_FRAMES, type ScopeFrame } from '@usyn/sc-core/dsp'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createStore } from '../state/store.js'
-import { createScopeView, SLOT_MIN_HEIGHT_PX } from './scope-canvas.js'
+import {
+  BARE_PERIOD_HOLD_MS,
+  createScopeView,
+  type ScopeDebug,
+  SLOT_MIN_HEIGHT_PX,
+} from './scope-canvas.js'
 
 /**
  * The display slot's canvas outside React (#38, #33): happy-dom has no layout,
@@ -92,7 +97,7 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
-function setup(...modes: Array<'scope' | 'spectrum'>) {
+function setup(...modes: Array<'scope' | 'spectrum' | 'locked'>) {
   const slot = document.createElement('div')
   document.body.append(slot)
   const rect = () => ({ width: 400, height: slotHeight }) as DOMRect
@@ -105,7 +110,7 @@ function setup(...modes: Array<'scope' | 'spectrum'>) {
     const recording = recordingContext()
     canvas.getContext = (() => recording.context) as never
     texts.push(recording.texts)
-    return { canvas, mode }
+    return mode === 'locked' ? { canvas, mode: 'scope' as const, lock: true } : { canvas, mode }
   })
   const store = createStore<ScopeFrame | null>(null)
   const watch = vi.fn(async (_on: boolean) => {})
@@ -216,5 +221,71 @@ describe('createScopeView', () => {
     expect(watch.mock.calls).toEqual([[true], [false]])
     view.dispose()
     expect(watch.mock.calls).toEqual([[true], [false]])
+  })
+
+  it('a locked trace says its cycles and pitch; a tone with no pitch, and the slot, keep the plain label', () => {
+    const locked = setup('locked')
+    locked.store.set({ samples: sine(0.5, 220), sampleRate: SR })
+    runFrames()
+    expect(locked.texts.at(-1)).toBe('peak −6 dBFS · 2 cycles · 220 Hz')
+    expect(window.__usynScope?.lockHz).toBeCloseTo(220, 0)
+
+    // Too low for two cycles: the fixed span, and no pitch claimed.
+    locked.store.set({ samples: sine(0.5, 50), sampleRate: SR })
+    runFrames(10_100)
+    expect(locked.texts.at(-1)).toBe('peak −6 dBFS')
+    expect(window.__usynScope?.lockHz).toBeNull()
+
+    const slot = setup('scope')
+    slot.store.set({ samples: sine(0.5, 220), sampleRate: SR })
+    runFrames(10_200)
+    expect(slot.texts.at(-1)).toBe('peak −6 dBFS')
+    expect(window.__usynScope?.lockHz).toBeNull()
+  })
+
+  it('a small bare view: shown from its own size, no text, and its state away from the slot’s hook', () => {
+    slotHeight = 28
+    const slot = document.createElement('div')
+    const canvas = document.createElement('canvas')
+    slot.append(canvas)
+    document.body.append(slot)
+    let width = 160
+    const rect = () => ({ width, height: slotHeight }) as DOMRect
+    slot.getBoundingClientRect = rect
+    canvas.getBoundingClientRect = rect
+    const recording = recordingContext()
+    canvas.getContext = (() => recording.context) as never
+    const store = createStore<ScopeFrame | null>(null)
+    const watch = vi.fn(async (_on: boolean) => {})
+    const before = window.__usynScope
+    let state: ScopeDebug | null = null
+    createScopeView(
+      slot,
+      [{ canvas, mode: 'scope', lock: true }],
+      { frames: store, watch },
+      { minHeight: 20, minWidth: 72, bare: true, debug: (debug) => (state = debug) },
+    )
+    expect(window.__usynScope).toBe(before)
+    expect(slot.dataset.shown).toBe('true')
+    expect(watch.mock.calls).toEqual([[true]])
+    store.set({ samples: sine(0.5, 220), sampleRate: SR })
+    runFrames()
+    expect((state as ScopeDebug | null)?.lockHz).toBeCloseTo(220, 0)
+    expect(recording.texts).toEqual([])
+
+    // A new pitch within the hold is drawn at the pitch measured before; after it, measured again.
+    store.set({ samples: sine(0.5, 440), sampleRate: SR })
+    runFrames(10_100)
+    expect((state as ScopeDebug | null)?.lockHz).toBeCloseTo(220, 0)
+    store.set({ samples: sine(0.5, 440), sampleRate: SR })
+    runFrames(10_100 + BARE_PERIOD_HOLD_MS)
+    expect((state as ScopeDebug | null)?.lockHz).toBeCloseTo(440, 0)
+
+    // The header ran out of room: hidden, and nothing watched.
+    width = 40
+    for (const observer of observers) observer()
+    runFrames(11_000)
+    expect(slot.dataset.shown).toBe('false')
+    expect(watch.mock.calls.at(-1)).toEqual([false])
   })
 })

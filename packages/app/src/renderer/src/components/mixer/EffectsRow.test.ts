@@ -92,7 +92,7 @@ describe('EffectsRow', () => {
     const button = host.querySelector('.effects-mixer') as HTMLButtonElement
     expect(button.textContent).toBe('Mixer')
     act(() => button.click())
-    expect(viewStore.getState()).toEqual({ panel: 'mixer', tab: 'mix' })
+    expect(viewStore.getState()).toMatchObject({ panel: 'mixer', tab: 'mix' })
   })
 
   it('a chip opens a floating editor for its slot, and no focus moves', () => {
