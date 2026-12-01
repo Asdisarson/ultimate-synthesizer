@@ -589,6 +589,38 @@ async function driveScopeViewLive(app) {
     detail: `saved ${savedName}`,
   })
 
+  // #212: the upper screen as the stereo picture (main's tap reads the two sides), the lower
+  // as the spectrum over time; both keep drawing, and the picks go back.
+  const PICK = (mode) => `document.querySelector('.scope-pick-option[data-mode="${mode}"]')`
+  await click(app, PICK('stereo'))
+  const stereoDraws = (await app.eval(`${SCOPE}?.draws`)) ?? 0
+  const stereo = await waitFor(
+    app,
+    `(() => { const s = ${SCOPE}; return s && s.mode === 'stereo' && s.draws - ${stereoDraws} >= 5 && s.rms > 0 ? { ...s } : null })()`,
+  )
+  await click(app, PICK('spectrogram'))
+  const overTimeDraws = (await app.eval(`${SCOPE}?.draws`)) ?? 0
+  const overTime = await waitFor(
+    app,
+    `(() => { const s = ${SCOPE}; return s && s.draws - ${overTimeDraws} >= 5 && ${PICK('spectrogram')}.dataset.selected === 'true' ? s.draws : null })()`,
+  )
+  await click(app, PICK('scope'))
+  await click(app, PICK('spectrum'))
+  const monoAgain = await waitFor(
+    app,
+    `(() => { const s = ${SCOPE}; return s && s.mode === 'scope' && s.rms > 0 && s.peakHz > ${A4_HZ / SEMITONE} && s.peakHz < ${A4_HZ * SEMITONE} })()`,
+  )
+  checks.push({
+    label:
+      "auto-boot: the Scope view's upper screen draws the stereo picture and its lower the spectrum over time, each from live frames; picked back, the waveform and spectrum show the A4 again (#212)",
+    ok:
+      stereo !== null &&
+      overTime !== null &&
+      monoAgain === true &&
+      (await app.errors())?.length === 0,
+    detail: `stereo ${JSON.stringify(stereo)}, over time draws ${overTime}, back ${monoAgain}`,
+  })
+
   // Freeze: the watch ends, main sends nothing, and the picture stays past the release.
   await click(app, FREEZE)
   const frozen = await waitFor(app, `${SCOPE}?.frozen === true && ${SCOPE}.watching === false`)
