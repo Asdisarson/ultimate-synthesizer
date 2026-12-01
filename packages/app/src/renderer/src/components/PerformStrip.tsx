@@ -56,10 +56,12 @@ import {
   voiceSummary,
   wheelCanStep,
 } from '../lib/perform-strip.js'
+import { isSurface } from '../lib/surface-mode.js'
 import { useClock, useInstrument } from '../state/app-stores.js'
 import { arpStepSelector, selectApp, selectPerform } from '../state/instrument.js'
 import { usyn } from '../usyn-client.js'
 import { ChevronIcon } from './icons.js'
+import { PlayReadout } from './PlayReadout.js'
 import { Switch } from './Switch.js'
 import { handBackFocus, useDismissLayer } from './use-dismiss-layer.js'
 
@@ -215,6 +217,8 @@ export function PerformStrip() {
             <ArpPanel block={block} />
           ),
         )}
+        {/* The Mac's (#217): the wheels are played, and the surface reaches parameters only. */}
+        {!isSurface() && <PlayReadout />}
       </div>
       <div className="ps-pills ps-pills-end">
         {anchor('transpose', pill('transpose', signed(transpose)), () => (

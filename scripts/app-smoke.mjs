@@ -2067,6 +2067,59 @@ async function driveLiveSession(instance) {
       `lengths ${lengths}, counting from ${counting}, saved ${saved}, reveal ${revealOffered}`,
     )
 
+    phase = 'auto-boot: playing aids'
+    // #217: the held notes and their chord, a lit key's details, the on-screen mod wheel.
+    for (const note of [60, 64, 67]) {
+      await app.eval(
+        `window.usyn.invoke('sc:engine', { op: 'noteOn', note: ${note}, velocity: 64, source: 'smoke-chord' })`,
+      )
+    }
+    const chord = await waitFor(
+      app,
+      `document.querySelector('.ps-held')?.textContent === 'C4 E4 G4 · C major'`,
+      CALL_TIMEOUT_MS,
+    )
+    const keyTitle = await app.eval(`${STRIP_KEY(60)}?.getAttribute('title')`)
+    for (const note of [60, 64, 67]) {
+      await app.eval(
+        `window.usyn.invoke('sc:engine', { op: 'noteOff', note: ${note}, source: 'smoke-chord' })`,
+      )
+    }
+    const chordGone = await waitFor(
+      app,
+      `document.querySelector('.ps-held')?.textContent === ''`,
+      CALL_TIMEOUT_MS,
+    )
+    await app.eval(`(() => {
+      const input = document.querySelector('.ps-wheel[data-wheel="mod"] input')
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+      set.call(input, '0.5')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })()`)
+    const wheeled = await until(
+      async () => (await client.request('engine', { op: 'list' })).result?.state?.mod === 0.5,
+      CALL_TIMEOUT_MS,
+    )
+    await client.request('engine', { op: 'mod', value: 0 })
+    const wheelBack = await waitFor(
+      app,
+      `Number(document.querySelector('.ps-wheel[data-wheel="mod"] input').value) === 0`,
+      CALL_TIMEOUT_MS,
+    )
+    const stripRow = await app.eval(
+      `Math.round(document.querySelector('.perform-strip').getBoundingClientRect().height)`,
+    )
+    driveCheck(
+      "auto-boot: the performance strip names the held notes and their chord, a lit key says what sounds it, and the on-screen mod wheel moves main's and follows it back; the strip is still 32 px (#217)",
+      chord === true &&
+        /^C4: Subtractive · smoke-chord$/.test(keyTitle ?? '') &&
+        chordGone === true &&
+        wheeled === true &&
+        wheelBack === true &&
+        stripRow === 32,
+      `chord ${chord}, key title ${JSON.stringify(keyTitle)}, cleared ${chordGone}, wheel ${wheeled}, back ${wheelBack}, strip ${stripRow}`,
+    )
+
     phase = 'auto-boot: unread-error badge'
     const badgeBefore = Number(await app.eval(CODE_BADGE)) || 0
     // An error the eval's own reply can't carry: one in a routine, which sclang

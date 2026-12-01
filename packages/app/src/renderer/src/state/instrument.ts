@@ -27,6 +27,7 @@ import {
   DEFAULT_PERFORMANCE,
   defaultMixState,
   ENGINE_IDS,
+  ENGINES,
   type EngineId,
 } from '@usyn/sc-core/engines'
 import type {
@@ -347,6 +348,31 @@ export function engineVoicesSelector(
         gated: voice.state === 'held' || voice.state === 'sustained',
       })),
   )
+}
+
+/**
+ * What sounds each note, for a lit key's tooltip (#217): the engines and
+ * sources of its voices, e.g. "Subtractive · typing". Keyed by MIDI note.
+ */
+export function noteDetailsSelector(): (state: InstrumentState) => ReadonlyMap<number, string> {
+  let lastVoices: readonly RackVoice[] | undefined
+  let last: ReadonlyMap<number, string> = new Map()
+  return (state) => {
+    if (state.voices === lastVoices) return last
+    lastVoices = state.voices
+    const lines = new Map<number, Set<string>>()
+    for (const voice of state.voices) {
+      const label = ENGINES.find((engine) => engine.id === voice.engine)?.label ?? voice.engine
+      const set = lines.get(voice.note) ?? new Set<string>()
+      set.add(`${label} · ${voice.source}`)
+      lines.set(voice.note, set)
+    }
+    const next = new Map([...lines].map(([note, set]) => [note, [...set].join(', ')]))
+    const same =
+      next.size === last.size && [...next].every(([note, text]) => last.get(note) === text)
+    if (!same) last = next
+    return last
+  }
 }
 
 /** The notes the keyboard strip lights: held ones (filled) and pedal-sustained ones (outlined). */

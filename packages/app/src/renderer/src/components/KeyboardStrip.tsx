@@ -41,7 +41,12 @@ import {
   useInstrument,
 } from '../state/app-stores.js'
 import { selectTypingLayout, selectTypingVelocity } from '../state/input.js'
-import { type InstrumentState, keyboardNotesSelector, selectPerform } from '../state/instrument.js'
+import {
+  type InstrumentState,
+  keyboardNotesSelector,
+  noteDetailsSelector,
+  selectPerform,
+} from '../state/instrument.js'
 import { useStore } from '../state/store.js'
 import { MidiIndicator } from './MidiIndicator.js'
 
@@ -58,6 +63,7 @@ function whiteIndexOf(midi: number): number {
 
 /** The window has one strip: one memoized selector for it. */
 const selectNotes = keyboardNotesSelector()
+const selectNoteDetails = noteDetailsSelector()
 const itself = <T,>(value: T): T => value
 /** The active engine's scale, as main reports it (#58). */
 const selectScale = (state: InstrumentState) => selectPerform(state).performance.scale
@@ -74,6 +80,8 @@ export function KeyboardStrip({
   onOctave: (octave: number) => void
 }) {
   const voiceNotes = useInstrument(selectNotes)
+  // What sounds each lit key: its tooltip (#217).
+  const noteDetails = useInstrument(selectNoteDetails)
   const typingHeld = useStore(typingHeldStore, itself)
   const midiHeld = useStore(midiHeldStore, itself)
   const mouseHeld = useStore(mouseHeldStore, itself)
@@ -193,6 +201,11 @@ export function KeyboardStrip({
                 data-state={state}
                 data-scale={mark && !mark.inScale ? 'out' : undefined}
                 data-root={mark?.root ? '' : undefined}
+                title={
+                  noteDetails.has(key.midi)
+                    ? `${noteName(key.midi)}: ${noteDetails.get(key.midi)}`
+                    : undefined
+                }
                 style={{
                   left: `${(left / WHITE_COUNT) * 100}%`,
                   width: `${((key.black ? BLACK_WIDTH : 1) / WHITE_COUNT) * 100}%`,
