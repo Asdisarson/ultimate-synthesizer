@@ -43,7 +43,13 @@ describe('the usyn-granular SynthDef', () => {
   })
 
   it('fires grains at `density` per second into a stereo GrainBuf of `size` seconds', () => {
-    expect(squash(GRANULAR_BODY)).toContain(squash('var trig = Impulse.ar(density);'))
+    // Density, unless Lock (#198) is on: then the note's frequency times the ratio.
+    expect(squash(GRANULAR_BODY)).toContain(
+      squash('var grains = Select.kr(lock, [density, pitchRate]); var trig = Impulse.ar(grains);'),
+    )
+    expect(squash(GRANULAR_BODY)).toContain(
+      squash('var pitchRate = (freq * (bend * bendRange).midiratio * lockRatio).min(100 / size);'),
+    )
     expect(squash(GRANULAR_BODY)).toContain(
       squash('GrainBuf.ar(2, trig, size, buf, rate * jitter, pos, 2, grainPan)'),
     )
@@ -78,7 +84,7 @@ describe('the usyn-granular SynthDef', () => {
   })
 
   it('evens out the loudness of overlapping grains, and frees the voice through the gated ADSR', () => {
-    expect(squash(GRANULAR_BODY)).toContain(squash('1 / ((density * size).max(1).sqrt)'))
+    expect(squash(GRANULAR_BODY)).toContain(squash('1 / ((grains * size).max(1).sqrt)'))
     expect(GRANULAR_BODY).toContain(
       'EnvGen.kr(Env.adsr(attack, decay, sustain, release), gate, doneAction: 2)',
     )

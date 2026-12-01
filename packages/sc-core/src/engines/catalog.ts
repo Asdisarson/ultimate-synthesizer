@@ -295,6 +295,18 @@ export const ENGINES: readonly EngineDef[] = [
       unisonSpread(),
       amount('sub', 'Sub', 'source', 0.3),
       amount('noise', 'Noise', 'source', 0),
+      // Hard sync (#197): the stack becomes saws restarted at the note's pitch,
+      // running `syncRatio` times faster, swept up by the envelope.
+      param('sync', 'Sync', 'source', { kind: 'toggle', min: 0, max: 1, default: 0, step: 1 }),
+      param('syncRatio', 'Sync Ratio', 'source', {
+        min: 1,
+        max: 8,
+        default: 2,
+        step: 0.001,
+        curve: 'exp',
+        unit: 'x',
+      }),
+      amount('syncEnv', 'Sync Env', 'source', 0.5),
       cutoff(2000),
       resonance(0.2),
       amount('envAmt', 'Env Amount', 'tone', 0.3, { min: -1 }), // ×5 octaves of cutoff sweep
@@ -643,6 +655,17 @@ export const ENGINES: readonly EngineDef[] = [
         step: 0.1,
         curve: 'exp',
         unit: '/s',
+      }),
+      // Lock (#198): the grains start at the note's frequency times the ratio,
+      // not at Density.
+      param('lock', 'Lock', 'source', { kind: 'toggle', min: 0, max: 1, default: 0, step: 1 }),
+      param('lockRatio', 'Lock Ratio', 'source', {
+        min: 0.25,
+        max: 4,
+        default: 1,
+        step: 0.001,
+        curve: 'exp',
+        unit: 'x',
       }),
       param('size', 'Grain Size', 'source', {
         min: 0.01,

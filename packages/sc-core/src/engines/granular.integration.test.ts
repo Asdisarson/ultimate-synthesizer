@@ -250,4 +250,23 @@ describe('granular engine (real SC)', () => {
     // And a dense cloud stays continuous on a steady tone.
     expect(atRoot.spectrum.silentFrameFraction).toBeLessThanOrEqual(0.05)
   })
+  it.each([
+    ['A3', 57, 220],
+    ['C4', 60, 261.63],
+    ['E4', 64, 329.63],
+  ])(
+    'Lock (#198): on %s the grains start at the note’s own frequency, a comb in tune; off, they do not',
+    async (name, note, hz) => {
+      // Short grains from one spot: every grain the same, so the stream's period is the grains' rate.
+      const spot = { position: 0.3, size: 0.02 }
+      const locked = await hear(`lock-${name}`, note, { ...spot, lock: 1, lockRatio: 1 })
+      const free = await hear(`free-${name}`, note, { ...spot, lock: 0 })
+      const at = (take: Take) =>
+        analyzeWavData(take.wav, { f0Hz: hz }).spectrum?.harmonicity as number
+      // Locked, the power sits on the note's harmonics; free (20 grains a second), it does not.
+      expect(at(locked)).toBeGreaterThan(0.9)
+      expect(at(free)).toBeLessThan(at(locked) - 0.2)
+      within(locked.analysis.f0Hz, hz, 0.03)
+    },
+  )
 })

@@ -3,7 +3,7 @@ import { ENGINE_IDS, ENGINES, type EngineDef, getEngine, synthDefNames } from '.
 import { ADDITIVE_BODY } from './defs/additive.js'
 import { FM_BODY } from './defs/fm.js'
 import { INSERT_BODIES } from './defs/inserts.js'
-import { SUBTRACTIVE_BODY } from './defs/subtractive.js'
+import { SUBTRACTIVE_BODY, subtractiveBody } from './defs/subtractive.js'
 import { MAX_UNISON, unisonPositions, unisonStack } from './defs/unison.js'
 import { WAVETABLE_BODY } from './defs/wavetable.js'
 import {
@@ -677,6 +677,27 @@ describe('unison (#140)', () => {
         expect(def.code, def.name).toContain(`[${unisonPositions(index + 1).join(', ')}].collect`)
         expect(def.code, def.name).toMatch(/Balance2\.ar\(sig\[0\], sig\[1\], pan\)/)
       }
+    },
+  )
+})
+
+describe('hard sync on Subtractive (#197)', () => {
+  it.each([1, 2, 7])(
+    '%i copies: Sync off passes the stack as it always was; on, each copy is a SyncSaw at its own pitch',
+    (voices) => {
+      const body = subtractiveBody(voices)
+      // The plain oscillator is the expression the engine always had.
+      expect(body).toContain(
+        'var plain = XFade2.ar(Saw.ar(pitch * ratio), Pulse.ar(pitch * ratio, pw), (shape * 2) - 1);',
+      )
+      expect(body).toContain('Select.ar(sync, [plain, synced])')
+      // The master is the copy's pitch (the note stays the note); the slave is held under 0.45 x the rate.
+      expect(body).toContain(
+        'var synced = SyncSaw.ar(pitch * ratio, (pitch * ratio * slave).min(SampleRate.ir * 0.45));',
+      )
+      // The ADSR sweeps the slave up to two octaves through Sync Env.
+      expect(body).toContain('var slave = syncRatio * (2 ** (env * syncEnv * 2));')
+      expect(body.indexOf('var env =')).toBeLessThan(body.indexOf('var slave ='))
     },
   )
 })
