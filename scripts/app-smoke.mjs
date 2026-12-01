@@ -1921,9 +1921,9 @@ async function driveLiveSession(instance) {
     )
 
     phase = 'auto-boot: modulation ring on an engine knob'
-    // #214: an LFO assigned to Resonance rings the panel's Resonance knob beside the wheel's own ring on Cutoff; unassigned, it goes.
-    const RES_RING = `document.querySelector('.engine-panel [data-param="resonance"] .knob-mod-reach')`
-    const ringBefore = await app.eval(`${RES_RING} !== null`)
+    // #214: an LFO assigned to Pulse Width rings the panel's Pulse Width knob beside the wheel's own ring on Cutoff; unassigned, it goes.
+    const PW_RING = `document.querySelector('.engine-panel [data-param="pw"] .knob-mod-reach')`
+    const ringBefore = await app.eval(`${PW_RING} !== null`)
     const ringsBefore = await app.eval(
       `document.querySelectorAll('.engine-panel .knob-mod-reach').length`,
     )
@@ -1932,20 +1932,20 @@ async function driveLiveSession(instance) {
       assign: [
         {
           source: { kind: 'lfo', index: 0 },
-          target: { kind: 'param', engine: 'subtractive', param: 'resonance' },
+          target: { kind: 'param', engine: 'subtractive', param: 'pw' },
           depth: 0.3,
         },
       ],
     })
-    const ringed = await waitFor(app, `${RES_RING} !== null`, CALL_TIMEOUT_MS)
+    const ringed = await waitFor(app, `${PW_RING} !== null`, CALL_TIMEOUT_MS)
     const otherRings = await app.eval(
       `document.querySelectorAll('.engine-panel .knob-mod-reach').length`,
     )
     await client.request('mod', {
       action: 'set',
-      unassign: [{ kind: 'param', engine: 'subtractive', param: 'resonance' }],
+      unassign: [{ kind: 'param', engine: 'subtractive', param: 'pw' }],
     })
-    const unringed = await waitFor(app, `${RES_RING} === null`, CALL_TIMEOUT_MS)
+    const unringed = await waitFor(app, `${PW_RING} === null`, CALL_TIMEOUT_MS)
     driveCheck(
       "auto-boot: an LFO assigned to Cutoff rings the engine panel's Cutoff knob and no other; unassigned, the ring goes (#214)",
       ringBefore === false &&
