@@ -83,4 +83,15 @@ describe("the window's preferences (#206)", () => {
         .tags,
     ).toEqual({ fm: { Bell: ['bright'] } })
   })
+
+  it("a preset named like one of Object's own keys is never a key of the block", () => {
+    const prefs = normalizeUiPrefs({
+      favourites: { fm: ['constructor', '__proto__', 'Bell'] },
+      recents: [{ engine: 'fm', name: 'toString' }],
+      tags: { fm: { constructor: ['x'], Bell: ['bright'] } },
+    })
+    expect(prefs.favourites).toEqual({ fm: ['Bell'] })
+    expect(prefs.recents).toEqual([])
+    expect(prefs.tags).toEqual({ fm: { Bell: ['bright'] } })
+  })
 })

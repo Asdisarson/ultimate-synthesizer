@@ -9,11 +9,23 @@
  * does, and each lets go of focus after a drag so the keys stay musical
  * typing's. Each reads its own slice, so a note or a wheel re-renders it alone.
  */
-import { memo, useMemo } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { heldReadout } from '../lib/chords.js'
 import { useInstrument } from '../state/app-stores.js'
 import { type InstrumentState, keyboardNotesSelector, selectMod } from '../state/instrument.js'
 import { usyn } from '../usyn-client.js'
+
+/** The keys that move a range input. */
+const WHEEL_KEYS = new Set([
+  'ArrowLeft',
+  'ArrowRight',
+  'ArrowUp',
+  'ArrowDown',
+  'Home',
+  'End',
+  'PageUp',
+  'PageDown',
+])
 
 const selectBend = (state: InstrumentState): number => state.rack?.bend ?? 0
 
@@ -26,10 +38,15 @@ function send(op: 'bend' | 'mod', value: number): void {
 }
 
 function Wheel({ op, label, min }: { op: 'bend' | 'mod'; label: string; min: number }) {
-  const value = useInstrument(op === 'bend' ? selectBend : selectMod)
-  // The bend springs back to the middle; the mod wheel stays where it was left.
+  const reported = useInstrument(op === 'bend' ? selectBend : selectMod)
+  // While it is dragged the wheel shows the hand's value, not main's echo of an earlier one.
+  const [held, setHeld] = useState<number | null>(null)
+  const value = held ?? reported
+  // The bend springs back to the middle, always (main may hold a value whose echo has not
+  // come yet); the mod wheel stays where it was left.
   const letGo = (input: HTMLInputElement) => {
-    if (op === 'bend' && Number(input.value) !== 0) send('bend', 0)
+    setHeld(null)
+    if (op === 'bend') send('bend', 0)
     input.blur()
   }
   return (
@@ -47,13 +64,21 @@ function Wheel({ op, label, min }: { op: 'bend' | 'mod'; label: string; min: num
             ? 'Pitch bend: drag, and it springs back when you let go'
             : 'Mod wheel: drag; it stays where you leave it'
         }
-        onChange={(event) => send(op, Number(event.currentTarget.value))}
+        onChange={(event) => {
+          const next = Number(event.currentTarget.value)
+          setHeld(next)
+          send(op, next)
+        }}
         onPointerUp={(event) => letGo(event.currentTarget)}
         onPointerCancel={(event) => letGo(event.currentTarget)}
+        // From the keyboard the wheel keeps focus, so the arrows can step it more than once;
+        // the bend springs back when a key that moved it comes up.
         onKeyUp={(event) => {
+          if (!WHEEL_KEYS.has(event.key)) return
+          setHeld(null)
           if (op === 'bend') send('bend', 0)
-          event.currentTarget.blur()
         }}
+        onBlur={() => setHeld(null)}
       />
     </label>
   )

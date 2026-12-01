@@ -111,6 +111,8 @@ export function createInputActions(store: Store<InputState>, main: SettingsSourc
             typingVelocity: shown.typingVelocity,
             typingLayout: shown.typingLayout,
             midiInput: shown.midiInput,
+            // The window's own block too: a star set while this was out must not be lost.
+            ui: shown.ui,
           }
         : answer,
     )

@@ -66,7 +66,7 @@ export function ParamControl({
   const [typing, setTyping] = useState(false)
   const commitTyped = (input: string) => {
     setTyping(false)
-    const typed = parseParamValue(param, input)
+    const typed = parseParamValue(param, input, value)
     if (typed !== null && typed !== value) onChange(typed, false)
   }
   const changed = isKnob && presetValue !== undefined && quantize(param, presetValue) !== value
@@ -131,7 +131,7 @@ export function ParamControl({
               typeValue: () => setTyping(true),
               reset: atDefault ? null : () => onChange(quantize(param, param.default), false),
               toPreset: changed ? () => onChange(quantize(param, presetValue), false) : null,
-              copy: () => void navigator.clipboard?.writeText(text),
+              copy: () => void navigator.clipboard?.writeText(text).catch(() => {}),
             }}
             modulation={modulation}
             onClose={closeMenu}

@@ -409,6 +409,9 @@ export function createScopeView(
       if (!first || mode === first.mode) return
       first.mode = mode
       first.smoothed = null
+      first.peaks = null
+      first.history = null
+      first.historyFrame = null
       debug.mode = mode
       redraw()
     },

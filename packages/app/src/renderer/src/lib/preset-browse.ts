@@ -41,7 +41,11 @@ export function browsePresets(
   const starredOn = (id: EngineId) => new Set(prefs.favourites[id] ?? [])
   const mine = starredOn(engine.id)
   const known = new Set([...engine.presets.map((preset) => preset.name), ...userNames])
-  const tagsOf = (id: EngineId, name: string) => prefs.tags?.[id]?.[name] ?? []
+  // An own key only: a preset named "constructor" has no tags, not Object's function.
+  const tagsOf = (id: EngineId, name: string): readonly string[] => {
+    const byName = prefs.tags?.[id]
+    return byName && Object.hasOwn(byName, name) ? (byName[name] ?? []) : []
+  }
   const row = (name: string): BrowseRow => ({
     engine: engine.id,
     name,

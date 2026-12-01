@@ -130,6 +130,10 @@ describe('parseParamValue (a value typed on a knob, #213)', () => {
     expect(parseParamValue(attack, '120')).toBeCloseTo(0.12, 3)
     expect(parseParamValue(attack, '120 ms')).toBeCloseTo(0.12, 3)
     expect(parseParamValue(attack, '0.5s')).toBeCloseTo(0.5, 3)
+    // A knob that reads in seconds takes a bare number as seconds.
+    const release = param('release')
+    expect(parseParamValue(release, '2.5', 2)).toBeCloseTo(2.5, 3)
+    expect(parseParamValue(release, '25', 0.3)).toBeCloseTo(0.025, 3)
   })
 
   it('reads an amount as percent, with a typographic or a plain minus', () => {

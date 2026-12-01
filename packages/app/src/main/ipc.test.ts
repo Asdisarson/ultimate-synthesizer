@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { ARP_SOURCE, TypedEmitter } from '@usyn/sc-core'
+import { getEngine } from '@usyn/sc-core/engines'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   IPC_CHANNELS,
@@ -657,12 +658,35 @@ describe('presets as files (#219)', () => {
       name: 'Bell 2',
     })
     const sent = host.engine.mock.calls.map(([cmd]) => cmd as Record<string, unknown>)
-    expect(sent.map((cmd) => cmd.op)).toEqual(['select', 'presets', 'setParams', 'presets'])
-    const set = sent[2]?.params as Record<string, number>
+    // No Init: that would clear the engine's effects, which a preset file does not carry.
+    expect(sent.map((cmd) => cmd.op)).toEqual(['select', 'setParams', 'presets'])
+    const set = sent[1]?.params as Record<string, number>
     expect(set.ratio).toBe(3.5)
     expect(set.notAParam).toBeUndefined()
     expect(set.index).toBeLessThan(1e9)
-    expect(sent[3]).toMatchObject({ action: 'save', engine: 'fm', name: 'Bell 2' })
+    expect(sent[2]).toMatchObject({ action: 'save', engine: 'fm', name: 'Bell 2' })
+    // Every knob of the engine is set, the ones the file lacks at their default.
+    expect(Object.keys(set).length).toBe(getEngine('fm').params.length)
+  })
+
+  it('a file whose name the store would refuse changes nothing; a refused save falls back to a plain name', async () => {
+    withFiles({ ...BELL, name: 'a\nb', params: {} })
+    host.engine.mockClear()
+    await expect(handlers.get('sc:importPreset')?.(RENDERER)).rejects.toThrow(/control characters/)
+    expect(host.engine).not.toHaveBeenCalled()
+
+    withFiles({ ...BELL, name: 'Lookalike', params: {} })
+    host.engine.mockReset()
+    host.engine.mockImplementation(async (raw: unknown) => {
+      const cmd = raw as { op?: string; name?: string }
+      if (cmd.op === 'presets' && cmd.name === 'Lookalike')
+        throw new Error('looks like a factory preset')
+      return listState as never
+    })
+    expect(await handlers.get('sc:importPreset')?.(RENDERER)).toEqual({
+      engine: 'fm',
+      name: 'Imported preset',
+    })
   })
 
   it('a cancelled import does nothing, and without the files both are refused', async () => {

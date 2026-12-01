@@ -562,9 +562,12 @@ s.doWhenBooted({
     // The two sides for the Scope view's stereo picture: the same ring, the left
     // in its first half and the right in its second, one phase for both in the
     // last slot. bus is 0 for the output (after the master) or an engine bus.
-    SynthDef("usyn-scope-tap-stereo", { |buf = 0, bus = 0|
+    // mono 1: the bus is one channel wide (a mono output device), and both sides read it;
+    // the bus after it is someone else's.
+    SynthDef("usyn-scope-tap-stereo", { |buf = 0, bus = 0, mono = 0|
       var half = (BufFrames.kr(buf) - 1) / 2;
-      var sig = In.ar(bus, 2);
+      var pair = In.ar(bus, 2);
+      var sig = [pair[0], Select.ar(mono, [pair[1], pair[0]])];
       var phase = Phasor.ar(0, 1, 0, half);
       BufWr.ar(sig[0], buf, phase, 1);
       BufWr.ar(sig[1], buf, phase + half, 1);

@@ -688,7 +688,7 @@ describe('ScopeTap', () => {
       nodeId: SCOPE_TAP_NODE,
       addAction: ADD_AFTER,
       target: MASTER,
-      params: { buf: 256, bus: 0 },
+      params: { buf: 256, bus: 0, mono: 0 },
     })
     // Left is the ring's first half (k), right its second (1000 + k); the newest at index 2.
     const half = SCOPE_FRAMES / 2
@@ -708,8 +708,20 @@ describe('ScopeTap', () => {
       def: SCOPE_TAP_STEREO_DEF,
       addAction: ADD_TO_HEAD,
       target: STRIPS_GROUP,
-      params: { buf: 256, bus: ENGINE_BUSES[ENGINE_IDS.indexOf('fm')] },
+      params: { buf: 256, bus: ENGINE_BUSES[ENGINE_IDS.indexOf('fm')], mono: 0 },
     })
+  })
+
+  it('on a mono output device the stereo tap reads the one channel for both sides', async () => {
+    const { clock, port, tap } = await rig()
+    ;(port as { numOutputChannels?: number }).numOutputChannels = 1
+    tap.setStereo(true)
+    tap.watch(true)
+    await clock.advance(0)
+    expect(port.news.at(-1)?.params).toEqual({ buf: 256, bus: 0, mono: 1 })
+    tap.setSource('fm')
+    await clock.advance(0)
+    expect(port.news.at(-1)?.params).toMatchObject({ mono: 0 })
   })
 
   it('back to mono places the mono tap again, and a reply read from the stereo ring is dropped', async () => {

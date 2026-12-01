@@ -10,6 +10,7 @@ import {
   engineCommandSchema,
   engineIdSchema,
   getEngine,
+  normalizePresetName,
   PEDAL_OPS,
   type PedalOp,
 } from '@usyn/sc-core/engines'
@@ -220,19 +221,31 @@ export function registerIpc(
     const file = await presetFiles.import()
     if (!file) return null
     const def = getEngine(file.engine)
-    // Only the params this engine has, each inside its range: a file sets nothing else.
+    // The name is checked before anything moves: a file whose name the store would refuse
+    // changes nothing (normalizePresetName throws with the reason).
+    const wanted = normalizePresetName(file.name)
+    // Every knob of the engine: its default, or the file's value inside its range. Never an
+    // Init: that would also clear the engine's effects and playing settings, which a preset
+    // file does not carry. They stay as they are and are saved with the new preset.
     const params: Record<string, number> = {}
     for (const param of def.params) {
-      const value = file.params[param.id]
-      if (value !== undefined) params[param.id] = clampParam(param, value)
+      params[param.id] = clampParam(param, file.params[param.id] ?? param.default)
     }
     await host.engine({ op: 'select', engine: file.engine }, 'ui')
-    await host.engine({ op: 'presets', action: 'init', engine: file.engine }, 'ui')
     const { state } = await host.engine({ op: 'setParams', engine: file.engine, params }, 'ui')
     const taken = [...def.presets.map((preset) => preset.name), ...state.userPresets[file.engine]]
-    const name = importName(file.name, taken)
-    await host.engine({ op: 'presets', action: 'save', engine: file.engine, name }, 'ui')
-    return { engine: file.engine, name }
+    const save = (name: string) =>
+      host.engine({ op: 'presets', action: 'save', engine: file.engine, name }, 'ui')
+    const name = importName(wanted, taken)
+    try {
+      await save(name)
+      return { engine: file.engine, name }
+    } catch {
+      // The store refuses a name that only looks like a factory one: a plain one instead.
+      const plain = importName('Imported preset', taken)
+      await save(plain)
+      return { engine: file.engine, name: plain }
+    }
   })
   // Show the take recorded last in Finder: the path is main's own, never the page's.
   ipcMain.handle('sc:revealRecording', () => {

@@ -52,8 +52,12 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
 
 const isEngine = (value: unknown): value is EngineId =>
   (ENGINE_IDS as readonly unknown[]).includes(value)
+/** A preset name that is safe as a key of a plain object: never one of Object.prototype's own. */
 const isName = (value: unknown): value is string =>
-  typeof value === 'string' && value.length > 0 && value.length <= MAX_NAME
+  typeof value === 'string' &&
+  value.length > 0 &&
+  value.length <= MAX_NAME &&
+  !Object.hasOwn(Object.prototype, value)
 
 /** Whatever was stored or sent, as a whole and valid block. Never throws. */
 export function normalizeUiPrefs(value: unknown): UiPrefs {

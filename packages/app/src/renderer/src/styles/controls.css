@@ -197,9 +197,10 @@
 }
 
 /* The preset browser (#218): a search field over a list that scrolls. */
+/* Opens leftward from its button: the button sits near the window's right edge. */
 .preset-browser {
-  right: auto;
-  left: 0;
+  right: 0;
+  left: auto;
   width: 300px;
   padding: var(--space-3);
 }

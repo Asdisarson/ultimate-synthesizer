@@ -73,7 +73,7 @@ const patchSchema = z.strictObject({
   audioOutput: fields.audioOutput.exactOptional(),
   rollLocks: fields.rollLocks.exactOptional(),
   // Normalized, never refused: the block is the window's taste, and a bad part of it is dropped.
-  ui: z.unknown().transform(normalizeUiPrefs).exactOptional(),
+  ui: z.record(z.string(), z.unknown()).transform(normalizeUiPrefs).exactOptional(),
 })
 
 function defaultSettings(): AppSettings {

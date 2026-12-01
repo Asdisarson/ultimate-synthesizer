@@ -125,11 +125,11 @@ function parseNote(text: string): number | null {
  * "2.5k" and "2500 Hz" for a frequency, "120 ms" and "0.12 s" for a time, "40"
  * and "40%" for an amount, "−6" for a trim, "c4" for a note. A bare number is
  * read in the unit the panel shows for it (2 on a frequency is 2 Hz, 2k is
- * 2 kHz; 20 on a time is 20 ms, since no time knob shows whole seconds
- * without the "s"). Clamped to the param's range and quantized like a drag.
+ * 2 kHz; on a time it is milliseconds while the knob reads in ms, seconds once
+ * `current` reads a second or more). Clamped to the param's range and quantized like a drag.
  * Null for text that is no value, and for a switch or a choice.
  */
-export function parseParamValue(param: ParamDef, input: string): number | null {
+export function parseParamValue(param: ParamDef, input: string, current?: number): number | null {
   if (param.kind === 'toggle' || param.kind === 'choice') return null
   const text = input.trim().toLowerCase().replace(/−/g, '-').replace(/,/g, '.').replace(/\s+/g, '')
   if (text === '') return null
@@ -149,8 +149,10 @@ export function parseParamValue(param: ParamDef, input: string): number | null {
       else if (suffix !== '' && suffix !== 'hz') return null
       break
     case 's':
-      if (suffix === 's') value = number
-      else if (suffix === '' || suffix === 'ms') value = number / 1000
+      // A bare number is in the unit the knob shows now: seconds once it reads "2.50 s".
+      if (suffix === 's' || (suffix === '' && current !== undefined && Math.abs(current) >= 1)) {
+        value = number
+      } else if (suffix === '' || suffix === 'ms') value = number / 1000
       else return null
       break
     case '%':

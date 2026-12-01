@@ -376,7 +376,9 @@ export class ScopeTap extends TypedEmitter<ScopeTapEvents> {
     generation.placedStereo = this.#stereo
     if (this.#stereo) {
       // The same two places as the mono taps; bus 0 is the output.
-      const params = { buf: ring.bufnum, bus: bus ?? 0 }
+      // The output on a mono device is one channel: both sides read it (an engine's bus is always two).
+      const mono = bus === undefined && (port.numOutputChannels ?? 2) < 2 ? 1 : 0
+      const params = { buf: ring.bufnum, bus: bus ?? 0, mono }
       if (bus === undefined) {
         port.sNew(SCOPE_TAP_STEREO_DEF, SCOPE_TAP_NODE, ADD_AFTER, master, params)
       } else {
