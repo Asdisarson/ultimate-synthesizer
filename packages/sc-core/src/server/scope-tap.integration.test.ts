@@ -189,7 +189,8 @@ describe('scope tap on real SC', () => {
   it('an engine source reads that engine’s voices before its inserts, its strip and the master', async () => {
     const A4 = 69
     rack.select('subtractive')
-    rack.setParams({ sub: 0, envAmt: 0, attack: 0.005, sustain: 1, release: 0.05 })
+    // One steady oscillator: the default detune beats at about 2 Hz, slower than a level window.
+    rack.setParams({ sub: 0, detune: 0, envAmt: 0, attack: 0.005, sustain: 1, release: 0.05 })
     /** The median RMS of the frames of the next 400 ms, and one of them. */
     const level = async () => {
       const since = Date.now()
@@ -242,7 +243,18 @@ describe('scope tap on real SC', () => {
   it('stereo frames carry the two sides: a note panned hard left is on the left alone, and centred it is the same on both', async () => {
     const A4 = 69
     rack.select('subtractive')
-    rack.setParams({ sub: 0, spread: 0, envAmt: 0, attack: 0.005, sustain: 1, release: 0.05 })
+    rack.setParams({
+      sub: 0,
+      detune: 0,
+      spread: 0,
+      envAmt: 0,
+      attack: 0.005,
+      sustain: 1,
+      release: 0.05,
+    })
+    // Whatever an earlier test left: an open strip with no insert.
+    rack.setStrip('subtractive', { mute: false })
+    rack.clearInsert('subtractive', 0)
     tap.setSource('output')
     tap.setStereo(true)
     tap.watch(true)
