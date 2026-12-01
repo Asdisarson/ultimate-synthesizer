@@ -318,6 +318,18 @@ export function ringingEnginesSelector(): (state: InstrumentState) => readonly E
   })
 }
 
+/**
+ * How many voices each engine is sounding — held, sustained or ringing out —
+ * in rail order (`ENGINE_IDS`). The same array until a count changes.
+ */
+export function voiceCountsSelector(): (state: InstrumentState) => readonly number[] {
+  return voicesSelector((voices) => {
+    const counts = new Map<EngineId, number>()
+    for (const voice of voices) counts.set(voice.engine, (counts.get(voice.engine) ?? 0) + 1)
+    return ENGINE_IDS.map((id) => counts.get(id) ?? 0)
+  })
+}
+
 /** The notes the keyboard strip lights: held ones (filled) and pedal-sustained ones (outlined). */
 export interface KeyboardNotes {
   readonly held: readonly number[]

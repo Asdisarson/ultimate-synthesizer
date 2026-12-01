@@ -4,6 +4,7 @@ import {
   DEFAULT_MODULATION,
   DEFAULT_PERFORMANCE,
   defaultMixState,
+  ENGINE_IDS,
 } from '@usyn/sc-core/engines'
 import { describe, expect, it } from 'vitest'
 import type {
@@ -34,6 +35,7 @@ import {
   selectParam,
   selectPerform,
   selectStorage,
+  voiceCountsSelector,
 } from './instrument.js'
 
 /** The clock as a fresh main reports it (#55). */
@@ -488,6 +490,28 @@ describe('live panel selectors (#27)', () => {
       voice('subtractive', 65, 'stolen'),
     ])
     expect(ringing(state)).toEqual(['subtractive', 'fm', 'physical'])
+  })
+
+  it('voiceCountsSelector: each engine’s sounding voices in rail order, the same array until a count changes', () => {
+    const counts = voiceCountsSelector()
+    expect(counts(synced(10)).every((count) => count === 0)).toBe(true)
+    const state = withVoices(11, [
+      voice('fm', 62, 'held'),
+      voice('fm', 64, 'sustained'),
+      voice('subtractive', 65, 'released'),
+    ])
+    const first = counts(state)
+    expect(first).toHaveLength(ENGINE_IDS.length)
+    expect(first[ENGINE_IDS.indexOf('fm')]).toBe(2)
+    expect(first[ENGINE_IDS.indexOf('subtractive')]).toBe(1)
+    expect(first[ENGINE_IDS.indexOf('drum')]).toBe(0)
+    // Other notes, the same counts: nothing to re-render.
+    const again = withVoices(12, [
+      voice('fm', 70, 'held'),
+      voice('fm', 71, 'held'),
+      voice('subtractive', 40, 'held'),
+    ])
+    expect(counts(again)).toBe(first)
   })
 
   it('ringingEnginesSelector hands back the same array until the set of ringing engines changes', () => {

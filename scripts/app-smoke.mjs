@@ -1877,6 +1877,21 @@ async function driveLiveSession(instance) {
       `!!${RAIL_ITEM('Subtractive')}?.querySelector('.ringing-dot') && !${RAIL_ITEM('FM')}?.querySelector('.ringing-dot')`,
       CALL_TIMEOUT_MS,
     )
+    // The rail's own readout of it (#207): the sounding engine's voice count and level, no other's.
+    const railSounding = await waitFor(
+      app,
+      `(() => {
+        const sub = ${RAIL_ITEM('Subtractive')}
+        const fm = ${RAIL_ITEM('FM')}
+        const fill = sub?.querySelector('.rail-meter-fill')
+        const level = fill ? new DOMMatrixReadOnly(getComputedStyle(fill).transform).a : 0
+        return sub?.querySelector('.rail-voices')?.textContent === '1' &&
+          sub.querySelector('.rail-meter')?.dataset.on === 'true' && level > 0.05 &&
+          !fm?.querySelector('.rail-voices') && fm?.querySelector('.rail-meter')?.dataset.on === 'false'
+          ? { level, row: Math.round(sub.getBoundingClientRect().height) } : null
+      })()`,
+      CALL_TIMEOUT_MS,
+    )
     await app.eval(
       `window.usyn.invoke('sc:engine', { op: 'noteOff', note: 60, source: 'smoke-live' })`,
     )
@@ -1885,7 +1900,20 @@ async function driveLiveSession(instance) {
       `${STRIP_KEY(60)}?.dataset.state === undefined && !${RAIL_ITEM('Subtractive')}?.querySelector('.ringing-dot')`,
       CALL_TIMEOUT_MS,
     )
+    const railQuiet = await waitFor(
+      app,
+      `!${RAIL_ITEM('Subtractive')}?.querySelector('.rail-voices') && ${RAIL_ITEM('Subtractive')}?.querySelector('.rail-meter')?.dataset.on === 'false'`,
+      CALL_TIMEOUT_MS,
+    )
     await client.request('engine', { op: 'select', engine: 'subtractive' })
+    driveCheck(
+      "auto-boot: the rail shows the sounding engine's voice count and level and no other's, in a row that kept its height; both go once the voice ends (#207)",
+      railSounding !== null &&
+        railSounding !== false &&
+        railSounding.row === 38 &&
+        railQuiet === true,
+      `sounding ${JSON.stringify(railSounding)}, quiet ${railQuiet}`,
+    )
     driveCheck(
       'auto-boot: a held note lights its key; an engine switch while it sounds dots the old engine in the rail; both clear once the voice ends (#27)',
       lit === true && dotted === true && cleared === true,

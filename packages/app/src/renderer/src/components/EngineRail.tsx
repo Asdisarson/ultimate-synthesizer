@@ -1,12 +1,14 @@
 import type { EngineDef, EngineId } from '@usyn/sc-core/engines'
 import { surface, useInstrument, useSurface } from '../state/app-stores.js'
-import { ringingEnginesSelector } from '../state/instrument.js'
+import { ringingEnginesSelector, voiceCountsSelector } from '../state/instrument.js'
 import { selectSurfaceNotice } from '../state/surface-status.js'
 import { EngineGlyph, MixerIcon, ScopeIcon } from './icons.js'
+import { RailMeter } from './RailMeter.js'
 import { SurfaceNotice } from './SurfaceNotice.js'
 
 /** The window has one rail: one memoized selector for it. */
 const selectRinging = ringingEnginesSelector()
+const selectVoiceCounts = voiceCountsSelector()
 
 /**
  * How the iPad control surface stands (#98), at the rail's foot: read here, so
@@ -25,7 +27,9 @@ function RailSurfaceStatus() {
  * switch. The Mixer and Scope items swap the panel for their view and back; an
  * engine picked while one is up brings that engine's panel. The Scope item
  * shows only where `onScope` is given (the Mac's window, never the surface).
- * The rail reads the voices itself, so a voice change re-renders it alone.
+ * Each engine carries its voice count while it sounds and a thin level meter
+ * under its name (#207). The rail reads the voices itself, so a voice change
+ * re-renders it alone, and each meter reads its own slot of the meter frames.
  */
 export function EngineRail({
   engines,
@@ -47,12 +51,14 @@ export function EngineRail({
   onScope?: () => void
 }) {
   const ringing = useInstrument(selectRinging)
+  const voiceCounts = useInstrument(selectVoiceCounts)
   return (
     <nav className="rail" aria-label={onScope ? 'Engines, mixer and scope' : 'Engines and mixer'}>
       <h2 className="rail-heading">Engines</h2>
       <ul className="rail-list">
-        {engines.map((engine) => {
+        {engines.map((engine, index) => {
           const isActive = engine.id === active
+          const voices = voiceCounts[index] ?? 0
           const isRinging = !isActive && ringing.includes(engine.id)
           return (
             <li key={engine.id}>
@@ -69,6 +75,15 @@ export function EngineRail({
                     <span className="visually-hidden">still ringing</span>
                   </span>
                 )}
+                {voices > 0 && (
+                  <span
+                    className="rail-voices"
+                    title={`${voices} ${voices === 1 ? 'voice' : 'voices'} sounding`}
+                  >
+                    {voices}
+                  </span>
+                )}
+                <RailMeter index={index} />
               </button>
             </li>
           )
