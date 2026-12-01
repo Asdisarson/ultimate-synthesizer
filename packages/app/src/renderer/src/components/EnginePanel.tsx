@@ -309,7 +309,8 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
                     />
                   )
                 }
-                {!isSurface() && (
+                {/* A one-knob group (Amp) has no room on its head, and little to copy. */}
+                {!isSurface() && group.params.length > 1 && (
                   <GroupClipboard
                     engine={engine}
                     group={group.id}

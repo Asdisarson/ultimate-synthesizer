@@ -2259,6 +2259,76 @@ async function driveLiveSession(instance) {
       `start ${abStart}, on B ${onB}, back on A ${backOnA}, back on B ${backOnB}, paste ready ${pasteReady}, pasted ${pasted}`,
     )
 
+    phase = 'auto-boot: palette and key map'
+    // #222: Cmd+K opens the palette on its field and plays no note; a typed name runs its action.
+    const chordKey = (code) =>
+      app.eval(`(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { code: ${JSON.stringify(code)}, key: 'x', metaKey: true, bubbles: true, cancelable: true }))
+        window.dispatchEvent(new KeyboardEvent('keyup', { code: ${JSON.stringify(code)}, key: 'x', metaKey: true, bubbles: true }))
+        return true
+      })()`)
+    await chordKey('KeyK')
+    const paletteOpen = await waitFor(
+      app,
+      `(() => {
+        const field = document.querySelector('.palette-field')
+        return field ? { focus: document.activeElement === field, rows: document.querySelectorAll('.palette-row').length, lit: document.querySelectorAll('.key[data-state]').length } : null
+      })()`,
+      CALL_TIMEOUT_MS,
+    )
+    await app.eval(`(() => {
+      const input = document.querySelector('.palette-field')
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'organ')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })()`)
+    const firstRow = await waitFor(
+      app,
+      `document.querySelector('.palette-row[data-chosen="true"]')?.dataset.command ?? null`,
+      CALL_TIMEOUT_MS,
+    )
+    await app.eval(
+      `document.querySelector('.palette-field').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`,
+    )
+    const ranIt = await until(
+      async () =>
+        (await client.request('engine', { op: 'list' })).result?.state?.activeEngine === 'organ',
+      CALL_TIMEOUT_MS,
+    )
+    const paletteGone = await waitFor(
+      app,
+      `document.querySelector('.palette') === null`,
+      CALL_TIMEOUT_MS,
+    )
+    await chordKey('Slash')
+    const keyMapOpen = await waitFor(
+      app,
+      `(() => {
+        const sheet = document.querySelector('.key-map')
+        return sheet ? [...sheet.querySelectorAll('.key-map-title')].map((el) => el.textContent).join() : null
+      })()`,
+      CALL_TIMEOUT_MS,
+    )
+    await app.key('Escape', 'press')
+    const keyMapGone = await waitFor(
+      app,
+      `document.querySelector('.key-map') === null`,
+      CALL_TIMEOUT_MS,
+    )
+    await client.request('engine', { op: 'select', engine: 'subtractive' })
+    driveCheck(
+      'auto-boot: Cmd+K opens the palette on its field and lights no key; "organ" + Enter selects the Organ and closes it; Cmd+/ shows the key map and Escape closes it (#222)',
+      paletteOpen !== null &&
+        paletteOpen.focus === true &&
+        paletteOpen.rows > 0 &&
+        paletteOpen.lit === 0 &&
+        firstRow === 'engine:organ' &&
+        ranIt === true &&
+        paletteGone === true &&
+        keyMapOpen === 'Notes,Expression,The window' &&
+        keyMapGone === true,
+      `palette ${JSON.stringify(paletteOpen)}, first ${firstRow}, ran ${ranIt}, closed ${paletteGone}, key map ${keyMapOpen}, closed ${keyMapGone}`,
+    )
+
     phase = 'auto-boot: unread-error badge'
     const badgeBefore = Number(await app.eval(CODE_BADGE)) || 0
     // An error the eval's own reply can't carry: one in a routine, which sclang

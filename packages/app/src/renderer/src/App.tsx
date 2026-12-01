@@ -6,6 +6,7 @@ import { EngineRail } from './components/EngineRail.js'
 import { Header } from './components/Header.js'
 import { KeyboardStrip } from './components/KeyboardStrip.js'
 import { MixerView } from './components/mixer/MixerView.js'
+import { Overlays } from './components/Overlays.js'
 import { PerformStrip } from './components/PerformStrip.js'
 import { ScopeSlot } from './components/ScopeSlot.js'
 import { ScopeView } from './components/ScopeView.js'
@@ -134,12 +135,7 @@ export function App() {
         codeButton={codeButton}
         settings={settings}
         onToggleBoot={() => void toggleBoot()}
-        onPanic={() => {
-          // Typing's releaseSource first (Hold's kept notes, main's mono/legato key stack), then
-          // stopAll ends every voice. Hold stays on.
-          forgetHold()
-          void usyn.stopAll()
-        }}
+        onPanic={panic}
         onVolume={(db) => void usyn.setVolume(db)}
         onToggleCode={() => (codeOpen ? closeCode() : setCodeOpen(true))}
         onAutoBoot={(on) => void inputActions.setAutoBoot(on)}
@@ -186,11 +182,22 @@ export function App() {
       {/* The performance layer (#60): voice, scale, chord, arp, transpose, clock. */}
       <PerformStrip />
       <KeyboardStrip octave={typingOctave} onOctave={inputActions.setOctave} />
+      {/* The command palette and the key map (#222): over everything, on Cmd+K and Cmd+/. */}
+      <Overlays onPanic={panic} />
     </div>
   )
 }
 
 const setRailNarrow = (railNarrow: boolean) => inputActions.setUi({ railNarrow })
+
+/**
+ * Panic: typing's releaseSource first (Hold's kept notes, main's mono/legato key stack), then
+ * stopAll ends every voice. Hold stays on. The header's button and the palette's command.
+ */
+const panic = () => {
+  forgetHold()
+  void usyn.stopAll()
+}
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
