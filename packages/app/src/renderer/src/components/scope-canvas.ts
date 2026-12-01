@@ -130,6 +130,8 @@ export interface ScopeViewOptions {
 export interface ScopeView {
   /** Switch the first screen's mode (the slot's Spectrum / Scope switch). */
   setMode(mode: ScopeMode): void
+  /** Read the colours again (the view's engine changed) and draw. */
+  repaint(): void
   /** Hold the picture on the frame last drawn, or let it run again. */
   setFrozen(frozen: boolean): void
   dispose(): void
@@ -384,6 +386,10 @@ export function createScopeView(
       debug.mode = mode
       redraw()
     },
+    repaint() {
+      palette = readPalette(slot)
+      redraw()
+    },
     setFrozen(frozen) {
       if (frozen === debug.frozen) return
       held = frozen ? (drawn ?? deps.frames.getState()) : null
@@ -411,8 +417,9 @@ function readPalette(element: HTMLElement): Palette {
   const style = getComputedStyle(element)
   const token = (name: string, fallback: string) => style.getPropertyValue(name).trim() || fallback
   return {
-    line: token('--accent', '#5b9dff'),
-    fill: token('--accent-soft', 'rgb(91 157 255 / 0.16)'),
+    // An engine's own colour where the view shows one engine (#225), the accent otherwise.
+    line: token('--engine-color', '') || token('--accent', '#5b9dff'),
+    fill: token('--engine-soft', '') || token('--accent-soft', 'rgb(91 157 255 / 0.16)'),
     grid: token('--border-subtle', '#2a2c31'),
     label: token('--text-tertiary', '#8d919a'),
     font: `10px ${token('--font-ui', 'system-ui')}`,

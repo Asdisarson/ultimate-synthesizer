@@ -2214,6 +2214,51 @@ async function driveLiveSession(instance) {
       `start ${cutoffStart}, undo ready ${undoReady}, undone ${undone}, redo ready ${redoReady}, redone ${redone}, restored ${restored}`,
     )
 
+    phase = 'auto-boot: A/B and the group clipboard'
+    // #220: two settings to flip between, and one group's knobs copied and pasted back.
+    const AB = (slot) => `document.querySelector('.engine-ab-slot[data-slot="${slot}"]')`
+    const knobAt = (value) =>
+      waitFor(
+        app,
+        `Number(${PARAM('cutoff')}.querySelector('.knob').getAttribute('aria-valuenow')) === ${value}`,
+        CALL_TIMEOUT_MS,
+      )
+    const abStart = await cutoffValue()
+    await app.eval(`${AB('B')}.click()`)
+    const onB = await waitFor(app, `${AB('B')}.dataset.selected === 'true'`, CALL_TIMEOUT_MS)
+    await client.request('engine', {
+      op: 'setParams',
+      engine: 'subtractive',
+      params: { cutoff: 880 },
+    })
+    await knobAt(880)
+    await app.eval(`${AB('A')}.click()`)
+    const backOnA = await until(async () => (await cutoffValue()) === abStart, CALL_TIMEOUT_MS)
+    await knobAt(abStart)
+    await app.eval(`${AB('B')}.click()`)
+    const backOnB = await until(async () => (await cutoffValue()) === 880, CALL_TIMEOUT_MS)
+    await knobAt(880)
+    // Copy Tone as it is on B (cutoff 880), go to A, paste: A's Tone takes B's.
+    const TONE = (action) =>
+      `document.querySelector('.group[data-group="tone"] .group-clip[data-action="${action}"]')`
+    await app.eval(`${TONE('copy')}.click()`)
+    await app.eval(`${AB('A')}.click()`)
+    await until(async () => (await cutoffValue()) === abStart, CALL_TIMEOUT_MS)
+    await knobAt(abStart)
+    const pasteReady = await waitFor(app, `${TONE('paste')}?.disabled === false`, CALL_TIMEOUT_MS)
+    await app.eval(`${TONE('paste')}.click()`)
+    const pasted = await until(async () => (await cutoffValue()) === 880, CALL_TIMEOUT_MS)
+    await client.request('engine', { op: 'presets', action: 'init', engine: 'subtractive' })
+    driveCheck(
+      'auto-boot: A and B keep two settings to flip between, exact both ways; a copied Tone group pastes into the other setting (#220)',
+      onB === true &&
+        backOnA === true &&
+        backOnB === true &&
+        pasteReady === true &&
+        pasted === true,
+      `start ${abStart}, on B ${onB}, back on A ${backOnA}, back on B ${backOnB}, paste ready ${pasteReady}, pasted ${pasted}`,
+    )
+
     phase = 'auto-boot: unread-error badge'
     const badgeBefore = Number(await app.eval(CODE_BADGE)) || 0
     // An error the eval's own reply can't carry: one in a routine, which sclang

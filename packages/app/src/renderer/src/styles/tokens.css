@@ -33,6 +33,16 @@
   --accent-line: rgb(91 157 255 / 0.45);
   --accent-ink: #0c1626; /* text on an accent fill */
 
+  /*
+   * A colour for each engine (#225): its glyph on the rail and in the mixer,
+   * and its trace on the scope. Decoration only: the active engine is still
+   * the filled row with the marker, a state never rests on a hue. Eleven hues
+   * of about the accent's lightness, 6:1 or better on surface-1; the first is
+   * the accent itself. Anywhere without an engine it is the accent.
+   */
+  --engine-color: var(--accent);
+  --engine-soft: var(--accent-soft);
+
   /* Status. */
   --ok: #46c281;
   --ok-soft: rgb(70 194 129 / 0.14);
@@ -115,4 +125,60 @@
   --text: var(--text-primary);
   --muted: var(--text-tertiary);
   --mono: var(--font-mono);
+}
+
+/* The engines' own colours (#225): set wherever an element says which engine it shows. */
+[data-engine="subtractive"] {
+  --engine-color: #5b9dff;
+  --engine-soft: rgb(91 157 255 / 0.16);
+}
+
+[data-engine="fm"] {
+  --engine-color: #f2a65a;
+  --engine-soft: rgb(242 166 90 / 0.16);
+}
+
+[data-engine="wavetable"] {
+  --engine-color: #56c7a8;
+  --engine-soft: rgb(86 199 168 / 0.16);
+}
+
+[data-engine="additive"] {
+  --engine-color: #c792ea;
+  --engine-soft: rgb(199 146 234 / 0.16);
+}
+
+[data-engine="sampler"] {
+  --engine-color: #f07f86;
+  --engine-soft: rgb(240 127 134 / 0.16);
+}
+
+[data-engine="granular"] {
+  --engine-color: #a8c66c;
+  --engine-soft: rgb(168 198 108 / 0.16);
+}
+
+[data-engine="physical"] {
+  --engine-color: #e6c860;
+  --engine-soft: rgb(230 200 96 / 0.16);
+}
+
+[data-engine="vowel"] {
+  --engine-color: #ff8fc7;
+  --engine-soft: rgb(255 143 199 / 0.16);
+}
+
+[data-engine="drum"] {
+  --engine-color: #e0906e;
+  --engine-soft: rgb(224 144 110 / 0.16);
+}
+
+[data-engine="organ"] {
+  --engine-color: #7fd1e8;
+  --engine-soft: rgb(127 209 232 / 0.16);
+}
+
+[data-engine="fm4"] {
+  --engine-color: #b0a4ff;
+  --engine-soft: rgb(176 164 255 / 0.16);
 }

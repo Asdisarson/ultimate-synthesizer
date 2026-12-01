@@ -110,11 +110,19 @@ export const ScopeView = memo(function ScopeView() {
   // Main's tap follows the pick while the view is up, and goes back to the output with it.
   useEffect(() => {
     sendSource(source)
+    // The trace takes the engine's colour (#225), read once its attribute is on the page.
+    view.current?.repaint()
   }, [source])
   useEffect(() => () => sendSource('output'), [])
 
   return (
-    <div className="scope-view" ref={root} data-shown="false" data-live="false">
+    <div
+      className="scope-view"
+      ref={root}
+      data-shown="false"
+      data-live="false"
+      data-engine={source === 'output' ? undefined : source}
+    >
       <section className="module scope-view-module" aria-label="Scope">
         <header className="scope-head">
           <label className="scope-source">

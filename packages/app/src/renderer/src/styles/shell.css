@@ -632,6 +632,19 @@
   color: var(--accent);
 }
 
+/* An engine's glyph wears its colour (#225), softened until it is the one selected; its marker too. */
+.rail-item .icon {
+  color: color-mix(in srgb, var(--engine-color) 62%, var(--text-tertiary));
+}
+
+.rail-item[aria-current="true"] .icon {
+  color: var(--engine-color);
+}
+
+.rail-item[aria-current="true"]::before {
+  background: var(--engine-color);
+}
+
 /* The active marker sits on the rail's left edge. */
 :is(.rail-item, .rail-mixer, .rail-scope)[aria-current="true"]::before {
   content: "";
@@ -685,7 +698,8 @@
   display: block;
   width: 100%;
   height: 100%;
-  background: var(--accent);
+  /* The engine's own colour (#225): the row carries `data-engine`. */
+  background: var(--engine-color);
   transform-origin: left;
 }
 

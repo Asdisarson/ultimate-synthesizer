@@ -87,6 +87,7 @@ export function EngineRail({
               <button
                 type="button"
                 className="rail-item"
+                data-engine={engine.id}
                 aria-current={isActive ? 'true' : undefined}
                 title={narrow ? engine.label : undefined}
                 onClick={() => onSelect(engine.id)}

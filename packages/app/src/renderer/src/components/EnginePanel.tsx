@@ -45,6 +45,7 @@ import { selectRollLocks } from '../state/input.js'
 import { engineParamsSelector, selectMod, selectModulation } from '../state/instrument.js'
 import { useRenderCount } from '../use-render-count.js'
 import { usyn } from '../usyn-client.js'
+import { AbToggle, GroupClipboard } from './CompareControls.js'
 import { DrumDecays, Fm4Diagram } from './EnginePictures.js'
 import { type EnvelopeEdit, EnvelopeView } from './EnvelopeView.js'
 import { ENGINE_DESCRIPTIONS, macroReach } from './engine-copy.js'
@@ -236,6 +237,7 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
   return (
     <section
       className="engine-panel"
+      data-engine={engine.id}
       aria-labelledby="engine-title"
       data-sample={layout.hasSample}
       style={
@@ -252,6 +254,7 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
           <div className="engine-title-row">
             <h2 id="engine-title">{engine.label}</h2>
             {!isSurface() && <UndoButtons engine={engine.id} />}
+            {!isSurface() && <AbToggle engine={engine.id} values={values} />}
           </div>
           <p title={ENGINE_DESCRIPTIONS[engine.id]}>{ENGINE_DESCRIPTIONS[engine.id]}</p>
         </div>
@@ -306,6 +309,15 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
                     />
                   )
                 }
+                {!isSurface() && (
+                  <GroupClipboard
+                    engine={engine}
+                    group={group.id}
+                    label={group.label}
+                    ids={group.params.map((param) => param.id)}
+                    values={values}
+                  />
+                )}
               </div>
               <div className="group-body">
                 {group.envelopeCells > 0 && (
