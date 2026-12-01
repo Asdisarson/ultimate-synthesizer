@@ -14,6 +14,8 @@ import {
   insertParamSpecs,
   isBusChain,
   isPick,
+  LFO_COUNT,
+  MACRO_COUNT,
   type MixState,
   type ModSource,
   type ModTarget,
@@ -128,6 +130,21 @@ export function targetChoices(mix: MixState): readonly TargetChoice[] {
   }
   return choices
 }
+
+/** Every source a target can take, in the order the knob's menu offers them: the LFOs, the follower, the macros. */
+export const MOD_SOURCES: readonly ModSource[] = [
+  ...Array.from({ length: LFO_COUNT }, (_, index): ModSource => ({ kind: 'lfo', index })),
+  { kind: 'follower' },
+  ...Array.from({ length: MACRO_COUNT }, (_, index): ModSource => ({ kind: 'macro', index })),
+]
+
+/** The same source: the kind, and the index where the kind has one. */
+export function sameSource(a: ModSource, b: ModSource): boolean {
+  return sourceShort(a) === sourceShort(b)
+}
+
+/** The depth a source picked on a knob starts at: a quarter of the knob's travel. */
+export const KNOB_ASSIGN_DEPTH = 0.25
 
 /** The assignment onto `target`, if any (one per target). */
 export function assignmentOn(mod: ModulationState, target: ModTarget): Assignment | undefined {

@@ -18,6 +18,7 @@ import {
   looksAlike,
   normalizePresetName,
   type PresetStatus,
+  presetParams,
   sameName,
   sameParams,
 } from '@usyn/sc-core/engines'
@@ -56,6 +57,21 @@ export function isPresetDirty(
 ): boolean {
   if (status?.name) return status.dirty
   return params !== undefined && !sameParams(engine, params, defaultParams(engine))
+}
+
+/**
+ * The values the loaded preset holds, where the window knows them: the
+ * engine's defaults on Init, a factory preset's from the catalog. Null on a
+ * user preset (its values are main's), so nothing is marked against it.
+ */
+export function presetBaseline(
+  engine: EngineDef,
+  status: PresetStatus | undefined,
+): Readonly<Record<string, number>> | null {
+  if (!status?.name) return defaultParams(engine)
+  if (!status.factory) return null
+  const preset = engine.presets.find((candidate) => candidate.name === status.name)
+  return preset ? presetParams(engine, preset) : null
 }
 
 /**

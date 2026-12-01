@@ -91,7 +91,7 @@ describe('MacroBank', () => {
     expect(menu()).not.toBeNull()
     expect(
       [...host.querySelectorAll('.knob-menu [role="menuitem"]')].map((b) => b.textContent),
-    ).toEqual(['Learn MIDI'])
+    ).toEqual(['Type a value…', 'Copy value', 'Learn MIDI'])
     expect(document.activeElement).toBe(document.body)
   })
 

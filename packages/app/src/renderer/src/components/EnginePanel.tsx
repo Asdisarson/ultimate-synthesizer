@@ -16,22 +16,30 @@ import {
   defaultParams,
   type EngineCommandInput,
   type EngineDef,
+  type ModSource,
   type ParamDef,
   type RollLocks,
 } from '@usyn/sc-core/engines'
 import { type CSSProperties, memo, useMemo, useState } from 'react'
 import { knobLearn, paramTarget } from '../lib/midi-learn-view.js'
-import { assignmentOn, modRing } from '../lib/mixer-view.js'
+import { assignmentOn, KNOB_ASSIGN_DEPTH, modRing } from '../lib/mixer-view.js'
 import { panelLayout } from '../lib/panel-layout.js'
 import {
   choosePreset,
   deletePreset,
   type PresetChoiceDeps,
+  presetBaseline,
   savePreset,
 } from '../lib/preset-choice.js'
 import { isRollLocked, roll, toggleRollLock } from '../lib/roll.js'
 import { isSurface } from '../lib/surface-mode.js'
-import { inputActions, paramEditor, useInput, useInstrument } from '../state/app-stores.js'
+import {
+  inputActions,
+  mixActions,
+  paramEditor,
+  useInput,
+  useInstrument,
+} from '../state/app-stores.js'
 import { selectRollLocks } from '../state/input.js'
 import { engineParamsSelector, selectMod, selectModulation } from '../state/instrument.js'
 import { useRenderCount } from '../use-render-count.js'
@@ -189,6 +197,19 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
     }
     return assignment ? modRing(param, paramValue(param), assignment, modulation) : undefined
   }
+  // A continuous knob as a modulation target (#215): the source on it, and its menu's picks.
+  const modulationFor = (param: ParamDef) => {
+    if (param.kind !== 'continuous') return undefined
+    const target = { kind: 'param', engine: engine.id, param: param.id } as const
+    return {
+      source: assignmentOn(modulation, target)?.source ?? null,
+      assign: (source: ModSource) =>
+        mixActions.mod({ assign: [{ source, target, depth: KNOB_ASSIGN_DEPTH }] }),
+      remove: () => mixActions.mod({ unassign: [target] }),
+    }
+  }
+  // What the loaded preset holds, where the window knows it: a knob off it wears a dot (#213).
+  const baseline = useMemo(() => presetBaseline(engine, presetStatus), [engine, presetStatus])
   // Stable for the panel's life: one set of menu actions per param.
   const learnActions = useMemo(() => {
     const actions = new Map<string, KnobMenuActions>()
@@ -296,6 +317,8 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
                     mod={modFor(param)}
                     learn={knobLearn(midiLearn, paramTarget(engine.id, param.id))}
                     learnActions={learnActions.get(param.id)}
+                    presetValue={baseline?.[param.id]}
+                    modulation={modulationFor(param)}
                   />
                 ))}
               </div>

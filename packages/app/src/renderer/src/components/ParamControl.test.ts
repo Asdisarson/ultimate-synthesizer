@@ -120,7 +120,7 @@ describe('ParamControl: MIDI learn (#93)', () => {
     render(cutoff, { learnActions: spies })
     const event = rightClick()
     expect(event.defaultPrevented).toBe(true) // no native menu
-    expect(items()).toEqual(['Learn MIDI'])
+    expect(items()).toEqual(['Type a value…', 'Copy value', 'Learn MIDI'])
     expect(document.activeElement).toBe(document.body)
     act(() => {
       ;(host.querySelector('[data-action="learn"]') as HTMLButtonElement).click()
@@ -136,7 +136,12 @@ describe('ParamControl: MIDI learn (#93)', () => {
     expect(paramEl().dataset.midi).toBe('CC 74 · ch 1')
     expect(paramEl().title).toContain('CC 74 · ch 1 moves it')
     rightClick()
-    expect(items()).toEqual(['Learn another', 'Unlearn CC 74 · ch 1'])
+    expect(items()).toEqual([
+      'Type a value…',
+      'Copy value',
+      'Learn another',
+      'Unlearn CC 74 · ch 1',
+    ])
     act(() => {
       ;(host.querySelector('[data-action="unlearn"]') as HTMLButtonElement).click()
     })
@@ -149,7 +154,7 @@ describe('ParamControl: MIDI learn (#93)', () => {
     render(cutoff, { learn: { mapped: null, learning: true }, learnActions: spies })
     expect(paramEl().dataset.learning).toBe('true')
     rightClick()
-    expect(items()).toEqual(['Waiting for a controller… Cancel'])
+    expect(items()).toEqual(['Type a value…', 'Copy value', 'Waiting for a controller… Cancel'])
     act(() => {
       ;(host.querySelector('[data-action="cancel"]') as HTMLButtonElement).click()
     })
@@ -189,5 +194,112 @@ describe('ParamControl: MIDI learn (#93)', () => {
     const event = rightClick()
     expect(event.defaultPrevented).toBe(false)
     expect(menu()).toBeNull()
+  })
+})
+
+describe('ParamControl: the knob’s own extras (#213, #215)', () => {
+  function renderWith(props: Record<string, unknown>) {
+    act(() => {
+      root.render(
+        createElement(ParamControl, {
+          param: cutoff,
+          value: cutoff.default,
+          onChange: () => {},
+          onRelease: () => {},
+          learnActions: actions(),
+          ...props,
+        } as never),
+      )
+    })
+  }
+  const click = (element: Element | null) =>
+    act(() => {
+      element?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+  const key = (element: Element, name: string) =>
+    act(() => {
+      element.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true }))
+    })
+
+  it('a click on the value opens a field; Enter sets the typed value as a one-off, Escape leaves it', () => {
+    const onChange = vi.fn<(value: number, held: boolean) => void>()
+    renderWith({ onChange })
+    click(host.querySelector('.param-value'))
+    const input = host.querySelector('.param-input') as HTMLInputElement
+    expect(input).not.toBeNull()
+    expect(host.querySelector('.param-value')).toBeNull()
+    input.value = '1k'
+    key(input, 'Enter')
+    expect(onChange).toHaveBeenCalledWith(1000, false)
+    expect(host.querySelector('.param-input')).toBeNull()
+
+    click(host.querySelector('.param-value'))
+    const again = host.querySelector('.param-input') as HTMLInputElement
+    again.value = '5k'
+    key(again, 'Escape')
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(host.querySelector('.param-input')).toBeNull()
+  })
+
+  it('text that is no value changes nothing', () => {
+    const onChange = vi.fn()
+    renderWith({ onChange })
+    click(host.querySelector('.param-value'))
+    const input = host.querySelector('.param-input') as HTMLInputElement
+    input.value = 'bright'
+    key(input, 'Enter')
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('a knob off the preset’s value wears a dot that takes it back; on it, none', () => {
+    const onChange = vi.fn<(value: number, held: boolean) => void>()
+    renderWith({ onChange, value: 500, presetValue: cutoff.default })
+    expect(paramEl().dataset.changed).toBe('true')
+    click(host.querySelector('.param-changed'))
+    expect(onChange).toHaveBeenCalledWith(cutoff.default, false)
+    rightClick()
+    expect(items()).toContain('Back to the preset’s value')
+    expect(items()).toContain('Reset to default')
+
+    renderWith({ onChange, value: cutoff.default, presetValue: cutoff.default })
+    expect(paramEl().dataset.changed).toBeUndefined()
+    expect(host.querySelector('.param-changed')).toBeNull()
+  })
+
+  it('the menu offers every source; a pick assigns it, the one on the knob is marked and a pick removes it', () => {
+    const assign = vi.fn()
+    const remove = vi.fn()
+    renderWith({ modulation: { source: null, assign, remove } })
+    rightClick()
+    const chips = () => [...host.querySelectorAll('.knob-menu-chip')] as HTMLElement[]
+    expect(chips().map((chip) => chip.textContent)).toEqual([
+      'L1',
+      'L2',
+      'L3',
+      'L4',
+      'Fol',
+      'M1',
+      'M2',
+      'M3',
+      'M4',
+      'M5',
+      'M6',
+      'M7',
+      'M8',
+    ])
+    click(chips()[1] as HTMLElement)
+    expect(assign).toHaveBeenCalledWith({ kind: 'lfo', index: 1 })
+    expect(menu()).toBeNull()
+
+    renderWith({ modulation: { source: { kind: 'lfo', index: 1 }, assign, remove } })
+    rightClick()
+    expect(
+      chips()
+        .filter((chip) => chip.dataset.on === 'true')
+        .map((c) => c.textContent),
+    ).toEqual(['L2'])
+    click(chips()[1] as HTMLElement)
+    expect(remove).toHaveBeenCalledTimes(1)
+    expect(assign).toHaveBeenCalledTimes(1)
   })
 })

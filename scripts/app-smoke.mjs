@@ -1947,12 +1947,88 @@ async function driveLiveSession(instance) {
     })
     const unringed = await waitFor(app, `${PW_RING} === null`, CALL_TIMEOUT_MS)
     driveCheck(
-      "auto-boot: an LFO assigned to Cutoff rings the engine panel's Cutoff knob and no other; unassigned, the ring goes (#214)",
+      "auto-boot: an LFO assigned to Pulse Width rings the engine panel's Pulse Width knob and no other; unassigned, the ring goes (#214)",
       ringBefore === false &&
         ringed === true &&
         otherRings === ringsBefore + 1 &&
         unringed === true,
       `before ${ringBefore}, assign ${JSON.stringify(assigned?.error ?? 'ok')}, ringed ${ringed}, rings ${ringsBefore} → ${otherRings}, unringed ${unringed}`,
+    )
+
+    phase = 'auto-boot: knob extras'
+    // #213, #215: a typed value, the changed dot and its way back, a source picked on the knob.
+    const PARAM = (id) => `document.querySelector('.engine-panel [data-param="${id}"]')`
+    const cutoffNow = () =>
+      app.eval(`Number(${PARAM('cutoff')}.querySelector('.knob').getAttribute('aria-valuenow'))`)
+    const cutoffBefore = await cutoffNow()
+    await app.eval(`${PARAM('cutoff')}.querySelector('.param-value').click()`)
+    const field = await waitFor(
+      app,
+      `${PARAM('cutoff')}.querySelector('.param-input') !== null`,
+      CALL_TIMEOUT_MS,
+    )
+    await app.eval(`(() => {
+      const input = ${PARAM('cutoff')}.querySelector('.param-input')
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+      set.call(input, '1k')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })()`)
+    const typed = await waitFor(
+      app,
+      `Number(${PARAM('cutoff')}.querySelector('.knob').getAttribute('aria-valuenow')) === 1000 && ${PARAM('cutoff')}.querySelector('.param-input') === null && ${PARAM('cutoff')}.dataset.changed === 'true' && ${PARAM('cutoff')}.querySelector('.param-changed') !== null`,
+      CALL_TIMEOUT_MS,
+    )
+    await app.eval(`${PARAM('cutoff')}.querySelector('.param-changed').click()`)
+    const backToPreset = await waitFor(
+      app,
+      `Number(${PARAM('cutoff')}.querySelector('.knob').getAttribute('aria-valuenow')) === ${cutoffBefore} && ${PARAM('cutoff')}.dataset.changed === undefined`,
+      CALL_TIMEOUT_MS,
+    )
+    driveCheck(
+      'auto-boot: a click on Cutoff\'s value opens a field, "1k" + Enter sets 1000 Hz and marks the knob changed; a click on the dot takes it back to the preset\'s value (#213)',
+      field === true && typed === true && backToPreset === true,
+      `before ${cutoffBefore}, field ${field}, typed ${typed} (now ${await cutoffNow()}), back ${backToPreset}`,
+    )
+
+    const openMenu = (id) =>
+      app.eval(`(() => {
+        ${PARAM(id)}.querySelector('.knob').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+        return true
+      })()`)
+    const PW_RING2 = `${PARAM('pw')}.querySelector('.knob-mod-reach')`
+    await openMenu('pw')
+    const menuItems = await waitFor(
+      app,
+      `(() => {
+        const menu = ${PARAM('pw')}.querySelector('.knob-menu')
+        return menu ? { actions: [...menu.querySelectorAll('[data-action]')].map((el) => el.dataset.action), chips: menu.querySelectorAll('.knob-menu-chip').length } : null
+      })()`,
+      CALL_TIMEOUT_MS,
+    )
+    await app.eval(`${PARAM('pw')}.querySelector('.knob-menu-chip[data-source="L2"]').click()`)
+    const sourced = await waitFor(
+      app,
+      `${PW_RING2} !== null && ${PARAM('pw')}.querySelector('.knob-menu') === null`,
+      CALL_TIMEOUT_MS,
+    )
+    await openMenu('pw')
+    const chipOn = await waitFor(
+      app,
+      `${PARAM('pw')}.querySelector('.knob-menu-chip[data-source="L2"]')?.dataset.on === 'true'`,
+      CALL_TIMEOUT_MS,
+    )
+    await app.eval(`${PARAM('pw')}.querySelector('.knob-menu-chip[data-source="L2"]').click()`)
+    const unsourced = await waitFor(app, `${PW_RING2} === null`, CALL_TIMEOUT_MS)
+    driveCheck(
+      "auto-boot: a knob's menu offers its value items and the thirteen modulation sources; LFO 2 picked on Pulse Width rings the knob, picked again it is removed (#213, #215)",
+      menuItems !== null &&
+        menuItems.chips === 13 &&
+        ['type', 'copy', 'learn'].every((action) => menuItems.actions.includes(action)) &&
+        sourced === true &&
+        chipOn === true &&
+        unsourced === true,
+      `menu ${JSON.stringify(menuItems)}, sourced ${sourced}, chip on ${chipOn}, removed ${unsourced}`,
     )
 
     phase = 'auto-boot: unread-error badge'

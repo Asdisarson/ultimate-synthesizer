@@ -417,6 +417,104 @@
   color: var(--danger);
 }
 
+/* The menu's modulation sources (#215): a heading, then the thirteen as chips in rows. */
+.knob-menu-sources {
+  margin: 4px 0;
+  padding: 4px 8px 6px;
+  border-block: 1px solid var(--border-subtle);
+}
+
+.knob-menu-heading {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.knob-menu-chips {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 3px;
+}
+
+.knob-menu-chip {
+  padding: 2px 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-inset);
+  color: var(--text-secondary);
+  font: var(--text-xs) / 16px var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  appearance: none;
+}
+
+.knob-menu-chip:hover {
+  background: var(--surface-3);
+  color: var(--text-primary);
+}
+
+/* The source on the knob now: the fill and an underline, never the colour alone. */
+.knob-menu-chip[data-on="true"] {
+  background: var(--surface-4);
+  color: var(--text-primary);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+/* A typed value (#213): the value text is the way in, and the field takes its place. */
+.param-value[data-typeable="true"] {
+  cursor: text;
+}
+
+.param-input {
+  width: calc(100% - 4px);
+  max-width: 84px;
+  height: 17px;
+  margin-top: 1px;
+  padding: 0 2px;
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+  background: var(--surface-inset);
+  color: var(--text-primary);
+  font: var(--weight-medium) var(--text-md) / 15px var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+/* The value reads larger while its knob is turned. */
+.param:has(.knob:active) .param-value {
+  overflow: visible;
+  transform: scale(1.18);
+}
+
+/* Off the loaded preset's value (#213): a dot at the knob's corner, and the way back. */
+.param-changed {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  appearance: none;
+}
+
+.param-changed::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border: 1px solid var(--surface-1);
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.param-changed:hover::after {
+  background: var(--text-primary);
+}
+
 /* ---------- Envelope view ---------- */
 
 .envelope-view {
