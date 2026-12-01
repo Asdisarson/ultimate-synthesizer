@@ -2120,6 +2120,68 @@ async function driveLiveSession(instance) {
       `chord ${chord}, key title ${JSON.stringify(keyTitle)}, cleared ${chordGone}, wheel ${wheeled}, back ${wheelBack}, strip ${stripRow}`,
     )
 
+    phase = 'auto-boot: preset browser'
+    // #218: the list beside the select: search, a star, a pick that loads and is remembered.
+    const firstFactory = await app.eval(
+      `document.querySelector('.preset-select optgroup[label="Factory"] option')?.textContent`,
+    )
+    await app.eval(`document.querySelector('.preset-browse').click()`)
+    const browserOpen = await waitFor(
+      app,
+      `(() => {
+        const box = document.querySelector('.preset-browser')
+        return box ? { sections: [...box.querySelectorAll('section')].map((s) => s.dataset.section), focus: document.activeElement === box.querySelector('.preset-search') } : null
+      })()`,
+      CALL_TIMEOUT_MS,
+    )
+    await app.eval(`(() => {
+      const input = document.querySelector('.preset-search')
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(firstFactory)}.slice(0, 4).toUpperCase())
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })()`)
+    const narrowed = await waitFor(
+      app,
+      `(() => {
+        const names = [...document.querySelectorAll('.preset-browser .preset-pick')].map((el) => el.dataset.name)
+        return names.length > 0 && names.includes(${JSON.stringify(firstFactory)}) ? names.length : null
+      })()`,
+      CALL_TIMEOUT_MS,
+    )
+    await app.eval(`document.querySelector('.preset-browser .preset-star').click()`)
+    const starred = await waitFor(
+      app,
+      `document.querySelector('.preset-browser section[data-section="favourites"]') !== null`,
+      CALL_TIMEOUT_MS,
+    )
+    await app.eval(
+      `document.querySelector('.preset-browser .preset-pick[data-name=${JSON.stringify(firstFactory)}]').click()`,
+    )
+    const loaded = await waitFor(
+      app,
+      `document.querySelector('.preset-browser') === null && document.querySelector('.preset-select select').selectedOptions[0]?.textContent === ${JSON.stringify(firstFactory)}`,
+      CALL_TIMEOUT_MS,
+    )
+    const remembered = await until(async () => {
+      const ui = (await app.eval(`window.usyn.invoke('sc:getSettings')`))?.ui
+      return (
+        ui?.recents?.[0]?.name === firstFactory &&
+        ui.recents[0].engine === 'subtractive' &&
+        ui.favourites?.subtractive?.includes(firstFactory)
+      )
+    }, CALL_TIMEOUT_MS)
+    await client.request('engine', { op: 'presets', action: 'init', engine: 'subtractive' })
+    driveCheck(
+      'auto-boot: the preset browser opens on its search field, narrows by what is typed, stars a preset into Favourites, loads a pick and remembers it as recent (#218)',
+      browserOpen !== null &&
+        browserOpen.focus === true &&
+        browserOpen.sections.includes('factory') &&
+        narrowed !== null &&
+        starred === true &&
+        loaded === true &&
+        remembered === true,
+      `first ${firstFactory}, open ${JSON.stringify(browserOpen)}, narrowed to ${narrowed}, starred ${starred}, loaded ${loaded}, remembered ${remembered}`,
+    )
+
     phase = 'auto-boot: unread-error badge'
     const badgeBefore = Number(await app.eval(CODE_BADGE)) || 0
     // An error the eval's own reply can't carry: one in a routine, which sclang

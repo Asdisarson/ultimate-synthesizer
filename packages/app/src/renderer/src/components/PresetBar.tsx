@@ -25,8 +25,14 @@
  * drawer's Esc. Once the field closes, focus falls back to the page, and
  * typing plays again.
  */
-import { type EngineDef, MAX_PRESET_NAME, type PresetStatus } from '@usyn/sc-core/engines'
+import {
+  type EngineDef,
+  type EngineId,
+  MAX_PRESET_NAME,
+  type PresetStatus,
+} from '@usyn/sc-core/engines'
 import { type FormEvent, type KeyboardEvent, useLayoutEffect, useRef, useState } from 'react'
+import { withRecent } from '../../../shared/ui-prefs.js'
 import {
   checkPresetName,
   commandError,
@@ -40,12 +46,17 @@ import {
   takePick,
 } from '../lib/preset-choice.js'
 import { isSurface } from '../lib/surface-mode.js'
-import { ChevronIcon } from './icons.js'
+import { inputActions, inputStore } from '../state/app-stores.js'
+import { selectUi } from '../state/input.js'
+import { ChevronIcon, ListIcon } from './icons.js'
+import { PresetBrowser } from './PresetBrowser.js'
 import { useDismissLayer } from './use-dismiss-layer.js'
 
 export interface PresetActions {
   /** Load `name`, or Init (null). */
   readonly pick: (name: string | null) => Promise<unknown>
+  /** Load `name` on another engine, selecting it first: a recent picked in the browser (#218). */
+  readonly pickOn?: (engine: EngineId, name: string) => Promise<unknown>
   readonly save: (name: string) => Promise<unknown>
   readonly remove: (name: string) => Promise<unknown>
 }
@@ -81,6 +92,9 @@ export function PresetBar({
   const confirming = mode.kind === 'replace' || mode.kind === 'delete'
   useDismissLayer(confirming, () => setMode(IDLE))
   const [busy, setBusy] = useState(false)
+  // The browser (#218): a list to search beside the select, the Mac's.
+  const [browsing, setBrowsing] = useState(false)
+  const browseButtonBlur = () => (document.activeElement as HTMLElement | null)?.blur?.()
   /** Main refused the last action: why, until the next one. */
   const [failure, setFailure] = useState<string | null>(null)
 
@@ -105,6 +119,17 @@ export function PresetBar({
       )
       .finally(() => setBusy(false))
   }
+
+  // The recents as they are when the load lands, not as they were when it was asked for.
+  const recentsNow = () => selectUi(inputStore.getState()).recents
+  // A preset that loaded joins the recents (#218); Init and a refused load don't.
+  const picked = (on: EngineId, name: string | null, loading: Promise<unknown>) =>
+    loading.then((result) => {
+      if (name !== null && !surface) {
+        inputActions.setUi({ recents: withRecent(recentsNow(), { engine: on, name }) })
+      }
+      return result
+    })
 
   const openNaming = () => setMode({ kind: 'naming', draft: '', problem: null })
 
@@ -134,7 +159,7 @@ export function PresetBar({
           // Lets go of focus too: the keys typed next play, not pick (see takePick).
           onChange={(event) => {
             const name = takePick(event.currentTarget)
-            run(() => actions.pick(name))
+            run(() => picked(engine.id, name, actions.pick(name)))
           }}
         >
           <option value={INIT_OPTION}>Init</option>
@@ -161,6 +186,42 @@ export function PresetBar({
         </select>
         <ChevronIcon />
       </label>
+      {!surface && (
+        <div className="popover-anchor">
+          <button
+            type="button"
+            className="button button-icon preset-browse"
+            aria-label="Browse presets"
+            aria-expanded={browsing}
+            title="Browse: search, favourites and the presets you loaded last"
+            disabled={busy}
+            onClick={() => setBrowsing((open) => !open)}
+          >
+            <ListIcon />
+          </button>
+          {browsing && (
+            <PresetBrowser
+              engine={engine}
+              current={shown}
+              userNames={userNames}
+              onPick={(pickedEngine, name) => {
+                setBrowsing(false)
+                browseButtonBlur()
+                run(() =>
+                  picked(
+                    pickedEngine,
+                    name,
+                    pickedEngine === engine.id
+                      ? actions.pick(name)
+                      : (actions.pickOn?.(pickedEngine, name) ?? Promise.resolve()),
+                  ),
+                )
+              }}
+              onClose={() => setBrowsing(false)}
+            />
+          )}
+        </div>
+      )}
       <span
         className="preset-dirty"
         data-dirty={dirty}

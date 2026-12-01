@@ -152,6 +152,16 @@ export function ScopeIcon() {
   )
 }
 
+/** Three lines with their bullets: a list to browse. */
+export function ListIcon() {
+  return (
+    <Icon size={16}>
+      <path d="M7 5.5 H16 M7 10 H16 M7 14.5 H16" />
+      <path d="M3.5 5.5 H4 M3.5 10 H4 M3.5 14.5 H4" />
+    </Icon>
+  )
+}
+
 export function CloseIcon() {
   return (
     <Icon size={16}>

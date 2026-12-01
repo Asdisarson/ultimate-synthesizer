@@ -16,6 +16,7 @@ import {
   defaultParams,
   type EngineCommandInput,
   type EngineDef,
+  getEngine,
   type ModSource,
   type ParamDef,
   type RollLocks,
@@ -132,6 +133,11 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
     const deps: PresetChoiceDeps = { editor: paramEditor, send: (cmd) => usyn.engine(cmd) }
     return {
       pick: (name) => choosePreset(engine, name, deps),
+      // Another engine's preset: select it, then load on it (the panel follows the selection).
+      pickOn: async (other, name) => {
+        await usyn.engine({ op: 'select', engine: other })
+        return choosePreset(getEngine(other), name, deps)
+      },
       save: (name) => savePreset(engine, name, deps),
       remove: (name) => deletePreset(engine, name, deps),
     }
