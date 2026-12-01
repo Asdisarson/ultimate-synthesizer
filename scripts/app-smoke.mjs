@@ -2332,17 +2332,21 @@ async function driveLiveSession(instance) {
     phase = 'auto-boot: tooltips, status line, tour'
     // #223: a knob explains itself, the status line follows the pointer, the tour walks five stops.
     const helpTitle = await app.eval(`${PARAM('cutoff')}.getAttribute('title')`)
-    await app.eval(
-      `${PARAM('cutoff')}.querySelector('.knob').dispatchEvent(new PointerEvent('pointerover', { bubbles: true }))`,
-    )
+    // A real pointer over the knob: a synthetic event races the one Chromium sends for the
+    // real pointer, wherever the last real click left it.
+    const overKnob = await app.eval(`(() => {
+      const box = ${PARAM('cutoff')}.querySelector('.knob').getBoundingClientRect()
+      return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) }
+    })()`)
+    await app.mouse({ type: 'mouseMoved', x: overKnob.x - 3, y: overKnob.y })
+    await app.mouse({ type: 'mouseMoved', ...overKnob })
     const statusLine = await waitFor(
       app,
       `document.querySelector('.engine-heading p.engine-status')?.textContent ?? null`,
       CALL_TIMEOUT_MS,
     )
-    await app.eval(
-      `document.querySelector('.engine-panel').dispatchEvent(new PointerEvent('pointerleave', { bubbles: false }))`,
-    )
+    // And off the panel again, onto the header's wordmark.
+    await app.mouse({ type: 'mouseMoved', x: 120, y: 20 })
     const dotBefore = await app.eval(`document.querySelector('.settings-dot') !== null`)
     await app.eval(`document.querySelector('button[aria-label="Settings"]').click()`)
     await waitFor(app, `document.querySelector('[data-action="tour"]') !== null`, CALL_TIMEOUT_MS)
@@ -2388,7 +2392,24 @@ async function driveLiveSession(instance) {
     await app.eval(
       `document.querySelector('.preset-browser section[data-section="factory"] .preset-tag').click()`,
     )
-    await waitFor(app, `document.querySelector('.preset-tag-field') !== null`, CALL_TIMEOUT_MS)
+    const tagField = await waitFor(
+      app,
+      `document.querySelector('.preset-tag-field') !== null`,
+      CALL_TIMEOUT_MS,
+    )
+    if (tagField !== true) {
+      throw new Error(
+        `the tag field did not open: ${JSON.stringify(
+          await app.eval(`({
+            browser: document.querySelector('.preset-browser') !== null,
+            sections: [...document.querySelectorAll('.preset-browser section')].map((s) => s.dataset.section),
+            tagButtons: document.querySelectorAll('.preset-browser .preset-tag').length,
+            active: document.activeElement?.className ?? null,
+            focused: document.hasFocus(),
+          })`),
+        )}`,
+      )
+    }
     await app.eval(`(() => {
       const input = document.querySelector('.preset-tag-field')
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'Smoke Tag, keeper')
