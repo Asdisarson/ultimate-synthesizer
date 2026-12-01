@@ -33,9 +33,8 @@ export const ScopeSlot = memo(function ScopeSlot() {
     if (!slot.current || !canvas.current) return
     const created = createScopeView(
       slot.current,
-      canvas.current,
+      [{ canvas: canvas.current, mode: initialMode.current }],
       { frames: mirror.scope, watch: usyn.scope },
-      initialMode.current,
     )
     view.current = created
     return () => {

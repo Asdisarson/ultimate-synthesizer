@@ -8,6 +8,7 @@ import { KeyboardStrip } from './components/KeyboardStrip.js'
 import { MixerView } from './components/mixer/MixerView.js'
 import { PerformStrip } from './components/PerformStrip.js'
 import { ScopeSlot } from './components/ScopeSlot.js'
+import { ScopeView } from './components/ScopeView.js'
 import { handBackFocus, useDismissLayer } from './components/use-dismiss-layer.js'
 import { useMusicalTyping } from './input/use-musical-typing.js'
 import { useWebMidi } from './input/use-web-midi.js'
@@ -31,7 +32,7 @@ import {
 } from './state/app-stores.js'
 import { selectSettings, selectTypingOctave } from './state/input.js'
 import { selectActiveEngine, selectApp } from './state/instrument.js'
-import { selectMixerOpen } from './state/view.js'
+import { selectPanel } from './state/view.js'
 import { useRenderCount } from './use-render-count.js'
 import { usyn } from './usyn-client.js'
 
@@ -69,8 +70,8 @@ export function App() {
   const engineId = useInstrument(selectActiveEngine)
   const settings = useInput(selectSettings)
   const typingOctave = useInput(selectTypingOctave)
-  // The mixer view (#96) in place of the engine panel; the rail's engine still plays.
-  const mixerOpen = useView(selectMixerOpen)
+  // The mixer view (#96) or the Scope view in place of the engine panel; the rail's engine still plays.
+  const panel = useView(selectPanel)
   const [busy, setBusy] = useState(false)
   const [codeOpen, setCodeOpen] = useState(false)
   const codeButton = useRef<HTMLButtonElement>(null)
@@ -78,9 +79,9 @@ export function App() {
 
   // The rail shows the engine main plays, so a switch made elsewhere (an MCP
   // select) moves it too; a click selects in main, which reports it at once —
-  // and brings its panel back if the mixer was up.
+  // and brings its panel back if the mixer or the Scope view was up.
   const selectEngine = useCallback((engine: EngineId) => {
-    viewActions.closeMixer()
+    viewActions.showEngine()
     usyn.engine({ op: 'select', engine }).catch((err: unknown) => {
       console.error(`[usyn] could not select ${engine}: ${errorText(err)}`)
     })
@@ -145,16 +146,20 @@ export function App() {
       <div className="workspace">
         <EngineRail
           engines={ENGINES}
-          active={mixerOpen ? null : engineId}
+          active={panel === 'engine' ? engineId : null}
           onSelect={selectEngine}
-          mixerOpen={mixerOpen}
+          mixerOpen={panel === 'mixer'}
           onMixer={viewActions.toggleMixer}
+          scopeOpen={panel === 'scope'}
+          onScope={viewActions.toggleScope}
         />
         {/* The drawer is a sheet over the panel: the covered panel is dimmed and inert,
             so Tab can't land on controls behind it. Musical typing stays global. */}
         <main className="panel-area" inert={codeOpen}>
-          {mixerOpen ? (
+          {panel === 'mixer' ? (
             <MixerView />
+          ) : panel === 'scope' ? (
+            <ScopeView />
           ) : (
             <>
               <EnginePanel key={engineId} engine={getEngine(engineId)} />

@@ -1,8 +1,11 @@
 /**
- * The display slot's canvas, driven outside React (#38): frames from the
+ * The live display's canvases, driven outside React (#38): frames from the
  * scope store are drawn on animation frames, paced by the draw pacer, so a
- * frame re-renders no component — not even the slot. The slot watches (main
- * taps and polls) only while it is shown and the window is visible.
+ * frame re-renders no component — not even the slot. One view draws one screen
+ * (the slot under the engine panel, its mode switched) or several from the
+ * same frame (the Scope view: the waveform and the spectrum together). It
+ * watches (main taps and polls) only while it is shown, the window is visible
+ * and it is not frozen.
  */
 import {
   frameRms,
@@ -36,7 +39,12 @@ export const SLOT_MIN_HEIGHT_PX = 112
 export interface ScopeDebug {
   shown: boolean
   watching: boolean
+  /** The first screen's mode (the slot has one screen). */
   mode: ScopeMode
+  /** How many screens the view draws: 1 for the slot, 2 for the Scope view. */
+  screens: number
+  /** Held on the last frame drawn: no new frame is taken and nothing is watched. */
+  frozen: boolean
   /** Frames the store delivered, and frames drawn. */
   frames: number
   draws: number
@@ -72,24 +80,52 @@ export interface ScopeViewDeps {
   readonly watch: (on: boolean) => Promise<void>
 }
 
+/** One canvas of a view and what it shows. */
+export interface ScopeScreen {
+  readonly canvas: HTMLCanvasElement
+  readonly mode: ScopeMode
+}
+
 export interface ScopeView {
+  /** Switch the first screen's mode (the slot's Spectrum / Scope switch). */
   setMode(mode: ScopeMode): void
+  /** Hold the picture on the frame last drawn, or let it run again. */
+  setFrozen(frozen: boolean): void
   dispose(): void
+}
+
+interface Screen {
+  readonly canvas: HTMLCanvasElement
+  readonly context: CanvasRenderingContext2D | null
+  mode: ScopeMode
+  width: number
+  height: number
+  columns: Float32Array | null
+  smoothed: Float32Array | null
 }
 
 export function createScopeView(
   slot: HTMLElement,
-  canvas: HTMLCanvasElement,
+  screenSpecs: readonly ScopeScreen[],
   deps: ScopeViewDeps,
-  initialMode: ScopeMode,
 ): ScopeView {
-  const context = canvas.getContext('2d')
+  const screens: Screen[] = screenSpecs.map(({ canvas, mode }) => ({
+    canvas,
+    context: canvas.getContext('2d'),
+    mode,
+    width: 0,
+    height: 0,
+    columns: null,
+    smoothed: null,
+  }))
   const pacer = createDrawPacer()
   const reducedQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
   const debug: ScopeDebug = {
     shown: false,
     watching: false,
-    mode: initialMode,
+    mode: screens[0]?.mode ?? 'spectrum',
+    screens: screens.length,
+    frozen: false,
     frames: 0,
     draws: 0,
     drawAvgMs: 0,
@@ -101,12 +137,11 @@ export function createScopeView(
   window.__usynScope = debug
 
   let palette = readPalette(slot)
-  let width = 0
-  let height = 0
   let ratio = 1
-  let columns: Float32Array | null = null
-  let smoothed: Float32Array | null = null
   let smoothedAt = 0
+  /** The frame last drawn, and the one a frozen view keeps drawing. */
+  let drawn: ScopeFrame | null = null
+  let held: ScopeFrame | null = null
   let fresh = true
   let raf: number | null = null
   let timer: number | null = null
@@ -121,43 +156,43 @@ export function createScopeView(
     })
   }
   const updateWatch = () => {
-    setWatching(!disposed && debug.shown && document.visibilityState === 'visible')
+    setWatching(!disposed && debug.shown && !debug.frozen && document.visibilityState === 'visible')
   }
 
   const draw = (now: number) => {
-    if (!context || width === 0 || height === 0) return
     const started = performance.now()
-    const frame = deps.frames.getState()
-    context.setTransform(ratio, 0, 0, ratio, 0, 0)
-    context.clearRect(0, 0, width, height)
-    if (debug.mode === 'spectrum') drawSpectrumGrid(context, palette, width, height)
-    else drawScopeGrid(context, palette, width, height)
-    if (frame) {
-      if (debug.mode === 'spectrum') {
-        const spectrum = frameSpectrum(frame.samples, frame.sampleRate)
+    const frame = debug.frozen ? held : deps.frames.getState()
+    drawn = frame
+    // One analysis per frame, whatever the screens show: the debug hook reads its peak.
+    const spectrum = frame ? frameSpectrum(frame.samples, frame.sampleRate) : null
+    for (const screen of screens) {
+      const { context, width, height } = screen
+      if (!context || width === 0 || height === 0) continue
+      context.setTransform(ratio, 0, 0, ratio, 0, 0)
+      context.clearRect(0, 0, width, height)
+      if (screen.mode === 'spectrum') drawSpectrumGrid(context, palette, width, height)
+      else drawScopeGrid(context, palette, width, height)
+      if (!frame || !spectrum) {
+        screen.smoothed = null
+      } else if (screen.mode === 'spectrum') {
         const count = Math.max(2, Math.floor(width / 2))
-        columns = spectrumColumns(spectrum, count, columns ?? undefined)
-        smoothed = reducedQuery.matches
-          ? columns.slice()
-          : smoothColumns(smoothed, columns, now - smoothedAt)
-        smoothedAt = now
-        drawSpectrum(context, palette, smoothed, width, height)
-        const peak = peakFrequency(spectrum)
-        debug.peakHz = peak?.hz ?? null
-        debug.peakDb = peak?.db ?? null
+        screen.columns = spectrumColumns(spectrum, count, screen.columns ?? undefined)
+        // A frozen picture never falls: a redraw of the held frame keeps the columns it showed.
+        if (!debug.frozen || !screen.smoothed) {
+          screen.smoothed = reducedQuery.matches
+            ? screen.columns.slice()
+            : smoothColumns(screen.smoothed, screen.columns, now - smoothedAt)
+        }
+        drawSpectrum(context, palette, screen.smoothed, width, height)
       } else {
         drawScope(context, palette, frame.samples, width, height)
-        const peak = peakFrequency(frameSpectrum(frame.samples, frame.sampleRate))
-        debug.peakHz = peak?.hz ?? null
-        debug.peakDb = peak?.db ?? null
       }
-      debug.rms = frameRms(frame.samples)
-    } else {
-      smoothed = null
-      debug.peakHz = null
-      debug.peakDb = null
-      debug.rms = null
     }
+    smoothedAt = now
+    const peak = spectrum ? peakFrequency(spectrum) : null
+    debug.peakHz = peak?.hz ?? null
+    debug.peakDb = peak?.db ?? null
+    debug.rms = frame ? frameRms(frame.samples) : null
     slot.dataset.live = String(frame !== null)
     const cost = performance.now() - started
     debug.draws += 1
@@ -195,20 +230,22 @@ export function createScopeView(
     const box = slot.getBoundingClientRect()
     debug.shown = box.height >= SLOT_MIN_HEIGHT_PX && box.width > 0
     slot.dataset.shown = String(debug.shown)
-    const screen = canvas.getBoundingClientRect()
     ratio = window.devicePixelRatio || 1
-    width = Math.round(screen.width)
-    height = Math.round(screen.height)
-    canvas.width = Math.round(width * ratio)
-    canvas.height = Math.round(height * ratio)
-    columns = null
-    smoothed = null
+    for (const screen of screens) {
+      const rect = screen.canvas.getBoundingClientRect()
+      screen.width = Math.round(rect.width)
+      screen.height = Math.round(rect.height)
+      screen.canvas.width = Math.round(screen.width * ratio)
+      screen.canvas.height = Math.round(screen.height * ratio)
+      screen.columns = null
+      screen.smoothed = null
+    }
     palette = readPalette(slot)
     updateWatch()
     redraw()
   }
 
-  // The slot alone: the canvas follows its size (the module sits in it absolutely).
+  // The slot alone: the canvases follow its size (the module sits in it absolutely).
   // Measured on the next frame, not in the callback: showing the module and
   // sizing the canvas change layout, and doing that inside the callback makes
   // Chromium report "ResizeObserver loop completed with undelivered notifications".
@@ -221,6 +258,8 @@ export function createScopeView(
   })
   observer.observe(slot)
   const unsubscribe = deps.frames.subscribe(() => {
+    // A frozen view takes no frame: the last of a watch just stopped must not move the picture.
+    if (debug.frozen) return
     debug.frames += 1
     redraw()
   })
@@ -231,9 +270,19 @@ export function createScopeView(
 
   return {
     setMode(mode) {
-      if (mode === debug.mode) return
+      const first = screens[0]
+      if (!first || mode === first.mode) return
+      first.mode = mode
+      first.smoothed = null
       debug.mode = mode
-      smoothed = null
+      redraw()
+    },
+    setFrozen(frozen) {
+      if (frozen === debug.frozen) return
+      held = frozen ? (drawn ?? deps.frames.getState()) : null
+      debug.frozen = frozen
+      slot.dataset.frozen = String(frozen)
+      updateWatch()
       redraw()
     },
     dispose() {

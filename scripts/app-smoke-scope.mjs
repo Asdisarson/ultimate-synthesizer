@@ -23,12 +23,24 @@
  *                 the slot stops watching and main sends no more frames;
  *                 visible again, they flow
  *
+ *   Scope view   the rail's Scope item, at 1280×800, in both phases:
+ *     off        the view replaces the panel with two sized screens, idle, no
+ *                scroll; the rail still fits; the item goes back to the panel
+ *     live       a held A4 draws on both screens (peak at 440 Hz) under the
+ *                draw budget; Freeze stops the watch, main's frames and the
+ *                draws, and holds the picture past the release; unfrozen it
+ *                runs again; an engine picked on the rail brings its panel
+ *                back and the watch ends
+ *
  * Each returns one { label, ok, detail } per check, and leaves the window at
  * 1280×800 on Subtractive with no note held.
  */
 import { click, RAIL, until, waitFor } from './app-smoke-panel.mjs'
 
 const SLOT = `document.querySelector('.scope-slot')`
+const VIEW = `document.querySelector('.scope-view')`
+const SCOPE_ITEM = `document.querySelector('.scope-toggle')`
+const FREEZE = `document.querySelector('.scope-freeze')`
 const SCOPE = `(window.__usynScope ?? null)`
 const A4 = 69
 const A4_HZ = 440
@@ -49,6 +61,29 @@ const slotState = (app) =>
       watching: ${SCOPE}?.watching ?? null,
       scroll: area.scrollHeight - area.clientHeight,
       idle: getComputedStyle(slot.querySelector('.scope-idle')).display !== 'none',
+    }
+  })()`)
+
+const viewState = (app) =>
+  app.eval(`(() => {
+    const view = ${VIEW}
+    const area = document.querySelector('.panel-area')
+    const rail = document.querySelector('.rail')
+    const screens = [...(view?.querySelectorAll('.scope-screen canvas') ?? [])].map((canvas) => {
+      const box = canvas.getBoundingClientRect()
+      return [Math.round(box.width), Math.round(box.height)]
+    })
+    return {
+      up: view !== null,
+      panel: document.querySelector('.engine-panel') !== null,
+      current: ${SCOPE_ITEM}?.getAttribute('aria-current') ?? null,
+      shown: view?.dataset.shown ?? null,
+      live: view?.dataset.live ?? null,
+      screens,
+      scope: ${SCOPE} ? { ...${SCOPE} } : null,
+      scroll: area.scrollHeight - area.clientHeight,
+      railOverflow: rail.scrollHeight - rail.clientHeight,
+      freeze: ${FREEZE}?.getAttribute('aria-pressed') ?? null,
     }
   })()`)
 
@@ -113,6 +148,41 @@ export async function driveScopeOff(app) {
   })
 
   await app.size(1280, 800)
+  // The Scope view: the whole panel area at the smallest window, idle while SC is off.
+  await click(app, SCOPE_ITEM)
+  const viewIdle = await waitFor(
+    app,
+    `${VIEW}?.dataset.shown === 'true' && ${VIEW}.dataset.live === 'false' && ${SCOPE}?.draws > 0`,
+  )
+  const up = await viewState(app)
+  checks.push({
+    label:
+      "drive: at 1280×800 the rail's Scope item swaps the panel for the Scope view — two sized screens, idle, nothing scrolls and the rail still fits",
+    ok:
+      viewIdle === true &&
+      up?.up === true &&
+      up.panel === false &&
+      up.current === 'true' &&
+      up.scope?.screens === 2 &&
+      up.screens.length === 2 &&
+      up.screens.every(([w, h]) => w > 600 && h > 150) &&
+      up.scroll === 0 &&
+      up.railOverflow <= 0,
+    detail: JSON.stringify(up),
+  })
+  await click(app, SCOPE_ITEM)
+  const back = await viewState(app)
+  checks.push({
+    label:
+      'drive: the Scope item pressed again brings the engine panel back, and nothing is watched',
+    ok:
+      back?.up === false &&
+      back.panel === true &&
+      back.current === null &&
+      back.scope?.watching === false,
+    detail: JSON.stringify(back),
+  })
+
   const errors = await app.errors()
   checks.push({
     label: 'drive: no renderer errors after resizing the display slot in and out',
@@ -249,6 +319,8 @@ export async function driveScopeLive(app, client) {
     detail: `unwatched ${unwatched}, frames ${mark} → ${later} over ${SETTLE_MS} ms`,
   })
 
+  checks.push(...(await driveScopeViewLive(app)))
+
   const errors = await app.errors()
   checks.push({
     label: 'auto-boot: no renderer errors while the display slot ran',
@@ -260,5 +332,97 @@ export async function driveScopeLive(app, client) {
     `window.usyn.invoke('sc:engine', { op: 'setParams', engine: 'subtractive', params: { sub: ${Number(before?.sub ?? 0.3)} } })`,
   )
   await until(async () => (await app.eval(`${SCOPE}?.watching`)) === false)
+  return checks
+}
+
+/** The Scope view with SC up, at 1280×800 on Subtractive (sub off, master at −90 dB). */
+async function driveScopeViewLive(app) {
+  const checks = []
+  const frames = () => app.eval('window.__smokeScopeEvents')
+  const settle = () => new Promise((resolve) => setTimeout(resolve, SETTLE_MS))
+  await click(app, SCOPE_ITEM)
+  const watching = await waitFor(
+    app,
+    `${VIEW}?.dataset.shown === 'true' && ${SCOPE}?.watching === true && ${VIEW}.dataset.live === 'true'`,
+  )
+  await app.eval(
+    `window.usyn.invoke('sc:engine', { op: 'noteOn', note: ${A4}, velocity: 64, source: 'smoke-scope' })`,
+  )
+  const sounding = await waitFor(
+    app,
+    `(() => {
+      const s = ${SCOPE}
+      return s && s.screens === 2 && s.draws >= 20 && s.rms > 0 && s.peakHz !== null &&
+        s.peakHz > ${A4_HZ / SEMITONE} && s.peakHz < ${A4_HZ * SEMITONE} ? { ...s } : null
+    })()`,
+  )
+  const up = await viewState(app)
+  checks.push({
+    label:
+      'auto-boot: at 1280×800 the Scope view draws a held A4 on both screens — the peak at 440 Hz, nothing scrolls',
+    ok: watching === true && sounding !== null && up?.screens.length === 2 && up.scroll === 0,
+    detail: `watching ${watching}, view ${JSON.stringify(up)}`,
+  })
+  checks.push({
+    label: `auto-boot: a Scope view draw (one FFT, two screens) averages under ${DRAW_BUDGET_MS} ms`,
+    ok: sounding !== null && sounding.drawAvgMs < DRAW_BUDGET_MS,
+    detail: `avg ${sounding?.drawAvgMs?.toFixed(3)} ms, worst ${sounding?.drawMaxMs?.toFixed(3)} ms over ${sounding?.draws} draws`,
+  })
+
+  // Freeze: the watch ends, main sends nothing, and the picture stays past the release.
+  await click(app, FREEZE)
+  const frozen = await waitFor(app, `${SCOPE}?.frozen === true && ${SCOPE}.watching === false`)
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  const mark = await frames()
+  const heldBefore = await app.eval(`({ ...${SCOPE} })`)
+  await app.eval(
+    `window.usyn.invoke('sc:engine', { op: 'noteOff', note: ${A4}, source: 'smoke-scope' })`,
+  )
+  await settle()
+  const later = await frames()
+  const held = await viewState(app)
+  checks.push({
+    label:
+      "auto-boot: Freeze stops the watch and main's frames, and holds the picture past the release — still the A4, still live",
+    ok:
+      frozen === true &&
+      later === mark &&
+      held?.freeze === 'true' &&
+      held.live === 'true' &&
+      held.scope?.frames === heldBefore?.frames &&
+      held.scope?.peakHz === heldBefore?.peakHz &&
+      held.scope?.rms > 0,
+    detail: `frozen ${frozen}, frames ${mark} → ${later} over ${SETTLE_MS} ms, view ${JSON.stringify(held)}`,
+  })
+
+  await click(app, FREEZE)
+  const running = await waitFor(
+    app,
+    `(() => { const s = ${SCOPE}; return s && s.frozen === false && s.watching === true && s.rms === 0 && s.peakHz === null })()`,
+  )
+  checks.push({
+    label: 'auto-boot: unfrozen, the Scope view runs again and shows the silence after the release',
+    ok: running === true,
+    detail: JSON.stringify(await app.eval(SCOPE)),
+  })
+
+  // An engine picked on the rail: its panel is back, and at this size nothing watches.
+  await click(app, RAIL('Subtractive'))
+  const unwatched = await waitFor(app, `${VIEW} === null && ${SCOPE}?.watching === false`)
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  const afterMark = await frames()
+  await settle()
+  const afterLater = await frames()
+  const back = await viewState(app)
+  checks.push({
+    label:
+      'auto-boot: an engine picked on the rail brings its panel back from the Scope view, and main sends no more scope frames',
+    ok:
+      unwatched === true &&
+      back?.panel === true &&
+      back.current === null &&
+      afterLater === afterMark,
+    detail: `unwatched ${unwatched}, frames ${afterMark} → ${afterLater}, view ${JSON.stringify(back)}`,
+  })
   return checks
 }

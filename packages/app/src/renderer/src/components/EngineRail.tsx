@@ -2,7 +2,7 @@ import type { EngineDef, EngineId } from '@usyn/sc-core/engines'
 import { surface, useInstrument, useSurface } from '../state/app-stores.js'
 import { ringingEnginesSelector } from '../state/instrument.js'
 import { selectSurfaceNotice } from '../state/surface-status.js'
-import { EngineGlyph, MixerIcon } from './icons.js'
+import { EngineGlyph, MixerIcon, ScopeIcon } from './icons.js'
 import { SurfaceNotice } from './SurfaceNotice.js'
 
 /** The window has one rail: one memoized selector for it. */
@@ -19,12 +19,13 @@ function RailSurfaceStatus() {
 }
 
 /**
- * The engines in catalog order, then the mixer. One engine is active
- * (none while the mixer view is up, #96), and a dot marks any other with notes
- * still sounding — held, or ringing out after a switch. The Mixer item swaps
- * the panel for the mixer view and back; an engine picked while it is up
- * brings that engine's panel. The rail reads the voices itself, so a voice
- * change re-renders it alone.
+ * The engines in catalog order, then the mixer and the Scope view. One engine
+ * is active (none while the mixer or the Scope view is up, #96), and a dot
+ * marks any other with notes still sounding — held, or ringing out after a
+ * switch. The Mixer and Scope items swap the panel for their view and back; an
+ * engine picked while one is up brings that engine's panel. The Scope item
+ * shows only where `onScope` is given (the Mac's window, never the surface).
+ * The rail reads the voices itself, so a voice change re-renders it alone.
  */
 export function EngineRail({
   engines,
@@ -32,6 +33,8 @@ export function EngineRail({
   onSelect,
   mixerOpen,
   onMixer,
+  scopeOpen = false,
+  onScope,
 }: {
   engines: readonly EngineDef[]
   active: EngineId | null
@@ -39,10 +42,13 @@ export function EngineRail({
   mixerOpen: boolean
   /** The Mixer item was pressed: open the mixer view, or go back to the engine panel. */
   onMixer: () => void
+  scopeOpen?: boolean
+  /** The Scope item was pressed: open the Scope view, or go back to the engine panel. */
+  onScope?: () => void
 }) {
   const ringing = useInstrument(selectRinging)
   return (
-    <nav className="rail" aria-label="Engines and mixer">
+    <nav className="rail" aria-label={onScope ? 'Engines, mixer and scope' : 'Engines and mixer'}>
       <h2 className="rail-heading">Engines</h2>
       <ul className="rail-list">
         {engines.map((engine) => {
@@ -84,6 +90,22 @@ export function EngineRail({
         <MixerIcon />
         <span className="rail-label">Mixer</span>
       </button>
+      {onScope && (
+        <button
+          type="button"
+          className="rail-scope scope-toggle"
+          aria-current={scopeOpen ? 'true' : undefined}
+          title={
+            scopeOpen
+              ? 'Back to the engine panel'
+              : 'The scope: the live waveform and spectrum of the output'
+          }
+          onClick={onScope}
+        >
+          <ScopeIcon />
+          <span className="rail-label">Scope</span>
+        </button>
+      )}
       <RailSurfaceStatus />
     </nav>
   )

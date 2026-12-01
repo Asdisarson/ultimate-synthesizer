@@ -870,8 +870,49 @@
   pointer-events: none;
 }
 
-.scope-slot[data-live="true"] .scope-idle {
+.scope-slot[data-live="true"] .scope-idle,
+.scope-view[data-live="true"] .scope-idle {
   display: none;
+}
+
+/* ---------- Scope view ---------- */
+
+/*
+ * The whole panel area, at any window size: the waveform over the spectrum,
+ * each screen taking half of what the header and the two titles leave.
+ */
+.scope-view {
+  display: flex;
+  flex: 1 1 0;
+  min-height: 0;
+  padding: 24px;
+}
+
+.scope-view-module {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 12px 16px 16px;
+}
+
+.scope-screen-title {
+  margin: var(--space-2) 0 var(--space-1);
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+/* A lone segment: the group's frame is its own. */
+button.scope-freeze {
+  padding: 3px 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-inset);
+}
+
+button.scope-freeze[data-selected="true"] {
+  background: var(--surface-4);
 }
 
 /* ---------- Mod-wheel macro ---------- */
