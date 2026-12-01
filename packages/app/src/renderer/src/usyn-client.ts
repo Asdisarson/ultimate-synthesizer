@@ -5,6 +5,7 @@ import type {
   RackState,
   RackVoice,
   RecordingResult,
+  ScopeSource,
   ServerStatus,
 } from '@usyn/sc-core'
 import type {
@@ -71,6 +72,8 @@ export const usyn = {
   getSnapshot: (): Promise<UiSnapshot> => window.usyn.invoke('sc:getSnapshot'),
   /** The display slot watches (shown, in a visible window) or not: main sends `scope` frames only while it does. */
   scope: (on: boolean): Promise<void> => window.usyn.invoke('sc:scope', on),
+  /** What the scope reads: the output, or one engine before its inserts (the Scope view's pick). */
+  scopeSource: (source: ScopeSource): Promise<void> => window.usyn.invoke('sc:scopeSource', source),
   /** Load sample…: main's own file dialog, then a load into `engine`; null if cancelled. */
   pickSample: (engine: EngineId): Promise<EngineResult | null> =>
     window.usyn.invoke('sc:pickSample', engine),

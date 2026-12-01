@@ -4,6 +4,7 @@
  * the output). The window's own: main never knows which view is up, and
  * musical typing plays the rail's engine either way.
  */
+import type { ScopeSource } from '@usyn/sc-core'
 import type { Store } from './store.js'
 
 export type MixerTab = 'mix' | 'bus' | 'mod'
@@ -14,9 +15,11 @@ export interface ViewState {
   readonly panel: ViewPanel
   /** The mixer's tab, kept while another panel shows. */
   readonly tab: MixerTab
+  /** What the Scope view shows: the output, or one engine before its inserts. Kept while another panel shows. */
+  readonly scopeSource: ScopeSource
 }
 
-export const INITIAL_VIEW_STATE: ViewState = { panel: 'engine', tab: 'mix' }
+export const INITIAL_VIEW_STATE: ViewState = { panel: 'engine', tab: 'mix', scopeSource: 'output' }
 
 export interface ViewActions {
   /** Show the mixer, on `tab` (default: the tab it showed last). */
@@ -26,16 +29,22 @@ export interface ViewActions {
   toggleMixer(): void
   /** The Scope view, or back to the engine panel when it is up. */
   toggleScope(): void
+  setScopeSource(source: ScopeSource): void
   showTab(tab: MixerTab): void
 }
 
 export function createViewActions(store: Store<ViewState>): ViewActions {
   return {
-    openMixer: (tab) => store.update((state) => ({ panel: 'mixer', tab: tab ?? state.tab })),
+    openMixer: (tab) =>
+      store.update((state) => ({ ...state, panel: 'mixer', tab: tab ?? state.tab })),
     showEngine: () =>
       store.update((state) => (state.panel === 'engine' ? state : { ...state, panel: 'engine' })),
     toggleMixer: () => store.update((state) => toggled(state, 'mixer')),
     toggleScope: () => store.update((state) => toggled(state, 'scope')),
+    setScopeSource: (source) =>
+      store.update((state) =>
+        state.scopeSource === source ? state : { ...state, scopeSource: source },
+      ),
     showTab: (tab) => store.update((state) => (state.tab === tab ? state : { ...state, tab })),
   }
 }
@@ -47,5 +56,6 @@ function toggled(state: ViewState, panel: ViewPanel): ViewState {
 
 export const selectPanel = (state: ViewState): ViewPanel => state.panel
 export const selectMixerOpen = (state: ViewState): boolean => state.panel === 'mixer'
+export const selectScopeSource = (state: ViewState): ScopeSource => state.scopeSource
 export const selectScopeOpen = (state: ViewState): boolean => state.panel === 'scope'
 export const selectMixerTab = (state: ViewState): MixerTab => state.tab

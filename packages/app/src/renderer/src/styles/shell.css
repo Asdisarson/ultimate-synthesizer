@@ -55,6 +55,8 @@
 }
 
 .header-end {
+  /* Never squeezed: what gives way in a full header is the start's mini scope. */
+  flex-shrink: 0;
   gap: var(--space-3);
 }
 
@@ -368,6 +370,41 @@
   gap: var(--space-3);
   font-size: var(--text-xs);
   white-space: nowrap;
+}
+
+/*
+ * The mini scope: what is left of the header's start, up to its width. It
+ * shrinks before anything else there, and under MINI_SCOPE_MIN_WIDTH_PX
+ * (MiniScope.tsx; scope-canvas.ts measures it) it shows nothing.
+ */
+.mini-scope {
+  -webkit-app-region: no-drag;
+  position: relative;
+  flex: 0 1 auto;
+  width: 160px;
+  min-width: 0;
+  height: 28px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-inset);
+  cursor: default;
+}
+
+.mini-scope:hover {
+  border-color: var(--border-default);
+}
+
+.mini-scope[data-shown="false"] {
+  visibility: hidden;
+}
+
+.mini-scope canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
 }
 
 .readout-label {

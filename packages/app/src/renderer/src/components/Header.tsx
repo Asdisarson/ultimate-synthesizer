@@ -14,6 +14,7 @@ import { type AppSettings, type AppUiState, usyn } from '../usyn-client.js'
 import { DeviceNotice } from './DeviceNotice.js'
 import { CodeIcon, LogoMark, PowerIcon, SlidersIcon, StopIcon } from './icons.js'
 import { MasterSection } from './MasterSection.js'
+import { MiniScope } from './MiniScope.js'
 import { SettingsPopover } from './SettingsPopover.js'
 import { StoragePill } from './StoragePill.js'
 import { SurfaceNotice } from './SurfaceNotice.js'
@@ -190,6 +191,7 @@ export function Header(props: HeaderProps) {
           <SurfaceStatus />
         </div>
         <Readouts />
+        <MiniScope />
       </div>
 
       <div className="header-end">

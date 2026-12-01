@@ -37,6 +37,7 @@ class FakeHost extends TypedEmitter<{ event: (event: IpcEvent) => void }> {
   postLog = vi.fn(() => [])
   engine = vi.fn(async (cmd: unknown, _origin: string) => ({ ran: cmd }) as never)
   watchScope = vi.fn((_on: boolean) => {})
+  setScopeSource = vi.fn((_source: string) => {})
   setClock = vi.fn((patch: unknown) => ({ set: patch }) as never)
   clockHandshake = vi.fn((_page: unknown) => {})
   clockFollow = vi.fn((_update: unknown) => {})
@@ -617,6 +618,25 @@ describe("the display slot's scope (#38)", () => {
     }
   })
 
+  it('sc:scopeSource takes an engine id; anything else is the output', async () => {
+    const source = handlers.get('sc:scopeSource')
+    expect(source).toBeDefined()
+    for (const [arg, expected] of [
+      ['fm', 'fm'],
+      ['fm4', 'fm4'],
+      ['output', 'output'],
+      ['master', 'output'],
+      ['reverb', 'output'],
+      [3, 'output'],
+      [undefined, 'output'],
+      [{ engine: 'fm' }, 'output'],
+    ] as const) {
+      host.setScopeSource.mockClear()
+      await source?.(RENDERER, arg)
+      expect(host.setScopeSource).toHaveBeenCalledWith(expected)
+    }
+  })
+
   it('pushes scope frames to the window, sequenced like every event', () => {
     const frame = { samples: new Float32Array([0.5, -0.5]), sampleRate: 48_000 }
     host.trigger({ kind: 'scope', frame })
@@ -626,6 +646,7 @@ describe("the display slot's scope (#38)", () => {
   it('a gone renderer stops the scope it watched', async () => {
     await rendererNotes.releaseAll()
     expect(host.watchScope).toHaveBeenCalledWith(false)
+    expect(host.setScopeSource).toHaveBeenCalledWith('output')
   })
 })
 

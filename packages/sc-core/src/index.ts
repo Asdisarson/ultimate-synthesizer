@@ -239,10 +239,13 @@ export {
   type TreeSynth,
 } from './server/sc-server.js'
 export {
+  isScopeSource,
   SCOPE_POLL_MS,
   SCOPE_REPLY_TIMEOUT_MS,
+  SCOPE_TAP_BUS_DEF,
   SCOPE_TAP_DEF,
   type ScopeClock,
+  type ScopeSource,
   ScopeTap,
   type ScopeTapEvents,
   type ScopeTapOptions,

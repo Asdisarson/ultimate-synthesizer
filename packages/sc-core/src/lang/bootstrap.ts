@@ -549,6 +549,16 @@ s.doWhenBooted({
       BufWr.ar(sig, buf, phase, 1);
       BufWr.ar(phase, buf, K2A.ar(frames), 1);
     }).add;
+    // The same ring from one engine's private stereo bus (the Scope view's
+    // engine source): placed at the head of STRIPS, so it reads the voices
+    // before any insert has replaced them.
+    SynthDef("usyn-scope-tap-bus", { |buf = 0, bus = 0|
+      var frames = BufFrames.kr(buf) - 1;
+      var sig = Mix(In.ar(bus, 2)) / 2;
+      var phase = Phasor.ar(0, 1, 0, frames);
+      BufWr.ar(sig, buf, phase, 1);
+      BufWr.ar(phase, buf, K2A.ar(frames), 1);
+    }).add;
     s.sync;
     ~usynSpawnTree.value;
     ServerTree.add(~usynSpawnTree);

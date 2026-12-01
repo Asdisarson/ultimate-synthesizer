@@ -77,9 +77,16 @@ headless run dir in the instance's dir:
   The live display slot (`scripts/app-smoke-scope.mjs`, #38): at 1280×800 it is hidden and
   watches nothing on every engine; at 1600×1000 it shows (idle, "SuperCollider is off") on the
   engines without a sample and stays hidden on Sampler and Granular, with no panel scrolling.
+  The mini scope (`.mini-scope` in the header, `window.__usynMiniScope`): at 1280×800 it is
+  shown, sized and watching, the header fits with SC off and up, a real click on it opens the
+  Scope view and it steps aside while that view is up; it keeps main's frames flowing where the
+  slot has no room.
   The Scope view (the rail's `.scope-toggle`, the view `.scope-view`, its button `.scope-freeze`):
   at 1280×800 it replaces the panel with two sized screens, idle while SC is off, nothing
   scrolls and the rail still fits; SC up, a held A4 draws on both (`__usynScope.screens` 2),
+  the waveform is locked to the note (`__usynScope.lockHz` near 440), the source list
+  (`.scope-source select`) on Subtractive shows the raw engine at its own level with the master
+  at −90 dB, on FM silence, and on Output the faded mix again,
   Freeze stops the watch and main's frames and holds the picture past the release, and an
   engine picked on the rail brings its panel back.
   The performance strip (`scripts/app-smoke-perform.mjs`, #60): a 32 px row over the keys, its

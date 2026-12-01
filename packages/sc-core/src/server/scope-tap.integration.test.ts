@@ -186,6 +186,59 @@ describe('scope tap on real SC', () => {
     await sleep(100)
   })
 
+  it('an engine source reads that engine’s voices before its inserts, its strip and the master', async () => {
+    const A4 = 69
+    rack.select('subtractive')
+    rack.setParams({ sub: 0, envAmt: 0, attack: 0.005, sustain: 1, release: 0.05 })
+    /** The median RMS of the frames of the next 400 ms, and one of them. */
+    const level = async () => {
+      const since = Date.now()
+      await sleep(400)
+      const got = frames.filter((f) => f.at > since).map((f) => f.frame)
+      const sorted = got.map((f) => frameRms(f.samples)).sort((x, y) => x - y)
+      return { rms: sorted[Math.floor(sorted.length / 2)] ?? 0, frame: got.at(-1) }
+    }
+    tap.setSource('subtractive')
+    tap.watch(true)
+    rack.noteOn(A4, 100, 'scope-test')
+    // Past the attack and the ring's first fill.
+    await sleep(400)
+    const raw = await level()
+    // The engine's own level: far above what the master at −40 dB lets through.
+    expect(raw.rms).toBeGreaterThan(0.01)
+    const spectrum = raw.frame ? frameSpectrum(raw.frame.samples, raw.frame.sampleRate) : null
+    expect(Math.abs((spectrum ? (peakFrequency(spectrum)?.hz ?? 0) : 0) - 440)).toBeLessThan(4)
+
+    // A dark, quiet drive in its chain and its strip muted: the tap reads the same wave.
+    rack.setInsert('subtractive', 0, {
+      type: 'drive',
+      params: { driveDb: 36, toneHz: 500, outDb: -24 },
+    })
+    rack.setStrip('subtractive', { mute: true })
+    await sleep(300)
+    const behind = await level()
+    expect(behind.rms / raw.rms).toBeGreaterThan(0.9)
+    expect(behind.rms / raw.rms).toBeLessThan(1.1)
+
+    // Another engine's bus is silent, and so is the output with the strip muted.
+    let since = Date.now()
+    tap.setSource('fm')
+    const other = await frameWhere(() => true, since, 1500)
+    expect(frameRms(other.samples)).toBe(0)
+    await sleep(200)
+    since = Date.now()
+    tap.setSource('output')
+    await sleep(300)
+    const out = await frameWhere(() => true, Date.now(), 1500)
+    expect(frameRms(out.samples)).toBeLessThan(1e-6)
+
+    rack.noteOff(A4, 'scope-test')
+    rack.setStrip('subtractive', { mute: false })
+    rack.clearInsert('subtractive', 0)
+    tap.watch(false)
+    await sleep(200)
+  })
+
   it('posted no server failure', () => {
     expect(posts.filter((line) => /FAILURE|ERROR/.test(line))).toEqual([])
   })

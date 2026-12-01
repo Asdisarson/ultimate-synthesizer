@@ -110,6 +110,136 @@ export function findTrigger(samples: ArrayLike<number>, span: number): number {
   return found
 }
 
+/** How many cycles a note-locked trace shows. */
+export const LOCK_CYCLES = 2
+/** A period counts only when the frame repeats this well at it (1 = exactly): noise and drums don't. */
+export const LOCK_MIN_CLARITY = 0.8
+/** Of the repeats found, the first within this share of the best is the period (not a multiple of it). */
+const LOCK_FIRST_PEAK_SHARE = 0.9
+/**
+ * A hard-synced saw whose slave runs near a whole multiple of the note repeats
+ * almost as well at the slave's period as at the note's, and the first strong
+ * repeat is then the slave's. The note's period (a whole multiple of it) is
+ * taken instead when it repeats clearly better: the shorter one misses by
+ * more than SYNC_MIN_MISS, the longer by under a third of that. A plain bright
+ * wave never qualifies: its period misses by far less, also between samples
+ * (the tests' band-limited saws). Under SYNC_MIN_PERIOD samples nothing is
+ * told apart, and the slave's period stands (a synced note above about C6).
+ */
+const SYNC_MIN_MISS = 0.015
+const SYNC_MIN_PERIOD = 8
+const SYNC_MAX_MULTIPLE = 8
+
+/**
+ * The period of a steady tone in `samples`, in samples (fractional), or null:
+ * silence, no clear pitch (noise, a drum), or a period over a third of the
+ * frame — LOCK_CYCLES of it and one more to find a stable start must fit.
+ * Measured from the sound itself (the normalised square difference function,
+ * McLeod and Wyvill's NSDF), so it follows whatever plays: transpose, a bend,
+ * MIDI, the MCP's notes. Its first strong peak, refined between samples.
+ */
+export function findPeriod(samples: ArrayLike<number>): number | null {
+  const n = samples.length
+  const maxLag = Math.floor(n / (LOCK_CYCLES + 1))
+  if (maxLag < 4) return null
+  // Silence, or a frame a blown-up filter left non-finite: nothing to measure.
+  const peak = scopePeak(samples, 0, n)
+  if (!(peak >= SCOPE_SILENCE_PEAK) || !Number.isFinite(peak)) return null
+  // One lag past the range, so a peak at its edge is told from a rise still going.
+  // The energy of each lag's two overlapping stretches from one running sum of
+  // squares, so the loop over lags is one product per sample pair.
+  // Around its own mean: an offset wave (a narrow pulse) repeats as clearly as any.
+  const x = Float64Array.from(samples)
+  let mean = 0
+  for (let i = 0; i < n; i++) mean += x[i] as number
+  mean /= n
+  for (let i = 0; i < n; i++) x[i] = (x[i] as number) - mean
+  const squares = new Float64Array(n + 1)
+  for (let i = 0; i < n; i++) squares[i + 1] = (squares[i] as number) + (x[i] as number) ** 2
+  const total = squares[n] as number
+  const nsdf = new Float64Array(maxLag + 2)
+  for (let lag = 0; lag < nsdf.length; lag++) {
+    let product = 0
+    for (let i = 0, j = lag; j < n; i++, j++) product += (x[i] as number) * (x[j] as number)
+    const energy = (squares[n - lag] as number) + total - (squares[lag] as number)
+    nsdf[lag] = energy > 0 ? (2 * product) / energy : 0
+  }
+  // The peak of each positive stretch after the first dip below zero.
+  const peaks: number[] = []
+  let lag = 1
+  while (lag <= maxLag && (nsdf[lag] as number) > 0) lag += 1
+  while (lag <= maxLag) {
+    // `!(> 0)`, never `<= 0`: a NaN must move the scan on, not hold it forever.
+    while (lag <= maxLag && !((nsdf[lag] as number) > 0)) lag += 1
+    let best = -1
+    while (lag <= maxLag && (nsdf[lag] as number) > 0) {
+      if (best < 0 || (nsdf[lag] as number) > (nsdf[best] as number)) best = lag
+      lag += 1
+    }
+    // A stretch cut off by the range is a peak only if it had turned down by then.
+    if (best > 0 && (nsdf[best] as number) >= (nsdf[best + 1] as number)) peaks.push(best)
+  }
+  // Each peak refined by a parabola through it and its neighbours: the period
+  // between samples, and its height there — an edge half a sample off must not
+  // make a period look worse than its double.
+  const refined = peaks.map((peak) => {
+    const before = nsdf[peak - 1] as number
+    const at = nsdf[peak] as number
+    const after = nsdf[peak + 1] as number
+    const curve = before - 2 * at + after
+    const shift = curve < 0 ? Math.max(-0.5, Math.min(0.5, (0.5 * (before - after)) / curve)) : 0
+    return { lag: peak + shift, height: at - 0.25 * (before - after) * shift }
+  })
+  let top = 0
+  for (const peak of refined) top = Math.max(top, peak.height)
+  if (top < LOCK_MIN_CLARITY) return null
+  const first = refined.find((peak) => peak.height >= top * LOCK_FIRST_PEAK_SHARE)
+  if (!first) return null
+  let period = first.lag
+  const miss = 1 - first.height
+  if (period >= SYNC_MIN_PERIOD && miss > SYNC_MIN_MISS) {
+    for (let multiple = 2; multiple <= SYNC_MAX_MULTIPLE; multiple++) {
+      const want = first.lag * multiple
+      const longer = refined.find((peak) => Math.abs(peak.lag - want) < multiple + 1)
+      if (longer && 1 - longer.height < miss / 3) {
+        period = longer.lag
+        break
+      }
+    }
+  }
+  return period <= maxLag ? period : null
+}
+
+/**
+ * Where a note-locked trace of `span` samples starts: the rising zero crossing
+ * that follows the deepest point of the frame's last whole period, so a wave
+ * with several crossings a cycle (hard sync, FM) starts at the same one every
+ * frame. Moved a period back when it would leave fewer than `span` samples.
+ */
+export function findLockedStart(samples: ArrayLike<number>, period: number, span: number): number {
+  const limit = Math.max(0, samples.length - Math.ceil(span))
+  const step = Math.max(1, Math.round(period))
+  const from = Math.max(0, limit - step)
+  let low = from
+  for (let i = from; i <= limit; i++) {
+    if ((samples[i] as number) < (samples[low] as number)) low = i
+  }
+  let start = low
+  for (let i = low + 1; i < Math.min(samples.length, low + step); i++) {
+    if ((samples[i] as number) >= 0 && (samples[i - 1] as number) < 0) {
+      start = i
+      break
+    }
+  }
+  while (start > limit) start -= step
+  return Math.max(0, start)
+}
+
+/** The locked trace's part of the label: how much it shows and of what pitch. */
+export function lockLabel(hz: number): string {
+  return `${LOCK_CYCLES} cycles · ${hz >= 1000 ? `${(hz / 1000).toFixed(2)} kHz` : `${Math.round(hz)} Hz`}`
+}
+
 /** The scope's auto-gain stops here (−60 dBFS): anything quieter is drawn at that gain, small. */
 export const SCOPE_MIN_PEAK = 0.001
 
@@ -155,9 +285,10 @@ export interface DrawPacer {
 }
 
 /** Throttles the canvas: one draw per DRAW_INTERVAL_MS at most (REDUCED_MOTION_INTERVAL_MS reduced). */
-export function createDrawPacer(): DrawPacer {
+export function createDrawPacer(intervalMs = DRAW_INTERVAL_MS): DrawPacer {
   let last = Number.NEGATIVE_INFINITY
-  const interval = (reduced: boolean) => (reduced ? REDUCED_MOTION_INTERVAL_MS : DRAW_INTERVAL_MS)
+  const interval = (reduced: boolean) =>
+    reduced ? Math.max(intervalMs, REDUCED_MOTION_INTERVAL_MS) : intervalMs
   return {
     due: (now, reduced) => now - last >= interval(reduced),
     wait: (now, reduced) => Math.max(0, last + interval(reduced) - now),

@@ -4,7 +4,10 @@ import {
   columnHz,
   createDrawPacer,
   DRAW_INTERVAL_MS,
+  findLockedStart,
+  findPeriod,
   findTrigger,
+  lockLabel,
   REDUCED_MOTION_INTERVAL_MS,
   SCOPE_MIN_PEAK,
   SCOPE_SILENCE_PEAK,
@@ -225,5 +228,99 @@ describe('createDrawPacer (throttling the canvas)', () => {
       expect(draws).toBeLessThanOrEqual(max)
       expect(draws).toBeGreaterThan(reduced ? 2 : 20)
     }
+  })
+})
+
+describe('findPeriod and findLockedStart (the note-locked trace)', () => {
+  const saw = (hz: number, amp = 0.5) => {
+    const out = new Float32Array(SCOPE_FRAMES)
+    for (let i = 0; i < out.length; i++) out[i] = amp * (2 * (((i * hz) / SR) % 1) - 1)
+    return out
+  }
+  /** A slave saw restarted by a master at `hz`: several rising crossings a cycle. */
+  const synced = (hz: number, ratio: number) => {
+    const out = new Float32Array(SCOPE_FRAMES)
+    for (let i = 0; i < out.length; i++) {
+      const master = ((i * hz) / SR) % 1
+      out[i] = 0.5 * (2 * ((master * ratio) % 1) - 1)
+    }
+    return out
+  }
+
+  it('finds a sine’s period between samples', () => {
+    expect(findPeriod(sine(440))).toBeCloseTo(SR / 440, 1)
+    expect(findPeriod(sine(1234.5))).toBeCloseTo(SR / 1234.5, 1)
+  })
+
+  it('finds the fundamental of a saw and of a hard-synced saw, not a harmonic or a multiple', () => {
+    expect(findPeriod(saw(110))).toBeCloseTo(SR / 110, 0)
+    expect(findPeriod(synced(220, 2.5))).toBeCloseTo(SR / 220, 0)
+    // Periods that fall between samples, band-limited as the engines' saws are: never the double.
+    const bandLimited = (hz: number) => {
+      const out = new Float32Array(SCOPE_FRAMES)
+      for (let k = 1; k * hz < SR * 0.45; k++) {
+        for (let i = 0; i < out.length; i++) {
+          out[i] = (out[i] as number) + (0.3 / k) * Math.sin((2 * Math.PI * k * hz * i) / SR)
+        }
+      }
+      return out
+    }
+    for (const hz of [82.4, 477.6, 955.2, 1234.5, 1567.9, 2093, 2637, 3136, 3951.1]) {
+      expect(findPeriod(bandLimited(hz))).toBeCloseTo(SR / hz, 0)
+    }
+  })
+
+  it('finds the same period however quiet the tone is, down to the silence floor', () => {
+    expect(findPeriod(sine(440, 1e-4))).toBeCloseTo(SR / 440, 1)
+    expect(findPeriod(sine(440, 1e-6))).toBeNull()
+    expect(findPeriod(new Float32Array(SCOPE_FRAMES))).toBeNull()
+  })
+
+  it('finds none in noise, and none for a note too low for two cycles and a start', () => {
+    let seed = 1
+    const noise = Float32Array.from({ length: SCOPE_FRAMES }, () => {
+      seed = (seed * 16807) % 2147483647
+      return seed / 2147483647 - 0.5
+    })
+    expect(findPeriod(noise)).toBeNull()
+    expect(findPeriod(sine(50))).toBeNull()
+    expect(findPeriod(sine(65))).toBeNull()
+    expect(findPeriod(sine(75))).toBeCloseTo(SR / 75, 0)
+  })
+
+  it('starts a locked trace at the same point of the cycle whatever the frame’s phase', () => {
+    const period = SR / 220
+    const span = 2 * period
+    const phases = [0, 0.13, 0.37, 0.61, 0.89].map((shift) => {
+      const out = new Float32Array(SCOPE_FRAMES)
+      for (let i = 0; i < out.length; i++) {
+        const master = ((i * 220) / SR + shift) % 1
+        out[i] = 0.5 * (2 * ((master * 2.5) % 1) - 1)
+      }
+      const start = findLockedStart(out, period, span)
+      expect(start).toBeGreaterThanOrEqual(0)
+      expect(start + Math.ceil(span)).toBeLessThanOrEqual(out.length)
+      // Where in the master's cycle the trace starts.
+      return ((start * 220) / SR + shift) % 1
+    })
+    for (const phase of phases) expect(Math.abs(phase - (phases[0] as number))).toBeLessThan(0.02)
+  })
+
+  it('locks an offset wave, and gives up at once on a frame that is not finite', () => {
+    const pulse = new Float32Array(SCOPE_FRAMES)
+    for (let i = 0; i < pulse.length; i++) pulse[i] = ((i * 220) / SR) % 1 < 0.2 ? 0.5 : -0.5
+    expect(findPeriod(pulse)).toBeCloseTo(SR / 220, 0)
+    const lifted = sine(440).map((v) => v + 0.8)
+    expect(findPeriod(lifted)).toBeCloseTo(SR / 440, 1)
+    for (const bad of [Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NaN]) {
+      const broken = sine(440)
+      broken[100] = bad
+      expect(findPeriod(broken)).toBeNull()
+    }
+  })
+
+  it('labels the locked trace with its cycles and pitch', () => {
+    expect(lockLabel(220.4)).toBe('2 cycles · 220 Hz')
+    expect(lockLabel(2093)).toBe('2 cycles · 2.09 kHz')
   })
 })

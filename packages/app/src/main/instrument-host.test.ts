@@ -17,12 +17,14 @@ import {
   type RackPort,
   RELEASE_GATE,
   SCOPE_FRAMES,
+  SCOPE_TAP_BUS_DEF,
   SCOPE_TAP_DEF,
   SCOPE_TAP_NODE,
   ScDeviceError,
   ScSession,
   type ScSessionEvents,
   type SessionState,
+  STRIPS_GROUP,
   type SynthDefFailure,
   sineWav,
   stripNodeIds,
@@ -34,6 +36,7 @@ import {
   DEFAULT_PERFORMANCE,
   defaultMixState,
   defaultParams,
+  ENGINE_IDS,
   getEngine,
   presetParams,
 } from '@usyn/sc-core/engines'
@@ -1432,6 +1435,27 @@ describe('InstrumentHost scope (the live display, #38)', () => {
     const before = scopeFrames(events).length
     await wait(300)
     expect(scopeFrames(events).length - before).toBeLessThanOrEqual(Math.ceil(300 / 33) + 1)
+    await host.dispose()
+  })
+
+  it('the scope source moves the tap: an engine is read at the head of STRIPS on its bus, the output after the master', async () => {
+    const { host, session } = await readyHost()
+    session.ring = ring()
+    host.setScopeSource('fm')
+    host.watchScope(true)
+    const busTaps = () => session.sNew.mock.calls.filter(([def]) => def === SCOPE_TAP_BUS_DEF)
+    await vi.waitFor(() => expect(busTaps()).toHaveLength(1))
+    expect(busTaps()[0]).toEqual([
+      SCOPE_TAP_BUS_DEF,
+      SCOPE_TAP_NODE,
+      0,
+      STRIPS_GROUP,
+      { buf: expect.any(Number), bus: session.buses.engineBuses[ENGINE_IDS.indexOf('fm')] },
+    ])
+    expect(tapNodes(session)).toEqual([])
+    host.setScopeSource('output')
+    await vi.waitFor(() => expect(tapNodes(session)).toHaveLength(1))
+    expect(session.nFree).toHaveBeenCalledWith(SCOPE_TAP_NODE)
     await host.dispose()
   })
 

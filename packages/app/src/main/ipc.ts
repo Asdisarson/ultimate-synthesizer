@@ -1,3 +1,4 @@
+import { isScopeSource } from '@usyn/sc-core'
 import {
   arpSettingsPatchSchema,
   clockFollowSchema,
@@ -54,6 +55,7 @@ export interface IpcHost
     | 'engine'
     | 'snapshot'
     | 'watchScope'
+    | 'setScopeSource'
     | 'setClock'
     | 'clockHandshake'
     | 'clockFollow'
@@ -221,6 +223,10 @@ export function registerIpc(
 
   // The display slot: only a literal `true` watches.
   ipcMain.handle('sc:scope', (_event, on: unknown) => host.watchScope(on === true))
+  // What it reads: an engine id, or the output for anything else.
+  ipcMain.handle('sc:scopeSource', (_event, source: unknown) =>
+    host.setScopeSource(isScopeSource(source) ? source : 'output'),
+  )
 
   // The clock (#55): untrusted too, each parsed (strict, finite numbers) before the host runs.
   ipcMain.handle('sc:setClock', (_event, patch: unknown) =>
@@ -301,6 +307,8 @@ export function registerIpc(
     },
     async releaseAll() {
       host.watchScope(false)
+      // The Scope view that picked an engine is gone with it: the next page starts on the output.
+      host.setScopeSource('output')
       // Its MIDI clock follower is gone with it: nothing will report a loss now (46.2).
       host.clockPageGone()
       const sources = [...rendererSources]

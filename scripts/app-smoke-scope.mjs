@@ -27,10 +27,21 @@
  *     off        the view replaces the panel with two sized screens, idle, no
  *                scroll; the rail still fits; the item goes back to the panel
  *     live       a held A4 draws on both screens (peak at 440 Hz) under the
- *                draw budget; Freeze stops the watch, main's frames and the
+ *                draw budget, the waveform locked to the note (two cycles of
+ *                440 Hz); the source list on Subtractive shows the raw engine
+ *                (far above the output at −90 dB), on FM silence, and back on
+ *                Output the faded mix; Freeze stops the watch, main's frames and the
  *                draws, and holds the picture past the release; unfrozen it
  *                runs again; an engine picked on the rail brings its panel
  *                back and the watch ends
+ *
+ *   Mini scope   the header's small waveform, at 1280×800:
+ *     off        it sits in the header, sized, shown and watching, and the
+ *                header still fits; it steps aside while the Scope view is up
+ *                and a real click on it opens that view
+ *     live       it keeps main's frames flowing where the slot has no room,
+ *                and shares the watch with the slot and the view: the frames
+ *                stop only when nothing shows the scope (the view frozen)
  *
  * Each returns one { label, ok, detail } per check, and leaves the window at
  * 1280×800 on Subtractive with no note held.
@@ -38,9 +49,14 @@
 import { click, RAIL, until, waitFor } from './app-smoke-panel.mjs'
 
 const SLOT = `document.querySelector('.scope-slot')`
+const MINI = `document.querySelector('.mini-scope')`
+const MINI_SCOPE = `(window.__usynMiniScope ?? null)`
 const VIEW = `document.querySelector('.scope-view')`
 const SCOPE_ITEM = `document.querySelector('.scope-toggle')`
 const FREEZE = `document.querySelector('.scope-freeze')`
+const SOURCE = `document.querySelector('.scope-source select')`
+/** The raw engine's level is the voice's own: orders above the output at −90 dB (about 1e-6). */
+const RAW_RMS = 0.005
 const SCOPE = `(window.__usynScope ?? null)`
 const A4 = 69
 const A4_HZ = 440
@@ -148,6 +164,47 @@ export async function driveScopeOff(app) {
   })
 
   await app.size(1280, 800)
+  // The header's mini scope: there at the smallest window, and the header still fits.
+  const miniState = () =>
+    app.eval(`(() => {
+      const mini = ${MINI}
+      const header = document.querySelector('.header')
+      const box = mini?.getBoundingClientRect()
+      return {
+        there: mini !== null,
+        shown: mini?.dataset.shown ?? null,
+        size: box ? [Math.round(box.width), Math.round(box.height)] : null,
+        watching: ${MINI_SCOPE}?.watching ?? null,
+        headerOverflow: header.scrollWidth - header.clientWidth,
+        view: ${VIEW} !== null,
+      }
+    })()`)
+  await waitFor(app, `${MINI}?.dataset.shown === 'true'`)
+  const miniOff = await miniState()
+  checks.push({
+    label:
+      'drive: at 1280×800 the header carries the mini scope — sized, shown and watching — and the header still fits',
+    ok:
+      miniOff?.there === true &&
+      miniOff.shown === 'true' &&
+      miniOff.size[0] >= 72 &&
+      miniOff.size[1] >= 20 &&
+      miniOff.watching === true &&
+      miniOff.headerOverflow <= 0,
+    detail: JSON.stringify(miniOff),
+  })
+  await click(app, MINI)
+  await waitFor(app, `${VIEW} !== null`)
+  const miniAside = await miniState()
+  checks.push({
+    label:
+      'drive: a real click on the mini scope opens the Scope view, and it steps aside while that view is up',
+    ok: miniAside?.view === true && miniAside.there === false,
+    detail: JSON.stringify(miniAside),
+  })
+  await click(app, SCOPE_ITEM)
+  await waitFor(app, `${VIEW} === null && ${MINI} !== null`)
+
   // The Scope view: the whole panel area at the smallest window, idle while SC is off.
   await click(app, SCOPE_ITEM)
   const viewIdle = await waitFor(
@@ -306,17 +363,35 @@ export async function driveScopeLive(app, client) {
     detail: `hidden ${hiddenState}, unwatched ${hiddenUnwatched}, frames ${hiddenMark} → ${hiddenLater} over ${SETTLE_MS} ms; visible ${visibleState}, flowing again ${rewatched}`,
   })
 
-  // Hidden again: the slot unwatches, and main stops tapping and sending.
+  // Hidden again: the slot unwatches. The header's mini scope still watches, so the
+  // frames keep coming for it — one watch in main, shared.
   await app.size(1280, 800)
   const unwatched = await waitFor(app, `${SCOPE}?.watching === false`)
   await new Promise((resolve) => setTimeout(resolve, 200))
   const mark = await app.eval('window.__smokeScopeEvents')
+  const miniDraws = await app.eval(`${MINI_SCOPE}?.draws ?? 0`)
   await new Promise((resolve) => setTimeout(resolve, SETTLE_MS))
   const later = await app.eval('window.__smokeScopeEvents')
+  const mini = await app.eval(`${MINI_SCOPE} ? { ...${MINI_SCOPE} } : null`)
+  // SC up, the header is at its fullest (Ready, Quit SC, the SR and CPU readouts): the
+  // mini scope gives way, and the header's last button is still inside the window.
+  const headerFit = await app.eval(`(() => {
+    const end = document.querySelector('.header-end').getBoundingClientRect()
+    const box = ${MINI}.getBoundingClientRect()
+    return { right: Math.round(end.right), window: window.innerWidth, mini: Math.round(box.width) }
+  })()`)
   checks.push({
-    label: 'auto-boot: at 1280×800 the slot unwatches and main sends no more scope frames (#38)',
-    ok: unwatched === true && later === mark,
-    detail: `unwatched ${unwatched}, frames ${mark} → ${later} over ${SETTLE_MS} ms`,
+    label:
+      'auto-boot: at 1280×800 the slot unwatches (#38) and the mini scope keeps the frames flowing, drawing them under the draw budget, in a header that still fits',
+    ok:
+      unwatched === true &&
+      later > mark &&
+      mini?.watching === true &&
+      mini.draws > miniDraws &&
+      mini.drawAvgMs < DRAW_BUDGET_MS &&
+      headerFit.right <= headerFit.window &&
+      headerFit.mini >= 72,
+    detail: `slot unwatched ${unwatched}, frames ${mark} → ${later} over ${SETTLE_MS} ms, mini ${JSON.stringify(mini)}, header ${JSON.stringify(headerFit)}`,
   })
 
   checks.push(...(await driveScopeViewLive(app)))
@@ -369,6 +444,55 @@ async function driveScopeViewLive(app) {
     detail: `avg ${sounding?.drawAvgMs?.toFixed(3)} ms, worst ${sounding?.drawMaxMs?.toFixed(3)} ms over ${sounding?.draws} draws`,
   })
 
+  // The source list: an engine is read before its inserts, strip and master.
+  const pick = (value) =>
+    app.eval(`(() => {
+      const select = ${SOURCE}
+      select.focus()
+      select.value = ${JSON.stringify(value)}
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+      return { value: select.value, focused: document.activeElement === select, options: select.options.length }
+    })()`)
+  const outputRms = sounding?.rms ?? null
+  const picked = await pick('subtractive')
+  const raw = await waitFor(
+    app,
+    `(() => { const s = ${SCOPE}; return s && s.rms > ${RAW_RMS} && s.peakHz > ${A4_HZ / SEMITONE} && s.peakHz < ${A4_HZ * SEMITONE} && s.lockHz !== null ? { ...s } : null })()`,
+  )
+  // On the raw engine: the output at −90 dB is under the scope's silence floor, where nothing locks.
+  checks.push({
+    label:
+      "auto-boot: the Scope view's waveform locks to the held A4 on the raw engine — two cycles of 440 Hz within a semitone — and claims no pitch for the output under the silence floor",
+    ok:
+      raw !== null &&
+      raw.lockHz > A4_HZ / SEMITONE &&
+      raw.lockHz < A4_HZ * SEMITONE &&
+      sounding?.lockHz === null,
+    detail: `raw lockHz ${raw?.lockHz}, output lockHz ${sounding?.lockHz}`,
+  })
+  await pick('fm')
+  const other = await waitFor(
+    app,
+    `(() => { const s = ${SCOPE}; return s && s.rms === 0 && s.peakHz === null ? { ...s } : null })()`,
+  )
+  await pick('output')
+  const mixed = await waitFor(
+    app,
+    `(() => { const s = ${SCOPE}; return s && s.rms > 0 && s.rms < ${RAW_RMS} / 100 && s.peakHz !== null ? { ...s } : null })()`,
+  )
+  checks.push({
+    label:
+      "auto-boot: the Scope view's source list — Subtractive shows the raw engine at its own level, FM silence, Output the faded mix again; a pick lets go of focus",
+    ok:
+      picked?.options === 12 &&
+      picked.value === 'subtractive' &&
+      picked.focused === false &&
+      raw !== null &&
+      other !== null &&
+      mixed !== null,
+    detail: `picked ${JSON.stringify(picked)}, output rms ${outputRms}, raw ${raw?.rms}, fm ${other?.rms}, output again ${mixed?.rms}`,
+  })
+
   // Freeze: the watch ends, main sends nothing, and the picture stays past the release.
   await click(app, FREEZE)
   const frozen = await waitFor(app, `${SCOPE}?.frozen === true && ${SCOPE}.watching === false`)
@@ -406,9 +530,13 @@ async function driveScopeViewLive(app) {
     detail: JSON.stringify(await app.eval(SCOPE)),
   })
 
-  // An engine picked on the rail: its panel is back, and at this size nothing watches.
+  // An engine picked on the rail: its panel is back, the slot has no room at this
+  // size, and the mini scope is in the header again, watching.
   await click(app, RAIL('Subtractive'))
-  const unwatched = await waitFor(app, `${VIEW} === null && ${SCOPE}?.watching === false`)
+  const unwatched = await waitFor(
+    app,
+    `${VIEW} === null && ${SCOPE}?.watching === false && ${MINI} !== null && ${MINI_SCOPE}?.watching === true`,
+  )
   await new Promise((resolve) => setTimeout(resolve, 200))
   const afterMark = await frames()
   await settle()
@@ -416,13 +544,10 @@ async function driveScopeViewLive(app) {
   const back = await viewState(app)
   checks.push({
     label:
-      'auto-boot: an engine picked on the rail brings its panel back from the Scope view, and main sends no more scope frames',
+      'auto-boot: an engine picked on the rail brings its panel back from the Scope view, and the mini scope watches again',
     ok:
-      unwatched === true &&
-      back?.panel === true &&
-      back.current === null &&
-      afterLater === afterMark,
-    detail: `unwatched ${unwatched}, frames ${afterMark} → ${afterLater}, view ${JSON.stringify(back)}`,
+      unwatched === true && back?.panel === true && back.current === null && afterLater > afterMark,
+    detail: `back ${unwatched}, frames ${afterMark} → ${afterLater}, view ${JSON.stringify(back)}`,
   })
   return checks
 }
