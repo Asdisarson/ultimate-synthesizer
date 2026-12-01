@@ -693,7 +693,8 @@ export async function driveMidiLive(app, client) {
   // MIDI learn (#93): the Cutoff knob learns CC 74 on channel 1.
   const CUTOFF = KNOB('cutoff')
   const PARAM = `document.querySelector('.engine-panel [data-param="cutoff"]')`
-  const MENU_ITEMS = `[...document.querySelectorAll('.knob-menu [role="menuitem"]')].map((b) => b.textContent)`
+  // The menu's MIDI items: the knob's own (type, reset, copy; #213) sit above them.
+  const MENU_ITEMS = `[...document.querySelectorAll('.knob-menu [role="menuitem"]')].filter((b) => ['learn', 'unlearn', 'cancel'].includes(b.dataset.action)).map((b) => b.textContent)`
   const cutoffShown = () => app.eval(`${CUTOFF}?.getAttribute('aria-valuenow') ?? null`)
   const learnState = async () => (await rack())?.midiLearn
   const rightClick = async (element) => {

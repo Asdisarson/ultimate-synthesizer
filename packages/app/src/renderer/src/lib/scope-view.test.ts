@@ -7,6 +7,7 @@ import {
   findLockedStart,
   findPeriod,
   findTrigger,
+  holdSpectrumPeaks,
   lockLabel,
   REDUCED_MOTION_INTERVAL_MS,
   SCOPE_MIN_PEAK,
@@ -14,11 +15,15 @@ import {
   SCOPE_SPAN,
   SPECTRUM_MAX_HZ,
   SPECTRUM_MIN_HZ,
+  SPECTRUM_PEAK_HOLD_MS,
+  sampleBetween,
   scopeGain,
   scopeLabel,
   scopePeak,
   smoothColumns,
   spectrumColumns,
+  spectrumHzAt,
+  tunerLabel,
 } from './scope-view.js'
 
 const SR = 48_000
@@ -320,7 +325,48 @@ describe('findPeriod and findLockedStart (the note-locked trace)', () => {
   })
 
   it('labels the locked trace with its cycles and pitch', () => {
-    expect(lockLabel(220.4)).toBe('2 cycles · 220 Hz')
-    expect(lockLabel(2093)).toBe('2 cycles · 2.09 kHz')
+    expect(lockLabel(220)).toBe('2 cycles · 220 Hz · A3 ±0 ct')
+    expect(lockLabel(2093)).toBe('2 cycles · 2.09 kHz · C7 ±0 ct')
+  })
+})
+
+describe("the scope's study helpers (#211)", () => {
+  it('sampleBetween returns the samples themselves and the curve between them', () => {
+    const tone = sine(4000)
+    expect(sampleBetween(tone, 100)).toBe(tone[100])
+    // Halfway between two samples of a 4 kHz sine: the sine there, not their mean.
+    const exact = 0.5 * Math.sin((2 * Math.PI * 4000 * 100.5) / SR)
+    const mean = ((tone[100] as number) + (tone[101] as number)) / 2
+    expect(Math.abs(sampleBetween(tone, 100.5) - exact)).toBeLessThan(0.01)
+    expect(Math.abs(mean - exact)).toBeGreaterThan(0.01)
+    expect(sampleBetween(tone, -50.5)).toBe(0)
+  })
+
+  it('tunerLabel names the nearest note and the cents off it', () => {
+    expect(tunerLabel(440)).toBe('A4 ±0 ct')
+    expect(tunerLabel(445)).toBe('A4 +20 ct')
+    expect(tunerLabel(261.0)).toBe('C4 −4 ct')
+    expect(tunerLabel(110)).toBe('A2 ±0 ct')
+  })
+
+  it('spectrumHzAt reads the log axis from 20 Hz to 20 kHz, clamped at its ends', () => {
+    expect(spectrumHzAt(0, 1000)).toBeCloseTo(20, 5)
+    expect(spectrumHzAt(1000, 1000)).toBeCloseTo(20_000, 3)
+    expect(spectrumHzAt(500, 1000)).toBeCloseTo(Math.sqrt(20 * 20_000), 3)
+    expect(spectrumHzAt(-5, 1000)).toBeCloseTo(20, 5)
+  })
+
+  it("holdSpectrumPeaks keeps each column's highest level for the hold, then lets it fall to the spectrum", () => {
+    let peaks = holdSpectrumPeaks(null, [-20, -60], 0, 0)
+    expect([...peaks.levels]).toEqual([-20, -60])
+    peaks = holdSpectrumPeaks(peaks, [-50, -40], SPECTRUM_PEAK_HOLD_MS, 30)
+    expect([...peaks.levels]).toEqual([-20, -40])
+    // Past the hold it falls, by the time since the last frame, and never under the spectrum.
+    peaks = holdSpectrumPeaks(peaks, [-50, -40], SPECTRUM_PEAK_HOLD_MS + 500, 500)
+    expect(peaks.levels[0]).toBeCloseTo(-32, 3)
+    peaks = holdSpectrumPeaks(peaks, [-50, -40], SPECTRUM_PEAK_HOLD_MS + 5000, 4500)
+    expect(peaks.levels[0]).toBe(-50)
+    // Another width: a new start.
+    expect(holdSpectrumPeaks(peaks, [-10, -10, -10], 9000, 30).levels).toHaveLength(3)
   })
 })

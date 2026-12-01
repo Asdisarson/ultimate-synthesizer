@@ -1877,6 +1877,21 @@ async function driveLiveSession(instance) {
       `!!${RAIL_ITEM('Subtractive')}?.querySelector('.ringing-dot') && !${RAIL_ITEM('FM')}?.querySelector('.ringing-dot')`,
       CALL_TIMEOUT_MS,
     )
+    // The rail's own readout of it (#207): the sounding engine's voice count and level, no other's.
+    const railSounding = await waitFor(
+      app,
+      `(() => {
+        const sub = ${RAIL_ITEM('Subtractive')}
+        const fm = ${RAIL_ITEM('FM')}
+        const fill = sub?.querySelector('.rail-meter-fill')
+        const level = fill ? new DOMMatrixReadOnly(getComputedStyle(fill).transform).a : 0
+        return sub?.querySelector('.rail-voices')?.textContent === '1' &&
+          sub.querySelector('.rail-meter')?.dataset.on === 'true' && level > 0.05 &&
+          !fm?.querySelector('.rail-voices') && fm?.querySelector('.rail-meter')?.dataset.on === 'false'
+          ? { level, row: Math.round(sub.getBoundingClientRect().height) } : null
+      })()`,
+      CALL_TIMEOUT_MS,
+    )
     await app.eval(
       `window.usyn.invoke('sc:engine', { op: 'noteOff', note: 60, source: 'smoke-live' })`,
     )
@@ -1885,11 +1900,554 @@ async function driveLiveSession(instance) {
       `${STRIP_KEY(60)}?.dataset.state === undefined && !${RAIL_ITEM('Subtractive')}?.querySelector('.ringing-dot')`,
       CALL_TIMEOUT_MS,
     )
+    const railQuiet = await waitFor(
+      app,
+      `!${RAIL_ITEM('Subtractive')}?.querySelector('.rail-voices') && ${RAIL_ITEM('Subtractive')}?.querySelector('.rail-meter')?.dataset.on === 'false'`,
+      CALL_TIMEOUT_MS,
+    )
     await client.request('engine', { op: 'select', engine: 'subtractive' })
+    driveCheck(
+      "auto-boot: the rail shows the sounding engine's voice count and level and no other's, in a row that kept its height; both go once the voice ends (#207)",
+      railSounding !== null &&
+        railSounding !== false &&
+        railSounding.row === 38 &&
+        railQuiet === true,
+      `sounding ${JSON.stringify(railSounding)}, quiet ${railQuiet}`,
+    )
     driveCheck(
       'auto-boot: a held note lights its key; an engine switch while it sounds dots the old engine in the rail; both clear once the voice ends (#27)',
       lit === true && dotted === true && cleared === true,
       `lit ${lit}, ringing dot ${dotted}, cleared ${cleared}`,
+    )
+
+    phase = 'auto-boot: modulation ring on an engine knob'
+    // #214: an LFO assigned to Pulse Width rings the panel's Pulse Width knob beside the wheel's own ring on Cutoff; unassigned, it goes.
+    const PW_RING = `document.querySelector('.engine-panel [data-param="pw"] .knob-mod-reach')`
+    const ringBefore = await app.eval(`${PW_RING} !== null`)
+    const ringsBefore = await app.eval(
+      `document.querySelectorAll('.engine-panel .knob-mod-reach').length`,
+    )
+    const assigned = await client.request('mod', {
+      action: 'set',
+      assign: [
+        {
+          source: { kind: 'lfo', index: 0 },
+          target: { kind: 'param', engine: 'subtractive', param: 'pw' },
+          depth: 0.3,
+        },
+      ],
+    })
+    const ringed = await waitFor(app, `${PW_RING} !== null`, CALL_TIMEOUT_MS)
+    const otherRings = await app.eval(
+      `document.querySelectorAll('.engine-panel .knob-mod-reach').length`,
+    )
+    await client.request('mod', {
+      action: 'set',
+      unassign: [{ kind: 'param', engine: 'subtractive', param: 'pw' }],
+    })
+    const unringed = await waitFor(app, `${PW_RING} === null`, CALL_TIMEOUT_MS)
+    driveCheck(
+      "auto-boot: an LFO assigned to Pulse Width rings the engine panel's Pulse Width knob and no other; unassigned, the ring goes (#214)",
+      ringBefore === false &&
+        ringed === true &&
+        otherRings === ringsBefore + 1 &&
+        unringed === true,
+      `before ${ringBefore}, assign ${JSON.stringify(assigned?.error ?? 'ok')}, ringed ${ringed}, rings ${ringsBefore} → ${otherRings}, unringed ${unringed}`,
+    )
+
+    phase = 'auto-boot: knob extras'
+    // #213, #215: a typed value, the changed dot and its way back, a source picked on the knob.
+    const PARAM = (id) => `document.querySelector('.engine-panel [data-param="${id}"]')`
+    const cutoffNow = () =>
+      app.eval(`Number(${PARAM('cutoff')}.querySelector('.knob').getAttribute('aria-valuenow'))`)
+    const cutoffBefore = await cutoffNow()
+    await app.eval(`${PARAM('cutoff')}.querySelector('.param-value').click()`)
+    const field = await waitFor(
+      app,
+      `${PARAM('cutoff')}.querySelector('.param-input') !== null`,
+      CALL_TIMEOUT_MS,
+    )
+    await app.eval(`(() => {
+      const input = ${PARAM('cutoff')}.querySelector('.param-input')
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+      set.call(input, '1k')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })()`)
+    const typed = await waitFor(
+      app,
+      `Number(${PARAM('cutoff')}.querySelector('.knob').getAttribute('aria-valuenow')) === 1000 && ${PARAM('cutoff')}.querySelector('.param-input') === null && ${PARAM('cutoff')}.dataset.changed === 'true' && ${PARAM('cutoff')}.querySelector('.param-changed') !== null`,
+      CALL_TIMEOUT_MS,
+    )
+    await app.eval(`${PARAM('cutoff')}.querySelector('.param-changed').click()`)
+    const backToPreset = await waitFor(
+      app,
+      `Number(${PARAM('cutoff')}.querySelector('.knob').getAttribute('aria-valuenow')) === ${cutoffBefore} && ${PARAM('cutoff')}.dataset.changed === undefined`,
+      CALL_TIMEOUT_MS,
+    )
+    driveCheck(
+      'auto-boot: a click on Cutoff\'s value opens a field, "1k" + Enter sets 1000 Hz and marks the knob changed; a click on the dot takes it back to the preset\'s value (#213)',
+      field === true && typed === true && backToPreset === true,
+      `before ${cutoffBefore}, field ${field}, typed ${typed} (now ${await cutoffNow()}), back ${backToPreset}`,
+    )
+
+    const openMenu = (id) =>
+      app.eval(`(() => {
+        ${PARAM(id)}.querySelector('.knob').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+        return true
+      })()`)
+    const PW_RING2 = `${PARAM('pw')}.querySelector('.knob-mod-reach')`
+    await openMenu('pw')
+    const menuItems = await waitFor(
+      app,
+      `(() => {
+        const menu = ${PARAM('pw')}.querySelector('.knob-menu')
+        return menu ? { actions: [...menu.querySelectorAll('[data-action]')].map((el) => el.dataset.action), chips: menu.querySelectorAll('.knob-menu-chip').length } : null
+      })()`,
+      CALL_TIMEOUT_MS,
+    )
+    await app.eval(`${PARAM('pw')}.querySelector('.knob-menu-chip[data-source="L2"]').click()`)
+    const sourced = await waitFor(
+      app,
+      `${PW_RING2} !== null && ${PARAM('pw')}.querySelector('.knob-menu') === null`,
+      CALL_TIMEOUT_MS,
+    )
+    await openMenu('pw')
+    const chipOn = await waitFor(
+      app,
+      `${PARAM('pw')}.querySelector('.knob-menu-chip[data-source="L2"]')?.dataset.on === 'true'`,
+      CALL_TIMEOUT_MS,
+    )
+    await app.eval(`${PARAM('pw')}.querySelector('.knob-menu-chip[data-source="L2"]').click()`)
+    const unsourced = await waitFor(app, `${PW_RING2} === null`, CALL_TIMEOUT_MS)
+    driveCheck(
+      "auto-boot: a knob's menu offers its value items and the thirteen modulation sources; LFO 2 picked on Pulse Width rings the knob, picked again it is removed (#213, #215)",
+      menuItems !== null &&
+        menuItems.chips === 13 &&
+        ['type', 'copy', 'learn'].every((action) => menuItems.actions.includes(action)) &&
+        sourced === true &&
+        chipOn === true &&
+        unsourced === true,
+      `menu ${JSON.stringify(menuItems)}, sourced ${sourced}, chip on ${chipOn}, removed ${unsourced}`,
+    )
+
+    phase = 'auto-boot: record button'
+    // #210: a 10 s take from the header's button, counted down, then named with a way to the file.
+    await app.eval(`document.querySelector('.record-button').click()`)
+    const lengths = await waitFor(
+      app,
+      `[...document.querySelectorAll('.record-popover [data-seconds]')].map((el) => el.dataset.seconds).join()`,
+      CALL_TIMEOUT_MS,
+    )
+    await app.eval(`document.querySelector('.record-popover [data-seconds="10"]').click()`)
+    const counting = await waitFor(
+      app,
+      `(() => {
+        const button = document.querySelector('.record-button')
+        const left = Number(button.querySelector('.record-left')?.textContent)
+        return button.dataset.recording === 'true' && button.disabled && left >= 8 && left <= 10 ? left : null
+      })()`,
+      CALL_TIMEOUT_MS,
+    )
+    const saved = await waitFor(
+      app,
+      `document.querySelector('.record-popover .record-file')?.textContent ?? null`,
+      25_000,
+    )
+    const revealOffered = await app.eval(
+      `document.querySelector('.record-reveal') !== null && document.querySelector('.record-button').dataset.recording === 'false'`,
+    )
+    await app.key('Escape', 'press')
+    driveCheck(
+      "auto-boot: the header's record button offers 10, 30 and 60 s, counts a 10 s take down and names the saved file with a way to show it (#210)",
+      lengths === '10,30,60' &&
+        counting !== null &&
+        /^rec-\d+\.wav$/.test(saved ?? '') &&
+        revealOffered === true,
+      `lengths ${lengths}, counting from ${counting}, saved ${saved}, reveal ${revealOffered}`,
+    )
+
+    phase = 'auto-boot: playing aids'
+    // #217: the held notes and their chord, a lit key's details, the on-screen mod wheel.
+    for (const note of [60, 64, 67]) {
+      await app.eval(
+        `window.usyn.invoke('sc:engine', { op: 'noteOn', note: ${note}, velocity: 64, source: 'smoke-chord' })`,
+      )
+    }
+    const chord = await waitFor(
+      app,
+      `document.querySelector('.ps-held')?.textContent === 'C4 E4 G4 · C major'`,
+      CALL_TIMEOUT_MS,
+    )
+    const keyTitle = await app.eval(`${STRIP_KEY(60)}?.getAttribute('title')`)
+    for (const note of [60, 64, 67]) {
+      await app.eval(
+        `window.usyn.invoke('sc:engine', { op: 'noteOff', note: ${note}, source: 'smoke-chord' })`,
+      )
+    }
+    const chordGone = await waitFor(
+      app,
+      `document.querySelector('.ps-held')?.textContent === ''`,
+      CALL_TIMEOUT_MS,
+    )
+    await app.eval(`(() => {
+      const input = document.querySelector('.ps-wheel[data-wheel="mod"] input')
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+      set.call(input, '0.5')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      // The hand lets go: from here the wheel shows what main reports again.
+      input.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }))
+    })()`)
+    const wheeled = await until(
+      async () => (await client.request('engine', { op: 'list' })).result?.state?.mod === 0.5,
+      CALL_TIMEOUT_MS,
+    )
+    await client.request('engine', { op: 'mod', value: 0 })
+    const wheelBack = await waitFor(
+      app,
+      `Number(document.querySelector('.ps-wheel[data-wheel="mod"] input').value) === 0`,
+      CALL_TIMEOUT_MS,
+    )
+    const stripRow = await app.eval(
+      `Math.round(document.querySelector('.perform-strip').getBoundingClientRect().height)`,
+    )
+    driveCheck(
+      "auto-boot: the performance strip names the held notes and their chord, a lit key says what sounds it, and the on-screen mod wheel moves main's and follows it back; the strip is still 32 px (#217)",
+      chord === true &&
+        /^C4: Subtractive · smoke-chord$/.test(keyTitle ?? '') &&
+        chordGone === true &&
+        wheeled === true &&
+        wheelBack === true &&
+        stripRow === 32,
+      `chord ${chord}, key title ${JSON.stringify(keyTitle)}, cleared ${chordGone}, wheel ${wheeled}, back ${wheelBack}, strip ${stripRow}`,
+    )
+
+    phase = 'auto-boot: preset browser'
+    // #218: the list beside the select: search, a star, a pick that loads and is remembered.
+    const firstFactory = await app.eval(
+      `document.querySelector('.preset-select optgroup[label="Factory"] option')?.textContent`,
+    )
+    await app.eval(`document.querySelector('.preset-browse').click()`)
+    const browserOpen = await waitFor(
+      app,
+      `(() => {
+        const box = document.querySelector('.preset-browser')
+        return box ? { sections: [...box.querySelectorAll('section')].map((s) => s.dataset.section), focus: document.activeElement === box.querySelector('.preset-search') } : null
+      })()`,
+      CALL_TIMEOUT_MS,
+    )
+    await app.eval(`(() => {
+      const input = document.querySelector('.preset-search')
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(firstFactory)}.slice(0, 4).toUpperCase())
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })()`)
+    const narrowed = await waitFor(
+      app,
+      `(() => {
+        const names = [...document.querySelectorAll('.preset-browser .preset-pick')].map((el) => el.dataset.name)
+        return names.length > 0 && names.includes(${JSON.stringify(firstFactory)}) ? names.length : null
+      })()`,
+      CALL_TIMEOUT_MS,
+    )
+    await app.eval(`document.querySelector('.preset-browser .preset-star').click()`)
+    const starred = await waitFor(
+      app,
+      `document.querySelector('.preset-browser section[data-section="favourites"]') !== null`,
+      CALL_TIMEOUT_MS,
+    )
+    await app.eval(
+      `document.querySelector('.preset-browser .preset-pick[data-name=${JSON.stringify(firstFactory)}]').click()`,
+    )
+    const loaded = await waitFor(
+      app,
+      `document.querySelector('.preset-browser') === null && document.querySelector('.preset-select select').selectedOptions[0]?.textContent === ${JSON.stringify(firstFactory)}`,
+      CALL_TIMEOUT_MS,
+    )
+    const remembered = await until(async () => {
+      const ui = (await app.eval(`window.usyn.invoke('sc:getSettings')`))?.ui
+      return (
+        ui?.recents?.[0]?.name === firstFactory &&
+        ui.recents[0].engine === 'subtractive' &&
+        ui.favourites?.subtractive?.includes(firstFactory)
+      )
+    }, CALL_TIMEOUT_MS)
+    await client.request('engine', { op: 'presets', action: 'init', engine: 'subtractive' })
+    driveCheck(
+      'auto-boot: the preset browser opens on its search field, narrows by what is typed, stars a preset into Favourites, loads a pick and remembers it as recent (#218)',
+      browserOpen !== null &&
+        browserOpen.focus === true &&
+        browserOpen.sections.includes('factory') &&
+        narrowed !== null &&
+        starred === true &&
+        loaded === true &&
+        remembered === true,
+      `first ${firstFactory}, open ${JSON.stringify(browserOpen)}, narrowed to ${narrowed}, starred ${starred}, loaded ${loaded}, remembered ${remembered}`,
+    )
+
+    phase = 'auto-boot: undo and redo'
+    // #221: a change that has settled is one step back, and one step forward again.
+    const UNDO = (action) =>
+      `document.querySelector('.engine-undo-button[data-action="${action}"]')`
+    const cutoffValue = async () =>
+      (await client.request('engine', { op: 'list' })).result?.state?.params?.subtractive?.cutoff
+    const cutoffStart = await cutoffValue()
+    await client.request('engine', {
+      op: 'setParams',
+      engine: 'subtractive',
+      params: { cutoff: 640 },
+    })
+    const undoReady = await waitFor(app, `${UNDO('undo')}?.disabled === false`, CALL_TIMEOUT_MS)
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    await app.eval(`${UNDO('undo')}.click()`)
+    const undone = await until(async () => (await cutoffValue()) === cutoffStart, CALL_TIMEOUT_MS)
+    const redoReady = await waitFor(app, `${UNDO('redo')}?.disabled === false`, CALL_TIMEOUT_MS)
+    await app.eval(`${UNDO('redo')}.click()`)
+    const redone = await until(async () => (await cutoffValue()) === 640, CALL_TIMEOUT_MS)
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    await app.eval(`${UNDO('undo')}.click()`)
+    const restored = await until(async () => (await cutoffValue()) === cutoffStart, CALL_TIMEOUT_MS)
+    driveCheck(
+      "auto-boot: a change to Cutoff can be undone from the engine's Undo button, redone, and undone again; the values are exact (#221)",
+      undoReady === true &&
+        undone === true &&
+        redoReady === true &&
+        redone === true &&
+        restored === true,
+      `start ${cutoffStart}, undo ready ${undoReady}, undone ${undone}, redo ready ${redoReady}, redone ${redone}, restored ${restored}`,
+    )
+
+    phase = 'auto-boot: A/B and the group clipboard'
+    // #220: two settings to flip between, and one group's knobs copied and pasted back.
+    const AB = (slot) => `document.querySelector('.engine-ab-slot[data-slot="${slot}"]')`
+    const knobAt = (value) =>
+      waitFor(
+        app,
+        `Number(${PARAM('cutoff')}.querySelector('.knob').getAttribute('aria-valuenow')) === ${value}`,
+        CALL_TIMEOUT_MS,
+      )
+    const abStart = await cutoffValue()
+    await app.eval(`${AB('B')}.click()`)
+    const onB = await waitFor(app, `${AB('B')}.dataset.selected === 'true'`, CALL_TIMEOUT_MS)
+    await client.request('engine', {
+      op: 'setParams',
+      engine: 'subtractive',
+      params: { cutoff: 880 },
+    })
+    await knobAt(880)
+    await app.eval(`${AB('A')}.click()`)
+    const backOnA = await until(async () => (await cutoffValue()) === abStart, CALL_TIMEOUT_MS)
+    await knobAt(abStart)
+    await app.eval(`${AB('B')}.click()`)
+    const backOnB = await until(async () => (await cutoffValue()) === 880, CALL_TIMEOUT_MS)
+    await knobAt(880)
+    // Copy Tone as it is on B (cutoff 880), go to A, paste: A's Tone takes B's.
+    const TONE = (action) =>
+      `document.querySelector('.group[data-group="tone"] .group-clip[data-action="${action}"]')`
+    await app.eval(`${TONE('copy')}.click()`)
+    await app.eval(`${AB('A')}.click()`)
+    await until(async () => (await cutoffValue()) === abStart, CALL_TIMEOUT_MS)
+    await knobAt(abStart)
+    const pasteReady = await waitFor(app, `${TONE('paste')}?.disabled === false`, CALL_TIMEOUT_MS)
+    await app.eval(`${TONE('paste')}.click()`)
+    const pasted = await until(async () => (await cutoffValue()) === 880, CALL_TIMEOUT_MS)
+    await client.request('engine', { op: 'presets', action: 'init', engine: 'subtractive' })
+    driveCheck(
+      'auto-boot: A and B keep two settings to flip between, exact both ways; a copied Tone group pastes into the other setting (#220)',
+      onB === true &&
+        backOnA === true &&
+        backOnB === true &&
+        pasteReady === true &&
+        pasted === true,
+      `start ${abStart}, on B ${onB}, back on A ${backOnA}, back on B ${backOnB}, paste ready ${pasteReady}, pasted ${pasted}`,
+    )
+
+    phase = 'auto-boot: palette and key map'
+    // #222: Cmd+K opens the palette on its field and plays no note; a typed name runs its action.
+    const chordKey = (code) =>
+      app.eval(`(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { code: ${JSON.stringify(code)}, key: 'x', metaKey: true, bubbles: true, cancelable: true }))
+        window.dispatchEvent(new KeyboardEvent('keyup', { code: ${JSON.stringify(code)}, key: 'x', metaKey: true, bubbles: true }))
+        return true
+      })()`)
+    await chordKey('KeyK')
+    const paletteOpen = await waitFor(
+      app,
+      `(() => {
+        const field = document.querySelector('.palette-field')
+        return field ? { focus: document.activeElement === field, rows: document.querySelectorAll('.palette-row').length, lit: document.querySelectorAll('.key[data-state]').length } : null
+      })()`,
+      CALL_TIMEOUT_MS,
+    )
+    await app.eval(`(() => {
+      const input = document.querySelector('.palette-field')
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'organ')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })()`)
+    const firstRow = await waitFor(
+      app,
+      `document.querySelector('.palette-row[data-chosen="true"]')?.dataset.command ?? null`,
+      CALL_TIMEOUT_MS,
+    )
+    await app.eval(
+      `document.querySelector('.palette-field').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`,
+    )
+    const ranIt = await until(
+      async () =>
+        (await client.request('engine', { op: 'list' })).result?.state?.activeEngine === 'organ',
+      CALL_TIMEOUT_MS,
+    )
+    const paletteGone = await waitFor(
+      app,
+      `document.querySelector('.palette') === null`,
+      CALL_TIMEOUT_MS,
+    )
+    await chordKey('Slash')
+    const keyMapOpen = await waitFor(
+      app,
+      `(() => {
+        const sheet = document.querySelector('.key-map')
+        return sheet ? [...sheet.querySelectorAll('.key-map-title')].map((el) => el.textContent).join() : null
+      })()`,
+      CALL_TIMEOUT_MS,
+    )
+    await app.key('Escape', 'press')
+    const keyMapGone = await waitFor(
+      app,
+      `document.querySelector('.key-map') === null`,
+      CALL_TIMEOUT_MS,
+    )
+    await client.request('engine', { op: 'select', engine: 'subtractive' })
+    driveCheck(
+      'auto-boot: Cmd+K opens the palette on its field and lights no key; "organ" + Enter selects the Organ and closes it; Cmd+/ shows the key map and Escape closes it (#222)',
+      paletteOpen !== null &&
+        paletteOpen.focus === true &&
+        paletteOpen.rows > 0 &&
+        paletteOpen.lit === 0 &&
+        firstRow === 'engine:organ' &&
+        ranIt === true &&
+        paletteGone === true &&
+        keyMapOpen === 'Notes,Expression,The window' &&
+        keyMapGone === true,
+      `palette ${JSON.stringify(paletteOpen)}, first ${firstRow}, ran ${ranIt}, closed ${paletteGone}, key map ${keyMapOpen}, closed ${keyMapGone}`,
+    )
+
+    phase = 'auto-boot: tooltips, status line, tour'
+    // #223: a knob explains itself, the status line follows the pointer, the tour walks five stops.
+    const helpTitle = await app.eval(`${PARAM('cutoff')}.getAttribute('title')`)
+    // A real pointer over the knob: a synthetic event races the one Chromium sends for the
+    // real pointer, wherever the last real click left it.
+    const overKnob = await app.eval(`(() => {
+      const box = ${PARAM('cutoff')}.querySelector('.knob').getBoundingClientRect()
+      return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) }
+    })()`)
+    await app.mouse({ type: 'mouseMoved', x: overKnob.x - 3, y: overKnob.y })
+    await app.mouse({ type: 'mouseMoved', ...overKnob })
+    const statusLine = await waitFor(
+      app,
+      `document.querySelector('.engine-heading p.engine-status')?.textContent ?? null`,
+      CALL_TIMEOUT_MS,
+    )
+    // And off the panel again, onto the header's wordmark.
+    await app.mouse({ type: 'mouseMoved', x: 120, y: 20 })
+    const dotBefore = await app.eval(`document.querySelector('.settings-dot') !== null`)
+    await app.eval(`document.querySelector('button[aria-label="Settings"]').click()`)
+    await waitFor(app, `document.querySelector('[data-action="tour"]') !== null`, CALL_TIMEOUT_MS)
+    await app.eval(`document.querySelector('[data-action="tour"]').click()`)
+    const stops = []
+    for (let i = 0; i < 5; i++) {
+      const stop = await waitFor(
+        app,
+        `(() => {
+          const card = document.querySelector('.tour-card')
+          const ring = document.querySelector('.tour-ring')?.getBoundingClientRect()
+          return card?.querySelector('.tour-count')?.textContent === '${i + 1} of 5' && ring?.width > 0
+            ? card.querySelector('.popover-title').textContent : null
+        })()`,
+        CALL_TIMEOUT_MS,
+      )
+      stops.push(stop)
+      await app.eval(`document.querySelector('.tour-card [data-tour="next"]').click()`)
+    }
+    const tourGone = await waitFor(app, `document.querySelector('.tour') === null`, CALL_TIMEOUT_MS)
+    const tourSeen = await until(
+      async () => (await app.eval(`window.usyn.invoke('sc:getSettings')`))?.ui?.seenTour === true,
+      CALL_TIMEOUT_MS,
+    )
+    const dotAfter = await app.eval(`document.querySelector('.settings-dot') !== null`)
+    await app.key('Escape', 'press')
+    driveCheck(
+      'auto-boot: Cutoff says what it does in its tooltip and, under the pointer, in the status line with its value; the tour walks its five stops with a ring on each, and taking it clears the dot on Settings (#223)',
+      /filter/.test(helpTitle ?? '') &&
+        /^Cutoff .*: .*filter/.test(statusLine ?? '') &&
+        dotBefore === true &&
+        stops.join() === 'The rail,The keys,Mutate and Randomize,The Mixer,The Scope' &&
+        tourGone === true &&
+        tourSeen === true &&
+        dotAfter === false,
+      `title ${JSON.stringify(helpTitle)}, status ${JSON.stringify(statusLine)}, dot ${dotBefore} → ${dotAfter}, stops ${stops.join()}, gone ${tourGone}, seen ${tourSeen}`,
+    )
+
+    phase = 'auto-boot: preset tags and export'
+    // #219: a tag typed on a preset finds it; Export writes the engine's knobs to a file main names.
+    await app.eval(`document.querySelector('.preset-browse').click()`)
+    await waitFor(app, `document.querySelector('.preset-browser') !== null`, CALL_TIMEOUT_MS)
+    await app.eval(
+      `document.querySelector('.preset-browser section[data-section="factory"] .preset-tag').click()`,
+    )
+    const tagField = await waitFor(
+      app,
+      `document.querySelector('.preset-tag-field') !== null`,
+      CALL_TIMEOUT_MS,
+    )
+    if (tagField !== true) {
+      throw new Error(
+        `the tag field did not open: ${JSON.stringify(
+          await app.eval(`({
+            browser: document.querySelector('.preset-browser') !== null,
+            sections: [...document.querySelectorAll('.preset-browser section')].map((s) => s.dataset.section),
+            tagButtons: document.querySelectorAll('.preset-browser .preset-tag').length,
+            active: document.activeElement?.className ?? null,
+            focused: document.hasFocus(),
+          })`),
+        )}`,
+      )
+    }
+    await app.eval(`(() => {
+      const input = document.querySelector('.preset-tag-field')
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'Smoke Tag, keeper')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    })()`)
+    const tagged = await waitFor(
+      app,
+      `document.querySelector('.preset-browser section[data-section="factory"] .preset-tags')?.textContent ?? null`,
+      CALL_TIMEOUT_MS,
+    )
+    await app.eval(`(() => {
+      const input = document.querySelector('.preset-search')
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'keep')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })()`)
+    const foundByTag = await waitFor(
+      app,
+      `document.querySelectorAll('.preset-browser section[data-section="factory"] .preset-pick').length === 1`,
+      CALL_TIMEOUT_MS,
+    )
+    await app.eval(`document.querySelector('.preset-browser [data-action="export"]').click()`)
+    const exported = await waitFor(
+      app,
+      `/Saved (subtractive - .+\\.usynpreset\\.json)/.exec(document.querySelector('.preset-filed')?.textContent ?? '')?.[1] ?? null`,
+      CALL_TIMEOUT_MS,
+    )
+    await app.key('Escape', 'press')
+    await app.eval(`(async () => {
+      const settings = await window.usyn.invoke('sc:getSettings')
+      await window.usyn.invoke('sc:setSettings', { ui: { ...settings.ui, tags: {} } })
+    })()`)
+    driveCheck(
+      "auto-boot: a tag typed on a preset is shown on it and finds it by its start; Export writes the engine's knobs to a file named by main (#219)",
+      tagged === 'smoke tag · keeper' && foundByTag === true && typeof exported === 'string',
+      `tags ${JSON.stringify(tagged)}, found by tag ${foundByTag}, exported ${exported}`,
     )
 
     phase = 'auto-boot: unread-error badge'

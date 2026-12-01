@@ -77,4 +77,20 @@ describe('cellsFor', () => {
     expect(model && cellsFor(model)).toBeGreaterThanOrEqual(2)
     expect(brightness && cellsFor(brightness)).toBe(1)
   })
+
+  it("draws a picture in a row's spare cells, and only there (#216)", () => {
+    const drum = panelLayout(getEngine('drum'))
+    const env = drum.rows[1]?.groups.find((group) => group.id === 'env')
+    expect(env?.picture?.kind).toBe('drumDecays')
+    // The picture takes the slack: both rows hold the same cells, as with an envelope.
+    const total = (row: number) =>
+      drum.rows[row]?.groups.reduce((sum, group) => sum + group.cells, 0)
+    expect(total(1)).toBe(total(0))
+    expect(panelLayout(getEngine('fm4')).rows[0]?.groups[0]?.picture?.kind).toBe('fm4Algorithm')
+    // No picture where an envelope already has the room, or the row has none to spare.
+    for (const id of ['subtractive', 'organ', 'fm'] as const) {
+      const layout = panelLayout(getEngine(id))
+      expect(layout.rows.flatMap((row) => row.groups).some((group) => group.picture)).toBe(false)
+    }
+  })
 })

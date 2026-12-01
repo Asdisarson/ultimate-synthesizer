@@ -24,3 +24,25 @@ export function formatDb(db: number): string {
   if (Number(text) === 0) return '0.0 dB'
   return db < 0 ? `−${text} dB` : `+${text} dB`
 }
+
+/** How long the header's peak tick stays at its highest reading, and its limiter mark stays lit. */
+export const PEAK_HOLD_MS = 1000
+export const LIMIT_HOLD_MS = 1500
+
+/** A reading kept at its highest for a while, so a short peak can be seen. */
+export interface PeakHold {
+  value: number
+  at: number
+}
+
+/**
+ * The peak to show at `now`: the highest of the last PEAK_HOLD_MS, then the
+ * current one. `hold` is the caller's, kept between frames and updated here.
+ */
+export function heldPeak(hold: PeakHold, peak: number, now: number): number {
+  if (peak >= hold.value || now - hold.at > PEAK_HOLD_MS) {
+    hold.value = peak
+    hold.at = now
+  }
+  return hold.value
+}

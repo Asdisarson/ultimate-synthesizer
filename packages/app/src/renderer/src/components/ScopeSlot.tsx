@@ -11,8 +11,10 @@
  * changes.
  */
 import { memo, useEffect, useRef, useState } from 'react'
+import { isSurface } from '../lib/surface-mode.js'
 import { mirror, scopeWatch } from '../state/app-stores.js'
 import { useRenderCount } from '../use-render-count.js'
+import { MacroBank } from './mixer/MacroBank.js'
 import { createScopeView, type ScopeMode, type ScopeView } from './scope-canvas.js'
 
 const MODES: readonly { readonly id: ScopeMode; readonly label: string }[] = [
@@ -48,6 +50,12 @@ export const ScopeSlot = memo(function ScopeSlot() {
 
   return (
     <div className="scope-slot" ref={slot} data-shown="false" data-live="false">
+      {/* Where the slot is too low for the display but a row high (#224): the macro knobs. */}
+      {!isSurface() && (
+        <div className="band-macros">
+          <MacroBank />
+        </div>
+      )}
       <section className="module scope-module" aria-label="Output display">
         <header className="scope-head">
           <h3 className="module-title">Output</h3>

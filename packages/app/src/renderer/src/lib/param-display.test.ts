@@ -1,6 +1,12 @@
 import { getEngine, type ParamDef } from '@usyn/sc-core/engines'
 import { describe, expect, it } from 'vitest'
-import { formatParamValue, isBipolar, noteName, zeroNorm } from './param-display.js'
+import {
+  formatParamValue,
+  isBipolar,
+  noteName,
+  parseParamValue,
+  zeroNorm,
+} from './param-display.js'
 
 function paramOf(engineId: Parameters<typeof getEngine>[0], id: string): ParamDef {
   const param = getEngine(engineId).params.find((p) => p.id === id)
@@ -103,5 +109,56 @@ describe('formatParamValue', () => {
     expect(fmt('sampler', 'loop', 0)).toBe('Off')
     expect(fmt('sampler', 'loop', 1)).toBe('On')
     expect(fmt('physical', 'model', 1)).toBe('Bar')
+  })
+})
+
+describe('parseParamValue (a value typed on a knob, #213)', () => {
+  const sub = getEngine('subtractive')
+  const param = (id: string) => sub.params.find((p) => p.id === id) as ParamDef
+
+  it('reads a frequency with or without its unit, and k for thousands', () => {
+    const cutoff = param('cutoff')
+    expect(parseParamValue(cutoff, '2.5k')).toBeCloseTo(2500, 0)
+    expect(parseParamValue(cutoff, '2.5 kHz')).toBeCloseTo(2500, 0)
+    expect(parseParamValue(cutoff, '440')).toBeCloseTo(440, 0)
+    expect(parseParamValue(cutoff, '440 Hz')).toBeCloseTo(440, 0)
+    expect(parseParamValue(cutoff, '440 ms')).toBeNull()
+  })
+
+  it('reads a time in ms unless it says seconds', () => {
+    const attack = param('attack')
+    expect(parseParamValue(attack, '120')).toBeCloseTo(0.12, 3)
+    expect(parseParamValue(attack, '120 ms')).toBeCloseTo(0.12, 3)
+    expect(parseParamValue(attack, '0.5s')).toBeCloseTo(0.5, 3)
+    // A knob that reads in seconds takes a bare number as seconds.
+    const release = param('release')
+    expect(parseParamValue(release, '2.5', 2)).toBeCloseTo(2.5, 3)
+    expect(parseParamValue(release, '25', 0.3)).toBeCloseTo(0.025, 3)
+  })
+
+  it('reads an amount as percent, with a typographic or a plain minus', () => {
+    const envAmt = param('envAmt')
+    expect(parseParamValue(envAmt, '40')).toBeCloseTo(0.4, 2)
+    expect(parseParamValue(envAmt, '40%')).toBeCloseTo(0.4, 2)
+    expect(parseParamValue(envAmt, '−30%')).toBeCloseTo(-0.3, 2)
+    expect(parseParamValue(envAmt, '-30')).toBeCloseTo(-0.3, 2)
+  })
+
+  it('clamps to the range, and what it reads back is what the panel shows', () => {
+    const cutoff = param('cutoff')
+    expect(parseParamValue(cutoff, '999999')).toBe(cutoff.max)
+    expect(parseParamValue(cutoff, '0')).toBe(cutoff.min)
+    for (const p of sub.params.filter((p) => p.kind === 'continuous')) {
+      const shown = formatParamValue(p, p.default)
+      const back = parseParamValue(p, shown)
+      expect(back === null ? shown : formatParamValue(p, back)).toBe(shown)
+    }
+  })
+
+  it('refuses text that is no value, and a switch or a choice', () => {
+    expect(parseParamValue(param('cutoff'), '')).toBeNull()
+    expect(parseParamValue(param('cutoff'), 'loud')).toBeNull()
+    expect(parseParamValue(param('cutoff'), '1e9999')).toBeNull()
+    expect(parseParamValue(param('sync'), '1')).toBeNull()
   })
 })

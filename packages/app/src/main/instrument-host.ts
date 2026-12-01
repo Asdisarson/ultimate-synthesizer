@@ -250,6 +250,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   readonly #rack: EngineRack
   /** The live display's tap (#38): runs on the rack's generations, polls only while watched. */
   readonly #scope = new ScopeTap()
+  #lastRecording: string | null = null
   readonly #store: EngineStore | null
   /** What opening the store found (engine-store-open.ts): fixed for the session. */
   readonly #openNotice: StorageNotice | null
@@ -666,9 +667,25 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     this.#scope.setSource(source)
   }
 
+  /** The scope keeps the two sides apart (the Scope view's stereo picture) or mixes them. */
+  setScopeStereo(on: boolean): void {
+    if (this.#disposed) return
+    this.#scope.setStereo(on)
+  }
+
   async record(seconds: number, name?: string): Promise<RecordingResult> {
     const session = await this.#ready()
-    return session.record({ seconds, name })
+    const take = await session.record({ seconds, name })
+    this.#lastRecording = take.path
+    return take
+  }
+
+  /**
+   * The file of the take recorded last in this run, for "Show in Finder" (#210):
+   * main names it, so no path ever comes from a page. Null before the first take.
+   */
+  get lastRecording(): string | null {
+    return this.#lastRecording
   }
 
   postLog(lines: number): string[] {

@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { ARP_SOURCE, TypedEmitter } from '@usyn/sc-core'
+import { getEngine } from '@usyn/sc-core/engines'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   IPC_CHANNELS,
@@ -13,7 +14,9 @@ import {
 const handlers = vi.hoisted(
   () => new Map<string, (event: unknown, ...args: unknown[]) => unknown>(),
 )
+const showItemInFolder = vi.fn()
 vi.mock('electron', () => ({
+  shell: { showItemInFolder },
   ipcMain: {
     handle: (channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => {
       if (handlers.has(channel)) throw new Error(`second handler for ${channel}`)
@@ -33,11 +36,13 @@ class FakeHost extends TypedEmitter<{ event: (event: IpcEvent) => void }> {
   setVolume = vi.fn()
   setMasterMono = vi.fn()
   record = vi.fn(async () => ({}) as never)
+  lastRecording: string | null = null
   getState = vi.fn(() => ({}) as never)
   postLog = vi.fn(() => [])
   engine = vi.fn(async (cmd: unknown, _origin: string) => ({ ran: cmd }) as never)
   watchScope = vi.fn((_on: boolean) => {})
   setScopeSource = vi.fn((_source: string) => {})
+  setScopeStereo = vi.fn((_on: boolean) => {})
   setClock = vi.fn((patch: unknown) => ({ set: patch }) as never)
   clockHandshake = vi.fn((_page: unknown) => {})
   clockFollow = vi.fn((_update: unknown) => {})
@@ -600,6 +605,116 @@ describe('renderer-crash recovery (#23, #33)', () => {
   })
 })
 
+describe('presets as files (#219)', () => {
+  const BELL = {
+    format: 'ultimate-synthesizer-preset',
+    version: 1,
+    engine: 'fm',
+    name: 'Bell',
+  } as const
+
+  function withFiles(imported: unknown) {
+    handlers.clear()
+    const files = {
+      export: vi.fn(async () => '/support/exports/fm - Bell.usynpreset.json'),
+      import: vi.fn(async () => imported as never),
+    }
+    registerIpc(
+      host satisfies IpcHost,
+      settings,
+      () => window as never,
+      pickSampleFile,
+      undefined,
+      undefined,
+      undefined,
+      files,
+    )
+    return files
+  }
+  const listState = {
+    state: {
+      presets: { fm: { name: 'Bell', factory: false, dirty: false } },
+      params: { fm: { ratio: 3.5, index: 4 } },
+      userPresets: { fm: ['Bell'] },
+    },
+  }
+
+  it("export writes the engine's own values under main's name and answers with the file name only", async () => {
+    const files = withFiles(null)
+    host.engine.mockResolvedValue(listState as never)
+    expect(await handlers.get('sc:exportPreset')?.(RENDERER, 'fm')).toBe(
+      'fm - Bell.usynpreset.json',
+    )
+    expect(files.export).toHaveBeenCalledWith({ ...BELL, params: { ratio: 3.5, index: 4 } })
+    await expect(handlers.get('sc:exportPreset')?.(RENDERER, '../etc')).rejects.toThrow()
+  })
+
+  it("import sets only the engine's own params, clamped, and saves under a free name", async () => {
+    withFiles({ ...BELL, params: { ratio: 3.5, index: 1e9, notAParam: 1 } })
+    host.engine.mockClear()
+    host.engine.mockResolvedValue(listState as never)
+    expect(await handlers.get('sc:importPreset')?.(RENDERER)).toEqual({
+      engine: 'fm',
+      name: 'Bell 2',
+    })
+    const sent = host.engine.mock.calls.map(([cmd]) => cmd as Record<string, unknown>)
+    // No Init: that would clear the engine's effects, which a preset file does not carry.
+    expect(sent.map((cmd) => cmd.op)).toEqual(['select', 'setParams', 'presets'])
+    const set = sent[1]?.params as Record<string, number>
+    expect(set.ratio).toBe(3.5)
+    expect(set.notAParam).toBeUndefined()
+    expect(set.index).toBeLessThan(1e9)
+    expect(sent[2]).toMatchObject({ action: 'save', engine: 'fm', name: 'Bell 2' })
+    // Every knob of the engine is set, the ones the file lacks at their default.
+    expect(Object.keys(set).length).toBe(getEngine('fm').params.length)
+  })
+
+  it('a file whose name the store would refuse changes nothing; a refused save falls back to a plain name', async () => {
+    withFiles({ ...BELL, name: 'a\nb', params: {} })
+    host.engine.mockClear()
+    await expect(handlers.get('sc:importPreset')?.(RENDERER)).rejects.toThrow(/control characters/)
+    expect(host.engine).not.toHaveBeenCalled()
+
+    withFiles({ ...BELL, name: 'Lookalike', params: {} })
+    host.engine.mockReset()
+    host.engine.mockImplementation(async (raw: unknown) => {
+      const cmd = raw as { op?: string; name?: string }
+      if (cmd.op === 'presets' && cmd.name === 'Lookalike')
+        throw new Error('looks like a factory preset')
+      return listState as never
+    })
+    expect(await handlers.get('sc:importPreset')?.(RENDERER)).toEqual({
+      engine: 'fm',
+      name: 'Imported preset',
+    })
+  })
+
+  it('a cancelled import does nothing, and without the files both are refused', async () => {
+    withFiles(null)
+    host.engine.mockClear()
+    expect(await handlers.get('sc:importPreset')?.(RENDERER)).toBeNull()
+    expect(host.engine).not.toHaveBeenCalled()
+    handlers.clear()
+    registerIpc(host satisfies IpcHost, settings, () => window as never, pickSampleFile)
+    await expect(handlers.get('sc:importPreset')?.(RENDERER)).rejects.toThrow(/not available/)
+    await expect(handlers.get('sc:exportPreset')?.(RENDERER, 'fm')).rejects.toThrow(/not available/)
+  })
+})
+
+describe('the record button (#210)', () => {
+  it("sc:revealRecording shows main's own last take and takes no path from the page", async () => {
+    const reveal = handlers.get('sc:revealRecording')
+    expect(reveal).toBeDefined()
+    showItemInFolder.mockClear()
+    host.lastRecording = null
+    expect(await reveal?.(RENDERER, '/etc/passwd')).toBe(false)
+    expect(showItemInFolder).not.toHaveBeenCalled()
+    host.lastRecording = '/recordings/rec-1.wav'
+    expect(await reveal?.(RENDERER, '/etc/passwd')).toBe(true)
+    expect(showItemInFolder).toHaveBeenCalledWith('/recordings/rec-1.wav')
+  })
+})
+
 describe("the display slot's scope (#38)", () => {
   it('sc:scope watches only on a literal true; anything else unwatches', async () => {
     const scope = handlers.get('sc:scope')
@@ -647,6 +762,21 @@ describe("the display slot's scope (#38)", () => {
     await rendererNotes.releaseAll()
     expect(host.watchScope).toHaveBeenCalledWith(false)
     expect(host.setScopeSource).toHaveBeenCalledWith('output')
+    expect(host.setScopeStereo).toHaveBeenCalledWith(false)
+  })
+
+  it('sc:scopeStereo is on only for a literal true', async () => {
+    const stereo = handlers.get('sc:scopeStereo')
+    for (const [arg, on] of [
+      [true, true],
+      [false, false],
+      ['true', false],
+      [1, false],
+    ] as const) {
+      host.setScopeStereo.mockClear()
+      await stereo?.(RENDERER, arg)
+      expect(host.setScopeStereo).toHaveBeenCalledWith(on)
+    }
   })
 })
 

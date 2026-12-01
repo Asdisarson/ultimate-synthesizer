@@ -1,5 +1,6 @@
 import { type Ref, type RefObject, useEffect, useId, useState } from 'react'
 import { isTypingLayout, TYPING_LAYOUTS, type TypingLayout } from '../../../shared/ipc-contract.js'
+import { UI_DENSITIES, UI_SCALES, type UiDensity } from '../../../shared/ui-prefs.js'
 import { outputOptions, pickedOutput, selectedOutputValue } from '../lib/audio-output.js'
 import { softDepthOptions } from '../lib/velocity-curve-view.js'
 import {
@@ -10,10 +11,11 @@ import {
   useSurface,
   velocityCurveActions,
 } from '../state/app-stores.js'
-import { selectTypingLayout } from '../state/input.js'
+import { selectTypingLayout, selectUi } from '../state/input.js'
 import { NO_IPADS, rememberedRows, selectRemembered } from '../state/surface-status.js'
 import type { AppSettings, AudioOutputList } from '../usyn-client.js'
 import { ChevronIcon } from './icons.js'
+import { overlayStore } from './Overlays.js'
 import { Switch } from './Switch.js'
 
 /**
@@ -121,6 +123,8 @@ export function SettingsPopover({
         </div>
       </div>
       <TypingLayoutSetting />
+      <WindowSettings />
+      <TourSetting />
       <SoftDepthSetting />
       <div className="setting-row setting-row-stacked">
         <div className="setting-text">
@@ -165,6 +169,95 @@ export function SettingsPopover({
 }
 
 /** The typing layouts' names in the pick (#166), in `TYPING_LAYOUTS` order. */
+/** The tour (#223): asked for here; a dot on the Settings button says it has not been taken yet. */
+function TourSetting() {
+  const seen = useInput(selectUi).seenTour
+  return (
+    <div className="setting-row">
+      <div className="setting-text">
+        <span className="setting-name">Tour of the window</span>
+        <span className="setting-hint">
+          {seen
+            ? 'Five stops: the rail, the keys, rolls, the Mixer, the Scope.'
+            : 'New here? Five short stops.'}
+        </span>
+      </div>
+      <button
+        type="button"
+        className="button"
+        data-action="tour"
+        onClick={() => overlayStore.set('tour')}
+      >
+        {seen ? 'Show again' : 'Take the tour'}
+      </button>
+    </div>
+  )
+}
+
+const DENSITY_NAMES: Readonly<Record<UiDensity, string>> = {
+  comfortable: 'Comfortable',
+  compact: 'Compact',
+}
+
+/**
+ * The window's size and density (#224): the whole interface drawn larger, and
+ * smaller knobs with tighter rows. Buttons, so they take no letters; the
+ * choice is saved with the rest of the window's preferences.
+ */
+function WindowSettings() {
+  const ui = useInput(selectUi)
+  return (
+    <>
+      <div className="setting-row setting-row-stacked">
+        <div className="setting-text">
+          <span className="setting-name">Interface size</span>
+          <span className="setting-hint">
+            Larger sizes need a larger window: at 1280×800 the panel scrolls.
+          </span>
+        </div>
+        {/* biome-ignore lint/a11y/useSemanticElements: a fieldset can't take the segmented look */}
+        <div className="segmented" role="group" aria-label="Interface size">
+          {UI_SCALES.map((scale) => (
+            <button
+              key={scale}
+              type="button"
+              className="segment"
+              data-scale={scale}
+              data-selected={ui.scale === scale}
+              aria-pressed={ui.scale === scale}
+              onClick={() => inputActions.setUi({ scale })}
+            >
+              {Math.round(scale * 100)}%
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="setting-row setting-row-stacked">
+        <div className="setting-text">
+          <span className="setting-name">Density</span>
+          <span className="setting-hint">Compact draws smaller knobs and tighter rows.</span>
+        </div>
+        {/* biome-ignore lint/a11y/useSemanticElements: a fieldset can't take the segmented look */}
+        <div className="segmented" role="group" aria-label="Density">
+          {UI_DENSITIES.map((density) => (
+            <button
+              key={density}
+              type="button"
+              className="segment"
+              data-density={density}
+              data-selected={ui.density === density}
+              aria-pressed={ui.density === density}
+              onClick={() => inputActions.setUi({ density })}
+            >
+              {DENSITY_NAMES[density]}
+            </button>
+          ))}
+        </div>
+      </div>
+    </>
+  )
+}
+
 const TYPING_LAYOUT_NAMES: Readonly<Record<TypingLayout, string>> = {
   piano: 'Piano',
   wicki: 'Wicki-Hayden',

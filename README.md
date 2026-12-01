@@ -570,6 +570,51 @@ window and the loss timeout are provisional until the Logic-over-IAC probe (#59)
 `scripts/midi-clock-probe.mjs` logs what a master puts on the wire against a running, built app
 (see the `run-app` skill).
 
+## The window
+
+What the interface pack added ([map #206](https://github.com/Asdisarson/ultimate-synthesizer/issues/206)), by place:
+
+- **Rail.** Each engine's row carries a hairline level meter and, while it sounds, its voice
+  count. Each engine has a fixed colour on its glyph, its mixer strip and its scope trace. The
+  chevron on the rail's first line folds it to icons (56 px); it is wide again while it shows a
+  surface notice.
+- **Header.** The mini scope; the master meters' peak ticks hold for a second, and the pair is
+  outlined while the limiter holds the mix down; a record button takes a 10, 30 or 60 s take
+  and can show the file in Finder. Under 1400 px of window the sample rate moves into the
+  readouts' tooltip.
+- **Engine panel.** Undo and redo beside the engine's name (and ⌘Z, ⇧⌘Z outside a text
+  field): a history per engine of what changed its knobs, one step per run of changes. A and B
+  keep two settings to flip between. A group's head can copy its knobs and paste them into the
+  same group on another preset or engine. The description's line is a status line while the
+  pointer is over a control: its name, exact value and what it does.
+- **Knobs.** A click on a knob's value, or "Type a value…" in its right-click menu, opens a
+  field: `2.5k`, `120 ms` (a bare number on a time is milliseconds), `40%`, `c4`. The menu
+  also has Reset, Back to the preset's value, Copy, and a row of the thirteen modulation
+  sources (a pick assigns it at a quarter depth; a pick on the one already there removes it).
+  A knob off the loaded factory preset's value (or Init's) wears a dot that takes it back; a
+  knob an LFO, macro or the follower drives shows that assignment's ring. Every knob has a
+  one-line tooltip (`lib/param-help.ts`).
+- **Pictures.** The newest held note travels the drawn envelope as a dot. The Drum's six decays
+  are drawn in its Envelope group, FM 4's algorithm as a diagram beside its pick.
+- **Performance strip.** A pitch-bend wheel that springs back and a mod wheel that stays, both
+  following main, and the names of the notes sounding with the chord they spell. A lit key's
+  tooltip says which engine and source sound it.
+- **Presets.** A browser beside the select: a search field, stars, the presets loaded last
+  across engines, and the user's tags (found by their start). Export writes the engine's knob
+  values to `<support dir>/exports/`; Import opens main's own file dialog, sets only the params
+  the engine has, each inside its range, and saves the result as a new user preset. A preset
+  file carries knobs and switches only.
+- **Scope view.** The upper screen is the waveform or the stereo picture (the two sides
+  against each other, with their correlation); the lower the spectrum, with a peak line and a
+  readout under the pointer, or the spectrum over time. The waveform is drawn through
+  band-limited interpolation and its label names the note and the cents off it. Save picture
+  writes both screens as one PNG to `<support dir>/pictures/`. The macro knobs sit at its foot.
+- **Sheets.** ⌘K opens a search box for every action; ⌘/ shows what each key does on the
+  typing layout in use. A tour of five stops is in Settings and the palette.
+- **Settings.** Interface size (the page zoomed to 110 or 125 percent; larger sizes need a
+  larger window) and Density (compact draws the panel lower, which gives the display under it
+  its room at 1280×800).
+
 ## Where state lives
 
 Everything is under `~/Library/Application Support/ultimate-synthesizer/`, or under
@@ -581,7 +626,7 @@ ephemeral control port (`packages/app/src/main/app-paths.ts`, `packages/mcp/src/
 |---|---|
 | `state.json` | the active engine, each engine's last params, preset, sample, performance block and effects block (its channel strip's inserts and sends, and the assignments onto the engine, #94), the global clock (`bpm`, `source`) and `transpose`, and the mix (`mix`: the strips' level, pan, mute and solo, the three returns, the master section, the returns' and the master's insert chains (`inserts`, #190), the modulators, macro knobs and the assignments onto a strip's level or pan or onto one of those chains' inserts, the MIDI learn mappings, and `velocity`: the velocity curve, its fixed velocity and the soft pedal's depth, #168, #169). Each block and each part of the mix is written only off its defaults. Shared by the app and headless MCP (`packages/sc-core/src/engines/store.ts`) |
 | `presets.json` | user presets, each with its performance block and its effects block. Loading a preset restores its processing and never moves the mix; an effect change marks it dirty. Factory presets live in the catalog, never on disk (some carry an effects block: Warm Pad, Bell, Morph Pad, Shimmer Choir, Nylon Pluck, the Vowel's and the Organ's three, Tight Kit, Tine Piano, Glass Bells) |
-| `settings.json` | app only: `autoBoot`, `midiInput`, `qwertyOctave`, `typingVelocity` (a rung of the typing ladder, default 100, #163), `typingLayout` (`piano`, `wicki` or `fourths`, #166), `audioOutput`, `rollLocks` (the groups each engine's rolls leave alone, #142) (`packages/app/src/main/settings-store.ts`) |
+| `settings.json` | app only: `autoBoot`, `midiInput`, `qwertyOctave`, `typingVelocity` (a rung of the typing ladder, default 100, #163), `typingLayout` (`piano`, `wicki` or `fourths`, #166), `audioOutput`, `rollLocks` (the groups each engine's rolls leave alone, #142), `ui` (the window's own block, read tolerantly: `railNarrow`, `scale`, `density`, `seenTour`, `favourites`, `recents`, `tags`; `packages/app/src/shared/ui-prefs.ts`) (`packages/app/src/main/settings-store.ts`) |
 | `surfaces.json` | app only, mode 0600: the remembered iPads of the control surface (#98), each with its USB serial, the SHA-256 of its browser's cookie, and whether it is **Always** (`packages/app/src/main/surface/surface-devices.ts`) |
 | `run/` | the app's run dir: `control.json` (the lockfile, with the WS port and token), `session.lock`, `pids.json`, `bootstrap.scd`, `eval.scd`, `sclang_conf.yaml`, `sclang-home/` |
 | `run-mcp-<pid>/` | each headless MCP server's own run dir (#40). At startup an MCP server deletes the run dirs of MCP servers that are gone, after stopping the SC each one left running (`packages/mcp/src/run-dirs.ts`) |

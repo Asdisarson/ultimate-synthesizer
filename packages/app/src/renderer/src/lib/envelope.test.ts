@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { adsrAreaPath, adsrLinePath, adsrPoints, dragAdsr, nearestNode } from './envelope.js'
+import {
+  adsrAreaPath,
+  adsrLinePath,
+  adsrLivePoint,
+  adsrPoints,
+  dragAdsr,
+  adsrPoints as livePoints,
+  nearestNode,
+  PLATEAU_CROSS_MS,
+} from './envelope.js'
 
 const box = { width: 240, height: 80, inset: 4 }
 
@@ -188,5 +197,44 @@ describe('nearestNode', () => {
     const spot = stacked[1] ?? { x: 0, y: 0 }
     expect(nearestNode(stacked, { x: spot.x - 3, y: spot.y })).toBe('peak')
     expect(nearestNode(stacked, { x: spot.x + 3, y: spot.y })).toBe('decayEnd')
+  })
+})
+
+describe('adsrLivePoint (where a held note is on the drawing, #216)', () => {
+  const env = { attack: 0.1, decay: 0.2, sustain: 0.5, release: 0.4 }
+  const box = { width: 240, height: 88, inset: 5 }
+  const [start, peak, decayEnd, sustainEnd, end] = livePoints(env, box) as [
+    { x: number; y: number },
+    { x: number; y: number },
+    { x: number; y: number },
+    { x: number; y: number },
+    { x: number; y: number },
+  ]
+
+  it('climbs the attack, falls the decay, crosses the plateau and waits at its end', () => {
+    expect(adsrLivePoint(env, box, 0, null)).toEqual(start)
+    const midAttack = adsrLivePoint(env, box, 50, null)
+    expect(midAttack?.x).toBeCloseTo((start.x + peak.x) / 2, 5)
+    expect(midAttack?.y).toBeCloseTo((start.y + peak.y) / 2, 5)
+    expect(adsrLivePoint(env, box, 200, null)?.y).toBeCloseTo((peak.y + decayEnd.y) / 2, 5)
+    expect(adsrLivePoint(env, box, 300 + PLATEAU_CROSS_MS / 2, null)?.x).toBeCloseTo(
+      (decayEnd.x + sustainEnd.x) / 2,
+      5,
+    )
+    expect(adsrLivePoint(env, box, 60_000, null)).toEqual(sustainEnd)
+  })
+
+  it('once let go, runs down the release and is gone when it is over', () => {
+    expect(adsrLivePoint(env, box, 5000, 0)).toEqual(sustainEnd)
+    expect(adsrLivePoint(env, box, 5000, 200)?.x).toBeCloseTo((sustainEnd.x + end.x) / 2, 5)
+    expect(adsrLivePoint(env, box, 5000, 400)).toBeNull()
+    expect(adsrLivePoint(env, box, 5000, 9999)).toBeNull()
+  })
+
+  it('a zero or broken time never divides by nothing', () => {
+    const instant = { attack: 0, decay: 0, sustain: 1, release: Number.NaN }
+    const point = adsrLivePoint(instant, box, 0.5, null)
+    expect(Number.isFinite(point?.x)).toBe(true)
+    expect(adsrLivePoint(instant, box, 10, 2)).toBeNull()
   })
 })

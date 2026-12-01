@@ -15,6 +15,7 @@ import { DeviceNotice } from './DeviceNotice.js'
 import { CodeIcon, LogoMark, PowerIcon, SlidersIcon, StopIcon } from './icons.js'
 import { MasterSection } from './MasterSection.js'
 import { MiniScope } from './MiniScope.js'
+import { RecordButton } from './RecordButton.js'
 import { SettingsPopover } from './SettingsPopover.js'
 import { StoragePill } from './StoragePill.js'
 import { SurfaceNotice } from './SurfaceNotice.js'
@@ -78,11 +79,12 @@ function Readouts() {
   const rate = status ? `${(status.sampleRate / 1000).toFixed(1)} kHz` : '—'
   const cpu = status ? `${status.avgCpu.toFixed(1)}%` : '—'
   const detail = status
-    ? `Peak CPU ${status.peakCpu.toFixed(1)}%, ${status.numSynths} synths, ${status.numUGens} UGens`
+    ? `Sample rate ${rate}. Peak CPU ${status.peakCpu.toFixed(1)}%, ${status.numSynths} synths, ${status.numUGens} UGens`
     : 'Server offline'
   return (
     <span className="readouts" title={detail}>
-      <span className="readout">
+      {/* The first to go on a narrow window (#209): the mini scope takes its room, the tooltip keeps the rate. */}
+      <span className="readout readout-rate">
         <span className="readout-label">SR</span>
         <span className="readout-value">{rate}</span>
       </span>
@@ -155,6 +157,8 @@ export function Header(props: HeaderProps) {
   useRenderCount('header')
   const { uiState, busy } = props
   const [settingsOpen, setSettingsOpen] = useState(false)
+  // Until the tour has been taken, the Settings button says so (#223); unknown while settings load.
+  const tourUnseen = props.settings ? !props.settings.ui.seenTour : false
   const settingsButton = useRef<HTMLButtonElement>(null)
   const settingsPopover = useRef<HTMLDivElement>(null)
   // Escape, a click outside and the toggle all close it; focus inside goes back to the button.
@@ -212,6 +216,7 @@ export function Header(props: HeaderProps) {
         <span className="header-divider" aria-hidden="true" />
 
         <div className="header-group">
+          <RecordButton booted={uiState.booted} />
           <CodeToggle
             open={props.codeOpen}
             buttonRef={props.codeButton}
@@ -221,7 +226,7 @@ export function Header(props: HeaderProps) {
             <button
               ref={settingsButton}
               type="button"
-              className="button button-icon"
+              className="button button-icon settings-button"
               aria-label="Settings"
               aria-expanded={settingsOpen}
               aria-controls={settingsOpen ? SETTINGS_ID : undefined}
@@ -229,6 +234,8 @@ export function Header(props: HeaderProps) {
               onClick={() => (settingsOpen ? closeSettings() : setSettingsOpen(true))}
             >
               <SlidersIcon />
+              {/* The tour has not been taken (#223): a dot, and its row is in the popover. */}
+              {tourUnseen && <span className="settings-dot" aria-hidden="true" />}
             </button>
             {settingsOpen && (
               <SettingsPopover

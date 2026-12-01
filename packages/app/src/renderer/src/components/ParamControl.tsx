@@ -6,17 +6,22 @@
  * a one-off. A knob also shows its MIDI learn state (#93): a badge with the
  * controller that moves it, a pulse while it waits for one, and a right-click
  * menu to learn or unlearn — on the Mac only: the control surface (#110) has no
- * learn UI at all.
+ * learn UI at all. That menu also carries the knob's own items (#213): type a
+ * value (a click on the value text does the same), reset, go back to the
+ * preset's value, copy, and pick a modulation source (#215). A knob that has
+ * moved off the loaded preset's value wears a dot; a click on the dot takes it
+ * back.
  */
 import type { ParamDef } from '@usyn/sc-core/engines'
+import { quantize } from '@usyn/sc-core/engines'
 import { type CSSProperties, type MouseEvent, useCallback, useId, useState } from 'react'
 import { ccLabel, type KnobLearn, UNLEARNED } from '../lib/midi-learn-view.js'
 import { cellsFor } from '../lib/panel-layout.js'
-import { formatParamValue } from '../lib/param-display.js'
+import { formatParamValue, parseParamValue } from '../lib/param-display.js'
 import { isSurface } from '../lib/surface-mode.js'
 import { Knob } from './Knob.js'
 import type { KnobFaceProps } from './KnobFace.js'
-import { KnobMenu, type KnobMenuActions } from './KnobMenu.js'
+import { KnobMenu, type KnobMenuActions, type KnobModulation } from './KnobMenu.js'
 import { Switch } from './Switch.js'
 
 export interface ParamControlProps {
@@ -29,6 +34,12 @@ export interface ParamControlProps {
   /** The knob's MIDI learn state and what its menu does (#93); a switch or a choice has none. */
   readonly learn?: KnobLearn
   readonly learnActions?: KnobMenuActions
+  /** One line on what the control does (#223): its tooltip. */
+  readonly help?: string
+  /** The loaded preset's value for this param, where the window knows it (#213). */
+  readonly presetValue?: number
+  /** The knob as a modulation target (#215); a switch or a choice is none. */
+  readonly modulation?: KnobModulation
 }
 
 export function ParamControl({
@@ -39,6 +50,9 @@ export function ParamControl({
   mod,
   learn: macLearn = UNLEARNED,
   learnActions: macActions,
+  presetValue,
+  modulation,
+  help,
 }: ParamControlProps) {
   const surface = isSurface()
   const learn = surface ? UNLEARNED : macLearn
@@ -48,6 +62,15 @@ export function ParamControl({
   const isKnob = param.kind === 'continuous' || param.kind === 'int'
   const [menu, setMenu] = useState(false)
   const closeMenu = useCallback(() => setMenu(false), [])
+  // A typed value: a text field in place of the value text, until Enter, Escape or a blur.
+  const [typing, setTyping] = useState(false)
+  const commitTyped = (input: string) => {
+    setTyping(false)
+    const typed = parseParamValue(param, input, value)
+    if (typed !== null && typed !== value) onChange(typed, false)
+  }
+  const changed = isKnob && presetValue !== undefined && quantize(param, presetValue) !== value
+  const atDefault = quantize(param, param.default) === value
   const onContextMenu = (event: MouseEvent) => {
     event.preventDefault()
     setMenu(true)
@@ -61,8 +84,9 @@ export function ParamControl({
       data-param={param.id}
       data-midi={midi ?? undefined}
       data-learning={learn.learning || undefined}
+      data-changed={changed || undefined}
       style={{ '--cells': cellsFor(param) } as CSSProperties}
-      title={[hint, midi && `${midi} moves it`].filter(Boolean).join('. ') || undefined}
+      title={[help, hint, midi && `${midi} moves it`].filter(Boolean).join('. ') || undefined}
     >
       <div className="param-control">
         {isKnob ? (
@@ -90,18 +114,64 @@ export function ParamControl({
             {learn.mapped.controller}
           </span>
         )}
+        {changed && !surface && (
+          <button
+            type="button"
+            className="param-changed"
+            aria-label={`${param.label}: back to the preset's value, ${formatParamValue(param, presetValue)}`}
+            title={`Changed from the preset (${formatParamValue(param, presetValue)}). Click to go back`}
+            onClick={() => onChange(quantize(param, presetValue), false)}
+          />
+        )}
         {menu && learnActions && (
-          <KnobMenu learn={learn} actions={learnActions} onClose={closeMenu} />
+          <KnobMenu
+            learn={learn}
+            actions={learnActions}
+            value={{
+              typeValue: () => setTyping(true),
+              reset: atDefault ? null : () => onChange(quantize(param, param.default), false),
+              toPreset: changed ? () => onChange(quantize(param, presetValue), false) : null,
+              copy: () => void navigator.clipboard?.writeText(text).catch(() => {}),
+            }}
+            modulation={modulation}
+            onClose={closeMenu}
+          />
         )}
       </div>
       <span className="param-label" id={labelId}>
         {param.label}
       </span>
       {/* A knob reads its value out itself (aria-valuetext), a switch its state. */}
-      {param.kind !== 'choice' && (
-        <span className="param-value" aria-hidden={isKnob || param.kind === 'toggle' || undefined}>
-          {text}
-        </span>
+      {typing ? (
+        <input
+          className="param-input"
+          type="text"
+          aria-label={`${param.label}, type a value`}
+          defaultValue={text}
+          // biome-ignore lint/a11y/noAutofocus: the field appears because the user asked to type
+          autoFocus
+          onFocus={(event) => event.currentTarget.select()}
+          onBlur={() => setTyping(false)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') commitTyped(event.currentTarget.value)
+            else if (event.key === 'Escape') setTyping(false)
+            else return
+            event.preventDefault()
+            event.stopPropagation()
+          }}
+        />
+      ) : (
+        param.kind !== 'choice' && (
+          // A pointer shortcut: the knob's menu has "Type a value…" for the keyboard.
+          <span
+            className="param-value"
+            aria-hidden={isKnob || param.kind === 'toggle' || undefined}
+            data-typeable={(isKnob && !surface) || undefined}
+            onClick={isKnob && !surface ? () => setTyping(true) : undefined}
+          >
+            {text}
+          </span>
+        )
       )}
     </div>
   )

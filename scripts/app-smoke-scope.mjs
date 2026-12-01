@@ -205,6 +205,81 @@ export async function driveScopeOff(app) {
   await click(app, SCOPE_ITEM)
   await waitFor(app, `${VIEW} === null && ${MINI} !== null`)
 
+  // #208: the rail as icons only. The workspace alone narrows; the strips keep their column.
+  const railState = () =>
+    app.eval(`(async () => {
+      const rail = document.querySelector('.rail').getBoundingClientRect()
+      const area = document.querySelector('.panel-area')
+      const strip = document.querySelector('.kb-start').getBoundingClientRect()
+      const label = document.querySelector('.rail-item .rail-label')
+      return {
+        rail: Math.round(rail.width),
+        scroll: area.scrollHeight - area.clientHeight,
+        stripColumn: Math.round(strip.width),
+        label: getComputedStyle(label).display,
+        items: document.querySelectorAll('.rail-item').length,
+        saved: (await window.usyn.invoke('sc:getSettings')).ui.railNarrow,
+      }
+    })()`)
+  const railWide = await railState()
+  await click(app, `document.querySelector('.rail-narrow')`)
+  await waitFor(app, `document.querySelector('.workspace').dataset.rail === 'narrow'`)
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  const railNarrow = await railState()
+  await click(app, `document.querySelector('.rail-narrow')`)
+  await waitFor(app, `document.querySelector('.workspace').dataset.rail === undefined`)
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  const railBack = await railState()
+  checks.push({
+    label:
+      "drive: the rail's toggle folds it to icons (56 px, names hidden, eleven engines still there), the panel still fits, the strips keep their column, and the choice is saved; a second press brings the names back (#208)",
+    ok:
+      railWide?.rail >= 180 &&
+      railWide.saved === false &&
+      railNarrow?.rail === 56 &&
+      railNarrow.label === 'none' &&
+      railNarrow.items === 11 &&
+      railNarrow.scroll === 0 &&
+      railNarrow.stripColumn === railWide.stripColumn &&
+      railNarrow.saved === true &&
+      railBack?.rail === railWide.rail &&
+      railBack.saved === false,
+    detail: JSON.stringify({ railWide, railNarrow, railBack }),
+  })
+
+  // #224: compact density draws the panel smaller, which gives the display its room at 1280×800.
+  const setDensity = (density) =>
+    app.eval(`(async () => {
+      document.querySelector('[aria-label="Settings"]').click()
+      await new Promise((resolve) => setTimeout(resolve, 250))
+      document.querySelector('.segment[data-density="${density}"]').click()
+      await new Promise((resolve) => setTimeout(resolve, 400))
+      document.querySelector('[aria-label="Settings"]').click()
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      return document.querySelector('.app').dataset.density ?? 'comfortable'
+    })()`)
+  const slotHeight = () =>
+    app.eval(`Math.round(document.querySelector('.scope-slot').getBoundingClientRect().height)`)
+  const slotBefore = await slotHeight()
+  const nowCompact = await setDensity('compact')
+  const compact = await perEngine(app)
+  const slotCompact = await slotHeight()
+  const nowComfortable = await setDensity('comfortable')
+  const slotAfter = await slotHeight()
+  checks.push({
+    label:
+      'drive: compact density (Settings) draws the panel lower at 1280×800, giving the slot under it at least 60 px more, with no panel scrolling on any engine; comfortable puts the size back (#224)',
+    ok:
+      nowCompact === 'compact' &&
+      slotCompact >= slotBefore + 60 &&
+      compact !== null &&
+      Object.keys(compact).length === 11 &&
+      Object.values(compact).every((e) => e.scroll === 0) &&
+      nowComfortable === 'comfortable' &&
+      slotAfter === slotBefore,
+    detail: `slot ${slotBefore} → ${slotCompact} → ${slotAfter} px, ${JSON.stringify(compact)}`,
+  })
+
   // The Scope view: the whole panel area at the smallest window, idle while SC is off.
   await click(app, SCOPE_ITEM)
   const viewIdle = await waitFor(
@@ -390,7 +465,8 @@ export async function driveScopeLive(app, client) {
       mini.draws > miniDraws &&
       mini.drawAvgMs < DRAW_BUDGET_MS &&
       headerFit.right <= headerFit.window &&
-      headerFit.mini >= 72,
+      // With the sample rate out of a narrow header (#209) the mini scope has its width.
+      headerFit.mini >= 120,
     detail: `slot unwatched ${unwatched}, frames ${mark} → ${later} over ${SETTLE_MS} ms, mini ${JSON.stringify(mini)}, header ${JSON.stringify(headerFit)}`,
   })
 
@@ -491,6 +567,58 @@ async function driveScopeViewLive(app) {
       other !== null &&
       mixed !== null,
     detail: `picked ${JSON.stringify(picked)}, output rms ${outputRms}, raw ${raw?.rms}, fm ${other?.rms}, output again ${mixed?.rms}`,
+  })
+
+  // #211: the tuner in the waveform's label needs a lock, so it is read on the raw engine;
+  // Save picture writes one PNG under the instance's own pictures folder.
+  await pick('subtractive')
+  await waitFor(app, `${SCOPE}?.lockHz !== null && ${SCOPE}.rms > ${RAW_RMS}`)
+  await click(app, `document.querySelector('.scope-save')`)
+  const savedName = await waitFor(
+    app,
+    `(() => { const text = document.querySelector('.scope-saved')?.textContent ?? ''; return /scope-\\d{8}-\\d{6}(-\\d+)?\\.png/.exec(text)?.[0] ?? null })()`,
+  )
+  await pick('output')
+  await waitFor(app, `${SCOPE}?.rms > 0 && ${SCOPE}.rms < ${RAW_RMS} / 100`)
+  checks.push({
+    label:
+      'auto-boot: Save picture writes the two screens as one PNG, named by main, with a way to show it (#211)',
+    ok:
+      typeof savedName === 'string' &&
+      (await app.eval(`document.querySelector('.scope-reveal') !== null`)) === true,
+    detail: `saved ${savedName}`,
+  })
+
+  // #212: the upper screen as the stereo picture (main's tap reads the two sides), the lower
+  // as the spectrum over time; both keep drawing, and the picks go back.
+  const PICK = (mode) => `document.querySelector('.scope-pick-option[data-mode="${mode}"]')`
+  await click(app, PICK('stereo'))
+  const stereoDraws = (await app.eval(`${SCOPE}?.draws`)) ?? 0
+  const stereo = await waitFor(
+    app,
+    `(() => { const s = ${SCOPE}; return s && s.mode === 'stereo' && s.draws - ${stereoDraws} >= 5 && s.rms > 0 ? { ...s } : null })()`,
+  )
+  await click(app, PICK('spectrogram'))
+  const overTimeDraws = (await app.eval(`${SCOPE}?.draws`)) ?? 0
+  const overTime = await waitFor(
+    app,
+    `(() => { const s = ${SCOPE}; return s && s.draws - ${overTimeDraws} >= 5 && ${PICK('spectrogram')}.dataset.selected === 'true' ? s.draws : null })()`,
+  )
+  await click(app, PICK('scope'))
+  await click(app, PICK('spectrum'))
+  const monoAgain = await waitFor(
+    app,
+    `(() => { const s = ${SCOPE}; return s && s.mode === 'scope' && s.rms > 0 && s.peakHz > ${A4_HZ / SEMITONE} && s.peakHz < ${A4_HZ * SEMITONE} })()`,
+  )
+  checks.push({
+    label:
+      "auto-boot: the Scope view's upper screen draws the stereo picture and its lower the spectrum over time, each from live frames; picked back, the waveform and spectrum show the A4 again (#212)",
+    ok:
+      stereo !== null &&
+      overTime !== null &&
+      monoAgain === true &&
+      (await app.errors())?.length === 0,
+    detail: `stereo ${JSON.stringify(stereo)}, over time draws ${overTime}, back ${monoAgain}`,
   })
 
   // Freeze: the watch ends, main sends nothing, and the picture stays past the release.

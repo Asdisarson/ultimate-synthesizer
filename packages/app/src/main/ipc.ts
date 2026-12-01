@@ -1,6 +1,8 @@
+import { basename } from 'node:path'
 import { isScopeSource } from '@usyn/sc-core'
 import {
   arpSettingsPatchSchema,
+  clampParam,
   clockFollowSchema,
   clockHandshakeSchema,
   type EngineCommand,
@@ -8,6 +10,7 @@ import {
   engineCommandSchema,
   engineIdSchema,
   getEngine,
+  normalizePresetName,
   PEDAL_OPS,
   type PedalOp,
 } from '@usyn/sc-core/engines'
@@ -21,7 +24,7 @@ import {
   setVolumeParamsSchema,
 } from '@usyn/sc-core/protocol'
 import type { BrowserWindow, RenderProcessGoneDetails } from 'electron'
-import { ipcMain } from 'electron'
+import { ipcMain, shell } from 'electron'
 import { z } from 'zod'
 import {
   type CommandOrigin,
@@ -36,6 +39,8 @@ import {
 import { clockSetPatchSchema } from './clock-set-schema.js'
 import { EventSequencer } from './event-sequencer.js'
 import type { InstrumentHost } from './instrument-host.js'
+import { type PictureSaver, pngFromDataUrl } from './pictures.js'
+import { importName, type PresetFiles, presetFile } from './preset-files.js'
 import type { SettingsStore } from './settings-store.js'
 import { surfaceRequestSchema } from './surface/surface-controller.js'
 
@@ -50,12 +55,14 @@ export interface IpcHost
     | 'setMasterMono'
     | 'setVolume'
     | 'record'
+    | 'lastRecording'
     | 'getState'
     | 'postLog'
     | 'engine'
     | 'snapshot'
     | 'watchScope'
     | 'setScopeSource'
+    | 'setScopeStereo'
     | 'setClock'
     | 'clockHandshake'
     | 'clockFollow'
@@ -147,6 +154,10 @@ export function registerIpc(
   sequencer: EventSequencer = new EventSequencer(host),
   /** The control surface's switch (#98); without one, no iPad is ever noticed. */
   surface?: { request(request: SurfaceRequest): SurfaceStatus },
+  /** Where the scope's saved pictures go (#211); without one, saving is refused. */
+  pictures?: PictureSaver,
+  /** Presets as files (#219); without it, export and import are refused. */
+  presetFiles?: PresetFiles,
 ): RendererNotes {
   // Only the renderer's: MCP notes reach the host over the WS, never through here.
   const rendererSources = new Set<string>()
@@ -177,6 +188,72 @@ export function registerIpc(
   ipcMain.handle('sc:record', (_event, seconds: unknown) =>
     host.record(recordParamsSchema.parse({ seconds }).seconds),
   )
+  // The scope's picture (#211): pixels in, a file name out; the path stays main's.
+  let lastPicture: string | null = null
+  ipcMain.handle('sc:saveScopePicture', async (_event, png: unknown) => {
+    if (!pictures) throw new Error('pictures are not available')
+    lastPicture = await pictures.save(pngFromDataUrl(png))
+    return basename(lastPicture)
+  })
+  ipcMain.handle('sc:revealPicture', () => {
+    if (lastPicture === null) return false
+    shell.showItemInFolder(lastPicture)
+    return true
+  })
+  // Presets as files (#219). Export: main reads the engine's own values and names the file.
+  // Import: main's own dialog picks the file; its values go through the rack like any knob.
+  let lastExport: string | null = null
+  ipcMain.handle('sc:exportPreset', async (_event, engine: unknown) => {
+    if (!presetFiles) throw new Error('preset files are not available')
+    const id = engineIdSchema.parse(engine)
+    const { state } = await host.engine({ op: 'list' }, 'ui')
+    const name = state.presets[id]?.name ?? 'Init'
+    lastExport = await presetFiles.export(presetFile(id, name, state.params[id]))
+    return basename(lastExport)
+  })
+  ipcMain.handle('sc:revealExport', () => {
+    if (lastExport === null) return false
+    shell.showItemInFolder(lastExport)
+    return true
+  })
+  ipcMain.handle('sc:importPreset', async () => {
+    if (!presetFiles) throw new Error('preset files are not available')
+    const file = await presetFiles.import()
+    if (!file) return null
+    const def = getEngine(file.engine)
+    // The name is checked before anything moves: a file whose name the store would refuse
+    // changes nothing (normalizePresetName throws with the reason).
+    const wanted = normalizePresetName(file.name)
+    // Every knob of the engine: its default, or the file's value inside its range. Never an
+    // Init: that would also clear the engine's effects and playing settings, which a preset
+    // file does not carry. They stay as they are and are saved with the new preset.
+    const params: Record<string, number> = {}
+    for (const param of def.params) {
+      params[param.id] = clampParam(param, file.params[param.id] ?? param.default)
+    }
+    await host.engine({ op: 'select', engine: file.engine }, 'ui')
+    const { state } = await host.engine({ op: 'setParams', engine: file.engine, params }, 'ui')
+    const taken = [...def.presets.map((preset) => preset.name), ...state.userPresets[file.engine]]
+    const save = (name: string) =>
+      host.engine({ op: 'presets', action: 'save', engine: file.engine, name }, 'ui')
+    const name = importName(wanted, taken)
+    try {
+      await save(name)
+      return { engine: file.engine, name }
+    } catch {
+      // The store refuses a name that only looks like a factory one: a plain one instead.
+      const plain = importName('Imported preset', taken)
+      await save(plain)
+      return { engine: file.engine, name: plain }
+    }
+  })
+  // Show the take recorded last in Finder: the path is main's own, never the page's.
+  ipcMain.handle('sc:revealRecording', () => {
+    const path = host.lastRecording
+    if (path === null) return false
+    shell.showItemInFolder(path)
+    return true
+  })
   ipcMain.handle('sc:getState', () => host.getState())
   ipcMain.handle('sc:postLog', (_event, lines: unknown) =>
     host.postLog(postLogParamsSchema.parse({ lines }).lines ?? 100),
@@ -223,6 +300,8 @@ export function registerIpc(
 
   // The display slot: only a literal `true` watches.
   ipcMain.handle('sc:scope', (_event, on: unknown) => host.watchScope(on === true))
+  // The two sides kept apart, for the Scope view's stereo picture: only a literal `true`.
+  ipcMain.handle('sc:scopeStereo', (_event, on: unknown) => host.setScopeStereo(on === true))
   // What it reads: an engine id, or the output for anything else.
   ipcMain.handle('sc:scopeSource', (_event, source: unknown) =>
     host.setScopeSource(isScopeSource(source) ? source : 'output'),
@@ -309,6 +388,7 @@ export function registerIpc(
       host.watchScope(false)
       // The Scope view that picked an engine is gone with it: the next page starts on the output.
       host.setScopeSource('output')
+      host.setScopeStereo(false)
       // Its MIDI clock follower is gone with it: nothing will report a loss now (46.2).
       host.clockPageGone()
       const sources = [...rendererSources]

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AppSettings, AppSettingsPatch } from '../../../shared/ipc-contract.js'
+import { DEFAULT_UI_PREFS } from '../../../shared/ui-prefs.js'
 import {
   createInputActions,
   INITIAL_INPUT_STATE,
@@ -20,6 +21,7 @@ const SAVED: AppSettings = {
   typingLayout: 'piano',
   audioOutput: null,
   rollLocks: {},
+  ui: DEFAULT_UI_PREFS,
 }
 
 function setup() {

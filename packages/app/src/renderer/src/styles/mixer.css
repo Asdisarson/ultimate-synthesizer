@@ -361,6 +361,11 @@
   color: var(--text-secondary);
 }
 
+/* A strip's glyph in its engine's colour (#225). */
+.mixer-strip .mixer-name .icon {
+  color: var(--engine-color);
+}
+
 .mixer-row[data-muted] .mixer-name {
   color: var(--text-tertiary);
 }

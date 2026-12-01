@@ -42,6 +42,8 @@ export {
   type PedalOp,
   splitEngineParams,
 } from './commands.js'
+// FM 4's routing table (pure data): the engine panel draws the chosen algorithm (#216).
+export { FM4_ALGORITHMS, type Fm4Algorithm } from './defs/fm4.js'
 export * from './mix/index.js'
 export {
   clampValue,

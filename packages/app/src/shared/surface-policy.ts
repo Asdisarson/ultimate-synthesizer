@@ -35,6 +35,13 @@ const CHANNEL_ROLES = {
   // The mono check is a listening aid, never stored and not a parameter: the Mac's (#188).
   'sc:masterMono': 'mac',
   'sc:record': 'mac',
+  'sc:revealRecording': 'mac',
+  // Files are the Mac's (#219): no path and no dialog ever comes from a surface.
+  'sc:exportPreset': 'mac',
+  'sc:revealExport': 'mac',
+  'sc:importPreset': 'mac',
+  'sc:saveScopePicture': 'mac',
+  'sc:revealPicture': 'mac',
   'sc:getState': 'surface',
   // The post log may carry anything eval'd code prints.
   'sc:postLog': 'refused',
@@ -46,6 +53,7 @@ const CHANNEL_ROLES = {
   // The output display is hidden on the surface (#101), so it never watches.
   'sc:scope': 'mac',
   'sc:scopeSource': 'mac',
+  'sc:scopeStereo': 'mac',
   'sc:setClock': 'surface',
   // Would overwrite main's offset to the Mac page's clock.
   'sc:clockHandshake': 'refused',

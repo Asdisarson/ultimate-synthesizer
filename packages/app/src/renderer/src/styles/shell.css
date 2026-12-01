@@ -407,6 +407,13 @@
   height: 100%;
 }
 
+/* Under 1400 px the sample rate leaves the header for the readouts' tooltip, and the mini scope gets its room. */
+@media (max-width: 1399px) {
+  .readout-rate {
+    display: none;
+  }
+}
+
 .readout-label {
   margin-right: 5px;
   color: var(--text-tertiary);
@@ -499,6 +506,15 @@
   display: none;
 }
 
+/* The limiter is holding the mix down (#209): an outline on both tracks, and the ticks in the warning colour. */
+.meters[data-limit="true"] .meter-track {
+  box-shadow: 0 0 0 1px var(--warn);
+}
+
+.meters[data-limit="true"] .meter-peak::before {
+  background: var(--warn);
+}
+
 .popover-anchor {
   position: relative;
 }
@@ -522,6 +538,41 @@
   overflow-y: auto;
   border-right: 1px solid var(--border-subtle);
   background: var(--surface-1);
+}
+
+/* The first heading and the rail's own toggle (#208) share a line. */
+.rail-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.rail-narrow {
+  display: grid;
+  width: 18px;
+  height: 18px;
+  margin: -2px var(--space-2) 0 0;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-tertiary);
+  appearance: none;
+}
+
+.rail-narrow:hover {
+  background: var(--surface-2);
+  color: var(--text-primary);
+}
+
+/* The chevron points at what the press does: left to narrow, right to widen. */
+.rail-narrow .icon {
+  transform: rotate(90deg);
+}
+
+.rail-narrow[aria-pressed="true"] .icon {
+  transform: rotate(-90deg);
 }
 
 .rail-heading {
@@ -581,6 +632,19 @@
   color: var(--accent);
 }
 
+/* An engine's glyph wears its colour (#225), softened until it is the one selected; its marker too. */
+.rail-item .icon {
+  color: color-mix(in srgb, var(--engine-color) 62%, var(--text-tertiary));
+}
+
+.rail-item[aria-current="true"] .icon {
+  color: var(--engine-color);
+}
+
+.rail-item[aria-current="true"]::before {
+  background: var(--engine-color);
+}
+
 /* The active marker sits on the rail's left edge. */
 :is(.rail-item, .rail-mixer, .rail-scope)[aria-current="true"]::before {
   content: "";
@@ -600,6 +664,91 @@
   border-radius: 50%;
   background: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+/* How many voices the engine sounds: after the ringing dot, or in its place at the row's end. */
+.rail-voices {
+  margin-left: auto;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.ringing-dot + .rail-voices {
+  margin-left: var(--space-2);
+}
+
+/* The engine's level: a hairline along the row's foot, so the row keeps its height. */
+.rail-meter {
+  position: absolute;
+  right: var(--space-3);
+  bottom: 3px;
+  left: var(--space-3);
+  height: 2px;
+  overflow: hidden;
+  border-radius: 1px;
+  pointer-events: none;
+}
+
+.rail-meter[data-on="true"] {
+  background: var(--border-subtle);
+}
+
+.rail-meter-fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  /* The engine's own colour (#225): the row carries `data-engine`. */
+  background: var(--engine-color);
+  transform-origin: left;
+}
+
+/*
+ * The rail as icons only (#208): the workspace alone narrows it, so the
+ * strips under it keep their first column. Names go to tooltips; the level
+ * meters and the ringing dot stay; headings and counts go. While the rail
+ * carries a surface notice (an iPad asking to connect) it is wide again: a
+ * question to the user is never folded away.
+ */
+.workspace[data-rail="narrow"]:not(:has(.rail .surface-notice)) {
+  --rail-width: 56px;
+}
+
+.workspace[data-rail="narrow"]:not(:has(.rail .surface-notice))
+  .rail
+  :is(.rail-label, .rail-voices, .rail-heading) {
+  display: none;
+}
+
+.workspace[data-rail="narrow"]:not(:has(.rail .surface-notice)) .rail-head {
+  justify-content: center;
+  margin-bottom: var(--space-2);
+}
+
+.workspace[data-rail="narrow"]:not(:has(.rail .surface-notice)) .rail-narrow {
+  margin-right: 0;
+}
+
+.workspace[data-rail="narrow"]:not(:has(.rail .surface-notice))
+  :is(.rail-item, .rail-mixer, .rail-scope) {
+  justify-content: center;
+  padding: 0;
+}
+
+.workspace[data-rail="narrow"]:not(:has(.rail .surface-notice)) .rail-mixer {
+  margin-top: var(--space-3);
+}
+
+.workspace[data-rail="narrow"]:not(:has(.rail .surface-notice)) .ringing-dot {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  margin: 0;
+}
+
+.workspace[data-rail="narrow"]:not(:has(.rail .surface-notice)) .rail-meter {
+  right: 8px;
+  left: 8px;
 }
 
 /* A size container: the engine panel scales its knobs and spacing from the
@@ -657,6 +806,49 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
+}
+
+/* The wheels and the held notes (#217): what is left of the pills' row, the readout giving way first. */
+.ps-play {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  margin-left: var(--space-2);
+}
+
+.ps-wheel {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.ps-wheel input {
+  width: 64px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.ps-held {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Under 1200 px of window the wheels' names go; the wheels stay. */
+@media (max-width: 1199px) {
+  .ps-wheel .ps-label {
+    display: none;
+  }
 }
 
 .ps-anchor {
@@ -1071,6 +1263,243 @@
   background: var(--surface-2);
   box-shadow: var(--shadow-float);
   -webkit-app-region: no-drag;
+}
+
+/* The record button (#210): a dot, red and with the seconds left while a take runs. */
+.record-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--danger);
+  opacity: 0.85;
+}
+
+.record-button:disabled .record-dot {
+  opacity: 0.4;
+}
+
+.record-button[data-recording="true"] {
+  width: auto;
+  gap: 6px;
+  padding: 0 8px;
+  border-color: var(--danger);
+  color: var(--text-primary);
+  opacity: 1;
+}
+
+.record-button[data-recording="true"] .record-dot {
+  opacity: 1;
+}
+
+.record-left {
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.record-popover {
+  width: 260px;
+}
+
+.record-result {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-3) 0 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.record-file {
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+/* Settings has grown (#224): it ends inside the window and scrolls past that. */
+.settings-popover {
+  max-height: calc(100vh - 72px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* ---------- The tour (#223): a ring around a place, and a card that talks about it ---------- */
+
+.tour {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  pointer-events: none;
+  -webkit-app-region: no-drag;
+}
+
+.tour-ring {
+  position: fixed;
+  border: 2px solid var(--accent);
+  border-radius: var(--radius-md);
+  box-shadow: 0 0 0 9999px var(--scrim);
+}
+
+.tour-card {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  width: 340px;
+  padding: var(--space-4);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-float);
+  pointer-events: auto;
+}
+
+.tour-count {
+  margin: 0 0 var(--space-1);
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.tour-text {
+  margin: var(--space-2) 0 var(--space-3);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.tour-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.settings-button {
+  position: relative;
+}
+
+/* The Settings button's dot: the tour is still to be taken. */
+.settings-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+/* ---------- The palette and the key map (#222): sheets over the whole window ---------- */
+
+.overlay-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 14vh;
+  background: var(--scrim);
+  -webkit-app-region: no-drag;
+}
+
+.palette,
+.key-map {
+  width: min(520px, calc(100vw - 48px));
+  max-height: 70vh;
+  overflow: hidden auto;
+  padding: var(--space-3);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-float);
+}
+
+.palette-field {
+  width: 100%;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-inset);
+  color: var(--text-primary);
+  font: var(--text-md) var(--font-ui);
+}
+
+.palette-list {
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.palette-row {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  width: 100%;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-primary);
+  font: var(--text-md) / 30px var(--font-ui);
+  text-align: left;
+  appearance: none;
+}
+
+/* The row Enter runs: the fill and a bar at its edge. */
+.palette-row[data-chosen="true"] {
+  background: var(--surface-4);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.palette-kind,
+.palette-none {
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.palette-none {
+  padding: 6px 10px;
+}
+
+.key-map {
+  width: min(640px, calc(100vw - 48px));
+  padding: var(--space-4);
+}
+
+.key-map-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.key-map-title {
+  margin: var(--space-3) 0 var(--space-1);
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+}
+
+.key-map-rows {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+}
+
+.key-map-rows > div {
+  display: grid;
+  grid-template-columns: minmax(120px, 38%) 1fr;
+  gap: var(--space-3);
+  align-items: baseline;
+}
+
+.key-map-rows dt {
+  color: var(--text-primary);
+  font: var(--weight-medium) var(--text-sm) / 20px var(--font-mono, ui-monospace, monospace);
+}
+
+.key-map-rows dd {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
 }
 
 .popover-title {

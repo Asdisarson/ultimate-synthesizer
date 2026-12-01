@@ -82,10 +82,103 @@
   line-height: var(--leading-tight);
 }
 
+/* The name and, beside it, undo and redo (#221). */
+.engine-title-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.engine-undo {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+}
+
+.engine-undo-button {
+  display: grid;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  appearance: none;
+}
+
+.engine-undo-button:hover:not(:disabled) {
+  background: var(--surface-3);
+  color: var(--text-primary);
+}
+
+.engine-undo-button:disabled {
+  opacity: 0.35;
+}
+
+/* A/B compare (#220): two letters, the slot you are on filled and underlined. */
+.engine-ab {
+  display: inline-flex;
+  flex: none;
+  padding: 1px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-inset);
+}
+
+.engine-ab-slot {
+  width: 20px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: var(--weight-medium) var(--text-xs) / 18px var(--font-ui);
+  appearance: none;
+}
+
+.engine-ab-slot[data-selected="true"] {
+  background: var(--surface-4);
+  color: var(--text-primary);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+/* Copy and paste on a group's head (#220): quiet until hovered, like the lock. */
+.group-clip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-tertiary);
+  opacity: 0.55;
+  appearance: none;
+}
+
+.group-clip:hover:not(:disabled) {
+  color: var(--text-primary);
+  opacity: 1;
+}
+
+.group-clip:disabled {
+  opacity: 0.2;
+}
+
 /* Gives way to the preset bar (its name field and messages widen it): one line, never a wrap that adds height. */
 .engine-heading {
   flex: 1;
   min-width: 0;
+}
+
+/* The status line (#223) takes the description's line: brighter, so the change is seen. */
+.engine-heading p.engine-status {
+  color: var(--text-primary);
 }
 
 .engine-heading p {
@@ -101,6 +194,173 @@
   flex: none;
   align-items: center;
   gap: var(--space-2);
+}
+
+/* The preset browser (#218): a search field over a list that scrolls. */
+/* Opens leftward from its button: the button sits near the window's right edge. */
+.preset-browser {
+  right: 0;
+  left: auto;
+  width: 300px;
+  padding: var(--space-3);
+}
+
+.preset-search {
+  width: 100%;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-inset);
+  color: var(--text-primary);
+  font: var(--text-md) var(--font-ui);
+}
+
+.preset-list {
+  max-height: min(360px, 50vh);
+  margin-top: var(--space-2);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.preset-list ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.preset-section {
+  margin: var(--space-2) 0 2px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+}
+
+.preset-row {
+  display: flex;
+  align-items: center;
+}
+
+.preset-star,
+.preset-pick {
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-primary);
+  font: var(--text-sm) / 24px var(--font-ui);
+  appearance: none;
+}
+
+.preset-star {
+  flex: none;
+  width: 24px;
+  padding: 0;
+  color: var(--text-tertiary);
+}
+
+.preset-star[aria-pressed="true"] {
+  color: var(--accent);
+}
+
+.preset-pick {
+  display: flex;
+  flex: 1;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: 0 6px;
+  text-align: left;
+}
+
+.preset-pick:hover,
+.preset-star:hover {
+  background: var(--surface-3);
+}
+
+/* The preset the engine is on: the fill and a bar at its edge, never the colour alone. */
+.preset-pick[data-current="true"] {
+  background: var(--surface-4);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.preset-pick-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preset-pick-from,
+.preset-none {
+  color: var(--text-tertiary);
+}
+
+.preset-none {
+  margin: var(--space-2) 0;
+  font-size: var(--text-sm);
+}
+
+/* A preset's tags (#219): after its name, quiet; the # opens a field to type them. */
+.preset-tags {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preset-tag {
+  flex: none;
+  width: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-tertiary);
+  font: var(--text-sm) / 24px var(--font-ui);
+  appearance: none;
+}
+
+.preset-tag:hover {
+  background: var(--surface-3);
+  color: var(--text-primary);
+}
+
+.preset-row {
+  flex-wrap: wrap;
+}
+
+.preset-tag-field {
+  flex: 1 0 100%;
+  height: 24px;
+  margin: 2px 0 4px 24px;
+  padding: 0 8px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--surface-inset);
+  color: var(--text-primary);
+  font: var(--text-sm) var(--font-ui);
+}
+
+.preset-files {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.preset-filed {
+  display: flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
 }
 
 .preset-naming,
@@ -397,6 +657,11 @@
   transform: translateX(-50%);
 }
 
+.knob-menu[data-up="true"] {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+
 .knob-menu-item {
   padding: 4px 8px;
   border: 0;
@@ -415,6 +680,104 @@
 
 .knob-menu-item[data-action="unlearn"]:hover {
   color: var(--danger);
+}
+
+/* The menu's modulation sources (#215): a heading, then the thirteen as chips in rows. */
+.knob-menu-sources {
+  margin: 4px 0;
+  padding: 4px 8px 6px;
+  border-block: 1px solid var(--border-subtle);
+}
+
+.knob-menu-heading {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.knob-menu-chips {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 3px;
+}
+
+.knob-menu-chip {
+  padding: 2px 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-inset);
+  color: var(--text-secondary);
+  font: var(--text-xs) / 16px var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  appearance: none;
+}
+
+.knob-menu-chip:hover {
+  background: var(--surface-3);
+  color: var(--text-primary);
+}
+
+/* The source on the knob now: the fill and an underline, never the colour alone. */
+.knob-menu-chip[data-on="true"] {
+  background: var(--surface-4);
+  color: var(--text-primary);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+/* A typed value (#213): the value text is the way in, and the field takes its place. */
+.param-value[data-typeable="true"] {
+  cursor: text;
+}
+
+.param-input {
+  width: calc(100% - 4px);
+  max-width: 84px;
+  height: 17px;
+  margin-top: 1px;
+  padding: 0 2px;
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+  background: var(--surface-inset);
+  color: var(--text-primary);
+  font: var(--weight-medium) var(--text-md) / 15px var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+/* The value reads larger while its knob is turned. */
+.param:has(.knob:active) .param-value {
+  overflow: visible;
+  transform: scale(1.18);
+}
+
+/* Off the loaded preset's value (#213): a dot at the knob's corner, and the way back. */
+.param-changed {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  appearance: none;
+}
+
+.param-changed::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border: 1px solid var(--surface-1);
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.param-changed:hover::after {
+  background: var(--text-primary);
 }
 
 /* ---------- Envelope view ---------- */
@@ -518,6 +881,106 @@
   border: 1.5px solid var(--accent);
   border-radius: 50%;
   background: var(--surface-inset);
+}
+
+/* Where the newest held note is on its envelope (#216): filled, so it is told from the dots you drag. */
+.envelope-live {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  margin: -3.5px 0 0 -3.5px;
+  border-radius: 50%;
+  background: var(--text-primary);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  pointer-events: none;
+}
+
+.envelope-view[data-large] .envelope-live {
+  width: 11px;
+  height: 11px;
+  margin: -5.5px 0 0 -5.5px;
+}
+
+/* ---------- Engine pictures (#216): a group's own settings drawn in its row's spare cells ---------- */
+
+.engine-picture {
+  position: relative;
+  flex: var(--picture-cells) 1 calc(var(--picture-cells) * var(--knob-cell) - var(--space-3));
+  min-width: 0;
+  height: calc(var(--knob-size) + var(--label-gap) + 33px);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-inset);
+}
+
+.engine-picture[data-picture="drumDecays"] {
+  margin-right: var(--space-3);
+}
+
+/* FM 4's diagram: one knob cell, square, beside the algorithm's own control. */
+.engine-picture[data-picture="fm4Algorithm"] {
+  flex: 0 0 auto;
+  width: var(--knob-size);
+  height: var(--knob-size);
+  margin-left: var(--space-2);
+  align-self: flex-start;
+}
+
+.engine-picture svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.engine-picture[data-picture="drumDecays"] svg {
+  height: calc(100% - 16px);
+}
+
+.engine-picture-fill {
+  fill: var(--accent-soft);
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+
+.engine-picture-line {
+  stroke: var(--text-tertiary);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.engine-picture-op {
+  fill: var(--surface-3);
+  stroke: var(--text-tertiary);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+/* A carrier is heard: the accent outline and a stronger fill, never the colour alone (it also sits on the bottom row). */
+[data-carrier="true"] .engine-picture-op {
+  fill: var(--accent-soft);
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+
+.engine-picture-text {
+  fill: var(--text-primary);
+  font: 7px var(--font-ui);
+}
+
+.engine-picture-labels {
+  position: absolute;
+  right: 6px;
+  bottom: 2px;
+  left: 6px;
+  display: grid;
+  grid-auto-columns: 1fr;
+  grid-auto-flow: column;
+  color: var(--text-tertiary);
+  font-size: 10px;
+  line-height: 14px;
+  text-align: left;
 }
 
 .envelope-view[data-large] .envelope-node {
@@ -799,6 +1262,15 @@
   color: var(--danger-text);
 }
 
+/*
+ * Compact density (#224): every size of the panel comes from --fit, the height
+ * past the floor, so a share of it draws the whole panel smaller: knobs,
+ * gaps and paddings together. What it gives back is the slot's under the panel.
+ */
+.app[data-density="compact"] .engine-panel {
+  --fit: calc(max(0px, 100cqh - var(--floor)) * 0.3);
+}
+
 /* ---------- Live display slot (#38) ---------- */
 
 /*
@@ -812,6 +1284,27 @@
   position: relative;
   flex: 1 1 0;
   min-height: 0;
+  /* Its own height decides what it carries: the display, the macro knobs (#224), or nothing. */
+  container: band / size;
+}
+
+/*
+ * The band under the panel put to use (#224): where the slot is too low for the
+ * display but has a row's height (64 to 111 px: a window a little taller than
+ * 800 px), the eight macro knobs sit in it. In the same place, so it is never
+ * both. At 1280×800 the slot is 45 px and carries nothing; in compact density
+ * it is high enough for the display.
+ */
+.band-macros {
+  position: absolute;
+  inset: -4px 24px auto;
+  display: none;
+}
+
+@container band (min-height: 64px) and (max-height: 111px) {
+  .band-macros {
+    display: block;
+  }
 }
 
 /* The panel's own bottom padding is the gap above; the panel's side padding on the sides. */
@@ -897,6 +1390,36 @@
   padding: 12px 16px 16px;
 }
 
+/* The macro knobs at the Scope view's foot (#224): with the keys below, a view to play from. */
+.scope-view-module .macro-bank {
+  margin-top: var(--space-3);
+}
+
+/* A screen's two picks (#212), where its title was: the one shown is brighter and underlined. */
+.scope-pick {
+  display: flex;
+  gap: var(--space-3);
+  margin: var(--space-2) 0 var(--space-1);
+}
+
+.scope-pick-option {
+  padding: 0 0 1px;
+  border: 0;
+  background: transparent;
+  color: var(--text-tertiary);
+  font: var(--weight-medium) var(--text-sm) / 16px var(--font-ui);
+  appearance: none;
+}
+
+.scope-pick-option:hover {
+  color: var(--text-primary);
+}
+
+.scope-pick-option[data-selected="true"] {
+  color: var(--text-primary);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
 .scope-screen-title {
   margin: var(--space-2) 0 var(--space-1);
   color: var(--text-tertiary);
@@ -905,10 +1428,39 @@
 }
 
 /* A lone segment: the group's frame is its own. */
-button.scope-freeze {
+button.scope-freeze,
+button.scope-save {
   padding: 3px 10px;
   border: 1px solid var(--border-subtle);
   background: var(--surface-inset);
+}
+
+/* The header's free middle: where a saved picture went, pushed to the buttons' side. */
+.scope-saved {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
+.scope-reveal {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  text-decoration: underline;
+  appearance: none;
+}
+
+.scope-view .scope-screen canvas {
+  cursor: crosshair;
 }
 
 button.scope-freeze[data-selected="true"] {

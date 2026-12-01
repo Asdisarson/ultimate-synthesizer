@@ -1,5 +1,6 @@
 // Type-only imports: this module is bundled into the preload and the renderer,
 // where sc-core's main entry (node:dgram, child_process…) must never load.
+
 import type {
   AudioOutput,
   EngineResult,
@@ -32,6 +33,7 @@ import type {
   PerformParams,
   PerformState,
 } from '@usyn/sc-core/protocol'
+import type { UiPrefs } from './ui-prefs.js'
 
 /**
  * The typed contract between main, preload, and renderer — one module imported
@@ -104,6 +106,8 @@ export interface AppSettings {
    * has the defaults (`DEFAULT_ROLL_LOCKS`). A patch replaces the whole record.
    */
   readonly rollLocks: RollLocks
+  /** How the window is laid out and what it remembers (`ui-prefs.ts`). A patch replaces the block. */
+  readonly ui: UiPrefs
 }
 
 /**
@@ -276,6 +280,23 @@ export interface IpcCommands {
   /** The mono check (#188): on or off. Needs SC running; never stored. */
   'sc:masterMono': (on: boolean) => Promise<void>
   'sc:record': (seconds: number) => Promise<RecordingResult>
+  /**
+   * Save the scope's picture (#211): a PNG data URL of what the window drew. Main checks it,
+   * names the file and writes it under its own `pictures` folder; resolves with the file's name.
+   */
+  'sc:saveScopePicture': (png: string) => Promise<string>
+  /** Show the picture saved last in Finder; false when there is none yet. Takes no path. */
+  'sc:revealPicture': () => Promise<boolean>
+  /**
+   * Presets as files (#219). Export writes the engine's knob values under main's own
+   * `exports` folder and resolves with the file's name. Import opens main's own file dialog,
+   * loads the preset it holds as a new user preset and resolves with where it went; null on a cancel.
+   */
+  'sc:exportPreset': (engine: EngineId) => Promise<string>
+  'sc:revealExport': () => Promise<boolean>
+  'sc:importPreset': () => Promise<{ engine: EngineId; name: string } | null>
+  /** Show the take recorded last in Finder; false when there is none yet. Takes no path. */
+  'sc:revealRecording': () => Promise<boolean>
   'sc:getState': () => Promise<AppUiState>
   'sc:postLog': (lines: number) => Promise<string[]>
   'sc:getSettings': () => Promise<AppSettings>
@@ -307,6 +328,8 @@ export interface IpcCommands {
    * not an engine id is the output.
    */
   'sc:scopeSource': (source: ScopeSource) => Promise<void>
+  /** The scope's frames carry the two sides (half the length each) or their mix. Never stored. */
+  'sc:scopeStereo': (on: boolean) => Promise<void>
   /**
    * Change the clock's settings (#55): the internal tempo (20-300) and the
    * source. Rejects (changing nothing) unless the patch is valid.
@@ -381,6 +404,12 @@ const IPC_CHANNEL_ALLOWLIST = {
   'sc:stopAll': true,
   'sc:setVolume': true,
   'sc:masterMono': true,
+  'sc:revealRecording': true,
+  'sc:exportPreset': true,
+  'sc:revealExport': true,
+  'sc:importPreset': true,
+  'sc:saveScopePicture': true,
+  'sc:revealPicture': true,
   'sc:record': true,
   'sc:getState': true,
   'sc:postLog': true,
@@ -391,6 +420,7 @@ const IPC_CHANNEL_ALLOWLIST = {
   'sc:pickSample': true,
   'sc:scope': true,
   'sc:scopeSource': true,
+  'sc:scopeStereo': true,
   'sc:setClock': true,
   'sc:clockHandshake': true,
   'sc:clockFollow': true,

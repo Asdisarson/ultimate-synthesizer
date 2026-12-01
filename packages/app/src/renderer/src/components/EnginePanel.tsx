@@ -16,25 +16,39 @@ import {
   defaultParams,
   type EngineCommandInput,
   type EngineDef,
+  getEngine,
+  type ModSource,
   type ParamDef,
   type RollLocks,
 } from '@usyn/sc-core/engines'
 import { type CSSProperties, memo, useMemo, useState } from 'react'
 import { knobLearn, paramTarget } from '../lib/midi-learn-view.js'
+import { assignmentOn, KNOB_ASSIGN_DEPTH, modRing } from '../lib/mixer-view.js'
 import { panelLayout } from '../lib/panel-layout.js'
+import { formatParamValue } from '../lib/param-display.js'
+import { paramHelp } from '../lib/param-help.js'
 import {
   choosePreset,
   deletePreset,
   type PresetChoiceDeps,
+  presetBaseline,
   savePreset,
 } from '../lib/preset-choice.js'
 import { isRollLocked, roll, toggleRollLock } from '../lib/roll.js'
 import { isSurface } from '../lib/surface-mode.js'
-import { inputActions, paramEditor, useInput, useInstrument } from '../state/app-stores.js'
+import {
+  inputActions,
+  mixActions,
+  paramEditor,
+  useInput,
+  useInstrument,
+} from '../state/app-stores.js'
 import { selectRollLocks } from '../state/input.js'
-import { engineParamsSelector, selectMod } from '../state/instrument.js'
+import { engineParamsSelector, selectMod, selectModulation } from '../state/instrument.js'
 import { useRenderCount } from '../use-render-count.js'
 import { usyn } from '../usyn-client.js'
+import { AbToggle, GroupClipboard } from './CompareControls.js'
+import { DrumDecays, Fm4Diagram } from './EnginePictures.js'
 import { type EnvelopeEdit, EnvelopeView } from './EnvelopeView.js'
 import { ENGINE_DESCRIPTIONS, macroReach } from './engine-copy.js'
 import { LockIcon } from './icons.js'
@@ -46,6 +60,7 @@ import { type PresetActions, PresetBar } from './PresetBar.js'
 import { type RollActions, RollBar } from './RollBar.js'
 import { SampleDropZone } from './SampleDropZone.js'
 import type { WaveMarker } from './SampleWave.js'
+import { UndoButtons } from './UndoButtons.js'
 import { useDismissLayer } from './use-dismiss-layer.js'
 
 /** A module's horizontal chrome (padding + border) and the widest gap — for the width cap. */
@@ -107,6 +122,7 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
   const presetStatus = useInstrument((state) => state.rack?.presets[engine.id])
   const userPresets = useInstrument((state) => state.rack?.userPresets[engine.id]) ?? NO_PRESETS
   const mod = useInstrument(selectMod)
+  const modulation = useInstrument(selectModulation)
   const midiLearn = useInstrument((state) => state.rack?.midiLearn)
   // Escape, with no layer over it, stops a knob of this engine waiting for a controller (#93).
   const waiting = midiLearn?.learning
@@ -121,6 +137,11 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
     const deps: PresetChoiceDeps = { editor: paramEditor, send: (cmd) => usyn.engine(cmd) }
     return {
       pick: (name) => choosePreset(engine, name, deps),
+      // Another engine's preset: select it, then load on it (the panel follows the selection).
+      pickOn: async (other, name) => {
+        await usyn.engine({ op: 'select', engine: other })
+        return choosePreset(getEngine(other), name, deps)
+      },
       save: (name) => savePreset(engine, name, deps),
       remove: (name) => deletePreset(engine, name, deps),
     }
@@ -171,11 +192,41 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
     [engine, markerIds],
   )
 
+  // The ring around a modulated knob (#214): the mod wheel's reach on its target,
+  // and on any knob an LFO, a macro or the follower is assigned to, that
+  // assignment's — as the mixer's knobs show theirs. On the wheel's own target
+  // the assignment shows while the wheel is down.
   const macroTarget = engine.macro.target
-  const modFor = (param: ParamDef) =>
-    param.id === macroTarget
-      ? { reach: macroReach(engine, paramValue(param)), amount: mod }
-      : undefined
+  const modFor = (param: ParamDef) => {
+    const assignment = assignmentOn(modulation, {
+      kind: 'param',
+      engine: engine.id,
+      param: param.id,
+    })
+    if (param.id === macroTarget && (mod > 0 || !assignment)) {
+      return { reach: macroReach(engine, paramValue(param)), amount: mod }
+    }
+    return assignment ? modRing(param, paramValue(param), assignment, modulation) : undefined
+  }
+  // A continuous knob as a modulation target (#215): the source on it, and its menu's picks.
+  const modulationFor = (param: ParamDef) => {
+    if (param.kind !== 'continuous') return undefined
+    const target = { kind: 'param', engine: engine.id, param: param.id } as const
+    return {
+      source: assignmentOn(modulation, target)?.source ?? null,
+      assign: (source: ModSource) =>
+        mixActions.mod({ assign: [{ source, target, depth: KNOB_ASSIGN_DEPTH }] }),
+      remove: () => mixActions.mod({ unassign: [target] }),
+    }
+  }
+  // What the loaded preset holds, where the window knows it: a knob off it wears a dot (#213).
+  const baseline = useMemo(() => presetBaseline(engine, presetStatus), [engine, presetStatus])
+  // The control under the pointer, for the status line (#223).
+  const [hovered, setHovered] = useState<string | null>(null)
+  const hoveredParam = hovered ? engine.params.find((param) => param.id === hovered) : undefined
+  const status = hoveredParam
+    ? `${hoveredParam.label} ${formatParamValue(hoveredParam, paramValue(hoveredParam))}: ${paramHelp(engine.id, hoveredParam)}`
+    : null
   // Stable for the panel's life: one set of menu actions per param.
   const learnActions = useMemo(() => {
     const actions = new Map<string, KnobMenuActions>()
@@ -194,7 +245,13 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
   return (
     <section
       className="engine-panel"
+      data-engine={engine.id}
       aria-labelledby="engine-title"
+      onPointerOver={(event) => {
+        const id = (event.target as Element).closest?.('[data-param]')?.getAttribute('data-param')
+        setHovered(id ?? null)
+      }}
+      onPointerLeave={() => setHovered(null)}
       data-sample={layout.hasSample}
       style={
         {
@@ -207,8 +264,19 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
     >
       <header className="engine-head">
         <div className="engine-heading">
-          <h2 id="engine-title">{engine.label}</h2>
-          <p title={ENGINE_DESCRIPTIONS[engine.id]}>{ENGINE_DESCRIPTIONS[engine.id]}</p>
+          <div className="engine-title-row">
+            <h2 id="engine-title">{engine.label}</h2>
+            {!isSurface() && <UndoButtons engine={engine.id} />}
+            {!isSurface() && <AbToggle engine={engine.id} values={values} />}
+          </div>
+          {/* The status line (#223): the control under the pointer, its exact value and what it
+              does, in the description's own line; the description again once the pointer leaves. */}
+          <p
+            className={status ? 'engine-status' : undefined}
+            title={status ?? ENGINE_DESCRIPTIONS[engine.id]}
+          >
+            {status ?? ENGINE_DESCRIPTIONS[engine.id]}
+          </p>
         </div>
         <RollBar engine={engine} canGoBack={canGoBack} actions={rollActions} />
         <PresetBar
@@ -241,6 +309,7 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
                 {
                   '--group-cells': group.cells,
                   '--envelope-cells': group.envelopeCells,
+                  '--picture-cells': group.picture?.cells ?? 0,
                 } as CSSProperties
               }
               aria-label={group.label}
@@ -260,6 +329,16 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
                     />
                   )
                 }
+                {/* A one-knob group (Amp) has no room on its head, and little to copy. */}
+                {!isSurface() && group.params.length > 1 && (
+                  <GroupClipboard
+                    engine={engine}
+                    group={group.id}
+                    label={group.label}
+                    ids={group.params.map((param) => param.id)}
+                    values={values}
+                  />
+                )}
               </div>
               <div className="group-body">
                 {group.envelopeCells > 0 && (
@@ -271,8 +350,10 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
                       release: values.release ?? 0,
                     }}
                     edit={envelopeEdit}
+                    live={engine.id}
                   />
                 )}
+                {group.picture?.kind === 'drumDecays' && <DrumDecays values={values} />}
                 {group.params.map((param) => (
                   <ParamControl
                     key={param.id}
@@ -283,8 +364,14 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
                     mod={modFor(param)}
                     learn={knobLearn(midiLearn, paramTarget(engine.id, param.id))}
                     learnActions={learnActions.get(param.id)}
+                    help={paramHelp(engine.id, param)}
+                    presetValue={baseline?.[param.id]}
+                    modulation={modulationFor(param)}
                   />
                 ))}
+                {group.picture?.kind === 'fm4Algorithm' && (
+                  <Fm4Diagram algorithm={values.algorithm ?? 0} />
+                )}
               </div>
             </section>
           ))}

@@ -29,6 +29,8 @@ export interface ViewActions {
   toggleMixer(): void
   /** The Scope view, or back to the engine panel when it is up. */
   toggleScope(): void
+  /** The Scope view, whatever shows now. */
+  showScope(): void
   setScopeSource(source: ScopeSource): void
   showTab(tab: MixerTab): void
 }
@@ -41,6 +43,8 @@ export function createViewActions(store: Store<ViewState>): ViewActions {
       store.update((state) => (state.panel === 'engine' ? state : { ...state, panel: 'engine' })),
     toggleMixer: () => store.update((state) => toggled(state, 'mixer')),
     toggleScope: () => store.update((state) => toggled(state, 'scope')),
+    showScope: () =>
+      store.update((state) => (state.panel === 'scope' ? state : { ...state, panel: 'scope' })),
     setScopeSource: (source) =>
       store.update((state) =>
         state.scopeSource === source ? state : { ...state, scopeSource: source },

@@ -189,7 +189,8 @@ describe('scope tap on real SC', () => {
   it('an engine source reads that engine’s voices before its inserts, its strip and the master', async () => {
     const A4 = 69
     rack.select('subtractive')
-    rack.setParams({ sub: 0, envAmt: 0, attack: 0.005, sustain: 1, release: 0.05 })
+    // One steady oscillator: the default detune beats at about 2 Hz, slower than a level window.
+    rack.setParams({ sub: 0, detune: 0, envAmt: 0, attack: 0.005, sustain: 1, release: 0.05 })
     /** The median RMS of the frames of the next 400 ms, and one of them. */
     const level = async () => {
       const since = Date.now()
@@ -235,6 +236,58 @@ describe('scope tap on real SC', () => {
     rack.noteOff(A4, 'scope-test')
     rack.setStrip('subtractive', { mute: false })
     rack.clearInsert('subtractive', 0)
+    tap.watch(false)
+    await sleep(200)
+  })
+
+  it('stereo frames carry the two sides: a note panned hard left is on the left alone, and centred it is the same on both', async () => {
+    const A4 = 69
+    rack.select('subtractive')
+    rack.setParams({
+      sub: 0,
+      detune: 0,
+      spread: 0,
+      envAmt: 0,
+      attack: 0.005,
+      sustain: 1,
+      release: 0.05,
+    })
+    // Whatever an earlier test left: an open strip with no insert.
+    rack.setStrip('subtractive', { mute: false })
+    rack.clearInsert('subtractive', 0)
+    tap.setSource('output')
+    tap.setStereo(true)
+    tap.watch(true)
+    rack.setStrip('subtractive', { pan: -1 })
+    rack.noteOn(A4, 100, 'scope-stereo')
+    await sleep(500)
+    const sides = async () => {
+      const since = Date.now()
+      const frame = await frameWhere((f) => f.left !== undefined, since, 2000)
+      return {
+        frame,
+        left: frameRms(frame.left as Float32Array),
+        right: frameRms(frame.right as Float32Array),
+      }
+    }
+    const hardLeft = await sides()
+    expect(hardLeft.frame.samples).toHaveLength(SCOPE_FRAMES / 2)
+    expect(hardLeft.frame.left).toHaveLength(SCOPE_FRAMES / 2)
+    expect(hardLeft.left).toBeGreaterThan(1e-5)
+    expect(hardLeft.right).toBeLessThan(hardLeft.left / 100)
+
+    rack.setStrip('subtractive', { pan: 0 })
+    await sleep(300)
+    const centred = await sides()
+    expect(centred.right / centred.left).toBeGreaterThan(0.9)
+    expect(centred.right / centred.left).toBeLessThan(1.1)
+
+    rack.noteOff(A4, 'scope-stereo')
+    tap.setStereo(false)
+    await sleep(200)
+    const mono = await frameWhere(() => true, Date.now(), 1500)
+    expect(mono.left).toBeUndefined()
+    expect(mono.samples).toHaveLength(SCOPE_FRAMES)
     tap.watch(false)
     await sleep(200)
   })

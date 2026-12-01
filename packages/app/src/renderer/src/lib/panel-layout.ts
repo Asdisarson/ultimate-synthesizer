@@ -30,7 +30,26 @@ export interface GroupLayout {
   readonly cells: number
   /** The envelope drawing's width in knob cells; 0 for groups without one. */
   readonly envelopeCells: number
+  /**
+   * A picture of the group's own settings drawn in the row's spare cells
+   * (#216): the Drum's decays, FM 4's algorithm. Only where the row has the
+   * room already, so no panel grows for one.
+   */
+  readonly picture?: { readonly kind: PanelPicture; readonly cells: number }
 }
+
+export type PanelPicture = 'drumDecays' | 'fm4Algorithm'
+
+/** Which group of which engine carries a picture, and the fewest spare cells it is worth drawing in. */
+const PICTURES: readonly {
+  readonly engine: string
+  readonly group: ParamGroup
+  readonly kind: PanelPicture
+  readonly minCells: number
+}[] = [
+  { engine: 'drum', group: 'env', kind: 'drumDecays', minCells: 3 },
+  { engine: 'fm4', group: 'source', kind: 'fm4Algorithm', minCells: 1 },
+]
 
 export interface RowLayout {
   readonly groups: readonly GroupLayout[]
@@ -82,12 +101,19 @@ export function panelLayout(engine: EngineDef): PanelLayout {
         .filter((g) => g.row === row)
         .map((g): GroupLayout => {
           const envelopeCells = g.id === 'env' && hasAdsr ? ENVELOPE_MIN_CELLS + slack : 0
+          // The envelope drawing has the row's slack where there is one; a picture has it otherwise.
+          const wanted = PICTURES.find((p) => p.engine === engine.id && p.group === g.id)
+          const picture =
+            wanted && envelopeCells === 0 && slack >= wanted.minCells
+              ? { kind: wanted.kind, cells: slack }
+              : undefined
           return {
             id: g.id,
             label: g.label,
             params: g.params,
-            cells: sumCells(g.params) + envelopeCells,
+            cells: sumCells(g.params) + envelopeCells + (picture?.cells ?? 0),
             envelopeCells,
+            ...(picture && { picture }),
           }
         }),
     }

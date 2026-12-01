@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { faderFill, formatDb, MASTER_MAX_DB, MASTER_MIN_DB, meterPosition } from './meter.js'
+import {
+  faderFill,
+  formatDb,
+  heldPeak,
+  MASTER_MAX_DB,
+  MASTER_MIN_DB,
+  meterPosition,
+  PEAK_HOLD_MS,
+} from './meter.js'
 
 describe('the master fader', () => {
   it('spans main’s master range, −90…+6 dB', () => {
@@ -36,5 +44,21 @@ describe('formatDb', () => {
     expect(formatDb(-0.01)).toBe('0.0 dB')
     expect(formatDb(-12)).toBe('−12.0 dB')
     expect(formatDb(3.5)).toBe('+3.5 dB')
+  })
+})
+
+describe("heldPeak (the header's peak tick, #209)", () => {
+  it('keeps the highest reading for the hold, then shows the current one', () => {
+    const hold = { value: 0, at: 0 }
+    expect(heldPeak(hold, 0.8, 1000)).toBe(0.8)
+    expect(heldPeak(hold, 0.3, 1000 + PEAK_HOLD_MS)).toBe(0.8)
+    expect(heldPeak(hold, 0.3, 1001 + PEAK_HOLD_MS)).toBe(0.3)
+  })
+
+  it('a higher reading replaces the held one at once and starts its own hold', () => {
+    const hold = { value: 0, at: 0 }
+    heldPeak(hold, 0.5, 0)
+    expect(heldPeak(hold, 0.9, 400)).toBe(0.9)
+    expect(heldPeak(hold, 0.1, 400 + PEAK_HOLD_MS)).toBe(0.9)
   })
 })

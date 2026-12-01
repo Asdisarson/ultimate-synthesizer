@@ -152,6 +152,55 @@ export function ScopeIcon() {
   )
 }
 
+/** Two sheets: copy. A sheet on a board: paste. */
+export function CopyIcon() {
+  return (
+    <Icon size={12}>
+      <rect x="7" y="7" width="9" height="10" rx="1.5" />
+      <path d="M5 13 H4.5 A1.5 1.5 0 0 1 3 11.5 V4.5 A1.5 1.5 0 0 1 4.5 3 H11 A1.5 1.5 0 0 1 12.5 4.5 V5" />
+    </Icon>
+  )
+}
+
+export function PasteIcon() {
+  return (
+    <Icon size={12}>
+      <rect x="4" y="4.5" width="12" height="13" rx="1.5" />
+      <path d="M7.5 4.5 V3.5 H12.5 V4.5" />
+      <path d="M7 10 H13 M7 13 H11" />
+    </Icon>
+  )
+}
+
+/** A curved arrow back, and its mirror forward. */
+export function UndoIcon() {
+  return (
+    <Icon size={14}>
+      <path d="M7 5 L3.5 8.5 L7 12" />
+      <path d="M4 8.5 H11.5 A4.5 4.5 0 0 1 11.5 17.5 H8" />
+    </Icon>
+  )
+}
+
+export function RedoIcon() {
+  return (
+    <Icon size={14}>
+      <path d="M13 5 L16.5 8.5 L13 12" />
+      <path d="M16 8.5 H8.5 A4.5 4.5 0 0 0 8.5 17.5 H12" />
+    </Icon>
+  )
+}
+
+/** Three lines with their bullets: a list to browse. */
+export function ListIcon() {
+  return (
+    <Icon size={16}>
+      <path d="M7 5.5 H16 M7 10 H16 M7 14.5 H16" />
+      <path d="M3.5 5.5 H4 M3.5 10 H4 M3.5 14.5 H4" />
+    </Icon>
+  )
+}
+
 export function CloseIcon() {
   return (
     <Icon size={16}>
