@@ -1920,6 +1920,41 @@ async function driveLiveSession(instance) {
       `lit ${lit}, ringing dot ${dotted}, cleared ${cleared}`,
     )
 
+    phase = 'auto-boot: modulation ring on an engine knob'
+    // #214: an LFO assigned to Resonance rings the panel's Resonance knob beside the wheel's own ring on Cutoff; unassigned, it goes.
+    const RES_RING = `document.querySelector('.engine-panel [data-param="resonance"] .knob-mod-reach')`
+    const ringBefore = await app.eval(`${RES_RING} !== null`)
+    const ringsBefore = await app.eval(
+      `document.querySelectorAll('.engine-panel .knob-mod-reach').length`,
+    )
+    const assigned = await client.request('mod', {
+      action: 'set',
+      assign: [
+        {
+          source: { kind: 'lfo', index: 0 },
+          target: { kind: 'param', engine: 'subtractive', param: 'resonance' },
+          depth: 0.3,
+        },
+      ],
+    })
+    const ringed = await waitFor(app, `${RES_RING} !== null`, CALL_TIMEOUT_MS)
+    const otherRings = await app.eval(
+      `document.querySelectorAll('.engine-panel .knob-mod-reach').length`,
+    )
+    await client.request('mod', {
+      action: 'set',
+      unassign: [{ kind: 'param', engine: 'subtractive', param: 'resonance' }],
+    })
+    const unringed = await waitFor(app, `${RES_RING} === null`, CALL_TIMEOUT_MS)
+    driveCheck(
+      "auto-boot: an LFO assigned to Cutoff rings the engine panel's Cutoff knob and no other; unassigned, the ring goes (#214)",
+      ringBefore === false &&
+        ringed === true &&
+        otherRings === ringsBefore + 1 &&
+        unringed === true,
+      `before ${ringBefore}, assign ${JSON.stringify(assigned?.error ?? 'ok')}, ringed ${ringed}, rings ${ringsBefore} → ${otherRings}, unringed ${unringed}`,
+    )
+
     phase = 'auto-boot: unread-error badge'
     const badgeBefore = Number(await app.eval(CODE_BADGE)) || 0
     // An error the eval's own reply can't carry: one in a routine, which sclang

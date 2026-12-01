@@ -21,6 +21,7 @@ import {
 } from '@usyn/sc-core/engines'
 import { type CSSProperties, memo, useMemo, useState } from 'react'
 import { knobLearn, paramTarget } from '../lib/midi-learn-view.js'
+import { assignmentOn, modRing } from '../lib/mixer-view.js'
 import { panelLayout } from '../lib/panel-layout.js'
 import {
   choosePreset,
@@ -32,7 +33,7 @@ import { isRollLocked, roll, toggleRollLock } from '../lib/roll.js'
 import { isSurface } from '../lib/surface-mode.js'
 import { inputActions, paramEditor, useInput, useInstrument } from '../state/app-stores.js'
 import { selectRollLocks } from '../state/input.js'
-import { engineParamsSelector, selectMod } from '../state/instrument.js'
+import { engineParamsSelector, selectMod, selectModulation } from '../state/instrument.js'
 import { useRenderCount } from '../use-render-count.js'
 import { usyn } from '../usyn-client.js'
 import { type EnvelopeEdit, EnvelopeView } from './EnvelopeView.js'
@@ -107,6 +108,7 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
   const presetStatus = useInstrument((state) => state.rack?.presets[engine.id])
   const userPresets = useInstrument((state) => state.rack?.userPresets[engine.id]) ?? NO_PRESETS
   const mod = useInstrument(selectMod)
+  const modulation = useInstrument(selectModulation)
   const midiLearn = useInstrument((state) => state.rack?.midiLearn)
   // Escape, with no layer over it, stops a knob of this engine waiting for a controller (#93).
   const waiting = midiLearn?.learning
@@ -171,11 +173,22 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
     [engine, markerIds],
   )
 
+  // The ring around a modulated knob (#214): the mod wheel's reach on its target,
+  // and on any knob an LFO, a macro or the follower is assigned to, that
+  // assignment's — as the mixer's knobs show theirs. On the wheel's own target
+  // the assignment shows while the wheel is down.
   const macroTarget = engine.macro.target
-  const modFor = (param: ParamDef) =>
-    param.id === macroTarget
-      ? { reach: macroReach(engine, paramValue(param)), amount: mod }
-      : undefined
+  const modFor = (param: ParamDef) => {
+    const assignment = assignmentOn(modulation, {
+      kind: 'param',
+      engine: engine.id,
+      param: param.id,
+    })
+    if (param.id === macroTarget && (mod > 0 || !assignment)) {
+      return { reach: macroReach(engine, paramValue(param)), amount: mod }
+    }
+    return assignment ? modRing(param, paramValue(param), assignment, modulation) : undefined
+  }
   // Stable for the panel's life: one set of menu actions per param.
   const learnActions = useMemo(() => {
     const actions = new Map<string, KnobMenuActions>()
