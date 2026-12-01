@@ -8,7 +8,7 @@
  * or once an item is picked.
  */
 import type { ModSource } from '@usyn/sc-core/engines'
-import { type ReactNode, useEffect, useRef } from 'react'
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ccLabel, type KnobLearn } from '../lib/midi-learn-view.js'
 import { MOD_SOURCES, sameSource, sourceLabel, sourceShort } from '../lib/mixer-view.js'
 import { isSurface } from '../lib/surface-mode.js'
@@ -63,6 +63,13 @@ function Menu({ learn, actions, value, modulation, onClose }: KnobMenuProps) {
     return () => window.removeEventListener('pointerdown', onPointer)
   }, [onClose])
 
+  // Opens under the knob, or over it where the window has no room below (the macro bank's knobs).
+  const [up, setUp] = useState(false)
+  useLayoutEffect(() => {
+    const box = menu.current?.getBoundingClientRect()
+    if (box && box.bottom > window.innerHeight - 8) setUp(true)
+  }, [])
+
   const pick = (action: () => void) => () => {
     onClose()
     action()
@@ -80,7 +87,7 @@ function Menu({ learn, actions, value, modulation, onClose }: KnobMenuProps) {
   )
 
   return (
-    <div ref={menu} className="knob-menu" role="menu" aria-label="Knob">
+    <div ref={menu} className="knob-menu" role="menu" aria-label="Knob" data-up={up || undefined}>
       {value?.typeValue && item('Type a value…', value.typeValue, { 'data-action': 'type' })}
       {value?.reset && item('Reset to default', value.reset, { 'data-action': 'reset' })}
       {value?.toPreset &&

@@ -7,9 +7,20 @@
  * a double-tap to 0 dB; surface/TouchFader.tsx) and holds its value over main's
  * until the finger lets go and every send has answered, as the mixer's do.
  */
+
+import { limiterWork } from '@usyn/sc-core/engines'
 import { type CSSProperties, useRef, useState } from 'react'
 import { LEVEL_FADER } from '../lib/fader-input.js'
-import { faderFill, formatDb, MASTER_MAX_DB, MASTER_MIN_DB, meterPosition } from '../lib/meter.js'
+import {
+  faderFill,
+  formatDb,
+  heldPeak,
+  LIMIT_HOLD_MS,
+  MASTER_MAX_DB,
+  MASTER_MIN_DB,
+  meterPosition,
+  type PeakHold,
+} from '../lib/meter.js'
 import { isSurface } from '../lib/surface-mode.js'
 import { useMeterFrame } from '../state/app-stores.js'
 import { TouchFader } from '../surface/TouchFader.js'
@@ -89,14 +100,40 @@ function SurfaceMaster({ db, onChange }: { db: number; onChange: SetLevel }) {
   )
 }
 
+/**
+ * The output's two meters. Each peak tick holds its highest reading for a
+ * moment (#209), and the pair is marked — an outline, lit for LIMIT_HOLD_MS
+ * after the last such frame — while the master's limiter is holding the mix
+ * down: what would have clipped. Re-rendered by the meter frames alone, so the
+ * holds need no timer: with no frame (SC off) nothing is held.
+ */
 function MeterBars() {
   const meter = useMeterFrame()
   useRenderCount('meters')
+  const holds = useRef<[PeakHold, PeakHold]>([
+    { value: 0, at: 0 },
+    { value: 0, at: 0 },
+  ])
+  const limitedAt = useRef(Number.NEGATIVE_INFINITY)
+  const now = performance.now()
+  if (limiterWork(meter, 0).limiting) limitedAt.current = now
+  const limiting = meter !== null && now - limitedAt.current <= LIMIT_HOLD_MS
   return (
-    <div className="meters" aria-hidden="true">
+    <div
+      className="meters"
+      data-limit={limiting}
+      title={limiting ? 'The master limiter is holding the mix down' : undefined}
+      aria-hidden="true"
+    >
       {(['L', 'R'] as const).map((side, channel) => {
         const rms = meterPosition(meter?.rms[channel] ?? 0)
-        const peak = meterPosition(meter?.peaks[channel] ?? 0)
+        const peak = meter
+          ? heldPeak(
+              holds.current[channel] as PeakHold,
+              meterPosition(meter.peaks[channel] ?? 0),
+              now,
+            )
+          : 0
         return (
           <div className="meter" key={side}>
             <span className="meter-side">{side}</span>

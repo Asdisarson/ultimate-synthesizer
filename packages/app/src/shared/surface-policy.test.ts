@@ -48,6 +48,7 @@ describe('surface policy: channels', () => {
       'sc:boot',
       'sc:quit',
       'sc:record',
+      'sc:revealRecording',
       'sc:getSettings',
       'sc:setSettings',
       'sc:pickSample',

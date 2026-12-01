@@ -13,7 +13,9 @@ import {
 const handlers = vi.hoisted(
   () => new Map<string, (event: unknown, ...args: unknown[]) => unknown>(),
 )
+const showItemInFolder = vi.fn()
 vi.mock('electron', () => ({
+  shell: { showItemInFolder },
   ipcMain: {
     handle: (channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => {
       if (handlers.has(channel)) throw new Error(`second handler for ${channel}`)
@@ -33,6 +35,7 @@ class FakeHost extends TypedEmitter<{ event: (event: IpcEvent) => void }> {
   setVolume = vi.fn()
   setMasterMono = vi.fn()
   record = vi.fn(async () => ({}) as never)
+  lastRecording: string | null = null
   getState = vi.fn(() => ({}) as never)
   postLog = vi.fn(() => [])
   engine = vi.fn(async (cmd: unknown, _origin: string) => ({ ran: cmd }) as never)
@@ -597,6 +600,20 @@ describe('renderer-crash recovery (#23, #33)', () => {
     advance(60_000)
     crash()
     expect(contents.reload).toHaveBeenCalledTimes(3)
+  })
+})
+
+describe('the record button (#210)', () => {
+  it("sc:revealRecording shows main's own last take and takes no path from the page", async () => {
+    const reveal = handlers.get('sc:revealRecording')
+    expect(reveal).toBeDefined()
+    showItemInFolder.mockClear()
+    host.lastRecording = null
+    expect(await reveal?.(RENDERER, '/etc/passwd')).toBe(false)
+    expect(showItemInFolder).not.toHaveBeenCalled()
+    host.lastRecording = '/recordings/rec-1.wav'
+    expect(await reveal?.(RENDERER, '/etc/passwd')).toBe(true)
+    expect(showItemInFolder).toHaveBeenCalledWith('/recordings/rec-1.wav')
   })
 })
 

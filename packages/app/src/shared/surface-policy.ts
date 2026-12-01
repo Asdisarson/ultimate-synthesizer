@@ -35,6 +35,7 @@ const CHANNEL_ROLES = {
   // The mono check is a listening aid, never stored and not a parameter: the Mac's (#188).
   'sc:masterMono': 'mac',
   'sc:record': 'mac',
+  'sc:revealRecording': 'mac',
   'sc:getState': 'surface',
   // The post log may carry anything eval'd code prints.
   'sc:postLog': 'refused',

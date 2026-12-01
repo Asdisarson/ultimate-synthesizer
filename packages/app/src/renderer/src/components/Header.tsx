@@ -15,6 +15,7 @@ import { DeviceNotice } from './DeviceNotice.js'
 import { CodeIcon, LogoMark, PowerIcon, SlidersIcon, StopIcon } from './icons.js'
 import { MasterSection } from './MasterSection.js'
 import { MiniScope } from './MiniScope.js'
+import { RecordButton } from './RecordButton.js'
 import { SettingsPopover } from './SettingsPopover.js'
 import { StoragePill } from './StoragePill.js'
 import { SurfaceNotice } from './SurfaceNotice.js'
@@ -78,11 +79,12 @@ function Readouts() {
   const rate = status ? `${(status.sampleRate / 1000).toFixed(1)} kHz` : '—'
   const cpu = status ? `${status.avgCpu.toFixed(1)}%` : '—'
   const detail = status
-    ? `Peak CPU ${status.peakCpu.toFixed(1)}%, ${status.numSynths} synths, ${status.numUGens} UGens`
+    ? `Sample rate ${rate}. Peak CPU ${status.peakCpu.toFixed(1)}%, ${status.numSynths} synths, ${status.numUGens} UGens`
     : 'Server offline'
   return (
     <span className="readouts" title={detail}>
-      <span className="readout">
+      {/* The first to go on a narrow window (#209): the mini scope takes its room, the tooltip keeps the rate. */}
+      <span className="readout readout-rate">
         <span className="readout-label">SR</span>
         <span className="readout-value">{rate}</span>
       </span>
@@ -212,6 +214,7 @@ export function Header(props: HeaderProps) {
         <span className="header-divider" aria-hidden="true" />
 
         <div className="header-group">
+          <RecordButton booted={uiState.booted} />
           <CodeToggle
             open={props.codeOpen}
             buttonRef={props.codeButton}

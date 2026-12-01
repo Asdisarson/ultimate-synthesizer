@@ -276,6 +276,8 @@ export interface IpcCommands {
   /** The mono check (#188): on or off. Needs SC running; never stored. */
   'sc:masterMono': (on: boolean) => Promise<void>
   'sc:record': (seconds: number) => Promise<RecordingResult>
+  /** Show the take recorded last in Finder; false when there is none yet. Takes no path. */
+  'sc:revealRecording': () => Promise<boolean>
   'sc:getState': () => Promise<AppUiState>
   'sc:postLog': (lines: number) => Promise<string[]>
   'sc:getSettings': () => Promise<AppSettings>
@@ -381,6 +383,7 @@ const IPC_CHANNEL_ALLOWLIST = {
   'sc:stopAll': true,
   'sc:setVolume': true,
   'sc:masterMono': true,
+  'sc:revealRecording': true,
   'sc:record': true,
   'sc:getState': true,
   'sc:postLog': true,

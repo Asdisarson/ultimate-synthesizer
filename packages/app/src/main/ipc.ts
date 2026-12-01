@@ -21,7 +21,7 @@ import {
   setVolumeParamsSchema,
 } from '@usyn/sc-core/protocol'
 import type { BrowserWindow, RenderProcessGoneDetails } from 'electron'
-import { ipcMain } from 'electron'
+import { ipcMain, shell } from 'electron'
 import { z } from 'zod'
 import {
   type CommandOrigin,
@@ -50,6 +50,7 @@ export interface IpcHost
     | 'setMasterMono'
     | 'setVolume'
     | 'record'
+    | 'lastRecording'
     | 'getState'
     | 'postLog'
     | 'engine'
@@ -177,6 +178,13 @@ export function registerIpc(
   ipcMain.handle('sc:record', (_event, seconds: unknown) =>
     host.record(recordParamsSchema.parse({ seconds }).seconds),
   )
+  // Show the take recorded last in Finder: the path is main's own, never the page's.
+  ipcMain.handle('sc:revealRecording', () => {
+    const path = host.lastRecording
+    if (path === null) return false
+    shell.showItemInFolder(path)
+    return true
+  })
   ipcMain.handle('sc:getState', () => host.getState())
   ipcMain.handle('sc:postLog', (_event, lines: unknown) =>
     host.postLog(postLogParamsSchema.parse({ lines }).lines ?? 100),

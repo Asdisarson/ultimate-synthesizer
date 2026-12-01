@@ -397,6 +397,11 @@
   transform: translateX(-50%);
 }
 
+.knob-menu[data-up="true"] {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+
 .knob-menu-item {
   padding: 4px 8px;
   border: 0;

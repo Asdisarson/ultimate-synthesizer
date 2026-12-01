@@ -407,6 +407,13 @@
   height: 100%;
 }
 
+/* Under 1400 px the sample rate leaves the header for the readouts' tooltip, and the mini scope gets its room. */
+@media (max-width: 1399px) {
+  .readout-rate {
+    display: none;
+  }
+}
+
 .readout-label {
   margin-right: 5px;
   color: var(--text-tertiary);
@@ -497,6 +504,15 @@
 
 .meter-peak[data-on="false"] {
   display: none;
+}
+
+/* The limiter is holding the mix down (#209): an outline on both tracks, and the ticks in the warning colour. */
+.meters[data-limit="true"] .meter-track {
+  box-shadow: 0 0 0 1px var(--warn);
+}
+
+.meters[data-limit="true"] .meter-peak::before {
+  background: var(--warn);
 }
 
 .popover-anchor {
@@ -1107,6 +1123,56 @@
   background: var(--surface-2);
   box-shadow: var(--shadow-float);
   -webkit-app-region: no-drag;
+}
+
+/* The record button (#210): a dot, red and with the seconds left while a take runs. */
+.record-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--danger);
+  opacity: 0.85;
+}
+
+.record-button:disabled .record-dot {
+  opacity: 0.4;
+}
+
+.record-button[data-recording="true"] {
+  width: auto;
+  gap: 6px;
+  padding: 0 8px;
+  border-color: var(--danger);
+  color: var(--text-primary);
+  opacity: 1;
+}
+
+.record-button[data-recording="true"] .record-dot {
+  opacity: 1;
+}
+
+.record-left {
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.record-popover {
+  width: 260px;
+}
+
+.record-result {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-3) 0 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.record-file {
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
 }
 
 .popover-title {

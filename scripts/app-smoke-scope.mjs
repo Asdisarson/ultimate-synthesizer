@@ -390,7 +390,8 @@ export async function driveScopeLive(app, client) {
       mini.draws > miniDraws &&
       mini.drawAvgMs < DRAW_BUDGET_MS &&
       headerFit.right <= headerFit.window &&
-      headerFit.mini >= 72,
+      // With the sample rate out of a narrow header (#209) the mini scope has its width.
+      headerFit.mini >= 120,
     detail: `slot unwatched ${unwatched}, frames ${mark} → ${later} over ${SETTLE_MS} ms, mini ${JSON.stringify(mini)}, header ${JSON.stringify(headerFit)}`,
   })
 

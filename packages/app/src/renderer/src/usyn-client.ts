@@ -57,6 +57,8 @@ export const usyn = {
   setVolume: (db: number): Promise<void> => window.usyn.invoke('sc:setVolume', db),
   setMasterMono: (on: boolean): Promise<void> => window.usyn.invoke('sc:masterMono', on),
   record: (seconds: number): Promise<RecordingResult> => window.usyn.invoke('sc:record', seconds),
+  /** Show the take recorded last in Finder (main knows its path); false when there is none. */
+  revealRecording: (): Promise<boolean> => window.usyn.invoke('sc:revealRecording'),
   getState: (): Promise<AppUiState> => window.usyn.invoke('sc:getState'),
   postLog: (lines: number): Promise<string[]> => window.usyn.invoke('sc:postLog', lines),
   getSettings: (): Promise<AppSettings> => window.usyn.invoke('sc:getSettings'),

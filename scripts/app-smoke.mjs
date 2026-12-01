@@ -2031,6 +2031,42 @@ async function driveLiveSession(instance) {
       `menu ${JSON.stringify(menuItems)}, sourced ${sourced}, chip on ${chipOn}, removed ${unsourced}`,
     )
 
+    phase = 'auto-boot: record button'
+    // #210: a 10 s take from the header's button, counted down, then named with a way to the file.
+    await app.eval(`document.querySelector('.record-button').click()`)
+    const lengths = await waitFor(
+      app,
+      `[...document.querySelectorAll('.record-popover [data-seconds]')].map((el) => el.dataset.seconds).join()`,
+      CALL_TIMEOUT_MS,
+    )
+    await app.eval(`document.querySelector('.record-popover [data-seconds="10"]').click()`)
+    const counting = await waitFor(
+      app,
+      `(() => {
+        const button = document.querySelector('.record-button')
+        const left = Number(button.querySelector('.record-left')?.textContent)
+        return button.dataset.recording === 'true' && button.disabled && left >= 8 && left <= 10 ? left : null
+      })()`,
+      CALL_TIMEOUT_MS,
+    )
+    const saved = await waitFor(
+      app,
+      `document.querySelector('.record-popover .record-file')?.textContent ?? null`,
+      25_000,
+    )
+    const revealOffered = await app.eval(
+      `document.querySelector('.record-reveal') !== null && document.querySelector('.record-button').dataset.recording === 'false'`,
+    )
+    await app.key('Escape', 'press')
+    driveCheck(
+      "auto-boot: the header's record button offers 10, 30 and 60 s, counts a 10 s take down and names the saved file with a way to show it (#210)",
+      lengths === '10,30,60' &&
+        counting !== null &&
+        /^rec-\d+\.wav$/.test(saved ?? '') &&
+        revealOffered === true,
+      `lengths ${lengths}, counting from ${counting}, saved ${saved}, reveal ${revealOffered}`,
+    )
+
     phase = 'auto-boot: unread-error badge'
     const badgeBefore = Number(await app.eval(CODE_BADGE)) || 0
     // An error the eval's own reply can't carry: one in a routine, which sclang
