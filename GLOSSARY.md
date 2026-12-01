@@ -14,6 +14,42 @@ _Avoid_: Synth, patch, instrument
 The whole live SuperCollider session that every engine plays in.
 _Avoid_: Engine, synth, server
 
+**Vowel**, **Drum**, **Organ**, **FM 4**:
+The engine pack's four engines, by the names on the rail (ids `vowel`, `drum`, `organ`, `fm4`): three formant peaks morphing through the vowels; six drum pieces; nine drawbars and a key click; four operators in eight algorithms.
+_Avoid_: Formant engine, drum machine, Hammond, DX
+
+**Piece**:
+One drum of the Drum engine (kick, snare, closed hat, open hat, tom, clap): its own SynthDef, Tune and Decay.
+_Avoid_: Drum voice, instrument, sample
+
+**One-shot**:
+A voice that ends by its own envelope and ignores the key's release, as every piece does.
+_Avoid_: Trigger, hit (for the voice)
+
+**Kit**:
+The Drum's Map setting where each key plays a piece, the same in every octave; the other setting, Pitched, plays one piece in pitch on every key.
+_Avoid_: Drum map, GM map
+
+**Drawbar**:
+One of the Organ's nine levels, named by its footage (16' to 1'): a sine partial at a fixed multiple of the note.
+_Avoid_: Partial, stop, slider
+
+**Operator**:
+One of FM 4's four sines, with its own ratio, level and envelope; it is a carrier (heard) or a modulator (it moves another's phase), by the algorithm.
+_Avoid_: Oscillator, op
+
+**Algorithm**:
+Which FM 4 operators modulate which, and which are heard: one of eight, read when a note starts.
+_Avoid_: Routing (in the UI), mode
+
+**Hard sync**:
+Subtractive's Sync switch: each oscillator copy is a saw restarted at the note's pitch while running faster, so the note stays and the tone sweeps.
+_Avoid_: Oscillator sync, sync (alone, beside the clock's sync)
+
+**Lock** (grains):
+Granular's switch that starts the grains at the note's own frequency instead of at Density.
+_Avoid_: Sync (the grains'), pitch lock
+
 ### Playing
 
 **Live note**:
@@ -170,6 +206,10 @@ _Avoid_: Auto-wah, envelope follower filter
 **Two-band dynamics**:
 The insert that splits the sound at a crossover and compresses each band by itself.
 _Avoid_: Multiband compressor, split compressor
+
+**Rotary speaker**:
+The insert that swings a sound in level and pitch as a turning horn and drum do, at a slow or a fast speed with a glide between them; the Organ's presets carry it.
+_Avoid_: Leslie, tremolo, rotor (for the insert)
 
 **Send**:
 A channel strip's amount of its signal fed to a return.

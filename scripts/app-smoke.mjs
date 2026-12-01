@@ -57,7 +57,7 @@
  *                  open; with the strip, every engine panel fits 1280×800 and
  *                  1600×1000 without scrolling. The mixer (app-smoke-mixer.mjs,
  *                  #96): the rail's Mixer item swaps the panel for the
- *                  mixer (seven strips, two returns, master, macro bank, no
+ *                  mixer (eleven strips, three returns, master, macro bank, no
  *                  current engine on the rail); both tabs fit both sizes; a
  *                  real click on M mutes in main and a WS client's mix event;
  *                  ArrowUp moves a fader one step; a chip opens the inline slot

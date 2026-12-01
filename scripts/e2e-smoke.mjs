@@ -571,7 +571,7 @@ async function headlessArp() {
 async function mixWithScOff() {
   const mix = await call('synth_mix', { action: 'get' })
   check(
-    'synth_mix get answers the default mix with SC off: 7 strips at unity, 28 empty slots, a flat master',
+    'synth_mix get answers the default mix with SC off: every strip at unity, every slot empty, a flat master',
     mix.mode === 'headless' &&
       ENGINES.every(
         (engine) =>

@@ -6,8 +6,8 @@ SuperCollider workstation: Electron app + MCP server sharing one live instrument
 knob fast path. Full architecture rationale in README.md.
 
 Where things are:
-- Engines: `packages/sc-core/src/engines/`. `catalog.ts` holds the seven engines' params,
-  macros and 21 factory presets (README, Engines); `defs/*.ts` are the SynthDef bodies;
+- Engines: `packages/sc-core/src/engines/`. `catalog.ts` holds the eleven engines' params,
+  macros and 33 factory presets (README, Engines); `defs/*.ts` are the SynthDef bodies;
   `rack.ts` plays them; `voice-manager.ts` does polyphony and stealing; `store.ts` writes
   `state.json` / `presets.json`.
 - Node tree and ids: `sc-core/src/server/layout.ts` (groups) and `server/allocators.ts`
@@ -209,7 +209,8 @@ Where things are:
   first block, and only EnvGen's forced release ends an envelope that never opened). The voice
   manager never retunes a one-shot (legato plays as mono) and never replays the key under one
   let go. In Kit the note picks the def (`SynthDefSelector.byNote`, `synthDefFor(engine,
-  params, note)`), after transpose, scale lock and chord; the rack checks every piece's def
+  params, note)`), and a live key skips transpose, scale lock and chord (`#noteMapped`: a key is
+  a piece, not a pitch; a chord pad and a phrase play their notes as they are); the rack checks every piece's def
   before it calls the engine playable. An engine without the four ADSR params gets no drawn
   envelope (`panel-layout.ts`).
 - **`FM4_ALGORITHMS` only grows at the end** (#196, `engines/defs/fm4.ts`): the index is what a
@@ -256,6 +257,12 @@ Where things are:
   or replace something; the smoke's fit checks will say.
 - **An insert may sound with no note** (the lo-fi bed, #178): never assume an idle engine's bus
   is silent once a chain is on it.
+- **The roll never throws the Drum's `map`** (`NEVER_ROLLED`, `engines/randomize.ts`), and keeps
+  FM 4's `level1` at half or more (a carrier in every algorithm). Randomize throws every other
+  pick and switch; Mutate none. A new engine's pick that changes what the keys are goes in
+  `NEVER_ROLLED`; a knob that can silence the patch gets a `SAFE_RANGES` row.
+- **The rotary's speed is a knob, and its rate is what is lagged** (#195, `defs/inserts.ts`):
+  never the phase, or a speed change jumps the swing. `INSERT_TYPES` only grows at the end.
 - **An insert param with `choices` is a pick, not a knob** (`InsertParamSpec.choices`, the
   waveshaper's `curve`, the resonator's `ratios`): a whole index, read unlagged, refused as a modulation target and by MIDI
   learn, drawn as a select. **`LFO_SHAPES` only grows at the end**: the index is what is stored

@@ -2039,6 +2039,32 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#apply(this.#router.sostenuto(on, source))
   }
 
+  /**
+   * How long `engine` rings after a note's end, for a capture's tail: its
+   * release, or for one-shots (the Drum, #194), which have none, the longest
+   * of its pieces' decays.
+   */
+  #ringSeconds(engine: EngineId): number {
+    const params = this.#params[engine]
+    if (!getEngine(engine).oneShot) return params.release ?? 0
+    const decays = Object.entries(params).filter(([id]) => id.endsWith('Decay'))
+    return Math.max(0, ...decays.map(([, seconds]) => seconds))
+  }
+
+  /**
+   * Whether the note picks `engine`'s SynthDef now (the Drum in Kit, #194):
+   * then a key is a piece, not a pitch, and the pitch stages of the note
+   * pipeline (transpose, scale lock, chord) leave it alone.
+   */
+  #noteMapped(engine: EngineId): boolean {
+    const { synthDef } = getEngine(engine)
+    if (typeof synthDef === 'string' || !synthDef.byNote) return false
+    return (
+      Math.round(this.#params[engine][synthDef.byNote.param] ?? Number.NaN) ===
+      synthDef.byNote.value
+    )
+  }
+
   /** `source`'s soft pedal (#169): live notes of its source started while it is down play softer. */
   soft(on: boolean, source?: string): void {
     this.#router.soft(on, source)
@@ -2056,9 +2082,12 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     const velocity = this.#liveVelocity(rawVelocity, source)
     const engine = this.#active
     const performance = this.#store.performance(engine)
-    const notes = liveNotes(note, this.#store.transpose, performance, {
-      chord: performance.voiceMode === 'poly',
-    })
+    // In Kit a key is a piece: transposed or snapped to a scale it would be another piece.
+    const notes = this.#noteMapped(engine)
+      ? [note]
+      : liveNotes(note, this.#store.transpose, performance, {
+          chord: performance.voiceMode === 'poly',
+        })
     return this.#liveKeyOn(engine, source, note, notes, velocity)
   }
 
@@ -2222,7 +2251,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         return played
       }
       const recording = await port.record({
-        seconds: captureSeconds(notes, this.#params[engine].release ?? 0),
+        seconds: captureSeconds(notes, this.#ringSeconds(engine)),
         name: `play-${engine}-${Date.now()}`,
         onStarted: start,
       })

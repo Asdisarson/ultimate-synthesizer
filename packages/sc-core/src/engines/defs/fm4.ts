@@ -4,19 +4,20 @@
  * change of algorithm applies from the next note: held ones keep theirs.
  *
  * - An operator is a sine at `ratioN` x the note with a level `levelN` under
- *   its own envelope: `attackN` up to 1, then `decayN` down to silence. A long
- *   decay (the knob reaches 30 s) is a held level; the voice's ADSR is the
- *   key's envelope over the carriers.
+ *   its own envelope: `attackN` up to 1, then `decayN` down to silence. At the
+ *   top of the knob (`FM4_HOLD_SECONDS`, the default) it does not fall at all:
+ *   a held level. Anything under that decays, and a curve of −4 lets go early
+ *   (half the level after a sixth of the time). The voice's ADSR is the key's
+ *   envelope over the carriers.
  * - A **carrier**'s level is its loudness. A **modulator**'s is its index: at 1
  *   it swings the phase of what it feeds by `FM4_INDEX` radians each way.
  * - `FM4_ALGORITHMS` is the routing: for each algorithm the operators feeding
  *   each operator, and the carriers. In all eight a higher operator only ever
  *   feeds a lower one, so the body builds 4, 3, 2, 1 in that order. **The list
  *   only grows at the end**: the index is what a preset stores.
- * - Operator 4 is the only one with feedback (`feedback`, plus half the mod
- *   wheel, 0..1 is 0..0.95 rad of
- *   `SinOscFB`: under 1 rad the loop settles at every pitch, defs/fm.ts has the
- *   measurements). In none of the eight is operator 4 fed by another.
+ * - Operator 4 is the only one with feedback: `feedback` plus half the mod
+ *   wheel, 0..1, is 0..0.95 rad of `SinOscFB` (under 1 rad the loop settles at
+ *   every pitch; defs/fm.ts has the measurements). In none of the eight is operator 4 fed by another.
  * - The phase handed to an operator is wrapped into ±pi (`SinOsc`'s phase is
  *   exact only within ±8pi, and three modulators at full index pass that), and
  *   every carrier is DC-blocked on its own before the sum (0.999: about 7 Hz).
@@ -26,6 +27,9 @@
  * sclang, appended to the generated control preamble (synthdefs.ts). No
  * backslash symbols; every mixed expression is parenthesized.
  */
+
+/** The top of an operator's Decay knob: there the level holds instead of falling. */
+export const FM4_HOLD_SECONDS = 30
 
 /** A modulator at level 1 swings the phase it feeds by this many radians. */
 export const FM4_INDEX = 8
@@ -74,7 +78,9 @@ export function fm4Body(algorithm: Fm4Algorithm): string {
   for (const op of [4, 3, 2, 1]) {
     const mods = algorithm.mods[op - 1] ?? []
     const gain = isCarrier(op) ? `level${op}` : `(level${op} * ${FM4_INDEX})`
-    lines.push(`var env${op} = EnvGen.kr(Env.perc(attack${op}, decay${op}, 1, -4));`)
+    lines.push(
+      `var env${op} = EnvGen.kr(Env.new([0, 1, decay${op} >= ${FM4_HOLD_SECONDS}], [attack${op}, decay${op}], -4));`,
+    )
     const phase =
       mods.length === 0 ? '0' : `(${mods.map((m) => `op${m}`).join(' + ')}).wrap(-pi, pi)`
     const osc =

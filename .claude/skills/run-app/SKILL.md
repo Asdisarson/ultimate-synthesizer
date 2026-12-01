@@ -37,7 +37,7 @@ holding C-E-G as live notes of the source `mcp` lights the arp's upper-octave C,
 keyboard strip in turn, with nothing lit after `synth_note` `release` (#58). Every MCP
 clause first checks that `sc_status` says `mode: "app"`, and the MCP server must never make a
 headless run dir in the instance's dir:
-- **drive** (`USYN_NO_AUTOBOOT=1`): waits for the page, checks the instrument shell (7 rail
+- **drive** (`USYN_NO_AUTOBOOT=1`): waits for the page, checks the instrument shell (11 rail
   engines, knobs, keyboard strip), asserts `errors` is empty and that the control port isn't
   47110, writes `.run/screens/app-smoke.png`, exercises every driver command, checks every engine
   panel fits 1280×800 without scrolling, turns the Cutoff knob with real keys, wheel and mouse in
@@ -84,9 +84,9 @@ headless run dir in the instance's dir:
   disabled under chromatic, and under a scale a real click turns it on in main's block and a second
   off (#170); with the strip, every engine panel fits
   1280×800 and 1600×1000. The mixer (`scripts/app-smoke-mixer.mjs`, #96): a real click on the
-  rail's Mixer item swaps the panel for the mixer (seven strips in rail order, two returns,
-  the master row, the macro bank, no current engine on the rail); both tabs fit 1280×800 and
-  1600×1000 with the strip list not scrolling; a real click on FM's M mutes in main (`mix get`)
+  rail's Mixer item swaps the panel for the mixer (eleven strips in rail order, three returns,
+  the master row, the macro bank, no current engine on the rail); the three tabs fit 1280×800 and
+  1600×1000 (the strip list scrolls past seven whole rows at 1280×800 and past ten at 1600×1000); a real click on FM's M mutes in main (`mix get`)
   and a WS client's `mix` event; ArrowUp on its level fader moves main one step; a chip opens
   the inline slot editor with the returns, master and bank still in view, a type picked in its
   select (`pickWithMouse`) puts a chorus in, Later moves it to slot 1 and the editor follows,

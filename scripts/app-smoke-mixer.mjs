@@ -5,7 +5,7 @@
  *
  *   driveMixerOff(app, client)   drive phase, SC off:
  *     open        a real click on the rail's Mixer item swaps the engine
- *                 panel for the mixer (seven strip rows in rail order, the two
+ *                 panel for the mixer (eleven strip rows in rail order, the three
  *                 returns, the master row, the macro bank); the rail shows no
  *                 current engine while it is open
  *     fit         the three tabs fit 1280×800 and 1600×1000 without the panel area

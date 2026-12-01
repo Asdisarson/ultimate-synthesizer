@@ -223,4 +223,35 @@ describe('the Drum engine through the EngineRack (real SuperCollider)', () => {
     rack.setVoiceModeSettings({ glide: 0 }, 'drum')
     rack.setParams(SHORT)
   })
+  it('Kit under a scale lock, a chord and a transpose: a key is still its own piece, one piece', async () => {
+    rack.setParams(SHORT)
+    // C major would snap F♯ to another key, the triad would add two more, Transpose would move all three.
+    rack.setScaleChordSettings(
+      { scale: { root: 0, name: 'major' }, chord: { shape: 'triad', spread: 0, user: [0] } },
+      'drum',
+    )
+    rack.setTranspose(1)
+    await pause(40)
+    try {
+      rack.noteOn(58, 64, 'test') // A♯: the open hat, 0.3 s
+      await voicesUntil((voices) => voices.some((voice) => voice.state === 'held'))
+      expect((await probe.synthsIn(GROUP)).map((synth) => synth.def)).toEqual(['usyn-drum-open'])
+      rack.noteOff(58, 'test')
+      await voicesUntil(none, 3000)
+      // Pitched is a pitch again: the same key goes through the pipeline (three notes of the triad).
+      rack.setParams({ map: 1, piece: 0, kickDecay: 0.4 })
+      await pause(40)
+      rack.noteOn(60, 64, 'test')
+      await voicesUntil((voices) => voices.filter((voice) => voice.state === 'held').length === 3)
+      rack.noteOff(60, 'test')
+      await voicesUntil(none, 3000)
+    } finally {
+      rack.setTranspose(0)
+      rack.setScaleChordSettings(
+        { scale: { root: 0, name: 'chromatic' }, chord: { shape: 'none', spread: 0, user: [0] } },
+        'drum',
+      )
+      rack.setParams(SHORT)
+    }
+  })
 })

@@ -196,3 +196,47 @@ describe('rollParams (#142)', () => {
     expect(Object.keys(rollParams(fm, bell, { mode: 'mutate', seed: 5 })).length).toBeGreaterThan(0)
   })
 })
+
+describe('rolls on the engine pack’s engines (#199)', () => {
+  it('Randomize never throws the Drum’s Map, but may throw its Piece, as it does any other pick', () => {
+    const drum = getEngine('drum')
+    const defaults = Object.fromEntries(drum.params.map((p) => [p.id, p.default]))
+    const pieces = new Set<number>()
+    for (let seed = 0; seed < 200; seed++) {
+      const rolled = rollParams(drum, defaults, { mode: 'randomize', seed, locked: [] })
+      expect(rolled.map, `seed ${seed}`).toBeUndefined()
+      pieces.add(rolled.piece ?? 0)
+    }
+    expect(pieces.size).toBeGreaterThan(3)
+  })
+
+  it('Randomize throws FM 4’s algorithm, and never leaves its first carrier under half', () => {
+    const fm4 = getEngine('fm4')
+    const defaults = Object.fromEntries(fm4.params.map((p) => [p.id, p.default]))
+    const algorithms = new Set<number>()
+    for (let seed = 0; seed < 200; seed++) {
+      const rolled = rollParams(fm4, defaults, { mode: 'randomize', seed, locked: [] })
+      expect(rolled.level1 ?? 1, `seed ${seed}`).toBeGreaterThanOrEqual(0.5)
+      algorithms.add(rolled.algorithm ?? 0)
+    }
+    expect(algorithms.size).toBe(8)
+  })
+
+  it('Mutate leaves every pick and switch of the new engines alone', () => {
+    for (const id of ['drum', 'fm4', 'subtractive', 'granular'] as const) {
+      const engine = getEngine(id)
+      const defaults = Object.fromEntries(engine.params.map((p) => [p.id, p.default]))
+      for (let seed = 0; seed < 50; seed++) {
+        const rolled = rollParams(engine, defaults, {
+          mode: 'mutate',
+          seed,
+          spread: 0.35,
+          locked: [],
+        })
+        for (const key of ['map', 'piece', 'algorithm', 'sync', 'lock']) {
+          expect(rolled[key], `${id} ${key} seed ${seed}`).toBeUndefined()
+        }
+      }
+    }
+  })
+})

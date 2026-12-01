@@ -46,8 +46,12 @@ export function normalizeRollLocks(raw: unknown): RollLocks {
   return locks
 }
 
-/** Never rolled: they retune the instrument against the keys. */
-const NEVER_ROLLED: ReadonlySet<string> = new Set(['root', 'tune'])
+/**
+ * Never rolled: `root` and `tune` retune the instrument against the keys, and
+ * the Drum's `map` (#194) decides what the keys are: a roll must not turn a kit
+ * into one pitched piece.
+ */
+const NEVER_ROLLED: ReadonlySet<string> = new Set(['root', 'tune', 'map'])
 
 /**
  * Where a roll may put a knob, as values, when its whole range isn't safe to
@@ -56,6 +60,8 @@ const NEVER_ROLLED: ReadonlySet<string> = new Set(['root', 'tune'])
  */
 const SAFE_RANGES: Readonly<Record<string, readonly [number, number]>> = {
   res: [0, 0.7],
+  // FM 4's first operator is a carrier in every algorithm (#196): rolled low, the patch is silent.
+  level1: [0.5, 1],
   feedback: [0, 0.7],
   noise: [0, 0.5],
   cutoff: [150, 18_000],

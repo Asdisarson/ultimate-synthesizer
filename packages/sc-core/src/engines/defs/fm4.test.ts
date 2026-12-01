@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { FM4_ALGORITHMS, FM4_BODIES, FM4_DEFS, FM4_INDEX, fm4Body, fm4Cycle } from './fm4.js'
+import {
+  FM4_ALGORITHMS,
+  FM4_BODIES,
+  FM4_DEFS,
+  FM4_HOLD_SECONDS,
+  FM4_INDEX,
+  fm4Body,
+  fm4Cycle,
+} from './fm4.js'
 
 describe('the four-operator FM algorithms (#196)', () => {
   it('there are eight, the classic set, in the order a preset stores: the list only grows at the end', () => {
@@ -87,5 +95,15 @@ describe('the four-operator FM algorithms (#196)', () => {
         expect(diff / power, `algorithms ${a + 1} and ${b + 1}`).toBeGreaterThan(0.01)
       }
     }
+  })
+
+  it('an operator’s Decay at the top of its knob holds the level; under it, it falls to silence', () => {
+    const body = fm4Body(FM4_ALGORITHMS[0] as (typeof FM4_ALGORITHMS)[number])
+    for (const op of [1, 2, 3, 4]) {
+      expect(body).toContain(
+        `var env${op} = EnvGen.kr(Env.new([0, 1, decay${op} >= 30], [attack${op}, decay${op}], -4));`,
+      )
+    }
+    expect(FM4_HOLD_SECONDS).toBe(30)
   })
 })

@@ -33,12 +33,6 @@ const GROUP = engineGroupId('fm4')
 const RATIOS = [1, 2, 3, 5]
 const LEVELS = [1, 0.15, 0.2, 0.12]
 const HARMONICS = 24
-/**
- * Every operator's own envelope a third of a second into its 30 s decay (the
- * middle of the take): Env.perc's curve of −4 has let go of about 5 % by then,
- * and a modulator's index with it.
- */
-const ENVELOPE_AT_TAKE = 1 - (1 - Math.exp((-4 * 0.4) / 30)) / (1 - Math.exp(-4))
 const STEADY = {
   algorithm: 0,
   feedback: 0,
@@ -144,7 +138,7 @@ function expectedHarmonics(index: number): number[] {
   const cycle = fm4Cycle(
     FM4_ALGORITHMS[index] as (typeof FM4_ALGORITHMS)[number],
     RATIOS,
-    LEVELS.map((level) => level * ENVELOPE_AT_TAKE),
+    LEVELS,
     size,
   )
   const re = Float64Array.from(cycle)

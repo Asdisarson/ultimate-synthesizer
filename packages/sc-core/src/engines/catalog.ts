@@ -274,9 +274,10 @@ const level = (): ParamDef =>
   param('level', 'Level', 'amp', { min: -60, max: 6, default: 0, step: 0.1, unit: 'dB' })
 
 /**
- * The engines, in engine-rail order: the first seven, then the engine pack's (#193). Param sets, voice caps and macro
- * targets follow the "Engine designs" table of the design grill (#2); each
- * engine ships exactly three factory presets.
+ * The engines, in engine-rail order: the first seven, then the engine pack's
+ * (#193). The first seven's param sets, voice caps and macro targets follow
+ * the "Engine designs" table of the design grill (#2); each engine ships
+ * exactly three factory presets.
  */
 export const ENGINES: readonly EngineDef[] = [
   {
@@ -1151,7 +1152,8 @@ export const ENGINES: readonly EngineDef[] = [
       amount('level2', 'Level 2', 'tone', 0.3),
       amount('level3', 'Level 3', 'tone', 0),
       amount('level4', 'Level 4', 'tone', 0),
-      // Each operator's own envelope, under the voice's ADSR: up, then down to silence.
+      // Each operator's own envelope, under the voice's ADSR: up, then down to silence;
+      // at the top of Decay (30 s) the level holds.
       param('attack1', 'Attack 1', 'env', {
         min: 0.001,
         max: 5,
