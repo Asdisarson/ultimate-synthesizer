@@ -140,7 +140,11 @@ export function App() {
         settings={settings}
         onToggleBoot={() => void toggleBoot()}
         onPanic={panic}
-        onVolume={(db) => void usyn.setVolume(db)}
+        onVolume={(db) => {
+          usyn.setVolume(db).catch((err: unknown) => {
+            console.error(`[usyn] could not set the volume: ${errorText(err)}`)
+          })
+        }}
         onToggleCode={() => (codeOpen ? closeCode() : setCodeOpen(true))}
         onAutoBoot={(on) => void inputActions.setAutoBoot(on)}
         onAudioOutput={(output) => void inputActions.setAudioOutput(output)}
@@ -200,7 +204,9 @@ const setRailNarrow = (railNarrow: boolean) => inputActions.setUi({ railNarrow }
  */
 const panic = () => {
   forgetHold()
-  void usyn.stopAll()
+  usyn.stopAll().catch((err: unknown) => {
+    console.error(`[usyn] could not stop all sound: ${errorText(err)}`)
+  })
 }
 
 function errorText(err: unknown): string {

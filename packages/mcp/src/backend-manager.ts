@@ -18,6 +18,8 @@ export class BackendManager {
   #appClient: AppClient | null = null
   /** The stale lockfile last said so on stderr — once each, not on every call. */
   #staleNoted: string | null = null
+  /** Likewise for a live app that could not be reached. */
+  #unreachableNoted: string | null = null
   readonly headless: HeadlessManager
 
   constructor(readonly paths: McpPaths = resolveMcpPaths()) {
@@ -85,7 +87,15 @@ export class BackendManager {
     }
     try {
       return await AppClient.connect(lockfile)
-    } catch {
+    } catch (err) {
+      // Said once per lockfile: the fallback below boots a second SuperCollider beside the app.
+      const key = `${lockfile.pid}:${lockfile.port}:${lockfile.startedAt}`
+      if (this.#unreachableNoted !== key) {
+        this.#unreachableNoted = key
+        console.error(
+          `[usyn-mcp] the app's lockfile is live (pid ${lockfile.pid}, port ${lockfile.port}) but its control server did not answer (${err instanceof Error ? err.message : err}); running headless`,
+        )
+      }
       return null
     }
   }

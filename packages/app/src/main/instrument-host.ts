@@ -1122,7 +1122,10 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     session.on('status', (status) => this.emit('event', { kind: 'status', status }))
     session.on('meter', (meter) => this.emit('event', { kind: 'meter', meter }))
     session.on('audioDevice', (event) => this.#onAudioDevice(session, event))
-    session.on('state', (state) => {
+    session.on('state', (state, detail) => {
+      // Why SC went down, and each reboot it tries, is otherwise only in the event.
+      if (state === 'crashed')
+        console.error(`[usyn] SuperCollider crashed: ${detail ?? 'no detail'}`)
       // To main's log, from the session's own reply-driven ready — even one
       // the host then refuses (a quit landed): app-smoke's quit-mid-boot
       // proves the quit aborted the boot by this line's absence.

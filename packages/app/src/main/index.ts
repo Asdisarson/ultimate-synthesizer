@@ -85,11 +85,13 @@ function createWindow(): void {
       onGiveUp: () => void askToReload(contents),
     })
   }
-  if (devUrl) {
-    void window.loadURL(devUrl)
-  } else {
-    void window.loadFile(join(import.meta.dirname, '../renderer/index.html'))
-  }
+  const loaded = devUrl
+    ? window.loadURL(devUrl)
+    : window.loadFile(join(import.meta.dirname, '../renderer/index.html'))
+  loaded.catch((err: unknown) => {
+    const reason = err instanceof Error ? err.message : String(err)
+    console.error(`[usyn] the window's page did not load: ${reason}`)
+  })
 }
 
 /** The window keeps crashing (recoverWhenRendererGone gave up): reload once more, or quit. */
@@ -181,80 +183,88 @@ app.on('web-contents-created', (_event, contents) => {
 if (!singleInstance) {
   app.quit()
 } else {
-  app.whenReady().then(async () => {
-    // Before any page loads: Web MIDI (no SysEx) for the window's own page, nothing else (#29).
-    installPermissionHandlers(session.defaultSession, {
-      isAppContents: (contents) => window !== null && contents === window.webContents,
-      appPageUrl,
-    })
-    const path = settingsPath()
-    settings = await SettingsStore.open(path)
-    reportSettingsLoad(path, settings)
-    const { store, storage } = await openEngineStore(appEnv.supportDir, {
-      debounceMs: appEnv.storeDebounceMs,
-      // A save failing after launch goes up in the window too (#41), and comes
-      // down once one lands (#41 review).
-      ...reportStorageTo(() => host),
-    })
-    host = new InstrumentHost({
-      runDir: appEnv.runDir,
-      audioDir: appEnv.audioDir,
-      store,
-      storage,
-      // #65: the pinned output, read at each boot (null: the system default),
-      // and the machine's outputs for the picker and the watch while booted.
-      audioOutput: () => settings?.get().audioOutput ?? null,
-      // #142: the groups a roll leaves alone, the user's per engine.
-      rollLocks: (engine) => rollLocksFor(settings?.get().rollLocks ?? {}, engine),
-      // A hermetic smoke's default-mode boots go to its test device (BlackHole 16ch, 65.7).
-      testAudioDevice: appEnv.testAudioDevice,
-      // A hermetic instance may list a file's outputs instead (the app smoke's seam).
-      audioDevices: {
-        list: appEnv.audioOutputsFile
-          ? fileAudioOutputs(appEnv.audioOutputsFile)
-          : () => listAudioOutputs(),
-      },
-    })
-    const pickSampleFile = samplePicker(
-      {
-        showOpenDialog: (parent, options) =>
-          parent ? dialog.showOpenDialog(parent, options) : dialog.showOpenDialog(options),
-      },
-      () => window,
-    )
-    const sequencer = new EventSequencer(host)
-    surface = startSurface(host, sequencer)
-    rendererNotes = registerIpc(
-      host,
-      settings,
-      () => window,
-      pickSampleFile,
-      sequencer,
-      surface,
-      createPictureSaver(join(appEnv.supportDir, 'pictures')),
-      createPresetFiles(
-        join(appEnv.supportDir, 'exports'),
+  app
+    .whenReady()
+    .then(async () => {
+      // Before any page loads: Web MIDI (no SysEx) for the window's own page, nothing else (#29).
+      installPermissionHandlers(session.defaultSession, {
+        isAppContents: (contents) => window !== null && contents === window.webContents,
+        appPageUrl,
+      })
+      const path = settingsPath()
+      settings = await SettingsStore.open(path)
+      reportSettingsLoad(path, settings)
+      const { store, storage } = await openEngineStore(appEnv.supportDir, {
+        debounceMs: appEnv.storeDebounceMs,
+        // A save failing after launch goes up in the window too (#41), and comes
+        // down once one lands (#41 review).
+        ...reportStorageTo(() => host),
+      })
+      host = new InstrumentHost({
+        runDir: appEnv.runDir,
+        audioDir: appEnv.audioDir,
+        store,
+        storage,
+        // #65: the pinned output, read at each boot (null: the system default),
+        // and the machine's outputs for the picker and the watch while booted.
+        audioOutput: () => settings?.get().audioOutput ?? null,
+        // #142: the groups a roll leaves alone, the user's per engine.
+        rollLocks: (engine) => rollLocksFor(settings?.get().rollLocks ?? {}, engine),
+        // A hermetic smoke's default-mode boots go to its test device (BlackHole 16ch, 65.7).
+        testAudioDevice: appEnv.testAudioDevice,
+        // A hermetic instance may list a file's outputs instead (the app smoke's seam).
+        audioDevices: {
+          list: appEnv.audioOutputsFile
+            ? fileAudioOutputs(appEnv.audioOutputsFile)
+            : () => listAudioOutputs(),
+        },
+      })
+      const pickSampleFile = samplePicker(
         {
           showOpenDialog: (parent, options) =>
             parent ? dialog.showOpenDialog(parent, options) : dialog.showOpenDialog(options),
         },
         () => window,
-      ),
-    )
-    controlServer = await ControlServer.start(host, appEnv.runDir, appEnv.controlPort)
-    createWindow()
-    if (autoBootEnabled(settings.get())) {
-      // The host reports "booting" at once, and a failed boot lands in the post window.
-      // A pinned output that is missing raises the window's prompt and boots
-      // nothing: auto-boot waits on it (65.5).
-      host.boot().catch((err: unknown) => {
-        console.error(`[usyn] auto-boot failed: ${err instanceof Error ? err.message : err}`)
+      )
+      const sequencer = new EventSequencer(host)
+      surface = startSurface(host, sequencer)
+      rendererNotes = registerIpc(
+        host,
+        settings,
+        () => window,
+        pickSampleFile,
+        sequencer,
+        surface,
+        createPictureSaver(join(appEnv.supportDir, 'pictures')),
+        createPresetFiles(
+          join(appEnv.supportDir, 'exports'),
+          {
+            showOpenDialog: (parent, options) =>
+              parent ? dialog.showOpenDialog(parent, options) : dialog.showOpenDialog(options),
+          },
+          () => window,
+        ),
+      )
+      controlServer = await ControlServer.start(host, appEnv.runDir, appEnv.controlPort)
+      createWindow()
+      if (autoBootEnabled(settings.get())) {
+        // The host reports "booting" at once, and a failed boot lands in the post window.
+        // A pinned output that is missing raises the window's prompt and boots
+        // nothing: auto-boot waits on it (65.5).
+        host.boot().catch((err: unknown) => {
+          console.error(`[usyn] auto-boot failed: ${err instanceof Error ? err.message : err}`)
+        })
+      }
+      app.on('activate', () => {
+        if (BrowserWindow.getAllWindows().length === 0) createWindow()
       })
-    }
-    app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) createWindow()
     })
-  })
+    .catch((err: unknown) => {
+      // Nothing is up yet to show it in: say why on stderr and give the instance lock back.
+      const reason = err instanceof Error ? (err.stack ?? err.message) : String(err)
+      console.error(`[usyn] the app could not start: ${reason}`)
+      app.exit(1)
+    })
 }
 
 app.on('window-all-closed', () => {
