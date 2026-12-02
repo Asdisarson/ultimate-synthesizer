@@ -139,7 +139,13 @@ function minutes(seconds: number): string {
 }
 
 async function probeWav(source: ByteSource, rf64: boolean): Promise<Header> {
-  let fmt: { codec: number; channels: number; sampleRate: number; blockAlign: number } | null = null
+  let fmt: {
+    codec: number
+    channels: number
+    sampleRate: number
+    blockAlign: number
+    bitsPerSample: number
+  } | null = null
   let ds64: { dataSize: number; sampleCount: number } | null = null
   let offset = 12
   for (let count = 0; count < MAX_CHUNKS && offset + 8 <= source.size; count++) {
@@ -167,6 +173,7 @@ async function probeWav(source: ByteSource, rf64: boolean): Promise<Header> {
         channels: v.getUint16(2, true),
         sampleRate: v.getUint32(4, true),
         blockAlign: v.getUint16(12, true),
+        bitsPerSample: v.getUint16(14, true),
       }
     } else if (id === 'data') {
       if (!fmt) throw new SoundFileProbeError('the WAV file has no fmt chunk before its data')
@@ -177,6 +184,14 @@ async function probeWav(source: ByteSource, rf64: boolean): Promise<Header> {
         )
       }
       if (fmt.blockAlign < 1) throw new SoundFileProbeError('the WAV fmt chunk has no block size')
+      // libsndfile sizes a frame from the channels and the sample width, whatever the header's
+      // block size says: a header that overstates it would understate the frames counted here.
+      const frameBytes = fmt.channels * Math.ceil(fmt.bitsPerSample / 8)
+      if (fmt.blockAlign !== frameBytes) {
+        throw new SoundFileProbeError(
+          `the WAV fmt chunk's block size (${fmt.blockAlign}) does not match its channels and sample width (${frameBytes})`,
+        )
+      }
       let claimed = size
       if (rf64 && size === 0xffffffff) {
         if (!ds64) throw new SoundFileProbeError('the RF64 file has no ds64 chunk')

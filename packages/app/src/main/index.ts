@@ -49,7 +49,8 @@ let quitting = false
 const WINDOW_BACKGROUND = '#18191c'
 
 /** The page the window loads: the dev server's, or the built renderer's file. */
-const devUrl = process.env.ELECTRON_RENDERER_URL
+// Only an unpackaged build follows it: the page gets the preload, so a packaged app never loads one named from outside.
+const devUrl = app.isPackaged ? undefined : process.env.ELECTRON_RENDERER_URL
 const appPageUrl = devUrl || pathToFileURL(join(import.meta.dirname, '../renderer/index.html')).href
 
 function createWindow(): void {

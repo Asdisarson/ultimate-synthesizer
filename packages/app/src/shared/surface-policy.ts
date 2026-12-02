@@ -195,9 +195,19 @@ export const SURFACE_KINDS: ReadonlySet<IpcEvent['kind']> = new Set(
 /** What a surface shows for an engine that can't sound; the reason stays on the Mac. */
 export const UNAVAILABLE_ON_SURFACE = 'Not available right now. The Mac says why.'
 
+/** What a surface shows for a sample's notice: the Mac's own text may carry the file's path. */
+export const SAMPLE_NOTICE_ON_SURFACE = 'The Mac has a note about this sample.'
+
 export function projectRack<T extends RackState>(rack: T): T {
   const samples = Object.fromEntries(
-    Object.entries(rack.samples).map(([engine, sample]) => [engine, { ...sample, path: '' }]),
+    Object.entries(rack.samples).map(([engine, sample]) => [
+      engine,
+      {
+        ...sample,
+        path: '',
+        ...(sample.notice !== undefined && { notice: SAMPLE_NOTICE_ON_SURFACE }),
+      },
+    ]),
   )
   const storedSamples = Object.fromEntries(
     Object.entries(rack.storedSamples).map(([engine, sample]) => [

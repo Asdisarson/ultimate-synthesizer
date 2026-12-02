@@ -1,3 +1,4 @@
+import { isAbsolute } from 'node:path'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { analyzeWavFile } from '@usyn/sc-core'
 import { z } from 'zod'
@@ -201,7 +202,7 @@ export function registerTools(server: McpServer, manager: BackendManager): void 
       description:
         'Peak/RMS dB, duration, channels, clipping/silence flags, a rough pitch estimate, and a spectral summary (centroid, spread, rolloff, flatness, onset, decay dB/s, envelope modulation, silent share) for any WAV on disk. Pass the known note f0Hz to also get harmonicity and even/odd harmonic balance. Pure analysis — SC not required.',
       inputSchema: {
-        path: z.string().min(1),
+        path: z.string().min(1).describe('absolute path of the WAV file'),
         f0Hz: z
           .number()
           .positive()
@@ -212,6 +213,8 @@ export function registerTools(server: McpServer, manager: BackendManager): void 
     },
     async ({ path, f0Hz }) => {
       try {
+        // As synth_load_sample: never a path that depends on where this server was started.
+        if (!isAbsolute(path)) throw new Error(`the path must be absolute: ${path}`)
         return ok(await analyzeWavFile(path, { f0Hz }))
       } catch (err) {
         return fail(err)

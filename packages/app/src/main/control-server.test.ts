@@ -243,6 +243,20 @@ describe('ControlServer', () => {
     ws.close()
   })
 
+  it('survives a frame of null and a frame over the size cap', async () => {
+    const ws = await connect({ token: server.token })
+    ws.send('null')
+    expect((await request(ws, 'getState')).result).toBeDefined()
+    // Over the cap: the server ends that socket, and nothing throws in the host process.
+    const closed = new Promise<void>((resolve) => ws.once('close', () => resolve()))
+    ws.on('error', () => {})
+    ws.send('x'.repeat(2 * 1024 * 1024))
+    await closed
+    const again = await connect({ token: server.token })
+    expect((await request(again, 'getState')).result).toBeDefined()
+    again.close()
+  })
+
   it('broadcasts host events to connected clients', async () => {
     const ws = await connect({ token: server.token })
     const received = nextEvents(ws, 1)
