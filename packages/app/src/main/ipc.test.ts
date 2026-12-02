@@ -636,6 +636,7 @@ describe('presets as files (#219)', () => {
       presets: { fm: { name: 'Bell', factory: false, dirty: false } },
       params: { fm: { ratio: 3.5, index: 4 } },
       userPresets: { fm: ['Bell'] },
+      activeEngine: 'subtractive',
     },
   }
 
@@ -659,12 +660,12 @@ describe('presets as files (#219)', () => {
     })
     const sent = host.engine.mock.calls.map(([cmd]) => cmd as Record<string, unknown>)
     // No Init: that would clear the engine's effects, which a preset file does not carry.
-    expect(sent.map((cmd) => cmd.op)).toEqual(['select', 'setParams', 'presets'])
-    const set = sent[1]?.params as Record<string, number>
+    expect(sent.map((cmd) => cmd.op)).toEqual(['list', 'select', 'setParams', 'presets'])
+    const set = sent[2]?.params as Record<string, number>
     expect(set.ratio).toBe(3.5)
     expect(set.notAParam).toBeUndefined()
     expect(set.index).toBeLessThan(1e9)
-    expect(sent[2]).toMatchObject({ action: 'save', engine: 'fm', name: 'Bell 2' })
+    expect(sent[3]).toMatchObject({ action: 'save', engine: 'fm', name: 'Bell 2' })
     // Every knob of the engine is set, the ones the file lacks at their default.
     expect(Object.keys(set).length).toBe(getEngine('fm').params.length)
   })
@@ -687,6 +688,21 @@ describe('presets as files (#219)', () => {
       engine: 'fm',
       name: 'Imported preset',
     })
+  })
+
+  it('an import that cannot be saved puts the knobs and the engine back', async () => {
+    withFiles({ ...BELL, params: { ratio: 9 } })
+    host.engine.mockReset()
+    host.engine.mockImplementation(async (raw: unknown) => {
+      if ((raw as { op?: string }).op === 'presets') throw new Error('presets.json not saved')
+      return listState as never
+    })
+    await expect(handlers.get('sc:importPreset')?.(RENDERER)).rejects.toThrow(/not saved/)
+    const sent = host.engine.mock.calls.map(([cmd]) => cmd as Record<string, unknown>)
+    expect(sent.slice(-2)).toEqual([
+      { op: 'setParams', engine: 'fm', params: { ratio: 3.5, index: 4 } },
+      { op: 'select', engine: 'subtractive' },
+    ])
   })
 
   it('a cancelled import does nothing, and without the files both are refused', async () => {
