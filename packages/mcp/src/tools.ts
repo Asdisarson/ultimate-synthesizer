@@ -39,7 +39,7 @@ export function registerTools(server: McpServer, manager: BackendManager): void 
     {
       title: 'Boot SuperCollider',
       description:
-        'Ensure a live SuperCollider session (sclang + scsynth). No-op when the app is running or a headless session is already up.',
+        'Ensure a live SuperCollider session (sclang + scsynth). With the app running it boots SuperCollider in the app if that is off; otherwise a headless session. No-op when one is already up.',
       inputSchema: {},
     },
     async () => {
@@ -186,8 +186,13 @@ export function registerTools(server: McpServer, manager: BackendManager): void 
         if (!backend) return fail(new Error('could not resolve a backend'))
         const evalResult = await backend.eval(code)
         if (!evalResult.ok) return ok({ mode: backend.mode, eval: evalResult })
-        const recording = await backend.record(seconds)
-        if (stopAfter !== false) await backend.stopAll()
+        let recording: Awaited<ReturnType<typeof backend.record>>
+        try {
+          recording = await backend.record(seconds)
+        } finally {
+          // Also when the recording fails: what the eval started must not sound on.
+          if (stopAfter !== false) await backend.stopAll()
+        }
         return ok({ mode: backend.mode, eval: evalResult, recording })
       } catch (err) {
         return fail(err)

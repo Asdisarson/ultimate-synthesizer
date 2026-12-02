@@ -737,7 +737,7 @@ export function registerSynthTools(server: McpServer, manager: BackendManager): 
     {
       title: 'Engine presets',
       description:
-        "An engine's presets (default: the active engine). list: the factory and user presets and which one is current (dirty = knobs moved off it). load: a factory or user preset. save: the engine's current settings as a user preset (overwrites one of that name; factory names are read-only). delete: a user preset. init: every param back to its default, no current preset. Shared with the app's preset bar. Works with SC off.",
+        "An engine's presets (default: the active engine). list: the factory and user presets and which one is current (dirty = knobs moved off it). load: a factory or user preset. save: the engine's current settings as a user preset (overwrites one of that name; factory names are read-only). delete: a user preset. init: every param back to its default and no current preset; the engine's inserts, sends and playing settings (arp, scale, chord, voice mode) go back to their defaults too. Shared with the app's preset bar. Works with SC off.",
       inputSchema: z.strictObject({
         action: z.enum(['list', 'load', 'save', 'delete', 'init']),
         engine: engineId.optional(),
