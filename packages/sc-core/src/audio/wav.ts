@@ -30,11 +30,12 @@ export function decodeWav(buf: Uint8Array): WavData {
     const chunkSize = view.getUint32(offset + 4, true)
     const body = offset + 8
     if (chunkId === 'fmt ') {
+      if (chunkSize < 16 || body + 16 > buf.length) throw new Error('WAV fmt chunk is truncated')
       format = view.getUint16(body, true)
       channels = view.getUint16(body + 2, true)
       sampleRate = view.getUint32(body + 4, true)
       bitsPerSample = view.getUint16(body + 14, true)
-      if (format === WAVE_FORMAT_EXTENSIBLE && chunkSize >= 40) {
+      if (format === WAVE_FORMAT_EXTENSIBLE && chunkSize >= 40 && body + 26 <= buf.length) {
         // The real format lives in the first two bytes of the SubFormat GUID.
         format = view.getUint16(body + 24, true)
       }
@@ -47,6 +48,12 @@ export function decodeWav(buf: Uint8Array): WavData {
 
   if (dataOffset < 0) throw new Error('WAV file has no data chunk')
   if (channels < 1 || sampleRate <= 0) throw new Error('WAV file has an invalid fmt chunk')
+
+  // Before anything is sized by it: a format this reader has no branch for below.
+  const known =
+    (format === WAVE_FORMAT_PCM && [16, 24, 32].includes(bitsPerSample)) ||
+    (format === WAVE_FORMAT_IEEE_FLOAT && [32, 64].includes(bitsPerSample))
+  if (!known) throw new Error(`unsupported WAV format ${format} / ${bitsPerSample}-bit`)
 
   const bytesPerSample = bitsPerSample / 8
   const totalSamples = Math.floor(dataLength / bytesPerSample)
