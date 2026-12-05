@@ -74,6 +74,12 @@ headless run dir in the instance's dir:
   shares the octave's line (#163); real Option+Tab and Option+Shift+Tab walk focus and wrap at both
   ends, Option+Tab after the roll bar's Spread pick goes on from it, and a plain Tab on a button
   moves none (#162).
+  The engine view (`scripts/app-smoke-views.mjs`): Settings' Engine view pick
+  (`.segment[data-engine-view]`) puts every engine in slider rows that fit 1280×800 with no
+  label or value cut short, a real sideways drag on Cutoff's slider reaches main and a drag
+  straight down moves nothing; Performance shows the eight macro knobs and the display on
+  every engine; Knobs puts the panel back. The presets scenario picks Sliders before its quit
+  and the relaunched window comes up in it.
   The live display slot (`scripts/app-smoke-scope.mjs`, #38): at 1280×800 it is hidden and
   watches nothing on every engine; at 1600×1000 it shows (idle, "SuperCollider is off") on the
   engines without a sample and stays hidden on Sampler and Granular, with no panel scrolling.

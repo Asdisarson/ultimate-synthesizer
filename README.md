@@ -613,7 +613,12 @@ What the interface pack added ([map #206](https://github.com/Asdisarson/ultimate
   typing layout in use. A tour of five stops is in Settings and the palette.
 - **Settings.** Interface size (the page zoomed to 110 or 125 percent; larger sizes need a
   larger window) and Density (compact draws the panel lower, which gives the display under it
-  its room at 1280×800).
+  its room at 1280×800). Engine view picks how the engine panel draws an engine: Knobs (the
+  two rows of knobs), Sliders (every parameter as a row of label, slider and value, a choice
+  as a stepped slider; a slider drags sideways and has the knob's wheel, keys, menu and MIDI
+  learn) or Performance (the eight macro knobs drawn large over the output display, for
+  playing; no parameter groups). The mixer, the Scope view and the iPad surface are the same
+  in all three.
 
 ## Where state lives
 
@@ -626,7 +631,7 @@ ephemeral control port (`packages/app/src/main/app-paths.ts`, `packages/mcp/src/
 |---|---|
 | `state.json` | the active engine, each engine's last params, preset, sample, performance block and effects block (its channel strip's inserts and sends, and the assignments onto the engine, #94), the global clock (`bpm`, `source`) and `transpose`, and the mix (`mix`: the strips' level, pan, mute and solo, the three returns, the master section, the returns' and the master's insert chains (`inserts`, #190), the modulators, macro knobs and the assignments onto a strip's level or pan or onto one of those chains' inserts, the MIDI learn mappings, and `velocity`: the velocity curve, its fixed velocity and the soft pedal's depth, #168, #169). Each block and each part of the mix is written only off its defaults. Shared by the app and headless MCP (`packages/sc-core/src/engines/store.ts`) |
 | `presets.json` | user presets, each with its performance block and its effects block. Loading a preset restores its processing and never moves the mix; an effect change marks it dirty. Factory presets live in the catalog, never on disk (some carry an effects block: Warm Pad, Bell, Morph Pad, Shimmer Choir, Nylon Pluck, the Vowel's and the Organ's three, Tight Kit, Tine Piano, Glass Bells) |
-| `settings.json` | app only: `autoBoot`, `midiInput`, `qwertyOctave`, `typingVelocity` (a rung of the typing ladder, default 100, #163), `typingLayout` (`piano`, `wicki` or `fourths`, #166), `audioOutput`, `rollLocks` (the groups each engine's rolls leave alone, #142), `ui` (the window's own block, read tolerantly: `railNarrow`, `scale`, `density`, `seenTour`, `favourites`, `recents`, `tags`; `packages/app/src/shared/ui-prefs.ts`) (`packages/app/src/main/settings-store.ts`) |
+| `settings.json` | app only: `autoBoot`, `midiInput`, `qwertyOctave`, `typingVelocity` (a rung of the typing ladder, default 100, #163), `typingLayout` (`piano`, `wicki` or `fourths`, #166), `audioOutput`, `rollLocks` (the groups each engine's rolls leave alone, #142), `ui` (the window's own block, read tolerantly: `railNarrow`, `scale`, `density`, `engineView` (`knobs`, `sliders` or `performance`), `seenTour`, `favourites`, `recents`, `tags`; `packages/app/src/shared/ui-prefs.ts`) (`packages/app/src/main/settings-store.ts`) |
 | `surfaces.json` | app only, mode 0600: the remembered iPads of the control surface (#98), each with its USB serial, the SHA-256 of its browser's cookie, and whether it is **Always** (`packages/app/src/main/surface/surface-devices.ts`) |
 | `run/` | the app's run dir: `control.json` (the lockfile, with the WS port and token), `session.lock`, `pids.json`, `bootstrap.scd`, `eval.scd`, `sclang_conf.yaml`, `sclang-home/` |
 | `run-mcp-<pid>/` | each headless MCP server's own run dir (#40). At startup an MCP server deletes the run dirs of MCP servers that are gone, after stopping the SC each one left running (`packages/mcp/src/run-dirs.ts`) |

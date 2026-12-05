@@ -244,6 +244,7 @@ import { driveSampleDropLive, driveSampleDropOff } from './app-smoke-samples.mjs
 import { driveScopeLive, driveScopeOff } from './app-smoke-scope.mjs'
 import { driveStripLive, driveStripOff, driveStripScale } from './app-smoke-strip.mjs'
 import { driveSurface } from './app-smoke-surface.mjs'
+import { driveEngineViews, ENGINE_VIEW, setEngineView } from './app-smoke-views.mjs'
 import { driveWave } from './app-smoke-wave.mjs'
 import {
   checkRunOnTestDevice,
@@ -811,6 +812,12 @@ async function drive(instance) {
   // The live display slot (#38), SC off: hidden at 1280×800, shown idle at 1600×1000 (app-smoke-scope.mjs).
   phase = 'drive: display slot'
   for (const { label, ok, detail } of await driveScopeOff(app)) {
+    driveCheck(label, ok, detail)
+  }
+
+  // Settings' Engine view: the sliders and the performance view fit 1280×800 (app-smoke-views.mjs).
+  phase = 'drive: engine view'
+  for (const { label, ok, detail } of await driveEngineViews(app)) {
     driveCheck(label, ok, detail)
   }
 
@@ -2732,6 +2739,9 @@ async function presetsRelaunch(instance) {
   const NAME = `smoke keep ${RUN_TAG}`
   const LAST_INDEX = 9
   const { app, paths, supportDir } = instance
+  // The window's own choice crosses the relaunch too: the sliders view, picked in Settings.
+  phase = 'presets: engine view'
+  const slidersPicked = await setEngineView(app, 'sliders')
   phase = 'presets: save as'
   await click(app, RAIL('FM'))
   await waitFor(app, `${TITLE} === 'FM'`, CALL_TIMEOUT_MS)
@@ -2827,6 +2837,16 @@ async function presetsRelaunch(instance) {
     `presets: relaunched into the same dir, the page is back on FM with "${NAME}" in the select and the User group, Index at ${LAST_INDEX} and the dirty dot on (#30 acceptance)`,
     restored && page?.rail === 'FM' && JSON.stringify(page.user) === JSON.stringify([NAME]),
     JSON.stringify(page),
+  )
+  const viewAgain = await again.eval(ENGINE_VIEW)
+  const settingsOnDisk = await readFile(join(supportDir, 'settings.json'), 'utf8').then(
+    JSON.parse,
+    () => null,
+  )
+  driveCheck(
+    "presets: the sliders view picked in Settings is in settings.json's ui block and the relaunched window comes up in it",
+    slidersPicked && settingsOnDisk?.ui?.engineView === 'sliders' && viewAgain === 'sliders',
+    JSON.stringify({ slidersPicked, onDisk: settingsOnDisk?.ui?.engineView, viewAgain }),
   )
   const errors = await again.errors()
   driveCheck(

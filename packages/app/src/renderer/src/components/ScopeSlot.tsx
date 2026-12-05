@@ -3,7 +3,10 @@
  * on a big window, filled with a spectrum or a triggered scope of what the
  * instrument plays (post-master). It shows only when that room is at least
  * SLOT_MIN_HEIGHT_PX — on engines without a sample on large windows, never
- * at 1280×800, where the panel already uses the whole height — and it
+ * at 1280×800, where the panel already uses the whole height (that is the
+ * knobs view: the performance view's panel is low, so there it shows on
+ * every engine at every size, and the sliders view leaves it room on the
+ * engines with few rows) — and it
  * watches (main taps and polls scsynth) only while shown in a visible window.
  *
  * Memoized with no props, so App re-rendering leaves it be; its frames are

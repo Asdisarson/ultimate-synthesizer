@@ -11,6 +11,11 @@
  * preset's value, copy, and pick a modulation source (#215). A knob that has
  * moved off the loaded preset's value wears a dot; a click on the dot takes it
  * back.
+ *
+ * In the sliders view (`face="slider"`) the same control is one row: its
+ * label, a flat slider, its value. A choice is a slider there too, stepping
+ * through its options and reading the chosen one's name; a toggle stays a
+ * switch.
  */
 import type { ParamDef } from '@usyn/sc-core/engines'
 import { quantize } from '@usyn/sc-core/engines'
@@ -19,7 +24,7 @@ import { ccLabel, type KnobLearn, UNLEARNED } from '../lib/midi-learn-view.js'
 import { cellsFor } from '../lib/panel-layout.js'
 import { formatParamValue, parseParamValue } from '../lib/param-display.js'
 import { isSurface } from '../lib/surface-mode.js'
-import { Knob } from './Knob.js'
+import { type ControlFace, Knob } from './Knob.js'
 import type { KnobFaceProps } from './KnobFace.js'
 import { KnobMenu, type KnobMenuActions, type KnobModulation } from './KnobMenu.js'
 import { Switch } from './Switch.js'
@@ -40,6 +45,8 @@ export interface ParamControlProps {
   readonly presetValue?: number
   /** The knob as a modulation target (#215); a switch or a choice is none. */
   readonly modulation?: KnobModulation
+  /** Default: the knob. */
+  readonly face?: ControlFace
 }
 
 export function ParamControl({
@@ -53,6 +60,7 @@ export function ParamControl({
   presetValue,
   modulation,
   help,
+  face = 'knob',
 }: ParamControlProps) {
   const surface = isSurface()
   const learn = surface ? UNLEARNED : macLearn
@@ -60,6 +68,9 @@ export function ParamControl({
   const labelId = useId()
   const text = formatParamValue(param, value)
   const isKnob = param.kind === 'continuous' || param.kind === 'int'
+  // A choice in the sliders view is drawn and moved as a knob, but stays a pick: no menu, no
+  // typed value, no changed dot.
+  const asSlider = face === 'slider' && (isKnob || param.kind === 'choice')
   const [menu, setMenu] = useState(false)
   const closeMenu = useCallback(() => setMenu(false), [])
   // A typed value: a text field in place of the value text, until Enter, Escape or a blur.
@@ -82,6 +93,7 @@ export function ParamControl({
       className="param"
       data-kind={param.kind}
       data-param={param.id}
+      data-face={face === 'slider' ? 'slider' : undefined}
       data-midi={midi ?? undefined}
       data-learning={learn.learning || undefined}
       data-changed={changed || undefined}
@@ -89,8 +101,9 @@ export function ParamControl({
       title={[help, hint, midi && `${midi} moves it`].filter(Boolean).join('. ') || undefined}
     >
       <div className="param-control">
-        {isKnob ? (
+        {isKnob || asSlider ? (
           <Knob
+            face={face}
             param={param}
             value={value}
             valueText={text}
@@ -98,7 +111,7 @@ export function ParamControl({
             onChange={onChange}
             onRelease={onRelease}
             mod={mod}
-            onContextMenu={learnActions && onContextMenu}
+            onContextMenu={isKnob ? learnActions && onContextMenu : undefined}
           />
         ) : param.kind === 'toggle' ? (
           <Switch
@@ -161,11 +174,11 @@ export function ParamControl({
           }}
         />
       ) : (
-        param.kind !== 'choice' && (
+        (asSlider || param.kind !== 'choice') && (
           // A pointer shortcut: the knob's menu has "Type a value…" for the keyboard.
           <span
             className="param-value"
-            aria-hidden={isKnob || param.kind === 'toggle' || undefined}
+            aria-hidden={isKnob || asSlider || param.kind === 'toggle' || undefined}
             data-typeable={(isKnob && !surface) || undefined}
             onClick={isKnob && !surface ? () => setTyping(true) : undefined}
           >

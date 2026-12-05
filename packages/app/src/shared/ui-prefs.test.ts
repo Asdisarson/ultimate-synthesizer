@@ -4,6 +4,7 @@ import {
   DEFAULT_UI_PREFS,
   MAX_RECENT_PRESETS,
   normalizeUiPrefs,
+  UI_ENGINE_VIEWS,
   withFavourite,
   withoutPreset,
   withRecent,
@@ -23,6 +24,7 @@ describe("the window's preferences (#206)", () => {
         railNarrow: true,
         scale: 1.25,
         density: 'compact',
+        engineView: 'sliders',
         seenTour: true,
         favourites: { fm: ['Bell', 'Bell', '', 7], theremin: ['x'], drum: 'Kit' },
         recents: [
@@ -37,6 +39,7 @@ describe("the window's preferences (#206)", () => {
       railNarrow: true,
       scale: 1.25,
       density: 'compact',
+      engineView: 'sliders',
       seenTour: true,
       favourites: { fm: ['Bell'] },
       recents: [{ engine: 'fm', name: 'Bell' }],
@@ -45,6 +48,16 @@ describe("the window's preferences (#206)", () => {
     expect(normalizeUiPrefs({ scale: 3, density: 'huge', railNarrow: 'yes' })).toEqual(
       DEFAULT_UI_PREFS,
     )
+  })
+
+  it('the engine view: each known one is kept, anything else is the knobs', () => {
+    expect(DEFAULT_UI_PREFS.engineView).toBe('knobs')
+    for (const engineView of UI_ENGINE_VIEWS) {
+      expect(normalizeUiPrefs({ engineView }).engineView).toBe(engineView)
+    }
+    for (const bad of ['faders', 'Sliders', '', 1, null, ['sliders'], { view: 'sliders' }]) {
+      expect(normalizeUiPrefs({ engineView: bad }).engineView).toBe('knobs')
+    }
   })
 
   it('a recent goes first, once, and the list stays at its cap', () => {

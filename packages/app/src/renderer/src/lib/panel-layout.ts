@@ -129,3 +129,51 @@ export function panelLayout(engine: EngineDef): PanelLayout {
     hasSample: engine.needs.includes('sample'),
   }
 }
+
+/** The most slider rows one column holds: what the panel's height takes at 1280×800. */
+export const SLIDER_MAX_ROWS = 9
+/**
+ * The most columns an engine may need: what the panel's width takes at 1280×800
+ * with every label whole. Nothing draws from it: the layout's test holds every
+ * engine to it, so a new engine that needs a sixth column fails there.
+ */
+export const SLIDER_MAX_COLUMNS = 5
+
+export interface SliderGroupLayout {
+  readonly id: ParamGroup
+  readonly label: string
+  readonly params: readonly ParamDef[]
+  /** The group's params in order, down each column then across; a long group in balanced columns. */
+  readonly columns: readonly (readonly ParamDef[])[]
+}
+
+export interface SliderLayout {
+  readonly groups: readonly SliderGroupLayout[]
+  /** Columns across all groups: held under SLIDER_MAX_COLUMNS (the columns share the width evenly). */
+  readonly columns: number
+  /** Rows in the longest column: what sizes a row by the panel's height. */
+  readonly rows: number
+}
+
+/**
+ * The sliders view of the engine panel: every param a row (label, bar, value)
+ * in its group, the groups side by side. A group over SLIDER_MAX_ROWS splits
+ * into columns of equal length (FM 4's twelve envelope knobs: six and six),
+ * so no column is nearly empty beside a full one.
+ */
+export function sliderLayout(engine: EngineDef): SliderLayout {
+  const groups = PARAM_GROUPS.map((group): SliderGroupLayout => {
+    const params = engine.params.filter((p) => p.group === group.id)
+    const count = Math.ceil(params.length / SLIDER_MAX_ROWS)
+    const perColumn = Math.ceil(params.length / Math.max(1, count))
+    const columns = Array.from({ length: count }, (_, index) =>
+      params.slice(index * perColumn, (index + 1) * perColumn),
+    )
+    return { id: group.id, label: group.label, params, columns }
+  }).filter((group) => group.params.length > 0)
+  return {
+    groups,
+    columns: groups.reduce((sum, group) => sum + group.columns.length, 0),
+    rows: Math.max(0, ...groups.flatMap((group) => group.columns.map((c) => c.length))),
+  }
+}

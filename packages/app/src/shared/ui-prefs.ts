@@ -14,6 +14,14 @@ export type UiScale = (typeof UI_SCALES)[number]
 export const UI_DENSITIES = ['comfortable', 'compact'] as const
 export type UiDensity = (typeof UI_DENSITIES)[number]
 
+/**
+ * How the engine panel draws an engine: today's knobs in two rows, every
+ * parameter as a slider row, or the playing view (the macro knobs large over
+ * the output display). The Mac window's; the control surface draws knobs.
+ */
+export const UI_ENGINE_VIEWS = ['knobs', 'sliders', 'performance'] as const
+export type UiEngineView = (typeof UI_ENGINE_VIEWS)[number]
+
 /** How many recently loaded presets are kept, newest first. */
 export const MAX_RECENT_PRESETS = 8
 /** A cap on starred presets per engine: far above any real use, so a bad file can't grow the block. */
@@ -30,6 +38,7 @@ export interface UiPrefs {
   readonly railNarrow: boolean
   readonly scale: UiScale
   readonly density: UiDensity
+  readonly engineView: UiEngineView
   /** The first-run tour has been shown (#223). */
   readonly seenTour: boolean
   /** Starred preset names per engine (#218). */
@@ -44,6 +53,7 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   railNarrow: false,
   scale: 1,
   density: 'comfortable',
+  engineView: 'knobs',
   seenTour: false,
   favourites: {},
   recents: [],
@@ -99,6 +109,9 @@ export function normalizeUiPrefs(value: unknown): UiPrefs {
     density: (UI_DENSITIES as readonly unknown[]).includes(raw.density)
       ? (raw.density as UiDensity)
       : 'comfortable',
+    engineView: (UI_ENGINE_VIEWS as readonly unknown[]).includes(raw.engineView)
+      ? (raw.engineView as UiEngineView)
+      : 'knobs',
     seenTour: raw.seenTour === true,
     favourites,
     recents,

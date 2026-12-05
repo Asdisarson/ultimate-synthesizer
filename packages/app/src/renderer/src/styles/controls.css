@@ -2125,3 +2125,204 @@ button.ps-pill:hover {
   width: 96px;
   min-width: 0;
 }
+
+/* ---------- Sliders view (Settings, Engine view) ---------- */
+
+/*
+ * Every parameter as a row — its label, a flat slider, its value — in its
+ * group, the groups side by side (lib/panel-layout.ts, sliderLayout). The
+ * panel's sizes still come from its height: the floor is the head, the paddings
+ * and the last line at their minimums plus the longest column's rows at 22 px,
+ * and what is past it is shared out as in the knobs view, the rows taking 8 px
+ * each. Compact density (a smaller --fit) draws them lower by the same rule.
+ */
+.engine-panel[data-view="sliders"] {
+  --floor: calc(196px + var(--slider-rows, 9) * 22px);
+  --grow: calc(110 + var(--slider-rows, 9) * 8);
+  --slider-row: min(30px, 22px + var(--fit) * 8 / var(--grow));
+  --module-pad-x: 10px;
+}
+
+.engine-panel[data-view="sliders"][data-sample="true"] {
+  --floor: calc(361px + var(--slider-rows, 9) * 22px);
+  --grow: calc(188 + var(--slider-rows, 9) * 8);
+}
+
+/* The groups stand closer than the panel's rows do: the width is the labels'. */
+.slider-groups {
+  display: flex;
+  gap: min(12px, var(--panel-gap));
+}
+
+/* A group is as wide as its columns: every column in the panel has the same width. */
+.slider-group {
+  flex: var(--group-columns) 1 0;
+  min-width: 0;
+}
+
+.slider-group .module-head {
+  margin-bottom: var(--space-2);
+}
+
+.slider-columns {
+  display: flex;
+  gap: var(--space-4);
+}
+
+/*
+ * One grid per column, its rows on it (subgrid), so every bar in the column
+ * starts and ends on the same line: the labels take what the longest needs and
+ * give way first where the column is narrow, the bars take the rest, and the
+ * values have a fixed width so a moving value never shifts a bar.
+ */
+.slider-column {
+  display: grid;
+  flex: 1 1 0;
+  grid-template-columns: minmax(0, max-content) minmax(32px, 1fr) 58px;
+  grid-auto-rows: var(--slider-row);
+  align-content: start;
+  column-gap: 6px;
+  min-width: 0;
+}
+
+.param[data-face="slider"] {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  grid-template-areas: "label control value";
+  align-items: center;
+}
+
+.param[data-face="slider"] .param-control {
+  grid-area: control;
+  height: 16px;
+  margin-bottom: 0;
+}
+
+.param[data-face="slider"] .param-label {
+  grid-area: label;
+}
+
+.param[data-face="slider"] .param-value,
+.param[data-face="slider"] .param-input {
+  grid-area: value;
+  margin-top: 0;
+  font-size: var(--text-sm);
+  text-align: right;
+}
+
+.param[data-face="slider"] .param-input {
+  justify-self: end;
+}
+
+/* A dragged knob's value reads larger; a row's value stays its size, or it would cover its bar. */
+.param[data-face="slider"]:has(.knob:active) .param-value {
+  overflow: hidden;
+  transform: none;
+}
+
+/* The changed dot and the controller's tag sit past the bar's ends, clear of the thumb. */
+.param[data-face="slider"] .param-changed {
+  top: -5px;
+  right: -7px;
+}
+
+.param[data-face="slider"] .knob-midi {
+  top: -9px;
+  right: auto;
+  left: -4px;
+}
+
+/* The slider box is the bar's whole row, so the focus ring is a pill around it. */
+.knob.slider {
+  width: 100%;
+  height: 16px;
+  border-radius: 8px;
+  cursor: ew-resize;
+}
+
+/* Inset by the thumb's half width: at either end the thumb stays inside the box. */
+.slider-face {
+  position: relative;
+  display: block;
+  height: 100%;
+  margin: 0 6px;
+}
+
+.slider-track,
+.slider-value {
+  position: absolute;
+  top: 50%;
+  height: 4px;
+  margin-top: -2px;
+  border-radius: 2px;
+}
+
+.slider-track {
+  right: -4px;
+  left: -4px;
+  background: var(--knob-track);
+}
+
+.slider-value {
+  background: var(--accent);
+}
+
+.slider-thumb {
+  position: absolute;
+  top: 50%;
+  left: var(--at);
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  border: 1px solid var(--knob-body-edge);
+  border-radius: 50%;
+  background: var(--knob-pointer);
+}
+
+/* A source's reach and where it is, as the knob's outer ring: a hairline and a dot over the track. */
+.slider-mod-reach {
+  position: absolute;
+  top: 1px;
+  height: 1px;
+  background: var(--text-secondary);
+  opacity: 0.55;
+}
+
+.slider-mod-now {
+  position: absolute;
+  top: -1px;
+  width: 5px;
+  height: 5px;
+  margin-left: -2.5px;
+  border: 1px solid var(--surface-1);
+  border-radius: 50%;
+  background: var(--text-primary);
+}
+
+/* ---------- Performance view (Settings, Engine view) ---------- */
+
+/*
+ * For playing: the head, the eight macro knobs drawn large, the last line. The
+ * panel is low at every window size, so the display under it (ScopeSlot) has
+ * the rest of the height, and the band's own macro row never shows.
+ */
+.engine-panel[data-view="performance"] {
+  --floor: 290px;
+  --grow: 110;
+}
+
+.perform-macros .macro-bank {
+  --knob-size: min(72px, 48px + var(--fit) * 24 / var(--grow));
+  --knob-cell: calc(var(--knob-size) + 30px);
+  padding: var(--module-pad-top) var(--module-pad-x) var(--module-pad-bottom);
+}
+
+.perform-macros .macro-bank-knobs {
+  flex: 1;
+  justify-content: space-around;
+}
+
+.app[data-engine-view="performance"] .band-macros {
+  display: none;
+}
