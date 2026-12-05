@@ -251,6 +251,10 @@ _Avoid_: Mono mode, mono switch, mono sum
 How loud the mix measures after the limiter, in LUFS: momentary (the last 400 ms) and short-term (the last 3 s).
 _Avoid_: Volume, level, RMS
 
+**Engine view**:
+How the engine panel draws an engine, picked in Settings: Knobs (two rows of knobs), Sliders (every parameter a row of label, slider and value) or Performance (the macro knobs large over the output display). The Mac window's; it changes nothing an engine plays.
+_Avoid_: Skin, theme, layout mode (the Mixer view and the Scope view are other screens, not engine views)
+
 **Limiter light**:
 The light that is on while the master's limiter is holding the mix down; the strips marked with it are the loudest right then (approximate).
 _Avoid_: Clip light, overload, peak LED

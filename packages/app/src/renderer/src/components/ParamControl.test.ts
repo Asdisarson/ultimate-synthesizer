@@ -303,3 +303,99 @@ describe('ParamControl: the knob’s own extras (#213, #215)', () => {
     expect(assign).toHaveBeenCalledTimes(1)
   })
 })
+
+/** The sliders view (Settings, Engine view): the same control laid flat. */
+describe('ParamControl as a slider row', () => {
+  const model = getEngine('physical').params.find((p) => p.kind === 'choice') as ParamDef
+
+  function renderSlider(param: ParamDef, value: number, onChange = vi.fn()) {
+    act(() => {
+      root.render(
+        createElement(ParamControl, {
+          param,
+          value,
+          onChange,
+          onRelease: () => {},
+          learnActions: actions(),
+          face: 'slider',
+        }),
+      )
+    })
+    return onChange
+  }
+
+  it('a knob is a horizontal slider with a flat face, still found as .knob', () => {
+    renderSlider(cutoff, cutoff.default)
+    const slider = host.querySelector<HTMLElement>('.knob.slider')
+    expect(host.querySelector('.param')?.getAttribute('data-face')).toBe('slider')
+    expect(slider?.getAttribute('aria-orientation')).toBe('horizontal')
+    expect(slider?.getAttribute('aria-valuenow')).toBe(String(cutoff.default))
+    expect(slider?.querySelector('.slider-face')).not.toBeNull()
+    expect(host.querySelector('.knob-face')).toBeNull()
+  })
+
+  it('without the face it is the knob it always was', () => {
+    act(() => {
+      root.render(
+        createElement(ParamControl, {
+          param: cutoff,
+          value: cutoff.default,
+          onChange: () => {},
+          onRelease: () => {},
+        }),
+      )
+    })
+    expect(host.querySelector('.knob')?.getAttribute('aria-orientation')).toBe('vertical')
+    expect(host.querySelector('.knob.slider')).toBeNull()
+    expect(host.querySelector('.param')?.hasAttribute('data-face')).toBe(false)
+  })
+
+  it('a choice is a stepped slider that reads the chosen name, and has no menu', () => {
+    const onChange = renderSlider(model, 0)
+    const slider = host.querySelector<HTMLElement>('.knob.slider')
+    expect(host.querySelector('.segmented')).toBeNull()
+    expect(host.querySelector('.param-value')?.textContent).toBe(model.choices?.[0])
+    expect(slider?.getAttribute('aria-valuetext')).toBe(model.choices?.[0])
+    act(() => {
+      slider?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    })
+    expect(onChange).toHaveBeenCalledWith(1, false)
+    act(() => {
+      slider?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+    })
+    expect(host.querySelector('.knob-menu')).toBeNull()
+  })
+
+  it('a toggle stays a switch in its row', () => {
+    renderSlider(loop, 0)
+    expect(host.querySelector('.switch')).not.toBeNull()
+    expect(host.querySelector('.knob')).toBeNull()
+  })
+
+  it('a sideways drag moves it, a vertical one does not', () => {
+    const onChange = renderSlider(cutoff, cutoff.default)
+    const slider = host.querySelector<HTMLElement>('.knob.slider') as HTMLElement
+    slider.setPointerCapture = () => {}
+    const pointer = (type: string, clientX: number, clientY: number, buttons: number) =>
+      act(() => {
+        slider.dispatchEvent(
+          new PointerEvent(type, {
+            bubbles: true,
+            pointerId: 1,
+            button: 0,
+            buttons,
+            clientX,
+            clientY,
+          }),
+        )
+      })
+    pointer('pointerdown', 100, 100, 1)
+    pointer('pointermove', 100, 140, 1)
+    expect(onChange).not.toHaveBeenCalled()
+    pointer('pointermove', 130, 140, 1)
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(onChange.mock.calls[0]?.[0]).toBeGreaterThan(cutoff.default)
+    expect(onChange.mock.calls[0]?.[1]).toBe(true)
+    pointer('pointerup', 130, 140, 0)
+  })
+})

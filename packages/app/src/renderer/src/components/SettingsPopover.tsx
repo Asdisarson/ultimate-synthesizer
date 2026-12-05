@@ -1,6 +1,12 @@
 import { type Ref, type RefObject, useEffect, useId, useState } from 'react'
 import { isTypingLayout, TYPING_LAYOUTS, type TypingLayout } from '../../../shared/ipc-contract.js'
-import { UI_DENSITIES, UI_SCALES, type UiDensity } from '../../../shared/ui-prefs.js'
+import {
+  UI_DENSITIES,
+  UI_ENGINE_VIEWS,
+  UI_SCALES,
+  type UiDensity,
+  type UiEngineView,
+} from '../../../shared/ui-prefs.js'
 import { outputOptions, pickedOutput, selectedOutputValue } from '../lib/audio-output.js'
 import { softDepthOptions } from '../lib/velocity-curve-view.js'
 import {
@@ -254,8 +260,42 @@ function WindowSettings() {
           ))}
         </div>
       </div>
+      <div className="setting-row setting-row-stacked">
+        <div className="setting-text">
+          <span className="setting-name">Engine view</span>
+          <span className="setting-hint">{ENGINE_VIEW_HINTS[ui.engineView]}</span>
+        </div>
+        {/* biome-ignore lint/a11y/useSemanticElements: a fieldset can't take the segmented look */}
+        <div className="segmented" role="group" aria-label="Engine view">
+          {UI_ENGINE_VIEWS.map((engineView) => (
+            <button
+              key={engineView}
+              type="button"
+              className="segment"
+              data-engine-view={engineView}
+              data-selected={ui.engineView === engineView}
+              aria-pressed={ui.engineView === engineView}
+              onClick={() => inputActions.setUi({ engineView })}
+            >
+              {ENGINE_VIEW_NAMES[engineView]}
+            </button>
+          ))}
+        </div>
+      </div>
     </>
   )
+}
+
+const ENGINE_VIEW_NAMES: Readonly<Record<UiEngineView, string>> = {
+  knobs: 'Knobs',
+  sliders: 'Sliders',
+  performance: 'Performance',
+}
+
+const ENGINE_VIEW_HINTS: Readonly<Record<UiEngineView, string>> = {
+  knobs: 'Every parameter as a knob, in two rows.',
+  sliders: 'Every parameter as a slider row, its value always shown.',
+  performance: 'The macro knobs and the output display, for playing.',
 }
 
 const TYPING_LAYOUT_NAMES: Readonly<Record<TypingLayout, string>> = {

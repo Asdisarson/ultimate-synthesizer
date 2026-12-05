@@ -18,6 +18,9 @@
  *   keys      arrows ±1%, PgUp/PgDn ±10%, Home/End; ⌘/Ctrl/Alt chords pass through
  *   Shift     a tenth as far (also mid-drag)
  *   dbl-click back to the param's default (a double-tap on the surface)
+ *
+ * In the sliders view (`face="slider"`) the same control lies flat: the drag
+ * runs along the horizontal (right raises), everything else is as above.
  */
 import { type ParamDef, quantize, toNorm } from '@usyn/sc-core/engines'
 import {
@@ -45,6 +48,10 @@ import {
 import { zeroNorm } from '../lib/param-display.js'
 import { isSurface } from '../lib/surface-mode.js'
 import { KnobFace, type KnobFaceProps } from './KnobFace.js'
+import { SliderFace } from './SliderFace.js'
+
+/** How the control is drawn: the round knob, or the sliders view's flat bar. */
+export type ControlFace = 'knob' | 'slider'
 
 export interface KnobProps {
   readonly param: ParamDef
@@ -60,6 +67,8 @@ export interface KnobProps {
   readonly mod?: KnobFaceProps['mod']
   /** A right-click (the knob's menu, #93). */
   readonly onContextMenu?: (event: MouseEvent<HTMLDivElement>) => void
+  /** Default: the knob. Fixed for the control's life (the panel remounts it with the view). */
+  readonly face?: ControlFace
 }
 
 const suppress = (event: MouseEvent) => event.preventDefault()
@@ -73,6 +82,7 @@ export function Knob({
   onRelease,
   mod,
   onContextMenu,
+  face = 'knob',
 }: KnobProps) {
   const box = useRef<HTMLDivElement>(null)
   const tracker = useMemo(() => new NormTracker(param), [param])
@@ -88,7 +98,12 @@ export function Knob({
   const surface = isSurface()
   // State, not a memo: React may drop a memo, and the gesture must live as long as the knob.
   const [drag] = useState(
-    () => new DragGesture(() => latest.current.onRelease?.(), pageDragProfile()),
+    () =>
+      new DragGesture(
+        () => latest.current.onRelease?.(),
+        pageDragProfile(),
+        face === 'slider' ? 'x' : 'y',
+      ),
   )
   const [tap] = useState(() => new DoubleTap())
 
@@ -169,12 +184,12 @@ export function Knob({
 
   return (
     // A WAI-ARIA slider: <input type="range"> can't draw this face or take a
-    // vertical drag on a log scale.
+    // drag along either axis on a log scale.
     <div
       ref={box}
-      className="knob"
+      className={face === 'slider' ? 'knob slider' : 'knob'}
       role="slider"
-      aria-orientation="vertical"
+      aria-orientation={face === 'slider' ? 'horizontal' : 'vertical'}
       tabIndex={0}
       aria-labelledby={labelledBy}
       aria-valuemin={param.min}
@@ -191,7 +206,11 @@ export function Knob({
       // A press-and-hold is no menu on the surface: no MIDI learn there, no callout either.
       onContextMenu={surface ? suppress : onContextMenu}
     >
-      <KnobFace norm={toNorm(param, value)} origin={zeroNorm(param)} mod={mod} />
+      {face === 'slider' ? (
+        <SliderFace norm={toNorm(param, value)} origin={zeroNorm(param)} mod={mod} />
+      ) : (
+        <KnobFace norm={toNorm(param, value)} origin={zeroNorm(param)} mod={mod} />
+      )}
     </div>
   )
 }

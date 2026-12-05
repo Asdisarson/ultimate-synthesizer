@@ -5,6 +5,13 @@
  * mod-wheel macro row and the effects row (#96). Its sizes come from the
  * height the panel has (controls.css, .engine-panel).
  *
+ * That is the knobs view. The window's Settings pick two more (`view`,
+ * ui-prefs.ts `engineView`): the sliders view draws every parameter as a row
+ * in its group (lib/panel-layout.ts `sliderLayout`), with no envelope drawing
+ * and no pictures; the performance view keeps the head and the last line and
+ * puts the eight macro knobs, large, where the groups were — the room under
+ * it is the output display's (ScopeSlot). The control surface draws knobs.
+ *
  * Live: every value is the instrument store's — main's, with the window's own
  * edits over it (state/instrument.ts) — so a change from anywhere (Claude over
  * the MCP, a preset, MIDI) moves the knobs. Edits go to main through the param
@@ -19,13 +26,14 @@ import {
   getEngine,
   type ModSource,
   type ParamDef,
+  type ParamGroup,
   type RollLocks,
 } from '@usyn/sc-core/engines'
-import { type CSSProperties, memo, useMemo, useState } from 'react'
-import { withoutPreset } from '../../../shared/ui-prefs.js'
+import { type CSSProperties, memo, type ReactNode, useMemo, useState } from 'react'
+import { type UiEngineView, withoutPreset } from '../../../shared/ui-prefs.js'
 import { knobLearn, paramTarget } from '../lib/midi-learn-view.js'
 import { assignmentOn, KNOB_ASSIGN_DEPTH, modRing } from '../lib/mixer-view.js'
-import { panelLayout } from '../lib/panel-layout.js'
+import { panelLayout, sliderLayout } from '../lib/panel-layout.js'
 import { formatParamValue } from '../lib/param-display.js'
 import { paramHelp } from '../lib/param-help.js'
 import {
@@ -57,6 +65,7 @@ import { LockIcon } from './icons.js'
 import type { KnobMenuActions } from './KnobMenu.js'
 import { MacroRow } from './MacroRow.js'
 import { EffectsRow } from './mixer/EffectsRow.js'
+import { MacroBank } from './mixer/MacroBank.js'
 import { ParamControl } from './ParamControl.js'
 import { type PresetActions, PresetBar } from './PresetBar.js'
 import { type RollActions, RollBar } from './RollBar.js'
@@ -115,7 +124,14 @@ function GroupLock({
 }
 
 /** Memoized: the app re-rendering (a volume change, a settings read) leaves the panel be. */
-export const EnginePanel = memo(function EnginePanel({ engine }: { engine: EngineDef }) {
+export const EnginePanel = memo(function EnginePanel({
+  engine,
+  view = 'knobs',
+}: {
+  engine: EngineDef
+  /** How the engine is drawn (the window's Settings); the surface passes none. */
+  view?: UiEngineView
+}) {
   useRenderCount('panel')
   // One selector for the panel's life (it is keyed on the engine): a fresh one
   // per render would hand back a new merge each time, and the store would loop.
@@ -169,6 +185,7 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
   const editParam = (id: string, value: number, held: boolean) =>
     held ? paramEditor.drag(engine.id, id, value) : paramEditor.set(engine.id, id, value)
   const layout = panelLayout(engine)
+  const sliders = useMemo(() => sliderLayout(engine), [engine])
   // The envelope's dots drag the same four params as its knobs, held the same way (#114).
   const envelopeEdit = useMemo<EnvelopeEdit | undefined>(() => {
     const byId = (id: string) => engine.params.find((param) => param.id === id)
@@ -250,6 +267,52 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
     return actions
   }, [engine])
 
+  // A group's head and one param's control: the same in the knobs and the sliders view.
+  const groupHead = (group: { id: ParamGroup; label: string; params: readonly ParamDef[] }) => (
+    <div className="module-head">
+      <h3 className="module-title">{group.label}</h3>
+      {
+        // The locks are the Mac's (settings.json): the surface rolls under them, and shows none.
+        !isSurface() && (
+          <GroupLock
+            label={group.label}
+            locked={isRollLocked(rollLocks, engine.id, group.id)}
+            disabled={!locksLoaded}
+            onToggle={() =>
+              inputActions.setRollLocks(toggleRollLock(rollLocks, engine.id, group.id))
+            }
+          />
+        )
+      }
+      {/* A one-knob group (Amp) has no room on its head, and little to copy. */}
+      {!isSurface() && group.params.length > 1 && (
+        <GroupClipboard
+          engine={engine}
+          group={group.id}
+          label={group.label}
+          ids={group.params.map((param) => param.id)}
+          values={values}
+        />
+      )}
+    </div>
+  )
+  const paramControl = (param: ParamDef): ReactNode => (
+    <ParamControl
+      key={param.id}
+      param={param}
+      value={paramValue(param)}
+      onChange={(value, held) => editParam(param.id, value, held)}
+      onRelease={() => paramEditor.release(engine.id, param.id)}
+      mod={modFor(param)}
+      learn={knobLearn(midiLearn, paramTarget(engine.id, param.id))}
+      learnActions={learnActions.get(param.id)}
+      help={paramHelp(engine.id, param)}
+      presetValue={baseline?.[param.id]}
+      modulation={modulationFor(param)}
+      face={view === 'sliders' ? 'slider' : 'knob'}
+    />
+  )
+
   const rowFixed = layout.rowModules * MODULE_CHROME_PX + (layout.rowModules - 1) * MAX_GAP_PX
   return (
     <section
@@ -262,12 +325,14 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
       }}
       onPointerLeave={() => setHovered(null)}
       data-sample={layout.hasSample}
+      data-view={view}
       style={
         {
           '--row-cells': layout.rowCells,
           '--row-fixed': `${rowFixed}px`,
           '--sound-cells': layout.soundCells,
           '--sound-modules': layout.soundModules,
+          '--slider-rows': sliders.rows,
         } as CSSProperties
       }
     >
@@ -297,7 +362,7 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
         />
       </header>
 
-      {layout.hasSample && (
+      {layout.hasSample && view !== 'performance' && (
         <SampleDropZone
           engine={engine}
           markers={markerParams.map(
@@ -307,85 +372,77 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
         />
       )}
 
-      {layout.rows.map((row) => (
-        <div className="group-row" key={row.groups.map((group) => group.id).join()}>
-          {row.groups.map((group) => (
+      {view === 'performance' && (
+        // The playing view: the eight macro knobs, large; the display under the panel has the rest.
+        <div className="perform-macros">
+          <MacroBank />
+        </div>
+      )}
+
+      {view === 'sliders' && (
+        <div className="slider-groups">
+          {sliders.groups.map((group) => (
             <section
               key={group.id}
-              className="module group"
+              className="module slider-group"
               data-group={group.id}
-              style={
-                {
-                  '--group-cells': group.cells,
-                  '--envelope-cells': group.envelopeCells,
-                  '--picture-cells': group.picture?.cells ?? 0,
-                } as CSSProperties
-              }
+              style={{ '--group-columns': group.columns.length } as CSSProperties}
               aria-label={group.label}
             >
-              <div className="module-head">
-                <h3 className="module-title">{group.label}</h3>
-                {
-                  // The locks are the Mac's (settings.json): the surface rolls under them, and shows none.
-                  !isSurface() && (
-                    <GroupLock
-                      label={group.label}
-                      locked={isRollLocked(rollLocks, engine.id, group.id)}
-                      disabled={!locksLoaded}
-                      onToggle={() =>
-                        inputActions.setRollLocks(toggleRollLock(rollLocks, engine.id, group.id))
-                      }
-                    />
-                  )
-                }
-                {/* A one-knob group (Amp) has no room on its head, and little to copy. */}
-                {!isSurface() && group.params.length > 1 && (
-                  <GroupClipboard
-                    engine={engine}
-                    group={group.id}
-                    label={group.label}
-                    ids={group.params.map((param) => param.id)}
-                    values={values}
-                  />
-                )}
-              </div>
-              <div className="group-body">
-                {group.envelopeCells > 0 && (
-                  <EnvelopeView
-                    env={{
-                      attack: values.attack ?? 0,
-                      decay: values.decay ?? 0,
-                      sustain: values.sustain ?? 0,
-                      release: values.release ?? 0,
-                    }}
-                    edit={envelopeEdit}
-                    live={engine.id}
-                  />
-                )}
-                {group.picture?.kind === 'drumDecays' && <DrumDecays values={values} />}
-                {group.params.map((param) => (
-                  <ParamControl
-                    key={param.id}
-                    param={param}
-                    value={paramValue(param)}
-                    onChange={(value, held) => editParam(param.id, value, held)}
-                    onRelease={() => paramEditor.release(engine.id, param.id)}
-                    mod={modFor(param)}
-                    learn={knobLearn(midiLearn, paramTarget(engine.id, param.id))}
-                    learnActions={learnActions.get(param.id)}
-                    help={paramHelp(engine.id, param)}
-                    presetValue={baseline?.[param.id]}
-                    modulation={modulationFor(param)}
-                  />
+              {groupHead(group)}
+              <div className="slider-columns">
+                {group.columns.map((column) => (
+                  <div className="slider-column" key={column[0]?.id}>
+                    {column.map((param) => paramControl(param))}
+                  </div>
                 ))}
-                {group.picture?.kind === 'fm4Algorithm' && (
-                  <Fm4Diagram algorithm={values.algorithm ?? 0} />
-                )}
               </div>
             </section>
           ))}
         </div>
-      ))}
+      )}
+
+      {view === 'knobs' &&
+        layout.rows.map((row) => (
+          <div className="group-row" key={row.groups.map((group) => group.id).join()}>
+            {row.groups.map((group) => (
+              <section
+                key={group.id}
+                className="module group"
+                data-group={group.id}
+                style={
+                  {
+                    '--group-cells': group.cells,
+                    '--envelope-cells': group.envelopeCells,
+                    '--picture-cells': group.picture?.cells ?? 0,
+                  } as CSSProperties
+                }
+                aria-label={group.label}
+              >
+                {groupHead(group)}
+                <div className="group-body">
+                  {group.envelopeCells > 0 && (
+                    <EnvelopeView
+                      env={{
+                        attack: values.attack ?? 0,
+                        decay: values.decay ?? 0,
+                        sustain: values.sustain ?? 0,
+                        release: values.release ?? 0,
+                      }}
+                      edit={envelopeEdit}
+                      live={engine.id}
+                    />
+                  )}
+                  {group.picture?.kind === 'drumDecays' && <DrumDecays values={values} />}
+                  {group.params.map((param) => paramControl(param))}
+                  {group.picture?.kind === 'fm4Algorithm' && (
+                    <Fm4Diagram algorithm={values.algorithm ?? 0} />
+                  )}
+                </div>
+              </section>
+            ))}
+          </div>
+        ))}
 
       {/* One line: the mod wheel's row and the effects row (#96) share its height. */}
       <div className="macro-line">

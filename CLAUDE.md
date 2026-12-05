@@ -58,6 +58,15 @@ Where things are:
   (`unrollStereo`), so a stereo frame is half as long. **A new control in the header or the
   performance strip must give way** (the mini scope and the held-notes readout are what
   shrink); a new param needs a line in `lib/param-help.ts` (a test fails without one).
+- The engine view (Settings; `ui.engineView`: `knobs`, `sliders`, `performance`) is how
+  `EnginePanel` draws an engine, the Mac window's only (the surface passes no `view`, so it
+  draws knobs). Sliders: `sliderLayout` in `lib/panel-layout.ts` (at most `SLIDER_MAX_ROWS`
+  rows a column and `SLIDER_MAX_COLUMNS` columns an engine: **a new engine must fit both**, a
+  test says so), and `Knob` with `face="slider"` (`SliderFace.tsx`, a sideways drag): the
+  class stays `.knob`, so the smokes' `KNOB(param)` finds it in every view. Performance: the
+  macro bank in the panel and `ScopeSlot` under it. The panel is keyed on the view (a
+  control's drag axis is fixed for its life). The smoke drives all three in
+  `scripts/app-smoke-views.mjs`.
 - The mixer view (#96): `packages/app/src/renderer/src/components/mixer/` (`MixerView` with the
   Mix, Buses and Modulation tabs, `MixTable` rows, `BusTab` for the returns' and the master's
   insert chains (#190), `LimiterLight`, `LoudnessReadout`, `InsertEditor`, `ModTab`, `MacroBank`, `EffectsRow`

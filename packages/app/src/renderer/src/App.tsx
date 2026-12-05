@@ -131,7 +131,11 @@ export function App() {
   }
 
   return (
-    <div className="app" data-density={ui.density === 'compact' ? 'compact' : undefined}>
+    <div
+      className="app"
+      data-density={ui.density === 'compact' ? 'compact' : undefined}
+      data-engine-view={ui.engineView}
+    >
       <Header
         uiState={uiState}
         busy={busy}
@@ -170,7 +174,12 @@ export function App() {
             <ScopeView />
           ) : (
             <>
-              <EnginePanel key={engineId} engine={getEngine(engineId)} />
+              {/* Keyed on the view too: a control's drag axis is fixed for its life. */}
+              <EnginePanel
+                key={`${engineId}:${ui.engineView}`}
+                engine={getEngine(engineId)}
+                view={ui.engineView}
+              />
               {/* The room the panel leaves on a big window: a live spectrum / scope (#38).
                   Outside the keyed panel, so an engine switch keeps it (and its watch). */}
               <ScopeSlot />

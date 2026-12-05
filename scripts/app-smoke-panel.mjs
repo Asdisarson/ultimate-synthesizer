@@ -79,6 +79,8 @@ export async function click(app, element) {
  * the click don't change the value), so that one step is synthesized.
  */
 export async function pickWithMouse(app, select, value) {
+  // A select low in a list that scrolls (Settings at 1280×800) is brought into view first.
+  await app.eval(`${select}?.scrollIntoView({ block: 'nearest' })`)
   await click(app, select)
   await app.eval(`(() => {
     const select = ${select}

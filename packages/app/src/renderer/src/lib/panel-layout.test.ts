@@ -1,6 +1,13 @@
 import { ENGINES, type EngineId, getEngine } from '@usyn/sc-core/engines'
 import { describe, expect, it } from 'vitest'
-import { cellsFor, ENVELOPE_MIN_CELLS, panelLayout } from './panel-layout.js'
+import {
+  cellsFor,
+  ENVELOPE_MIN_CELLS,
+  panelLayout,
+  SLIDER_MAX_COLUMNS,
+  SLIDER_MAX_ROWS,
+  sliderLayout,
+} from './panel-layout.js'
 
 const ids = (engine: EngineId) =>
   panelLayout(getEngine(engine)).rows.map((row) => row.groups.map((group) => group.id))
@@ -92,5 +99,48 @@ describe('cellsFor', () => {
       const layout = panelLayout(getEngine(id))
       expect(layout.rows.flatMap((row) => row.groups).some((group) => group.picture)).toBe(false)
     }
+  })
+})
+
+describe('the sliders view: every param a row, a long group in balanced columns', () => {
+  it('loses no param and keeps their order, on every engine', () => {
+    for (const engine of ENGINES) {
+      const layout = sliderLayout(engine)
+      const ids = layout.groups.flatMap((group) => group.columns.flat().map((param) => param.id))
+      expect([...ids].sort(), engine.id).toEqual(engine.params.map((param) => param.id).sort())
+      for (const group of layout.groups) {
+        expect(group.columns.flat(), `${engine.id} ${group.id}`).toEqual(group.params)
+      }
+    }
+  })
+
+  it('no column is over the cap, and no engine needs more columns than 1280 px holds', () => {
+    for (const engine of ENGINES) {
+      const layout = sliderLayout(engine)
+      for (const group of layout.groups) {
+        expect(group.columns.length, `${engine.id} ${group.id}`).toBeGreaterThan(0)
+        for (const column of group.columns) {
+          expect(column.length, `${engine.id} ${group.id}`).toBeLessThanOrEqual(SLIDER_MAX_ROWS)
+          expect(column.length).toBeGreaterThan(0)
+        }
+      }
+      expect(layout.columns, engine.id).toBe(
+        layout.groups.reduce((sum, group) => sum + group.columns.length, 0),
+      )
+      expect(layout.columns, engine.id).toBeLessThanOrEqual(SLIDER_MAX_COLUMNS)
+      expect(layout.rows, engine.id).toBe(
+        Math.max(...layout.groups.flatMap((group) => group.columns.map((c) => c.length))),
+      )
+    }
+  })
+
+  it("FM 4's twelve envelope knobs are two columns of six", () => {
+    const env = sliderLayout(getEngine('fm4')).groups.find((group) => group.id === 'env')
+    expect(env?.columns.map((column) => column.length)).toEqual([6, 6])
+  })
+
+  it('a group that fits is one column', () => {
+    const layout = sliderLayout(getEngine('fm'))
+    expect(layout.groups.every((group) => group.columns.length === 1)).toBe(true)
   })
 })
