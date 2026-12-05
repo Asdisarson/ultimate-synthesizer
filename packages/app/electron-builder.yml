@@ -1,0 +1,26 @@
+# The standalone Mac app (README, Standalone app). Run through `npm run dist`
+# (scripts/dist.mjs), which picks Developer ID or ad-hoc signing.
+appId: com.asdisarson.ultimate-synthesizer
+productName: Ultimate Synthesizer
+directories:
+  output: ../../release
+# The build is self-contained: electron-vite bundles the three runtime
+# dependencies into out/main (electron.vite.config.ts), so nothing is taken
+# from the workspace's node_modules.
+files:
+  - out/**
+  - package.json
+  - '!node_modules/**'
+npmRebuild: false
+mac:
+  category: public.app-category.music
+  target: dmg
+  hardenedRuntime: true
+# A distributed app runs its own code only: no `ELECTRON_RUN_AS_NODE`, no
+# NODE_OPTIONS, no --inspect, and nothing loaded from outside the asar.
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true

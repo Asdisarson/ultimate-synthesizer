@@ -146,7 +146,9 @@ export async function launchInstance({
   const log = openSync(paths.logFile, 'w')
   let child
   try {
-    child = spawn(exe, [appDir, ...args], { env: childEnv, detached, stdio: ['ignore', log, log] })
+    // A packaged app (`appDir: null`, scripts/dist-smoke.mjs) loads its own asar: no app dir.
+    const argv = appDir === null ? args : [appDir, ...args]
+    child = spawn(exe, argv, { env: childEnv, detached, stdio: ['ignore', log, log] })
   } finally {
     closeSync(log)
   }

@@ -427,6 +427,11 @@ Where things are:
 - `npm run smoke` — MCP e2e (build first: `npm run build`)
 - `npm run smoke:app` — app e2e over CDP (build first); driving the app by hand: the `run-app`
   skill (`.claude/skills/run-app/SKILL.md`)
+- `npm run dist` — the standalone Mac app, `release/*.dmg` (electron-builder,
+  `packages/app/electron-builder.yml`; README, Standalone app). Developer ID signed when the
+  keychain has the certificate, else ad-hoc. `npm run smoke:dist` drives the packaged app. The
+  build bundles `@usyn/sc-core`, `ws` and `zod` into `out/main` (`electron.vite.config.ts`): the
+  package holds `out/` only, so **a new runtime dependency of the app goes in that list**.
 - `npm run lint` / `npm run typecheck`
 
 ## MCP dogfooding

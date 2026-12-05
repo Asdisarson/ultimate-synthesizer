@@ -11,3 +11,4 @@ recordings/
 
 # Browser-tool artifacts from agent runs
 .playwright-mcp/
+release/
