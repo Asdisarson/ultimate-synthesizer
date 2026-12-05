@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { isPidAlive } from '../session.js'
@@ -23,7 +23,16 @@ export function lockfilePath(runDir: string): string {
 
 export async function writeLockfile(runDir: string, lockfile: ControlLockfile): Promise<void> {
   await mkdir(runDir, { recursive: true })
-  await writeFile(lockfilePath(runDir), JSON.stringify(lockfile, null, 2), { mode: 0o600 })
+  // A new file each time (so the mode holds), renamed into place: a reader never sees half of it.
+  const path = lockfilePath(runDir)
+  const tmp = `${path}.${process.pid}.tmp`
+  try {
+    await writeFile(tmp, JSON.stringify(lockfile, null, 2), { mode: 0o600, flag: 'w' })
+    await rename(tmp, path)
+  } catch (err) {
+    await rm(tmp, { force: true }).catch(() => {})
+    throw err
+  }
 }
 
 export async function readLockfile(runDir: string): Promise<ControlLockfile | null> {

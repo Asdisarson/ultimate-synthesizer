@@ -2,9 +2,9 @@
  * Undo and redo, wired (#221): the history (`lib/param-history.ts`) watches
  * the params main reports, a store says per engine whether there is a step
  * back or forward, and the two actions set the values through the ordinary
- * `setParams`. The window's own: main keeps no history, and a change made by
- * MIDI, Claude or the iPad is a step here like any other, since it changed
- * what the knobs show.
+ * `setParams`, once main has echoed every edit sent before. The window's own:
+ * main keeps no history, and a change made by MIDI, Claude or the iPad is a
+ * step here like any other, since it changed what the knobs show.
  */
 import { ENGINE_IDS, type EngineCommandInput, type EngineId } from '@usyn/sc-core/engines'
 import { createParamHistory, HISTORY_QUIET_MS } from '../lib/param-history.js'
@@ -67,8 +67,20 @@ export function createUndo(deps: UndoDeps): { store: Store<UndoState>; actions: 
   deps.instrument.subscribe(watch)
   watch()
 
-  const step = (engine: EngineId, which: 'undo' | 'redo') => {
+  const step = async (engine: EngineId, which: 'undo' | 'redo') => {
     deps.flush()
+    // The history learns a value from main's echo, which may still be on its way (the edit
+    // just flushed, or one sent a moment ago). Main answers in order, so once this read is
+    // back every echo before it has been seen, and the step undone is the one on screen.
+    try {
+      await deps.send({ op: 'list' })
+    } catch (err) {
+      // Main did not answer: the step would be taken blind, and its setParams would fail too.
+      console.error(
+        `[usyn] could not ${which} on ${engine}: ${err instanceof Error ? err.message : String(err)}`,
+      )
+      return
+    }
     const params = history[which](engine, now())
     publish()
     if (!params || Object.keys(params).length === 0) return
@@ -80,6 +92,9 @@ export function createUndo(deps: UndoDeps): { store: Store<UndoState>; actions: 
   }
   return {
     store,
-    actions: { undo: (engine) => step(engine, 'undo'), redo: (engine) => step(engine, 'redo') },
+    actions: {
+      undo: (engine) => void step(engine, 'undo'),
+      redo: (engine) => void step(engine, 'redo'),
+    },
   }
 }

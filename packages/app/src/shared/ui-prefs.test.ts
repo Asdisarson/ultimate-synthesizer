@@ -5,6 +5,7 @@ import {
   MAX_RECENT_PRESETS,
   normalizeUiPrefs,
   withFavourite,
+  withoutPreset,
   withRecent,
   withTags,
 } from './ui-prefs.js'
@@ -93,5 +94,23 @@ describe("the window's preferences (#206)", () => {
     expect(prefs.favourites).toEqual({ fm: ['Bell'] })
     expect(prefs.recents).toEqual([])
     expect(prefs.tags).toEqual({ fm: { Bell: ['bright'] } })
+  })
+})
+
+describe('a preset that is gone', () => {
+  it('loses its star, its tags and its place in the recents; others keep theirs', () => {
+    const prefs = normalizeUiPrefs({
+      favourites: { fm: ['Bell', 'Glass'], drum: ['Bell'] },
+      tags: { fm: { Bell: ['bright'], Glass: ['pad'] } },
+      recents: [
+        { engine: 'fm', name: 'Bell' },
+        { engine: 'drum', name: 'Bell' },
+      ],
+    })
+    expect(withoutPreset(prefs, 'fm', 'Bell')).toEqual({
+      favourites: { fm: ['Glass'], drum: ['Bell'] },
+      tags: { fm: { Glass: ['pad'] } },
+      recents: [{ engine: 'drum', name: 'Bell' }],
+    })
   })
 })

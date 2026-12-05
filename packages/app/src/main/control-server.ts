@@ -82,6 +82,9 @@ const HARDWARE_ONLY_OPS: ReadonlySet<string> = new Set(['cc', 'learn', 'unlearn'
  * meter stream stays in the app (it would flood the MCP), and so does any kind
  * added later until it is listed here.
  */
+/** The largest frame a client may send: an eval's code is the biggest, far under this. */
+const MAX_MESSAGE_BYTES = 1024 * 1024
+
 const BROADCAST_KINDS: ReadonlySet<IpcEvent['kind']> = new Set([
   'post',
   'status',
@@ -134,8 +137,18 @@ export class ControlServer {
 
     const listen = (listenPort: number): Promise<WebSocketServer> =>
       new Promise((resolve, reject) => {
-        const wss = new WebSocketServer({ host: '127.0.0.1', port: listenPort, verifyClient })
-        wss.once('listening', () => resolve(wss))
+        const wss = new WebSocketServer({
+          host: '127.0.0.1',
+          port: listenPort,
+          verifyClient,
+          maxPayload: MAX_MESSAGE_BYTES,
+        })
+        wss.once('listening', () => {
+          wss.off('error', reject)
+          // From here on a server error is logged, never thrown in main.
+          wss.on('error', (err) => console.error(`[usyn] the control server: ${err.message}`))
+          resolve(wss)
+        })
         wss.once('error', reject)
       })
 
@@ -177,6 +190,9 @@ export class ControlServer {
     // and a pedal it left down goes up — never a whole source, which another
     // client (every MCP server plays as `mcp`) or the user may hold too.
     const pressed = new PressedByClient()
+    // A bad frame (not UTF-8, over the size cap) is an 'error' on the socket: with no
+    // listener it would throw in main. The socket goes; its 'close' releases its notes.
+    ws.on('error', () => ws.terminate())
     ws.on('close', () => {
       for (const cmd of pressed.releases()) {
         host.engine(cmd, 'mcp').catch((err: unknown) => {
@@ -207,7 +223,7 @@ export class ControlServer {
       const parsed = requestSchema.safeParse(frame)
       if (!parsed.success) {
         // Never drop silently — a hanging client waits its full timeout otherwise.
-        const id = (frame as { id?: unknown }).id
+        const id = (frame as { id?: unknown } | null)?.id
         if (typeof id === 'number') {
           ws.send(
             JSON.stringify({

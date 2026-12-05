@@ -22,6 +22,7 @@ import {
   type RollLocks,
 } from '@usyn/sc-core/engines'
 import { type CSSProperties, memo, useMemo, useState } from 'react'
+import { withoutPreset } from '../../../shared/ui-prefs.js'
 import { knobLearn, paramTarget } from '../lib/midi-learn-view.js'
 import { assignmentOn, KNOB_ASSIGN_DEPTH, modRing } from '../lib/mixer-view.js'
 import { panelLayout } from '../lib/panel-layout.js'
@@ -38,12 +39,13 @@ import { isRollLocked, roll, toggleRollLock } from '../lib/roll.js'
 import { isSurface } from '../lib/surface-mode.js'
 import {
   inputActions,
+  inputStore,
   mixActions,
   paramEditor,
   useInput,
   useInstrument,
 } from '../state/app-stores.js'
-import { selectRollLocks } from '../state/input.js'
+import { selectRollLocks, selectUi } from '../state/input.js'
 import { engineParamsSelector, selectMod, selectModulation } from '../state/instrument.js'
 import { useRenderCount } from '../use-render-count.js'
 import { usyn } from '../usyn-client.js'
@@ -143,7 +145,14 @@ export const EnginePanel = memo(function EnginePanel({ engine }: { engine: Engin
         return choosePreset(getEngine(other), name, deps)
       },
       save: (name) => savePreset(engine, name, deps),
-      remove: (name) => deletePreset(engine, name, deps),
+      // Its star, tags and place in the recents go with it: a later preset of that name starts clean.
+      remove: (name) =>
+        deletePreset(engine, name, deps).then((result) => {
+          if (!isSurface()) {
+            inputActions.setUi(withoutPreset(selectUi(inputStore.getState()), engine.id, name))
+          }
+          return result
+        }),
     }
   }, [engine])
   const rollActions = useMemo<RollActions>(

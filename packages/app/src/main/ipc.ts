@@ -231,6 +231,8 @@ export function registerIpc(
     for (const param of def.params) {
       params[param.id] = clampParam(param, file.params[param.id] ?? param.default)
     }
+    // What the import replaces, to put back if the preset cannot be saved.
+    const before = (await host.engine({ op: 'list' }, 'ui')).state
     await host.engine({ op: 'select', engine: file.engine }, 'ui')
     const { state } = await host.engine({ op: 'setParams', engine: file.engine, params }, 'ui')
     const taken = [...def.presets.map((preset) => preset.name), ...state.userPresets[file.engine]]
@@ -243,7 +245,22 @@ export function registerIpc(
     } catch {
       // The store refuses a name that only looks like a factory one: a plain one instead.
       const plain = importName('Imported preset', taken)
-      await save(plain)
+      try {
+        await save(plain)
+      } catch (err) {
+        // Nothing was saved (a store that can't write): the knobs and the engine go back.
+        await host
+          .engine(
+            { op: 'setParams', engine: file.engine, params: before.params[file.engine] },
+            'ui',
+          )
+          .then(() => host.engine({ op: 'select', engine: before.activeEngine }, 'ui'))
+          .catch((restoreErr: unknown) => {
+            const reason = restoreErr instanceof Error ? restoreErr.message : String(restoreErr)
+            console.error(`[usyn] could not put the knobs back after a failed import: ${reason}`)
+          })
+        throw err
+      }
       return { engine: file.engine, name: plain }
     }
   })

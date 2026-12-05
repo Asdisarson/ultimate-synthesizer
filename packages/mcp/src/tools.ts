@@ -1,3 +1,4 @@
+import { isAbsolute } from 'node:path'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { analyzeWavFile } from '@usyn/sc-core'
 import { z } from 'zod'
@@ -38,7 +39,7 @@ export function registerTools(server: McpServer, manager: BackendManager): void 
     {
       title: 'Boot SuperCollider',
       description:
-        'Ensure a live SuperCollider session (sclang + scsynth). No-op when the app is running or a headless session is already up.',
+        'Ensure a live SuperCollider session (sclang + scsynth). With the app running it boots SuperCollider in the app if that is off; otherwise a headless session. No-op when one is already up.',
       inputSchema: {},
     },
     async () => {
@@ -185,8 +186,13 @@ export function registerTools(server: McpServer, manager: BackendManager): void 
         if (!backend) return fail(new Error('could not resolve a backend'))
         const evalResult = await backend.eval(code)
         if (!evalResult.ok) return ok({ mode: backend.mode, eval: evalResult })
-        const recording = await backend.record(seconds)
-        if (stopAfter !== false) await backend.stopAll()
+        let recording: Awaited<ReturnType<typeof backend.record>>
+        try {
+          recording = await backend.record(seconds)
+        } finally {
+          // Also when the recording fails: what the eval started must not sound on.
+          if (stopAfter !== false) await backend.stopAll()
+        }
         return ok({ mode: backend.mode, eval: evalResult, recording })
       } catch (err) {
         return fail(err)
@@ -201,7 +207,7 @@ export function registerTools(server: McpServer, manager: BackendManager): void 
       description:
         'Peak/RMS dB, duration, channels, clipping/silence flags, a rough pitch estimate, and a spectral summary (centroid, spread, rolloff, flatness, onset, decay dB/s, envelope modulation, silent share) for any WAV on disk. Pass the known note f0Hz to also get harmonicity and even/odd harmonic balance. Pure analysis — SC not required.',
       inputSchema: {
-        path: z.string().min(1),
+        path: z.string().min(1).describe('absolute path of the WAV file'),
         f0Hz: z
           .number()
           .positive()
@@ -212,6 +218,8 @@ export function registerTools(server: McpServer, manager: BackendManager): void 
     },
     async ({ path, f0Hz }) => {
       try {
+        // As synth_load_sample: never a path that depends on where this server was started.
+        if (!isAbsolute(path)) throw new Error(`the path must be absolute: ${path}`)
         return ok(await analyzeWavFile(path, { f0Hz }))
       } catch (err) {
         return fail(err)

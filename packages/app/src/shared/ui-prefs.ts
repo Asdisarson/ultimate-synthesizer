@@ -156,3 +156,16 @@ export function withFavourite(
   const { [engine]: _dropped, ...rest } = favourites
   return next.length > 0 ? { ...rest, [engine]: next } : rest
 }
+
+/** The block without a preset that is gone: its star, its tags and its place in the recents. */
+export function withoutPreset(
+  prefs: UiPrefs,
+  engine: EngineId,
+  name: string,
+): Pick<UiPrefs, 'favourites' | 'tags' | 'recents'> {
+  return {
+    favourites: withFavourite(prefs.favourites, engine, name, false),
+    tags: withTags(prefs.tags, engine, name, []),
+    recents: prefs.recents.filter((recent) => !(recent.engine === engine && recent.name === name)),
+  }
+}

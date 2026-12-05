@@ -4,8 +4,10 @@ import { IPC_CHANNELS, type IpcEvent, type UiSnapshot } from './ipc-contract'
 import {
   projectEngineResult,
   projectEvent,
+  projectRack,
   projectSnapshot,
   refusedMixPart,
+  SAMPLE_NOTICE_ON_SURFACE,
   SURFACE_KINDS,
   surfaceChannelRole,
   surfaceEngineRole,
@@ -297,5 +299,30 @@ describe('surface policy: snapshot', () => {
 
   it('the mono check is the Mac’s: a surface may not call it (#188)', () => {
     expect(surfaceChannelRole('sc:masterMono')).toBe('mac')
+  })
+})
+
+describe('surface policy: a sample notice', () => {
+  it("replaces the Mac's text, which may carry the file's path", () => {
+    const rack = {
+      samples: {
+        sampler: {
+          name: 'a11wlk01.wav',
+          path: '/Applications/SuperCollider.app/sounds/a11wlk01.wav',
+          notice: "couldn't load the remembered sample (could not open /Users/someone/kick.wav)",
+        },
+        granular: { name: 'grain.wav', path: '/Users/someone/grain.wav' },
+      },
+      storedSamples: {},
+      unavailable: {},
+    }
+    const projected = projectRack(rack as never) as typeof rack
+    expect(projected.samples.sampler).toEqual({
+      name: 'a11wlk01.wav',
+      path: '',
+      notice: SAMPLE_NOTICE_ON_SURFACE,
+    })
+    expect(projected.samples.granular).toEqual({ name: 'grain.wav', path: '' })
+    expect(JSON.stringify(projected)).not.toContain('/Users/')
   })
 })

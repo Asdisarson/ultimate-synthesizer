@@ -94,6 +94,23 @@ describe('decodeWav', () => {
   it('rejects non-WAV data', () => {
     expect(() => decodeWav(new Uint8Array(64))).toThrow(/RIFF/)
   })
+
+  it('names an unsupported sample width before sizing anything by it', () => {
+    const wav = buildWav({ format: 'pcm16', sampleRate: 44_100, channels: 1, samples: [0, 0.5] })
+    new DataView(wav.buffer).setUint16(34, 0, true) // bits per sample
+    expect(() => decodeWav(wav)).toThrow(/unsupported WAV format 1 \/ 0-bit/)
+  })
+
+  it('refuses a fmt chunk cut short', () => {
+    const wav = buildWav({ format: 'pcm16', sampleRate: 44_100, channels: 1, samples: [] })
+    expect(() => decodeWav(wav.subarray(0, 28))).toThrow(/fmt chunk is truncated/)
+  })
+})
+
+describe('analyzeWavFile', () => {
+  it('refuses what is not a regular file', async () => {
+    await expect(analyzeWavFile(tmpdir())).rejects.toThrow(/not a regular file|EISDIR/)
+  })
 })
 
 describe('analyzeWavData', () => {

@@ -37,13 +37,15 @@ interface WavSpec {
   /** Chunks before fmt (LIST, JUNK…). */
   before?: number[]
   extensibleSubFormat?: number
+  /** What the fmt chunk claims as the block size (default: channels × bytes per sample). */
+  blockAlign?: number
 }
 
 function fmtBody(spec: WavSpec): number[] {
   const channels = spec.channels ?? 1
   const bits = spec.bits ?? 16
   const rate = spec.sampleRate ?? 44_100
-  const blockAlign = (channels * bits) / 8
+  const blockAlign = spec.blockAlign ?? (channels * bits) / 8
   const base = [
     ...u16le(spec.format ?? 1),
     ...u16le(channels),
@@ -148,6 +150,13 @@ async function rejection(bytes: Uint8Array): Promise<SoundFileProbeError> {
 }
 
 describe('probeSoundFile: WAV', () => {
+  it('refuses a block size that is not the channels times the sample width', async () => {
+    // A header that overstates it would count few frames for data libsndfile reads as many.
+    await expect(probe(wav({ bits: 8, blockAlign: 65_535, dataBytes: 4096 }))).rejects.toThrow(
+      /block size \(65535\) does not match/,
+    )
+  })
+
   it('reads a PCM WAV: format, rate, channels, frames, seconds', async () => {
     expect(await probe(wav({ sampleRate: 44_100, channels: 1, dataBytes: 44_100 * 2 }))).toEqual({
       format: 'wav',

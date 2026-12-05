@@ -1,4 +1,5 @@
-import { readFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { open } from 'node:fs/promises'
 import { analyzeSpectrum, type SpectralSummary, type SpectrumOptions } from './spectrum.js'
 import { decodeWav, type WavData } from './wav.js'
 
@@ -20,6 +21,9 @@ export interface WavAnalysis {
 
 /** `f0Hz` is the known note fundamental — it enables the spectral harmonicity metrics. */
 export type AnalyzeOptions = SpectrumOptions
+
+/** A minute of 16-channel 32-bit audio at 192 kHz is under this; nothing the tools record is near it. */
+export const MAX_ANALYZE_BYTES = 1024 * 1024 * 1024
 
 const SILENCE_RMS = 1e-4 // ≈ -80 dBFS
 const CLIP_THRESHOLD = 0.999
@@ -55,7 +59,20 @@ export async function analyzeWavFile(
   path: string,
   opts: AnalyzeOptions = {},
 ): Promise<WavAnalysis> {
-  const buf = await readFile(path)
+  // Checked on the open handle, so the file measured is the file read: a FIFO or a
+  // device would never end, and a huge file would be buffered whole.
+  const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK)
+  let buf: Buffer
+  try {
+    const info = await file.stat()
+    if (!info.isFile()) throw new Error(`${path} is not a regular file`)
+    if (info.size > MAX_ANALYZE_BYTES) {
+      throw new Error(`${path} is too large to analyze (over ${MAX_ANALYZE_BYTES / 1024 ** 2} MB)`)
+    }
+    buf = await file.readFile()
+  } finally {
+    await file.close()
+  }
   return analyzeWavData(decodeWav(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)), opts)
 }
 

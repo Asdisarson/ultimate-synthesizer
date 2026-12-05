@@ -30,14 +30,18 @@ function rig() {
   return { instrument, state, send, flush, store, actions, advance }
 }
 
+/** Past the undo's read of main and what follows it. */
+const settled = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
+
 describe('undo, wired (#221)', () => {
-  it("a settled change can be undone: the params go back through setParams, after the editor's flush", () => {
+  it("a settled change can be undone: the params go back through setParams, after the editor's flush", async () => {
     const { instrument, state, send, flush, store, actions, advance } = rig()
     expect(store.getState()).toEqual({ undo: [], redo: [] })
     instrument.set(state(500))
     expect(store.getState().undo).toEqual(['subtractive'])
     advance(HISTORY_QUIET_MS + 50)
     actions.undo('subtractive')
+    await settled()
     expect(flush).toHaveBeenCalledOnce()
     expect(send).toHaveBeenCalledWith({
       op: 'setParams',
@@ -49,6 +53,7 @@ describe('undo, wired (#221)', () => {
     advance(HISTORY_QUIET_MS + 50)
     expect(store.getState()).toEqual({ undo: [], redo: ['subtractive'] })
     actions.redo('subtractive')
+    await settled()
     expect(send).toHaveBeenLastCalledWith({
       op: 'setParams',
       engine: 'subtractive',
@@ -56,10 +61,26 @@ describe('undo, wired (#221)', () => {
     })
   })
 
-  it('with nothing to undo it sends nothing', () => {
+  it('with nothing to undo it sets nothing', async () => {
     const { send, actions } = rig()
     actions.undo('subtractive')
     actions.redo('fm')
-    expect(send).not.toHaveBeenCalled()
+    await settled()
+    expect(send.mock.calls.some(([cmd]) => cmd.op === 'setParams')).toBe(false)
+  })
+
+  it("an edit whose echo is still on its way is the step undone: the undo waits for main's answer", async () => {
+    const { instrument, state, send, actions, advance } = rig()
+    instrument.set(state(500))
+    advance(HISTORY_QUIET_MS + 50)
+    // The flushed edit (cutoff 80) reaches the window only when main answers the read after it.
+    send.mockImplementationOnce(async () => instrument.set(state(80)))
+    actions.undo('subtractive')
+    await settled()
+    expect(send).toHaveBeenLastCalledWith({
+      op: 'setParams',
+      engine: 'subtractive',
+      params: { cutoff: 500 },
+    })
   })
 })
