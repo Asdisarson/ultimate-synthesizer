@@ -28,10 +28,10 @@ const APP_STATE = {
 
 describe('control protocol v4', () => {
   it('speaks protocol version 4 (mix and mod are not wire-compatible with v3)', () => {
-    expect(PROTOCOL_VERSION).toBe(4)
+    expect(PROTOCOL_VERSION).toBe(5)
   })
 
-  it.each(['engine', 'perform', 'clock', 'mix', 'mod'])('has a %s method', (method) => {
+  it.each(['engine', 'perform', 'clock', 'mix', 'mod', 'bench'])('has a %s method', (method) => {
     expect(controlMethodSchema.safeParse(method).success).toBe(true)
   })
 

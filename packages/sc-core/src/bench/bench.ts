@@ -165,6 +165,8 @@ export class Bench extends TypedEmitter<BenchEvents> {
   readonly #loading = new Map<Processor, number>()
   /** One sample change at a time: the next waits for the one before it. */
   #sampleWork: Promise<void> = Promise.resolve()
+  /** Why the last buffer load failed; null when it did not (or scsynth changed meanwhile). */
+  #loadError: string | null = null
   readonly #now: () => number
 
   constructor(opts: { readonly now?: () => number } = {}) {
@@ -475,22 +477,31 @@ export class Bench extends TypedEmitter<BenchEvents> {
     if (path !== null && (typeof path !== 'string' || !isAbsolute(path))) {
       throw new Error('a sample path must be absolute')
     }
+    const before = processor.sample
     processor.sample = path
     this.#changed()
-    const work = this.#sampleWork.then(() => this.#swapSample(processor))
+    const work = this.#sampleWork.then(() => this.#swapSample(processor, before))
     this.#sampleWork = work.catch(() => {})
     return work
   }
 
-  async #swapSample(processor: Processor): Promise<void> {
+  /** Load the processor's new file; a file scsynth cannot read puts the old one's name back and rejects. */
+  async #swapSample(processor: Processor, before: string | null | undefined): Promise<void> {
     const id = processor.id
     // A load already on its way lands first, or it would put its buffer over this one.
     await this.settled()
     const live = this.#live()
     if (!live || !this.#processors.includes(processor)) return
     const old = this.#buffers.get(id)
+    this.#loadError = null
     const bufnum = await this.#loadBuffer(live, processor)
-    if (bufnum === null) return
+    if (bufnum === null) {
+      const reason = this.#loadError
+      if (reason === null) return
+      processor.sample = before ?? null
+      this.#changed()
+      throw new Error(reason)
+    }
     const node = this.#nodes.get(id)
     if (node !== undefined) live.nSet(node, { buf: bufnum })
     else this.#spawnProcessor(live, processor)
@@ -850,6 +861,7 @@ export class Bench extends TypedEmitter<BenchEvents> {
         )
       }
     } catch (err) {
+      this.#loadError = errorText(err)
       console.error(
         `[usyn] Bench ${processor.id} (${processor.type}) has no buffer: ${errorText(err)}`,
       )

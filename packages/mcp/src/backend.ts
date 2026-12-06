@@ -1,6 +1,8 @@
 import type { EngineResult, EvalResult, RecordingResult } from '@usyn/sc-core'
 import type { EngineCommandInput } from '@usyn/sc-core/engines'
 import type {
+  BenchCommandInput,
+  BenchResult,
   ClockParams,
   ClockStatus,
   MixParams,
@@ -54,6 +56,12 @@ export interface Backend {
    * the macro knobs and the assignments, read or patched. Never boots SC.
    */
   mod(params: ModParams): Promise<ModState>
+  /**
+   * One Bench command (#233, `benchCommandSchema`): the chain, the modulators,
+   * connections, snapshots and the patch. Never boots SC: a patch built with SC
+   * off sounds once SC is up.
+   */
+  bench(cmd: BenchCommandInput): Promise<BenchResult>
   /** App mode only — UI state snapshot. */
   getState?(): Promise<Record<string, unknown>>
   /**
@@ -66,7 +74,7 @@ export interface Backend {
 /** What the `synth_*` tools drive: the engine side of a backend. */
 export type EngineBackend = Pick<
   Backend,
-  'mode' | 'boot' | 'engine' | 'perform' | 'clock' | 'mix' | 'mod'
+  'mode' | 'boot' | 'engine' | 'perform' | 'clock' | 'mix' | 'mod' | 'bench'
 >
 
 export class AppOnlyError extends Error {

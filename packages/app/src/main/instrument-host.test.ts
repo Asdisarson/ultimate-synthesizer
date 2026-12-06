@@ -69,8 +69,8 @@ const busesRequired: BusesRequired = 'required'
 void busesRequired
 
 type MockPort = { sNew: ReturnType<typeof vi.fn>; nSet: ReturnType<typeof vi.fn> }
-/** The voices' `/s_new` calls: the returns' (#91), spawned on every tree, are not them. */
-const EFFECT_DEF = /^usyn-(return-|lfo$|follower$|macro$|assign$)/
+/** The voices' `/s_new` calls: the returns' (#91) and the Bench's (#233), spawned on every tree, are not them. */
+const EFFECT_DEF = /^usyn-(return-|bench-|lfo$|follower$|macro$|assign$)/
 const voiceSpawns = (session: MockPort) =>
   session.sNew.mock.calls.filter(([def]) => !EFFECT_DEF.test(String(def)))
 const returnNodeIds = (session: MockPort) =>
@@ -1944,6 +1944,20 @@ describe('InstrumentHost mix and mod (#95)', () => {
     expect(state.mix).toEqual(defaultMixState())
     expect(state.mod).toEqual(DEFAULT_MODULATION)
     expect(appStateSchema.strict().parse(state)).toEqual(state)
+    await host.dispose()
+  })
+
+  it('a bench command works with SC off, answers with the patch after and sends a bench event (#233)', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+    const added = await host.bench({ op: 'add', type: 'gen' })
+    expect(added.id).toBe('p1')
+    expect(added.patch.processors.map((p) => p.type)).toEqual(['gen'])
+    expect(events.filter((e) => e.kind === 'bench')).toEqual([
+      { kind: 'bench', patch: added.patch },
+    ])
+    await expect(host.bench({ op: 'remove', id: 'p9' })).rejects.toThrow(/no processor p9/)
+    expect((await host.bench({ op: 'get' })).patch).toEqual(added.patch)
     await host.dispose()
   })
 

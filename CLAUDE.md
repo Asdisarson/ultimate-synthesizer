@@ -100,9 +100,15 @@ Where things are:
   `packages/sc-core/src/bench/`. `modules.ts` is the catalog (eight processors, three Bench
   modulators, their params), `defs.ts` the `usyn-bench-*` SynthDefs, `bench.ts` the runtime
   (`Bench`: the chain, connections, snapshots, the patch), `snapshots.ts` and `patch.ts` the
-  pure parts (recall, roll, `normalizePatch`). No host owns one yet: the MCP tools and the
-  view are tickets on the map. Terms: `GLOSSARY.md`, The Bench.
-- MCP tools: `packages/mcp/src/tools.ts` (`sc_*`, `app_*`) and `synth-tools.ts` (`synth_*`);
+  pure parts (recall, roll, `normalizePatch`), `commands.ts` the one command union every way in
+  shares (`benchCommandSchema`, `runBenchCommand`: the WS `bench` method, `sc:bench`, the
+  `bench_*` tools in `packages/mcp/src/bench-tools.ts`). Each host owns one Bench, attached
+  and detached with the rack (`InstrumentHost.#bench`; headless: `HeadlessManager.#bench`, made
+  by the first Bench command). The patch is in memory until patch files land (#234); the
+  view is a ticket on the map. `sc:bench` and the `bench` event are `mac` in the surface
+  policy. Terms: `GLOSSARY.md`, The Bench.
+- MCP tools: `packages/mcp/src/tools.ts` (`sc_*`, `app_*`), `synth-tools.ts` (`synth_*`) and
+  `bench-tools.ts` (`bench_*`);
   app mode vs headless is decided per call in `backend-manager.ts`.
 
 ## Hard rules
@@ -500,7 +506,8 @@ hear-what-you-make loop for sclang code; `synth_play_notes` with `capture: true`
 for the engines. With the app running, every tool relays through it (app mode) and the UI
 mirrors the `synth_*` tools; otherwise the server boots its own headless SC when a tool
 needs it. Headless, only `sc_boot`, `sc_eval`, `sc_set_volume`, `sc_record`,
-`sc_play_and_capture`, `synth_play_notes`, `synth_load_sample` and `synth_note` `on` boot SC. In app mode,
+`sc_play_and_capture`, `synth_play_notes`, `synth_load_sample`, `synth_note` `on` and
+`bench_capture` boot SC. In app mode,
 `sc_boot`, `sc_eval`, `sc_record` and `sc_play_and_capture` boot the app's SC, while
 `synth_play_notes` and a `synth_load_sample` with a path fail while it is off. The server
 ends on stdin end/close, SIGINT/SIGTERM or a stdout EPIPE/ERR_STREAM_DESTROYED (exit 0), or

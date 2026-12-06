@@ -666,9 +666,10 @@ notes that end together are one more.
 A second instrument beside the engines: a chain of processors on a bus of its own, with
 modulators connected to their params. It is an original instrument with the kind of
 mechanics INA GRM's Atelier has (a serial chain, modulation that moves each destination on
-its own, snapshots that morph), built from SuperCollider's core UGens. So far it is the
-playing core in `packages/sc-core/src/bench/` with no window and no MCP tools of its own:
-those are the next tickets on map #231.
+its own, snapshots that morph), built from SuperCollider's core UGens. It is played through
+the `bench_*` MCP tools (below, MCP), in the app and headless; its window and its patch files
+are the next tickets on map #231, so for now a patch lives until the app or the MCP server
+quits.
 
 | Processor | id | What it does | Params |
 |---|---|---|---|
@@ -855,6 +856,10 @@ returns the analysis (peak/RMS dB, pitch, spectral summary). Claude hears what i
 | `synth_clock` | `get` the clock (bpm, source, locked, running, sync), `set` the tempo (20–300) and source, `tap` | never |
 | `synth_mix` | `get` the mix, or `set` part of it: each strip (level, pan, mute, solo, its three sends), each insert slot (type, bypass, params, or clear) and its order (`moves`) for an engine or for `reverb`, `delay`, `drive` or `master`, the reverb (with `duck`), delay (with `freeze` and the held `brake`) and drive (`driveDb`, `levelDb`) returns, the master section (with `width`), and `delta` (delta listen on one insert, or `null`; needs SC running); one bad field changes nothing | never |
 | `synth_mod` | `get` the modulation, or `set` part of it: LFOs and macro knobs by index, the follower, assignments to add (one per target) and to remove (by id or target); one bad field changes nothing | never |
+| `bench_state` | the Bench's patch: processors in chain order, modulators, connections, level | never |
+| `bench_edit` | 1–64 Bench commands in order (`add`, `remove`, `move`, `set`, `bypass`, `level`, `connect`, `disconnect`, `depth`, `trigger`, `store`, `recall`, `randomize`, `lock`, `sample`, `load`); every shape is checked first, and a command the Bench refuses stops the run there | never |
+| `bench_levels` | the peak and RMS a `viz` processor hears at its place in the chain (SC must be running) | never |
+| `bench_capture` | record the master for N seconds while the Bench plays; the analysis and the patch that played | boots |
 | `synth_note` | `on` / `off` live notes of the source `mcp` (names or numbers, up to 16), `release` every one the MCP holds | `on` does |
 
 The last column is headless mode. In app mode the app's SC is used: `sc_boot`, `sc_eval`,

@@ -122,7 +122,13 @@ export function normalizePatch(raw: unknown): BenchPatch {
         (lock): lock is string => typeof lock === 'string' && paramIds.includes(lock),
       ),
       ...(BENCH_MODULES[processorType].buffer === 'sample'
-        ? { sample: typeof module.sample === 'string' ? module.sample : null }
+        ? // An absolute path or nothing: a relative one would be read from wherever main runs.
+          {
+            sample:
+              typeof module.sample === 'string' && module.sample.startsWith('/')
+                ? module.sample
+                : null,
+          }
         : {}),
     })
   }
