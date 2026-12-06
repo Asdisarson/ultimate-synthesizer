@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Sequencer view prototype (#125), throwaway</title>
+  <link rel="stylesheet" href="proto.css" />
+</head>
+<body>
+  <!-- THROWAWAY prototype for ticket #125 (sequencer map #120). Open this file directly; no server,
+       no build, no network, no sound. The frame below is the whole Mac window at exact pixels. -->
+  <div class="proto-bar">
+    <div class="group"><span class="label">Variant</span>
+      <button tabindex="-1" data-set="variant:A">A · list + editor</button>
+      <button tabindex="-1" data-set="variant:B">B · stacked rows, opened in place</button>
+      <button tabindex="-1" data-set="variant:C">C · editor over a matrix</button>
+    </div>
+    <div class="group"><span class="label">Window</span>
+      <button tabindex="-1" data-set="size:1280">1280×800</button>
+      <button tabindex="-1" data-set="size:1600">1600×1000</button>
+    </div>
+    <div class="group"><span class="label">Selected track</span>
+      <button tabindex="-1" data-set="sel:organ">Organ · note grid, chords</button>
+      <button tabindex="-1" data-set="sel:sampler">Sampler · drum track, 16 slices</button>
+      <button tabindex="-1" data-set="sel:drum">Drum · six pieces</button>
+    </div>
+    <div class="group"><span class="label">Zoom</span>
+      <button tabindex="-1" data-set="zoom:fit">Fit</button>
+      <button tabindex="-1" data-set="zoom:1">1:1</button>
+    </div>
+    <div class="variant-note"></div>
+    <div class="fit-readout"></div>
+  </div>
+  <div class="stage-wrap"><div class="stage-size"><div class="stage"></div></div></div>
+  <script type="module" src="proto.js"></script>
+</body>
+</html>
