@@ -88,6 +88,7 @@ export {
   type RackSnapshot,
   type RackState,
   type RackVoice,
+  type ScheduledStepNote,
   type StoredSample,
   velocityToAmp,
 } from './engines/rack.js'
@@ -192,6 +193,14 @@ export {
   type SchedulerOptions,
   wallClockMs,
 } from './perform/scheduler.js'
+export {
+  SEQUENCER_START_LEAD_MS,
+  SEQUENCER_TICK_MS,
+  Sequencer,
+  type SequencerNote,
+  type SequencerOptions,
+  type SequencerPlayer,
+} from './perform/sequencer.js'
 export {
   type AudioBusSet,
   BlockAllocator,

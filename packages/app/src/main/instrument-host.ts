@@ -18,6 +18,7 @@ import {
   ScopeTap,
   ScSession,
   type ScSessionEvents,
+  type Sequencer,
   type ServerStatus,
   type SessionState,
   TypedEmitter,
@@ -383,6 +384,11 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     return after
   }
 
+  /** The sequencer (#127): the transport and the pattern, the rack's. Main's side only; no surface reaches it yet. */
+  get sequencer(): Sequencer {
+    return this.#rack.sequencer
+  }
+
   /** Clear the arp's set, latched keys too, and stop it: the renderer that controls it is gone (47.6). */
   stopArp(): void {
     this.#rack.stopArp()
@@ -601,9 +607,11 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     // A panic button must never BOOT the stack as a side effect.
     const session = this.#session
     if (session?.state !== 'ready') return
-    // The arp first, sending nothing (CmdPeriod frees every node): no step may
-    // be scheduled between the CmdPeriod's /clearSched and its tree rebuild.
+    // The arp and the sequencer first, sending nothing (CmdPeriod frees every
+    // node): no step may be scheduled between the CmdPeriod's /clearSched and
+    // its tree rebuild.
     this.#rack.stopArp({ release: false })
+    this.#rack.stopSequencer({ release: false })
     await session.stopAll()
   }
 

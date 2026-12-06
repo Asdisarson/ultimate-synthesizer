@@ -67,6 +67,12 @@ export interface ArpPlayer {
   stepOff(engine: string, key: number, atMs: number): void
   /** End every step voice now — a pending one at its start — pedal or not. */
   releaseSteps(): void
+  /**
+   * Whether the first note after silence may put the internal clock's beat 0
+   * at its step (46.4). Default: always. False while the sequencer's transport
+   * plays (#127): the arp then joins the grid at its next step, as on MIDI clock.
+   */
+  mayAnchor?(): boolean
 }
 
 export interface ArpeggiatorOptions {
@@ -247,7 +253,8 @@ export class Arpeggiator {
     this.#lastStepAt = null
     this.#lastStep = null
     this.#firstAt = null
-    if (this.#clock.source === 'internal' && this.#clock.running) {
+    const mayAnchor = this.#player.mayAnchor?.() ?? true
+    if (this.#clock.source === 'internal' && this.#clock.running && mayAnchor) {
       const at = this.#clock.now() + ARP_START_LEAD_MS
       // First: the anchor's change event pumps, and must find this step.
       this.#firstAt = at

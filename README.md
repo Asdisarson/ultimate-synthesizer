@@ -589,6 +589,33 @@ window and the loss timeout are provisional until the Logic-over-IAC probe (#59)
 `scripts/midi-clock-probe.mjs` logs what a master puts on the wire against a running, built app
 (see the `run-app` skill).
 
+### The sequencer
+
+The sequencer plays a pattern on the clock: seven tracks, one per engine, each sounding through
+its engine's channel strip while live keys still play the active engine. So far it is the model
+and the runtime only (`rack.sequencer`): nothing in the window, the MCP or the iPad reaches it
+yet, and the pattern is not saved.
+
+- **A track** has its own length (1–64 steps) and its own division (the clock's 18), and loops
+  on its own, so tracks of different lengths drift against each other. Tracks have no swing.
+- **A step** holds up to eight notes, each with its velocity and its gate (in steps of its
+  track, so a note can ring over later steps and over the loop), plus a probability and a nudge
+  of up to half a step before or after its place on the grid.
+- **Steps play as written**: no transpose, scale lock, chord or arp on the way. The engine's
+  voice mode and glide apply; in mono and legato a step sounds its top note.
+- **The transport** is play and stop. Play starts every track from its first step; stop releases
+  the tracks' voices and leaves live keys sounding. Panic and All notes off stop it.
+- **One grid with the arp.** On the internal clock, whichever starts from silence, the transport
+  or the arp's first key, puts beat 0 at its first step, and the other joins that grid (the arp
+  at its next step, the pattern at the next beat). On MIDI clock the pattern starts on the next
+  beat of Logic's grid, waits while Logic is stopped, and starts from the top when Logic starts
+  or jumps back.
+
+The model is `sc-core/src/engines/perform/pattern.ts` (pure, browser-safe); the runtime is
+`sc-core/src/perform/sequencer.ts`. Each track looks ahead `LOOKAHEAD_MS` on the clock and hands
+the rack a whole step at once (`scheduleStepOn`), so a step's note-ons are one bundle and the
+notes that end together are one more.
+
 ## The window
 
 What the interface pack added ([map #206](https://github.com/Asdisarson/ultimate-synthesizer/issues/206)), by place:
@@ -883,7 +910,7 @@ with the real, built MCP server (`scripts/app-smoke-mcp.mjs`).
   scope ring takes one.
 - **Scheduled notes** (`sc-core/src/perform/scheduler.ts`, #54). Live notes go out the moment
   they come, as plain messages, and so do phrases, which a Node-timer player runs
-  (`engines/capture.ts`). Clock-driven notes, the arp's steps (and later the P3 sequencer's), go
+  (`engines/capture.ts`). Clock-driven notes, the arp's steps and the sequencer's, go
   out as NTP-timetagged OSC bundles that scsynth plays at their timetag, `LOOKAHEAD_MS` (50 ms)
   ahead: the measured 25 ms floor plus Node's jitter. The time base is wall time in ms,
   `performance.timeOrigin + performance.now()` (`wallClockMs`, which the clock's `mainClockNow`
@@ -928,7 +955,7 @@ with the real, built MCP server (`scripts/app-smoke-mcp.mjs`).
   base, so nothing is converted. The renderer only follows MIDI clock and sends main the fit
   (see Playing). Main sends the window a `clock` event at each beat and on any change; it stays
   off the MCP broadcast, and the MCP reads the clock with `synth_clock`. `Clock` and `Scheduler`
-  are the seam the P3 sequencer will step on too.
+  are the seam the sequencer steps on too (`perform/sequencer.ts`).
 - **Engine SynthDefs** are a generated NamedControl preamble (one control per catalog
   param) plus a hand-written body; the session installs them in one eval after
   `/usyn/ready`, then `/sync`s from Node before it reports ready. Failures are listed by
@@ -1292,7 +1319,8 @@ and a PR to `main` end it, and the Logic-over-IAC probe
 ([#59](https://github.com/Asdisarson/ultimate-synthesizer/issues/59)) tunes the MIDI clock
 follower.
 
-Next: **P3** step sequencer/groovebox, on the same `Clock` and `Scheduler` the arp steps on → **P4** modular patch editor
+Next: **P3** step sequencer, on the same `Clock` and `Scheduler` the arp steps on (its pattern
+model and runtime are in, map #120 builds the rest) → **P4** modular patch editor
 → **P5** live-code pane (CodeMirror; the Code drawer's editor is a plain text area today),
 plus workstation views (server dashboard, node tree, buffer manager) along the way. A live
 spectrum/scope landed in #38. It shows only when the window leaves room beside the panel

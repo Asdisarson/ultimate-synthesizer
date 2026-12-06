@@ -58,6 +58,7 @@ class FakePlayer implements ArpPlayer {
   failOffNext: Error | null = null
   failModeNext: Error | null = null
   failReleaseNext: Error | null = null
+  mayAnchor?: () => boolean
 
   engine(): string {
     return this.active
@@ -158,6 +159,17 @@ describe('Arpeggiator: stepping on the clock (46.4, 46.6)', () => {
       { op: 'on', engine: 'subtractive', key: 1, note: 60, velocity: 100, at: T0 },
     ])
     expect(clock.beatAt(T0)).toBe(0)
+  })
+
+  it('joins the grid at its next step when it may not move it: the transport is playing (#127)', () => {
+    const { arp, player, clock, time } = setup()
+    player.mayAnchor = () => false
+    time.advanceTo(START + 130)
+    arp.keyDown('kbd', 60, v(60))
+    time.advanceTo(START + 3 * STEP)
+    // Beat 0 stayed at START: the first step is the grid's next 1/16.
+    expect(clock.beatAt(START)).toBeCloseTo(0, 9)
+    expect(times(player)).toEqual([START + 2 * STEP, START + 3 * STEP])
   })
 
   it('schedules only the steps inside the lookahead: one or two in flight, never more', () => {

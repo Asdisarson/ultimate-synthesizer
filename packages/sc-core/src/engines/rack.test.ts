@@ -4,6 +4,7 @@ import type { OscMessage } from '../osc/types.js'
 import { ARP_START_LEAD_MS } from '../perform/arp.js'
 import { type ClockTimers, PerformanceClock } from '../perform/clock.js'
 import { MAX_SCHEDULED_BUNDLES } from '../perform/scheduler.js'
+import { SEQUENCER_START_LEAD_MS } from '../perform/sequencer.js'
 import { BufnumAllocator, engineBusFor, MonotonicAllocator } from '../server/allocators.js'
 import {
   createSessionBuses,
@@ -27,6 +28,14 @@ import { DEFAULT_RETURNS } from './mix/returns.js'
 import { DEFAULT_STRIP, defaultStrips, stripControls } from './mix/strip.js'
 import { DEFAULT_VELOCITY_CURVE } from './mix/velocity-curve.js'
 import { DEFAULT_ARP_SETTINGS } from './perform/arp.js'
+import {
+  EMPTY_STEP,
+  emptyPattern,
+  type Pattern,
+  type Step,
+  type StepNote,
+  type Track,
+} from './perform/pattern.js'
 import {
   ARP_SOURCE,
   EngineRack,
@@ -3330,5 +3339,375 @@ describe('EngineRack: multitimbral play (#126)', () => {
       // A track on the active engine shares the engine with the hands, wheels and all (74.15).
       { bend: 0.5, mod: 0.75 },
     ])
+  })
+})
+
+describe('EngineRack: the sequencer (#127)', () => {
+  const START = 1_700_000_000_000
+  const LEAD = SEQUENCER_START_LEAD_MS
+  /** 120 BPM, 1/16. */
+  const STEP = 125
+  const T = START + 0.5
+
+  /** The clock's, the arp's and the sequencer's time, driven by hand. */
+  function handTime() {
+    let now = START
+    let id = 0
+    const timers = new Map<number, { at: number; fn: () => void }>()
+    const api: ClockTimers = {
+      setTimeout: (fn, ms) => {
+        timers.set(++id, { at: now + Math.max(0, ms), fn })
+        return id
+      },
+      clearTimeout: (handle) => {
+        timers.delete(handle as number)
+      },
+    }
+    return {
+      now: () => now,
+      timers: api,
+      advanceTo(to: number) {
+        for (;;) {
+          const due = [...timers.entries()]
+            .filter(([, timer]) => timer.at <= to)
+            .sort((a, b) => a[1].at - b[1].at)[0]
+          if (!due) break
+          timers.delete(due[0])
+          now = Math.max(now, due[1].at)
+          due[1].fn()
+        }
+        now = to
+      },
+    }
+  }
+
+  function seqRack() {
+    const time = handTime()
+    const clock = new PerformanceClock({ now: time.now, timers: time.timers })
+    const { rack, port } = playing({
+      clock,
+      arp: { timers: time.timers },
+      sequencer: { timers: time.timers },
+    })
+    return { rack, port, time, clock }
+  }
+
+  const n = (note: number, velocity = 100, gate = 0.5): StepNote => ({ note, velocity, gate })
+  const chordStep = (...notes: number[]): Step => ({
+    ...EMPTY_STEP,
+    notes: notes.map((note) => n(note)),
+  })
+  const pattern = (tracks: Partial<Record<EngineId, Track>>): Pattern => ({
+    tracks: { ...emptyPattern().tracks, ...tracks },
+  })
+  const track = (steps: readonly Step[], patch: Partial<Track> = {}): Track => ({
+    length: steps.length,
+    division: '1/16',
+    steps,
+    ...patch,
+  })
+  const argOf = (message: OscMessage | undefined, name: string) => {
+    const args = message?.args ?? []
+    return args[args.indexOf(name) + 1]
+  }
+  const noteOf = (message: OscMessage) =>
+    Math.round(69 + 12 * Math.log2((argOf(message, 'freq') as number) / 440))
+  const spawnsIn = (bundle: { messages: readonly OscMessage[] } | undefined) =>
+    (bundle?.messages ?? []).filter((m) => m.address === '/s_new')
+
+  describe('a whole step at once (#124)', () => {
+    it('scheduleStepOn starts every note of the step in one bundle, each with its own velocity', () => {
+      const { rack, port } = playing()
+      rack.scheduleStepOn(
+        'fm',
+        Array.from({ length: 8 }, (_, i) => ({ key: 100 + i, note: 60 + i, velocity: 50 + i })),
+        trackSource('fm'),
+        T,
+      )
+      expect(port.sent).toEqual([])
+      expect(port.bundles).toHaveLength(1)
+      expect(port.bundles[0]?.timetag).toBe(ntpTimetag(T))
+      const spawns = spawnsIn(port.bundles[0])
+      expect(spawns.map(noteOf)).toEqual([60, 61, 62, 63, 64, 65, 66, 67])
+      expect(spawns.map((m) => argOf(m, 'amp'))).toEqual(
+        Array.from({ length: 8 }, (_, i) => velocityToAmp(50 + i)),
+      )
+      expect(rack.snapshot().voices.map((v) => [v.engine, v.source, v.state])).toEqual(
+        Array.from({ length: 8 }, () => ['fm', trackSource('fm'), 'pending']),
+      )
+    })
+
+    it('scheduleStepOff ends the notes it names in one bundle, by their keys', () => {
+      const { rack, port } = playing()
+      const source = trackSource('fm')
+      rack.scheduleStepOn(
+        'fm',
+        [
+          { key: 1, note: 60, velocity: 100 },
+          { key: 2, note: 64, velocity: 100 },
+          { key: 3, note: 67, velocity: 100 },
+        ],
+        source,
+        T,
+      )
+      rack.scheduleStepOff('fm', [1, 3], source, T + 40)
+      expect(port.bundles).toHaveLength(2)
+      expect(port.bundles[1]).toEqual({
+        timetag: ntpTimetag(T + 40),
+        messages: [nSetMessage(1000, RELEASE), nSetMessage(1002, RELEASE)],
+      })
+      expect(port.sent).toEqual([])
+    })
+
+    it('a key of its own keeps two steps’ voices of one pitch apart', () => {
+      const { rack, port } = playing()
+      const source = trackSource('fm')
+      rack.scheduleStepOn('fm', [{ key: 1, note: 60, velocity: 100 }], source, T)
+      rack.scheduleStepOn('fm', [{ key: 2, note: 60, velocity: 100 }], source, T + 20)
+      // The second step did not retrigger the first: no release rode along.
+      expect(port.bundles[1]?.messages.map((m) => m.address)).toEqual(['/s_new'])
+      rack.scheduleStepOff('fm', [1], source, T + 40)
+      expect(port.bundles[2]?.messages).toEqual([nSetMessage(1000, RELEASE)])
+    })
+
+    it('in mono a step sounds its top note alone', () => {
+      const { rack, port } = playing()
+      rack.setVoiceModeSettings({ voiceMode: 'mono' }, 'fm')
+      rack.scheduleStepOn(
+        'fm',
+        [
+          { key: 1, note: 60, velocity: 100 },
+          { key: 2, note: 72, velocity: 90 },
+          { key: 3, note: 64, velocity: 100 },
+        ],
+        trackSource('fm'),
+        T,
+      )
+      expect(spawnsIn(port.bundles[0]).map(noteOf)).toEqual([72])
+      expect(port.bundles).toHaveLength(1)
+    })
+
+    it('checks the whole step before anything moves', () => {
+      const { rack, port } = playing()
+      const bad = [
+        { key: 1, note: 60, velocity: 100 },
+        { key: 2, note: 128, velocity: 100 },
+      ]
+      expect(() => rack.scheduleStepOn('fm', bad, trackSource('fm'), T)).toThrow(RangeError)
+      expect(() =>
+        rack.scheduleStepOn('fm', [bad[0] as (typeof bad)[0]], trackSource('subtractive'), T),
+      ).toThrow(/another track/)
+      expect(() => rack.scheduleStepOn('fm', [], trackSource('fm'), Number.NaN)).toThrow(RangeError)
+      expect(() => rack.scheduleStepOff('fm', [1], trackSource('subtractive'), T)).toThrow(
+        /another track/,
+      )
+      expect(port.bundles).toEqual([])
+      expect(rack.snapshot().voices).toEqual([])
+    })
+
+    it('an empty step sends nothing', () => {
+      const { rack, port } = playing()
+      rack.scheduleStepOn('fm', [], trackSource('fm'), T)
+      rack.scheduleStepOff('fm', [], trackSource('fm'), T)
+      expect(port.bundles).toEqual([])
+    })
+  })
+
+  describe('the transport', () => {
+    it('plays a pattern’s tracks on their own engines, as their own sources, a bundle per step', () => {
+      const { rack, port, time } = seqRack()
+      rack.sequencer.setPattern(
+        pattern({
+          fm: track([chordStep(60, 64, 67), chordStep(62)]),
+          physical: track([chordStep(36)], { division: '1/8' }),
+        }),
+      )
+      expect(rack.activeEngine).toBe('subtractive')
+      rack.sequencer.play()
+      time.advanceTo(START + LEAD)
+      // One bundle per track step at the start, none for the tracks with no notes.
+      expect(port.bundles).toHaveLength(2)
+      expect(port.bundles.map((b) => b.timetag)).toEqual([
+        ntpTimetag(START + LEAD),
+        ntpTimetag(START + LEAD),
+      ])
+      expect(spawnsIn(port.bundles[0]).map(noteOf)).toEqual([60, 64, 67])
+      expect(spawnsIn(port.bundles[1]).map(noteOf)).toEqual([36])
+      expect(rack.snapshot().voices.map((v) => [v.engine, v.source])).toEqual([
+        ['fm', trackSource('fm')],
+        ['fm', trackSource('fm')],
+        ['fm', trackSource('fm')],
+        ['physical', trackSource('physical')],
+      ])
+    })
+
+    it('ends a step’s notes that share a gate in one bundle', () => {
+      const { rack, port, time } = seqRack()
+      rack.sequencer.setPattern(pattern({ fm: track([chordStep(60, 64, 67)], { length: 16 }) }))
+      rack.sequencer.play()
+      time.advanceTo(START + LEAD + STEP)
+      expect(port.bundles).toHaveLength(2)
+      expect(port.bundles[1]).toEqual({
+        timetag: ntpTimetag(START + LEAD + STEP / 2),
+        messages: [1000, 1001, 1002].map((id) => nSetMessage(id, RELEASE)),
+      })
+    })
+
+    it('plays steps as written: transpose, scale lock, chord and the arp never see them (74.7)', () => {
+      const { rack, port, time } = seqRack()
+      rack.setTranspose(7)
+      rack.setScaleChordSettings(
+        { scale: { root: 0, name: 'major' }, chord: { shape: 'triad' } },
+        'fm',
+      )
+      rack.setArpSettings({ on: true }, 'fm')
+      rack.sequencer.setPattern(pattern({ fm: track([chordStep(61)], { length: 16 }) }))
+      rack.sequencer.play()
+      time.advanceTo(START + LEAD)
+      expect(port.bundles.flatMap(spawnsIn).map(noteOf)).toEqual([61])
+    })
+
+    it('skips the steps of an engine that can’t play, and plays the rest', () => {
+      const { rack, port, time } = seqRack()
+      // A FakePort has no sample: the sampler is unplayable.
+      rack.sequencer.setPattern(
+        pattern({ sampler: track([chordStep(60)]), fm: track([chordStep(62)]) }),
+      )
+      rack.sequencer.play()
+      time.advanceTo(START + LEAD)
+      expect(port.bundles.flatMap(spawnsIn).map(noteOf)).toEqual([62])
+    })
+
+    it('stop releases the tracks’ voices — one still pending at its start — and sends nothing more', () => {
+      const { rack, port, time } = seqRack()
+      rack.sequencer.setPattern(pattern({ fm: track([chordStep(60)]) }))
+      rack.sequencer.play()
+      rack.sequencer.stop()
+      expect(port.bundles).toHaveLength(2)
+      expect(port.bundles[1]).toEqual({
+        timetag: ntpTimetag(START + LEAD),
+        messages: [nSetMessage(1000, RELEASE)],
+      })
+      time.advanceTo(START + LEAD + 10 * STEP)
+      expect(port.bundles).toHaveLength(2)
+      expect(port.sent).toEqual([])
+    })
+
+    it('All notes off stops the transport, as it stops the arp', () => {
+      const { rack, port, time } = seqRack()
+      rack.sequencer.setPattern(pattern({ fm: track([chordStep(60)]) }))
+      rack.sequencer.play()
+      time.advanceTo(START + LEAD + STEP)
+      rack.allNotesOff()
+      expect(rack.sequencer.playing).toBe(false)
+      const bundles = port.bundles.length
+      time.advanceTo(START + LEAD + 10 * STEP)
+      expect(port.bundles).toHaveLength(bundles)
+      expect(rack.snapshot().voices.every((voice) => voice.state === 'released')).toBe(true)
+    })
+
+    it('stop leaves a live key on the same engine sounding', () => {
+      const { rack, port, time } = seqRack()
+      rack.sequencer.setPattern(pattern({ subtractive: track([chordStep(60)]) }))
+      rack.noteOn(48, 100, 'kbd')
+      rack.sequencer.play()
+      time.advanceTo(START + LEAD)
+      rack.sequencer.stop()
+      expect(rack.snapshot().voices.filter((v) => v.state === 'held')).toMatchObject([
+        { source: 'kbd', note: 48 },
+      ])
+      expect(port.sets()).toEqual([])
+    })
+  })
+
+  describe('before a CmdPeriod', () => {
+    it('a CmdPeriod stops the transport at once, sending nothing more', () => {
+      const { rack, port, time } = seqRack()
+      rack.sequencer.setPattern(pattern({ fm: track([chordStep(60)]) }))
+      rack.sequencer.play()
+      time.advanceTo(START + LEAD + STEP)
+      const bundles = port.bundles.length
+      port.emit('cmdPeriod', 1)
+      port.master()
+      expect(rack.sequencer.playing).toBe(false)
+      time.advanceTo(START + LEAD + 10 * STEP)
+      expect(port.bundles).toHaveLength(bundles)
+      expect(port.sets()).toEqual([])
+    })
+
+    it('the steps it had queued are dropped with the tree: no voice is left behind', () => {
+      const { rack, port, time } = seqRack()
+      rack.sequencer.setPattern(pattern({ fm: track([chordStep(60, 64)]) }))
+      rack.sequencer.play()
+      expect(rack.snapshot().voices).toHaveLength(2)
+      port.emit('cmdPeriod', 1)
+      port.master()
+      time.advanceTo(START + LEAD + 10 * STEP)
+      expect(rack.snapshot().voices).toEqual([])
+    })
+
+    it('stopSequencer without release stops it and sends nothing: the host’s Panic', () => {
+      const { rack, port, time } = seqRack()
+      rack.sequencer.setPattern(pattern({ fm: track([chordStep(60)]) }))
+      rack.sequencer.play()
+      time.advanceTo(START + LEAD)
+      const bundles = port.bundles.length
+      rack.stopSequencer({ release: false })
+      time.advanceTo(START + LEAD + 10 * STEP)
+      expect(rack.sequencer.playing).toBe(false)
+      expect(port.bundles).toHaveLength(bundles)
+      expect(port.sets()).toEqual([])
+    })
+
+    it('detaching stops the transport', () => {
+      const { rack, time, port } = seqRack()
+      rack.sequencer.setPattern(pattern({ fm: track([chordStep(60)]) }))
+      rack.sequencer.play()
+      time.advanceTo(START + LEAD)
+      rack.detach()
+      const bundles = port.bundles.length
+      time.advanceTo(START + LEAD + 10 * STEP)
+      expect(rack.sequencer.playing).toBe(false)
+      expect(port.bundles).toHaveLength(bundles)
+    })
+  })
+
+  describe('one grid with the arp', () => {
+    it('the arp’s first note joins the grid while the transport plays: it never moves beat 0', () => {
+      const { rack, port, time, clock } = seqRack()
+      rack.sequencer.setPattern(pattern({ fm: track([chordStep(72)], { division: '1/4' }) }))
+      rack.sequencer.play()
+      time.advanceTo(START + LEAD + 130)
+      rack.setArpSettings({ on: true })
+      rack.noteOn(60, 100, 'kbd')
+      time.advanceTo(START + LEAD + 500)
+      expect(clock.beatAt(START + LEAD)).toBeCloseTo(0, 9)
+      const subtractive = port.bundles.filter((b) =>
+        spawnsIn(b).some((m) => m.args[0] === 'usyn-subtractive'),
+      )
+      // The arp's first step is the next 1/16 of the pattern's grid, not "now".
+      expect(subtractive[0]?.timetag).toBe(ntpTimetag(START + LEAD + 2 * STEP))
+      // And the track went on, on its beat.
+      const fm = port.bundles.filter((b) =>
+        spawnsIn(b).some((m) => m.args[0] !== 'usyn-subtractive'),
+      )
+      expect(fm.map((b) => b.timetag)).toEqual([
+        ntpTimetag(START + LEAD),
+        ntpTimetag(START + LEAD + 500),
+      ])
+    })
+
+    it('play joins the arp’s grid at the next beat while the arp holds keys', () => {
+      const { rack, port, time, clock } = seqRack()
+      rack.setArpSettings({ on: true })
+      rack.noteOn(60, 100, 'kbd')
+      time.advanceTo(START + LEAD + 130)
+      rack.sequencer.setPattern(pattern({ fm: track([chordStep(72)], { division: '1/4' }) }))
+      rack.sequencer.play()
+      time.advanceTo(START + LEAD + 500)
+      expect(clock.beatAt(START + LEAD)).toBeCloseTo(0, 9)
+      const fm = port.bundles.filter((b) => spawnsIn(b).some((m) => noteOf(m) === 72))
+      expect(fm.map((b) => b.timetag)).toEqual([ntpTimetag(START + LEAD + 500)])
+    })
   })
 })

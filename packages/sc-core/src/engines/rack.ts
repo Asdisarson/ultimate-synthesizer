@@ -4,6 +4,7 @@ import type { OscMessage } from '../osc/types.js'
 import { Arpeggiator } from '../perform/arp.js'
 import { type Clock, type ClockTimers, PerformanceClock } from '../perform/clock.js'
 import { Scheduler } from '../perform/scheduler.js'
+import { Sequencer } from '../perform/sequencer.js'
 import { type PerformState, performParamsSchema } from '../protocol/control.js'
 import { type AudioBusSet, BufnumAllocator } from '../server/allocators.js'
 import {
@@ -358,6 +359,16 @@ export interface EngineRackOptions {
   readonly arp?: { readonly timers?: ClockTimers; readonly random?: () => number }
   /** Draws the seed of a roll that names none (#142; tests). Default `Math.random`. */
   readonly random?: () => number
+  /** The sequencer's timers and its probability draws (tests). */
+  readonly sequencer?: { readonly timers?: ClockTimers; readonly random?: () => number }
+}
+
+/** One note of a step handed to `scheduleStepOn`. */
+export interface ScheduledStepNote {
+  /** What `scheduleStepOff` names it by: unique among the source's sounding notes. */
+  readonly key: number
+  readonly note: number
+  readonly velocity: number
 }
 
 /** Everything the rack holds except its voices — what a UI mirrors. */
@@ -550,8 +561,9 @@ function gridMoved(last: ClockState, state: ClockState, nowMs: number): boolean 
  * active engine. A key-up, `releaseSource`, `allNotesOff`, a CmdPeriod and a
  * generation's end reach it like any voice; `stopArp` clears a latched set.
  *
- * Scheduled notes (#54): `scheduleNoteOn`/`scheduleNoteOff` (the arp's, and
- * later the sequencer's) go out as NTP-timetagged bundles that scsynth plays
+ * Scheduled notes (#54): `scheduleNoteOn`/`scheduleNoteOff` (the arp's) and
+ * `scheduleStepOn`/`scheduleStepOff` (the sequencer's, a whole step a bundle)
+ * go out as NTP-timetagged bundles that scsynth plays
  * at their time (perform/scheduler.ts); live notes keep the immediate path. A
  * scheduled voice is `pending` until its `/n_go`, and anything sent to it
  * before then is scheduled at or after its start (voice-manager.ts). CmdPeriod
@@ -565,6 +577,13 @@ function gridMoved(last: ClockState, state: ClockState, nowMs: number): boolean 
  * engine as two sources (74.15), so neither's note-off reaches the other, and
  * no pedal holds a step. The wheels are the active engine's: a voice on any
  * other engine starts with bend and mod at rest.
+ *
+ * The sequencer (#127): `sequencer` is the transport and the pattern
+ * (perform/sequencer.ts). Its steps play as written, past the pipeline, each
+ * track on its own engine as its own source. A CmdPeriod, a detach and a
+ * generation's end stop it, sending nothing, and so does `allNotesOff`; `stopSequencer` is for the
+ * owner's Panic. The arp and the sequencer share one grid: whichever starts
+ * from silence puts beat 0 there, and the other joins it.
  *
  * Voices end only by `/n_end` (Panic/CmdPeriod included). Releases go out the
  * moment they happen, however soon after the spawn: a note-off in the same
@@ -624,6 +643,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   #unsubscribeClock: () => void = () => {}
   /** The one arp, over every source's keys, stepping the active engine (47.5, 47.6). */
   readonly #arp: Arpeggiator
+  /** The sequencer (#127): the transport and the pattern's seven tracks, each stepping its own engine. */
+  readonly #sequencer: Sequencer
 
   readonly #store: EngineStore
   readonly #router: VoiceRouter
@@ -805,6 +826,21 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         releaseSteps: () => {
           this.#apply(this.#router.releaseSource(ARP_SOURCE))
         },
+        // One grid: while the transport plays, beat 0 is the pattern's.
+        mayAnchor: () => !this.#sequencer.playing,
+      },
+    })
+    this.#sequencer = new Sequencer({
+      clock: this.#clock,
+      ...opts.sequencer,
+      // And while the arp is on the grid, the pattern joins it.
+      mayAnchor: () => !this.#arp.holding,
+      player: {
+        stepOn: (engine, notes, atMs) => this.#stepOn(engine, notes, trackSource(engine), atMs),
+        stepOff: (engine, keys, atMs) => this.#stepOff(engine, keys, trackSource(engine), atMs),
+        releaseTracks: () => {
+          this.#apply(ENGINE_IDS.flatMap((id) => this.#router.releaseSource(trackSource(id))))
+        },
       },
     })
     // A clock whose settings are ours to keep (the rack's own, or the app
@@ -860,8 +896,9 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     port.off('cmdPeriod', this.#onCmdPeriod)
     // Before #endGeneration: #readyPort() needs the generation still live.
     const running = this.#readyPort()
-    // Its step voices are released with the rest, just below.
+    // Their step voices are released with the rest, just below.
     this.#arp.clear({ release: false })
+    this.#sequencer.stop({ release: false })
     if (running) this.#apply(this.#router.releaseAll())
     // The tree keeps running: our inserts fade out of it (the voices' tails still sound).
     if (running) {
@@ -886,6 +923,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#unsubscribeTempo?.()
     this.#unsubscribeBeat?.()
     this.#arp.dispose()
+    this.#sequencer.dispose()
     this.#ownClock?.dispose()
     this.#stateEvents.dispose()
     this.#voiceEvents.dispose()
@@ -1462,6 +1500,23 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
    */
   stopArp(opts: { readonly release?: boolean } = {}): void {
     this.#arp.clear(opts)
+  }
+
+  /**
+   * The sequencer (#127): its transport (`play`, `stop`) and its pattern. Its
+   * steps sound through `scheduleStepOn`, each track as its own source.
+   */
+  get sequencer(): Sequencer {
+    return this.#sequencer
+  }
+
+  /**
+   * Stop the transport. Its tracks' voices are released, unless `release` is
+   * false (a Panic about to free every node): as `stopArp`, and called with it
+   * before any CmdPeriod the owner sends.
+   */
+  stopSequencer(opts: { readonly release?: boolean } = {}): void {
+    this.#sequencer.stop(opts)
   }
 
   /** The global transpose, in semitones. */
@@ -2325,6 +2380,60 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   }
 
   /**
+   * Start a whole step on `engine` at `atMs` (#127; times as `scheduleNoteOn`):
+   * every note's `/s_new` goes out now in one bundle scsynth plays then, where
+   * a `scheduleNoteOn` per note is a bundle each (#124). Each note is a key of
+   * its own, which `scheduleStepOff` ends it by, so two steps' voices of one
+   * pitch stay apart. Notes play as written, each with its velocity; in mono
+   * and legato the step sounds its top note alone. The step is checked whole
+   * before anything moves.
+   */
+  scheduleStepOn(
+    engine: EngineId,
+    notes: readonly ScheduledStepNote[],
+    source: string,
+    atMs: number,
+  ): void {
+    getEngine(engine)
+    assertTime(atMs)
+    assertSourcePlays(source, engine)
+    for (const { note, velocity } of notes) assertNote(note, velocity)
+    this.#stepOn(engine, notes, source, atMs)
+  }
+
+  /** Release `source`'s step notes `keys` in `engine` at `atMs`, in one bundle. */
+  scheduleStepOff(engine: EngineId, keys: readonly number[], source: string, atMs: number): void {
+    getEngine(engine)
+    assertTime(atMs)
+    assertSourcePlays(source, engine)
+    this.#stepOff(engine, keys, source, atMs)
+  }
+
+  #stepOn(
+    engine: EngineId,
+    notes: readonly ScheduledStepNote[],
+    source: string,
+    atMs: number,
+  ): void {
+    if (notes.length === 0 || !this.#readyPort() || this.#unavailableReason(engine)) return
+    // One voice (mono, legato): the top note, once, not eight steals at one time.
+    const sounding =
+      this.#router.voiceMode(engine) === 'poly'
+        ? notes
+        : [notes.reduce((top, note) => (note.note > top.note ? note : top))]
+    // Every note's intents, then one send: the same time is one bundle (#send).
+    this.#apply(
+      sounding.flatMap(({ key, note, velocity }) =>
+        this.#router.chordOn(engine, source, key, [note], velocity, atMs),
+      ),
+    )
+  }
+
+  #stepOff(engine: EngineId, keys: readonly number[], source: string, atMs: number): void {
+    this.#apply(keys.flatMap((key) => this.#router.noteOff(source, key, engine, atMs)))
+  }
+
+  /**
    * Release `source`'s note in whichever engine holds it (held notes outlive a
    * switch), and take its key out of the arp's set — pedal or not (47.4).
    */
@@ -2346,8 +2455,10 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
    * pedal: a source gone with its pedal down would sustain every later note.
    */
   allNotesOff(): void {
-    // The latched set too, and the arp stops (47.4).
+    // The latched set too, and the arp stops (47.4); so does the transport (#127).
     this.#arp.clear()
+    // Its tracks' voices are released with the rest, just below.
+    this.#sequencer.stop({ release: false })
     const pedalDown = this.#router.sustained
     this.#router.liftPedals()
     this.#apply(this.#router.releaseAll())
@@ -2660,9 +2771,11 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     for (const nodes of this.#treeNodes) nodes.treeGone()
     // Live voice sends wait for the rebuilt tree (#heldBack); a second CmdPeriod keeps the queue.
     this.#heldBack ??= []
-    // Panic stops the arp (47.4), sending nothing: CmdPeriod frees every node.
+    // Panic stops the arp (47.4) and the sequencer (#127), sending nothing: CmdPeriod frees every node.
     const arpHeld = this.#arp.holding
     this.#arp.clear({ release: false })
+    const wasPlaying = this.#sequencer.playing
+    this.#sequencer.stop({ release: false })
     this.#router.cmdPeriod()
     // Every effect node so far has an id below this one: after the rebuild, one still alive is
     // a stray (#freeStrays). Taken last: an allocator with no id left must not keep the arp running.
@@ -2674,6 +2787,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       }
     }
     if (arpHeld) console.error('[usyn] CmdPeriod: cleared the arp')
+    if (wasPlaying) console.error('[usyn] CmdPeriod: stopped the sequencer')
   }
 
   /**
@@ -2845,6 +2959,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
 
   #endGeneration(): void {
     this.#arp.clear({ release: false })
+    this.#sequencer.stop({ release: false })
     const wasLive = this.#live
     this.#live = false
     this.#generation += 1

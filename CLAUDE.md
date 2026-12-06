@@ -25,6 +25,11 @@ Where things are:
   (`ClockSettings`, `ScaleChordSettings`, `VoiceModeSettings`, `ArpSettings`), composed into
   `PerformanceBlock` for the preset. The strip is `components/PerformStrip.tsx`; MIDI clock in is
   `input/midi-clock.ts`. Terms: `GLOSSARY.md`.
+- The sequencer (#120, GLOSSARY, The sequencer): the pure pattern model in
+  `sc-core/src/engines/perform/pattern.ts` (seven tracks, each with its own length and division;
+  a step's notes, probability and nudge), the Node runtime in `sc-core/src/perform/sequencer.ts`
+  (the transport, each track stepping on the clock inside the lookahead), reached as
+  `rack.sequencer`. No WS, MCP or window surface yet.
 - Musical typing and Web MIDI: `packages/app/src/renderer/src/input/` (README, Playing). The key
   map and the three typing layouts are `qwerty.ts`, the listeners (Tab's pedal, the bend, mod
   and velocity keys, the pads, Hold) `use-musical-typing.ts`, the strip's mouse keys
@@ -316,10 +321,18 @@ Where things are:
 - **Every engine def writes its bus with `OffsetOut.ar`** (sample-exact scheduled onsets;
   `synthdefs.test.ts`) and compiles under `MAX_SYNTHDEF_BYTES` (16 383; `npm run smoke` checks
   each def's size).
-- **Stop the arp before any CmdPeriod you send** (`instrument-host.ts`, Panic): no step may land
-  between the `/clearSched` and the tree rebuild. A CmdPeriod from eval'd code reaches the rack
-  as sclang's `/usyn/cmdperiod`, sent before its `/clearSched`; the rack stops the arp and marks
-  the voices whose queued `/s_new` it drops (`VoiceManager.cmdPeriod`, `dropUnstarted`).
+- **Stop the arp and the sequencer before any CmdPeriod you send** (`instrument-host.ts`, Panic:
+  `stopArp`, `stopSequencer`, both without release): no step may land between the `/clearSched`
+  and the tree rebuild. A CmdPeriod from eval'd code reaches the rack as sclang's
+  `/usyn/cmdperiod`, sent before its `/clearSched`; the rack stops both and marks the voices
+  whose queued `/s_new` it drops (`VoiceManager.cmdPeriod`, `dropUnstarted`).
+- **A track's step goes to the rack whole** (`scheduleStepOn` / `scheduleStepOff`, #127): one
+  bundle for a step's note-ons and one for the notes that end together, never a
+  `scheduleNoteOn` per note (#124: a bundle each, 16 datagrams for an eight-note step). Each
+  step note is a key of its own, and steps play as written, past the pipeline (74.7).
+- **The arp and the sequencer share one grid** (`mayAnchor`, `rack.ts`): whichever starts from
+  silence puts the internal clock's beat 0 at its first step; the other joins at its next step
+  or beat. Nothing else calls `Clock.anchor`.
 - **`arp` is the arp's own source** (`ARP_SOURCE`): its step voices belong to it, so a key-up
   never cuts a step. No input may send notes as `arp`. **`mouse` is the strip keys' own source**
   (#167, `MOUSE_SOURCE`): it has no pedal of its own, Hold never keeps it, and its releases end

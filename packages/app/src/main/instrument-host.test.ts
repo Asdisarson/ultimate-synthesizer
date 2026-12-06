@@ -36,9 +36,12 @@ import {
   DEFAULT_PERFORMANCE,
   defaultMixState,
   defaultParams,
+  EMPTY_STEP,
   ENGINE_IDS,
+  emptyPattern,
   getEngine,
   presetParams,
+  withStep,
 } from '@usyn/sc-core/engines'
 import { appStateSchema } from '@usyn/sc-core/protocol'
 import { describe, expect, it, vi } from 'vitest'
@@ -1579,6 +1582,38 @@ describe('InstrumentHost clock (#55)', () => {
     time.advanceTo(101_000)
     expect(boot.session.sendBundle).toHaveBeenCalledOnce()
     // The only /n_sets are the strips' state and the returns', sent to every new tree (#88, #91).
+    expect(voiceSets(boot.session)).toEqual([])
+    await host.dispose()
+  })
+
+  it('Panic stops the sequencer before it sends the CmdPeriod: no step is scheduled into the /clearSched (#127)', async () => {
+    const time = handClock()
+    const boot = controlledBoot()
+    const host = new InstrumentHost({ createSession: boot.createSession, clock: time.clock })
+    const booted = host.boot()
+    await boot.attached
+    boot.succeed()
+    await booted
+    const pattern = emptyPattern()
+    host.sequencer.setPattern({
+      tracks: {
+        ...pattern.tracks,
+        fm: withStep(pattern.tracks.fm, 0, {
+          ...EMPTY_STEP,
+          notes: [{ note: 60, velocity: 100, gate: 0.5 }],
+        }),
+      },
+    })
+    host.sequencer.play()
+    expect(boot.session.sendBundle).toHaveBeenCalledOnce()
+    let playingAtPanic: boolean | null = null
+    boot.session.stopAll.mockImplementation(async () => {
+      playingAtPanic = host.sequencer.playing
+    })
+    await host.stopAll()
+    expect(playingAtPanic).toBe(false)
+    // Stopped, sending nothing: CmdPeriod frees every node.
+    expect(boot.session.sendBundle).toHaveBeenCalledOnce()
     expect(voiceSets(boot.session)).toEqual([])
     await host.dispose()
   })
