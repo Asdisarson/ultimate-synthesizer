@@ -103,6 +103,8 @@ const ENGINE_OP_ROLES = {
   loadSample: 'refused',
   // A roll changes the engine's params and nothing else (#142); the locks it rolls under are the Mac's.
   randomize: 'surface',
+  // Cutting the Sampler's slices is the Mac's (#132): the surface shows them and never moves one.
+  slices: 'mac',
   // Per action: PRESET_ACTION_ROLES.
   presets: 'surface',
 } as const satisfies Record<EngineCommand['op'], SurfaceRole>

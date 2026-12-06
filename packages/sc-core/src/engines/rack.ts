@@ -1,8 +1,10 @@
 import { basename } from 'node:path'
+import { sliceDecodeFile, sliceOnsetPoints } from '../audio/onsets.js'
 import type { OscMessage } from '../osc/types.js'
 import { Arpeggiator } from '../perform/arp.js'
 import { type Clock, type ClockTimers, PerformanceClock } from '../perform/clock.js'
 import { Scheduler } from '../perform/scheduler.js'
+import { Sequencer } from '../perform/sequencer.js'
 import { type PerformState, performParamsSchema } from '../protocol/control.js'
 import { type AudioBusSet, BufnumAllocator } from '../server/allocators.js'
 import {
@@ -168,8 +170,20 @@ import { ROLL_SEED_MAX, type RollMode, rollParams } from './randomize.js'
 import { ReturnNodes } from './returns.js'
 import { type LoadedSample, SampleBank, type SampleBankOptions } from './sample-bank.js'
 import { DEFAULT_SAMPLE_PATH } from './samples.js'
+import {
+  SLICE_CONTROLS,
+  SLICE_ENGINE,
+  SLICE_NONE,
+  type SliceBlock,
+  sliceEqualPoints,
+  sliceIsKit,
+  sliceOfNote,
+  slicePoints,
+  sliceSame,
+} from './slices.js'
 import { EngineStore } from './store.js'
 import { engineSynthDefs, type SynthDefFailure } from './synthdefs.js'
+import { isTrackSource, trackSource } from './track-source.js'
 import {
   type NodeIdSource,
   type VoiceInfo,
@@ -345,6 +359,16 @@ export interface EngineRackOptions {
   readonly arp?: { readonly timers?: ClockTimers; readonly random?: () => number }
   /** Draws the seed of a roll that names none (#142; tests). Default `Math.random`. */
   readonly random?: () => number
+  /** The sequencer's timers and its probability draws (tests). */
+  readonly sequencer?: { readonly timers?: ClockTimers; readonly random?: () => number }
+}
+
+/** One note of a step handed to `scheduleStepOn`. */
+export interface ScheduledStepNote {
+  /** What `scheduleStepOff` names it by: unique among the source's sounding notes. */
+  readonly key: number
+  readonly note: number
+  readonly velocity: number
 }
 
 /** Everything the rack holds except its voices — what a UI mirrors. */
@@ -373,6 +397,11 @@ export interface RackState {
    * SC off too, so a UI can name it before anything plays.
    */
   readonly storedSamples: Readonly<Partial<Record<EngineId, StoredSample>>>
+  /**
+   * The Sampler's slices (#132, slices.ts): with any, it is a kit, each slice on
+   * its note from C1. The sampler's alone; they travel with its preset.
+   */
+  readonly slices: Readonly<Partial<Record<EngineId, SliceBlock>>>
   /** Each engine's channel strip: level, pan, mute and solo (#88). Global, not per preset. */
   readonly strips: Strips
   /** Each engine's four insert slots, in order (null: empty) (#90). */
@@ -532,13 +561,29 @@ function gridMoved(last: ClockState, state: ClockState, nowMs: number): boolean 
  * active engine. A key-up, `releaseSource`, `allNotesOff`, a CmdPeriod and a
  * generation's end reach it like any voice; `stopArp` clears a latched set.
  *
- * Scheduled notes (#54): `scheduleNoteOn`/`scheduleNoteOff` (the arp's, and
- * later the sequencer's) go out as NTP-timetagged bundles that scsynth plays
+ * Scheduled notes (#54): `scheduleNoteOn`/`scheduleNoteOff` (the arp's) and
+ * `scheduleStepOn`/`scheduleStepOff` (the sequencer's, a whole step a bundle)
+ * go out as NTP-timetagged bundles that scsynth plays
  * at their time (perform/scheduler.ts); live notes keep the immediate path. A
  * scheduled voice is `pending` until its `/n_go`, and anything sent to it
  * before then is scheduled at or after its start (voice-manager.ts). CmdPeriod
  * clears scsynth's queue, so every `master` event forgets the voices that
  * never started.
+ *
+ * Multitimbral play (#126): a scheduled note names its engine, so every engine
+ * can sound at once, each through its own voice manager and strip, while live
+ * notes go to the active engine. Each track plays as a source of its own
+ * (track-source.ts), which no input may use: live keys and a track share an
+ * engine as two sources (74.15), so neither's note-off reaches the other, and
+ * no pedal holds a step. The wheels are the active engine's: a voice on any
+ * other engine starts with bend and mod at rest.
+ *
+ * The sequencer (#127): `sequencer` is the transport and the pattern
+ * (perform/sequencer.ts). Its steps play as written, past the pipeline, each
+ * track on its own engine as its own source. A CmdPeriod, a detach and a
+ * generation's end stop it, sending nothing, and so does `allNotesOff`; `stopSequencer` is for the
+ * owner's Panic. The arp and the sequencer share one grid: whichever starts
+ * from silence puts beat 0 there, and the other joins it.
  *
  * Voices end only by `/n_end` (Panic/CmdPeriod included). Releases go out the
  * moment they happen, however soon after the spawn: a note-off in the same
@@ -598,6 +643,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   #unsubscribeClock: () => void = () => {}
   /** The one arp, over every source's keys, stepping the active engine (47.5, 47.6). */
   readonly #arp: Arpeggiator
+  /** The sequencer (#127): the transport and the pattern's seven tracks, each stepping its own engine. */
+  readonly #sequencer: Sequencer
 
   readonly #store: EngineStore
   readonly #router: VoiceRouter
@@ -779,6 +826,21 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         releaseSteps: () => {
           this.#apply(this.#router.releaseSource(ARP_SOURCE))
         },
+        // One grid: while the transport plays, beat 0 is the pattern's.
+        mayAnchor: () => !this.#sequencer.playing,
+      },
+    })
+    this.#sequencer = new Sequencer({
+      clock: this.#clock,
+      ...opts.sequencer,
+      // And while the arp is on the grid, the pattern joins it.
+      mayAnchor: () => !this.#arp.holding,
+      player: {
+        stepOn: (engine, notes, atMs) => this.#stepOn(engine, notes, trackSource(engine), atMs),
+        stepOff: (engine, keys, atMs) => this.#stepOff(engine, keys, trackSource(engine), atMs),
+        releaseTracks: () => {
+          this.#apply(ENGINE_IDS.flatMap((id) => this.#router.releaseSource(trackSource(id))))
+        },
       },
     })
     // A clock whose settings are ours to keep (the rack's own, or the app
@@ -834,8 +896,9 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     port.off('cmdPeriod', this.#onCmdPeriod)
     // Before #endGeneration: #readyPort() needs the generation still live.
     const running = this.#readyPort()
-    // Its step voices are released with the rest, just below.
+    // Their step voices are released with the rest, just below.
     this.#arp.clear({ release: false })
+    this.#sequencer.stop({ release: false })
     if (running) this.#apply(this.#router.releaseAll())
     // The tree keeps running: our inserts fade out of it (the voices' tails still sound).
     if (running) {
@@ -860,6 +923,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#unsubscribeTempo?.()
     this.#unsubscribeBeat?.()
     this.#arp.dispose()
+    this.#sequencer.dispose()
     this.#ownClock?.dispose()
     this.#stateEvents.dispose()
     this.#voiceEvents.dispose()
@@ -998,6 +1062,9 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         const sample = await this.loadSample(cmd.path, cmd.engine)
         return { state: this.snapshot(), ...(sample ? { sample } : {}) }
       }
+      case 'slices':
+        await this.#slices(cmd)
+        break
     }
     return { state: this.snapshot() }
   }
@@ -1184,6 +1251,103 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     }
   }
 
+  /**
+   * The `slices` op (#132): cut the Sampler's sample into a kit, in equal
+   * parts, at its onsets or where the points were dragged, or clear the
+   * slices. The store holds them, as it holds the performance block: they
+   * travel with the preset, and every new voice reads them there
+   * (#sliceControls). Nothing is sent: voices already sounding play on as they
+   * were. Equal division, `set` and `clear` work with SC off; `detect` reads
+   * the loaded sample.
+   */
+  async #slices(cmd: Extract<EngineCommand, { op: 'slices' }>): Promise<void> {
+    const engine = SLICE_ENGINE
+    switch (cmd.action) {
+      case 'equal':
+        // An equal division fits any sample: it carries no sample length.
+        this.#store.setSlices(engine, { points: sliceEqualPoints(cmd.count), frames: null })
+        break
+      case 'detect':
+        this.#store.setSlices(engine, await this.#detectSlices(engine))
+        break
+      case 'set': {
+        const points = slicePoints(cmd.points)
+        if (points.length === 0) throw new Error('no slice can start at the end of the sample')
+        const before = this.#store.slices(engine)
+        // Nothing moved (a press that dragged nowhere): an equal division stays one.
+        if (sliceSame(before, { points, frames: before.frames })) break
+        // Placed on the sample loaded now; with SC off, on the one they were on.
+        const frames = this.#samples.current(engine)?.frames ?? before.frames
+        this.#store.setSlices(engine, { points, frames })
+        break
+      }
+      case 'clear':
+        this.#store.setSlices(engine, SLICE_NONE)
+        break
+    }
+    this.#stateEvents.request()
+  }
+
+  /**
+   * The loaded sample cut at its onsets (audio/onsets.ts). The audio is read
+   * from the file the user picked, never scsynth's copy in the audio dir
+   * (samples.ts: anyone can write there), and only a WAV decodes in Node, so
+   * anything else rejects, saying what still works; the slices stay as they were.
+   */
+  async #detectSlices(engine: EngineId): Promise<SliceBlock> {
+    const sample = this.#samples.current(engine)
+    if (!sample) {
+      throw new Error(
+        this.#readyPort()
+          ? `engine '${engine}' can't play: ${this.#unavailableReason(engine)}`
+          : 'SuperCollider is not running',
+      )
+    }
+    const instead = 'cut it by equal division, or drag the slices'
+    if (sample.format !== 'wav') {
+      const kind = `${sample.format === 'flac' ? 'a' : 'an'} ${sample.format.toUpperCase()}`
+      throw new Error(
+        `${sample.name} is ${kind} file, and only a WAV file can be cut by its onsets: ${instead}`,
+      )
+    }
+    const data = await sliceDecodeFile(sample.path).catch((err: unknown) => {
+      throw new Error(`${errorText(err)}: ${instead}`)
+    })
+    if (this.#samples.current(engine) !== sample) {
+      throw new Error('another sample loaded while the onsets were being found')
+    }
+    if (data.frames !== sample.frames) {
+      throw new Error(`${sample.name} changed since it was loaded: load it again to cut it`)
+    }
+    const points = sliceOnsetPoints(data)
+    if (points.length < 2) {
+      throw new Error(`found no onsets to cut ${sample.name} at: ${instead}`)
+    }
+    return { points, frames: sample.frames }
+  }
+
+  /** Whether `engine` is a kit (#132): the Sampler with slices. */
+  #isKit(engine: EngineId): boolean {
+    return sliceIsKit(this.#store.slices(engine))
+  }
+
+  /** Whether `note` is one a kit has no slice for: it plays nothing (#132). False without slices. */
+  #outsideKit(engine: EngineId, note: number): boolean {
+    const slices = this.#store.slices(engine)
+    return sliceIsKit(slices) && sliceOfNote(slices, note) === null
+  }
+
+  /**
+   * What a kit's voice gets from its note's slice (#132): where it plays, and
+   * `root` as the note itself, so its rate is 1 (the sample's own speed, with
+   * Tune and the pitch wheel on top) whatever the Root knob holds. No glide
+   * bends it. Nothing for an engine without slices.
+   */
+  #sliceControls(engine: EngineId, note: number): Record<string, number> | undefined {
+    const slice = sliceOfNote(this.#store.slices(engine), note)
+    return slice ? { start: slice.start, end: slice.end, root: note, glideFrom: 0 } : undefined
+  }
+
   /** `engine`'s (default: the active one's) voice mode and glide. */
   voiceModeSettings(engine: EngineId = this.#active): VoiceModeSettings {
     getEngine(engine)
@@ -1336,6 +1500,23 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
    */
   stopArp(opts: { readonly release?: boolean } = {}): void {
     this.#arp.clear(opts)
+  }
+
+  /**
+   * The sequencer (#127): its transport (`play`, `stop`) and its pattern. Its
+   * steps sound through `scheduleStepOn`, each track as its own source.
+   */
+  get sequencer(): Sequencer {
+    return this.#sequencer
+  }
+
+  /**
+   * Stop the transport. Its tracks' voices are released, unless `release` is
+   * false (a Panic about to free every node): as `stopArp`, and called with it
+   * before any CmdPeriod the owner sends.
+   */
+  stopSequencer(opts: { readonly release?: boolean } = {}): void {
+    this.#sequencer.stop(opts)
   }
 
   /** The global transpose, in semitones. */
@@ -2076,6 +2257,11 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
    * poly (D4; mono and legato play the one note, 49.6) — and the key owns
    * every voice it sounds. Returns the lowest voice's node id, or null if
    * nothing sounded (SC off, or a key the pipeline moved out of MIDI 0–127).
+   *
+   * On a kit (#132) the key skips transpose, scale lock and chord mode: it
+   * plays its own slice, and a key with no slice plays nothing. Voice mode and
+   * the arp still apply; a kit wants poly, since mono and legato let one slice
+   * sound at a time and a legato key-over-key plays nothing new.
    */
   noteOn(note: number, rawVelocity: number, source: string): number | null {
     assertNote(note, rawVelocity)
@@ -2083,11 +2269,13 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     const engine = this.#active
     const performance = this.#store.performance(engine)
     // In Kit a key is a piece: transposed or snapped to a scale it would be another piece.
-    const notes = this.#noteMapped(engine)
-      ? [note]
-      : liveNotes(note, this.#store.transpose, performance, {
-          chord: performance.voiceMode === 'poly',
-        })
+    // A Sampler kit's key is its slice, the same way (#132).
+    const notes =
+      this.#noteMapped(engine) || this.#isKit(engine)
+        ? [note]
+        : liveNotes(note, this.#store.transpose, performance, {
+            chord: performance.voiceMode === 'poly',
+          })
     return this.#liveKeyOn(engine, source, note, notes, velocity)
   }
 
@@ -2139,6 +2327,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   ): number | null {
     if (!this.#readyPort() || this.#unavailableReason(engine)) return null
     if (!this.#store.performance(engine).arp.on) {
+      // No slice, no voice (#132): nothing is stolen for it.
+      if (notes.every((sounding) => this.#outsideKit(engine, sounding))) return null
       const intents = this.#router.chordOn(engine, source, key, notes, velocity)
       this.#apply(intents)
       return intents.find((intent) => intent.type !== 'release')?.nodeId ?? null
@@ -2159,6 +2349,11 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
    * within LOOKAHEAD_MS of now): its `/s_new` goes out now in a bundle scsynth
    * plays then, sample-exact. For the arp and other clock-driven players; live
    * notes use `noteOn`. Returns the voice's node id, or null if nothing will sound.
+   *
+   * Any engine, active or not (#126): the voice sounds in that engine's group,
+   * on its bus and through its strip, under that engine's voice mode and cap,
+   * while live keys keep playing the active one. A track plays as its own
+   * source (`trackSource(engine)`), on its own engine only.
    */
   scheduleNoteOn(
     engine: EngineId,
@@ -2169,6 +2364,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   ): number | null {
     getEngine(engine)
     assertTime(atMs)
+    assertSourcePlays(source, engine)
     return this.#noteOn(engine, note, velocity, source, atMs)
   }
 
@@ -2179,7 +2375,62 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   scheduleNoteOff(engine: EngineId, note: number, source: string, atMs: number): void {
     getEngine(engine)
     assertTime(atMs)
+    assertSourcePlays(source, engine)
     this.#apply(this.#router.noteOff(source, note, engine, atMs))
+  }
+
+  /**
+   * Start a whole step on `engine` at `atMs` (#127; times as `scheduleNoteOn`):
+   * every note's `/s_new` goes out now in one bundle scsynth plays then, where
+   * a `scheduleNoteOn` per note is a bundle each (#124). Each note is a key of
+   * its own, which `scheduleStepOff` ends it by, so two steps' voices of one
+   * pitch stay apart. Notes play as written, each with its velocity; in mono
+   * and legato the step sounds its top note alone. The step is checked whole
+   * before anything moves.
+   */
+  scheduleStepOn(
+    engine: EngineId,
+    notes: readonly ScheduledStepNote[],
+    source: string,
+    atMs: number,
+  ): void {
+    getEngine(engine)
+    assertTime(atMs)
+    assertSourcePlays(source, engine)
+    for (const { note, velocity } of notes) assertNote(note, velocity)
+    this.#stepOn(engine, notes, source, atMs)
+  }
+
+  /** Release `source`'s step notes `keys` in `engine` at `atMs`, in one bundle. */
+  scheduleStepOff(engine: EngineId, keys: readonly number[], source: string, atMs: number): void {
+    getEngine(engine)
+    assertTime(atMs)
+    assertSourcePlays(source, engine)
+    this.#stepOff(engine, keys, source, atMs)
+  }
+
+  #stepOn(
+    engine: EngineId,
+    notes: readonly ScheduledStepNote[],
+    source: string,
+    atMs: number,
+  ): void {
+    if (notes.length === 0 || !this.#readyPort() || this.#unavailableReason(engine)) return
+    // One voice (mono, legato): the top note, once, not eight steals at one time.
+    const sounding =
+      this.#router.voiceMode(engine) === 'poly'
+        ? notes
+        : [notes.reduce((top, note) => (note.note > top.note ? note : top))]
+    // Every note's intents, then one send: the same time is one bundle (#send).
+    this.#apply(
+      sounding.flatMap(({ key, note, velocity }) =>
+        this.#router.chordOn(engine, source, key, [note], velocity, atMs),
+      ),
+    )
+  }
+
+  #stepOff(engine: EngineId, keys: readonly number[], source: string, atMs: number): void {
+    this.#apply(keys.flatMap((key) => this.#router.noteOff(source, key, engine, atMs)))
   }
 
   /**
@@ -2204,8 +2455,10 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
    * pedal: a source gone with its pedal down would sustain every later note.
    */
   allNotesOff(): void {
-    // The latched set too, and the arp stops (47.4).
+    // The latched set too, and the arp stops (47.4); so does the transport (#127).
     this.#arp.clear()
+    // Its tracks' voices are released with the rest, just below.
+    this.#sequencer.stop({ release: false })
     const pedalDown = this.#router.sustained
     this.#router.liftPedals()
     this.#apply(this.#router.releaseAll())
@@ -2278,6 +2531,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   ): number | null {
     assertNote(note, velocity)
     if (!this.#readyPort() || this.#unavailableReason(engine)) return null
+    // No slice, no voice (#132): nothing is stolen for it. Steps that skip this meet #send's rule.
+    if (notes.every((sounding) => this.#outsideKit(engine, sounding))) return null
     const intents = this.#router.chordOn(engine, source, note, notes, velocity, atMs)
     this.#apply(intents)
     return intents.find((intent) => intent.type !== 'release')?.nodeId ?? null
@@ -2330,18 +2585,28 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         : [intent.nodeId, this.#retuneParams(intent.engine as EngineId, intent.note)]
     for (const intent of intents) {
       if (intent.type !== 'spawn') {
+        // A slice voice keeps its slice and its speed: a legato retune never repitches one (#132).
+        if (intent.type === 'retune' && this.#isKit(intent.engine as EngineId)) continue
         const [nodeId, params] = message(intent)
         if (intent.at === undefined) this.#sendNow(port, (to) => to.nSet(nodeId, params))
         else queue(bundles, intent.at, intent, nSetMessage(nodeId, params))
         continue
       }
       const engine = intent.engine as EngineId
+      // A note outside the kit plays nothing (#132): its voice is forgotten, as if never played.
+      if (this.#outsideKit(engine, intent.note)) {
+        this.#router.abandon(intent.nodeId)
+        continue
+      }
       const def = synthDefFor(getEngine(engine), this.#params[engine], intent.note)
       const group = engineGroupId(engine)
       const params = this.#spawnParams(engine, intent.note, intent.velocity, intent.glideFrom)
       // A mapped param reads its assignment's bus: the /n_maps ride in the voice's own bundle (#92).
+      // Never a slice voice's own controls (#132): its slice is not the knobs' to move.
+      const kit = this.#isKit(engine)
       const maps = this.#modulation
         .voiceMaps(engine)
+        .filter((m) => !(kit && SLICE_CONTROLS.has(m.param)))
         .map((m) => nMapMessage(intent.nodeId, m.param, m.bus))
       if (intent.at === undefined) {
         const nodeId = intent.nodeId
@@ -2386,8 +2651,9 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   /**
    * A new voice's controls: the engine's current params, its voice controls,
    * pitch, amp, glide (from `glideFrom`'s pitch; 0 = from its own), the wheels,
-   * and — last, so nothing above can override it — `out`, the engine's private
-   * bus (#87). `out` is set only here: a retune never moves a voice's bus.
+   * a kit's slice for the note over all of those (#132, #sliceControls), and —
+   * last, so nothing above can override it — `out`, the engine's private bus
+   * (#87). `out` is set only here: a retune never moves a voice's bus.
    */
   #spawnParams(
     engine: EngineId,
@@ -2403,8 +2669,10 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       amp: velocityToAmp(velocity),
       glide: this.#store.performance(engine).glide,
       glideFrom: glideFrom === undefined ? 0 : midiToFreq(glideFrom),
-      bend: this.#voiceBend(engine, note),
-      mod: this.#mod,
+      // The wheels are the active engine's (#126): a track on another engine starts unbent.
+      bend: engine === this.#active ? this.#voiceBend(engine, note) : 0,
+      mod: engine === this.#active ? this.#mod : 0,
+      ...this.#sliceControls(engine, note),
       out: this.#engineBus(engine),
     }
   }
@@ -2449,12 +2717,17 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     if (!coalescer) {
       const group = engineGroupId(engine)
       // A mapped param is never /n_set on the group: that would unmap every voice (#92).
+      // Nor, on a kit, what a voice has from its slice (#132): the knob would move every slice.
       coalescer = new ParamCoalescer((merged) => {
         const mapped = this.#modulation.mappedParams(engine)
         // Nor a smooth bend still in the window once the stepped wheel took over (#170).
         const stepped = this.#steppingScale(engine) !== null
+        const kit = this.#isKit(engine)
         const rest = Object.fromEntries(
-          Object.entries(merged).filter(([id]) => !mapped.has(id) && !(stepped && id === 'bend')),
+          Object.entries(merged).filter(
+            ([id]) =>
+              !mapped.has(id) && !(stepped && id === 'bend') && !(kit && SLICE_CONTROLS.has(id)),
+          ),
         )
         if (Object.keys(rest).length > 0) this.#readyPort()?.nSet(group, rest)
       })
@@ -2498,9 +2771,11 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     for (const nodes of this.#treeNodes) nodes.treeGone()
     // Live voice sends wait for the rebuilt tree (#heldBack); a second CmdPeriod keeps the queue.
     this.#heldBack ??= []
-    // Panic stops the arp (47.4), sending nothing: CmdPeriod frees every node.
+    // Panic stops the arp (47.4) and the sequencer (#127), sending nothing: CmdPeriod frees every node.
     const arpHeld = this.#arp.holding
     this.#arp.clear({ release: false })
+    const wasPlaying = this.#sequencer.playing
+    this.#sequencer.stop({ release: false })
     this.#router.cmdPeriod()
     // Every effect node so far has an id below this one: after the rebuild, one still alive is
     // a stray (#freeStrays). Taken last: an allocator with no id left must not keep the arp running.
@@ -2512,6 +2787,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       }
     }
     if (arpHeld) console.error('[usyn] CmdPeriod: cleared the arp')
+    if (wasPlaying) console.error('[usyn] CmdPeriod: stopped the sequencer')
   }
 
   /**
@@ -2683,6 +2959,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
 
   #endGeneration(): void {
     this.#arp.clear({ release: false })
+    this.#sequencer.stop({ release: false })
     const wasLive = this.#live
     this.#live = false
     this.#generation += 1
@@ -2787,6 +3064,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
           return [engine, { path, name: path === null ? DEFAULT_SAMPLE_NAME : basename(path) }]
         }),
       ),
+      slices: { [SLICE_ENGINE]: this.#store.slices(SLICE_ENGINE) },
       strips: this.#strips,
       inserts: this.#inserts.all(),
       returns: this.#returns.state(),
@@ -2875,6 +3153,13 @@ function assertPad(degree: number, octave: number, velocity: number): void {
 
 /** The scale a stepped wheel steps in, or null for the smooth wheel (#170). */
 type SteppingScale = ReturnType<typeof steppingScale>
+
+/** A track's source plays its own engine only: one track per engine (74.1, #126). */
+function assertSourcePlays(source: string, engine: EngineId): void {
+  if (isTrackSource(source) && source !== trackSource(engine)) {
+    throw new Error(`source '${source}' is another track's: it can't play engine '${engine}'`)
+  }
+}
 
 function assertTime(atMs: number): void {
   if (!Number.isFinite(atMs)) throw new RangeError(`note time ${atMs} must be a finite number`)

@@ -1,3 +1,4 @@
+import { sliceDecodeFile, sliceWavePeaks } from '../audio/onsets.js'
 import type { SoundFileFormat } from '../audio/sound-file.js'
 import type { BufnumAllocator } from '../server/allocators.js'
 import type { BufferInfo } from '../server/sc-server.js'
@@ -21,6 +22,12 @@ export interface LoadedSample {
   readonly frames: number
   readonly seconds: number
   readonly bufnum: number
+  /**
+   * Its overview (#132): the peak of each of 256 stretches of channel 0, 0..1.
+   * Only for a WAV of the user's that Node can decode (audio/onsets.ts); the
+   * window has the built-in sample's from a table, and draws none otherwise.
+   */
+  readonly peaks?: readonly number[]
   /** Why the engine plays this and not the sample it remembered. */
   readonly notice?: string
 }
@@ -64,7 +71,9 @@ const FREE_TIMEOUT_MS = 10_000
  * channel 0 into a FRESH bufnum with `/b_allocReadChannel` (keyed by bufnum:
  * `/done` or `/fail`), then `/b_query`s it: 0 frames is a failure too
  * (sc-reply-facts — `/done` with 0 frames happens). A failed load frees its
- * bufnum and leaves the engine's current sample as it was.
+ * bufnum and leaves the engine's current sample as it was. A WAV of the
+ * user's is also decoded here in Node, from the file they picked, for its
+ * overview (`peaks`, #132): best effort, never a reason for a load to fail.
  *
  * A bufnum is never reloaded while occupied (sc-reply-facts: a 0-frame reload
  * of a loaded bufnum frees its data under the old frame count). A new sample
@@ -239,6 +248,7 @@ export class SampleBank {
     }
     const source = path ?? defaultSamplePath(resourceDir as string)
     const imported = await importSample(source, gen.port.audioDir)
+    const peaks = path === null ? undefined : await overviewOf(source, imported.info.format)
     this.#assertLive(gen)
 
     const bufnum = gen.bufnums.alloc()
@@ -271,6 +281,7 @@ export class SampleBank {
       frames: loaded.frames,
       seconds: loaded.frames / imported.info.sampleRate,
       bufnum,
+      ...(peaks ? { peaks } : {}),
       ...(notice !== undefined ? { notice } : {}),
     }
     const old = this.#current.get(engine)
@@ -319,6 +330,20 @@ export class SampleBank {
     if (this.#gen !== gen || gen.signal.aborted) {
       throw new Error('the scsynth generation ended during the sample load')
     }
+  }
+}
+
+/**
+ * The overview of the WAV at `path`, the user's own file (never the audio
+ * dir's copy). Nothing for a format Node can't decode, a file over the decode
+ * cap, or one that can't be read: the sample still plays, with no waveform.
+ */
+async function overviewOf(path: string, format: SoundFileFormat): Promise<number[] | undefined> {
+  if (format !== 'wav') return undefined
+  try {
+    return sliceWavePeaks(await sliceDecodeFile(path))
+  } catch {
+    return undefined
   }
 }
 

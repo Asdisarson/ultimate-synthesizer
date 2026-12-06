@@ -10,6 +10,7 @@ import { ScServer } from '../server/sc-server.js'
 import { ScSession } from '../session.js'
 import { EngineRack, midiToFreq, type RackVoice } from './rack.js'
 import { SAMPLES_DIR } from './samples.js'
+import { trackSource } from './track-source.js'
 
 /**
  * The sampler engine through the EngineRack on real SuperCollider
@@ -190,6 +191,66 @@ describe('sampler engine (real SC)', () => {
     const second = await later('loop-second-half', { start: 0.5, end: 1 })
     expect(second.silent).toBe(false)
     within(second.f0Hz, 330, 0.03)
+  })
+
+  it('a kit: two notes play two different slices of one buffer, at the speed it was recorded (#132)', async () => {
+    await rack.execute({ op: 'loadSample', path: fixtures['two-tone.wav'] })
+    await rack.execute({ op: 'slices', action: 'equal', count: 2 })
+    try {
+      // Loop on, so a half-second slice still sounds through the one-second recording. The
+      // root stays at A3: only a slice voice's own root (its note) can play C1 at 220 Hz.
+      // Start and End point at the other half: the knobs do not reach a slice voice.
+      const first = await hear('slice-c1', 24, { loop: 1, start: 0.5, end: 1 })
+      expect(first.silent).toBe(false)
+      within(first.f0Hz, 220, 0.03)
+      const second = await hear('slice-c-sharp-1', 25, { loop: 1, start: 0, end: 0.5 })
+      expect(second.silent).toBe(false)
+      within(second.f0Hz, 330, 0.03)
+
+      // A knob moved while the slice sounds leaves it where it is.
+      rack.setParams({ ...STEADY, loop: 1 })
+      expect(rack.noteOn(24, 64, 'hear:slice-knob')).not.toBeNull()
+      try {
+        await probe.sync()
+        rack.setParams({ start: 0.5, end: 1, root: 81 })
+        await probe.sync()
+        await new Promise((resolve) => setTimeout(resolve, 100))
+        const held = (await session.record({ seconds: 0.5, name: 'slice-knob' })).analysis
+        within(held.f0Hz, 220, 0.03)
+      } finally {
+        rack.noteOff(24, 'hear:slice-knob')
+        await voicesUntil((voices) => voices.every((voice) => voice.source !== 'hear:slice-knob'))
+      }
+
+      // A scheduled note, as a track plays it: the same slice by the same rule.
+      const track = trackSource('sampler')
+      rack.setParams({ ...STEADY, loop: 1 })
+      expect(rack.scheduleNoteOn('sampler', 25, 64, track, rack.clock.now() + 30)).not.toBeNull()
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 150))
+        const scheduled = (await session.record({ seconds: 0.5, name: 'slice-scheduled' })).analysis
+        expect(scheduled.silent).toBe(false)
+        within(scheduled.f0Hz, 330, 0.03)
+      } finally {
+        rack.scheduleNoteOff('sampler', 25, track, rack.clock.now() + 10)
+        await voicesUntil((voices) => voices.every((voice) => voice.source !== track))
+      }
+
+      // A note outside the kit plays nothing.
+      expect(rack.noteOn(A3, 64, 'hear:outside')).toBeNull()
+      expect(rack.snapshot().voices).toEqual([])
+
+      // Its onsets, read from the file outside the audio dir: where the tone changes.
+      const { state } = await rack.execute({ op: 'slices', action: 'detect' })
+      expect(state.slices.sampler?.frames).toBe(FIXTURE_RATE)
+      expect(state.slices.sampler?.points).toHaveLength(2)
+      expect(state.slices.sampler?.points[0]).toBe(0)
+      expect(Math.abs((state.slices.sampler?.points[1] as number) - 0.5)).toBeLessThan(0.02)
+    } finally {
+      await rack.execute({ op: 'slices', action: 'clear' })
+    }
+    // Without slices the Sampler is the pitched sample it was: A3 at the root plays the start.
+    within((await hear('slices-cleared', A3, { loop: 1, end: 0.5 })).f0Hz, 220, 0.03)
   })
 
   it('a loop switched off mid-note plays on to End and stops there; Start at End still ends (#114)', async () => {

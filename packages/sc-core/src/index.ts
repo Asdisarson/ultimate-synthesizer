@@ -24,6 +24,13 @@ export {
   type ScDeviceErrorReason,
 } from './audio/devices.js'
 export {
+  SLICE_DECODE_MAX_BYTES,
+  SLICE_PEAK_COLUMNS,
+  sliceDecodeFile,
+  sliceOnsetPoints,
+  sliceWavePeaks,
+} from './audio/onsets.js'
+export {
   type FrameSpectrum,
   frameRms,
   frameSpectrum,
@@ -101,6 +108,7 @@ export {
   type RackSnapshot,
   type RackState,
   type RackVoice,
+  type ScheduledStepNote,
   type StoredSample,
   velocityToAmp,
 } from './engines/rack.js'
@@ -131,6 +139,7 @@ export {
   STATE_FILE,
 } from './engines/store.js'
 export type { SynthDefFailure } from './engines/synthdefs.js'
+export { isTrackSource, TRACK_SOURCE_PREFIX, trackSource } from './engines/track-source.js'
 export {
   type NodeIdSource,
   RELEASE_GATE,
@@ -204,6 +213,14 @@ export {
   type SchedulerOptions,
   wallClockMs,
 } from './perform/scheduler.js'
+export {
+  SEQUENCER_START_LEAD_MS,
+  SEQUENCER_TICK_MS,
+  Sequencer,
+  type SequencerNote,
+  type SequencerOptions,
+  type SequencerPlayer,
+} from './perform/sequencer.js'
 export {
   type AudioBusSet,
   BlockAllocator,

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ARP_SOURCE, engineCommandSchema, splitEngineParams } from './commands.js'
+import { trackSource } from './track-source.js'
 
 const note = (start: number, duration: number) => ({ note: 60, start, duration })
 
@@ -111,6 +112,36 @@ describe('engineCommandSchema', () => {
 
   it.each(invalid)('rejects %s', (_, command) => {
     expect(engineCommandSchema.safeParse(command).success).toBe(false)
+  })
+
+  describe("a track's own source is reserved: no input sends notes or a pedal as one", () => {
+    const TRACK = trackSource('fm')
+    const spoofed: Array<[string, Record<string, unknown>]> = [
+      ['noteOn', { op: 'noteOn', note: 60, velocity: 100, source: TRACK }],
+      ['noteOff', { op: 'noteOff', note: 60, source: TRACK }],
+      ['releaseSource', { op: 'releaseSource', source: TRACK }],
+      ['sustain', { op: 'sustain', on: true, source: TRACK }],
+      ['noteOn under the bare prefix', { op: 'noteOn', note: 60, velocity: 100, source: 'track:' }],
+      [
+        'noteOn as a track no engine has',
+        { op: 'noteOn', note: 60, velocity: 100, source: 'track:theremin' },
+      ],
+    ]
+
+    it.each(spoofed)('rejects a %s from it, saying why', (_, command) => {
+      const parsed = engineCommandSchema.safeParse(command)
+      expect(parsed.success).toBe(false)
+      expect(parsed.error?.issues[0]?.message).toMatch(/reserved for the sequencer's tracks/)
+    })
+
+    it.each(['midi:track:fm', 'track', 'tracker'])(
+      'still accepts a source that only looks like one (%s)',
+      (source) => {
+        expect(
+          engineCommandSchema.safeParse({ op: 'noteOn', note: 60, velocity: 100, source }).success,
+        ).toBe(true)
+      },
+    )
   })
 
   describe(`the arp's own source (${ARP_SOURCE}) is reserved: no input sends notes or a pedal as it`, () => {

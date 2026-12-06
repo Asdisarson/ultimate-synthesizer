@@ -2,8 +2,9 @@ import { mkdir, mkdtemp, readdir, rm, stat, utimes, writeFile } from 'node:fs/pr
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { sineWav } from '../audio/wav.js'
+import { encodeWav16, sineWav } from '../audio/wav.js'
 import type { OscMessage } from '../osc/types.js'
+import { type ClockTimers, PerformanceClock } from '../perform/clock.js'
 import {
   BufnumAllocator,
   createEffectNodeIdAllocator,
@@ -16,10 +17,18 @@ import { TypedEmitter } from '../util/typed-emitter.js'
 import { getEngine } from './catalog.js'
 import { SAMPLER_BODY } from './defs/sampler.js'
 import { DEFAULT_MASTER_SECTION, type MasterPatch, type MasterSection } from './mix/master.js'
-import { EngineRack, type EngineRackOptions, isPreparing, type RackPort } from './rack.js'
+import {
+  EngineRack,
+  type EngineRackOptions,
+  isPreparing,
+  midiToFreq,
+  type RackPort,
+} from './rack.js'
 import { REAP_GRACE_MS, SAMPLES_DIR } from './samples.js'
+import { SLICE_NONE, sliceStale } from './slices.js'
 import { EngineStore } from './store.js'
 import { engineSynthDefs } from './synthdefs.js'
+import { trackSource } from './track-source.js'
 
 /**
  * The sampler engine through the EngineRack against a FakePort whose files are
@@ -102,6 +111,9 @@ class SamplePort extends TypedEmitter<ScSessionEvents> implements RackPort {
   readonly synthDefFailures = []
   readonly spawns: { def: string; target: number; params: Record<string, number> }[] = []
   readonly buffers: OscMessage[] = []
+  /** Every `/n_set`: the node (or group) and what it was sent. */
+  readonly sets: { node: number; params: Record<string, number> }[] = []
+  readonly bundles: { timetag: bigint; messages: readonly OscMessage[] }[] = []
   /** bufnum → frames of each buffer scsynth holds. */
   readonly held = new Map<number, number>()
   /** Frames the next load reads (0: a `/done` with no frames). */
@@ -133,9 +145,12 @@ class SamplePort extends TypedEmitter<ScSessionEvents> implements RackPort {
     this.spawns.push({ def, target, params: { ...params } })
   }
 
-  nSet(): void {}
+  nSet(node: number, params: Record<string, number>): void {
+    this.sets.push({ node, params: { ...params } })
+  }
 
-  sendBundle(): number {
+  sendBundle(timetag: bigint, messages: readonly OscMessage[]): number {
+    this.bundles.push({ timetag, messages })
     return 1
   }
 
@@ -230,6 +245,28 @@ async function playable(rack: EngineRack): Promise<void> {
 async function fixture(name: string, freq = 220): Promise<string> {
   const path = join(dir, name)
   await writeFile(path, sineWav({ freq, seconds: 0.2 }))
+  return path
+}
+
+/** A header-only mono 16-bit AIFF: it loads (the fake scsynth reads nothing), and nothing here decodes it. */
+async function aiffFixture(name: string): Promise<string> {
+  const u32 = (n: number) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]
+  const tag = (text: string) => [...text].map((char) => char.charCodeAt(0))
+  // 44 100 Hz as an 80-bit extended float.
+  const rate = [0x40, 0x0e, 0xac, 0x44, 0, 0, 0, 0, 0, 0]
+  const comm = [0, 1, ...u32(4410), 0, 16, ...rate]
+  const ssnd = [...u32(0), ...u32(0), ...new Array<number>(8820).fill(0)]
+  const body = [
+    ...tag('AIFF'),
+    ...tag('COMM'),
+    ...u32(comm.length),
+    ...comm,
+    ...tag('SSND'),
+    ...u32(ssnd.length),
+    ...ssnd,
+  ]
+  const path = join(dir, name)
+  await writeFile(path, new Uint8Array([...tag('FORM'), ...u32(body.length), ...body]))
   return path
 }
 
@@ -536,6 +573,28 @@ describe('loadSample', () => {
   })
 })
 
+describe('a loaded sample’s overview (#132)', () => {
+  it('a WAV of the user’s loads with its waveform: the peaks of channel 0, read from the file they picked', async () => {
+    const { rack } = sampling()
+    await playable(rack)
+    // A steady sine at half scale, a few cycles to each column: every column peaks near there.
+    const sample = await rack.loadSample(await fixture('tone.wav', 4410))
+    const peaks = sample?.peaks ?? []
+    expect(peaks).toHaveLength(256)
+    expect(Math.min(...peaks)).toBeGreaterThan(0.45)
+    expect(Math.max(...peaks)).toBeLessThanOrEqual(0.5)
+    expect(rack.snapshot().samples.sampler?.peaks).toEqual(peaks)
+  })
+
+  it('a file nothing here decodes still loads, without one', async () => {
+    const { rack } = sampling()
+    await playable(rack)
+    const sample = await rack.loadSample(await aiffFixture('pad.aiff'))
+    expect(sample).toMatchObject({ name: 'pad.aiff', format: 'aiff' })
+    expect(sample?.peaks).toBeUndefined()
+  })
+})
+
 describe('which voices hold a retired buffer (#19)', () => {
   const START_TIMEOUT_MS = 60
 
@@ -739,6 +798,369 @@ describe('sampler presets that carry a sample', () => {
     expect(rack.snapshot().samples.sampler?.name).toBe('third.wav')
     expect(store.samplePath('sampler')).toBe(join(dir, 'third.wav'))
     expect(rack.snapshot().presets.sampler).toMatchObject({ name: 'My Voice', dirty: true })
+  })
+})
+
+describe('the sampler as a kit: slices (#132)', () => {
+  const CUT4 = { points: [0, 0.25, 0.5, 0.75], frames: null }
+  const cut = (rack: EngineRack, count = 4) =>
+    rack.execute({ op: 'slices', action: 'equal', count })
+  /** The controls of a bundled `/s_new`, by name. */
+  const bundled = (message: OscMessage | undefined): Record<string, unknown> => {
+    const pairs = (message?.args ?? []).slice(4)
+    return Object.fromEntries(pairs.flatMap((key, i) => (i % 2 === 0 ? [[key, pairs[i + 1]]] : [])))
+  }
+  /** A clip of two noise bursts, at its start and at its middle. */
+  async function twoHits(name: string): Promise<{ path: string; frames: number }> {
+    const samples = new Float32Array(22_050)
+    let seed = 1
+    for (const from of [0, 11_025]) {
+      for (let i = 0; i < 2000; i++) {
+        seed = (seed * 16_807) % 2_147_483_647
+        samples[from + i] = 0.8 * 10 ** ((-3 * i) / 2000) * ((seed / 2_147_483_647) * 2 - 1)
+      }
+    }
+    const path = join(dir, name)
+    await writeFile(path, encodeWav16(samples, 44_100))
+    return { path, frames: samples.length }
+  }
+  it('has no slices to start with: a note plays the sample whole, at its own pitch', async () => {
+    const { rack, port } = sampling()
+    await playable(rack)
+    expect(rack.snapshot().slices).toEqual({ sampler: SLICE_NONE })
+    rack.noteOn(24, 100, 'kbd')
+    expect(port.spawns.at(-1)?.params).toMatchObject({
+      start: 0,
+      end: 1,
+      root: 60,
+      freq: midiToFreq(24),
+    })
+  })
+
+  it('an equal division cuts the sample into that many slices, with SC off too', async () => {
+    const rack = new EngineRack({ installers: [], synthDefs: ['usyn-sampler'] })
+    racks.push(rack)
+    const { state } = await cut(rack)
+    expect(state.slices).toEqual({ sampler: CUT4 })
+  })
+
+  it('a note from C1 up plays its slice, at the speed the sample was recorded', async () => {
+    const { rack, port } = sampling()
+    await playable(rack)
+    await cut(rack)
+    rack.noteOn(24, 100, 'kbd')
+    // Root is the note itself, so the rate is 1 whatever the Root knob says.
+    expect(port.spawns.at(-1)?.params).toMatchObject({
+      start: 0,
+      end: 0.25,
+      root: 24,
+      freq: midiToFreq(24),
+      buf: 256,
+    })
+    rack.noteOn(27, 100, 'kbd')
+    expect(port.spawns.at(-1)?.params).toMatchObject({ start: 0.75, end: 1, root: 27 })
+  })
+
+  it('a note outside the kit plays nothing', async () => {
+    const { rack, port } = sampling()
+    await playable(rack)
+    await cut(rack)
+    expect(rack.noteOn(60, 100, 'kbd')).toBeNull()
+    expect(rack.noteOn(23, 100, 'kbd')).toBeNull()
+    expect(rack.noteOn(28, 100, 'kbd')).toBeNull()
+    expect(port.spawns).toEqual([])
+    expect(rack.snapshot().voices).toEqual([])
+    // Its key-up finds nothing to release.
+    port.sets.length = 0
+    rack.noteOff(60, 'kbd')
+    expect(port.sets).toEqual([])
+  })
+
+  it('the Start, End and Root knobs do not move slice voices; the other knobs do', async () => {
+    const { rack, port } = sampling()
+    await playable(rack)
+    await cut(rack)
+    rack.noteOn(24, 100, 'kbd')
+    port.sets.length = 0
+    rack.setParams({ start: 0.3, end: 0.6, root: 48, cutoff: 800 })
+    await vi.waitFor(() => expect(port.sets).toHaveLength(1))
+    expect(port.sets[0]).toEqual({ node: engineGroupId('sampler'), params: { cutoff: 800 } })
+    // The knobs keep what they were given, for when the slices go.
+    expect(rack.snapshot().params.sampler).toMatchObject({ start: 0.3, end: 0.6, root: 48 })
+    // A new slice voice still plays its slice.
+    rack.noteOn(25, 100, 'kbd')
+    expect(port.spawns.at(-1)?.params).toMatchObject({ start: 0.25, end: 0.5, root: 25 })
+  })
+
+  it('without slices the Start knob retunes the sounding voices as ever', async () => {
+    const { rack, port } = sampling()
+    await playable(rack)
+    rack.noteOn(60, 100, 'kbd')
+    port.sets.length = 0
+    rack.setParams({ start: 0.3 })
+    await vi.waitFor(() =>
+      expect(port.sets).toEqual([{ node: engineGroupId('sampler'), params: { start: 0.3 } }]),
+    )
+  })
+
+  it('a live key on a kit skips transpose, scale lock and chord mode: it plays its own slice', async () => {
+    const { rack, port } = sampling()
+    await playable(rack)
+    await cut(rack)
+    rack.setTranspose(2)
+    rack.setScaleChordSettings({ scale: { root: 1, name: 'major' }, chord: { shape: 'triad' } })
+    rack.noteOn(24, 100, 'kbd')
+    expect(port.spawns).toHaveLength(1)
+    expect(port.spawns[0]?.params).toMatchObject({ start: 0, end: 0.25, root: 24 })
+  })
+
+  it('a phrase and a scheduled note play their slices too', async () => {
+    const { rack, port } = sampling()
+    await playable(rack)
+    await cut(rack)
+    await rack.playNotes([{ note: 26, start: 0, duration: 0.01 }])
+    expect(port.spawns.at(-1)?.params).toMatchObject({ start: 0.5, end: 0.75, root: 26 })
+
+    port.bundles.length = 0
+    const at = rack.clock.now() + 20
+    expect(rack.scheduleNoteOn('sampler', 25, 100, trackSource('sampler'), at)).not.toBeNull()
+    const spawn = port.bundles.at(-1)?.messages.find((message) => message.address === '/s_new')
+    expect(bundled(spawn)).toMatchObject({ start: 0.25, end: 0.5, root: 25 })
+    // Outside the kit: nothing is scheduled, and nothing is held.
+    port.bundles.length = 0
+    expect(rack.scheduleNoteOn('sampler', 72, 100, trackSource('sampler'), at)).toBeNull()
+    expect(port.bundles).toEqual([])
+  })
+
+  it('an arp step outside the kit plays nothing, and the steps inside it play on', async () => {
+    // Time by hand: the arp's timers and the clock's now.
+    let now = 1_000_000
+    let id = 0
+    const pending = new Map<number, { at: number; fn: () => void }>()
+    const timers: ClockTimers = {
+      setTimeout: (fn, ms) => {
+        pending.set(++id, { at: now + Math.max(0, ms), fn })
+        return id
+      },
+      clearTimeout: (handle) => {
+        pending.delete(handle as number)
+      },
+    }
+    const advanceTo = (to: number) => {
+      for (;;) {
+        const due = [...pending.entries()]
+          .filter(([, timer]) => timer.at <= to)
+          .sort((a, b) => a[1].at - b[1].at)[0]
+        if (!due) break
+        pending.delete(due[0])
+        now = Math.max(now, due[1].at)
+        due[1].fn()
+      }
+      now = to
+    }
+    const clock = new PerformanceClock({ now: () => now, timers })
+    const { rack, port } = sampling({ clock, arp: { timers } })
+    await playable(rack)
+    await cut(rack)
+    // Two octaves from the top slice's key: every other step is past slice 4.
+    rack.setArpSettings({ on: true, octaves: 2 })
+    rack.noteOn(27, 100, 'kbd')
+    advanceTo(now + 1000)
+    const steps = port.bundles.flatMap((bundle) =>
+      bundle.messages.filter((message) => message.address === '/s_new').map(bundled),
+    )
+    expect(steps.length).toBeGreaterThanOrEqual(3)
+    for (const step of steps) expect(step).toMatchObject({ start: 0.75, end: 1, root: 27 })
+    expect(rack.snapshot().voices.every((voice) => voice.note === 27)).toBe(true)
+    clock.dispose()
+  })
+
+  it('in legato a second key never repitches the sounding slice, and glide never bends one', async () => {
+    const { rack, port } = sampling()
+    await playable(rack)
+    await cut(rack)
+    rack.setVoiceModeSettings({ voiceMode: 'legato', glide: 0.2 })
+    rack.noteOn(24, 100, 'kbd')
+    port.sets.length = 0
+    rack.noteOn(25, 100, 'kbd')
+    expect(port.spawns).toHaveLength(1)
+    expect(port.sets.filter((set) => 'freq' in set.params)).toEqual([])
+
+    rack.allNotesOff()
+    rack.setVoiceModeSettings({ voiceMode: 'mono' })
+    rack.noteOn(24, 100, 'kbd')
+    rack.noteOn(26, 100, 'kbd')
+    expect(port.spawns.at(-1)?.params).toMatchObject({ start: 0.5, root: 26, glideFrom: 0 })
+  })
+
+  it('an assignment onto Start is not mapped into a slice voice', async () => {
+    const { rack, port } = sampling()
+    await playable(rack)
+    rack.assign({
+      source: { kind: 'lfo', index: 0 },
+      target: { kind: 'param', engine: 'sampler', param: 'start' },
+      depth: 0.5,
+    })
+    rack.assign({
+      source: { kind: 'lfo', index: 1 },
+      target: { kind: 'param', engine: 'sampler', param: 'cutoff' },
+      depth: 0.5,
+    })
+    await cut(rack)
+    port.bundles.length = 0
+    rack.noteOn(24, 100, 'kbd')
+    const maps = port.bundles.at(-1)?.messages.filter((message) => message.address === '/n_map')
+    expect(maps?.map((message) => message.args[1])).toEqual(['cutoff'])
+  })
+
+  it('set puts the slices where they were dragged, in order, and notes which sample they are on', async () => {
+    const { rack } = sampling()
+    await playable(rack)
+    const { state } = await rack.execute({ op: 'slices', action: 'set', points: [0.6, 0.1, 0.3] })
+    expect(state.slices.sampler).toEqual({ points: [0.1, 0.3, 0.6], frames: 4410 })
+    await expect(rack.execute({ op: 'slices', action: 'set', points: [1] })).rejects.toThrow(
+      /no slice/,
+    )
+    expect(rack.snapshot().slices.sampler?.points).toEqual([0.1, 0.3, 0.6])
+  })
+
+  it('set with the points as they are changes nothing: an equal division stays one', async () => {
+    const store = EngineStore.inMemory()
+    const { rack } = sampling({ store })
+    await playable(rack)
+    await cut(rack)
+    await rack.execute({ op: 'presets', action: 'save', name: 'Even' })
+    const { state } = await rack.execute({
+      op: 'slices',
+      action: 'set',
+      points: [0, 0.25, 0.5, 0.75],
+    })
+    expect(state.slices.sampler).toEqual(CUT4)
+    expect(state.presets.sampler).toMatchObject({ name: 'Even', dirty: false })
+  })
+
+  it('set works with SC off: the slices keep the sample length they had', async () => {
+    const store = EngineStore.inMemory()
+    store.setSlices('sampler', { points: [0, 0.5], frames: 9000 })
+    const rack = new EngineRack({ installers: [], synthDefs: ['usyn-sampler'], store })
+    racks.push(rack)
+    const { state } = await rack.execute({ op: 'slices', action: 'set', points: [0, 0.4] })
+    expect(state.slices.sampler).toEqual({ points: [0, 0.4], frames: 9000 })
+  })
+
+  it('clear takes the slices away: the sampler plays the sample whole again', async () => {
+    const { rack, port } = sampling()
+    await playable(rack)
+    await cut(rack)
+    const { state } = await rack.execute({ op: 'slices', action: 'clear' })
+    expect(state.slices).toEqual({ sampler: SLICE_NONE })
+    rack.noteOn(60, 100, 'kbd')
+    expect(port.spawns.at(-1)?.params).toMatchObject({ start: 0, end: 1, root: 60 })
+  })
+
+  it('detect cuts at the onsets of the loaded WAV, read from the file the user picked', async () => {
+    const { rack, port } = sampling()
+    await playable(rack)
+    const { path, frames } = await twoHits('hits.wav')
+    port.framesPerLoad = frames
+    await rack.loadSample(path)
+    const { state } = await rack.execute({ op: 'slices', action: 'detect' })
+    const block = state.slices.sampler
+    expect(block?.frames).toBe(frames)
+    expect(block?.points).toHaveLength(2)
+    expect(block?.points[0]).toBe(0)
+    expect(block?.points[1]).toBeCloseTo(0.5, 2)
+  })
+
+  it('detect fails soft on a sample that is not a WAV: the slices stay, and equal division still works', async () => {
+    const { rack } = sampling()
+    await playable(rack)
+    await rack.loadSample(await aiffFixture('pad.aiff'))
+    await cut(rack, 2)
+    await expect(rack.execute({ op: 'slices', action: 'detect' })).rejects.toThrow(
+      /pad\.aiff is an AIFF file.*only a WAV.*equal division/,
+    )
+    expect(rack.snapshot().slices.sampler?.points).toEqual([0, 0.5])
+    const { state } = await cut(rack, 3)
+    expect(state.slices.sampler?.points).toHaveLength(3)
+  })
+
+  it('detect says so when it finds nothing to cut at, or has no sample to read', async () => {
+    const { rack, port } = sampling()
+    await playable(rack)
+    port.framesPerLoad = 8820
+    await rack.loadSample(await fixture('tone.wav'))
+    await expect(rack.execute({ op: 'slices', action: 'detect' })).rejects.toThrow(
+      /no onsets .*tone\.wav/,
+    )
+    expect(rack.snapshot().slices).toEqual({ sampler: SLICE_NONE })
+
+    const off = new EngineRack({ installers: [], synthDefs: ['usyn-sampler'] })
+    racks.push(off)
+    await expect(off.execute({ op: 'slices', action: 'detect' })).rejects.toThrow(/not running/)
+  })
+
+  it('detect refuses a file that is no longer the one scsynth loaded', async () => {
+    const { rack } = sampling()
+    await playable(rack)
+    const { path } = await twoHits('hits.wav')
+    await rack.loadSample(path) // the fake scsynth read 4410 frames; the file holds 22 050
+    await expect(rack.execute({ op: 'slices', action: 'detect' })).rejects.toThrow(
+      /changed since it was loaded/,
+    )
+  })
+
+  it('the slices stay when another sample loads, and read as stale if they were cut from the first', async () => {
+    const { rack, port } = sampling()
+    await playable(rack)
+    const { path, frames } = await twoHits('hits.wav')
+    port.framesPerLoad = frames
+    await rack.loadSample(path)
+    await rack.execute({ op: 'slices', action: 'detect' })
+    const before = rack.snapshot().slices.sampler
+    port.framesPerLoad = 8820
+    await rack.loadSample(await fixture('tone.wav'))
+    const after = rack.snapshot()
+    expect(after.slices.sampler).toEqual(before)
+    expect(sliceStale(after.slices.sampler ?? SLICE_NONE, after.samples.sampler?.frames)).toBe(true)
+    // An equal division fits any sample.
+    await cut(rack)
+    expect(sliceStale(rack.snapshot().slices.sampler ?? SLICE_NONE, 8820)).toBe(false)
+  })
+
+  it('a preset carries the kit, cutting slices marks it changed, and Init clears them and keeps the sample', async () => {
+    const store = EngineStore.inMemory()
+    const { rack } = sampling({ store })
+    await playable(rack)
+    const path = await fixture('voice.wav')
+    await rack.loadSample(path)
+    await cut(rack)
+    await rack.execute({ op: 'presets', action: 'save', name: 'Kit One' })
+    expect(rack.snapshot().presets.sampler).toMatchObject({ name: 'Kit One', dirty: false })
+    await cut(rack, 8)
+    expect(rack.snapshot().presets.sampler).toMatchObject({ name: 'Kit One', dirty: true })
+
+    const { presets } = await rack.execute({ op: 'presets', action: 'load', name: 'Kit One' })
+    expect(rack.snapshot().slices.sampler).toEqual(CUT4)
+    expect(presets?.user.find((entry) => entry.name === 'Kit One')?.slices).toEqual(CUT4)
+
+    await rack.execute({ op: 'presets', action: 'init' })
+    expect(rack.snapshot().slices).toEqual({ sampler: SLICE_NONE })
+    expect(rack.snapshot().samples.sampler).toMatchObject({ name: 'voice.wav', path })
+    // A factory preset holds no slices.
+    await cut(rack)
+    await rack.execute({ op: 'presets', action: 'load', name: 'Tape Voice' })
+    expect(rack.snapshot().slices).toEqual({ sampler: SLICE_NONE })
+  })
+
+  it('only the sampler takes the op', async () => {
+    const { rack } = sampling()
+    await playable(rack)
+    await expect(
+      rack.execute({ op: 'slices', action: 'equal', count: 4, engine: 'granular' }),
+    ).rejects.toThrow()
+    await expect(rack.execute({ op: 'slices', action: 'equal', count: 17 })).rejects.toThrow()
+    await expect(rack.execute({ op: 'slices', action: 'set', points: [] })).rejects.toThrow()
   })
 })
 

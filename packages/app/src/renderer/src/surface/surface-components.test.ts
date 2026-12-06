@@ -466,4 +466,38 @@ describe('the sample module', () => {
     expect(over.defaultPrevented).toBe(false)
     expect(host.querySelector('.sample-drop-cue')).toBeNull()
   })
+
+  it('shows a kit’s slices and never moves or cuts one: that is the Mac’s (#132)', () => {
+    mirror.instrument.set({
+      ...INITIAL_INSTRUMENT_STATE,
+      rack: {
+        samples: {},
+        storedSamples: {},
+        unavailable: {},
+        slices: { sampler: { points: [0, 0.25, 0.5, 0.75], frames: null } },
+      } as never,
+    })
+    act(() => {
+      root.render(
+        createElement(SampleDropZone, {
+          engine: getEngine('sampler'),
+          markers: samplerMarkers({ start: 0, end: 1 }),
+        }),
+      )
+    })
+    const lines = [...host.querySelectorAll<HTMLElement>('.sample-slice')]
+    expect(lines.map((line) => line.textContent)).toEqual(['C1', 'C♯1', 'D1', 'D♯1'])
+    expect(host.textContent).toContain('4 slices, C1 to D♯1')
+    // No Slices row, and Start and End stand down as on the Mac.
+    expect(host.querySelector('.sample-slices')).toBeNull()
+    expect(host.querySelectorAll('.sample-marker')).toHaveLength(0)
+    const plot = host.querySelector('.sample-plot') as HTMLElement
+    plot.getBoundingClientRect = () => ({ left: 0, width: 400, top: 0, height: 100 }) as DOMRect
+    plot.setPointerCapture = () => {}
+    touch(plot, 'pointerdown', 110)
+    touch(plot, 'pointermove', 180)
+    touch(plot, 'pointerup', 180)
+    expect(lines.map((line) => line.style.left)).toEqual(['0%', '25%', '50%', '75%'])
+    expect(invoke.mock.calls.filter(([channel]) => channel === 'sc:engine')).toEqual([])
+  })
 })

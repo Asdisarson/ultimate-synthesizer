@@ -1,5 +1,6 @@
 import { createVoiceNodeIdAllocator } from '../server/allocators.js'
 import type { VoiceMode } from './perform/voice-mode.js'
+import { isTrackSource } from './track-source.js'
 
 /**
  * `/n_set gate 0`: the envelope's own release — even one sent before the
@@ -174,7 +175,9 @@ interface HeldKey {
  * puts its own pedal down and up, and a note-off sustains while ANY pedal is
  * down — so a MIDI pedal-up never lifts a pedal the MCP put down. Sustained
  * voices are released when the last pedal comes up. A `sustain` without a
- * source works the one default pedal (DEFAULT_PEDAL_SOURCE).
+ * source works the one default pedal (DEFAULT_PEDAL_SOURCE). No pedal holds a
+ * track's step (#126): a track's note-off releases at its gate, as written,
+ * whatever pedal is down, and pedal-up leaves a step still sounding alone.
  *
  * The sostenuto pedal (#169, CC66) is per source as well, but holds only the
  * voices of its source (`pedalCovers`) sounding as it goes down (key down, or
@@ -629,6 +632,8 @@ export class VoiceManager {
 
   /** Whether a pedal keeps `voice` ringing once its key is up: any sustain pedal, or a sostenuto that caught it. */
   #kept(voice: Voice): boolean {
+    // No pedal holds a track's step (#126): it ends at its gate, as written.
+    if (isTrackSource(voice.source)) return false
     return this.#pedals.size > 0 || voice.captured.size > 0
   }
 

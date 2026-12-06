@@ -35,6 +35,17 @@ const KICK: LoadedSample = {
 }
 
 describe('sampleView', () => {
+  it('a loaded WAV of the user’s is drawn from the peaks main decoded (#132)', () => {
+    const peaks = [0.1, 0.8, 0.3]
+    const view = sampleView({
+      sessionState: 'ready',
+      loaded: { ...KICK, name: 'break.wav', format: 'wav', peaks },
+      stored: undefined,
+      unavailable: undefined,
+    })
+    expect(view.peaks).toBe(peaks)
+  })
+
   it('a loaded user file: its name, path and facts, no overview, and Use built-in offered', () => {
     const view = sampleView({
       sessionState: 'ready',

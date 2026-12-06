@@ -57,7 +57,7 @@ A note-on or note-off from a source (musical typing, a MIDI input, the MCP playi
 _Avoid_: Key press, event
 
 **Scheduled note**:
-A note sent ahead of time to sound at an exact moment on the clock, as the arp's steps are; live notes and phrases sound when they are sent.
+A note sent ahead of time to sound at an exact moment on the clock, as the arp's steps and a track's steps are; live notes and phrases sound when they are sent.
 _Avoid_: Queued note, future note
 
 **Phrase**:
@@ -117,12 +117,16 @@ _Avoid_: Chord memory, harmonizer
 The stage that turns held notes into a timed sequence on the clock.
 _Avoid_: Arpeggio, sequencer
 
+**Arp pattern**:
+The arp's row of up to sixteen cells that play, rest or tie, each optionally accented. Always two words: a bare "pattern" is the sequencer's.
+_Avoid_: Pattern, arp rhythm, gate row
+
 **Held set**:
 The notes the arp steps over: the keys every source holds, after chord expansion, in press order, plus the latched ones; the sustain pedal never keeps a key in it.
 _Avoid_: Arp buffer, note list
 
 **Division**:
-The length of one arp step as a note value, from a whole note to a thirty-second, straight, triplet or dotted.
+The length of one step, of the arp or of a track, as a note value, from a whole note to a thirty-second, straight, triplet or dotted.
 _Avoid_: Step size, resolution
 
 **Swing**:
@@ -134,7 +138,7 @@ The arp keeps running after the keys are released.
 _Avoid_: Sustain
 
 **Clock**:
-The tempo source the arp steps on: internal tempo, or MIDI clock in.
+The tempo source the arp and the sequencer step on: internal tempo, or MIDI clock in.
 _Avoid_: Transport, timer, metronome
 
 **Voice mode**:
@@ -160,6 +164,80 @@ _Avoid_: Portamento, slide
 **Performance strip**:
 The row of summary pills over the keyboard strip that shows and changes the active engine's performance block, the transpose and the clock.
 _Avoid_: Perform bar, toolbar, arp lane
+
+### The sequencer
+
+**Sequencer**:
+The part of the instrument that plays patterns on the clock, one track per engine.
+_Avoid_: Groovebox, arp, step sequencer
+
+**Pattern**:
+Seven tracks of steps that play together and loop. A bare "pattern" always means this.
+_Avoid_: Sequence, phrase, clip, arp pattern
+
+**Track**:
+One engine's line of steps in a pattern, with its own length and division, sounding through that engine's channel strip.
+_Avoid_: Channel, part, lane, strip
+
+**Step**:
+One position on a track: up to eight notes, each with velocity and gate, plus a probability, a nudge and param locks.
+_Avoid_: Cell, slot, trig
+
+**Param lock**:
+A param value that one step gives the voices it starts, and nothing else.
+_Avoid_: Automation, p-lock, assignment
+
+**Nudge**:
+How far a step sounds before or after its place on the grid, up to half a step.
+_Avoid_: Micro-timing, offset, swing
+
+**Bank**:
+The sixteen patterns and the chain that are live now, kept with the instrument's state.
+_Avoid_: Song, pattern set, project
+
+**Chain**:
+An ordered list of patterns from the bank, each with a repeat count, played one after another.
+_Avoid_: Song, playlist, note pipeline
+
+**Pattern set**:
+A named, saved copy of a bank. Loading one replaces the bank.
+_Avoid_: Set, song, held set
+
+**Transport**:
+The sequencer's play, stop and record state. The clock keeps time whether or not the transport is playing.
+_Avoid_: Clock, playback
+
+**Metronome**:
+The click that sounds the clock's beats, heard at the output and never recorded.
+_Avoid_: Click track, clock
+
+**Count-in**:
+One bar of metronome before recording starts from a stopped transport.
+_Avoid_: Pre-roll, lead-in
+
+**Keep**:
+Writing the last eight bars of live notes onto a track, as if record had been on.
+_Avoid_: Capture, retro record, undo
+
+**Slice**:
+One cut of the Sampler's sample, from one point to the next.
+_Avoid_: Chop, region, marker
+
+**Kit**:
+The Sampler's sample as slices, each given a note.
+_Avoid_: Drum map, sample set
+
+**Lane**:
+One slice's row of steps in the drum track's editor.
+_Avoid_: Track, row, arp lane
+
+**Drum track**:
+The Sampler's track while its switch shows lanes instead of the note grid. The switch changes how steps are shown, never how they sound.
+_Avoid_: Drum machine, kit track
+
+**Sequencer view**:
+The screen that swaps in for the engine panel from the rail's Sequencer item: the track rows, the selected track's editor, the bank and the chain.
+_Avoid_: Pattern editor, piano roll
 
 ### The mix and modulation
 
@@ -300,7 +378,7 @@ The part of a preset that carries the engine's processing: its channel strip's i
 _Avoid_: FX preset, effects preset, chain
 
 **Control surface**:
-The instrument's page on an iPad wired to the Mac: it shows the instrument and controls its parameters by touch, while the Mac makes all the sound. It plays no notes and runs no code.
+The instrument's page on an iPad wired to the Mac: it shows the instrument and controls its parameters by touch, while the Mac makes all the sound. It plays no keys, writes no steps and runs no code; it can start and stop the transport, queue a pattern and mute tracks.
 _Avoid_: Remote, iPad app, second screen, web UI
 
 **Remembered iPad**:

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { MonotonicAllocator } from '../server/allocators.js'
+import { trackSource } from './track-source.js'
 import { VoiceManager, VoiceRouter } from './voice-manager.js'
 
 /** Node ids count from 1000 so expectations stay readable. */
@@ -1636,4 +1637,102 @@ describe('one-shot engines (the Drum, #194)', () => {
       'spawn',
     ])
   })
+})
+
+describe("VoiceManager: a track's own source beside live keys (#126, 74.15)", () => {
+  const TRACK = trackSource('fm')
+  const at = <T extends object>(intent: T, time: number) => ({ ...intent, at: time })
+
+  it("a key-up never cuts the track's note on the same pitch, and the step's end never cuts the key", () => {
+    const vm = fm()
+    vm.noteOn('kbd', 60, 0.5)
+    vm.noteOn(TRACK, 60, 0.5, 100)
+    vm.nodeStarted(1001)
+    expect(vm.noteOff('kbd', 60)).toEqual([release(1000)])
+    expect(states(vm)).toEqual([
+      [1000, 'released'],
+      [1001, 'held'],
+    ])
+    vm.noteOn('kbd', 60, 0.5)
+    expect(vm.noteOff(TRACK, 60, 200)).toEqual([at(release(1001), 200)])
+    expect(states(vm).at(-1)).toEqual([1002, 'held'])
+  })
+
+  it("releasing a key's source leaves the track's notes sounding", () => {
+    const vm = fm()
+    vm.noteOn('kbd', 60, 0.5)
+    vm.noteOn(TRACK, 64, 0.5)
+    expect(vm.releaseSource('kbd')).toEqual([release(1000)])
+    expect(states(vm)).toEqual([
+      [1000, 'released'],
+      [1001, 'held'],
+    ])
+  })
+
+  describe('sustain stays per source: no pedal holds a step', () => {
+    it("with a key's pedal down, the track's note-off still releases, at its time", () => {
+      const vm = fm()
+      vm.sustain(true, 'midi')
+      vm.noteOn(TRACK, 60, 0.5, 100)
+      expect(vm.noteOff(TRACK, 60, 200)).toEqual([at(release(1000), 200)])
+      expect(states(vm)).toEqual([[1000, 'released']])
+    })
+
+    it('the same pedal still holds the key beside the step', () => {
+      const vm = fm()
+      vm.sustain(true, 'midi')
+      vm.noteOn('midi', 60, 0.5)
+      vm.noteOn(TRACK, 60, 0.5)
+      expect(vm.noteOff('midi', 60)).toEqual([])
+      expect(vm.noteOff(TRACK, 60)).toEqual([release(1001)])
+      expect(states(vm)).toEqual([
+        [1000, 'sustained'],
+        [1001, 'released'],
+      ])
+    })
+
+    it("pedal-up releases the key's sustained voice and leaves a sounding step alone", () => {
+      const vm = fm()
+      vm.sustain(true, 'midi')
+      vm.noteOn('midi', 60, 0.5)
+      vm.noteOn(TRACK, 64, 0.5)
+      vm.noteOff('midi', 60)
+      expect(vm.sustain(false, 'midi')).toEqual([release(1000)])
+      expect(states(vm)).toEqual([
+        [1000, 'released'],
+        [1001, 'held'],
+      ])
+    })
+  })
+
+  describe.each(['mono', 'legato'] as const)(
+    '%s: the latest note wins across hands and track',
+    (mode) => {
+      function inMode(): VoiceManager {
+        const vm = fm()
+        vm.setVoiceMode(mode)
+        return vm
+      }
+
+      it("the track's note takes the voice from a held key, and its end returns to the key", () => {
+        const vm = inMode()
+        vm.noteOn('kbd', 60, 0.5)
+        const taken = vm.noteOn(TRACK, 64, 0.5)
+        expect(taken.at(-1)).toMatchObject({ note: 64 })
+        const back = vm.noteOff(TRACK, 64)
+        expect(back.at(-1)).toMatchObject({ note: 60 })
+        expect(vm.voices().filter((voice) => voice.state === 'held')).toMatchObject([
+          { source: 'kbd', note: 60 },
+        ])
+      })
+
+      it("with a key's pedal down and no key held, the step's end releases the voice", () => {
+        const vm = inMode()
+        vm.sustain(true, 'midi')
+        vm.noteOn(TRACK, 64, 0.5)
+        expect(vm.noteOff(TRACK, 64)).toEqual([release(1000)])
+        expect(states(vm)).toEqual([[1000, 'released']])
+      })
+    },
+  )
 })
