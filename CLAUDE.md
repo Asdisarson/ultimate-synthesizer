@@ -246,7 +246,11 @@ Where things are:
   returns everything it passes on and never reads `bus`, `bypass` or `morph`: the wrapper
   (`bench/defs.ts`) clips each param, lags it by `morph` and fades `bypass`. **A connection is
   a node of its own** (that is what makes each destination move on its own): don't turn a Bench
-  modulator into one shared source bus. A modulated param is never `/n_set`: its value goes to
+  modulator into one shared source bus. **A connection onto a modulator's param** (#238) runs
+  as one node for every node that modulator runs as (`Running` in `bench.ts`, ids
+  `<connection>><owner>`), each with a base and a bus of its own; `bench/routing.ts` refuses a
+  loop and caps the nodes all connections make together (`MAX_CONNECTION_NODES`), in `connect`
+  and in `normalizePatch` alike. A modulated param is never `/n_set`: its value goes to
   its base node (`Bench.#apply`), and a processor and its `/n_map`s go in one bundle. Ids,
   buses and bufnums come from the session's allocators as everywhere else; after a CmdPeriod
   the whole patch is spawned again on the same buses and buffers (`master`), and a new scsynth

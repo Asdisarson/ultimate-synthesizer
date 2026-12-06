@@ -46,6 +46,7 @@ import {
   normalizePatch,
   PATCH_VERSION,
 } from './patch.js'
+import { closesLoop, connectionNodeCount, MAX_CONNECTION_NODES } from './routing.js'
 import { randomized, recalled, SNAPSHOT_SLOTS } from './snapshots.js'
 
 /**
@@ -57,6 +58,8 @@ import { randomized, recalled, SNAPSHOT_SLOTS } from './snapshots.js'
  *   BENCH 999_990_060
  *   ├─ usyn-bench-base     one per modulated param: writes the param's own value to its control bus
  *   ├─ usyn-bench-<mod>    one per connection, right after its param's base: adds its motion
+ *   │                      (a connection onto a modulator's param: one per node that modulator
+ *   │                      runs as, each with a base of its own, #238)
  *   ├─ …
  *   ├─ usyn-bench-<proc>   the chain, in order: each reads the Bench's bus and replaces it
  *   ├─ …
@@ -133,6 +136,28 @@ interface ParamBus {
   readonly base: number
 }
 
+/**
+ * One node a connection runs as (#238). A connection onto a processor's param
+ * runs as one; a connection onto a modulator's param runs once for every node
+ * that modulator runs as, each moving that node's own control.
+ */
+interface Running {
+  /** The connection's id, or `<connection>><owner>` for one that moves another connection's node. */
+  readonly id: string
+  readonly connection: Connection
+  readonly node: number
+  /** What it moves: a processor's id, or the id of the running connection node. */
+  readonly owner: string
+}
+
+/** What a connection node writes onto: one param of a processor's node or of another connection's. */
+interface Sink {
+  readonly owner: string
+  readonly type: ModuleType
+  readonly params: Readonly<Record<string, number>>
+  readonly node: number | undefined
+}
+
 const paramKey = (module: string, param: string): string => `${module}.${param}`
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
@@ -158,7 +183,8 @@ export class Bench extends TypedEmitter<BenchEvents> {
   readonly #nodes = new Map<string, number>()
   readonly #buffers = new Map<string, number>()
   readonly #paramBuses = new Map<string, ParamBus>()
-  readonly #connectionNodes = new Map<string, number>()
+  /** Every connection node, by its `Running.id`. A param's bus is keyed by its owner and the param. */
+  readonly #running = new Map<string, Running>()
   readonly #morphTimers = new Map<string, ReturnType<typeof setTimeout>>()
   readonly #pending = new Set<Promise<void>>()
   /** Processors whose buffer is on its way, with the epoch the load began in: one load each. */
@@ -325,10 +351,18 @@ export class Bench extends TypedEmitter<BenchEvents> {
       Object.assign(modulator.params, checked)
       const live = this.#live()
       if (live) {
-        for (const connection of this.#connections) {
-          const node = this.#connectionNodes.get(connection.id)
-          if (connection.from === id && node !== undefined) live.nSet(node, checked)
+        // Every node it runs as; a param another modulator moves takes the value at its base.
+        const messages: OscMessage[] = []
+        for (const running of this.#runningFrom(id)) {
+          const direct: Record<string, number> = {}
+          for (const [param, value] of Object.entries(checked)) {
+            const mapped = this.#paramBuses.get(paramKey(running.id, param))
+            if (mapped) messages.push(nSetMessage(mapped.base, { value }))
+            else direct[param] = value
+          }
+          if (Object.keys(direct).length > 0) messages.push(nSetMessage(running.node, direct))
         }
+        if (messages.length > 0) live.sendBundle(IMMEDIATELY, messages)
       }
       this.#changed()
       return
@@ -361,9 +395,11 @@ export class Bench extends TypedEmitter<BenchEvents> {
   // ---- connections
 
   /**
-   * Connect a modulator to a processor's param: `depth` of the param's range
-   * (−2..2). A modulator may be connected to the same param more than once;
-   * every connection moves on its own, and they add up.
+   * Connect a modulator to a param of a processor or of another modulator
+   * (#238): `depth` of the param's range (−2..2). A modulator may be connected
+   * to the same param more than once; every connection moves on its own, and
+   * they add up. Onto a modulator, the connection moves each of that
+   * modulator's own connections on its own. A loop is refused.
    */
   connect(
     from: string,
@@ -372,10 +408,25 @@ export class Bench extends TypedEmitter<BenchEvents> {
   ): string {
     const modulator = this.#modulators.find((m) => m.id === from)
     if (!modulator) throw new Error(`no modulator ${from}`)
-    const target = this.#processor(to.module)
-    paramSpec(target.type, to.param)
+    const moved = this.#modulators.find((m) => m.id === to.module)
+    paramSpec((moved ?? this.#processor(to.module)).type, to.param)
     if (this.#connections.length >= MAX_CONNECTIONS) {
       throw new Error(`the Bench holds at most ${MAX_CONNECTIONS} connections`)
+    }
+    if (moved && closesLoop(this.#connections, from, moved.id)) {
+      throw new Error(
+        from === moved.id
+          ? `${from} cannot move its own ${to.param}`
+          : `${moved.id} already moves ${from}: connecting ${from} to it would close a loop`,
+      )
+    }
+    const isModulator = (id: string) => this.#modulators.some((m) => m.id === id)
+    if (
+      connectionNodeCount([...this.#connections, { from, to }], isModulator) > MAX_CONNECTION_NODES
+    ) {
+      throw new Error(
+        `the Bench's connections run as at most ${MAX_CONNECTION_NODES} nodes together; this one would pass it`,
+      )
     }
     const connection: Connection = {
       id: this.#newId('c'),
@@ -398,9 +449,12 @@ export class Bench extends TypedEmitter<BenchEvents> {
   setDepth(id: string, depth: number): void {
     const connection = this.#connection(id)
     connection.depth = this.#depth(depth)
-    const node = this.#connectionNodes.get(id)
     const live = this.#live()
-    if (live && node !== undefined) live.nSet(node, { depth: connection.depth })
+    if (live) {
+      for (const running of this.#running.values()) {
+        if (running.connection === connection) live.nSet(running.node, { depth: connection.depth })
+      }
+    }
     this.#changed()
   }
 
@@ -411,10 +465,7 @@ export class Bench extends TypedEmitter<BenchEvents> {
     if (modulator.type !== 'peak') throw new Error(`${modulator.type} has no trigger`)
     const live = this.#live()
     if (!live) return
-    for (const connection of this.#connections) {
-      const node = this.#connectionNodes.get(connection.id)
-      if (connection.from === id && node !== undefined) live.nSet(node, { t_trig: 1 })
-    }
+    for (const running of this.#runningFrom(id)) live.nSet(running.node, { t_trig: 1 })
   }
 
   // ---- snapshots
@@ -573,6 +624,10 @@ export class Bench extends TypedEmitter<BenchEvents> {
   #onCmdPeriod = (): void => {
     this.#tree = null
     this.#forgetNodes()
+    // The bases went with the rest: every param is unmapped, and a connection
+    // takes a bus again on the rebuilt tree (one dropped meanwhile leaves none behind).
+    for (const paramBus of this.#paramBuses.values()) this.#control?.free(paramBus.bus)
+    this.#paramBuses.clear()
   }
 
   #live(): BenchPort | null {
@@ -598,7 +653,7 @@ export class Bench extends TypedEmitter<BenchEvents> {
     for (const timer of this.#morphTimers.values()) clearTimeout(timer)
     this.#morphTimers.clear()
     this.#nodes.clear()
-    this.#connectionNodes.clear()
+    this.#running.clear()
     this.#outNode = null
   }
 
@@ -638,7 +693,12 @@ export class Bench extends TypedEmitter<BenchEvents> {
     }
     // Last to first, so each one finds the node it goes before.
     for (const processor of [...this.#processors].reverse()) this.#spawnProcessor(port, processor)
-    for (const connection of this.#connections) this.#spawnConnection(port, connection)
+    // The ones onto a processor; each brings the connections onto its own modulator with it.
+    for (const connection of this.#connections) {
+      if (this.#processors.some((p) => p.id === connection.to.module)) {
+        this.#spawnConnection(port, connection)
+      }
+    }
   }
 
   #silent(port: BenchPort, def: string): boolean {
@@ -705,14 +765,54 @@ export class Bench extends TypedEmitter<BenchEvents> {
     }
   }
 
+  /** The connection nodes of the modulator `id`: one for every node of every connection from it. */
+  #runningFrom(id: string): Running[] {
+    return [...this.#running.values()].filter((running) => running.connection.from === id)
+  }
+
+  /** Start a connection: one node onto a processor's param, or one onto each node of the modulator it moves. */
   #spawnConnection(port: BenchPort, connection: Connection): void {
-    const modulator = this.#modulators.find((m) => m.id === connection.from)
     const target = this.#processors.find((p) => p.id === connection.to.module)
-    if (!modulator || !target || this.#outNode === null) return
+    if (target) {
+      this.#spawnRunning(port, connection, connection.id, {
+        owner: target.id,
+        type: target.type,
+        params: target.params,
+        node: this.#nodes.get(target.id),
+      })
+      return
+    }
+    for (const running of this.#runningFrom(connection.to.module)) {
+      this.#spawnOnto(port, connection, running)
+    }
+  }
+
+  /** One node of `connection` onto the running connection node `running` of the modulator it moves. */
+  #spawnOnto(port: BenchPort, connection: Connection, running: Running): void {
+    const moved = this.#modulators.find((m) => m.id === running.connection.from)
+    if (!moved) return
+    this.#spawnRunning(port, connection, `${connection.id}>${running.id}`, {
+      owner: running.id,
+      type: moved.type,
+      params: moved.params,
+      node: running.node,
+    })
+  }
+
+  /**
+   * One connection node onto `sink`: the param's base first when this is its
+   * first connection, the node right after it, the sink's control mapped to
+   * the bus. Then the connections onto this connection's own modulator, each
+   * with a node of its own for this one.
+   */
+  #spawnRunning(port: BenchPort, connection: Connection, id: string, sink: Sink): void {
+    const modulator = this.#modulators.find((m) => m.id === connection.from)
+    if (!modulator || this.#outNode === null || this.#running.has(id)) return
     const def = benchDefName(modulator.type)
     if (this.#silent(port, def) || this.#silent(port, BENCH_BASE_DEF)) return
-    const key = paramKey(target.id, connection.to.param)
-    const spec = paramSpec(target.type, connection.to.param)
+    const key = paramKey(sink.owner, connection.to.param)
+    const spec = paramSpec(sink.type, connection.to.param)
+    let node: number
     try {
       const messages: OscMessage[] = []
       let paramBus = this.#paramBuses.get(key)
@@ -724,11 +824,11 @@ export class Bench extends TypedEmitter<BenchEvents> {
         messages.push(
           sNewMessage(BENCH_BASE_DEF, paramBus.base, ADD_TO_HEAD, BENCH_GROUP, {
             bus: paramBus.bus,
-            value: target.params[spec.id] ?? spec.default,
+            value: sink.params[spec.id] ?? spec.default,
           }),
         )
       }
-      const node = port.effectNodeIds.alloc()
+      node = port.effectNodeIds.alloc()
       messages.push(
         sNewMessage(def, node, ADD_AFTER, paramBus.base, {
           bus: paramBus.bus,
@@ -737,45 +837,92 @@ export class Bench extends TypedEmitter<BenchEvents> {
           ...modulator.params,
         }),
       )
-      const targetNode = this.#nodes.get(target.id)
-      if (targetNode !== undefined && !this.#paramBuses.has(key)) {
-        messages.push(nMapMessage(targetNode, spec.id, paramBus.bus))
+      if (sink.node !== undefined && !this.#paramBuses.has(key)) {
+        messages.push(nMapMessage(sink.node, spec.id, paramBus.bus))
       }
       port.sendBundle(IMMEDIATELY, messages)
       this.#paramBuses.set(key, paramBus)
-      this.#connectionNodes.set(connection.id, node)
     } catch (err) {
       console.error(`[usyn] Bench connection ${connection.id} is silent: ${errorText(err)}`)
+      return
+    }
+    const running: Running = { id, connection, node, owner: sink.owner }
+    this.#running.set(id, running)
+    for (const onto of this.#connections) {
+      if (onto.to.module === modulator.id) this.#spawnOnto(port, onto, running)
     }
   }
 
-  /** Take a connection out; the last one on a param unmaps it and puts its own value back. */
+  /**
+   * Take a connection out, with every node it runs as and every node that
+   * moved one of those. The last connection on a param unmaps it and puts its
+   * own value back.
+   */
   #dropConnection(port: BenchPort | null, connection: Connection): void {
     this.#connections.splice(this.#connections.indexOf(connection), 1)
-    const node = this.#connectionNodes.get(connection.id)
-    this.#connectionNodes.delete(connection.id)
-    const key = paramKey(connection.to.module, connection.to.param)
-    const paramBus = this.#paramBuses.get(key)
-    const last = !this.#connections.some((c) => paramKey(c.to.module, c.to.param) === key)
-    if (last) this.#paramBuses.delete(key)
-    if (last && paramBus) this.#control?.free(paramBus.bus)
-    if (!port) return
+    const own = [...this.#running.values()].filter((running) => running.connection === connection)
+    // Its nodes, and whatever was moving them: those nodes have nothing left to move.
+    const gone = new Map<string, Running>(own.map((running) => [running.id, running]))
+    for (let grew = true; grew; ) {
+      grew = false
+      for (const running of this.#running.values()) {
+        if (gone.has(running.owner) && !gone.has(running.id)) {
+          gone.set(running.id, running)
+          grew = true
+        }
+      }
+    }
+    for (const id of gone.keys()) this.#running.delete(id)
     const messages: OscMessage[] = []
-    if (last && paramBus) {
-      const target = this.#processors.find((p) => p.id === connection.to.module)
-      const targetNode = this.#nodes.get(connection.to.module)
-      if (target && targetNode !== undefined) {
+    const freeBus = (key: string): void => {
+      const paramBus = this.#paramBuses.get(key)
+      if (!paramBus) return
+      this.#paramBuses.delete(key)
+      this.#control?.free(paramBus.bus)
+      messages.push({ address: '/n_free', args: [paramBus.base] })
+    }
+    // The params of the nodes that go: their buses and bases go with them.
+    for (const [key] of [...this.#paramBuses]) {
+      if (gone.has(key.slice(0, key.lastIndexOf('.')))) freeBus(key)
+    }
+    // The params this connection moved, on nodes that stay.
+    for (const running of own) {
+      const key = paramKey(running.owner, connection.to.param)
+      const shared = [...this.#running.values()].some(
+        (other) =>
+          other.owner === running.owner && other.connection.to.param === connection.to.param,
+      )
+      if (shared || !this.#paramBuses.has(key)) continue
+      const sink = this.#sinkOf(running.owner)
+      if (sink?.node !== undefined) {
         messages.push(
-          nMapMessage(targetNode, connection.to.param, -1),
-          nSetMessage(targetNode, {
-            [connection.to.param]: target.params[connection.to.param] as number,
+          nMapMessage(sink.node, connection.to.param, -1),
+          nSetMessage(sink.node, {
+            [connection.to.param]: sink.params[connection.to.param] as number,
           }),
         )
       }
-      messages.push({ address: '/n_free', args: [paramBus.base] })
+      freeBus(key)
     }
-    if (node !== undefined) messages.push({ address: '/n_free', args: [node] })
-    if (messages.length > 0) port.sendBundle(IMMEDIATELY, messages)
+    for (const running of gone.values()) messages.push({ address: '/n_free', args: [running.node] })
+    if (port && messages.length > 0) port.sendBundle(IMMEDIATELY, messages)
+  }
+
+  /** The processor or the running connection node an owner id names, while it is there. */
+  #sinkOf(owner: string): Sink | null {
+    const processor = this.#processors.find((p) => p.id === owner)
+    if (processor) {
+      return {
+        owner,
+        type: processor.type,
+        params: processor.params,
+        node: this.#nodes.get(owner),
+      }
+    }
+    const running = this.#running.get(owner)
+    const modulator = running && this.#modulators.find((m) => m.id === running.connection.from)
+    if (!running || !modulator) return null
+    return { owner, type: modulator.type, params: modulator.params, node: running.node }
   }
 
   /**
@@ -912,7 +1059,7 @@ export class Bench extends TypedEmitter<BenchEvents> {
     const port = this.#live()
     const nodes = [
       ...this.#nodes.values(),
-      ...this.#connectionNodes.values(),
+      ...[...this.#running.values()].map((running) => running.node),
       ...[...this.#paramBuses.values()].map((paramBus) => paramBus.base),
       ...(this.#outNode !== null ? [this.#outNode] : []),
     ]

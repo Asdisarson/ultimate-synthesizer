@@ -279,11 +279,134 @@ describe('connections', () => {
     expect(() => bench.connect('m9', { module: comb, param: 'pitch' })).toThrow(/no modulator m9/)
     expect(() => bench.connect(mod, { module: 'p9', param: 'pitch' })).toThrow(/no processor p9/)
     expect(() => bench.connect(mod, { module: comb, param: 'nope' })).toThrow(/no param nope/)
-    expect(() => bench.connect(mod, { module: mod, param: 'rate' })).toThrow(/no processor/)
+    expect(() => bench.connect(mod, { module: mod, param: 'rate' })).toThrow(
+      /cannot move its own rate/,
+    )
     bench.connect(mod, { module: comb, param: 'pitch' })
     bench.remove(mod)
     expect(bench.patch().connections).toEqual([])
     expect(bench.patch().modulators).toEqual([])
+  })
+
+  it('a connection onto a modulator moves each of that modulator’s connection nodes on its own (#238)', () => {
+    bench.attach(port as unknown as BenchPort)
+    const comb = bench.add('comb')
+    const gen = bench.add('gen')
+    const agitate = bench.add('agitate', { params: { rate: 2 } })
+    const lever = bench.add('lever', { params: { value: 0.5 } })
+    bench.connect(agitate, { module: comb, param: 'pitch' })
+    bench.connect(agitate, { module: gen, param: 'level' })
+    const [first, second] = [0, 1].map((nth) => nodeOf(port, benchDefName('agitate'), nth))
+    port.take()
+
+    const onto = bench.connect(lever, { module: agitate, param: 'rate' }, 0.5)
+    const sent = port.take()
+    const bases = sent.filter((m) => m.address === '/s_new' && m.args[0] === BENCH_BASE_DEF)
+    const levers = sent.filter((m) => m.address === '/s_new' && m.args[0] === benchDefName('lever'))
+    const maps = sent.filter((m) => m.address === '/n_map')
+    // One base, one lever node and one map for each of the agitate's two nodes.
+    expect(bases.map((m) => param(m, 'value'))).toEqual([2, 2])
+    expect(levers).toHaveLength(2)
+    expect(levers.map((m) => param(m, 'span'))).toEqual([49.99, 49.99])
+    expect(maps.map((m) => m.args.slice(0, 2))).toEqual([
+      [first, 'rate'],
+      [second, 'rate'],
+    ])
+    expect(new Set(maps.map((m) => m.args[2])).size).toBe(2)
+
+    // The modulated rate goes to the two bases, never to the mapped controls; the rest to the nodes.
+    bench.set(agitate, { rate: 5, amount: 0.25 })
+    const set = port.take()
+    expect(set.filter((m) => m.address === '/n_set').map((m) => m.args)).toEqual([
+      [bases[0]?.args[1], 'value', 5],
+      [first, 'amount', 0.25],
+      [bases[1]?.args[1], 'value', 5],
+      [second, 'amount', 0.25],
+    ])
+
+    // A third connection of the agitate brings a lever node of its own with it.
+    const third = bench.connect(agitate, { module: comb, param: 'mix' })
+    expect(
+      port
+        .take()
+        .filter((m) => m.address === '/s_new')
+        .map((m) => m.args[0]),
+    ).toEqual([BENCH_BASE_DEF, benchDefName('agitate'), BENCH_BASE_DEF, benchDefName('lever')])
+    // Taking it off frees its node, the lever node that moved it and both bases.
+    bench.disconnect(third)
+    expect(port.take().filter((m) => m.address === '/n_free')).toHaveLength(4)
+
+    // Taking the lever off puts each rate back and frees the two lever nodes and their bases.
+    bench.disconnect(onto)
+    const off = port.take()
+    expect(off.filter((m) => m.address === '/n_map').map((m) => m.args)).toEqual([
+      [first, 'rate', -1],
+      [second, 'rate', -1],
+    ])
+    expect(off.filter((m) => m.address === '/n_set').map((m) => m.args)).toEqual([
+      [first, 'rate', 5],
+      [second, 'rate', 5],
+    ])
+    expect(off.filter((m) => m.address === '/n_free')).toHaveLength(4)
+  })
+
+  it('refuses a loop between modulators, and comes back whole on a rebuilt tree (#238)', () => {
+    bench.attach(port as unknown as BenchPort)
+    const comb = bench.add('comb')
+    const agitate = bench.add('agitate')
+    const lever = bench.add('lever')
+    const peak = bench.add('peak')
+    bench.connect(agitate, { module: comb, param: 'pitch' })
+    bench.connect(lever, { module: agitate, param: 'amount' })
+    bench.connect(peak, { module: lever, param: 'value' })
+    expect(() => bench.connect(agitate, { module: peak, param: 'rate' })).toThrow(/close a loop/)
+    expect(() => bench.connect(agitate, { module: lever, param: 'smooth' })).toThrow(/close a loop/)
+    const patch = bench.patch()
+    expect(patch.connections).toHaveLength(3)
+
+    port.take()
+    port.fire('cmdPeriod')
+    port.masterNodeId = 5001
+    port.fire('master', 5001)
+    const defs = port
+      .take()
+      .filter((m) => m.address === '/s_new')
+      .map((m) => m.args[0])
+    // The comb's pitch, the agitate on it, the lever on that agitate, the peak on that lever.
+    expect(defs.filter((d) => d === BENCH_BASE_DEF)).toHaveLength(3)
+    for (const type of ['agitate', 'lever', 'peak'] as const) {
+      expect(defs.filter((d) => d === benchDefName(type))).toHaveLength(1)
+    }
+
+    // The same patch loads again as it was; a stored loop is dropped.
+    const again = new Bench()
+    expect(again.load(patch).connections).toEqual(patch.connections)
+    const looped = again.load({
+      ...patch,
+      connections: [
+        ...patch.connections,
+        { id: 'c99', from: agitate, to: { module: peak, param: 'rate' }, depth: 1 },
+      ],
+    })
+    expect(looped.connections).toEqual(patch.connections)
+
+    // Removing the modulator in the middle takes the connections from it and onto it.
+    bench.remove(lever)
+    expect(bench.patch().connections.map((c) => c.from)).toEqual([agitate])
+    expect(port.take().filter((m) => m.address === '/n_free')).toHaveLength(4)
+  })
+
+  it('refuses a connection that would pass the cap on connection nodes (#238)', () => {
+    const comb = bench.add('comb')
+    const mods = Array.from({ length: 4 }, () => bench.add('lever'))
+    for (let i = 0; i < 40; i++) bench.connect(mods[0] as string, { module: comb, param: 'mix' })
+    // Each of these runs once for every one of the 40.
+    bench.connect(mods[1] as string, { module: mods[0] as string, param: 'value' })
+    bench.connect(mods[2] as string, { module: mods[0] as string, param: 'value' })
+    expect(() =>
+      bench.connect(mods[3] as string, { module: mods[0] as string, param: 'smooth' }),
+    ).toThrow(/at most 128 nodes/)
+    expect(bench.patch().connections).toHaveLength(42)
   })
 
   it('triggers a Peak on each of its connections, and nothing else has a trigger', () => {

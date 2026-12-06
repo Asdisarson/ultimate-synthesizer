@@ -257,6 +257,24 @@ describe('the Bench on real SuperCollider', () => {
     expect(mean(envelope(back, 300))).toBeCloseTo(mean(envelope(steady, 300)), 2)
   })
 
+  it('a modulator moves another modulator’s param: a lever opens an agitate’s amount, and taking it off closes it (#238)', async () => {
+    const low = bench.add('gen', { params: sine(300) })
+    const agitate = bench.add('agitate', { params: { rate: 10, amount: 0, ease: 0 } })
+    bench.connect(agitate, { module: low, param: 'level' }, 0.4)
+    const lever = bench.add('lever', { params: { value: 0, smooth: 0.02 } })
+    const onto = bench.connect(lever, { module: agitate, param: 'amount' }, 1)
+    await wait(200)
+    expect(spread(envelope(await record(2), 300))).toBeLessThan(0.05)
+
+    bench.set(lever, { value: 1 })
+    await wait(200)
+    expect(spread(envelope(await record(4), 300))).toBeGreaterThan(0.2)
+
+    bench.disconnect(onto)
+    await wait(300)
+    expect(spread(envelope(await record(2), 300))).toBeLessThan(0.05)
+  })
+
   it('a lever moves every param it holds, and a Peak fires when triggered', async () => {
     const gen = bench.add('gen', { params: { ...sine(300), level: 0 } })
     const lever = bench.add('lever', { params: { value: 0, smooth: 0.02 } })
