@@ -3,6 +3,7 @@ import { ENGINE_IDS } from '../engines/catalog.js'
 import { DEFAULT_MASTER_SECTION } from '../engines/mix/master.js'
 import { engineBusFor, MAX_LOGINS, returnBusFor } from '../server/allocators.js'
 import {
+  BENCH_GROUP,
   BOOT_INPUT_CHANNELS,
   ENGINES_GROUP,
   engineGroupIds,
@@ -156,7 +157,7 @@ describe('buildBootstrap', () => {
       .map((id) => `, ${id}, 1, ${ENGINES_GROUP}`)
       .join('')
     expect(sclangFunction(code, '~usynSpawnTree')).toContain(
-      `server.sendMsg('/g_new', ${ENGINES_GROUP}, 3, 1${children}, ${STRIPS_GROUP}, 3, ${ENGINES_GROUP}, ${RETURNS_GROUP}, 3, ${STRIPS_GROUP}, ${RETURN_INSERTS_GROUP}, 0, ${RETURNS_GROUP}, ${MASTER_INSERTS_GROUP}, 3, ${RETURNS_GROUP}, ${MODULATION_GROUP}, 2, ${ENGINES_GROUP});`,
+      `server.sendMsg('/g_new', ${ENGINES_GROUP}, 3, 1${children}, ${STRIPS_GROUP}, 3, ${ENGINES_GROUP}, ${RETURNS_GROUP}, 3, ${STRIPS_GROUP}, ${RETURN_INSERTS_GROUP}, 0, ${RETURNS_GROUP}, ${MASTER_INSERTS_GROUP}, 3, ${RETURNS_GROUP}, ${MODULATION_GROUP}, 2, ${ENGINES_GROUP}, ${BENCH_GROUP}, 3, ${STRIPS_GROUP});`,
     )
   })
 
