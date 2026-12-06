@@ -9,6 +9,7 @@ import {
   returnBusFor,
 } from '../server/allocators.js'
 import {
+  BENCH_GROUP,
   BOOT_INPUT_CHANNELS,
   ENGINES_GROUP,
   engineGroupIds,
@@ -248,6 +249,9 @@ export function buildBootstrap(params: BootstrapParams): string {
     `${RETURN_INSERTS_GROUP}, 0, ${RETURNS_GROUP}`,
     `${MASTER_INSERTS_GROUP}, 3, ${RETURNS_GROUP}`,
     `${MODULATION_GROUP}, 2, ${ENGINES_GROUP}`,
+    // The Bench's group right after STRIPS (#231): placed last, so the returns' group, also
+    // added after STRIPS above, ends up behind it.
+    `${BENCH_GROUP}, 3, ${STRIPS_GROUP}`,
   ].join(', ')
   // Each engine's channel strip, one node per engine at the strips' tail, in
   // rail order, reading the bus Node sends as every voice's `out`. A strip

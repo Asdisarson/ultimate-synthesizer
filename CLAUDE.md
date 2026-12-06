@@ -85,6 +85,12 @@ Where things are:
   `surface-server.ts`, `surface-dispatch.ts`, `surface-devices.ts`), the allowlist in
   `packages/app/src/shared/surface-policy.ts`, the page in `renderer/surface.html` and
   `renderer/src/surface/` (`isSurface()` in `lib/surface-mode.ts`). Terms: `GLOSSARY.md`.
+- The Bench (map #231; README, The Bench): a second instrument beside the rack,
+  `packages/sc-core/src/bench/`. `modules.ts` is the catalog (eight processors, three Bench
+  modulators, their params), `defs.ts` the `usyn-bench-*` SynthDefs, `bench.ts` the runtime
+  (`Bench`: the chain, connections, snapshots, the patch), `snapshots.ts` and `patch.ts` the
+  pure parts (recall, roll, `normalizePatch`). No host owns one yet: the MCP tools and the
+  view are tickets on the map. Terms: `GLOSSARY.md`, The Bench.
 - MCP tools: `packages/mcp/src/tools.ts` (`sc_*`, `app_*`) and `synth-tools.ts` (`synth_*`);
   app mode vs headless is decided per call in `backend-manager.ts`.
 
@@ -211,6 +217,21 @@ Where things are:
   `nodeAudioBusRange` derives from the boot's outputs, inputs and `maxLogins` (sclang, client
   0, owns the first share); the engine buses are reserved first (`createSessionBuses`), the
   same numbers the bootstrap writes. Never hard-code a bus.
+- **The Bench's nodes are Node-owned and live in BENCH_GROUP 999_990_060** (#231,
+  `server/layout.ts`; right after STRIPS, before RETURNS, built by `~usynSpawnTree`). Node
+  order in the group is the chain: a param's `usyn-bench-base` at the head, each connection
+  right after its base, the processors in order, `usyn-bench-out` last. **A processor reads
+  the Bench's bus and `ReplaceOut`s it; only `usyn-bench-out` writes bus 0.** A processor body
+  returns everything it passes on and never reads `bus`, `bypass` or `morph`: the wrapper
+  (`bench/defs.ts`) clips each param, lags it by `morph` and fades `bypass`. **A connection is
+  a node of its own** (that is what makes each destination move on its own): don't turn a Bench
+  modulator into one shared source bus. A modulated param is never `/n_set`: its value goes to
+  its base node (`Bench.#apply`), and a processor and its `/n_map`s go in one bundle. Ids,
+  buses and bufnums come from the session's allocators as everywhere else; after a CmdPeriod
+  the whole patch is spawned again on the same buses and buffers (`master`), and a new scsynth
+  gets new ones. The morph's end is a Node timer that puts `morph` back: a schedule, never a
+  readiness guess. A new processor needs a row in `BENCH_MODULES`, a body, and a clause in
+  `bench.integration.test.ts` that shows it changes the sound.
 - **Sustain is per source** (`engines/voice-manager.ts`, #29): a note-off sustains while
   any source's pedal is down. MIDI's CC64 is the `midi` pedal, a WS `sustain` without a source
   is `mcp` (`main/control-server.ts`), any other call without one is the default pedal. A new

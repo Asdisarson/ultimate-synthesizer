@@ -39,6 +39,7 @@ export function createSessionBuses(numOut: number): AudioBusSet {
  *   │   ├─ …
  *   │   ├─ physical    999_990_016
  *   │   └─ vowel       999_990_040
+ *   ├─ BENCH 999_990_060            right after STRIPS: the Bench's chain, on a bus of its own, joins the mix (#231)
  *   ├─ (RETURNS 999_990_009: the duck detector first, then the returns' inserts 999_990_017, then the returns)
  *   ├─ MASTER INSERTS 999_990_018   right after RETURNS: the master's insert chain, on the mix (#190)
  *   ├─ usyn-master                  root tail: the master section — EQ, compressor, volume, limiter, meters (#89)
@@ -113,6 +114,15 @@ export const STRIPS_GROUP = 999_990_008
  * (engines/returns.ts). The strips' own nodes start right after it.
  */
 export const RETURNS_GROUP = 999_990_009
+
+/**
+ * The Bench's group (#231), right after STRIPS and before RETURNS: its
+ * processors in chain order on the Bench's own bus, its output node last,
+ * adding that bus to the mix ahead of the master's inserts. Node-owned nodes
+ * (bench/bench.ts), spawned on every new tree. An id from the gap between the
+ * later strips' block and the scope tap.
+ */
+export const BENCH_GROUP = 999_990_060
 
 /**
  * The returns' insert chains (#190): a group at the head of RETURNS, so an

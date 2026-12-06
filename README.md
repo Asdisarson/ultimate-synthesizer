@@ -615,6 +615,55 @@ window and the loss timeout are provisional until the Logic-over-IAC probe (#59)
 `scripts/midi-clock-probe.mjs` logs what a master puts on the wire against a running, built app
 (see the `run-app` skill).
 
+## The Bench
+
+A second instrument beside the engines: a chain of processors on a bus of its own, with
+modulators connected to their params. It is an original instrument with the kind of
+mechanics INA GRM's Atelier has (a serial chain, modulation that moves each destination on
+its own, snapshots that morph), built from SuperCollider's core UGens. So far it is the
+playing core in `packages/sc-core/src/bench/` with no window and no MCP tools of its own:
+those are the next tickets on map #231.
+
+| Processor | id | What it does | Params |
+|---|---|---|---|
+| Generator | `gen` | up to eight oscillators and noise, added to what comes in | `freq`, `ratio`, `count`, `shape`, `noise`, `spread`, `level` |
+| Player | `play` | loops a stretch of a sound file at any speed, either way | `rate`, `start`, `length`, `level` |
+| Bands | `band` | four bands that pass or reject, spaced by a ratio | `freq`, `spacing`, `width`, `reject`, `gain` |
+| Pitch | `pitch` | a granular pitch shift that can feed itself | `shift`, `scatter`, `detune`, `feedback`, `mix` |
+| Time | `time` | four delay taps spaced by a ratio, feedback, damping | `time`, `spacing`, `feedback`, `damp`, `mix` |
+| Gain | `gain` | a level tied to distance: farther is quieter, duller, later, more reverberant | `level`, `distance` |
+| Levels | `viz` | passes the sound on and reports its peak and RMS there | none |
+| Comb | `comb` | four tuned comb resonators | `pitch`, `ratio`, `decay`, `damp`, `mix` |
+
+| Modulator | id | What it does | Params |
+|---|---|---|---|
+| Agitate | `agitate` | bounded random motion, stepped or smooth | `rate`, `amount`, `ease` |
+| Lever | `lever` | one value, smoothed, for everything it is connected to | `value`, `smooth` |
+| Peak | `peak` | a rise and a fall, looped or triggered, each with a chance of happening | `attack`, `decay`, `rate`, `chance`, `amount` |
+
+- **The chain is serial.** Each processor hears every one before it; order is changed with
+  `move`. The Bench's output joins the mix after the channel strips, so the master's
+  inserts, EQ, compressor and limiter apply to it.
+- **A connection** links a modulator to one param with a depth of −200 % to 200 % of the
+  param's range. Every connection moves on its own, even two from the same modulator, and
+  the connections on one param add up; the param is clipped to its range.
+- **Snapshots.** Each processor has eight. A recall puts one back at once or over a morph
+  time; a roll throws new values (never a level); a locked param is left alone by both.
+- **A patch** is everything above as one JSON value (`Bench.patch()`, `Bench.load()`), read
+  tolerantly. Patch files on disk are a ticket on the map.
+
+```ts
+const bench = new Bench()
+bench.attach(session) // an ScSession
+const gen = bench.add('gen', { params: { freq: 110, count: 5 } })
+const comb = bench.add('comb')
+const drift = bench.add('agitate', { params: { rate: 0.3 } })
+bench.connect(drift, { module: comb, param: 'pitch' }, 0.2)
+bench.store(comb, 0)
+bench.randomize(comb)
+bench.recall(comb, 0, 8) // back over eight seconds
+```
+
 ## The window
 
 What the interface pack added ([map #206](https://github.com/Asdisarson/ultimate-synthesizer/issues/206)), by place:

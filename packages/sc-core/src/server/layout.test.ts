@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { ENGINE_IDS } from '../engines/catalog.js'
 import { NODE_ID_BASE } from './allocators.js'
 import {
+  BENCH_GROUP,
   ENGINES_GROUP,
   engineGroupId,
   engineGroupIds,
@@ -65,9 +66,16 @@ describe('node tree layout', () => {
       ...stripNodeIds(),
       RETURN_INSERTS_GROUP,
       MASTER_INSERTS_GROUP,
+      BENCH_GROUP,
       SCOPE_TAP_NODE,
     ]
     expect(new Set(ids).size).toBe(ids.length)
+  })
+
+  it('the Bench’s group (#231) sits past both later blocks and under the scope tap', () => {
+    expect(BENCH_GROUP).toBe(999_990_060)
+    expect(BENCH_GROUP).toBeGreaterThanOrEqual(LATER_STRIP_NODES + 20)
+    expect(BENCH_GROUP).toBeLessThan(SCOPE_TAP_NODE)
   })
 
   it('gives each strip four insert slots (#88, #90)', () => {
