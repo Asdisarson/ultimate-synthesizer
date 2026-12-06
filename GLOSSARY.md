@@ -428,6 +428,6 @@ A recall or a roll that glides to its values over a time instead of jumping.
 _Avoid_: Interpolation, crossfade, glide (the performance layer's)
 
 **Bench patch**:
-Everything the Bench holds: the chain, each processor's params, snapshots and locks, the Bench modulators and the connections. Stored whole, apart from every preset and from the mix.
+Everything the Bench holds: the chain, each processor's params, snapshots and locks, the Bench modulators and the connections. Stored whole, apart from every preset and from the mix: the working patch is kept as it stands between sessions, and a saved one is a file with a name.
 _Avoid_: Preset, session, patch (alone, for an engine's sound)
 

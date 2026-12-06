@@ -1,5 +1,7 @@
 import {
   Bench,
+  BenchPatchFiles,
+  benchDirUnder,
   EngineRack,
   type EngineResult,
   EngineStore,
@@ -149,6 +151,7 @@ export class HeadlessManager implements EngineBackend {
   #checking: Promise<HeadlessEngines> | null = null
   /** The Bench (#233), made by the first Bench command; its patch is in memory. */
   #bench: Bench | null = null
+  #benchFiles: BenchPatchFiles | null = null
 
   constructor(readonly paths: McpPaths) {}
 
@@ -277,11 +280,27 @@ export class HeadlessManager implements EngineBackend {
     const command = benchCommandSchema.parse(cmd)
     await this.#idle()
     if (!this.#bench) {
-      this.#bench = new Bench()
-      const session = this.current()
-      if (session) this.#bench.attach(session)
+      // Its files first (#234): the Bench comes up as the working patch stood.
+      // When they cannot be opened it still plays, its patch in memory.
+      const files = await BenchPatchFiles.open(benchDirUnder(this.paths.stateDir)).catch(
+        (err: unknown) => {
+          console.error(
+            `[usyn-mcp] the Bench's patch files could not be opened (${err instanceof Error ? err.message : err}); its patch stays in memory`,
+          )
+          return null
+        },
+      )
+      // Another call may have made the Bench while the files were read.
+      if (!this.#bench) {
+        const bench = new Bench()
+        files?.follow(bench)
+        this.#bench = bench
+        this.#benchFiles = files
+        const session = this.current()
+        if (session) bench.attach(session)
+      }
     }
-    return runBenchCommand(this.#bench, command)
+    return runBenchCommand(this.#bench, command, this.#benchFiles ?? undefined)
   }
 
   /** The modulation request on the headless rack (#95; untrusted: the rack checks it whole). */
@@ -321,6 +340,14 @@ export class HeadlessManager implements EngineBackend {
     const engines = await this.#dropEngines()
     // Flush first: the last knob turn and preset save need no SC, so they must
     // not wait behind (or be skipped by) SC's teardown.
+    const benchFiles = this.#benchFiles
+    this.#benchFiles = null
+    benchFiles?.unfollow()
+    const benchFlushed = benchFiles?.flush().catch((err: unknown) => {
+      console.error(
+        `[usyn-mcp] could not save the Bench's patch: ${err instanceof Error ? err.message : err}`,
+      )
+    })
     const flushed = engines?.store.flush()
     try {
       // The rack before the session: it releases held notes while SC still runs.
@@ -329,6 +356,7 @@ export class HeadlessManager implements EngineBackend {
       this.#bench = null
       if (session) await session.dispose()
     } finally {
+      await benchFlushed
       await flushed?.catch(() => {})
       await engines?.store.dispose()
     }

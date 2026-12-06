@@ -104,8 +104,12 @@ Where things are:
   shares (`benchCommandSchema`, `runBenchCommand`: the WS `bench` method, `sc:bench`, the
   `bench_*` tools in `packages/mcp/src/bench-tools.ts`). Each host owns one Bench, attached
   and detached with the rack (`InstrumentHost.#bench`; headless: `HeadlessManager.#bench`, made
-  by the first Bench command). The patch is in memory until patch files land (#234); the
-  view is a ticket on the map. `sc:bench` and the `bench` event are `mac` in the surface
+  by the first Bench command). **The patch is files** (#234, `bench/patch-files.ts`,
+  `BenchPatchFiles`): the working patch and its name in `<support dir>/bench/current.json`,
+  written after every change and restored when a Bench is made (`follow`), and one JSON per
+  named patch in `bench/patches/` (`save`, `open`, `deletePatch`), all read tolerantly through
+  `Bench.load`. **A patch name is never a path** (`BENCH_PATCH_NAME`, checked by the schema and
+  again where the file name is built). The view is a ticket on the map. `sc:bench` and the `bench` event are `mac` in the surface
   policy. Terms: `GLOSSARY.md`, The Bench.
 - MCP tools: `packages/mcp/src/tools.ts` (`sc_*`, `app_*`), `synth-tools.ts` (`synth_*`) and
   `bench-tools.ts` (`bench_*`);
