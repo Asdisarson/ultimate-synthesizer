@@ -348,8 +348,10 @@ export interface IpcCommands {
   'sc:clockFollow': (update: ClockFollowUpdate) => Promise<void>
   /**
    * Change the active engine's arp settings (#56): on, mode, octaves,
-   * division, gate, swing, latch. Rejects (changing nothing) unless the patch
-   * is valid. The change comes back as a `perform` event too.
+   * division, gate, swing, latch, and the arp pattern (#135: `pattern`, the
+   * whole row of up to sixteen cells; an empty one clears it, a patch without
+   * one leaves it). Rejects (changing nothing) unless the patch is valid. The
+   * change comes back as a `perform` event too.
    */
   'sc:setArp': (patch: ArpSettingsPatch) => Promise<ArpSettings>
   /**

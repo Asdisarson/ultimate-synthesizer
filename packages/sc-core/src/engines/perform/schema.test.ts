@@ -26,6 +26,12 @@ const FULL: PerformanceBlock = {
     gate: 0.8,
     swing: 0.62,
     latch: true,
+    pattern: [
+      { kind: 'play', accent: true },
+      { kind: 'tie', accent: false },
+      { kind: 'rest', accent: false },
+      { kind: 'play', accent: false },
+    ],
   },
 }
 
@@ -87,6 +93,101 @@ describe('the performance block (50.2)', () => {
     expect(applyPerformancePatch(FULL, { glide: 0 }).stepWheel).toBe(true)
     expect(performancePatchSchema.safeParse({ stepWheel: 'on' }).success).toBe(false)
     expect(performanceSchema.safeParse({ ...FULL, stepWheel: undefined }).success).toBe(false)
+  })
+})
+
+describe('the arp pattern in the block (#135, 74.11)', () => {
+  const ROW = FULL.arp.pattern ?? []
+  const withRow = (pattern: unknown) => ({ ...FULL, arp: { ...FULL.arp, pattern } })
+  const { pattern: _row, ...ARP_NO_ROW } = FULL.arp
+
+  it('the full schema takes a block with a row and one without (an old app, an old preset)', () => {
+    expect(performanceSchema.parse(FULL).arp.pattern).toEqual(ROW)
+    const old = { ...FULL, arp: ARP_NO_ROW }
+    expect(performanceSchema.parse(old)).toEqual(old)
+    expect('pattern' in performanceSchema.parse(old).arp).toBe(false)
+  })
+
+  it.each([
+    ['seventeen cells', Array.from({ length: 17 }, () => ({ kind: 'play', accent: false }))],
+    ['an unknown kind', [{ kind: 'slide', accent: false }]],
+    ['a gate per cell (74.11)', [{ kind: 'play', accent: false, gate: 0.5 }]],
+    ['a string', 'x.-X'],
+  ])('the full schema refuses a row with %s', (_, pattern) => {
+    expect(performanceSchema.safeParse(withRow(pattern)).success).toBe(false)
+  })
+
+  it('a patch with a row replaces the whole row; one without leaves it; an empty one clears it', () => {
+    const replaced = applyPerformancePatch(
+      FULL,
+      performancePatchSchema.parse({ arp: { pattern: [{ kind: 'rest', accent: false }] } }),
+    )
+    expect(replaced.arp.pattern).toEqual([{ kind: 'rest', accent: false }])
+    const kept = applyPerformancePatch(
+      FULL,
+      performancePatchSchema.parse({ glide: 1, arp: { gate: 0.3 } }),
+    )
+    expect(kept.arp).toEqual({ ...FULL.arp, gate: 0.3 })
+    expect(applyPerformancePatch(FULL, performancePatchSchema.parse({ glide: 1 })).arp).toEqual(
+      FULL.arp,
+    )
+    const cleared = applyPerformancePatch(
+      FULL,
+      performancePatchSchema.parse({ arp: { pattern: [] } }),
+    )
+    expect(cleared.arp).toEqual(ARP_NO_ROW)
+    expect('pattern' in cleared.arp).toBe(false)
+  })
+
+  it('two blocks differ by a cell or an accent; no row and an empty row are the same', () => {
+    const moved = [...ROW.slice(0, 3), { kind: 'rest', accent: false }]
+    const accented = [...ROW.slice(0, 3), { kind: 'play', accent: true }]
+    expect(samePerformance(FULL, withRow(moved) as PerformanceBlock)).toBe(false)
+    expect(samePerformance(FULL, withRow(accented) as PerformanceBlock)).toBe(false)
+    expect(samePerformance(FULL, withRow(ROW.slice(0, 3)) as PerformanceBlock)).toBe(false)
+    expect(samePerformance(FULL, { ...FULL, arp: ARP_NO_ROW })).toBe(false)
+    expect(samePerformance({ ...FULL, arp: ARP_NO_ROW }, withRow([]) as PerformanceBlock)).toBe(
+      true,
+    )
+    expect(
+      isDefaultPerformance({
+        ...DEFAULT_PERFORMANCE,
+        arp: { ...DEFAULT_ARP_SETTINGS, pattern: [] },
+      }),
+    ).toBe(true)
+    expect(
+      isDefaultPerformance({
+        ...DEFAULT_PERFORMANCE,
+        arp: { ...DEFAULT_ARP_SETTINGS, pattern: [{ kind: 'play', accent: false }] },
+      }),
+    ).toBe(false)
+  })
+
+  it('an old block with no row loads with no row, and passes the full schema', () => {
+    const loaded = normalizePerformance({ ...FULL, arp: ARP_NO_ROW })
+    expect(loaded).toEqual({ ...FULL, arp: ARP_NO_ROW })
+    expect('pattern' in loaded.arp).toBe(false)
+    expect('pattern' in normalizePerformance(withRow([])).arp).toBe(false)
+    expect(performanceSchema.safeParse(loaded).success).toBe(true)
+  })
+
+  it('a bad row falls back on its own, cell by cell; the other arp fields stay', () => {
+    expect(normalizePerformance(withRow('x.-X'))).toEqual({ ...FULL, arp: ARP_NO_ROW })
+    expect(
+      normalizePerformance(withRow([{ kind: 'slide', accent: true }, 7, { kind: 'tie' }])).arp,
+    ).toEqual({
+      ...FULL.arp,
+      pattern: [
+        { kind: 'play', accent: true },
+        { kind: 'play', accent: false },
+        { kind: 'tie', accent: false },
+      ],
+    })
+    const long = normalizePerformance(
+      withRow(Array.from({ length: 30 }, () => ({ kind: 'rest', accent: false }))),
+    )
+    expect(long.arp.pattern).toHaveLength(16)
+    expect(performanceSchema.safeParse(long).success).toBe(true)
   })
 })
 

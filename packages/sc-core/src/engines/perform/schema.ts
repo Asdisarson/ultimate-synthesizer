@@ -20,9 +20,11 @@ import {
   ARP_MODES,
   ARP_OCTAVES_MAX,
   type ArpSettings,
+  applyArpPatch,
   arpSettingsPatchSchema,
   DEFAULT_ARP_SETTINGS,
 } from './arp.js'
+import { arpPatternSchema, normalizeArpPattern } from './arp-pattern.js'
 import {
   CHORD_SHAPES,
   type ChordVoicing,
@@ -58,7 +60,11 @@ export const DEFAULT_PERFORMANCE: PerformanceBlock = {
   arp: DEFAULT_ARP_SETTINGS,
 }
 
-/** A whole block, strictly: every field present and in range, nothing else. */
+/**
+ * A whole block, strictly: every field present and in range, nothing else.
+ * The arp pattern alone may be absent (no row, #135): a block from before it
+ * existed is a whole block still.
+ */
 export const performanceSchema = z
   .object({
     voiceMode: z.enum(VOICE_MODES),
@@ -75,6 +81,7 @@ export const performanceSchema = z
         gate: z.number().min(ARP_GATE_MIN).max(ARP_GATE_MAX),
         swing: z.number().min(SWING_MIN).max(SWING_MAX),
         latch: z.boolean(),
+        pattern: arpPatternSchema.exactOptional(),
       })
       .strict(),
   })
@@ -82,7 +89,8 @@ export const performanceSchema = z
 
 /**
  * A change to a block: omit a field to keep it. The arp and the chord change
- * field by field; a scale is replaced whole (a name and a mask are alternatives).
+ * field by field; a scale is replaced whole (a name and a mask are
+ * alternatives), and so is the arp pattern (an empty row clears it).
  */
 export const performancePatchSchema = z
   .object({
@@ -104,7 +112,7 @@ export function applyPerformancePatch(
     scale: patch.scale ?? block.scale,
     stepWheel: patch.stepWheel ?? block.stepWheel,
     chord: { ...block.chord, ...patch.chord },
-    arp: { ...block.arp, ...patch.arp },
+    arp: applyArpPatch(block.arp, patch.arp ?? {}),
   }
 }
 
@@ -128,6 +136,8 @@ function canonical(block: PerformanceBlock): string {
     stepWheel,
     [chord.shape, chord.spread, chord.user],
     [arp.on, arp.mode, arp.octaves, arp.division, arp.gate, arp.swing, arp.latch],
+    // No row and an empty row are the same block.
+    (arp.pattern ?? []).map((cell) => [cell.kind, cell.accent]),
   ])
 }
 
@@ -179,6 +189,7 @@ function normalizeChord(raw: unknown): ChordVoicing {
 function normalizeArp(raw: unknown): ArpSettings {
   const arp = record(raw)
   const defaults = DEFAULT_ARP_SETTINGS
+  const pattern = normalizeArpPattern(arp.pattern)
   return {
     on: bool(arp.on, defaults.on),
     mode: oneOf(arp.mode, ARP_MODES, defaults.mode),
@@ -187,5 +198,7 @@ function normalizeArp(raw: unknown): ArpSettings {
     gate: clamped(arp.gate, ARP_GATE_MIN, ARP_GATE_MAX, defaults.gate),
     swing: clamped(arp.swing, SWING_MIN, SWING_MAX, defaults.swing),
     latch: bool(arp.latch, defaults.latch),
+    // No row is no field: a block without one is stored as it always was.
+    ...(pattern ? { pattern } : {}),
   }
 }

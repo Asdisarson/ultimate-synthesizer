@@ -14,9 +14,10 @@
  * octave per step. Notes above MIDI 127 are dropped, never wrapped.
  */
 import { z } from 'zod'
+import { type ArpPattern, arpPatternSchema } from './arp-pattern.js'
 import { type Division, isDivision, SWING_MAX, SWING_MIN } from './divisions.js'
 
-/** The seven modes (47.1). No rest pattern: rhythm belongs to the P3 sequencer. */
+/** The seven modes (47.1). A mode picks the notes; the arp pattern (`arp-pattern.ts`) picks which steps sound. */
 export const ARP_MODES = ['up', 'down', 'upDown', 'downUp', 'asPlayed', 'random', 'chord'] as const
 export type ArpMode = (typeof ARP_MODES)[number]
 
@@ -38,6 +39,8 @@ export interface ArpSettings {
   /** The clock's swing: where the second step of a pair falls, 0.5-0.75. */
   readonly swing: number
   readonly latch: boolean
+  /** The arp pattern: 1-16 cells. Absent (the default) = no row, every step plays. */
+  readonly pattern?: ArpPattern
 }
 
 export const DEFAULT_ARP_SETTINGS: ArpSettings = {
@@ -52,7 +55,10 @@ export const DEFAULT_ARP_SETTINGS: ArpSettings = {
 
 const divisionSchema = z.custom<Division>(isDivision, { message: 'not one of the 18 divisions' })
 
-/** A change to the settings: omit a field to keep it (one sent as `undefined` is refused). */
+/**
+ * A change to the settings: omit a field to keep it (one sent as `undefined`
+ * is refused). The arp pattern is replaced whole; an empty one clears it.
+ */
 export const arpSettingsPatchSchema = z
   .object({
     on: z.boolean().exactOptional(),
@@ -62,13 +68,18 @@ export const arpSettingsPatchSchema = z
     gate: z.number().min(ARP_GATE_MIN).max(ARP_GATE_MAX).exactOptional(),
     swing: z.number().min(SWING_MIN).max(SWING_MAX).exactOptional(),
     latch: z.boolean().exactOptional(),
+    pattern: arpPatternSchema.exactOptional(),
   })
   .strict()
 export type ArpSettingsPatch = z.infer<typeof arpSettingsPatchSchema>
 
-/** `settings` with `patch` applied (already validated by the schema). */
+/**
+ * `settings` with `patch` applied (already validated by the schema). An empty
+ * row is no row: the result then has no `pattern` at all.
+ */
 export function applyArpPatch(settings: ArpSettings, patch: ArpSettingsPatch): ArpSettings {
-  return { ...settings, ...patch }
+  const { pattern, ...rest } = { ...settings, ...patch }
+  return pattern && pattern.length > 0 ? { ...rest, pattern } : rest
 }
 
 /** A note of the held set, with the velocity of the key it came from. */

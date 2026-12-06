@@ -830,6 +830,29 @@ describe('the arp channel (#56)', () => {
     expect(host.setArp).not.toHaveBeenCalled()
   })
 
+  it('sc:setArp carries the arp pattern as a whole row, an empty one to clear it, and rejects a bad one (#135)', async () => {
+    const pattern = [
+      { kind: 'play', accent: true },
+      { kind: 'rest', accent: false },
+      { kind: 'tie', accent: false },
+    ]
+    await call('sc:setArp', { pattern })
+    expect(host.setArp).toHaveBeenCalledExactlyOnceWith({ pattern })
+    host.setArp.mockClear()
+    await call('sc:setArp', { pattern: [] })
+    expect(host.setArp).toHaveBeenCalledExactlyOnceWith({ pattern: [] })
+    host.setArp.mockClear()
+    for (const bad of [
+      Array.from({ length: 17 }, () => ({ kind: 'play', accent: false })),
+      [{ kind: 'slide', accent: false }],
+      [{ kind: 'play', accent: false, gate: 1 }],
+      'x.-X',
+    ]) {
+      await expect(call('sc:setArp', { pattern: bad }), JSON.stringify(bad)).rejects.toThrow()
+    }
+    expect(host.setArp).not.toHaveBeenCalled()
+  })
+
   it('a renderer crash clears the latched arp and stops it; a navigation does not', async () => {
     rendererNotes.rendererGone()
     expect(host.stopArp).toHaveBeenCalledOnce()

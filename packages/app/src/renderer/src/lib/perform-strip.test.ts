@@ -1,6 +1,7 @@
 import type { RackVoice } from '@usyn/sc-core'
 import {
   ARP_SOURCE,
+  type ArpCell,
   CHORD_SHAPES,
   type ClockState,
   DEFAULT_PERFORMANCE,
@@ -11,6 +12,11 @@ import {
 import { describe, expect, it } from 'vitest'
 import {
   ARP_STEP_DOTS,
+  arpRowRemembered,
+  arpRowResized,
+  arpRowSummary,
+  arpRowView,
+  arpRowWithCell,
   arpSummary,
   beatFlashes,
   chordIgnored,
@@ -21,6 +27,7 @@ import {
   divisionLabel,
   INITIAL_ARP_STEP,
   joinDivision,
+  nextArpCellKind,
   nextArpStep,
   percent,
   SCALE_LABELS,
@@ -222,6 +229,78 @@ describe('user scale (48.1)', () => {
     expect(toggleUserDegree({ root: 3, mask: 0b1 }, 4)).toEqual({ root: 3, mask: 0b10001 })
     // The last degree can't go: a mask of 0 is no scale.
     expect(toggleUserDegree({ root: 3, mask: 0b1 }, 0)).toEqual({ root: 3, mask: 0b1 })
+  })
+})
+
+describe('the arp pattern editor (#135, 74.11)', () => {
+  const P: ArpCell = { kind: 'play', accent: false }
+  const A: ArpCell = { kind: 'play', accent: true }
+  const R: ArpCell = { kind: 'rest', accent: false }
+  const T: ArpCell = { kind: 'tie', accent: false }
+  const plays = (count: number) => Array.from({ length: count }, () => P)
+
+  it('a cell cycles play, rest, tie and back to play', () => {
+    expect(nextArpCellKind('play')).toBe('rest')
+    expect(nextArpCellKind('rest')).toBe('tie')
+    expect(nextArpCellKind('tie')).toBe('play')
+  })
+
+  it('with no row it shows sixteen cells that all play, and says so', () => {
+    for (const none of [undefined, []]) {
+      const view = arpRowView(none, undefined)
+      expect(view).toEqual({ slots: plays(16), length: 16, stored: false })
+      expect(arpRowSummary(view)).toBe('Every step plays')
+    }
+  })
+
+  it('a stored row fills its cells; the slots past its end would come back as plays', () => {
+    const view = arpRowView([A, R, T], undefined)
+    expect(view).toEqual({ slots: [A, R, T, ...plays(13)], length: 3, stored: true })
+    expect(arpRowSummary(view)).toBe('3 cells')
+    expect(arpRowSummary(arpRowView([R], undefined))).toBe('1 cell')
+  })
+
+  it('editing a cell sends the whole row; the first edit of no row makes all sixteen', () => {
+    expect(arpRowWithCell(arpRowView([A, R, T], undefined), 1, T)).toEqual([A, T, T])
+    const first = arpRowWithCell(arpRowView(undefined, undefined), 4, R)
+    expect(first).toHaveLength(16)
+    expect(first[4]).toEqual(R)
+    expect(first.filter((cell) => cell.kind === 'play')).toHaveLength(15)
+  })
+
+  it('a shorter length keeps the cells before it; the length stays inside 1-16', () => {
+    const view = arpRowView([A, R, T, P, R], undefined)
+    expect(arpRowResized(view, 2)).toEqual([A, R])
+    expect(arpRowResized(view, 0)).toEqual([A])
+    expect(arpRowResized(view, -3)).toEqual([A])
+    expect(arpRowResized(view, 7)).toEqual([A, R, T, P, R, P, P])
+    expect(arpRowResized(view, 40)).toHaveLength(16)
+    expect(arpRowResized(arpRowView(undefined, undefined), 8)).toEqual(plays(8))
+  })
+
+  it('a shortened row remembers the cells it cut: lengthening brings them back', () => {
+    const before = arpRowView([A, R, T, R, A, T], undefined)
+    const shorter = arpRowResized(before, 2)
+    const remembered = arpRowRemembered(shorter, before)
+    expect(remembered).toEqual([A, R, T, R, A, T, ...plays(10)])
+    const view = arpRowView(shorter, remembered)
+    expect(view.length).toBe(2)
+    expect(view.slots.slice(0, 6)).toEqual([A, R, T, R, A, T])
+    expect(arpRowResized(view, 5)).toEqual([A, R, T, R, A])
+  })
+
+  it('a cell edited after shortening keeps the cut cells remembered behind it', () => {
+    const before = arpRowView([A, R, T, R], undefined)
+    const short = arpRowView([A, R], arpRowRemembered([A, R], before))
+    const edited = arpRowWithCell(short, 0, T)
+    const view = arpRowView(edited, arpRowRemembered(edited, short))
+    expect(arpRowResized(view, 4)).toEqual([T, R, T, R])
+  })
+
+  it('a row that changed elsewhere (a preset, the MCP) drops what was remembered', () => {
+    const remembered = [A, R, T, R, ...plays(12)]
+    expect(arpRowView([R, R], remembered).slots).toEqual([R, R, ...plays(14)])
+    expect(arpRowView(undefined, remembered).slots).toEqual(plays(16))
   })
 })
 

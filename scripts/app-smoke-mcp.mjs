@@ -312,7 +312,18 @@ async function mcpArp(app, call, prefix) {
     set = await call('synth_perform', {
       action: 'set',
       engine: 'subtractive',
-      performance: { arp: { on: true, mode: 'up', octaves: 2, division: '1/8', gate: 0.9 } },
+      // A row of two plays, the first accented: every step still sounds, and the
+      // app's own state must pass the protocol's schema with the row in it (#135).
+      performance: {
+        arp: {
+          on: true,
+          mode: 'up',
+          octaves: 2,
+          division: '1/8',
+          gate: 0.9,
+          pattern: [{ kind: 'play', accent: true }, { kind: 'play' }],
+        },
+      },
     })
     state = await call('app_get_state')
     held = await call('synth_note', { action: 'on', notes: ['C4', 'E4', 'G4'], velocity: 60 })
@@ -330,17 +341,20 @@ async function mcpArp(app, call, prefix) {
   await call('synth_perform', {
     action: 'set',
     engine: 'subtractive',
-    performance: { arp: { on: false } },
+    performance: { arp: { on: false, pattern: [] } },
   })
   const inTurn = steps.some(
     (note, i) => note === UPPER[0] && steps[i + 1] === UPPER[1] && steps[i + 2] === UPPER[2],
   )
   return {
-    label: `${prefix}: synth_perform arp on → the app's state carries it; synth_note C-E-G → the strip lights the arp's upper C, E and G in turn, and nothing after release`,
+    label: `${prefix}: synth_perform arp on with an arp pattern → the app's state carries both; synth_note C-E-G → the strip lights the arp's upper C, E and G in turn, and nothing after release`,
     ok:
       set?.mode === 'app' &&
       set.performance?.arp?.on === true &&
+      set.performance.arp.pattern?.length === 2 &&
       state?.perform?.performance?.arp?.on === true &&
+      state.perform.performance.arp.pattern?.[0]?.accent === true &&
+      state.perform.performance.arp.pattern[1]?.accent === false &&
       held?.notes?.join() === LOW.join() &&
       released?.action === 'release' &&
       inTurn &&

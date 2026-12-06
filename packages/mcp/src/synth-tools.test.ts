@@ -657,6 +657,62 @@ describe('synth_perform (#58, 50.7)', () => {
     expect(rack.performance()).toEqual(DEFAULT_PERFORMANCE)
     expect(rack.transpose).toBe(0)
   })
+
+  it('set: the arp pattern as a whole row; a cell may leave out its accent (#135)', async () => {
+    const { payload, isError } = await call('synth_perform', {
+      action: 'set',
+      performance: {
+        arp: {
+          on: true,
+          pattern: [{ kind: 'play', accent: true }, { kind: 'rest' }, { kind: 'tie' }],
+        },
+      },
+    })
+    expect(isError).toBe(false)
+    const row = [
+      { kind: 'play', accent: true },
+      { kind: 'rest', accent: false },
+      { kind: 'tie', accent: false },
+    ]
+    expect(payload.performance.arp.pattern).toEqual(row)
+    expect(rack.arpSettings().pattern).toEqual(row)
+  })
+
+  it('a set without a row leaves the row; an empty row clears it (#135)', async () => {
+    await call('synth_perform', {
+      action: 'set',
+      performance: { arp: { pattern: [{ kind: 'rest' }, { kind: 'play' }] } },
+    })
+    const kept = await call('synth_perform', {
+      action: 'set',
+      performance: { arp: { gate: 0.3 } },
+    })
+    expect(kept.payload.performance.arp.pattern).toEqual([
+      { kind: 'rest', accent: false },
+      { kind: 'play', accent: false },
+    ])
+    const cleared = await call('synth_perform', {
+      action: 'set',
+      performance: { arp: { pattern: [] } },
+    })
+    expect(cleared.isError).toBe(false)
+    expect(cleared.payload.performance.arp).not.toHaveProperty('pattern')
+    expect(cleared.payload.performance.arp.gate).toBe(0.3)
+  })
+
+  it.each([
+    ['seventeen cells', Array.from({ length: 17 }, () => ({ kind: 'play' }))],
+    ['an unknown kind', [{ kind: 'slide' }]],
+    ['a gate per cell', [{ kind: 'play', gate: 0.5 }]],
+    ['a row written as text', 'x.-X'],
+  ])('refuses an arp pattern with %s and changes nothing (#135)', async (_what, pattern) => {
+    const { isError } = await call('synth_perform', {
+      action: 'set',
+      performance: { arp: { on: true, pattern } },
+    })
+    expect(isError).toBe(true)
+    expect(rack.performance()).toEqual(DEFAULT_PERFORMANCE)
+  })
 })
 
 describe('synth_clock (#58, 50.7)', () => {

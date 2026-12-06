@@ -88,6 +88,57 @@ describe('arp settings (47.1-47.4)', () => {
   })
 })
 
+describe('arp settings: the arp pattern (#135, 74.11)', () => {
+  const ROW = [
+    { kind: 'play', accent: true },
+    { kind: 'rest', accent: false },
+    { kind: 'tie', accent: false },
+  ] as const
+
+  it('the default has no row: every step plays', () => {
+    expect('pattern' in DEFAULT_ARP_SETTINGS).toBe(false)
+  })
+
+  it('a patch that carries a row replaces the whole row', () => {
+    const first = applyArpPatch(
+      DEFAULT_ARP_SETTINGS,
+      arpSettingsPatchSchema.parse({ pattern: ROW }),
+    )
+    expect(first).toEqual({ ...DEFAULT_ARP_SETTINGS, pattern: ROW })
+    const second = applyArpPatch(
+      first,
+      arpSettingsPatchSchema.parse({ pattern: [{ kind: 'rest' }] }),
+    )
+    expect(second.pattern).toEqual([{ kind: 'rest', accent: false }])
+  })
+
+  it('a patch without a row leaves the row in place', () => {
+    const settings = { ...DEFAULT_ARP_SETTINGS, pattern: ROW }
+    expect(applyArpPatch(settings, arpSettingsPatchSchema.parse({ on: true, gate: 0.8 }))).toEqual({
+      ...settings,
+      on: true,
+      gate: 0.8,
+    })
+  })
+
+  it('an empty row clears it: the settings hold no row again, not an empty one', () => {
+    const settings = { ...DEFAULT_ARP_SETTINGS, on: true, pattern: ROW }
+    const cleared = applyArpPatch(settings, arpSettingsPatchSchema.parse({ pattern: [] }))
+    expect(cleared).toEqual({ ...DEFAULT_ARP_SETTINGS, on: true })
+    expect('pattern' in cleared).toBe(false)
+  })
+
+  it.each([
+    [{ pattern: Array.from({ length: 17 }, () => ({ kind: 'play', accent: false })) }],
+    [{ pattern: [{ kind: 'slide', accent: false }] }],
+    [{ pattern: [{ kind: 'play', accent: false, octave: 1 }] }],
+    [{ pattern: 'x.-X' }],
+    [{ pattern: undefined }],
+  ])('refuses %j', (patch) => {
+    expect(arpSettingsPatchSchema.safeParse(patch).success).toBe(false)
+  })
+})
+
 describe('arpCycle: the directional modes over 1-4 octaves (47.1, 47.2)', () => {
   it('up: the set low to high, then shifted +12 per octave', () => {
     expect(notesOf(arpCycle(GCE, 'up', 1))).toEqual([[60], [64], [67]])

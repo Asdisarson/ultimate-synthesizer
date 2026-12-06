@@ -383,6 +383,16 @@ Where things are:
   starts with `bend` and `mod` at 0.
 - **The clock's beat events stay in the app** (`BROADCAST_KINDS`, `main/control-server.ts`): the
   MCP reads the clock with `synth_clock`, never a per-beat stream.
+- **A tied arp step has no release queued** (#135, `perform/arp.ts`, `#tied`): a step whose
+  next arp-pattern cell is a tie queues no `PendingOff`; its keys wait for the next step, which
+  ties them on, ends them by its gate, or ends them at its own time (`#endTie`: the cell is no
+  tie any more, the set is empty, the arp is off, another engine is active). Whatever stops or
+  resets the arp must end or drop them (`#dropTie` beside every `this.#offs = []`), or a note
+  sticks. The arp pattern (`engines/perform/arp-pattern.ts`) is the one arp field that is absent
+  by default: `ArpSettings.pattern` is never an empty array in the store, a patch without it
+  leaves the row, and only `pattern: []` clears it (patching `DEFAULT_ARP_SETTINGS` does not).
+  A new arp field goes in every hand-kept list: `arpSettingsPatchSchema`, the inline `arp` of
+  `performanceSchema`, `canonical`, `normalizeArp`, the MCP's `performanceInput.arp`.
 - **Never multiply GrainBuf's rate by `BufRateScale`**: GrainBuf already applies the
   buffer's sample rate (the #2 table was wrong; `defs/granular.ts`). PlayBuf does need it, and so
   does the sampler's own reader (a `Phasor` into `BufRd`, `defs/sampler.ts`).

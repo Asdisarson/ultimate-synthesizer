@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  type ArpCell,
   type ArpNote,
   type ArpSettings,
   DEFAULT_ARP_SETTINGS,
@@ -801,5 +802,538 @@ describe('Arpeggiator: robustness', () => {
     arp.keyDown('kbd', 72, v(72))
     time.advanceTo(T0 + 5 * STEP)
     expect(notes(player)).toEqual([60])
+  })
+})
+
+// The arp pattern's cells: play, accented play, rest, tie.
+const P: ArpCell = { kind: 'play', accent: false }
+const A: ArpCell = { kind: 'play', accent: true }
+const R: ArpCell = { kind: 'rest', accent: false }
+const T: ArpCell = { kind: 'tie', accent: false }
+/** A step and seven ties: the note of step 0 is tied on for the rest of the row. */
+const LONG_TIE = [P, T, T, T, T, T, T, T]
+const offsOf = (player: FakePlayer) =>
+  player.calls.filter((c): c is Extract<Call, { op: 'off' }> => c.op === 'off')
+/** Step keys started and never ended: no release of their own, and no releaseSteps after them. */
+function stuck(player: FakePlayer): number[] {
+  const open = new Set<number>()
+  for (const call of player.calls) {
+    if (call.op === 'on') open.add(call.key)
+    else if (call.op === 'off') open.delete(call.key)
+    else open.clear()
+  }
+  return [...open]
+}
+
+describe('Arpeggiator: the arp pattern, rests and accents (#135, 74.11)', () => {
+  it('a rest is a silent step: the grid runs on, and the rest uses up the note it replaces', () => {
+    const { arp, player, time } = setup()
+    player.set('subtractive', { pattern: [P, R] })
+    holdTriad(arp)
+    time.advanceTo(T0 + 4 * STEP)
+    // Up over C E G: E (step 1) and C (step 3) fall on rests.
+    expect(notes(player)).toEqual([60, 67, 64])
+    expect(times(player)).toEqual([T0, T0 + 2 * STEP, T0 + 4 * STEP])
+  })
+
+  it('the row cycles on its own length against the held set: three notes under four cells', () => {
+    const { arp, player, time } = setup()
+    player.set('subtractive', { pattern: [P, P, R, P] })
+    holdTriad(arp)
+    time.advanceTo(T0 + 11 * STEP)
+    // Notes C E G C E G C E G C E G; cells P P R P P P R P P P R P.
+    expect(notes(player)).toEqual([60, 64, 60, 64, 67, 64, 67, 60, 67])
+    expect(times(player).map((t) => (t - T0) / STEP)).toEqual([0, 1, 3, 4, 5, 7, 8, 9, 11])
+  })
+
+  it('a key let go changes the notes, not the row: the step count runs on under both', () => {
+    const { arp, player, time } = setup()
+    player.set('subtractive', { pattern: [P, P, R] })
+    holdTriad(arp)
+    time.advanceTo(T0 + 2 * STEP)
+    arp.keyUp('kbd', 64)
+    time.advanceTo(T0 + 5 * STEP)
+    // Steps 3-5 of the cycle C G are G C G, on cells P P R.
+    expect(notes(player)).toEqual([60, 64, 67, 60])
+    expect(times(player).map((t) => (t - T0) / STEP)).toEqual([0, 1, 3, 4])
+  })
+
+  it('the row restarts with the set: the first note after silence falls on the first cell', () => {
+    const { arp, player, time } = setup()
+    player.set('subtractive', { pattern: [P, R, R] })
+    arp.keyDown('kbd', 60, v(60))
+    time.advanceTo(T0 + STEP)
+    arp.keyUp('kbd', 60)
+    time.advanceTo(T0 + 10 * STEP)
+    expect(times(player)).toEqual([T0])
+    arp.keyDown('kbd', 62, v(62))
+    // Not a rest, though step 2 of the old run would have been.
+    expect(player.ons().at(-1)).toMatchObject({ note: 62, at: T0 + 10 * STEP + ARP_START_LEAD_MS })
+  })
+
+  it('a latched set replaced restarts the row with it', () => {
+    const { arp, player, time } = setup()
+    player.set('subtractive', { latch: true, pattern: [P, R, R] })
+    arp.keyDown('kbd', 60, v(60))
+    arp.keyUp('kbd', 60)
+    time.advanceTo(T0 + STEP)
+    arp.keyDown('kbd', 62, v(62)) // nothing held: replaces the set, and the row starts over
+    time.advanceTo(T0 + 2 * STEP)
+    expect(player.ons().map((c) => [c.note, c.at])).toEqual([
+      [60, T0],
+      [62, T0 + 2 * STEP],
+    ])
+  })
+
+  it('an accent lifts the velocity of what its step starts by 24, never past 127', () => {
+    const { arp, player, time } = setup()
+    player.set('subtractive', { pattern: [A, P] })
+    arp.keyDown('kbd', 60, v(60, 90))
+    arp.keyDown('kbd', 64, v(64, 91))
+    arp.keyDown('kbd', 67, v(67, 120))
+    time.advanceTo(T0 + 3 * STEP)
+    // C accented, E plain, G accented and clamped, C plain.
+    expect(player.ons().map((c) => [c.note, c.velocity])).toEqual([
+      [60, 114],
+      [64, 91],
+      [67, 127],
+      [60, 90],
+    ])
+  })
+
+  it('an accent lifts every note of a chord step', () => {
+    const { arp, player, time } = setup()
+    player.set('subtractive', { mode: 'chord', pattern: [A] })
+    arp.keyDown('kbd', 60, [
+      { note: 60, velocity: 70 },
+      { note: 64, velocity: 80 },
+      { note: 67, velocity: 110 },
+    ])
+    time.advanceTo(T0 + 10)
+    expect(player.ons().map((c) => c.velocity)).toEqual([94, 104, 127])
+  })
+
+  it('an accent on a rest or a tie has nothing to lift', () => {
+    const { arp, player, time } = setup()
+    player.set('subtractive', {
+      pattern: [P, { kind: 'tie', accent: true }, { kind: 'rest', accent: true }],
+    })
+    arp.keyDown('kbd', 60, v(60, 90))
+    time.advanceTo(T0 + 3 * STEP)
+    expect(player.ons().map((c) => [c.velocity, c.at])).toEqual([
+      [90, T0],
+      [90, T0 + 3 * STEP],
+    ])
+  })
+
+  it('a row edited while the arp runs is heard at the next step', () => {
+    const { arp, player, time } = setup()
+    player.set('subtractive', { pattern: [R] })
+    arp.keyDown('kbd', 60, v(60))
+    time.advanceTo(T0 + 2 * STEP)
+    expect(player.ons()).toEqual([])
+    player.set('subtractive', { pattern: [] })
+    arp.refresh()
+    time.advanceTo(T0 + 4 * STEP)
+    expect(times(player)).toEqual([T0 + 3 * STEP, T0 + 4 * STEP])
+  })
+
+  it('legato: a rest ends the line where it falls, and the next step starts a new one', () => {
+    const { arp, player, time } = setup()
+    player.modes.set('subtractive', 'legato')
+    player.set('subtractive', { pattern: [P, P, R] })
+    arp.keyDown('kbd', 60, v(60))
+    time.advanceTo(T0 + 3 * STEP)
+    expect(player.calls).toEqual([
+      { op: 'on', engine: 'subtractive', key: 1, note: 60, velocity: 100, at: T0 },
+      { op: 'on', engine: 'subtractive', key: 2, note: 60, velocity: 100, at: T0 + STEP },
+      { op: 'off', engine: 'subtractive', key: 1, at: T0 + STEP },
+      { op: 'off', engine: 'subtractive', key: 2, at: T0 + 2 * STEP },
+      { op: 'on', engine: 'subtractive', key: 3, note: 60, velocity: 100, at: T0 + 3 * STEP },
+    ])
+  })
+})
+
+describe('Arpeggiator: the arp pattern, ties (#135, 74.11)', () => {
+  it('a tie starts nothing: the note before it sounds on, and ends by the gate of the tied step', () => {
+    const { arp, player, time } = setup()
+    player.set('subtractive', { pattern: [P, T] })
+    arp.keyDown('kbd', 60, v(60))
+    time.advanceTo(T0 + 4 * STEP)
+    expect(player.ons().map((c) => [c.key, c.at])).toEqual([
+      [1, T0],
+      [2, T0 + 2 * STEP],
+      [3, T0 + 4 * STEP],
+    ])
+    expect(offsOf(player)).toEqual([
+      { op: 'off', engine: 'subtractive', key: 1, at: T0 + STEP + STEP / 2 },
+      { op: 'off', engine: 'subtractive', key: 2, at: T0 + 3 * STEP + STEP / 2 },
+    ])
+  })
+
+  it('a tie uses up the note it replaces, as a rest does', () => {
+    const { arp, player, time } = setup()
+    player.set('subtractive', { pattern: [P, T] })
+    holdTriad(arp)
+    time.advanceTo(T0 + 4 * STEP)
+    expect(notes(player)).toEqual([60, 67, 64])
+  })
+
+  it('a run of ties holds the note through every tied step', () => {
+    const { arp, player, time } = setup()
+    player.set('subtractive', { pattern: [P, T, T, P] })
+    arp.keyDown('kbd', 60, v(60))
+    time.advanceTo(T0 + 4 * STEP)
+    expect(times(player)).toEqual([T0, T0 + 3 * STEP, T0 + 4 * STEP])
+    expect(offsOf(player)).toEqual([
+      { op: 'off', engine: 'subtractive', key: 1, at: T0 + 2 * STEP + STEP / 2 },
+      { op: 'off', engine: 'subtractive', key: 2, at: T0 + 3 * STEP + STEP / 2 },
+    ])
+  })
+
+  it('a tie across the wrap: the last cell of the row is tied into the first', () => {
+    const { arp, player, time } = setup()
+    player.set('subtractive', { pattern: [T, P] })
+    arp.keyDown('kbd', 60, v(60))
+    time.advanceTo(T0 + 5 * STEP)
+    // Step 0 is a tie with nothing before it. From then on each note starts on
+    // the second cell and is tied through the first cell of the next pass.
+    expect(player.ons().map((c) => [c.key, c.at])).toEqual([
+      [1, T0 + STEP],
+      [2, T0 + 3 * STEP],
+      [3, T0 + 5 * STEP],
+    ])
+    expect(offsOf(player)).toEqual([
+      { op: 'off', engine: 'subtractive', key: 1, at: T0 + 2 * STEP + STEP / 2 },
+      { op: 'off', engine: 'subtractive', key: 2, at: T0 + 4 * STEP + STEP / 2 },
+    ])
+  })
+
+  it('a latched set replaced mid-tie restarts the row: the tie on its first cell has nothing of the new set to extend, and the old note ends there', () => {
+    const { arp, player, time } = setup()
+    player.set('subtractive', { latch: true, pattern: [T, P] })
+    arp.keyDown('kbd', 60, v(60))
+    arp.keyUp('kbd', 60)
+    // Step 1 played C, tied on across the wrap into the first cell.
+    time.advanceTo(T0 + STEP + 10)
+    arp.keyDown('kbd', 62, v(62)) // nothing held: replaces the set, and the row starts over
+    time.advanceTo(T0 + 3 * STEP)
+    expect(player.calls).toEqual([
+      { op: 'on', engine: 'subtractive', key: 1, note: 60, velocity: 100, at: T0 + STEP },
+      { op: 'off', engine: 'subtractive', key: 1, at: T0 + 2 * STEP },
+      { op: 'on', engine: 'subtractive', key: 2, note: 62, velocity: 100, at: T0 + 3 * STEP },
+    ])
+  })
+
+  it('a key swapped between steps does not cut a tied note: it keeps the length the row gives it', () => {
+    const { arp, player, time } = setup()
+    player.set('subtractive', { pattern: [P, T] })
+    arp.keyDown('kbd', 60, v(60))
+    time.advanceTo(T0 + 10)
+    arp.keyUp('kbd', 60)
+    arp.keyDown('kbd', 64, v(64)) // the set was empty for a moment; no step fell in it
+    time.advanceTo(T0 + 2 * STEP)
+    expect(player.calls).toEqual([
+      { op: 'on', engine: 'subtractive', key: 1, note: 60, velocity: 100, at: T0 },
+      { op: 'off', engine: 'subtractive', key: 1, at: T0 + STEP + STEP / 2 },
+      { op: 'on', engine: 'subtractive', key: 2, note: 64, velocity: 100, at: T0 + 2 * STEP },
+    ])
+  })
+
+  it('a tie as the first cell played has nothing to extend: it is a rest', () => {
+    const { arp, player, time } = setup()
+    player.set('subtractive', { pattern: [T, T, P, P] })
+    arp.keyDown('kbd', 60, v(60))
+    time.advanceTo(T0 + 2 * STEP)
+    expect(player.calls).toEqual([
+      { op: 'on', engine: 'subtractive', key: 1, note: 60, velocity: 100, at: T0 + 2 * STEP },
+    ])
+  })
+
+  it('a tie right after a rest has nothing to extend: it is a rest', () => {
+    const { arp, player, time } = setup()
+    player.set('subtractive', { pattern: [P, R, T, P] })
+    arp.keyDown('kbd', 60, v(60))
+    time.advanceTo(T0 + 3 * STEP)
+    expect(player.calls).toEqual([
+      { op: 'on', engine: 'subtractive', key: 1, note: 60, velocity: 100, at: T0 },
+      { op: 'off', engine: 'subtractive', key: 1, at: T0 + STEP / 2 },
+      { op: 'on', engine: 'subtractive', key: 2, note: 60, velocity: 100, at: T0 + 3 * STEP },
+    ])
+  })
+
+  it('a gate of 100 % ends a tied note exactly where the step after the tie starts', () => {
+    const { arp, player, time } = setup()
+    player.set('subtractive', { gate: 1, pattern: [P, T] })
+    arp.keyDown('kbd', 60, v(60))
+    time.advanceTo(T0 + 2 * STEP)
+    expect(offsOf(player)).toEqual([
+      { op: 'off', engine: 'subtractive', key: 1, at: T0 + 2 * STEP },
+    ])
+  })
+
+  it('poly: every note of a chord step is tied on, each ended by the tied step', () => {
+    const { arp, player, time } = setup()
+    player.set('subtractive', { mode: 'chord', pattern: [P, T] })
+    arp.keyDown('kbd', 60, [
+      { note: 60, velocity: 70 },
+      { note: 64, velocity: 70 },
+      { note: 67, velocity: 70 },
+    ])
+    time.advanceTo(T0 + STEP + STEP / 2)
+    expect(player.ons().map((c) => [c.key, c.note, c.at])).toEqual([
+      [1, 60, T0],
+      [2, 64, T0],
+      [3, 67, T0],
+    ])
+    expect(offsOf(player).map((c) => [c.key, c.at])).toEqual([
+      [1, T0 + STEP + STEP / 2],
+      [2, T0 + STEP + STEP / 2],
+      [3, T0 + STEP + STEP / 2],
+    ])
+  })
+
+  it('mono: the tied step does not retrigger the voice', () => {
+    const { arp, player, time } = setup()
+    player.modes.set('subtractive', 'mono')
+    player.set('subtractive', { pattern: [P, T, P] })
+    arp.keyDown('kbd', 60, v(60))
+    time.advanceTo(T0 + 2 * STEP)
+    expect(player.ons().map((c) => [c.key, c.at])).toEqual([
+      [1, T0],
+      [2, T0 + 2 * STEP],
+    ])
+    expect(offsOf(player)[0]).toEqual({
+      op: 'off',
+      engine: 'subtractive',
+      key: 1,
+      at: T0 + STEP + STEP / 2,
+    })
+  })
+
+  it('legato: a tie does not retune; the line sounds on until the next step that plays', () => {
+    const { arp, player, time } = setup()
+    player.modes.set('subtractive', 'legato')
+    player.set('subtractive', { pattern: [P, T, P, P] })
+    holdTriad(arp)
+    time.advanceTo(T0 + 3 * STEP)
+    expect(player.calls).toEqual([
+      { op: 'on', engine: 'subtractive', key: 1, note: 60, velocity: 90, at: T0 },
+      // Step 1 (E) is tied: C sounds on. Step 2 retunes to G.
+      { op: 'on', engine: 'subtractive', key: 2, note: 67, velocity: 92, at: T0 + 2 * STEP },
+      { op: 'off', engine: 'subtractive', key: 1, at: T0 + 2 * STEP },
+      { op: 'on', engine: 'subtractive', key: 3, note: 60, velocity: 90, at: T0 + 3 * STEP },
+      { op: 'off', engine: 'subtractive', key: 2, at: T0 + 3 * STEP },
+    ])
+  })
+
+  it('a tempo change mid-tie: the tied note ends by the gate of the tied step on the new tempo', () => {
+    const { arp, player, time, clock } = setup()
+    player.set('subtractive', { pattern: [P, T, P] })
+    arp.keyDown('kbd', 60, v(60))
+    time.advanceTo(T0 + 10)
+    clock.set({ bpm: 60 })
+    time.advanceTo(T0 + 1_000)
+    // Beat 0.25 is 230 ms after the change at beat 0.02; a 1/16 is now 250 ms.
+    const tied = T0 + 10 + 230
+    expect(offsOf(player)[0]?.key).toBe(1)
+    expect(offsOf(player)[0]?.at).toBeCloseTo(tied + 125, 9)
+    expect(times(player)[1]).toBeCloseTo(tied + 250, 9)
+  })
+})
+
+describe('Arpeggiator: a tied note is never left sounding (#135)', () => {
+  /** One key down under LONG_TIE, a little past step 0: its note is tied on, with no release queued. */
+  function tiedOn(opts: { engine?: Partial<ArpSettings> } = {}) {
+    const ctx = setup()
+    ctx.player.set('subtractive', { pattern: LONG_TIE, ...opts.engine })
+    ctx.arp.keyDown('kbd', 60, v(60))
+    ctx.time.advanceTo(T0 + 10)
+    expect(ctx.player.calls).toEqual([
+      { op: 'on', engine: 'subtractive', key: 1, note: 60, velocity: 100, at: T0 },
+    ])
+    return ctx
+  }
+
+  it('left alone, it sounds through the whole run of ties and ends by the last one', () => {
+    const { player, time } = tiedOn()
+    time.advanceTo(T0 + 8 * STEP)
+    expect(offsOf(player)).toEqual([
+      { op: 'off', engine: 'subtractive', key: 1, at: T0 + 7 * STEP + STEP / 2 },
+    ])
+    expect(times(player)).toEqual([T0, T0 + 8 * STEP])
+  })
+
+  it('the set emptied: it ends where the next step would have started, and the arp stops', () => {
+    const { arp, player, time } = tiedOn()
+    arp.keyUp('kbd', 60)
+    time.advanceTo(T0 + 20 * STEP)
+    expect(player.calls.slice(1)).toEqual([
+      { op: 'off', engine: 'subtractive', key: 1, at: T0 + STEP },
+    ])
+    expect(time.pending()).toBe(1) // the clock's own beat timer only
+  })
+
+  it('the arp turned off (clear): every step voice is released now, and nothing is sent later', () => {
+    const { arp, player, time } = tiedOn()
+    arp.clear()
+    expect(player.calls.at(-1)).toEqual({ op: 'releaseSteps' })
+    const sent = player.calls.length
+    time.advanceTo(T0 + 20 * STEP)
+    expect(player.calls).toHaveLength(sent)
+    expect(stuck(player)).toEqual([])
+    expect(time.pending()).toBe(1)
+    // The next run starts clean: no late release of the note the old one tied on.
+    arp.keyDown('kbd', 62, v(62))
+    time.advanceTo(T0 + 30 * STEP)
+    expect(offsOf(player).filter((c) => c.key === 1)).toEqual([])
+  })
+
+  it('CmdPeriod (clear without release) forgets it: nothing is sent to a node already freed', () => {
+    const { arp, player, time } = tiedOn()
+    arp.clear({ release: false })
+    arp.keyDown('kbd', 62, v(62))
+    time.advanceTo(T0 + 20 * STEP)
+    expect(offsOf(player).filter((c) => c.key === 1)).toEqual([])
+  })
+
+  it('MIDI Stop releases it; after Start the ties that follow have nothing to extend', () => {
+    const { arp, player, time, clock } = setup()
+    clock.set({ source: 'midi' })
+    clock.handshake({ timeOrigin: 1, now: 0 }, START)
+    clock.follow({ sync: 'locked', bpm: 120, phaseAtMs: 0, running: true })
+    player.set('subtractive', { pattern: LONG_TIE })
+    arp.keyDown('kbd', 60, v(60))
+    time.advanceTo(START + 300)
+    expect(player.ons()).toHaveLength(1)
+    clock.follow({ sync: 'locked', bpm: 120, phaseAtMs: 0, running: false })
+    expect(player.calls.at(-1)).toEqual({ op: 'releaseSteps' })
+    time.advanceTo(START + 2_000)
+    clock.follow({ sync: 'locked', bpm: 120, phaseAtMs: 2_000, running: true })
+    time.advanceTo(START + 2_000 + 7 * STEP)
+    // The step count runs on: steps 2-7 of the row are ties, silent now, and
+    // step 8 plays the first cell again. No late release of the old note.
+    expect(times(player)).toEqual([START + STEP, START + 2_000 + 7 * STEP])
+    expect(offsOf(player).filter((c) => c.key === 1)).toEqual([])
+  })
+
+  it("the active engine's arp is off at the next step: it ends there", () => {
+    const { arp, player, time } = tiedOn()
+    player.set('fm', { on: false })
+    player.active = 'fm'
+    arp.engineSwitched()
+    time.advanceTo(T0 + 4 * STEP)
+    expect(player.calls.slice(1)).toEqual([
+      { op: 'off', engine: 'subtractive', key: 1, at: T0 + STEP },
+    ])
+  })
+
+  it("an engine switch: it ends on its own engine at the next step, and the new engine's tie has nothing to extend", () => {
+    const { arp, player, time } = tiedOn()
+    player.set('fm', { pattern: [P, T, T, P] })
+    player.active = 'fm'
+    arp.engineSwitched()
+    time.advanceTo(T0 + 3 * STEP)
+    expect(player.calls.slice(1)).toEqual([
+      { op: 'off', engine: 'subtractive', key: 1, at: T0 + STEP },
+      { op: 'on', engine: 'fm', key: 2, note: 60, velocity: 100, at: T0 + 3 * STEP },
+    ])
+  })
+
+  it('legato: an engine switch ends the line at the next step even when that step is a tie', () => {
+    const { arp, player, time } = setup()
+    player.modes.set('subtractive', 'legato')
+    player.modes.set('fm', 'legato')
+    player.set('subtractive', { pattern: LONG_TIE })
+    player.set('fm', { pattern: LONG_TIE })
+    arp.keyDown('kbd', 60, v(60))
+    time.advanceTo(T0 + 10)
+    player.active = 'fm'
+    arp.engineSwitched()
+    time.advanceTo(T0 + 4 * STEP)
+    expect(player.calls).toEqual([
+      { op: 'on', engine: 'subtractive', key: 1, note: 60, velocity: 100, at: T0 },
+      { op: 'off', engine: 'subtractive', key: 1, at: T0 + STEP },
+    ])
+  })
+
+  it.each([
+    ['edited so the next cell plays', [P, P]],
+    ['shortened to one cell', [P]],
+    ['cleared', []],
+  ])('the row %s mid-tie: the tied note ends where the next step starts its own', (_, row) => {
+    const { arp, player, time } = tiedOn()
+    player.set('subtractive', { pattern: row })
+    arp.refresh()
+    time.advanceTo(T0 + STEP)
+    expect(player.calls.slice(1)).toEqual([
+      { op: 'off', engine: 'subtractive', key: 1, at: T0 + STEP },
+      { op: 'on', engine: 'subtractive', key: 2, note: 60, velocity: 100, at: T0 + STEP },
+    ])
+    time.advanceTo(T0 + 10 * STEP)
+    expect(stuck(player).length).toBeLessThanOrEqual(1) // only the step sounding now
+  })
+
+  it('the row edited mid-tie so the next cell rests: the tied note ends at that step', () => {
+    const { arp, player, time } = tiedOn()
+    player.set('subtractive', { pattern: [P, R] })
+    arp.refresh()
+    time.advanceTo(T0 + STEP)
+    expect(player.calls.slice(1)).toEqual([
+      { op: 'off', engine: 'subtractive', key: 1, at: T0 + STEP },
+    ])
+  })
+
+  it('a tie added after the note before it was given its release extends nothing: it is a rest', () => {
+    const { arp, player, time } = setup()
+    player.set('subtractive', { pattern: [P, P] })
+    arp.keyDown('kbd', 60, v(60))
+    time.advanceTo(T0 + 10)
+    player.set('subtractive', { pattern: [P, T] })
+    arp.refresh()
+    time.advanceTo(T0 + STEP)
+    expect(player.calls).toEqual([
+      { op: 'on', engine: 'subtractive', key: 1, note: 60, velocity: 100, at: T0 },
+      { op: 'off', engine: 'subtractive', key: 1, at: T0 + STEP / 2 },
+    ])
+  })
+
+  it('the voice mode changed to legato mid-tie: the tied note ends where the line starts', () => {
+    const { player, time } = tiedOn({ engine: { pattern: [P, T, P] } })
+    time.advanceTo(T0 + STEP - LOOKAHEAD_MS - 1)
+    player.modes.set('subtractive', 'legato')
+    player.set('subtractive', { pattern: [P, P] })
+    time.advanceTo(T0 + STEP)
+    expect(player.calls.slice(1)).toEqual([
+      { op: 'off', engine: 'subtractive', key: 1, at: T0 + STEP },
+      { op: 'on', engine: 'subtractive', key: 2, note: 60, velocity: 100, at: T0 + STEP },
+    ])
+  })
+
+  it('a step that could not be scheduled is not tied on: no release is sent for it', () => {
+    const { arp, player, time, errors } = setup()
+    player.set('subtractive', { pattern: [P, T] })
+    player.failNext = new Error('scsynth queue full')
+    arp.keyDown('kbd', 60, v(60))
+    expect(errors).toEqual([new Error('scsynth queue full')])
+    time.advanceTo(T0 + STEP + STEP / 2)
+    expect(player.calls).toEqual([])
+  })
+
+  it('a tied release that cannot be scheduled is reported, and the arp steps on', () => {
+    const { player, time, errors } = tiedOn({ engine: { pattern: [P, T] } })
+    player.failOffNext = new Error('scsynth queue full')
+    expect(() => time.advanceTo(T0 + 2 * STEP)).not.toThrow()
+    expect(errors).toEqual([new Error('scsynth queue full')])
+    expect(times(player)).toEqual([T0, T0 + 2 * STEP])
+  })
+
+  it('a tied release at the set emptying that cannot be scheduled is reported, and the arp still stops', () => {
+    const { arp, player, time, errors } = tiedOn()
+    arp.keyUp('kbd', 60)
+    player.failOffNext = new Error('packet too large')
+    expect(() => time.advanceTo(T0 + 3 * STEP)).not.toThrow()
+    expect(errors).toEqual([new Error('packet too large')])
+    expect(time.pending()).toBe(1)
   })
 })

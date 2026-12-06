@@ -3,6 +3,9 @@ import {
   ARP_GATE_MIN,
   ARP_MODES,
   ARP_OCTAVES_MAX,
+  type ArpCell,
+  type ArpCellKind,
+  type ArpPattern,
   type ArpSettingsPatch,
   CHORD_SHAPES,
   type ClockSettingsPatch,
@@ -29,6 +32,11 @@ import {
 import {
   ARP_MODE_LABELS,
   ARP_STEP_DOTS,
+  arpRowRemembered,
+  arpRowResized,
+  arpRowSummary,
+  arpRowView,
+  arpRowWithCell,
   arpSummary,
   beatFlashes,
   capitalize,
@@ -39,6 +47,7 @@ import {
   DIVISION_BASES,
   DIVISION_FEELS,
   joinDivision,
+  nextArpCellKind,
   percent,
   ROOT_NAMES,
   SCALE_LABELS,
@@ -107,6 +116,10 @@ export function PerformStrip() {
   const strip = useRef<HTMLElement>(null)
   const panel = useRef<HTMLDivElement>(null)
   const pills = useRef<Partial<Record<Section, HTMLButtonElement | null>>>({})
+  // The arp pattern slots this window last showed, per engine: what a row
+  // shortened here gets back when it is lengthened again. Kept here, not in
+  // the panel, so closing the panel does not forget them.
+  const arpRows = useRef(new Map<string, ArpPattern>())
 
   // Every way out hands focus back to the pill before the panel unmounts.
   const openNow = useRef<Section | null>(null)
@@ -214,7 +227,7 @@ export function PerformStrip() {
             </button>
           </div>,
           () => (
-            <ArpPanel block={block} />
+            <ArpPanel block={block} engine={engine} rows={arpRows.current} />
           ),
         )}
         {/* The Mac's (#217): the wheels are played, and the surface reaches parameters only. */}
@@ -445,7 +458,15 @@ function ChordPanel({ block }: { block: Block }) {
   )
 }
 
-function ArpPanel({ block }: { block: Block }) {
+function ArpPanel({
+  block,
+  engine,
+  rows,
+}: {
+  block: Block
+  engine: string
+  rows: Map<string, ArpPattern>
+}) {
   const { arp } = block
   const { base, feel } = splitDivision(arp.division)
   return (
@@ -526,7 +547,119 @@ function ArpPanel({ block }: { block: Block }) {
           />
         </div>
       </div>
+      <ArpPatternEditor engine={engine} pattern={arp.pattern} rows={rows} />
     </>
+  )
+}
+
+const ARP_CELL_LABELS: Readonly<Record<ArpCellKind, string>> = {
+  play: 'plays',
+  rest: 'rests',
+  tie: 'ties',
+}
+
+/**
+ * The arp pattern (#135, 74.11): sixteen slots in a row, each an accent mark
+ * over a cell. A click on a cell moves it on, play → rest → tie; a click on
+ * its mark accents it. Buttons only (51.7): the letters stay musical typing's.
+ * Every edit sends the whole row; the slots past the row's end are shown dim,
+ * holding what a longer row would get back (`rows`, per engine). With no row
+ * all sixteen show as plays, and the first edit makes the row.
+ */
+function ArpPatternEditor({
+  engine,
+  pattern,
+  rows,
+}: {
+  engine: string
+  pattern: ArpPattern | undefined
+  rows: Map<string, ArpPattern>
+}) {
+  const view = arpRowView(pattern, rows.get(engine))
+  const send = (next: ArpCell[]) => {
+    rows.set(engine, arpRowRemembered(next, view))
+    setArp({ pattern: next })
+  }
+  const edit = (index: number, cell: ArpCell) => send(arpRowWithCell(view, index, cell))
+  const resize = (length: number) => {
+    const next = arpRowResized(view, length)
+    if (next.length !== view.length) send(next)
+  }
+  const reset = () => {
+    rows.delete(engine)
+    setArp({ pattern: [] })
+  }
+  return (
+    <div className="ps-row ps-arp-pattern">
+      <span className="ps-row-label">
+        Arp pattern
+        <span className="ps-row-value">{arpRowSummary(view)}</span>
+      </span>
+      {/* biome-ignore lint/a11y/useSemanticElements: a fieldset can't take the grid's look */}
+      <div className="ps-arp-row" role="group" aria-label="Arp pattern">
+        {view.slots.map((cell, index) => {
+          const off = index >= view.length
+          const number = index + 1
+          return (
+            // biome-ignore lint/suspicious/noArrayIndexKey: sixteen fixed slots
+            <div key={index} className="ps-arp-slot" data-off={off}>
+              <button
+                type="button"
+                className="ps-arp-accent"
+                aria-pressed={cell.accent}
+                aria-label={`Accent cell ${number}`}
+                data-idle={cell.kind !== 'play'}
+                disabled={off}
+                onClick={() => edit(index, { ...cell, accent: !cell.accent })}
+              />
+              <button
+                type="button"
+                className="ps-arp-cell"
+                data-kind={cell.kind}
+                data-accent={cell.accent}
+                aria-label={`Cell ${number} ${ARP_CELL_LABELS[cell.kind]}`}
+                disabled={off}
+                onClick={() => edit(index, { ...cell, kind: nextArpCellKind(cell.kind) })}
+              />
+            </div>
+          )
+        })}
+      </div>
+      <div className="ps-inline">
+        <span className="ps-arp-caption">Length</span>
+        <Stepper
+          label="Arp pattern length"
+          text={String(view.length)}
+          onDown={() => resize(view.length - 1)}
+          onUp={() => resize(view.length + 1)}
+        />
+        <button
+          type="button"
+          className="button"
+          aria-label="Halve the arp pattern's length"
+          onClick={() => resize(Math.floor(view.length / 2))}
+        >
+          ÷2
+        </button>
+        <button
+          type="button"
+          className="button"
+          aria-label="Double the arp pattern's length"
+          onClick={() => resize(view.length * 2)}
+        >
+          ×2
+        </button>
+        <button
+          type="button"
+          className="button button-quiet"
+          disabled={!view.stored}
+          onClick={reset}
+        >
+          Reset
+        </button>
+      </div>
+      <p className="ps-hint">A rest or a tie uses up the note it replaces.</p>
+    </div>
   )
 }
 

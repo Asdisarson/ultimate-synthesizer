@@ -118,7 +118,7 @@ The stage that turns held notes into a timed sequence on the clock.
 _Avoid_: Arpeggio, sequencer
 
 **Arp pattern**:
-The arp's row of up to sixteen cells that play, rest or tie, each optionally accented. Always two words: a bare "pattern" is the sequencer's.
+The arp's row of up to sixteen cells that play, rest or tie, each optionally accented; it cycles under the arp's steps and decides only which of them sound. Always two words: a bare "pattern" is the sequencer's.
 _Avoid_: Pattern, arp rhythm, gate row
 
 **Held set**:
