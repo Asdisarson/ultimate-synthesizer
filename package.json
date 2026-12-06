@@ -20,7 +20,9 @@
     "lint:fix": "biome check --write .",
     "mcp": "node packages/mcp/dist/index.js",
     "smoke": "node scripts/e2e-smoke.mjs",
-    "smoke:app": "node scripts/app-smoke.mjs"
+    "smoke:app": "node scripts/app-smoke.mjs",
+    "dist": "npm run build && node scripts/dist.mjs",
+    "smoke:dist": "node scripts/dist-smoke.mjs"
   },
   "overrides": {
     "react": "19.2.8",
@@ -29,6 +31,7 @@
   "devDependencies": {
     "@biomejs/biome": "2.5.10",
     "@types/node": "26.4.0",
+    "electron-builder": "26.18.0",
     "happy-dom": "21.0.3",
     "typescript": "7.0.2",
     "vitest": "4.1.11"

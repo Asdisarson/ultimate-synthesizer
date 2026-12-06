@@ -4,10 +4,15 @@ import { defineConfig } from 'electron-vite'
 
 // One vite for the whole repo (tests/single-vite.test.ts guards it). main and
 // preload must stay declared — electron-vite skips building a missing section —
-// and externalize their dependencies by default (`build.externalizeDeps`).
+// and externalize their dependencies by default (`build.externalizeDeps`). The
+// runtime dependencies are bundled instead, so `out/` runs without a
+// `node_modules` beside it: that is what the standalone app packages
+// (electron-builder.yml).
+const bundled = { externalizeDeps: { exclude: ['@usyn/sc-core', 'ws', 'zod'] } }
+
 export default defineConfig({
-  main: {},
-  preload: {},
+  main: { build: bundled },
+  preload: { build: bundled },
   renderer: {
     plugins: [react()],
     build: {
