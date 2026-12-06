@@ -2,9 +2,9 @@ import { EventEmitter } from 'node:events'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { listAudioOutputs } from '@usyn/sc-core'
+import { findSclang, listAudioOutputs } from '@usyn/sc-core'
 import { rollLocksFor } from '@usyn/sc-core/engines'
-import { app, BrowserWindow, dialog, session } from 'electron'
+import { app, BrowserWindow, dialog, session, shell } from 'electron'
 import { claimInstance, resolveAppEnv } from './app-paths.js'
 import { ControlServer } from './control-server.js'
 import { openEngineStore, reportStorageTo } from './engine-store-open.js'
@@ -19,6 +19,7 @@ import { quitOnce, runQuitSequence } from './quit-sequence.js'
 import { askToReload as promptReload } from './reload-prompt.js'
 import { samplePicker } from './sample-picker.js'
 import { autoBootEnabled, SettingsStore, settingsPath } from './settings-store.js'
+import { askToInstallSuperCollider } from './supercollider-prompt.js'
 import { type CableState, CableWatcher, systemCableDeps } from './surface/cable-watcher.js'
 import { SurfaceController } from './surface/surface-controller.js'
 import { SurfaceDevices } from './surface/surface-devices.js'
@@ -247,6 +248,18 @@ if (!singleInstance) {
       )
       controlServer = await ControlServer.start(host, appEnv.runDir, appEnv.controlPort)
       createWindow()
+      // No SuperCollider on this Mac: say so with its download page, not only as a
+      // failed boot in the post log. The boot below still runs, and reports as ever.
+      void askToInstallSuperCollider({
+        find: () => findSclang(),
+        show: (options) =>
+          window ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options),
+        open: (url) => shell.openExternal(url),
+      }).catch((err: unknown) => {
+        console.error(
+          `[usyn] the SuperCollider prompt failed: ${err instanceof Error ? err.message : err}`,
+        )
+      })
       if (autoBootEnabled(settings.get())) {
         // The host reports "booting" at once, and a failed boot lands in the post window.
         // A pinned output that is missing raises the window's prompt and boots

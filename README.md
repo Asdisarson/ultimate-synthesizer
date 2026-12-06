@@ -22,7 +22,7 @@ the MCP boots its own headless SC session.
 
 - macOS with [SuperCollider](https://supercollider.github.io) installed at
   `/Applications/SuperCollider.app` (3.14+; override with `USYN_SCLANG`)
-- Node ≥ 22
+- Node ≥ 22 (to build; the standalone app needs only SuperCollider)
 - For `npm run test:integration`, `npm run smoke` and `npm run smoke:app`:
   [BlackHole 16ch](https://github.com/ExistentialAudio/BlackHole) (`brew install
   blackhole-16ch`). Every test and smoke that boots SuperCollider plays on it, pinned, so a
@@ -43,6 +43,8 @@ npm test               # unit tests (no SC needed)
 npm run test:integration  # real-SC integration suite (boots sclang+scsynth, makes sound)
 npm run smoke          # end-to-end MCP smoke test (spawns the MCP like Claude Code does)
 npm run smoke:app      # drives the built app over CDP beside your own instance (scripts/app-driver.mjs)
+npm run dist           # the standalone Mac app: release/*.dmg (see Standalone app)
+npm run smoke:dist     # drives the packaged app (after npm run dist)
 npm run lint           # biome (it doesn't check Markdown)
 npm run typecheck
 ```
@@ -61,6 +63,49 @@ only in a hermetic instance). `USYN_TEST_SURFACE_ADDRESS=127.0.0.1` is the smoke
 an iPad on the cable (hermetic instances only, loopback only, an ephemeral port), and `none`
 tells a hermetic instance there is no cable at all, so an iPad plugged in during a smoke raises
 no notice in it; never set it otherwise. `npm run dev` does not serve the control surface: it needs a built app.
+
+### Standalone app
+
+```bash
+npm run dist
+```
+
+builds everything and writes `release/Ultimate Synthesizer-<version>-<arch>.dmg` (electron-builder,
+`packages/app/electron-builder.yml`). Open the `.dmg`, drag **Ultimate Synthesizer** to
+Applications and double-click it: it needs no repo, `npm` or terminal.
+
+What the app requires on the Mac it runs on:
+
+- [SuperCollider](https://supercollider.github.io/downloads) 3.14+ in `/Applications`. The app
+  carries none of its own. Without it the app opens, says so and offers the download page.
+- Nothing else. Node, React and the engines are inside the app. Its state is where the
+  repo's build keeps it (Where state lives), so the two share presets and settings.
+
+The MCP server is not in the app. It stays in this repo and relays through the running app,
+packaged or not (MCP).
+
+**Signing.** `npm run dist` looks in your keychain for a "Developer ID Application" certificate.
+
+- Without one the app is ad-hoc signed and not notarized. It runs on the Mac that built it. On
+  another Mac, Gatekeeper blocks the first launch until you allow it in System Settings, Privacy
+  & Security.
+- With one the app is signed with it under the hardened runtime, and notarized when
+  notarization credentials are in the environment. Both need a paid Apple Developer account.
+  One-time setup, all of it yours to run (no password goes in this repo or a chat):
+  1. Create a "Developer ID Application" certificate in Xcode (Settings, Accounts, Manage
+     Certificates). It lands in your keychain.
+  2. Store notarization credentials in the keychain under a profile name:
+     `xcrun notarytool store-credentials usyn-notary` (it asks for your Apple ID, team ID and an
+     app-specific password).
+  3. Build with `APPLE_KEYCHAIN_PROFILE=usyn-notary npm run dist`.
+
+`npm run dist` builds for this Mac's architecture. `npm run dist -- --universal` builds one app
+for Apple silicon and Intel. The app has no icon of its own yet (it uses Electron's).
+
+`npm run smoke:dist` copies the packaged app out of the repo, launches it as a hermetic instance
+on BlackHole 16ch and checks that its page and the control surface's load from the package,
+SuperCollider boots, a typed key makes sound and a quit saves state. It does not cover
+Gatekeeper or notarization.
 
 ## Engines
 
@@ -615,6 +660,55 @@ The model is `sc-core/src/engines/perform/pattern.ts` (pure, browser-safe); the 
 `sc-core/src/perform/sequencer.ts`. Each track looks ahead `LOOKAHEAD_MS` on the clock and hands
 the rack a whole step at once (`scheduleStepOn`), so a step's note-ons are one bundle and the
 notes that end together are one more.
+
+## The Bench
+
+A second instrument beside the engines: a chain of processors on a bus of its own, with
+modulators connected to their params. It is an original instrument with the kind of
+mechanics INA GRM's Atelier has (a serial chain, modulation that moves each destination on
+its own, snapshots that morph), built from SuperCollider's core UGens. So far it is the
+playing core in `packages/sc-core/src/bench/` with no window and no MCP tools of its own:
+those are the next tickets on map #231.
+
+| Processor | id | What it does | Params |
+|---|---|---|---|
+| Generator | `gen` | up to eight oscillators and noise, added to what comes in | `freq`, `ratio`, `count`, `shape`, `noise`, `spread`, `level` |
+| Player | `play` | loops a stretch of a sound file at any speed, either way | `rate`, `start`, `length`, `level` |
+| Bands | `band` | four bands that pass or reject, spaced by a ratio | `freq`, `spacing`, `width`, `reject`, `gain` |
+| Pitch | `pitch` | a granular pitch shift that can feed itself | `shift`, `scatter`, `detune`, `feedback`, `mix` |
+| Time | `time` | four delay taps spaced by a ratio, feedback, damping | `time`, `spacing`, `feedback`, `damp`, `mix` |
+| Gain | `gain` | a level tied to distance: farther is quieter, duller, later, more reverberant | `level`, `distance` |
+| Levels | `viz` | passes the sound on and reports its peak and RMS there | none |
+| Comb | `comb` | four tuned comb resonators | `pitch`, `ratio`, `decay`, `damp`, `mix` |
+
+| Modulator | id | What it does | Params |
+|---|---|---|---|
+| Agitate | `agitate` | bounded random motion, stepped or smooth | `rate`, `amount`, `ease` |
+| Lever | `lever` | one value, smoothed, for everything it is connected to | `value`, `smooth` |
+| Peak | `peak` | a rise and a fall, looped or triggered, each with a chance of happening | `attack`, `decay`, `rate`, `chance`, `amount` |
+
+- **The chain is serial.** Each processor hears every one before it; order is changed with
+  `move`. The Bench's output joins the mix after the channel strips, so the master's
+  inserts, EQ, compressor and limiter apply to it.
+- **A connection** links a modulator to one param with a depth of −200 % to 200 % of the
+  param's range. Every connection moves on its own, even two from the same modulator, and
+  the connections on one param add up; the param is clipped to its range.
+- **Snapshots.** Each processor has eight. A recall puts one back at once or over a morph
+  time; a roll throws new values (never a level); a locked param is left alone by both.
+- **A patch** is everything above as one JSON value (`Bench.patch()`, `Bench.load()`), read
+  tolerantly. Patch files on disk are a ticket on the map.
+
+```ts
+const bench = new Bench()
+bench.attach(session) // an ScSession
+const gen = bench.add('gen', { params: { freq: 110, count: 5 } })
+const comb = bench.add('comb')
+const drift = bench.add('agitate', { params: { rate: 0.3 } })
+bench.connect(drift, { module: comb, param: 'pitch' }, 0.2)
+bench.store(comb, 0)
+bench.randomize(comb)
+bench.recall(comb, 0, 8) // back over eight seconds
+```
 
 ## The window
 

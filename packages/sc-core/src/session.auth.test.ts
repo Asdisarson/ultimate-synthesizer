@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ScDeviceError } from './audio/devices.js'
+import { benchSynthDefs } from './bench/defs.js'
 import {
   engineSynthDefs,
   INSTALL_REPLY_PREFIX,
@@ -710,6 +711,7 @@ describe('ScSession boot: SynthDef install, node tree, recording', () => {
     ...insertSynthDefs(),
     ...returnSynthDefs(),
     ...modulationSynthDefs(),
+    ...benchSynthDefs(),
   ].map((def) => def.name)
 
   it('installs the engine SynthDefs in one eval, then /sync, before it reports ready', async () => {

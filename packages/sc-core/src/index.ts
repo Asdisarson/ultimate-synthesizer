@@ -57,6 +57,26 @@ export {
 } from './audio/spectrum.js'
 export { decodeWav, encodeWav16, sineWav, type WavData } from './audio/wav.js'
 export {
+  BENCH_MODULES,
+  Bench,
+  type BenchConnection,
+  type BenchEvents,
+  type BenchLevels,
+  type BenchModulator,
+  type BenchModuleSpec,
+  type BenchParamSpec,
+  type BenchPatch,
+  type BenchPort,
+  type BenchProcessor,
+  EMPTY_PATCH as EMPTY_BENCH_PATCH,
+  MODULATOR_TYPES,
+  type ModulatorType,
+  type ModuleType,
+  normalizePatch as normalizeBenchPatch,
+  PROCESSOR_TYPES,
+  type ProcessorType,
+} from './bench/index.js'
+export {
   type ControlLockfile,
   lockfilePath,
   lockfileSchema,
@@ -224,6 +244,7 @@ export {
   VOICE_NODE_ID_BASE,
 } from './server/allocators.js'
 export {
+  BENCH_GROUP,
   BOOT_INPUT_CHANNELS,
   createSessionBuses,
   ENGINES_GROUP,

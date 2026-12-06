@@ -7,6 +7,7 @@ import { getSystemErrorMap, promisify } from 'node:util'
 import { analyzeWavFile, type WavAnalysis } from './audio/analyze.js'
 import { type AudioDeviceEvent, AudioDeviceMonitor } from './audio/device-monitor.js'
 import { defaultOutputName, deviceFailureLine, ScDeviceError } from './audio/devices.js'
+import { benchSynthDefs } from './bench/defs.js'
 import {
   applyMasterPatch,
   DEFAULT_MASTER_SECTION,
@@ -1164,12 +1165,13 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
    * that fails comes back by name; the boot carries on to ready either way.
    */
   async #installSynthDefs(server: ScServer): Promise<SynthDefFailure[]> {
-    // The engines' defs, the inserts' (#90) and the returns' (#91), in one install eval.
+    // The engines' defs, the inserts' (#90), the returns' (#91) and the Bench's (#231), in one install eval.
     const defs = [
       ...engineSynthDefs(),
       ...insertSynthDefs(),
       ...returnSynthDefs(this.numOutputChannels),
       ...modulationSynthDefs(),
+      ...benchSynthDefs(this.numOutputChannels),
     ]
     if (defs.length === 0) return []
     const names = defs.map((def) => def.name)
