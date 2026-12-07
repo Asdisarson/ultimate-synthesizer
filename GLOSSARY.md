@@ -404,7 +404,7 @@ One module of the Bench's chain: it reads what the processors before it made and
 _Avoid_: Insert, effect, engine, module (alone, when a processor is meant)
 
 **Generator**, **Player**, **Bands**, **Pitch**, **Time**, **Gain**, **Levels**, **Comb**:
-The Bench's eight processors, by their labels (ids `gen`, `play`, `band`, `pitch`, `time`, `gain`, `viz`, `comb`): oscillators and noise; a looped sound file; four bands that pass or reject; a granular pitch shift; four delay taps; a level tied to distance; a peak and RMS read-out; four tuned combs.
+The Bench's eight processors, by their labels (ids `gen`, `play`, `band`, `pitch`, `time`, `gain`, `viz`, `comb`): oscillators and noise; a sound file or a recording played by up to four playheads; four bands that pass or reject; a granular pitch shift; four delay taps; a level tied to distance; a peak and RMS read-out; four tuned combs.
 _Avoid_: Oscillator, sampler, EQ, delay, visualizer, resonator (as their names)
 
 **Chain** (the Bench's):

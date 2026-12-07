@@ -23,7 +23,7 @@ import {
   PROCESSOR_TYPES,
   SNAPSHOT_SLOTS,
 } from '@usyn/sc-core/bench'
-import { ENGINES } from '@usyn/sc-core/engines'
+import { ENGINES, type EngineId } from '@usyn/sc-core/engines'
 import { useEffect, useState } from 'react'
 import {
   benchParamDef,
@@ -338,6 +338,98 @@ function LevelsReadout({ id, booted }: { id: string; booted: boolean }) {
 
 const MORPHS = [0, 0.5, 2, 8] as const
 
+const RECORD_SECONDS = [1, 2, 4, 8] as const
+
+/** A player's sound, and what feeds it (#242): record the Bench or an engine into it, play it once. */
+function PlayerTools({ processor, booted }: { processor: BenchProcessor; booted: boolean }) {
+  const [source, setSource] = useState<'bench' | EngineId>('bench')
+  const [seconds, setSeconds] = useState<number>(2)
+  // The recording is this scsynth's: main keeps no word of it, so the view says only what it saw.
+  const [state, setState] = useState<'file' | 'recording' | 'recorded'>('file')
+  // A recording goes with its scsynth.
+  useEffect(() => {
+    if (!booted) setState('file')
+  }, [booted])
+  const id = processor.id
+  const looping = (processor.params.loop ?? 1) > 0.5
+  const name = processor.sample
+    ? (processor.sample.split('/').pop() ?? '')
+    : 'SuperCollider’s bundled sample'
+  return (
+    <div className="bench-player">
+      <p className="bench-levels">
+        {state === 'recording' ? 'Recording…' : state === 'recorded' ? 'A recording' : name}
+      </p>
+      <label className="preset-select bench-record-source">
+        <span className="visually-hidden">Record from</span>
+        <select
+          aria-label="Record from"
+          value={source}
+          onChange={(event) => {
+            setSource(event.currentTarget.value as 'bench' | EngineId)
+            event.currentTarget.blur()
+          }}
+        >
+          <option value="bench">What reaches it</option>
+          {ENGINES.map((engine) => (
+            <option key={engine.id} value={engine.id}>
+              {engine.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="preset-select bench-record-seconds">
+        <span className="visually-hidden">Recording length</span>
+        <select
+          aria-label="Recording length"
+          value={seconds}
+          onChange={(event) => {
+            setSeconds(Number(event.currentTarget.value))
+            event.currentTarget.blur()
+          }}
+        >
+          {RECORD_SECONDS.map((s) => (
+            <option key={s} value={s}>
+              {s} s
+            </option>
+          ))}
+        </select>
+      </label>
+      <button
+        type="button"
+        className="button bench-record"
+        disabled={!booted || state === 'recording'}
+        title={
+          booted
+            ? 'Record into this player; it plays the recording until SuperCollider restarts'
+            : 'SuperCollider is off'
+        }
+        onClick={(event) => {
+          event.currentTarget.blur()
+          setState('recording')
+          void benchEditor
+            .run({ op: 'record', id, seconds, source })
+            .then((result) => setState(result ? 'recorded' : 'file'))
+        }}
+      >
+        Record
+      </button>
+      <button
+        type="button"
+        className="button bench-once"
+        disabled={!booted || looping}
+        title={looping ? 'Turn Loop down to play it once on a press' : 'Play it once'}
+        onClick={(event) => {
+          event.currentTarget.blur()
+          void benchEditor.run({ op: 'trigger', id })
+        }}
+      >
+        Play once
+      </button>
+    </div>
+  )
+}
+
 function FocusModule({
   patch,
   processor,
@@ -424,13 +516,7 @@ function FocusModule({
           />
         ))}
         {spec.buffer === 'levels' && <LevelsReadout id={id} booted={booted} />}
-        {spec.buffer === 'sample' && (
-          <p className="bench-levels">
-            {processor.sample
-              ? (processor.sample.split('/').pop() ?? '')
-              : 'SuperCollider’s bundled sample'}
-          </p>
-        )}
+        {spec.buffer === 'sample' && <PlayerTools processor={processor} booted={booted} />}
       </div>
       {spec.params.length > 0 && (
         <footer className="bench-snapshots">

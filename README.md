@@ -674,13 +674,21 @@ and deleted by name (Where state lives, `bench/`).
 | Processor | id | What it does | Params |
 |---|---|---|---|
 | Generator | `gen` | up to eight oscillators and noise, added to what comes in | `freq`, `ratio`, `count`, `shape`, `noise`, `spread`, `level` |
-| Player | `play` | loops a stretch of a sound file at any speed, either way | `rate`, `start`, `length`, `level` |
+| Player | `play` | plays a stretch of a sound file or of a recording at any speed, either way, with up to four playheads, looped or once on a trigger | `rate`, `start`, `length`, `heads`, `ratio`, `spacing`, `loop`, `level` |
 | Bands | `band` | four bands that pass or reject, spaced by a ratio | `freq`, `spacing`, `width`, `reject`, `gain` |
 | Pitch | `pitch` | a granular pitch shift that can feed itself | `shift`, `scatter`, `detune`, `feedback`, `mix` |
 | Time | `time` | four delay taps spaced by a ratio, feedback, damping | `time`, `spacing`, `feedback`, `damp`, `mix` |
 | Gain | `gain` | a level tied to distance: farther is quieter, duller, later, more reverberant | `level`, `distance` |
 | Levels | `viz` | passes the sound on and reports its peak and RMS there | none |
 | Comb | `comb` | four tuned comb resonators | `pitch`, `ratio`, `decay`, `damp`, `mix` |
+
+The Player can be fed: `record { id, seconds, source }` records what reaches it on the Bench's
+bus (`bench`, the default) or one engine's bus into a buffer of its own, one channel, 0.1 to 30
+seconds, and the player plays that from then on. A recording lasts as long as SuperCollider
+runs (it survives Panic); after a restart the player is back on its sound file. Each playhead
+after the first runs `ratio` times the speed of the one before, from a point `spacing` of the
+sound further in. With `loop` at 0 the player is silent until `trigger { id }`, plays its stretch
+once and stops.
 
 | Modulator | id | What it does | Params |
 |---|---|---|---|

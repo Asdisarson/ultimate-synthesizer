@@ -308,6 +308,7 @@ try {
   await headlessArp()
   await mixWithSc()
   await benchWithSc()
+  await benchRecordWithSc()
   await benchInputWithSc()
 
   const log = await call('sc_post_log', { lines: 50 })
@@ -643,6 +644,39 @@ async function benchInputWithSc() {
   } finally {
     await call('bench_edit', { commands: [{ op: 'level', level: 1 }] }).catch(() => {})
     await call('synth_mix', { action: 'set', strips: { subtractive: { toBench: 0 } } })
+  }
+}
+
+/** A player fed by a recording (#242): it plays the generator back after the generator is gone. */
+async function benchRecordWithSc() {
+  try {
+    const built = await call('bench_edit', {
+      commands: [
+        { op: 'load', patch: {} },
+        { op: 'add', type: 'gen', params: { freq: 440, count: 1, spread: 0, level: 0.1 } },
+        { op: 'add', type: 'play', params: { level: 1 } },
+      ],
+    })
+    const [, gen, play] = built.ids ?? []
+    const recorded = await call('bench_edit', {
+      commands: [
+        { op: 'record', id: play, seconds: 1 },
+        { op: 'remove', id: gen },
+      ],
+    })
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    const heard = await call('bench_capture', { seconds: 1 })
+    const f0 = heard.analysis?.f0Hz
+    check(
+      'bench_edit record → the player plays the generator back after the generator is removed (≈440 Hz)',
+      recorded.patch?.processors?.length === 1 &&
+        heard.analysis?.silent === false &&
+        typeof f0 === 'number' &&
+        Math.abs(f0 - 440) < 10,
+      `${recorded.error ?? heard.error ?? ''}f0 ${f0}, ${describe(heard.analysis)}`,
+    )
+  } finally {
+    await call('bench_edit', { commands: [{ op: 'load', patch: {} }] }).catch(() => {})
   }
 }
 

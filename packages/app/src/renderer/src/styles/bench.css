@@ -475,3 +475,17 @@
   width: 104px;
   min-width: 0;
 }
+
+/* A player's sound and what feeds it (#242): one line under its knobs. */
+.bench-player {
+  display: flex;
+  flex-basis: 100%;
+  align-items: center;
+  gap: 8px;
+}
+.bench-player .preset-select select {
+  width: 132px;
+}
+.bench-player .bench-record-seconds select {
+  width: 64px;
+}
