@@ -29,7 +29,10 @@ Where things are:
   `sc-core/src/engines/perform/pattern.ts` (seven tracks, each with its own length and division;
   a step's notes, probability and nudge), the Node runtime in `sc-core/src/perform/sequencer.ts`
   (the transport, each track stepping on the clock inside the lookahead), reached as
-  `rack.sequencer`. No WS, MCP or window surface yet.
+  `rack.sequencer`. The bank (#129): the pure model (sixteen patterns, the chain, the tolerant
+  `parseBank`, a pattern's `bars`) in `engines/perform/bank.ts`; the live slot, the queued switch
+  and the chain's place are the runtime's. In memory only until #131. No WS, MCP or window
+  surface yet.
 - Musical typing and Web MIDI: `packages/app/src/renderer/src/input/` (README, Playing). The key
   map and the three typing layouts are `qwerty.ts`, the listeners (Tab's pedal, the bend, mod
   and velocity keys, the pads, Hold) `use-musical-typing.ts`, the strip's mouse keys
@@ -380,6 +383,16 @@ Where things are:
   bundle for a step's note-ons and one for the notes that end together, never a
   `scheduleNoteOn` per note (#124: a bundle each, 16 datagrams for an eight-note step). Each
   step note is a key of its own, and steps play as written, past the pipeline (74.7).
+- **The bank's switch is the runtime's, on bar lines counted in beats** (#129, `Sequencer`): a
+  pattern chosen while playing is `queue`d for the end of the live pattern's `bars` (a pattern's
+  own count, apart from its tracks' lengths), replaceable and cancellable until the bar line
+  comes inside `LOOKAHEAD_MS`; a landing starts every track of the new pattern at step 0 on the
+  switch beat. A step of the old pattern on the grid at or past that beat never plays (a bound
+  on each track's place, only while a switch is pending), a step it started keeps its
+  note-off, and a step that left the bar by its nudge still goes out (`#retiring`). Nothing a
+  switch does ever releases a voice. Only a landing restarts tracks: a lone pattern's loop at
+  its bar lines, with no chain, goes on free. A chain's end stops the transport without a
+  release. A hand-picked pattern takes the player off the chain; `setChain` puts it back.
 - **The arp and the sequencer share one grid** (`mayAnchor`, `rack.ts`): whichever starts from
   silence puts the internal clock's beat 0 at its first step; the other joins at its next step
   or beat. Nothing else calls `Clock.anchor`.

@@ -660,7 +660,7 @@ window and the loss timeout are provisional until the Logic-over-IAC probe (#59)
 The sequencer plays a pattern on the clock: seven tracks, one per engine, each sounding through
 its engine's channel strip while live keys still play the active engine. So far it is the model
 and the runtime only (`rack.sequencer`): nothing in the window, the MCP or the iPad reaches it
-yet, and the pattern is not saved.
+yet, and neither the patterns nor the chain are saved.
 
 - **A track** has its own length (1–64 steps) and its own division (the clock's 18), and loops
   on its own, so tracks of different lengths drift against each other. Tracks have no swing.
@@ -678,6 +678,18 @@ yet, and the pattern is not saved.
   into a kit ignores a lock on Start, End or Root, as it ignores those knobs: the slice is the
   kit's. A knob moved while a locked voice sounds still reaches it, as it reaches every voice;
   in legato a step that slides the sounding voice starts none, so its locks reach nothing.
+- **The bank** is sixteen patterns and a chain. A pattern lasts a number of bars (1–64, one
+  unless it says; its own, apart from its tracks' lengths). Choosing another while the transport
+  plays queues it for the end of the live pattern's bars: a later choice replaces it, it can be
+  cancelled, and while stopped the choice is made at once. At the switch every track of the new
+  pattern starts at its first step on the switch beat; a track of the old one that was mid-loop
+  is cut there (its steps from that beat on never play), and the notes it already started ring
+  out their own gate, so nothing is cut. A choice made in the last 50 ms before the bar line
+  waits for the next. A lone pattern's tracks keep looping on their own at its bar lines.
+- **The chain** is an ordered list of up to 64 patterns, each with a repeat count (1–64): each
+  play of a link is a landing, so its tracks start over, a repeat included. At its end the chain
+  loops to its first link or stops; stopping ends the transport at that bar line and leaves the
+  last notes to end on their gates. Choosing a pattern by hand takes the player off the chain.
 - **Steps play as written**: no transpose, scale lock, chord or arp on the way. The engine's
   voice mode and glide apply; in mono and legato a step sounds its top note.
 - **The transport** is play and stop. Play starts every track from its first step; stop releases
@@ -688,7 +700,8 @@ yet, and the pattern is not saved.
   beat of Logic's grid, waits while Logic is stopped, and starts from the top when Logic starts
   or jumps back.
 
-The model is `sc-core/src/engines/perform/pattern.ts` (pure, browser-safe); the runtime is
+The model is `sc-core/src/engines/perform/pattern.ts` and, for the bank and the chain,
+`bank.ts` beside it (pure, browser-safe); the runtime is
 `sc-core/src/perform/sequencer.ts`. Each track looks ahead `LOOKAHEAD_MS` on the clock and hands
 the rack a whole step at once (`scheduleStepOn`), so a step's note-ons are one bundle and the
 notes that end together are one more.

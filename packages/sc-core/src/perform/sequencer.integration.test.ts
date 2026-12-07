@@ -10,6 +10,7 @@ import {
   EMPTY_STEP,
   ENGINE_IDS,
   type EngineId,
+  emptyBank,
   emptyPattern,
   type Pattern,
   type Step,
@@ -43,6 +44,10 @@ import { PerformanceClock } from './clock.js'
  * - A param lock (#128): a step that locks the cutoff low sounds dark, the
  *   next step with the knob's cutoff sounds bright, and a live note held
  *   across both keeps its spectrum.
+ *
+ * - The bank (#129): a pattern queued while another plays lands on the bar
+ *   line of the one it leaves (its onset on the grid within 1 ms, the new
+ *   pattern's pitch), and a chain that does not loop stops where it ends.
  *
  * Each take writes its measured timing to stderr as a `[timing-proof]` line.
  *
@@ -90,6 +95,8 @@ beforeAll(async () => {
 
 afterEach(async () => {
   rack.sequencer.stop()
+  rack.sequencer.setBank(emptyBank())
+  rack.sequencer.queue(0)
   rack.sequencer.setPattern(emptyPattern())
   for (const engine of ENGINE_IDS) rack.setStrip(engine, DEFAULT_STRIP)
   await voicesUntil((voices) => voices.length === 0)
@@ -347,6 +354,89 @@ function tonePower(
 }
 
 const db = (power: number) => 10 * Math.log10(power)
+
+describe('the bank on real SuperCollider (#129)', () => {
+  /** A bar is 2000 ms; `length` 1/16 steps loop on their own, with a note on step 0. */
+  const bar = (pitch: number, length = 8): Pattern => ({
+    bars: 1,
+    ...pattern({ subtractive: track(length, { 0: note(pitch) }) }),
+  })
+
+  it('a pattern queued mid-bar lands on the bar line, and its tracks start over there, not where the old loop was', async () => {
+    expect(rack.snapshot().unavailable.subtractive).toBeUndefined()
+    // The old track loops every 750 ms: left alone it sounds at 0, 750, 1500, 2250. The new
+    // one loops every 1000 ms: its onset at 2000 can only be the switch, at step 0.
+    rack.sequencer.setPatternAt(0, bar(60, 6))
+    rack.sequencer.setPatternAt(1, bar(72))
+    const { path } = await session.record({
+      seconds: 4.2,
+      name: 'sequencer-queued-switch',
+      onStarted: () => {
+        rack.sequencer.play()
+        // 600 ms in, mid-bar: it waits for the bar line at 2000 ms.
+        setTimeout(() => rack.sequencer.queue(1), 600)
+      },
+    })
+    rack.sequencer.stop()
+    const wav = await wavAt(path)
+    const onsets = envelopeOnsets(wav)
+    const seen = `onsets (ms) ${ms(onsets.map((t) => t * 1000))}`
+    const expected = [0, 750, 1500, 2000, 3000]
+    expect(onsets.length, seen).toBeGreaterThanOrEqual(expected.length)
+    const heard = onsets.slice(0, expected.length)
+    const errors = errorsAgainst(heard, expected)
+    measured(
+      `queued switch at the bar line (queued 600 ms in, lands at 2000 ms; old loop 750 ms, new 1000 ms): ${onsets.length} onsets; |error| max ${Math.max(...errors.map(Math.abs)).toFixed(3)} ms; errors ${ms(errors)}`,
+    )
+    for (const error of errors) expect(Math.abs(error), seen).toBeLessThan(1)
+    const pitch = pitchTrack(wav)
+    expect(
+      heard.map((onset) => noteAt(pitch, onset)),
+      seen,
+    ).toEqual([60, 60, 60, 72, 72])
+    await voicesUntil((voices) => voices.length === 0)
+    expect(await engineSynths()).toEqual([])
+  })
+
+  it('a chain that does not loop plays its patterns in order and stops at its end', async () => {
+    rack.sequencer.setPatternAt(0, bar(60))
+    rack.sequencer.setPatternAt(1, bar(72))
+    rack.sequencer.setChain({
+      links: [
+        { pattern: 0, repeats: 1 },
+        { pattern: 1, repeats: 1 },
+      ],
+      loop: false,
+    })
+    const { path } = await session.record({
+      seconds: 5.2,
+      name: 'sequencer-chain-end',
+      onStarted: () => rack.sequencer.play(),
+    })
+    const stopped = !rack.sequencer.playing
+    const wav = await wavAt(path)
+    const onsets = envelopeOnsets(wav)
+    const seen = `onsets (ms) ${ms(onsets.map((t) => t * 1000))}`
+    // Two bars: 0 and 1000 on the first pattern, 2000 and 3000 on the second; none at 4000.
+    expect(onsets.length, seen).toBe(4)
+    const errors = errorsAgainst(
+      onsets,
+      onsets.map((_, k) => k * 1000),
+    )
+    measured(
+      `chain end (two one-bar patterns, no loop): ${onsets.length} onsets; |error| max ${Math.max(...errors.map(Math.abs)).toFixed(3)} ms; transport stopped ${stopped}`,
+    )
+    for (const error of errors) expect(Math.abs(error), seen).toBeLessThan(1)
+    expect(stopped).toBe(true)
+    const pitch = pitchTrack(wav)
+    expect(
+      onsets.map((onset) => noteAt(pitch, onset)),
+      seen,
+    ).toEqual([60, 60, 72, 72])
+    await voicesUntil((voices) => voices.length === 0)
+    expect(await engineSynths()).toEqual([])
+  })
+})
 
 describe('param locks on real SuperCollider (#128)', () => {
   it('a step that locks the cutoff sounds dark; the next step and a live note held across both keep the knob', async () => {
