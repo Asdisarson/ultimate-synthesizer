@@ -790,7 +790,8 @@ export class Bench extends TypedEmitter<BenchEvents> {
   /** One node of `connection` onto the running connection node `running` of the modulator it moves. */
   #spawnOnto(port: BenchPort, connection: Connection, running: Running): void {
     const moved = this.#modulators.find((m) => m.id === running.connection.from)
-    if (!moved) return
+    // A loop can't get in (`closesLoop`); if one ever did, it stops here.
+    if (!moved || running.id.split('>').includes(connection.id)) return
     this.#spawnRunning(port, connection, `${connection.id}>${running.id}`, {
       owner: running.id,
       type: moved.type,
@@ -813,14 +814,13 @@ export class Bench extends TypedEmitter<BenchEvents> {
     const key = paramKey(sink.owner, connection.to.param)
     const spec = paramSpec(sink.type, connection.to.param)
     let node: number
+    let made: number | null = null
     try {
       const messages: OscMessage[] = []
       let paramBus = this.#paramBuses.get(key)
       if (!paramBus) {
-        paramBus = {
-          bus: (this.#control as BusAllocator).alloc(1),
-          base: port.effectNodeIds.alloc(),
-        }
+        made = (this.#control as BusAllocator).alloc(1)
+        paramBus = { bus: made, base: port.effectNodeIds.alloc() }
         messages.push(
           sNewMessage(BENCH_BASE_DEF, paramBus.base, ADD_TO_HEAD, BENCH_GROUP, {
             bus: paramBus.bus,
@@ -844,6 +844,8 @@ export class Bench extends TypedEmitter<BenchEvents> {
       this.#paramBuses.set(key, paramBus)
     } catch (err) {
       console.error(`[usyn] Bench connection ${connection.id} is silent: ${errorText(err)}`)
+      // The bus this call took reached no map: give it back.
+      if (made !== null) this.#control?.free(made)
       return
     }
     const running: Running = { id, connection, node, owner: sink.owner }
