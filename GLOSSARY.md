@@ -26,9 +26,10 @@ _Avoid_: Drum voice, instrument, sample
 A voice that ends by its own envelope and ignores the key's release, as every piece does.
 _Avoid_: Trigger, hit (for the voice)
 
-**Kit**:
+**Kit** (the Drum's):
 The Drum's Map setting where each key plays a piece, the same in every octave; the other setting, Pitched, plays one piece in pitch on every key.
-_Avoid_: Drum map, GM map
+_Avoid_: GM map
+See also: **Kit** (the Sampler's), a different thing.
 
 **Drawbar**:
 One of the Organ's nine levels, named by its footage (16' to 1'): a sine partial at a fixed multiple of the note.
@@ -176,7 +177,7 @@ The part of the instrument that plays patterns on the clock, one track per engin
 _Avoid_: Groovebox, arp, step sequencer
 
 **Pattern**:
-Seven tracks of steps that play together and loop, and last a number of bars. A bare "pattern" always means this.
+One track per engine, eleven in all, of steps that play together and loop, and last a number of bars. A bare "pattern" always means this.
 _Avoid_: Sequence, phrase, clip, arp pattern
 
 **Track**:
@@ -185,11 +186,19 @@ _Avoid_: Channel, part, lane, strip
 
 **Step**:
 One position on a track: up to eight notes, each with velocity and gate, plus a probability, a nudge and param locks.
-_Avoid_: Cell, slot, trig
+_Avoid_: Cell, trig, "slot" (a slot is a place in the bank)
 
 **Param lock**:
 A param value that one step gives the voices it starts, and nothing else.
 _Avoid_: Automation, p-lock, assignment
+
+**Gate**:
+How long a step's note is held, in steps of its track, so a note can ring over later steps and over the loop.
+_Avoid_: Length, duration
+
+**Probability**:
+The chance, 0 to 1, that a step plays each time round. A certain step takes no draw.
+_Avoid_: Chance, condition
 
 **Nudge**:
 How far a step sounds before or after its place on the grid, up to half a step.
@@ -199,13 +208,53 @@ _Avoid_: Micro-timing, offset, swing
 The sixteen patterns and the chain that are live now, kept with the instrument's state.
 _Avoid_: Song, pattern set, project
 
-**Chain**:
+**Slot** (of the bank):
+One of the bank's sixteen places for a pattern, lettered A to P. The live slot plays; a queued slot takes over at the live pattern's bar line.
+_Avoid_: Pattern number, memory, scene
+
+**Chain** (of patterns):
 An ordered list of patterns from the bank, each with a repeat count, played one after another.
 _Avoid_: Song, playlist, note pipeline
 
+**Following**:
+Whether the player is on the chain: it is while the chain plays the patterns, and choosing a pattern by hand takes it off. The `seq` state calls it `following`.
+_Avoid_: Chain mode, auto
+
+**Loop** (of the chain):
+What the chain does at its last link: back to the first (on) or stop the transport at that bar line (off).
+_Avoid_: Repeat (that is a link's count)
+
+**Bars**:
+How long a pattern lasts, 1 to 64, one unless it says. It is apart from its tracks' own lengths, which loop on their own; the queue and the chain count in bars.
+_Avoid_: Pattern length, loop length
+
+**Queue** (a pattern):
+Choosing another slot while the transport plays: it waits for the live pattern's bar line, a later choice replaces it and it can be cancelled. Stopped, the choice is made at once. A choice in the last 50 ms before the bar line waits for the next.
+_Avoid_: Cue, arm, next
+
+**Landing**:
+The bar line where a queued pattern or the chain's next link takes over: every track of the new pattern starts at its first step, and the old pattern's steps from that beat on never play. A repeat of a link lands too.
+_Avoid_: Switch, jump
+
+**Link**:
+One entry of the chain: a slot and how many times it plays.
+_Avoid_: Step, section, arrangement item
+
 **Pattern set**:
-A named, saved copy of a bank. Loading one replaces the bank.
-_Avoid_: Set, song, held set
+A named, saved copy of a bank. Loading one replaces the bank. The Sequencer view's menu and the `seq` request's `set` part use the short form "set" for it, and mean this.
+_Avoid_: Song, held set
+
+**Playhead** (the Sequencer view's):
+The line the Sequencer view draws over a track's steps at the step now playing. The window reads the position from main at most four times a second and carries it forward between reads on the clock's grid; main never streams it.
+_Avoid_: Cursor, position marker
+
+**Position**:
+Where the sequencer is now: the bar (from 1; 0 during the count-in), the beat of the bar (1 to 4) and each track's step. Read on demand with `seq`, never streamed.
+_Avoid_: Time, cursor
+
+**Transport pill**:
+The sequencer's controls in the performance strip, before Transpose: the live pattern's letter, Play and Stop, record arm, Keep and the metronome's on and off. The count-in shows on it.
+_Avoid_: Transport bar, play button
 
 **Transport**:
 The sequencer's play, stop and record state. The clock keeps time whether or not the transport is playing.
@@ -243,12 +292,12 @@ _Avoid_: Strum window, grace time
 One cut of the Sampler's sample, from one point to the next.
 _Avoid_: Chop, region, marker
 
-**Kit**:
-The Sampler's sample as slices, each given a note.
+**Kit** (the Sampler's):
+The Sampler's sample as slices, each given a note from C1. It is cut by the user. Not the Drum's Kit, a fixed map where each pitch class (C to B, in every octave) plays one of its synthesized pieces; see **Kit** (the Drum's). The Sequencer view draws lanes for either, one per slice or per piece.
 _Avoid_: Drum map, sample set
 
 **Lane**:
-One slice's row of steps in the drum track's editor.
+One slice's row of steps in the drum track's editor, or one piece's in the Drum's Kit.
 _Avoid_: Track, row, arp lane
 
 **Drum track**:

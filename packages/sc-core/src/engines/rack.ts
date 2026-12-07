@@ -680,7 +680,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   #unsubscribeClock: () => void = () => {}
   /** The one arp, over every source's keys, stepping the active engine (47.5, 47.6). */
   readonly #arp: Arpeggiator
-  /** The sequencer (#127): the transport and the pattern's seven tracks, each stepping its own engine. */
+  /** The sequencer (#127): the transport and the pattern's tracks, one per engine, each stepping its own engine. */
   readonly #sequencer: Sequencer
   /** Step entry, live record and Keep (#130): fed every live key at the chord stage's end. */
   readonly #recorder: LiveRecorder

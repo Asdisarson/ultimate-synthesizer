@@ -1,6 +1,6 @@
 /**
- * The sequencer's pattern (#127; decisions 74.1-74.4, 74.7): seven tracks, one
- * per engine, each with its own length and division, looping on its own. A
+ * The sequencer's pattern (#127; decisions 74.1-74.4, 74.7): one track per
+ * engine, eleven, each with its own length and division, looping on its own. A
  * step holds up to eight notes, each with its velocity and gate, a
  * probability, a nudge and up to eight param locks (#128). Pure and
  * browser-safe (zod and the catalog); the runtime that
