@@ -36,6 +36,12 @@ import {
   type MasterSection,
 } from './master.js'
 import {
+  DEFAULT_METRONOME,
+  isDefaultMetronome,
+  type MetronomeSettings,
+  normalizeMetronome,
+} from './metronome.js'
+import {
   CC_SOFT,
   CC_SOSTENUTO,
   isLearnable,
@@ -100,6 +106,8 @@ export interface MixBlock {
   readonly velocity: VelocityCurveSetting
   /** The returns' and the master's insert chains (#190): the mix's, never a preset's. */
   readonly inserts: BusInserts
+  /** The click's on/off and level (#133): the hardware setup's, a part of its own. */
+  readonly metronome: MetronomeSettings
 }
 
 /** Each bus chain's four slots, in order (null: empty). */
@@ -117,6 +125,7 @@ export const MIX_PARTS = [
   'midi',
   'velocity',
   'inserts',
+  'metronome',
 ] as const
 export type MixPart = (typeof MIX_PARTS)[number]
 
@@ -138,6 +147,7 @@ export const DEFAULT_MIX: MixBlock = {
   midi: [],
   velocity: DEFAULT_VELOCITY_CURVE,
   inserts: DEFAULT_BUS_INSERTS,
+  metronome: DEFAULT_METRONOME,
 }
 
 /** The mix's part of a strip. */
@@ -180,6 +190,8 @@ export function normalizeMix(raw: unknown): MixBlock {
     midi: normalizeMidiMappings(mix.midi),
     velocity: normalizeVelocityCurve(mix.velocity),
     inserts: normalizeBusInserts(mix.inserts),
+    // A mix stored before the metronome (#133) has none: off, at the default level.
+    metronome: normalizeMetronome(mix.metronome),
   }
 }
 
@@ -430,5 +442,7 @@ export function isDefaultMixPart(mix: MixBlock, part: MixPart): boolean {
       return isDefaultVelocityCurve(mix.velocity)
     case 'inserts':
       return BUS_CHAINS.every((id) => mix.inserts[id].every((insert) => insert === null))
+    case 'metronome':
+      return isDefaultMetronome(mix.metronome)
   }
 }

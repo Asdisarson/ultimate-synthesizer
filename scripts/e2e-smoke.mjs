@@ -42,6 +42,7 @@ import {
   modulationSynthDefs,
   returnSynthDefs,
 } from '../packages/sc-core/dist/engines/synthdefs.js'
+import { metronomeSynthDefs } from '../packages/sc-core/dist/perform/metronome-def.js'
 import {
   checkRunOnTestDevice,
   requireTestAudioDeviceInstalled,
@@ -354,6 +355,7 @@ async function synthDefSizes() {
     ...insertSynthDefs(),
     ...returnSynthDefs(),
     ...modulationSynthDefs(),
+    ...metronomeSynthDefs(),
   ]) {
     const size = await call('sc_eval', { code: `(${def.code}).asBytes.size` })
     const bytes = Number(size.result)

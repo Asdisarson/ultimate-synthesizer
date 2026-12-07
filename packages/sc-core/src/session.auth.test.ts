@@ -19,6 +19,7 @@ import { decodePacket } from './osc/decode.js'
 import { encodePacket } from './osc/encode.js'
 import { type DecodedMessage, isDecodedBundle, type OscMessage } from './osc/types.js'
 import { OscUdpPort } from './osc/udp.js'
+import { metronomeSynthDefs } from './perform/metronome-def.js'
 import { isUdpPortFree, leaseUdpPort } from './server/port-lease.js'
 import {
   isPidAlive,
@@ -712,6 +713,7 @@ describe('ScSession boot: SynthDef install, node tree, recording', () => {
     ...returnSynthDefs(),
     ...modulationSynthDefs(),
     ...benchSynthDefs(),
+    ...metronomeSynthDefs(),
   ].map((def) => def.name)
 
   it('installs the engine SynthDefs in one eval, then /sync, before it reports ready', async () => {

@@ -1,14 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import { ENGINE_IDS } from '../engines/catalog.js'
+import { MASTER_LIMITER_DUR } from '../engines/mix/limiter.js'
 import { DEFAULT_MASTER_SECTION } from '../engines/mix/master.js'
 import { engineBusFor, MAX_LOGINS, returnBusFor } from '../server/allocators.js'
 import {
   BENCH_GROUP,
   BOOT_INPUT_CHANNELS,
+  CLICK_GROUP,
   ENGINES_GROUP,
   engineGroupIds,
   MASTER_INSERTS_GROUP,
   MODULATION_GROUP,
+  RECORDER_GROUP,
   RETURN_INSERTS_GROUP,
   RETURNS_GROUP,
   STRIPS_GROUP,
@@ -278,7 +281,7 @@ describe('buildBootstrap', () => {
       'volumeDb.dbamp',
       // The tap before the limiter (#183), then the limiter, then the master's own meter.
       "SendPeakRMS.kr(sig, 20, 0.1, '/usyn/meter/pre')",
-      'Limiter.ar(sig, 0.99)',
+      `Limiter.ar(sig, 0.99, ${MASTER_LIMITER_DUR})`,
       // Loudness (#184) reads what the limiter lets through, K-weighted, and replies before the meter.
       'loudPower = loudWeight.(sig).squared.sum',
       "SendReply.kr(Impulse.kr(20), '/usyn/meter/loud', [loudOver.(0.4), loudOver.(3)])",
@@ -337,6 +340,23 @@ describe('buildBootstrap', () => {
     expect(code).toContain(
       "nodeAddr.sendMsg('/usyn/ready', token, s.addr.port, s.pid, ~usynMaster.nodeID, Platform.resourceDir);",
     )
+  })
+
+  it('builds the recorder’s group and then the click’s at the root tail, after the master and before the tree is announced (#133)', () => {
+    const tree = sclangFunction(code, '~usynSpawnTree')
+    const master = tree.indexOf('~usynMaster = Synth.tail(RootNode(server), "usyn-master"')
+    const groups = tree.indexOf(
+      `server.sendMsg('/g_new', ${RECORDER_GROUP}, 1, 0, ${CLICK_GROUP}, 1, 0);`,
+    )
+    expect(master).toBeGreaterThan(-1)
+    expect(groups).toBeGreaterThan(master)
+    expect(groups).toBeLessThan(tree.indexOf('server.sync;'))
+    expect(groups).toBeLessThan(tree.indexOf("'/usyn/master'"))
+  })
+
+  it('puts the recorder in its group, so a click added to the click group after it is never recorded (#133)', () => {
+    const record = code.slice(code.indexOf('OSCdef(\\usynRecord'), code.indexOf("'/usyn/record')"))
+    expect(record).toContain(`Server.default.record(path, 0, numOut, ${RECORDER_GROUP}, dur);`)
   })
 
   it('tells Node the recording has started, before it can report done', () => {

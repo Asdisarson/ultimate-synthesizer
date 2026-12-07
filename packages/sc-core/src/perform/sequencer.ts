@@ -28,6 +28,18 @@
  * `release` it sends nothing (a CmdPeriod frees every node, and no step may
  * land between its `/clearSched` and the tree rebuild).
  *
+ * The count-in (#133; 74.14): `play` from a stopped transport with record armed
+ * (`countIn`) does not start the pattern at once. One bar of clicks (the
+ * metronome's, perform/metronome.ts, which reads `countIn` here) sounds first, on
+ * the grid `play` would have started on (the internal clock's beat 0 at the first
+ * click, else the next whole beat), and the pattern starts on the beat after the
+ * fourth click, so the transport's beat 0 is exactly one bar later and recording
+ * begins there. Until then the tracks have no places, so `trackGrid` is not live
+ * and nothing played is written (it stays in the rolling Keep buffer), and `playing`
+ * is true, so the arp does not take the grid. `stop` (and a CmdPeriod, which stops)
+ * cancels it. A MIDI clock that is not running is waited for, as play does; when it
+ * stops mid count-in the count-in starts over when it runs again.
+ *
  * A step's param locks (#128) go with its notes, checked against the track's
  * engine with the rest of the pattern in `setPattern`.
  *
@@ -141,6 +153,25 @@ export interface SequencerOptions {
    * is reported through `onError` and never undoes the change.
    */
   readonly onBankChange?: (bank: Bank) => void
+  /**
+   * Whether a `play` from a stopped transport counts in first (#133): the rack
+   * says yes while record is armed. Read once, at `play`. Default: never.
+   */
+  readonly countIn?: () => boolean
+  /**
+   * The transport changed (played, stopped, the count-in began or ended, a chain
+   * ended): the metronome looks again. A throw is reported through `onError`.
+   */
+  readonly onTransport?: () => void
+}
+
+/** The count-in is one bar. */
+export const COUNT_IN_BEATS = BEATS_PER_BAR
+
+/** A count-in in progress: its clicks fall on the beats `startBeat` … `endBeat - 1`, and the pattern starts on `endBeat`. */
+export interface CountIn {
+  readonly startBeat: number
+  readonly endBeat: number
 }
 
 const NODE_TIMERS: ClockTimers = {
@@ -200,6 +231,8 @@ export class Sequencer {
   readonly #mayAnchor: () => boolean
   readonly #onError: (err: unknown) => void
   readonly #onBankChange: ((bank: Bank) => void) | undefined
+  readonly #wantsCountIn: () => boolean
+  readonly #onTransport: (() => void) | undefined
   /** The bank's sixteen patterns; replaced whole, never edited in place. */
   #patterns: readonly Pattern[] = Array.from({ length: BANK_SIZE }, () => emptyPattern())
   #chain: Chain = emptyChain()
@@ -214,6 +247,10 @@ export class Sequencer {
   /** Each track's place while the pattern runs; null while stopped or waiting for the clock. */
   #places: Map<EngineId, TrackPlace> | null = null
   #run: Run | null = null
+  /** The count-in in progress, once it has a grid; null otherwise (including while a MIDI clock is waited for). */
+  #countIn: CountIn | null = null
+  /** `play` asked for a count-in, and the run has not started yet: kept while a stopped MIDI clock is waited for. */
+  #countInWanted = false
   #retiring: Retiring[] = []
   /** The clock's beat when last looked at: a jump back restarts the pattern. */
   #seenBeat = Number.NEGATIVE_INFINITY
@@ -235,12 +272,36 @@ export class Sequencer {
       ((err) =>
         console.error(`[usyn] a step or its release could not be scheduled: ${errorText(err)}`))
     this.#onBankChange = opts.onBankChange
+    this.#wantsCountIn = opts.countIn ?? (() => false)
+    this.#onTransport = opts.onTransport
     this.#unsubscribe = this.#clock.onChange((state) => this.#onClockChange(state.running))
   }
 
   /** The transport: whether the pattern is playing (or waiting for a MIDI clock to run). */
   get playing(): boolean {
     return this.#playing
+  }
+
+  /**
+   * Whether `play` is counting in (#133): a bar of clicks before the pattern.
+   * `playing` is true meanwhile. Also true while a MIDI clock is waited for.
+   */
+  get countingIn(): boolean {
+    return this.#playing && this.#countInWanted
+  }
+
+  /** The count-in's beats once it has a grid, else null. */
+  get countIn(): CountIn | null {
+    return this.#countIn
+  }
+
+  /**
+   * The beat the bar's first click falls on: the count-in's first, else the live run's
+   * start (beat 0 of a pattern, or the whole beat play joined the grid on), else null.
+   * The metronome accents every fourth beat from it.
+   */
+  get barOrigin(): number | null {
+    return this.#countIn?.startBeat ?? this.#run?.startBeat ?? null
   }
 
   /** The live pattern: the bank's slot `current`. */
@@ -423,8 +484,27 @@ export class Sequencer {
     if (this.#disposed || this.#playing) return
     this.#playing = true
     this.#retiring = []
+    this.#countInWanted = this.#askCountIn()
     this.#begin()
     this.#pump()
+    this.#transportChanged()
+  }
+
+  #askCountIn(): boolean {
+    try {
+      return this.#wantsCountIn()
+    } catch (err) {
+      this.#onError(err)
+      return false
+    }
+  }
+
+  #transportChanged(): void {
+    try {
+      this.#onTransport?.()
+    } catch (err) {
+      this.#onError(err)
+    }
   }
 
   /**
@@ -434,6 +514,8 @@ export class Sequencer {
   stop(opts: { readonly release?: boolean } = {}): void {
     if (!this.#playing && this.#offs.length === 0 && this.#retiring.length === 0) return
     this.#playing = false
+    this.#countIn = null
+    this.#countInWanted = false
     this.#places = null
     this.#run = null
     this.#retiring = []
@@ -442,6 +524,7 @@ export class Sequencer {
     this.#offs = []
     this.#clearTimer()
     if (opts.release !== false) this.#releaseTracks()
+    this.#transportChanged()
   }
 
   dispose(): void {
@@ -449,6 +532,8 @@ export class Sequencer {
     this.#disposed = true
     this.#unsubscribe()
     this.#playing = false
+    this.#countIn = null
+    this.#countInWanted = false
     this.#places = null
     this.#run = null
     this.#retiring = []
@@ -460,6 +545,7 @@ export class Sequencer {
   #begin(): void {
     this.#places = null
     this.#run = null
+    this.#countIn = null
     this.#retiring = []
     this.#pickStart()
     const clock = this.#clock
@@ -469,7 +555,7 @@ export class Sequencer {
     if (clock.source === 'internal' && this.#mayAnchor()) {
       const at = now + SEQUENCER_START_LEAD_MS
       originBeat = 0
-      this.#place(originBeat)
+      this.#startAt(originBeat)
       // After the places: the anchor's change event pumps, and must find them.
       this.#seenBeat = Number.NEGATIVE_INFINITY
       clock.anchor(at)
@@ -480,7 +566,33 @@ export class Sequencer {
     const slack = LOOKAHEAD_MS / msPerBeat(clock.bpm)
     originBeat = Math.ceil(clock.beatAt(now) - slack) + 0
     this.#seenBeat = clock.beatAt(now)
-    this.#place(originBeat)
+    this.#startAt(originBeat)
+  }
+
+  /**
+   * The first beat of the transport's start is `beat`: the pattern's beat 0, or,
+   * counting in, the first of the bar of clicks the pattern follows.
+   */
+  #startAt(beat: number): void {
+    if (this.#countInWanted) {
+      this.#countIn = { startBeat: beat, endBeat: beat + COUNT_IN_BEATS }
+    } else {
+      this.#place(beat)
+    }
+  }
+
+  /** The count-in's bar is inside the lookahead: the pattern starts on its last beat's end. */
+  #endCountIn(horizon: number): void {
+    const countIn = this.#countIn
+    if (!countIn) return
+    const time = this.#clock.timeAt(countIn.endBeat)
+    // Not due yet, or no time at all: never start on a time that is not a number.
+    if (!Number.isFinite(time) || time > horizon) return
+    this.#countIn = null
+    this.#countInWanted = false
+    this.#pickStart()
+    this.#place(countIn.endBeat)
+    this.#transportChanged()
   }
 
   /** A run starts on a pick: a queued pattern, else the chain's first play, else the live pattern again. */
@@ -521,7 +633,7 @@ export class Sequencer {
     if (this.#disposed) return
     if (this.#playing) {
       if (!running) this.#pause()
-      else if (this.#places === null) this.#begin()
+      else if (this.#places === null && this.#countIn === null) this.#begin()
       else if (this.#clock.beatAt(this.#clock.now()) < this.#seenBeat - BEAT_JUMP) {
         // The song went back (a cycle, a relocate): from the top, on its grid.
         this.#pause()
@@ -539,6 +651,8 @@ export class Sequencer {
     const sounding = this.#places !== null || this.#offs.length > 0 || this.#retiring.length > 0
     this.#places = null
     this.#run = null
+    // A count-in starts over when the clock runs again (`#countInWanted` is kept).
+    this.#countIn = null
     this.#retiring = []
     this.#offs = []
     if (sounding) this.#releaseTracks()
@@ -565,6 +679,10 @@ export class Sequencer {
       // Releases first: a note that ends where the next step starts is let go before it.
       this.#sendOffs(horizon)
       if (this.#clock.running) {
+        if (this.#countIn) {
+          this.#seenBeat = this.#clock.beatAt(now)
+          this.#endCountIn(horizon)
+        }
         if (this.#places) {
           this.#seenBeat = this.#clock.beatAt(now)
           this.#land(now, horizon)
@@ -653,6 +771,7 @@ export class Sequencer {
     this.#places = null
     this.#run = null
     this.#chainPosition = null
+    this.#transportChanged()
   }
 
   /** Hand every live track to `#retiring`: it sends the steps of `left` that fall before `bound`. */
@@ -760,7 +879,9 @@ export class Sequencer {
   #arm(): void {
     this.#clearTimer()
     if (this.#disposed) return
-    const stepping = (this.#places !== null || this.#retiring.length > 0) && this.#clock.running
+    const stepping =
+      (this.#places !== null || this.#countIn !== null || this.#retiring.length > 0) &&
+      this.#clock.running
     if (!stepping && this.#offs.length === 0) return
     this.#timer = this.#timers.setTimeout(() => {
       this.#timer = null

@@ -39,6 +39,7 @@ import {
   type TaggedOscArg,
 } from './osc/types.js'
 import { type OscSender, OscUdpPort } from './osc/udp.js'
+import { metronomeSynthDefs } from './perform/metronome-def.js'
 import {
   type AudioBusSet,
   type BlockAllocator,
@@ -1172,6 +1173,7 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
       ...returnSynthDefs(this.numOutputChannels),
       ...modulationSynthDefs(),
       ...benchSynthDefs(this.numOutputChannels),
+      ...metronomeSynthDefs(this.numOutputChannels),
     ]
     if (defs.length === 0) return []
     const names = defs.map((def) => def.name)

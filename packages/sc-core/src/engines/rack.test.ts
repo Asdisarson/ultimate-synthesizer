@@ -7,6 +7,7 @@ import { MAX_SCHEDULED_BUNDLES } from '../perform/scheduler.js'
 import { SEQUENCER_START_LEAD_MS } from '../perform/sequencer.js'
 import { BufnumAllocator, engineBusFor, MonotonicAllocator } from '../server/allocators.js'
 import {
+  CLICK_GROUP,
   createSessionBuses,
   ENGINES_GROUP,
   engineGroupId,
@@ -4180,6 +4181,140 @@ describe('EngineRack: the sequencer (#127)', () => {
       expect(clock.beatAt(START + LEAD)).toBeCloseTo(0, 9)
       const fm = port.bundles.filter((b) => spawnsIn(b).some((m) => noteOf(m) === 72))
       expect(fm.map((b) => b.timetag)).toEqual([ntpTimetag(START + LEAD + 500)])
+    })
+  })
+
+  describe('the metronome and the count-in (#133)', () => {
+    const BEAT = 500
+    const clickBundles = (port: { bundles: { messages: readonly OscMessage[] }[] }) =>
+      port.bundles.filter((b) => b.messages.some((m) => m.args[0] === 'usyn-click'))
+    const clickOf = (bundle: { messages: readonly OscMessage[] } | undefined) =>
+      bundle?.messages.find((m) => m.args[0] === 'usyn-click')
+
+    it('sends each beat’s click as a timetagged one-shot at the click group’s tail, the first of the bar accented', () => {
+      const { rack, port, time } = seqRack()
+      rack.setMetronome({ on: true })
+      rack.sequencer.setPattern(pattern({ fm: track([chordStep(60)]) }))
+      rack.sequencer.play()
+      time.advanceTo(START + LEAD + 4 * BEAT)
+      const clicks = clickBundles(port)
+      expect(clicks.slice(0, 5).map((b) => b.timetag)).toEqual(
+        [0, 1, 2, 3, 4].map((i) => ntpTimetag(START + LEAD + i * BEAT)),
+      )
+      const first = clickOf(clicks[0])
+      // def, node id, add action 1 (tail), target CLICK_GROUP, then the controls.
+      expect(first?.args.slice(0, 1)).toEqual(['usyn-click'])
+      expect(first?.args[2]).toBe(1)
+      expect(first?.args[3]).toBe(CLICK_GROUP)
+      expect(argOf(first, 'freq')).toBe(1500)
+      expect(argOf(first, 'amp')).toBeCloseTo(0.5 * 10 ** (-12 / 20), 9)
+      expect(argOf(clickOf(clicks[1]), 'freq')).toBe(1000)
+      expect(argOf(clickOf(clicks[4]), 'freq')).toBe(1500)
+      const ids = clicks.map((b) => clickOf(b)?.args[1])
+      expect(new Set(ids).size).toBe(ids.length)
+    })
+
+    it('is quiet while off, and a refused patch changes nothing', () => {
+      const { rack, port, time } = seqRack()
+      rack.sequencer.setPattern(pattern({ fm: track([chordStep(60)]) }))
+      rack.sequencer.play()
+      time.advanceTo(START + LEAD + 4 * BEAT)
+      expect(clickBundles(port)).toEqual([])
+      expect(() => rack.setMetronome({ level: 3 })).toThrow()
+      expect(() => rack.setMetronome({ on: 'yes' as unknown as boolean })).toThrow()
+      expect(rack.metronome).toEqual({ on: false, level: -12 })
+    })
+
+    it('switching it on and its level apply to the clicks that follow; a click never goes out while the transport is stopped', () => {
+      const { rack, port, time } = seqRack()
+      rack.setMetronome({ on: true })
+      time.advanceTo(START + 3 * BEAT)
+      expect(clickBundles(port)).toEqual([])
+      rack.sequencer.setPattern(pattern({ fm: track([chordStep(60)]) }))
+      rack.sequencer.play()
+      time.advanceTo(START + LEAD + 2 * BEAT)
+      rack.setMetronome({ level: -30 })
+      time.advanceTo(START + LEAD + 6 * BEAT)
+      const late = clickBundles(port).filter((b) => b.timetag > ntpTimetag(START + LEAD + 3 * BEAT))
+      expect(late.length).toBeGreaterThan(1)
+      expect(argOf(clickOf(late[0]), 'amp')).toBeCloseTo(0.5 * 10 ** (-34 / 20), 9)
+      rack.sequencer.stop()
+      const sent = clickBundles(port).length
+      time.advanceTo(START + LEAD + 12 * BEAT)
+      expect(clickBundles(port)).toHaveLength(sent)
+    })
+
+    it('records armed, play counts in: four clicks with the metronome off, then the pattern one bar later; stop cancels', () => {
+      const { rack, port, time, clock } = seqRack()
+      rack.sequencer.setPattern(pattern({ fm: track([chordStep(60)], { division: '1/4' }) }))
+      rack.recordArmed = true
+      rack.sequencer.play()
+      expect(rack.countingIn).toBe(true)
+      expect(clock.beatAt(START + LEAD)).toBeCloseTo(0, 9)
+      time.advanceTo(START + LEAD + 4 * BEAT + 10)
+      expect(clickBundles(port).map((b) => b.timetag)).toEqual(
+        [0, 1, 2, 3].map((i) => ntpTimetag(START + LEAD + i * BEAT)),
+      )
+      expect(rack.countingIn).toBe(false)
+      const steps = port.bundles.filter((b) => spawnsIn(b).some((m) => m.args[0] !== 'usyn-click'))
+      expect(steps[0]?.timetag).toBe(ntpTimetag(START + LEAD + 4 * BEAT))
+      rack.sequencer.stop()
+      rack.sequencer.setPattern(pattern({ fm: track([chordStep(60)], { division: '1/4' }) }))
+      const before = port.bundles.length
+      time.advanceTo(START + LEAD + 20 * BEAT)
+      rack.sequencer.play()
+      time.advanceTo(START + LEAD + 20 * BEAT + 1)
+      rack.sequencer.stop()
+      time.advanceTo(START + LEAD + 40 * BEAT)
+      // The cancelled count-in sent at most its first click.
+      expect(clickBundles(port).length - 4).toBeLessThanOrEqual(1)
+      expect(port.bundles.length - before).toBeLessThanOrEqual(1)
+    })
+
+    it('notes played during the count-in sound and are kept for Keep, but are not written to the track', () => {
+      const { rack, time } = seqRack()
+      rack.sequencer.setPattern(pattern({ fm: track([chordStep(60)], { division: '1/4' }) }))
+      const before = JSON.stringify(rack.sequencer.pattern)
+      rack.recordArmed = true
+      rack.sequencer.play()
+      time.advanceTo(START + LEAD + BEAT)
+      rack.noteOn(72, 100, 'kbd')
+      rack.noteOff(72, 'kbd')
+      expect(rack.recorder.buffered).toBeGreaterThan(0)
+      expect(JSON.stringify(rack.sequencer.pattern)).toBe(before)
+    })
+
+    it('a CmdPeriod ends the count-in and the clicks, sending nothing more', () => {
+      const { rack, port, time } = seqRack()
+      rack.setMetronome({ on: true })
+      rack.recordArmed = true
+      rack.sequencer.play()
+      time.advanceTo(START + LEAD + BEAT + 10)
+      const sent = port.bundles.length
+      port.emit('cmdPeriod', 1)
+      port.master()
+      expect(rack.countingIn).toBe(false)
+      expect(rack.sequencer.playing).toBe(false)
+      time.advanceTo(START + LEAD + 12 * BEAT)
+      expect(port.bundles).toHaveLength(sent)
+    })
+
+    it('stopMetronome and a detach leave no click behind', () => {
+      const { rack, port, time } = seqRack()
+      rack.setMetronome({ on: true })
+      rack.sequencer.play()
+      time.advanceTo(START + LEAD + BEAT + 10)
+      rack.stopSequencer({ release: false })
+      rack.stopMetronome()
+      const sent = clickBundles(port).length
+      time.advanceTo(START + LEAD + 10 * BEAT)
+      expect(clickBundles(port)).toHaveLength(sent)
+      rack.sequencer.play()
+      time.advanceTo(START + 20 * BEAT)
+      rack.detach()
+      const after = port.bundles.length
+      time.advanceTo(START + 30 * BEAT)
+      expect(port.bundles).toHaveLength(after)
     })
   })
 })

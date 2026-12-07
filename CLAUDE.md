@@ -46,7 +46,13 @@ Where things are:
   surface yet. Step entry, live record and Keep (#130): the pure quantising, chord window and
   rolling buffer in `engines/perform/record.ts`, the runtime in `perform/recorder.ts`
   (`rack.recorder`: `recordArmed`, `holdStep`, `keep`), fed from the rack's `#liveKeyOn`; the
-  sequencer gives it `trackGrid` and `markHeard`.
+  sequencer gives it `trackGrid` and `markHeard`. The metronome and the count-in (#133): the
+  pure setting in `engines/mix/metronome.ts` (`{ on, level }`, level in dB, the click's pitch and
+  amplitude), the click's def in `perform/metronome-def.ts` (`usyn-click`), the Node runtime in
+  `perform/metronome.ts` (`rack.metronome`, `rack.setMetronome`, `rack.stopMetronome`), the
+  count-in in the sequencer itself (`countIn`, `countingIn`, `barOrigin`, `COUNT_IN_BEATS`;
+  `rack.countingIn`). The click's place in the tree is `RECORDER_GROUP` and `CLICK_GROUP` in
+  `server/layout.ts`. No WS, MCP, IPC or window surface yet. Terms: `GLOSSARY.md`.
 - Musical typing and Web MIDI: `packages/app/src/renderer/src/input/` (README, Playing). The key
   map and the three typing layouts are `qwerty.ts`, the listeners (Tab's pedal, the bend, mod
   and velocity keys, the pads, Hold) `use-musical-typing.ts`, the strip's mouse keys
@@ -344,6 +350,10 @@ Where things are:
 - **The delay's brake is a held control, never stored** (#186, `storedReturns`): a loaded mix
   always has it off, and a frozen loop ignores it.
 - **The sequencer's bank is a stored part in the same way** (#131): its restore is `#restoreSequencer` and its test starts a second rack from the same files (`rack-store.test.ts`). A new setter that changes the bank goes through the sequencer's, so `onBankChange` fires.
+- **The metronome is a stored part of the mix** (#133, `mix.metronome`: `{ on, level }`, level in
+  dB, default off at -12): additive and tolerant, merged on its own, restored by `#restore`
+  writing nothing, synced by `setMetronome`; `rack-store.test.ts` starts a second rack from the
+  same files. It is the hardware setup's like the velocity curve, never a preset's.
 - **A new stored part of the mix needs its `restore(...)` line in the rack's `#restore`** and a
   rack-store test that starts a second rack from the same files (#189's drive return was saved
   and never restored until a reviewer saw it).
@@ -367,8 +377,8 @@ Where things are:
   `synthdefs.test.ts`) and compiles under `MAX_SYNTHDEF_BYTES` (16 383; `npm run smoke` checks
   each def's size).
 - **Stop the arp and the sequencer before any CmdPeriod you send** (`instrument-host.ts`, Panic:
-  `stopArp`, `stopSequencer`, both without release): no step may land between the `/clearSched`
-  and the tree rebuild. A CmdPeriod from eval'd code reaches the rack as sclang's
+  `stopArp`, `stopSequencer`, both without release, and `stopMetronome`): no step or click may
+  land between the `/clearSched` and the tree rebuild. A CmdPeriod from eval'd code reaches the rack as sclang's
   `/usyn/cmdperiod`, sent before its `/clearSched`; the rack stops both and marks the voices
   whose queued `/s_new` it drops (`VoiceManager.cmdPeriod`, `dropUnstarted`).
 - **A track's step goes to the rack whole** (`scheduleStepOn` / `scheduleStepOff`, #127): one
@@ -387,7 +397,35 @@ Where things are:
   release. A hand-picked pattern takes the player off the chain; `setChain` puts it back.
 - **The arp and the sequencer share one grid** (`mayAnchor`, `rack.ts`): whichever starts from
   silence puts the internal clock's beat 0 at its first step; the other joins at its next step
-  or beat. Nothing else calls `Clock.anchor`.
+  or beat. Nothing else calls `Clock.anchor`: not the metronome, which only reads the grid, and
+  not the count-in's bar, which is the sequencer's own start (`#startAt`).
+- **The click is added after the recording's tap, never before it** (#133, `server/layout.ts`
+  `RECORDER_GROUP`, `CLICK_GROUP`). `Server.record`'s recorder synth reads the hardware buses
+  0…numOut-1 at the tail of whatever group it is given, and the root's when none is, so a click
+  written to bus 0 by any node ahead of it would be in every take. `~usynSpawnTree` therefore builds
+  two groups at the root tail right after `usyn-master`, the recorder's and then the click's, and
+  `/usyn/record` passes the first as the recorder's `node`. The recording still reads bus 0 after the
+  master and its limiter exactly as it did; the click synth is added to the click group, runs after
+  the recorder in the same block and adds itself to bus 0: it reaches the speakers, bypasses the
+  master section (volume, EQ, limiter: it is audible whatever the mix does, so it stays modest, -12
+  dB by default, and `usyn-click` clips its own `amp` at 0.5) and the mono check, and is on no
+  recording. The master's limiter delays the mix by `MASTER_LATENCY_S` (2 × `MASTER_LIMITER_DUR`,
+  `engines/mix/limiter.ts`, passed to `Limiter.ar` as `dur`), so `usyn-click` delays itself by the
+  same (`DelayN`) to sit on the notes; it is the only fixed post-master latency (the mono check and
+  width are before the limiter, with no delay). Never move either group before the master or add the click anywhere else; never record
+  from the click group's side. Eval'd code that adds a synth at the root tail after the boot lands
+  after both groups, and so is not recorded either. `metronome.integration.test.ts` proves it
+  (a second recorder at the root tail hears the click, `session.record` does not).
+- **The click is a scheduled node like a step** (#133, `perform/metronome.ts`): one `usyn-click`
+  one-shot (`doneAction: 2`, `OffsetOut.ar`, a node id from `effectNodeIds`, never reused) per
+  beat as a timetagged bundle at most `LOOKAHEAD_MS` ahead, the next click kept as a beat number
+  (never a time) so a tempo change can't double or skip one. It sounds while the transport plays
+  and the metronome is on, and for the count-in's four beats whatever `on` says; never while the
+  transport is stopped. The accent follows `Sequencer.barOrigin` (the count-in's first click, else
+  the run's beat 0). The count-in is one bar, fixed: `play` from a stopped transport with record
+  armed starts no pattern; the tracks have no places, so `trackGrid` is not live and nothing
+  played is written (it stays in the Keep buffer), and `playing` is true, so the arp keeps off the
+  grid. `stop` and a CmdPeriod cancel it.
 - **`arp` is the arp's own source** (`ARP_SOURCE`): its step voices belong to it, so a key-up
   never cuts a step. No input may send notes as `arp`. **`mouse` is the strip keys' own source**
   (#167, `MOUSE_SOURCE`): it has no pedal of its own, Hold never keeps it, and its releases end

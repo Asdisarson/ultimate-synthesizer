@@ -3,6 +3,7 @@ import { ENGINE_IDS } from '../engines/catalog.js'
 import { NODE_ID_BASE } from './allocators.js'
 import {
   BENCH_GROUP,
+  CLICK_GROUP,
   ENGINES_GROUP,
   engineGroupId,
   engineGroupIds,
@@ -11,6 +12,7 @@ import {
   LATER_STRIP_NODES,
   MASTER_INSERTS_GROUP,
   MODULATION_GROUP,
+  RECORDER_GROUP,
   RETURN_INSERTS_GROUP,
   RETURNS_GROUP,
   SCOPE_TAP_NODE,
@@ -68,6 +70,8 @@ describe('node tree layout', () => {
       MASTER_INSERTS_GROUP,
       BENCH_GROUP,
       SCOPE_TAP_NODE,
+      RECORDER_GROUP,
+      CLICK_GROUP,
     ]
     expect(new Set(ids).size).toBe(ids.length)
   })
@@ -76,6 +80,14 @@ describe('node tree layout', () => {
     expect(BENCH_GROUP).toBe(999_990_060)
     expect(BENCH_GROUP).toBeGreaterThanOrEqual(LATER_STRIP_NODES + 20)
     expect(BENCH_GROUP).toBeLessThan(SCOPE_TAP_NODE)
+  })
+
+  it('the recorder’s group and the click’s sit past the scope tap, in that order at the root tail (#133)', () => {
+    expect(RECORDER_GROUP).toBe(999_990_101)
+    expect(CLICK_GROUP).toBe(999_990_102)
+    expect(RECORDER_GROUP).toBeGreaterThan(SCOPE_TAP_NODE)
+    expect(CLICK_GROUP).toBeGreaterThan(RECORDER_GROUP)
+    expect(CLICK_GROUP).toBeLessThan(NODE_ID_BASE)
   })
 
   it('gives each strip four insert slots (#88, #90)', () => {

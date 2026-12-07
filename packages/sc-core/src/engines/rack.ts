@@ -3,12 +3,15 @@ import { sliceDecodeFile, sliceOnsetPoints } from '../audio/onsets.js'
 import type { OscMessage } from '../osc/types.js'
 import { Arpeggiator } from '../perform/arp.js'
 import { type Clock, type ClockTimers, PerformanceClock } from '../perform/clock.js'
+import { Metronome, type MetronomeClick } from '../perform/metronome.js'
+import { CLICK_DEF } from '../perform/metronome-def.js'
 import { LiveRecorder } from '../perform/recorder.js'
 import { Scheduler } from '../perform/scheduler.js'
 import { Sequencer } from '../perform/sequencer.js'
 import { type PerformState, performParamsSchema } from '../protocol/control.js'
 import { type AudioBusSet, BufnumAllocator } from '../server/allocators.js'
 import {
+  CLICK_GROUP,
   engineGroupId,
   MASTER_INSERTS_GROUP,
   MODULATION_GROUP,
@@ -80,6 +83,12 @@ import {
   type MasterSection,
   masterPatchSchema,
 } from './mix/master.js'
+import {
+  DEFAULT_METRONOME,
+  type MetronomePatch,
+  type MetronomeSettings,
+  metronomePatchSchema,
+} from './mix/metronome.js'
 import type { LearnTarget, MidiLearnState } from './mix/midi-learn.js'
 import { mixStripOf, storedModulationOf } from './mix/mix-block.js'
 import {
@@ -419,6 +428,8 @@ export interface RackState {
   readonly midiLearn: MidiLearnState
   /** The curve a MIDI input's live notes play through (#168). The hardware setup's, like the mappings. */
   readonly velocityCurve: VelocityCurveSetting
+  /** The metronome's on/off and level (#133). The hardware setup's, a part of the mix of its own. */
+  readonly metronome: MetronomeSettings
   /** The engines whose last roll can be taken back (#142). */
   readonly rollBack: readonly EngineId[]
 }
@@ -695,6 +706,10 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   readonly #midiLearn: MidiLearn
   /** The curve a MIDI input's live notes play through (#168): the hardware setup's, beside the mappings. */
   #velocityCurve: VelocityCurveSetting = DEFAULT_VELOCITY_CURVE
+  /** The metronome's on/off and level (#133): the hardware setup's, in the mix. */
+  #metronomeSettings: MetronomeSettings = DEFAULT_METRONOME
+  /** The click on each beat (#133): follows the clock while the transport plays or counts in. */
+  readonly #metronome: Metronome
   /**
    * The holders are being set from the store (#94: the restore at construction,
    * a preset's block on load): the store already holds it, so nothing is written back.
@@ -847,6 +862,9 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       ...opts.sequencer,
       // And while the arp is on the grid, the pattern joins it.
       mayAnchor: () => !this.#arp.holding,
+      // Play from a stopped transport counts in a bar while record is armed (#133).
+      countIn: () => this.#recorder.recordArmed,
+      onTransport: () => this.#metronome.refresh(),
       // Every change of the bank (a write, the recorder's, Keep, step entry, a loaded set, the chain) lands in the store (#131).
       onBankChange: (bank) => this.#syncSequencer(bank),
       player: {
@@ -859,6 +877,13 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       },
     })
     this.#recorder = new LiveRecorder({ clock: this.#clock, sequencer: this.#sequencer })
+    this.#metronome = new Metronome({
+      clock: this.#clock,
+      source: this.#sequencer,
+      settings: () => this.#metronomeSettings,
+      player: { click: (click) => this.#click(click) },
+      ...(opts.sequencer?.timers && { timers: opts.sequencer.timers }),
+    })
     this.#restoreSequencer()
     // A clock whose settings are ours to keep (the rack's own, or the app
     // host's): every tempo or source change — set, tapped — lands in the store.
@@ -916,6 +941,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     // Their step voices are released with the rest, just below.
     this.#arp.clear({ release: false })
     this.#sequencer.stop({ release: false })
+    this.#metronome.stop()
     if (running) this.#apply(this.#router.releaseAll())
     // The tree keeps running: our inserts fade out of it (the voices' tails still sound).
     if (running) {
@@ -941,6 +967,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#unsubscribeBeat?.()
     this.#arp.dispose()
     this.#sequencer.dispose()
+    this.#metronome.dispose()
     this.#ownClock?.dispose()
     this.#stateEvents.dispose()
     this.#voiceEvents.dispose()
@@ -1555,6 +1582,58 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#sequencer.stop(opts)
   }
 
+  /**
+   * Stop the metronome's look-ahead (#133), as `stopSequencer`: called with it before
+   * any CmdPeriod the owner sends. The click follows the transport, so stopping the
+   * transport silences it too; this forgets its place as well. A click already sent
+   * (at most one lookahead) is dropped by the CmdPeriod's `/clearSched`.
+   */
+  stopMetronome(): void {
+    this.#metronome.stop()
+  }
+
+  /** The metronome's on/off and level (#133). */
+  get metronome(): MetronomeSettings {
+    return this.#metronomeSettings
+  }
+
+  /**
+   * Switch the click on or off and set its level in dB, each kept when left out; a bad
+   * patch throws and changes nothing. Stored (the mix's `metronome` part). The count-in's
+   * bar sounds whatever `on` says, at this level.
+   */
+  setMetronome(patch: MetronomePatch): MetronomeSettings {
+    const parsed = metronomePatchSchema.parse(patch)
+    this.#metronomeSettings = { ...this.#metronomeSettings, ...parsed }
+    this.#syncMetronome()
+    this.#metronome.refresh()
+    this.#stateEvents.request()
+    return this.#metronomeSettings
+  }
+
+  /** Whether `play` is counting in: a bar of clicks before the pattern starts (#133). */
+  get countingIn(): boolean {
+    return this.#sequencer.countingIn
+  }
+
+  /**
+   * One click, a timetagged bundle for scsynth to run at `click.atMs`: a one-shot
+   * `usyn-click` at the tail of the click group, after the master and after the
+   * recorder (server/layout.ts, CLICK_GROUP). Its node id is never reused.
+   */
+  #click(click: MetronomeClick): void {
+    const port = this.#readyPort()
+    const scheduler = this.#scheduler
+    // While a CmdPeriod rebuilds the tree there is no click group to add to.
+    if (!port || !scheduler || this.#heldBack) return
+    scheduler.at(click.atMs, [
+      sNewMessage(CLICK_DEF, port.effectNodeIds.alloc(), ADD_TO_TAIL, CLICK_GROUP, {
+        freq: click.freq,
+        amp: click.amp,
+      }),
+    ])
+  }
+
   /** The global transpose, in semitones. */
   get transpose(): number {
     return this.#store.transpose
@@ -1671,6 +1750,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       }
       restore('the MIDI mappings', () => this.#midiLearn.load(mix.midi))
       this.#velocityCurve = mix.velocity
+      this.#metronomeSettings = mix.metronome
     } finally {
       this.#restoring = false
     }
@@ -1842,6 +1922,11 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   #syncMidi(): void {
     if (this.#restoring) return
     this.#store.setMidiMappings(this.#midiLearn.state().mappings)
+  }
+
+  #syncMetronome(): void {
+    if (this.#restoring) return
+    this.#store.setMetronome(this.#metronomeSettings)
   }
 
   #syncVelocityCurve(): void {
@@ -2601,6 +2686,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#tapRecorder(() => this.#recorder.releaseAll())
     // Its tracks' voices are released with the rest, just below.
     this.#sequencer.stop({ release: false })
+    this.#metronome.stop()
     const pedalDown = this.#router.sustained
     this.#router.liftPedals()
     this.#apply(this.#router.releaseAll())
@@ -2949,6 +3035,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#arp.clear({ release: false })
     const wasPlaying = this.#sequencer.playing
     this.#sequencer.stop({ release: false })
+    this.#metronome.stop()
     this.#router.cmdPeriod()
     // Every effect node so far has an id below this one: after the rebuild, one still alive is
     // a stray (#freeStrays). Taken last: an allocator with no id left must not keep the arp running.
@@ -3133,6 +3220,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   #endGeneration(): void {
     this.#arp.clear({ release: false })
     this.#sequencer.stop({ release: false })
+    this.#metronome.stop()
     const wasLive = this.#live
     this.#live = false
     this.#generation += 1
@@ -3245,6 +3333,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       modulation: this.#modulation.state(),
       midiLearn: this.#midiLearn.state(),
       velocityCurve: this.#velocityCurve,
+      metronome: this.#metronomeSettings,
       rollBack: ENGINE_IDS.filter((engine) => this.#beforeRoll[engine] !== undefined),
     }
   }

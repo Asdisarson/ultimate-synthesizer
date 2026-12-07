@@ -1,5 +1,5 @@
 import { ENGINE_IDS } from '../engines/catalog.js'
-import { LIMITER_CEILING } from '../engines/mix/limiter.js'
+import { LIMITER_CEILING, MASTER_LIMITER_DUR } from '../engines/mix/limiter.js'
 import { DEFAULT_MASTER_SECTION } from '../engines/mix/master.js'
 import { DELAY_RETURN, DRIVE_RETURN, REVERB_RETURN } from '../engines/mix/returns.js'
 import {
@@ -11,10 +11,12 @@ import {
 import {
   BENCH_GROUP,
   BOOT_INPUT_CHANNELS,
+  CLICK_GROUP,
   ENGINES_GROUP,
   engineGroupIds,
   MASTER_INSERTS_GROUP,
   MODULATION_GROUP,
+  RECORDER_GROUP,
   RETURN_INSERTS_GROUP,
   RETURNS_GROUP,
   STRIPS_GROUP,
@@ -67,7 +69,7 @@ import { EVAL_REPLY_STATUS, escapeScString } from './eval-protocol.js'
  *
  * `~usynSpawnTree` builds the node tree of server/layout.ts — the engines
  * parent after group 1, one child group per engine, `usyn-master` at the root
- * tail — on boot and, via ServerTree, after every CmdPeriod. It syncs before it
+ * tail, then the recorder's and the click's groups behind it (#133) — on boot and, via ServerTree, after every CmdPeriod. It syncs before it
  * sends `/usyn/master`, so that message means "the tree is on the server"; its
  * `era` is CmdPeriod.era as the rebuild began, so Node can tell the rebuild
  * that follows a given CmdPeriod from an earlier one still in flight (a Node
@@ -311,7 +313,7 @@ OSCdef(\\usynRecord, { |msg|
     dur = msg[4].asFloat;
     fork {
       var startWait = 0, stopWait = 0;
-      Server.default.record(path, 0, numOut, duration: dur);
+      Server.default.record(path, 0, numOut, ${RECORDER_GROUP}, dur);
       // Anchor on the recorder's actual state: prepareForRecord (buffer alloc +
       // def sync) can take time under load, and reporting done before the WAV
       // is closed hands the analyzer a half-written file.
@@ -346,6 +348,8 @@ OSCdef(\\usynShutdown, { |msg|
   server.sendMsg('/g_new', ${treeGroups});
 ${strips}
   ~usynMaster = Synth.tail(RootNode(server), "usyn-master", [\\volumeDb, ~usynVolumeDb]);
+  // The recorder's group, then the click's (#133): the recording reads bus 0 before the click is added to it.
+  server.sendMsg('/g_new', ${RECORDER_GROUP}, 1, 0, ${CLICK_GROUP}, 1, 0);
   server.sync;
   nodeAddr.sendMsg('/usyn/master', token, ~usynMaster.nodeID, era);
 };
@@ -472,7 +476,7 @@ s.doWhenBooted({
       // Its peak falls fast (0.1, not the meters' 3): the light goes out when
       // the limiting does, not seconds after.
       SendPeakRMS.kr(sig, 20, 0.1, '${PRE_LIMITER_METER_ADDRESS}');
-      sig = Limiter.ar(sig, ${LIMITER_CEILING});
+      sig = Limiter.ar(sig, ${LIMITER_CEILING}, ${MASTER_LIMITER_DUR});
       // Loudness (#184) of what is heard: BS.1770's K-weighting (a +4 dB high
       // shelf at 1682 Hz, then a 38 Hz high-pass), the channels' mean squares
       // summed, over the last 400 ms and the last 3 s, as 10·log10 − 0.691.

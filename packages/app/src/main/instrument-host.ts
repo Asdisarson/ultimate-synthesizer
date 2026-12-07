@@ -631,6 +631,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     // its tree rebuild.
     this.#rack.stopArp({ release: false })
     this.#rack.stopSequencer({ release: false })
+    this.#rack.stopMetronome()
     await session.stopAll()
   }
 

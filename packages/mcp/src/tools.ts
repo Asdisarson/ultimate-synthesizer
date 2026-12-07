@@ -151,7 +151,7 @@ export function registerTools(server: McpServer, manager: BackendManager): void 
     {
       title: 'Record output to WAV',
       description:
-        "Record the master output for N seconds (0.1–60) and return the file path plus analysis (peak/RMS dB, duration, clipping, silence, rough pitch, spectral summary) — how you 'hear' what you made.",
+        "Record the master output for N seconds (0.1–60) and return the file path plus analysis (peak/RMS dB, duration, clipping, silence, rough pitch, spectral summary) — how you 'hear' what you made. The metronome click is never in a recording, and neither is a synth your code adds at the root's tail after the master; ordinary synths in the default group are.",
       inputSchema: {
         seconds: z.number().min(0.1).max(60),
         name: z.string().max(120).optional().describe('file name (default rec-<timestamp>.wav)'),

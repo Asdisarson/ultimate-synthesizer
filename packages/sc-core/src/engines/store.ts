@@ -32,6 +32,7 @@ import {
   sameEffects,
 } from './mix/effects-block.js'
 import type { MasterSection } from './mix/master.js'
+import { type MetronomeSettings, normalizeMetronome } from './mix/metronome.js'
 import type { MidiMapping } from './mix/midi-learn.js'
 import {
   type BusInserts,
@@ -187,6 +188,7 @@ const WHOLE_MIX_PARTS: readonly WholeMixPart[] = [
   'midi',
   'velocity',
   'inserts',
+  'metronome',
 ]
 const DEFAULT_ENGINE: EngineId = ENGINE_IDS[0]
 
@@ -369,6 +371,7 @@ export class EngineStore {
     midi: 0,
     velocity: 0,
     inserts: 0,
+    metronome: 0,
   }
   readonly #stripChanges = new Map<EngineId, number>()
   /** The sequencer's bank (#131) and its latest unwritten change (0 = none). */
@@ -635,6 +638,11 @@ export class EngineStore {
   /** The velocity curve MIDI notes play through (#168): the hardware setup's, beside the mappings. */
   setVelocityCurve(setting: VelocityCurveSetting): void {
     this.#setMixPart('velocity', normalizeVelocityCurve(setting))
+  }
+
+  /** The metronome's on/off and level (#133): the hardware setup's, a mix part of its own. */
+  setMetronome(setting: MetronomeSettings): void {
+    this.#setMixPart('metronome', normalizeMetronome(setting))
   }
 
   #setMixPart<P extends WholeMixPart>(part: P, value: MixBlock[P]): void {
@@ -1127,6 +1135,7 @@ export class EngineStore {
             midi,
             velocity: part('velocity'),
             inserts: part('inserts'),
+            metronome: part('metronome'),
           },
           // Not changed here: the file's value goes back as it was read, never parsed (a newer build's block stays whole).
           sequencerChange === 0 ? { raw: current.sequencer } : { bank: this.#sequencer },
