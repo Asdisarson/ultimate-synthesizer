@@ -105,7 +105,14 @@ headless run dir in the instance's dir:
   on its accent mark land in main as the whole row, halving the length cuts cells and doubling
   brings them back, `key KeyA` still plays with a cell focused, the panel stays inside the
   window at both sizes and Reset leaves main with no row; with the strip, every engine panel fits
-  1280×800 and 1600×1000. The mixer (`scripts/app-smoke-mixer.mjs`, #96): a real click on the
+  1280×800 and 1600×1000. The Sequencer view (`scripts/app-smoke-sequencer.mjs`, #137; the transport needs SC, so it is two
+  phases): with SC off, the rail's Sequencer item opens it (eleven track rows, sixteen bank slots, the
+  grid), it and the rail fit both sizes with only the note grid's pitch axis scrolling, the performance
+  strip keeps one row at 1280×800, real clicks on cells and Enter on a step mark write notes into main's
+  pattern, Play is disabled naming SuperCollider and main refuses a play, Mute, a slot press switching
+  at once, record arm, an inspector param lock reaching main, and `key KeyA` still plays; in auto-boot,
+  at 20 BPM, the pill plays and the single `.seq-head` moves, a mute, a queued (dashed) slot taken back,
+  and the count-in. The mixer (`scripts/app-smoke-mixer.mjs`, #96): a real click on the
   rail's Mixer item swaps the panel for the mixer (eleven strips in rail order, three returns,
   the master row, the macro bank, no current engine on the rail); the three tabs fit 1280×800 and
   1600×1000 (the strip list scrolls past seven whole rows at 1280×800 and past ten at 1600×1000); a real click on FM's M mutes in main (`mix get`)

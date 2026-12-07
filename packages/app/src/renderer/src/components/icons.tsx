@@ -164,6 +164,85 @@ export function BenchIcon() {
   )
 }
 
+/** Four steps of a pattern, two lit: the Sequencer view. */
+export function SequencerIcon() {
+  return (
+    <Icon size={18}>
+      <rect x="2.5" y="7" width="3" height="6" rx="0.8" fill="currentColor" stroke="none" />
+      <rect x="6.8" y="7" width="3" height="6" rx="0.8" />
+      <rect x="11.1" y="7" width="3" height="6" rx="0.8" fill="currentColor" stroke="none" />
+      <rect x="15.4" y="7" width="3" height="6" rx="0.8" />
+    </Icon>
+  )
+}
+
+/** A triangle: the transport's play. */
+export function PlayIcon() {
+  return (
+    <Icon size={12}>
+      <path d="M6 4 L16 10 L6 16 Z" fill="currentColor" />
+    </Icon>
+  )
+}
+
+/** A square: the transport's stop. */
+export function TransportStopIcon() {
+  return (
+    <Icon size={12}>
+      <rect x="5" y="5" width="10" height="10" rx="1.5" fill="currentColor" />
+    </Icon>
+  )
+}
+
+/** A dot in a rounded step: the sequencer's record (the header's is a solid dot: that records audio). */
+export function StepRecordIcon() {
+  return (
+    <Icon size={12}>
+      <rect x="2.5" y="4.5" width="15" height="11" rx="3" />
+      <circle cx="10" cy="10" r="2.6" fill="currentColor" stroke="none" />
+    </Icon>
+  )
+}
+
+/** An arrow into a tray: Keep. */
+export function KeepIcon() {
+  return (
+    <Icon size={12}>
+      <path d="M10 3 V12 M6.5 8.5 L10 12 L13.5 8.5 M3.5 13.5 V16 H16.5 V13.5" />
+    </Icon>
+  )
+}
+
+/** A metronome's arm in its case. */
+export function MetronomeIcon() {
+  return (
+    <Icon size={12}>
+      <path d="M7 17 H13 L11.6 4 H8.4 Z" />
+      <path d="M10 14 L13.5 6.5" />
+    </Icon>
+  )
+}
+
+/** A step with a bar through it: a track's mute (steps only). */
+export function StepMuteIcon() {
+  return (
+    <Icon size={12}>
+      <rect x="2.5" y="5.5" width="15" height="9" rx="2.5" />
+      <path d="M4 16 L16 4" />
+    </Icon>
+  )
+}
+
+/** A speaker with a bar: the mixer's strip is muted. */
+export function StripOffIcon() {
+  return (
+    <Icon size={10}>
+      <path d="M3 8 H6 L10 4.5 V15.5 L6 12 H3 Z" />
+      <path d="M13 7 L17 13 M17 7 L13 13" />
+    </Icon>
+  )
+}
+
 /** Two sheets: copy. A sheet on a board: paste. */
 export function CopyIcon() {
   return (

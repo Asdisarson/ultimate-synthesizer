@@ -2141,6 +2141,25 @@ describe('InstrumentHost mix and mod (#95)', () => {
     await host.dispose()
   })
 
+  it('seq: only a request that names a set part reads the sets\u2019 file; a read and a steps-only edit do not, a surface\u2019s never (#137)', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const reload = vi.spyOn(EngineStore.prototype, 'reloadPresets')
+    try {
+      await host.seq({})
+      await host.seq({ steps: [{ op: 'bars' as const, bars: 2 }] })
+      await host.seq({ mutes: { fm: true } })
+      expect(reload).not.toHaveBeenCalled()
+      await host.seq({ set: { save: 'one' } })
+      expect(reload).toHaveBeenCalledTimes(1)
+      reload.mockClear()
+      await host.seq({ mutes: { fm: false } }, 'surface')
+      expect(reload).not.toHaveBeenCalled()
+    } finally {
+      reload.mockRestore()
+      await host.dispose()
+    }
+  })
+
   it('a transport change nobody asked for sends one seq event: the count-in ending, never a step or a beat (#136)', async () => {
     vi.useFakeTimers()
     try {

@@ -1,0 +1,1111 @@
+/* The Sequencer view (#137), variant A of the prototype (#125): the track list on the left, the selected
+   track's editor and its step inspector on the right, the bank and the chain on the top line. Same box
+   as the mixer's (padding 6 24 8, gap 6). Only the note grid's pitch axis scrolls. */
+
+.seq {
+  --seq-row-h: 12px;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+  padding: 6px 24px 8px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+@media (min-width: 1500px) {
+  .seq {
+    --seq-row-h: 14px;
+  }
+}
+
+.seq-cap {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+}
+
+.seq-hint {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.seq-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--engine-color);
+}
+
+/* ---------- Top line: title, the bank of sixteen, the chain, the sets ---------- */
+
+.seq-top {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-4);
+  height: 28px;
+  min-width: 0;
+}
+
+.seq-top h2 {
+  flex: none;
+  font-size: var(--text-lg);
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+.seq-bank {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+
+.seq-bank .seq-cap {
+  margin-right: 6px;
+}
+
+.seq-pat {
+  position: relative;
+  display: grid;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  place-items: center;
+  border: 1px solid var(--border-default);
+  border-radius: 5px;
+  background: var(--surface-3);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  cursor: default;
+}
+
+.seq-pat:hover {
+  background: var(--surface-4);
+}
+
+/* Empty patterns recede; the live one is filled, the queued one outlined. */
+.seq-pat[data-empty="true"] {
+  border-color: var(--border-subtle);
+  background: transparent;
+  color: var(--text-disabled);
+}
+
+.seq-pat[data-state="live"] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.seq-pat[data-state="queued"] {
+  border-style: dashed;
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.seq-pat[data-chained="true"]::after {
+  content: "";
+  position: absolute;
+  right: 4px;
+  bottom: -4px;
+  left: 4px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--text-tertiary);
+}
+
+.seq-chain {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.seq-links {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.seq-link {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-pill);
+  background: var(--surface-3);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+  cursor: default;
+}
+
+.seq-link small {
+  color: var(--text-tertiary);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+}
+
+.seq-link[data-picked="true"] {
+  border-color: var(--text-secondary);
+}
+
+.seq-link[data-now="true"] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.seq-link[data-now="true"] small {
+  color: var(--accent);
+}
+
+.seq-chain-ctl {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+
+.seq-mini-btn,
+.seq-loop,
+.seq-lock-remove {
+  display: inline-grid;
+  height: 22px;
+  min-width: 22px;
+  padding: 0 6px;
+  place-items: center;
+  border: 1px solid var(--border-default);
+  border-radius: 5px;
+  background: var(--surface-3);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  cursor: default;
+}
+
+.seq-mini-btn:hover,
+.seq-loop:hover,
+.seq-lock-remove:hover {
+  background: var(--surface-4);
+  color: var(--text-primary);
+}
+
+.seq-loop[aria-pressed="true"] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* The small selects: the chain's add, a track's division, a step's lock. */
+.seq-select {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.seq-select select {
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--border-default);
+  border-radius: 5px;
+  background: var(--surface-3);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  cursor: default;
+}
+
+.seq-select select:disabled {
+  color: var(--text-disabled);
+}
+
+.seq-sets {
+  position: relative;
+  flex: none;
+  margin-left: auto;
+}
+
+.seq-sets-button {
+  height: 22px;
+  padding: 0 10px;
+  font-size: var(--text-xs);
+}
+
+.seq-sets-panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: 280px;
+  padding: var(--space-3);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-float);
+}
+
+.seq-sets-panel p {
+  margin: 0;
+}
+
+.seq-sets-save {
+  display: flex;
+  gap: 6px;
+}
+
+.seq-sets-save input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-inset);
+  color: var(--text-primary);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.seq-sets-list {
+  display: grid;
+  gap: 4px;
+  max-height: 160px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.seq-sets-list li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.seq-sets-list li > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.seq-sets-list .button {
+  height: 22px;
+  padding: 0 8px;
+  font-size: var(--text-xs);
+}
+
+/* ---------- Body: the tracks left, the editor right ---------- */
+
+.seq-body {
+  display: grid;
+  flex: 1 1 0;
+  grid-template-columns: 296px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 12px;
+  min-height: 0;
+}
+
+@media (min-width: 1500px) {
+  .seq-body {
+    grid-template-columns: 340px minmax(0, 1fr);
+  }
+}
+
+.seq-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.seq-trk {
+  position: relative;
+  display: grid;
+  flex: none;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: 20px 10px;
+  gap: 5px 8px;
+  align-items: center;
+  min-width: 0;
+  padding: 5px 8px 6px 12px;
+  border-radius: var(--radius-sm);
+}
+
+@media (min-width: 1500px) {
+  .seq-trk {
+    gap: 7px 8px;
+    padding: 9px 8px 10px 12px;
+  }
+}
+
+.seq-trk:hover {
+  background: var(--surface-2);
+}
+
+.seq-trk[data-selected="true"] {
+  background: var(--surface-3);
+}
+
+.seq-trk[data-selected="true"]::before {
+  content: "";
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 0;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--engine-color);
+}
+
+/* The name's button covers the whole row; the row's own controls sit above it. */
+.seq-trk-pick {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  cursor: default;
+}
+
+.seq-trk-pick::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.seq-trk-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.seq-trk[data-muted="true"] .seq-trk-name {
+  color: var(--text-tertiary);
+}
+
+.seq-trk-ctl {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  pointer-events: none;
+}
+
+.seq-trk-ctl > * {
+  pointer-events: auto;
+}
+
+.seq-trk-facts {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* The track's mute is neutral and outlined; the mixer's mute stays warn, and shows here as a marker. */
+.seq-mute {
+  display: grid;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  place-items: center;
+  border: 1px solid var(--border-default);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: default;
+}
+
+.seq-mute:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.seq-mute[aria-pressed="true"] {
+  border-color: var(--text-tertiary);
+  background: var(--surface-inset);
+  color: var(--text-primary);
+}
+
+.seq-strip-off {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+}
+
+/* A track's miniature: every step it has, the playhead lit. */
+.seq-mini {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: stretch;
+  gap: 1px;
+  min-width: 0;
+  height: 10px;
+  border-radius: 2px;
+}
+
+.seq-mini i {
+  flex: 1 1 0;
+  min-width: 1px;
+  border-radius: 1px;
+  background: var(--surface-inset);
+}
+
+.seq-mini i[data-group="true"] {
+  margin-left: 2px;
+}
+
+.seq-mini i[data-on="true"] {
+  background: color-mix(in srgb, var(--engine-color) 70%, transparent);
+}
+
+.seq-trk[data-muted="true"] .seq-mini {
+  opacity: 0.35;
+  background-image: repeating-linear-gradient(
+    135deg,
+    transparent 0 4px,
+    rgb(255 255 255 / 0.07) 4px 5px
+  );
+}
+
+/* ---------- The editor ---------- */
+
+.seq-ed {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+}
+
+.seq-ed-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px 0 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.seq-ed-name {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+}
+
+.seq-spacer {
+  flex: 1;
+}
+
+.seq-stepper {
+  height: 22px;
+}
+
+.seq-stepper .stepper-button {
+  width: 20px;
+  font-size: var(--text-md);
+}
+
+.seq-stepper .stepper-value {
+  min-width: 28px;
+  font-size: var(--text-xs);
+}
+
+.seq-seg {
+  flex: none;
+  padding: 1px;
+}
+
+.seq-seg .segment {
+  padding: 2px 7px;
+  font-size: var(--text-xs);
+}
+
+.seq-ed-body {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* The step header: per step its number, probability, locks and nudge. */
+.seq-marks {
+  display: grid;
+  flex: none;
+  grid-template-columns: var(--seq-keys-w, 64px) repeat(16, minmax(0, 1fr));
+  height: 18px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-inset);
+}
+
+.seq-marks-key {
+  padding-left: 6px;
+  color: var(--text-disabled);
+  font-size: 9px;
+  line-height: 18px;
+}
+
+.seq-mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-left: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-disabled);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+  cursor: default;
+}
+
+.seq-mark[data-beat="true"] {
+  color: var(--text-tertiary);
+}
+
+.seq-mark[data-sel="true"] {
+  background: var(--surface-3);
+  color: var(--text-primary);
+}
+
+.seq-mark:disabled {
+  opacity: 0.4;
+}
+
+.seq-mark b {
+  font-weight: 700;
+}
+
+.seq-mk-p {
+  color: var(--warn);
+}
+
+.seq-mk-l {
+  color: var(--accent);
+}
+
+.seq-mk-n {
+  color: var(--ok);
+}
+
+/* The grid scrolls in pitch only: seventy-two rows from C1, a kit's lanes fit the height. */
+.seq-grid-scroll {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.seq-grid-scroll[data-kind="lanes"] {
+  overflow-y: hidden;
+}
+
+.seq-grid {
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--seq-keys-w, 64px) minmax(0, 1fr);
+  min-height: 100%;
+}
+
+.seq-keys {
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border-subtle);
+  background: var(--surface-1);
+}
+
+.seq-area {
+  position: relative;
+  min-width: 0;
+  cursor: default;
+  touch-action: none;
+}
+
+.seq-grid-scroll[data-kind="notes"] .seq-keys,
+.seq-grid-scroll[data-kind="notes"] .seq-area {
+  height: calc(var(--seq-rows, 72) * var(--seq-row-h));
+}
+
+.seq-grid-scroll[data-kind="lanes"] .seq-grid {
+  height: 100%;
+}
+
+.seq-grid-scroll[data-kind="lanes"] .seq-keys,
+.seq-grid-scroll[data-kind="lanes"] .seq-area {
+  height: 100%;
+}
+
+.seq-key {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 0;
+  padding-left: 6px;
+  overflow: hidden;
+  color: var(--text-disabled);
+  font-size: 9px;
+  line-height: 1;
+}
+
+.seq-grid-scroll[data-kind="notes"] .seq-key {
+  flex: none;
+  height: var(--seq-row-h);
+}
+
+.seq-key[data-black="true"] {
+  background: var(--surface-inset);
+}
+
+.seq-key[data-c="true"] {
+  color: var(--text-secondary);
+}
+
+.seq-key b {
+  padding-right: 6px;
+  color: var(--text-disabled);
+  font-size: 9px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.seq-keys .seq-key span {
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.seq-grid-scroll[data-kind="lanes"] .seq-key {
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.seq-col {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: 1px solid var(--border-subtle);
+  pointer-events: none;
+}
+
+.seq-col[data-beat="true"] {
+  border-left-color: var(--border-default);
+}
+
+.seq-col[data-sel="true"] {
+  background: rgb(255 255 255 / 0.045);
+}
+
+.seq-col[data-chance="true"] {
+  background-image: repeating-linear-gradient(
+    135deg,
+    transparent 0 5px,
+    rgb(230 167 64 / 0.08) 5px 6px
+  );
+}
+
+.seq-col[data-beyond="true"] {
+  background: rgb(0 0 0 / 0.35);
+}
+
+.seq-row-line {
+  position: absolute;
+  right: 0;
+  left: 0;
+  pointer-events: none;
+}
+
+.seq-row-line[data-black="true"] {
+  background: rgb(0 0 0 / 0.18);
+}
+
+.seq-row-line[data-c="true"] {
+  box-shadow: inset 0 -1px 0 var(--border-default);
+}
+
+.seq-lane-line {
+  position: absolute;
+  right: 0;
+  left: 0;
+  border-bottom: 1px solid var(--border-subtle);
+  pointer-events: none;
+}
+
+.seq-note {
+  position: absolute;
+  min-width: 3px;
+  margin-top: 1px;
+  height: calc(var(--seq-row-h) - 2px);
+  border: 1px solid color-mix(in srgb, var(--engine-color) 60%, #000);
+  border-radius: 3px;
+  background: var(--engine-color);
+  pointer-events: none;
+}
+
+.seq-note[data-lock="true"]::after,
+.seq-hit[data-lock="true"]::after {
+  content: "";
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--accent-ink);
+}
+
+/* A lane's hit: its height is its velocity. */
+.seq-hit {
+  position: absolute;
+  pointer-events: none;
+}
+
+.seq-hit::before {
+  content: "";
+  position: absolute;
+  right: 3px;
+  bottom: 2px;
+  left: 3px;
+  height: calc((100% - 4px) * var(--vel, 0.8));
+  min-height: 3px;
+  border-radius: 2px;
+  background: var(--engine-color);
+}
+
+.seq-hit[data-lock="true"]::after {
+  top: 3px;
+  right: 4px;
+}
+
+/* ---------- The step inspector ---------- */
+
+.seq-insp {
+  display: grid;
+  flex: none;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  gap: 14px;
+  height: 98px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--text-xs);
+}
+
+.seq-insp[data-empty="true"] {
+  display: flex;
+  align-items: center;
+}
+
+.seq-insp-col {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.seq-insp-line {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  height: 20px;
+  min-width: 0;
+}
+
+.seq-insp-title {
+  flex: none;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+}
+
+.seq-insp-title small {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
+
+.seq-insp-hint,
+.seq-insp-rest {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.seq-chips {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 3px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.seq-chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid var(--border-default);
+  border-radius: 4px;
+  background: var(--surface-3);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  cursor: default;
+}
+
+.seq-chip b {
+  color: var(--text-primary);
+  font-weight: var(--weight-semibold);
+}
+
+.seq-chip i {
+  color: var(--text-tertiary);
+  font-style: normal;
+}
+
+.seq-chip[aria-pressed="true"] {
+  border-color: var(--border-strong);
+  background: var(--surface-4);
+}
+
+.seq-chip-lock {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.seq-chip-lock b {
+  color: var(--accent);
+}
+
+.seq-chip-lock[aria-pressed="true"] {
+  background: var(--accent-line);
+}
+
+/* Up to eight locks in two lines. */
+.seq-lock-chips {
+  flex-wrap: wrap;
+  flex: none;
+  align-content: flex-start;
+  height: 39px;
+  overflow: hidden;
+}
+
+.seq-lock-add select {
+  height: 20px;
+}
+
+.seq-slider {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.seq-slider .seq-cap {
+  flex: none;
+  min-width: 44px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.seq-slider input {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.seq-slider b {
+  flex: none;
+  min-width: 44px;
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.seq-lock-edit {
+  gap: 6px;
+}
+
+.seq-lock-remove {
+  flex: none;
+  height: 20px;
+}
+
+/* ---------- The rail item's playing dot is the engines' ringing dot ---------- */
+
+/* ---------- The transport pill in the performance strip (#137) ---------- */
+
+.ps-transport {
+  display: inline-flex;
+  flex: none;
+  align-items: stretch;
+  height: 24px;
+  overflow: hidden;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-pill);
+  background: var(--surface-3);
+}
+
+.ps-transport button {
+  display: inline-grid;
+  min-width: 24px;
+  padding: 0 5px;
+  place-items: center;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  cursor: default;
+}
+
+.ps-transport button + button {
+  border-left: 1px solid var(--border-subtle);
+}
+
+.ps-transport button:first-of-type {
+  padding-left: 8px;
+}
+
+.ps-transport button:last-of-type {
+  padding-right: 8px;
+}
+
+.ps-transport-label {
+  display: inline-grid;
+  min-width: 20px;
+  place-items: center;
+  padding: 0 4px 0 8px;
+  color: var(--text-secondary);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  cursor: default;
+}
+
+/* The strip is full before the wide windows are: the pill gives way, label first (#137). */
+@media (max-width: 1499px) {
+  .ps-transport-label {
+    display: none;
+  }
+}
+
+/* Under the 1280 px the window is built for, only Play stays (measured: the strip fits 1280 with the whole pill). */
+@media (max-width: 1279px) {
+  .ps-transport button:not([data-k="play"]) {
+    display: none;
+  }
+}
+
+.ps-transport button:hover:not(:disabled) {
+  background: var(--surface-4);
+  color: var(--text-primary);
+}
+
+.ps-transport button:disabled {
+  color: var(--text-disabled);
+}
+
+.ps-transport button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.ps-transport button[data-k="rec"][aria-pressed="true"] {
+  background: var(--danger-soft);
+  color: var(--danger-text);
+}
+
+.ps-transport .icon {
+  color: inherit;
+}
+
+.ps-count {
+  min-width: 10px;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The playhead: one element over the page, the one thing a step change redraws (#137). */
+.seq-head {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: rgb(255 255 255 / 0.08);
+  pointer-events: none;
+}
+
+.seq-mini {
+  position: relative;
+}
+
+.seq-mini-head {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 1px;
+  background: rgb(255 255 255 / 0.55);
+  pointer-events: none;
+}
+
+/* The Sets name is a text field: it selects text, whatever the view's other controls do. */
+.seq-sets-save input {
+  user-select: text;
+}

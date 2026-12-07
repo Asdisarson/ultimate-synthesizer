@@ -2,7 +2,14 @@ import type { EngineDef, EngineId } from '@usyn/sc-core/engines'
 import { surface, useInstrument, useSurface } from '../state/app-stores.js'
 import { ringingEnginesSelector, voiceCountsSelector } from '../state/instrument.js'
 import { selectSurfaceNotice } from '../state/surface-status.js'
-import { BenchIcon, ChevronIcon, EngineGlyph, MixerIcon, ScopeIcon } from './icons.js'
+import {
+  BenchIcon,
+  ChevronIcon,
+  EngineGlyph,
+  MixerIcon,
+  ScopeIcon,
+  SequencerIcon,
+} from './icons.js'
 import { RailMeter } from './RailMeter.js'
 import { SurfaceNotice } from './SurfaceNotice.js'
 
@@ -21,7 +28,7 @@ function RailSurfaceStatus() {
 }
 
 /**
- * The engines in catalog order, then the mixer and the Scope view. One engine
+ * The engines in catalog order, a divider, then the mixer, the Sequencer (#137), the Scope view and the Bench. One engine
  * is active (none while the mixer or the Scope view is up, #96), and a dot
  * marks any other with notes still sounding — held, or ringing out after a
  * switch. The Mixer and Scope items swap the panel for their view and back; an
@@ -40,6 +47,8 @@ export function EngineRail({
   scopeOpen = false,
   benchOpen = false,
   onBench,
+  sequencerOpen = false,
+  onSequencer,
   onScope,
   narrow = false,
   onNarrow,
@@ -54,6 +63,9 @@ export function EngineRail({
   benchOpen?: boolean
   /** The Bench view's item (#236): the Mac's window only, as the Scope's. */
   onBench?: () => void
+  /** The Sequencer view's item (#137): the Mac's window only, as the Scope's. */
+  onSequencer?: () => void
+  sequencerOpen?: boolean
   /** The Scope item was pressed: open the Scope view, or go back to the engine panel. */
   onScope?: () => void
   /** The rail as icons only (#208); the toggle shows only where `onNarrow` is given. */
@@ -118,7 +130,8 @@ export function EngineRail({
           )
         })}
       </ul>
-      <h2 className="rail-heading rail-heading-mix">Mix</h2>
+      {/* A divider, not a heading: the heading's line is what the Sequencer's item needs at 1280×800 (#137). */}
+      <hr className="rail-divider" />
       {/* Not a .rail-item: those are the engines, one per engine. */}
       <button
         type="button"
@@ -134,6 +147,22 @@ export function EngineRail({
         <MixerIcon />
         <span className="rail-label">Mixer</span>
       </button>
+      {onSequencer && (
+        <button
+          type="button"
+          className="rail-sequencer sequencer-toggle"
+          aria-current={sequencerOpen ? 'true' : undefined}
+          title={
+            sequencerOpen
+              ? 'Back to the engine panel'
+              : 'The Sequencer: patterns of steps on every engine, the bank and the chain'
+          }
+          onClick={onSequencer}
+        >
+          <SequencerIcon />
+          <span className="rail-label">Sequencer</span>
+        </button>
+      )}
       {onScope && (
         <button
           type="button"

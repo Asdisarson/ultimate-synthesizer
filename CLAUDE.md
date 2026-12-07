@@ -113,6 +113,34 @@ Where things are:
   directly, so main's one switch goes off with the last watcher. It must stay cheap: no
   spectrum, about 20 draws a second, the pitch measured every `BARE_PERIOD_HOLD_MS`. It is the
   one thing in the header that shrinks (`.header-end` never does), and it hides under 72 px. The smoke drives both in `scripts/app-smoke-scope.mjs`.
+- The Sequencer view (#137, GLOSSARY, The sequencer): `components/sequencer/` (`SequencerView`,
+  `BankBar`, `TrackList`, `TrackEditor`, `StepInspector`, `TransportPill`), the rail's Sequencer item
+  beside the Mixer (`state/view.ts` `panel: 'sequencer'`; the Mac's window only, the surface has no
+  such item or pill), its words in `lib/sequencer-view.ts`, its styles in `styles/sequencer.css`.
+  **The view keeps no pattern**: it draws main's `sequencer` slice, and every change is a `seq`
+  request through `seqEditor` (`state/seq-editor.ts`): a step shows as an overlay at once and the
+  frame coalescer folds a frame's step edits into ONE request (an unwritten step is a `clearStep`);
+  the overlay drops once the drag has let go and every send has answered. Anything else (length,
+  bank, chain, transport, mute, sets) is `seqEditor.request`, which sends waiting steps first. **Requests
+  go one at a time** (one promise chain), so answers apply in the order sent; a gesture keeps the slot,
+  engine and step it began on (`change(..., slot)`) and lets go of exactly that target on lift, on
+  `lostpointercapture` and on unmount. **The window asks main to read the sets' file only for a `set`
+  part** (`InstrumentHost.seq` passes `reload: false`): the 4-a-second position poll and every step edit
+  stay off presets.json. **The loop switch sends `{chain:{loop}}` alone**: a `links` part hands the bank
+  back to the chain (`follow`). A refused request is only `console.error`'d: the window has no general
+  notice mechanism (only the device, storage and surface notices).
+  **The playhead is local and never streamed** (`state/seq-playhead.ts`): the `seq` snapshot has no
+  run origin, so `usyn.seq({})` is read for `position` at most 4 times a second, only while the view
+  or the count-in needs it, and the steps are carried forward between reads on the clock's beat grid
+  (`playheadStep`). The grid is hit-tested by coordinates over one `.seq-area` (no per-cell DOM).
+  **The transport is one pill in the performance strip before Transpose** (`TransportPill`); the held
+  notes readout gives way, and the pill gives way itself (its pattern label under 1500 px, all but Play under
+  1280; the wheels' names still go under 1200). Play is disabled while SC is off (the rack refuses it); a
+  stop never is. The playhead is one `.seq-head` element over the page and one `.seq-mini-head` on a
+  miniature, the only things a step change redraws; it stops with the page hidden. **The rail has a divider, not a "Mix" heading**: the Sequencer's item
+  needs its line at 1280×800. Nothing here may take focus: buttons use `onMouseDown` preventDefault
+  (`keepFocus`), selects and sliders blur after use. `holdStep` is not wired. The smoke is
+  `scripts/app-smoke-sequencer.mjs`.
 - The interface pack (map #206; README, The window): the window's own preferences are one
   block of `settings.json`, `ui` (`shared/ui-prefs.ts`, set whole through `inputActions.setUi`),
   read tolerantly. Undo is the window's (`lib/param-history.ts`, `state/undo.ts`): it watches

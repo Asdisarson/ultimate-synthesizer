@@ -14,12 +14,16 @@
  *   mouseHeld   the note a mouse press on the strip's keys holds now (#167, lit the same way)
  *   layout      what the user's keyboard layout types on each typing key (strip labels)
  *   view        what the panel area shows: the engine panel, or the mixer and its tab (#96)
+ *   seqView     what the Sequencer view has selected: the track, the step, the page (#137)
+ *   seqEditor   the Sequencer view's step edits over main's pattern, one `seq` request a frame
+ *   playhead    where each track is while the transport plays (read at most 4 a second, then carried on the beat grid)
  *   bench       the Bench's patch as main reports it, and the view's own focus (#236)
  */
 import type { MeterFrame } from '@usyn/sc-core'
 import {
   type ClockState,
   type EngineCommandInput,
+  emptyPattern,
   type MixSet,
   type ModSet,
   mappingFor,
@@ -46,6 +50,9 @@ import { createMirrorStores, storesTarget } from './mirror.js'
 import { createMixEditor, type MixOverrides } from './mix-editor.js'
 import { createParamEditor } from './param-editor.js'
 import { createScopeWatch } from './scope-watch.js'
+import { createSeqEditor, type StepOverlay } from './seq-editor.js'
+import { createPlayhead, type Heads, type Playhead } from './seq-playhead.js'
+import { createSeqViewActions, INITIAL_SEQ_VIEW_STATE, type SeqViewState } from './seq-view.js'
 import { shareEqual } from './share.js'
 import { createStore, useStore } from './store.js'
 import { createSurfaceStore, type SurfaceState } from './surface-status.js'
@@ -70,6 +77,33 @@ export const scopeWatch = createScopeWatch((on) => usyn.scope(on))
 export const mixEditor = createMixEditor(mirror.instrument, {
   mix: (set: MixSet) => usyn.mix(set),
   mod: (set: ModSet) => usyn.mod(set),
+})
+
+const NO_PATTERN = emptyPattern()
+
+/** What the Sequencer view has selected (#137): the window's own, never main's. */
+export const seqViewStore = createStore<SeqViewState>(INITIAL_SEQ_VIEW_STATE)
+export const seqViewActions = createSeqViewActions(seqViewStore)
+
+/** The Sequencer view's step edits: shown at once, one `seq` request per frame at most (#137). */
+export const seqEditor = createSeqEditor(mirror.instrument, { seq: (params) => usyn.seq(params) })
+
+/** The playhead: `seq` position reads at most four a second while it is on, carried forward by the clock between them. */
+export const playhead: Playhead = createPlayhead({
+  read: () => usyn.seq({}),
+  clock: () => mirror.clock.getState(),
+  now: () => performance.timeOrigin + performance.now(),
+  pattern: () => mirror.instrument.getState().sequencer.pattern ?? NO_PATTERN,
+  visibility:
+    typeof document === 'undefined'
+      ? undefined
+      : {
+          hidden: () => document.hidden,
+          onChange: (listener) => {
+            document.addEventListener('visibilitychange', listener)
+            return () => document.removeEventListener('visibilitychange', listener)
+          },
+        },
 })
 
 /**
@@ -306,6 +340,20 @@ export function useSurface<T>(selector: (state: SurfaceState) => T): T {
 
 export function useInput<T>(selector: (state: InputState) => T): T {
   return useStore(inputStore, selector)
+}
+
+export function useSeqView<T>(selector: (state: SeqViewState) => T): T {
+  return useStore(seqViewStore, selector)
+}
+
+/** The step overlay: the steps the view shows over main's while an edit is in flight. */
+export function useStepOverlay(): StepOverlay {
+  return useStore(seqEditor.overlay, itself)
+}
+
+/** Where the tracks' playheads are now. */
+export function usePlayheads<T>(selector: (heads: Heads) => T): T {
+  return useStore(playhead.heads, selector)
 }
 
 export function useView<T>(selector: (state: ViewState) => T): T {
