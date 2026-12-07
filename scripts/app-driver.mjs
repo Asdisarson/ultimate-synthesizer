@@ -302,6 +302,11 @@ export class AppDriver {
     return result?.value
   }
 
+  /** A raw CDP command on this page (a smoke's own setup of a page it drives: a cookie, a viewport). */
+  send(method, params = {}) {
+    return this.#cdp.send(method, params)
+  }
+
   async screenshot(path = defaultScreenshotPath()) {
     const { data } = await this.#cdp.send('Page.captureScreenshot', { format: 'png' })
     await mkdir(dirname(path), { recursive: true })

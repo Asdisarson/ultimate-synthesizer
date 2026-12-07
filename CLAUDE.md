@@ -181,6 +181,18 @@ Where things are:
   `surface-server.ts`, `surface-dispatch.ts`, `surface-devices.ts`), the allowlist in
   `packages/app/src/shared/surface-policy.ts`, the page in `renderer/surface.html` and
   `renderer/src/surface/` (`isSurface()` in `lib/surface-mode.ts`). Terms: `GLOSSARY.md`.
+  The sequencer's transport row (#138): `surface/SurfaceTransport.tsx`, a 52 px row between the
+  workspace and the performance strip (Play, Stop, and two pills, Pattern and Track mutes, whose
+  trays float over the page as the strip's panels do), its words and requests in the pure
+  `surface/seq-view.ts` (**every request it sends names `transport` or `mutes` and nothing
+  else**; a new control there needs a request `SEQ_PART_ROLES` lets a surface make). It reads
+  only the six fields a surface hears (`SeqSurfaceState`); a tap on the queued slot sends
+  `queue: null`, any other `queue: n` (the sequencer queues it while playing and chooses it
+  while stopped). Its mutes are labelled "steps only": they are not the mixer's. The smoke
+  (`scripts/app-smoke-surface.mjs`) boots SC for Play and drives it twice: over the page's socket
+  (main's side) and by real taps on the page itself, loaded in a headless Chrome the smoke starts
+  (`scripts/lib/headless-chrome.mjs`; Electron's window can't open the page, and with no
+  Chrome-family browser installed those clauses are NOT EXERCISED).
 - The Bench (map #231; README, The Bench): a second instrument beside the rack,
   `packages/sc-core/src/bench/`. `modules.ts` is the catalog (eight processors, three Bench
   modulators, their params), `defs.ts` the `usyn-bench-*` SynthDefs, `bench.ts` the runtime
