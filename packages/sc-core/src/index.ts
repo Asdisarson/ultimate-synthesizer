@@ -59,6 +59,8 @@ export { decodeWav, encodeWav16, sineWav, type WavData } from './audio/wav.js'
 export {
   BENCH_MODULES,
   Bench,
+  type BenchCommand,
+  type BenchCommandInput,
   type BenchConnection,
   type BenchEvents,
   type BenchLevels,
@@ -68,6 +70,8 @@ export {
   type BenchPatch,
   type BenchPort,
   type BenchProcessor,
+  type BenchResult,
+  benchCommandSchema,
   EMPTY_PATCH as EMPTY_BENCH_PATCH,
   MODULATOR_TYPES,
   type ModulatorType,
@@ -75,6 +79,7 @@ export {
   normalizePatch as normalizeBenchPatch,
   PROCESSOR_TYPES,
   type ProcessorType,
+  runBenchCommand,
 } from './bench/index.js'
 export {
   type ControlLockfile,

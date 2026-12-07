@@ -15,6 +15,7 @@ import {
   type PedalOp,
 } from '@usyn/sc-core/engines'
 import {
+  benchCommandSchema,
   evalParamsSchema,
   mixParamsSchema,
   modParamsSchema,
@@ -73,6 +74,7 @@ export interface IpcHost
     | 'setPerform'
     | 'mix'
     | 'mod'
+    | 'bench'
     | 'tapClock'
     | 'audioOutputs'
     | 'useDefaultOutputOnce'
@@ -348,6 +350,10 @@ export function registerIpc(
   // The mix and the modulation (#95): the WS methods' schemas, checked whole; the rack checks again.
   ipcMain.handle('sc:mix', (_event, params: unknown) => host.mix(mixParamsSchema.parse(params)))
   ipcMain.handle('sc:mod', (_event, params: unknown) => host.mod(modParamsSchema.parse(params)))
+  // The Bench (#233): the WS method's schema; the Bench checks ids and ranges.
+  ipcMain.handle('sc:bench', (_event, command: unknown) =>
+    host.bench(benchCommandSchema.parse(command)),
+  )
   ipcMain.handle('sc:tapClock', () => host.tapClock())
   // The audio output (#65): none takes an argument from the renderer.
   ipcMain.handle('sc:listAudioOutputs', () => host.audioOutputs())

@@ -55,6 +55,10 @@ let failures = 0
 const EXPECTED_TOOLS = [
   'app_get_state',
   'app_set_params',
+  'bench_capture',
+  'bench_edit',
+  'bench_levels',
+  'bench_state',
   'sc_analyze_wav',
   'sc_boot',
   'sc_eval',
@@ -265,6 +269,7 @@ try {
 
   await synthWithScOff()
   await mixWithScOff()
+  await benchWithScOff()
 
   const boot = await call('sc_boot')
   check(
@@ -302,6 +307,7 @@ try {
   await synthWithSc()
   await headlessArp()
   await mixWithSc()
+  await benchWithSc()
 
   const log = await call('sc_post_log', { lines: 50 })
   check(
@@ -589,6 +595,60 @@ async function headlessArp() {
  * synth_mod read and patch the headless rack's holders; a bad field refuses
  * the whole set.
  */
+/** The Bench (#233) with SC off: a patch is built through the tools and boots nothing. */
+async function benchWithScOff() {
+  const built = await call('bench_edit', {
+    commands: [
+      { op: 'add', type: 'gen', params: { freq: 220, level: 0.05 } },
+      { op: 'add', type: 'comb', params: { pitch: 57, mix: 0.5 } },
+      { op: 'add', type: 'agitate', params: { rate: 4 } },
+      { op: 'connect', from: 'm3', to: { module: 'p2', param: 'pitch' }, depth: 0.1 },
+      // Silent until its own clause: it would sound under every capture from the boot on.
+      { op: 'level', level: 0 },
+    ],
+  })
+  const state = await call('bench_state')
+  const refused = await call('bench_edit', { commands: [{ op: 'set', id: 'p9', params: {} }] })
+  const status = await call('sc_status')
+  check(
+    'bench_edit builds a gen → comb patch with a modulator connected, SC off; bench_state reads it back; an unknown id is refused; nothing booted',
+    built.mode === 'headless' &&
+      JSON.stringify(built.ids) === JSON.stringify(['p1', 'p2', 'm3', 'c4', null]) &&
+      state.patch?.processors?.length === 2 &&
+      state.patch?.connections?.length === 1 &&
+      typeof (refused.error ?? refused.raw) === 'string' &&
+      status.sessionState === 'off',
+    `ids ${JSON.stringify(built.ids)}, refused ${JSON.stringify(refused).slice(0, 120)}, session ${status.sessionState}`,
+  )
+}
+
+/** The Bench with SC up: the patch built with SC off sounds, and its level silences it. */
+async function benchWithSc() {
+  try {
+    await call('bench_edit', { commands: [{ op: 'level', level: 1 }] })
+    const heard = await call('bench_capture', { seconds: 1 })
+    await call('bench_edit', { commands: [{ op: 'level', level: 0 }] })
+    // The level glides: let it land before the capture that must be silent.
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    const muted = await call('bench_capture', { seconds: 1 })
+    const drop = heard.analysis?.rmsDb - muted.analysis?.rmsDb
+    check(
+      'bench_capture hears the patch built with SC off; the Bench level at 0 takes it 40+ dB down',
+      heard.analysis?.silent === false &&
+        heard.analysis?.rmsDb > -60 &&
+        (muted.analysis?.silent === true || drop >= 40),
+      `${heard.error ?? ''}playing ${describe(heard.analysis)}; level 0: rms ${fixed(muted.analysis?.rmsDb)} dB`,
+    )
+  } finally {
+    const cleared = await call('bench_edit', { commands: [{ op: 'load', patch: {} }] })
+    check(
+      'bench_edit load {} clears the Bench',
+      cleared.patch?.processors?.length === 0 && cleared.patch?.connections?.length === 0,
+      JSON.stringify(cleared).slice(0, 120),
+    )
+  }
+}
+
 async function mixWithScOff() {
   const mix = await call('synth_mix', { action: 'get' })
   check(

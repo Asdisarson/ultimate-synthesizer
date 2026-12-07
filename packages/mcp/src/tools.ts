@@ -4,6 +4,7 @@ import { analyzeWavFile } from '@usyn/sc-core'
 import { z } from 'zod'
 import { AppOnlyError } from './backend.js'
 import type { BackendManager } from './backend-manager.js'
+import { registerBenchTools } from './bench-tools.js'
 import { registerSynthTools } from './synth-tools.js'
 import { fail, ok } from './tool-result.js'
 
@@ -289,4 +290,5 @@ export function registerTools(server: McpServer, manager: BackendManager): void 
   )
 
   registerSynthTools(server, manager)
+  registerBenchTools(server, manager)
 }
