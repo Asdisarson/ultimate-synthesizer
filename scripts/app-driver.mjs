@@ -259,6 +259,29 @@ export async function connectApp({
   }
 }
 
+/**
+ * A new page in the app's own browser (CDP's /json/new), driven as the app's window is: for a
+ * page the app serves itself, such as the control surface's. It shares the browser's cookies.
+ */
+export async function openPageTarget({
+  port,
+  url = 'about:blank',
+  timeoutMs = 15_000,
+  callTimeoutMs = CDP_CALL_TIMEOUT_MS,
+}) {
+  const response = await fetch(`http://127.0.0.1:${port}/json/new?${url}`, {
+    method: 'PUT',
+    signal: AbortSignal.timeout(timeoutMs),
+  })
+  if (!response.ok) throw new Error(`/json/new answered ${response.status}`)
+  const target = await response.json()
+  const cdp = await CdpSession.open(target.webSocketDebuggerUrl, { timeoutMs, callTimeoutMs })
+  const app = new AppDriver(cdp)
+  await enablePage(cdp, Math.min(timeoutMs, callTimeoutMs, PAGE_ENABLE_TIMEOUT_MS))
+  app.targetId = target.id
+  return app
+}
+
 /** Page.enable, failing fast and saying why when a renderer blocked by a dialog never answers. */
 async function enablePage(cdp, timeoutMs) {
   try {
@@ -300,6 +323,19 @@ export class AppDriver {
       throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text)
     }
     return result?.value
+  }
+
+  /** A raw CDP command on this page (a smoke's own setup: a cookie, a viewport). */
+  send(method, params = {}) {
+    return this.#cdp.send(method, params)
+  }
+
+  /** Close the page this driver opened with `openPageTarget`. */
+  async closeTarget(port) {
+    this.#cdp.close()
+    if (this.targetId) {
+      await fetch(`http://127.0.0.1:${port}/json/close/${this.targetId}`).catch(() => {})
+    }
   }
 
   async screenshot(path = defaultScreenshotPath()) {
