@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import {
   ARP_START_LEAD_MS,
   type AudioOutput,
+  BenchPatchFiles,
   BufnumAllocator,
   type ClockTimers,
   createEffectNodeIdAllocator,
@@ -2003,11 +2004,47 @@ describe('InstrumentHost mix and mod (#95)', () => {
     expect(added.id).toBe('p1')
     expect(added.patch.processors.map((p) => p.type)).toEqual(['gen'])
     expect(events.filter((e) => e.kind === 'bench')).toEqual([
-      { kind: 'bench', patch: added.patch },
+      { kind: 'bench', patch: added.patch, name: null },
     ])
     await expect(host.bench({ op: 'remove', id: 'p9' })).rejects.toThrow(/no processor p9/)
     expect((await host.bench({ op: 'get' })).patch).toEqual(added.patch)
     await host.dispose()
+  })
+
+  it('the Bench comes up from its patch files, a save names the patch in a bench event, and dispose writes it (#234)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'usyn-host-bench-'))
+    try {
+      const first = new InstrumentHost({
+        createSession: hangingBoot().createSession,
+        benchFiles: await BenchPatchFiles.open(dir),
+      })
+      const events = recordEvents(first)
+      await first.bench({ op: 'add', type: 'gen', params: { freq: 330 } })
+      const saved = await first.bench({ op: 'save', name: 'Kept' })
+      expect(saved).toMatchObject({ name: 'Kept', patches: ['Kept'] })
+      expect(events.filter((e) => e.kind === 'bench').at(-1)).toEqual({
+        kind: 'bench',
+        patch: saved.patch,
+        name: 'Kept',
+      })
+      await first.bench({ op: 'level', level: 0.5 })
+      await first.dispose()
+
+      const second = new InstrumentHost({
+        createSession: hangingBoot().createSession,
+        benchFiles: await BenchPatchFiles.open(dir),
+      })
+      const again = recordEvents(second)
+      const state = await second.bench({ op: 'get' })
+      expect(state.patch.processors[0]?.params.freq).toBe(330)
+      expect(state.patch.level).toBe(0.5)
+      expect(state.name).toBe('Kept')
+      // Restored, not changed: nothing went out.
+      expect(again.filter((e) => e.kind === 'bench')).toEqual([])
+      await second.dispose()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('mix get changes nothing and sends nothing; a set answers with the mix after and sends one mix event', async () => {

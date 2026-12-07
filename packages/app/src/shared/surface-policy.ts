@@ -185,6 +185,10 @@ export function surfaceEngineRole(cmd: EngineCommand): SurfaceRole {
 export function refusedMixPart(request: MixParams): string | null {
   if (request.action === 'get') return null
   const parts = Object.keys(request).filter((part) => part !== 'action')
+  // The Bench is the Mac's (its view and its events are): so is what plays into it (#237).
+  if (Object.values(request.strips ?? {}).some((strip) => strip?.toBench !== undefined)) {
+    return 'strips.toBench'
+  }
   return parts.find((part) => roleIn(MIX_PART_ROLES, part) !== 'surface') ?? null
 }
 

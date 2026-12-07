@@ -56,7 +56,7 @@ describe('normalizeMix (#94)', () => {
         bogus: { levelDb: -6 },
       },
     })
-    expect(mix.strips.fm).toEqual({ levelDb: -90, pan: 0.5, mute: true, solo: false })
+    expect(mix.strips.fm).toEqual({ levelDb: -90, pan: 0.5, mute: true, solo: false, toBench: 0 })
     expect(mix.strips.granular).toEqual({ ...DEFAULT_MIX_STRIP, solo: true })
     expect(mix.strips.subtractive).toEqual(DEFAULT_MIX_STRIP)
     expect(Object.keys(mix.strips)).toEqual([...ENGINE_IDS])

@@ -23,6 +23,7 @@ export interface PaletteContext {
   readonly loadPreset: (name: string | null) => void
   readonly showMixer: () => void
   readonly showScope: () => void
+  readonly showBench: () => void
   readonly showEngine: () => void
   readonly panic: () => void
   readonly undo: () => void
@@ -42,6 +43,7 @@ export function paletteCommands(ctx: PaletteContext): PaletteCommand[] {
     })),
     { id: 'view:mixer', label: 'Mixer', kind: 'View', run: ctx.showMixer },
     { id: 'view:scope', label: 'Scope', kind: 'View', run: ctx.showScope },
+    { id: 'view:bench', label: 'Bench', kind: 'View', run: ctx.showBench },
     { id: 'view:engine', label: 'Engine panel', kind: 'View', run: ctx.showEngine },
     {
       id: 'preset:init',

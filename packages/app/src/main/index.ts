@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { findSclang, listAudioOutputs } from '@usyn/sc-core'
+import { BenchPatchFiles, benchDirUnder, findSclang, listAudioOutputs } from '@usyn/sc-core'
 import { rollLocksFor } from '@usyn/sc-core/engines'
 import { app, BrowserWindow, dialog, session, shell } from 'electron'
 import { claimInstance, resolveAppEnv } from './app-paths.js'
@@ -201,10 +201,22 @@ if (!singleInstance) {
         // down once one lands (#41 review).
         ...reportStorageTo(() => host),
       })
+      // The Bench's patch files (#234). When they cannot be opened the Bench
+      // still plays, its patch in memory.
+      const benchFiles = await BenchPatchFiles.open(benchDirUnder(appEnv.supportDir), {
+        debounceMs: appEnv.storeDebounceMs ?? undefined,
+        onError: (err) => console.error(`[usyn] could not save the Bench's patch: ${err.message}`),
+      }).catch((err: unknown) => {
+        console.error(
+          `[usyn] the Bench's patch files could not be opened (${err instanceof Error ? err.message : err}); its patch stays in memory`,
+        )
+        return undefined
+      })
       host = new InstrumentHost({
         runDir: appEnv.runDir,
         audioDir: appEnv.audioDir,
         store,
+        ...(benchFiles ? { benchFiles } : {}),
         storage,
         // #65: the pinned output, read at each boot (null: the system default),
         // and the machine's outputs for the picker and the watch while booted.

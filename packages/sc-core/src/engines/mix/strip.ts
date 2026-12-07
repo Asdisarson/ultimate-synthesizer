@@ -22,6 +22,12 @@ export interface StripState {
   readonly sendReverb: number
   readonly sendDelay: number
   readonly sendDrive: number
+  /**
+   * How much of the engine goes through the Bench's chain instead of straight
+   * into the mix, 0..1 (#237): at 1 it is heard only through the Bench. The
+   * mix's, like the level.
+   */
+  readonly toBench: number
 }
 
 export const DEFAULT_STRIP: StripState = {
@@ -32,6 +38,7 @@ export const DEFAULT_STRIP: StripState = {
   sendReverb: 0,
   sendDelay: 0,
   sendDrive: 0,
+  toBench: 0,
 }
 
 export type Strips = Readonly<Record<EngineId, StripState>>
@@ -54,6 +61,7 @@ export const stripPatchSchema = z
     sendReverb: z.number().min(0).max(1).exactOptional(),
     sendDelay: z.number().min(0).max(1).exactOptional(),
     sendDrive: z.number().min(0).max(1).exactOptional(),
+    toBench: z.number().min(0).max(1).exactOptional(),
   })
   .strict()
 export type StripPatch = z.infer<typeof stripPatchSchema>
@@ -71,6 +79,7 @@ export interface StripControls {
   readonly sendReverb: number
   readonly sendDelay: number
   readonly sendDrive: number
+  readonly toBench: number
 }
 
 /**
@@ -81,9 +90,9 @@ export function stripControls(strips: Strips): Record<EngineId, StripControls> {
   const anySolo = ENGINE_IDS.some((id) => strips[id].solo)
   return Object.fromEntries(
     ENGINE_IDS.map((id) => {
-      const { levelDb, pan, mute, solo, sendReverb, sendDelay, sendDrive } = strips[id]
+      const { levelDb, pan, mute, solo, sendReverb, sendDelay, sendDrive, toBench } = strips[id]
       const on = !mute && (!anySolo || solo) ? 1 : 0
-      return [id, { levelDb, pan, on, sendReverb, sendDelay, sendDrive }]
+      return [id, { levelDb, pan, on, sendReverb, sendDelay, sendDrive, toBench }]
     }),
   ) as Record<EngineId, StripControls>
 }

@@ -596,7 +596,7 @@
   list-style: none;
 }
 
-:is(.rail-item, .rail-mixer, .rail-scope) {
+:is(.rail-item, .rail-mixer, .rail-scope, .rail-bench) {
   position: relative;
   display: flex;
   align-items: center;
@@ -614,21 +614,21 @@
   cursor: default;
 }
 
-:is(.rail-item, .rail-mixer, .rail-scope) .icon {
+:is(.rail-item, .rail-mixer, .rail-scope, .rail-bench) .icon {
   color: var(--text-tertiary);
 }
 
-:is(.rail-item, .rail-mixer, .rail-scope):hover {
+:is(.rail-item, .rail-mixer, .rail-scope, .rail-bench):hover {
   background: var(--surface-2);
   color: var(--text-primary);
 }
 
-:is(.rail-item, .rail-mixer, .rail-scope)[aria-current="true"] {
+:is(.rail-item, .rail-mixer, .rail-scope, .rail-bench)[aria-current="true"] {
   background: var(--surface-3);
   color: var(--text-primary);
 }
 
-:is(.rail-item, .rail-mixer, .rail-scope)[aria-current="true"] .icon {
+:is(.rail-item, .rail-mixer, .rail-scope, .rail-bench)[aria-current="true"] .icon {
   color: var(--accent);
 }
 
@@ -646,7 +646,7 @@
 }
 
 /* The active marker sits on the rail's left edge. */
-:is(.rail-item, .rail-mixer, .rail-scope)[aria-current="true"]::before {
+:is(.rail-item, .rail-mixer, .rail-scope, .rail-bench)[aria-current="true"]::before {
   content: "";
   position: absolute;
   top: 10px;
@@ -730,7 +730,7 @@
 }
 
 .workspace[data-rail="narrow"]:not(:has(.rail .surface-notice))
-  :is(.rail-item, .rail-mixer, .rail-scope) {
+  :is(.rail-item, .rail-mixer, .rail-scope, .rail-bench) {
   justify-content: center;
   padding: 0;
 }

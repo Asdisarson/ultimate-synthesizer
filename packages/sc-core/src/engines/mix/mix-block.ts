@@ -79,7 +79,7 @@ import {
 } from './velocity-curve.js'
 
 /** A strip as the mix keeps it: its sends are its engine's preset's. */
-export type MixStrip = Pick<StripState, 'levelDb' | 'pan' | 'mute' | 'solo'>
+export type MixStrip = Pick<StripState, 'levelDb' | 'pan' | 'mute' | 'solo' | 'toBench'>
 export type MixStrips = Readonly<Record<EngineId, MixStrip>>
 
 /** The modulation as the mix keeps it: the sources, and the assignments onto a strip's level or pan. */
@@ -120,7 +120,13 @@ export const MIX_PARTS = [
 ] as const
 export type MixPart = (typeof MIX_PARTS)[number]
 
-export const DEFAULT_MIX_STRIP: MixStrip = { levelDb: 0, pan: 0, mute: false, solo: false }
+export const DEFAULT_MIX_STRIP: MixStrip = {
+  levelDb: 0,
+  pan: 0,
+  mute: false,
+  solo: false,
+  toBench: 0,
+}
 
 export const DEFAULT_MIX: MixBlock = {
   strips: Object.fromEntries(ENGINE_IDS.map((id) => [id, DEFAULT_MIX_STRIP])) as Record<
@@ -142,8 +148,8 @@ export const DEFAULT_MIX: MixBlock = {
 
 /** The mix's part of a strip. */
 export function mixStripOf(strip: StripState): MixStrip {
-  const { levelDb, pan, mute, solo } = strip
-  return { levelDb, pan, mute, solo }
+  const { levelDb, pan, mute, solo, toBench } = strip
+  return { levelDb, pan, mute, solo, toBench }
 }
 
 /** The mix's part of the modulation: its sources, and the assignments onto a strip's level or pan, without ids. */
@@ -198,6 +204,7 @@ export function normalizeMixStrip(raw: unknown): MixStrip {
     pan: clamped(strip.pan, -1, 1, 0),
     mute: bool(strip.mute, false),
     solo: bool(strip.solo, false),
+    toBench: clamped(strip.toBench, 0, 1, 0),
   }
 }
 
@@ -369,7 +376,8 @@ export function isDefaultMixStrip(strip: MixStrip): boolean {
     strip.levelDb === DEFAULT_MIX_STRIP.levelDb &&
     strip.pan === DEFAULT_MIX_STRIP.pan &&
     strip.mute === DEFAULT_MIX_STRIP.mute &&
-    strip.solo === DEFAULT_MIX_STRIP.solo
+    strip.solo === DEFAULT_MIX_STRIP.solo &&
+    strip.toBench === DEFAULT_MIX_STRIP.toBench
   )
 }
 

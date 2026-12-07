@@ -1,5 +1,7 @@
 import {
   Bench,
+  BenchPatchFiles,
+  benchDirUnder,
   EngineRack,
   type EngineResult,
   EngineStore,
@@ -149,6 +151,8 @@ export class HeadlessManager implements EngineBackend {
   #checking: Promise<HeadlessEngines> | null = null
   /** The Bench (#233), made by the first Bench command; its patch is in memory. */
   #bench: Bench | null = null
+  #benchMaking: Promise<Bench> | null = null
+  #benchFiles: BenchPatchFiles | null = null
 
   constructor(readonly paths: McpPaths) {}
 
@@ -191,9 +195,10 @@ export class HeadlessManager implements EngineBackend {
         stateDir,
         outputDevice: testAudioDeviceFrom(process.env),
       })
-        .then((session) => {
+        .then(async (session) => {
           this.#session = session
           this.#current?.rack.attach(session)
+          // The Bench (made with the rack, or by a Bench command) joins the session.
           this.#bench?.attach(session)
           return session
         })
@@ -276,12 +281,44 @@ export class HeadlessManager implements EngineBackend {
   async bench(cmd: BenchCommandInput): Promise<BenchResult> {
     const command = benchCommandSchema.parse(cmd)
     await this.#idle()
-    if (!this.#bench) {
-      this.#bench = new Bench()
-      const session = this.current()
-      if (session) this.#bench.attach(session)
-    }
-    return runBenchCommand(this.#bench, command)
+    const bench = await this.#benchNow()
+    return runBenchCommand(bench, command, this.#benchFiles ?? undefined)
+  }
+
+  /**
+   * The headless Bench, made on first need: the first Bench command, or the
+   * rack (#237: a strip may feed the Bench's bus, and without the Bench's
+   * output node that engine would be silent).
+   */
+  #benchNow(): Promise<Bench> {
+    if (this.#bench) return Promise.resolve(this.#bench)
+    // One making at a time: a second caller, and a dispose, wait for the first.
+    this.#benchMaking ??= this.#makeBench().finally(() => {
+      this.#benchMaking = null
+    })
+    return this.#benchMaking
+  }
+
+  async #makeBench(): Promise<Bench> {
+    // Its files first (#234): the Bench comes up as the working patch stood.
+    // When they cannot be opened it still plays, its patch in memory.
+    const files = await BenchPatchFiles.open(benchDirUnder(this.paths.stateDir)).catch(
+      (err: unknown) => {
+        console.error(
+          `[usyn-mcp] the Bench's patch files could not be opened (${err instanceof Error ? err.message : err}); its patch stays in memory`,
+        )
+        return null
+      },
+    )
+    // Another call may have made the Bench while the files were read.
+    if (this.#bench) return this.#bench
+    const bench = new Bench()
+    files?.follow(bench)
+    this.#bench = bench
+    this.#benchFiles = files
+    const session = this.current()
+    if (session) bench.attach(session)
+    return bench
   }
 
   /** The modulation request on the headless rack (#95; untrusted: the rack checks it whole). */
@@ -319,8 +356,18 @@ export class HeadlessManager implements EngineBackend {
     const session = this.#session
     this.#session = null
     const engines = await this.#dropEngines()
+    // A Bench still being made is torn down with the rest, not left behind.
+    if (this.#benchMaking) await this.#benchMaking.catch(() => null)
     // Flush first: the last knob turn and preset save need no SC, so they must
     // not wait behind (or be skipped by) SC's teardown.
+    const benchFiles = this.#benchFiles
+    this.#benchFiles = null
+    benchFiles?.unfollow()
+    const benchFlushed = benchFiles?.flush().catch((err: unknown) => {
+      console.error(
+        `[usyn-mcp] could not save the Bench's patch: ${err instanceof Error ? err.message : err}`,
+      )
+    })
     const flushed = engines?.store.flush()
     try {
       // The rack before the session: it releases held notes while SC still runs.
@@ -329,6 +376,7 @@ export class HeadlessManager implements EngineBackend {
       this.#bench = null
       if (session) await session.dispose()
     } finally {
+      await benchFlushed
       await flushed?.catch(() => {})
       await engines?.store.dispose()
     }
@@ -405,6 +453,9 @@ export class HeadlessManager implements EngineBackend {
     this.#current = engines
     const session = this.current()
     if (session) rack.attach(session)
+    // A rack never plays without a Bench (#237): a strip may feed the Bench's bus,
+    // and without the Bench's output node that engine would be silent.
+    await this.#benchNow()
     return engines
   }
 }

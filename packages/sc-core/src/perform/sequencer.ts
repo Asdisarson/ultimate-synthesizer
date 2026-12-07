@@ -31,24 +31,58 @@
  * A step's param locks (#128) go with its notes, checked against the track's
  * engine with the rest of the pattern in `setPattern`.
  *
+ * The bank (#129; 74.5): sixteen patterns and a chain, in memory (the store is
+ * #131's). The live pattern is a slot of the bank, `current`. A pattern lasts
+ * its `bars` from where its run started; choosing another with `queue` while
+ * the transport plays queues it for that bar line, replaceable and
+ * cancellable until it lands, and while stopped it is chosen at once. A
+ * landing starts every track of the new pattern at its first step on the
+ * switch beat; the old pattern's steps from that beat on never play (a
+ * track mid-loop is cut), a step it started keeps its note-off (its gate
+ * stands, nothing is cut), and a step that left the bar by its nudge still
+ * sounds (`#retiring`). Landing is decided when the bar line comes inside
+ * the lookahead, so a choice made in the last LOOKAHEAD_MS before it waits a
+ * bar: a bundle can't be recalled. A lone pattern's tracks keep looping on
+ * their own at its bar lines; only a landing (a switch, or a chain's next
+ * play of a link, a repeat included) restarts them.
+ *
+ * The chain (74.5): while the player follows it, each bar line of a play
+ * moves to the next play of the link (its repeat count), then the next link,
+ * then the first link (loop) or the end of the chain: the transport stops
+ * there, without a release, so the last notes end on their own gates. A
+ * pattern chosen by hand takes the player off the chain; `setChain` or the
+ * next `play` after the chain was set puts it back on, at its first link.
+ *
  * Steps play as written (74.7): no pipeline stage sees them. Each step note is
  * a key of its own (a counter), so a release never reaches a later step's
  * voice of the same pitch.
  */
 import {
+  BANK_SIZE,
+  type Bank,
+  BEATS_PER_BAR,
+  type Chain,
+  type ChainPosition,
+  chainNext,
+  chainSchema,
+  chainStart,
   type Division,
   divisionBeats,
   ENGINE_IDS,
   type EngineId,
+  emptyChain,
   emptyPattern,
   gateBeats,
   msPerBeat,
   nudgeBeats,
   type Pattern,
+  patternBars,
+  patternIndexOk,
   patternSchema,
   type StepLock,
   stepAt,
   stepPlays,
+  type Track,
 } from '../engines/index.js'
 import { ARP_START_LEAD_MS } from './arp.js'
 import type { Clock, ClockTimers } from './clock.js'
@@ -117,7 +151,26 @@ interface TrackPlace {
   division: Division
   /** No step of this run has been looked at yet. */
   first: boolean
+  /** The beat before which nothing of this run sounds (its start, or the switch beat). */
+  floorBeat: number
 }
+
+/** The pattern's run: from `startBeat` it lasts the pattern's bars. */
+interface Run {
+  startBeat: number
+}
+
+/** A track of a pattern that was left, still sending the steps that fall before the switch beat. */
+interface Retiring {
+  readonly engine: EngineId
+  readonly track: Track
+  readonly place: TrackPlace
+  /** The switch beat: a step on the grid at or past it is not played. */
+  readonly bound: number
+}
+
+/** A grid beat this close to the bound is on it (fractions of a beat add up inexactly). */
+const BOUND_EPSILON = 1e-9
 
 interface PendingOff {
   readonly engine: EngineId
@@ -132,12 +185,21 @@ export class Sequencer {
   readonly #random: () => number
   readonly #mayAnchor: () => boolean
   readonly #onError: (err: unknown) => void
-  #pattern: Pattern = emptyPattern()
+  /** The bank's sixteen patterns; replaced whole, never edited in place. */
+  #patterns: readonly Pattern[] = Array.from({ length: BANK_SIZE }, () => emptyPattern())
+  #chain: Chain = emptyChain()
+  /** The live pattern's slot. */
+  #current = 0
+  /** The slot queued for the live pattern's bar line, if any. */
+  #queued: number | null = null
+  /** Whether the chain plays the patterns (false once one was chosen by hand). */
+  #followChain = true
+  #chainPosition: ChainPosition | null = null
   #playing = false
   /** Each track's place while the pattern runs; null while stopped or waiting for the clock. */
   #places: Map<EngineId, TrackPlace> | null = null
-  /** When this run started: no step sounds before it. */
-  #startMs = 0
+  #run: Run | null = null
+  #retiring: Retiring[] = []
   /** The clock's beat when last looked at: a jump back restarts the pattern. */
   #seenBeat = Number.NEGATIVE_INFINITY
   #keySeq = 0
@@ -165,23 +227,129 @@ export class Sequencer {
     return this.#playing
   }
 
+  /** The live pattern: the bank's slot `current`. */
   get pattern(): Pattern {
     return this.#pattern
   }
 
+  get #pattern(): Pattern {
+    return this.#patterns[this.#current] as Pattern
+  }
+
+  /** The bank: sixteen patterns and the chain. */
+  get bank(): Bank {
+    return { patterns: this.#patterns, chain: this.#chain }
+  }
+
+  get chain(): Chain {
+    return this.#chain
+  }
+
+  /** The live pattern's slot, 0-15. */
+  get current(): number {
+    return this.#current
+  }
+
+  /** The slot queued for the live pattern's bar line, or null. */
+  get queued(): number | null {
+    return this.#queued
+  }
+
+  /** Whether the chain plays the patterns (an empty chain plays none). */
+  get followingChain(): boolean {
+    return this.#followChain
+  }
+
+  /** The chain's place while it plays, or null (stopped, off the chain, or past its end). */
+  get chainPosition(): ChainPosition | null {
+    return this.#chainPosition
+  }
+
+  patternAt(slot: number): Pattern {
+    return this.#patterns[this.#assertSlot(slot)] as Pattern
+  }
+
   /**
-   * Replace the pattern, checked whole first (a bad one throws and changes
-   * nothing). While playing, each track goes on from its place at its next
-   * step not yet sent.
+   * Replace the live pattern, checked whole first (a bad one throws and
+   * changes nothing). While playing, each track goes on from its place at its
+   * next step not yet sent.
    */
   setPattern(pattern: Pattern): void {
-    this.#pattern = patternSchema.parse(pattern)
+    this.setPatternAt(this.#current, pattern)
+  }
+
+  /** Replace the bank's slot `slot`; the live one is `setPattern`'s. */
+  setPatternAt(slot: number, pattern: Pattern): void {
+    this.#assertSlot(slot)
+    const checked = patternSchema.parse(pattern)
+    this.#patterns = this.#patterns.map((held, at) => (at === slot ? checked : held))
+  }
+
+  /**
+   * Replace the whole bank (a loaded pattern set), checked whole first. The
+   * live slot and a queued pattern stay, and so does whether the player follows
+   * the chain; the chain's place does not (it was another chain's): a player on
+   * the chain starts it from its first link at the next bar line.
+   */
+  setBank(bank: Bank): void {
+    const chain = chainSchema.parse(bank.chain)
+    if (!Array.isArray(bank.patterns) || bank.patterns.length !== BANK_SIZE) {
+      throw new RangeError(`a bank holds ${BANK_SIZE} patterns`)
+    }
+    this.#patterns = bank.patterns.map((pattern) => patternSchema.parse(pattern))
+    this.#chain = chain
+    this.#chainPosition = null
+  }
+
+  /**
+   * Replace the chain, checked whole first, and put the player on it. A player
+   * already on it goes on from its place (a place the new chain doesn't have
+   * is its end); one that was off it starts it from its first link at the next
+   * bar line while playing, at play otherwise.
+   */
+  setChain(chain: Chain): void {
+    this.#chain = chainSchema.parse(chain)
+    this.#followChain = true
+    if (this.#chain.links.length === 0) this.#chainPosition = null
+  }
+
+  /**
+   * Choose the pattern `slot`. While the transport plays it is queued for the
+   * live pattern's bar line (a later choice replaces it); while stopped, or
+   * waiting for a clock that is not running, it is chosen at once. Either way
+   * the player leaves the chain.
+   */
+  queue(slot: number): void {
+    this.#assertSlot(slot)
+    if (this.#playing && this.#places !== null) {
+      this.#queued = slot
+      return
+    }
+    this.#choose(slot)
+  }
+
+  /** Drop the queued pattern: the live one goes on. */
+  cancelQueue(): void {
+    this.#queued = null
+  }
+
+  #choose(slot: number): void {
+    this.#current = slot
+    this.#queued = null
+    this.#followChain = false
+    this.#chainPosition = null
+  }
+
+  #assertSlot(slot: number): number {
+    if (!patternIndexOk(slot)) throw new RangeError(`pattern ${slot} is outside 0–${BANK_SIZE - 1}`)
+    return slot
   }
 
   /** Start every track from its first step. Nothing changes while playing. */
   play(): void {
     if (this.#disposed || this.#playing) return
     this.#playing = true
+    this.#retiring = []
     this.#begin()
     this.#pump()
   }
@@ -191,9 +359,13 @@ export class Sequencer {
    * without, nothing is sent (CmdPeriod has freed, or is about to free, every node).
    */
   stop(opts: { readonly release?: boolean } = {}): void {
-    if (!this.#playing && this.#offs.length === 0) return
+    if (!this.#playing && this.#offs.length === 0 && this.#retiring.length === 0) return
     this.#playing = false
     this.#places = null
+    this.#run = null
+    this.#retiring = []
+    this.#queued = null
+    this.#chainPosition = null
     this.#offs = []
     this.#clearTimer()
     if (opts.release !== false) this.#releaseTracks()
@@ -205,6 +377,8 @@ export class Sequencer {
     this.#unsubscribe()
     this.#playing = false
     this.#places = null
+    this.#run = null
+    this.#retiring = []
     this.#offs = []
     this.#clearTimer()
   }
@@ -212,6 +386,9 @@ export class Sequencer {
   /** Put every track at its first step, on the clock's grid; while the clock is not running, wait. */
   #begin(): void {
     this.#places = null
+    this.#run = null
+    this.#retiring = []
+    this.#pickStart()
     const clock = this.#clock
     if (!clock.running) return
     const now = clock.now()
@@ -219,7 +396,6 @@ export class Sequencer {
     if (clock.source === 'internal' && this.#mayAnchor()) {
       const at = now + SEQUENCER_START_LEAD_MS
       originBeat = 0
-      this.#startMs = at
       this.#place(originBeat)
       // After the places: the anchor's change event pumps, and must find them.
       this.#seenBeat = Number.NEGATIVE_INFINITY
@@ -230,13 +406,29 @@ export class Sequencer {
     // first step is late by that much, rather than the pattern a beat behind.
     const slack = LOOKAHEAD_MS / msPerBeat(clock.bpm)
     originBeat = Math.ceil(clock.beatAt(now) - slack) + 0
-    this.#startMs = clock.timeAt(originBeat)
     this.#seenBeat = clock.beatAt(now)
     this.#place(originBeat)
   }
 
+  /** A run starts on a pick: a queued pattern, else the chain's first play, else the live pattern again. */
+  #pickStart(): void {
+    if (this.#queued !== null) {
+      this.#choose(this.#queued)
+    } else if (this.#followChain) {
+      this.#chainPosition = chainStart(this.#chain)
+      const first = this.#chainPosition && this.#chain.links[this.#chainPosition.link]
+      if (first) this.#current = first.pattern
+    }
+  }
+
+  /** Every track at its first step on `originBeat`: a run of the live pattern starts there. */
   #place(originBeat: number): void {
-    this.#places = new Map(
+    this.#places = this.#freshPlaces(originBeat)
+    this.#run = { startBeat: originBeat }
+  }
+
+  #freshPlaces(originBeat: number): Map<EngineId, TrackPlace> {
+    return new Map(
       ENGINE_IDS.map((engine) => [
         engine,
         {
@@ -245,6 +437,7 @@ export class Sequencer {
           count: 0,
           division: this.#pattern.tracks[engine].division,
           first: true,
+          floorBeat: originBeat,
         },
       ]),
     )
@@ -260,14 +453,19 @@ export class Sequencer {
         this.#pause()
         this.#begin()
       }
+    } else if (!running && (this.#offs.length > 0 || this.#retiring.length > 0)) {
+      // A chain that ended still owes its last notes: a stopped clock would never end them.
+      this.#pause()
     }
     this.#pump()
   }
 
   /** The clock stopped, or its beat jumped: what sounds is released; the pattern waits to start again. */
   #pause(): void {
-    const sounding = this.#places !== null || this.#offs.length > 0
+    const sounding = this.#places !== null || this.#offs.length > 0 || this.#retiring.length > 0
     this.#places = null
+    this.#run = null
+    this.#retiring = []
     this.#offs = []
     if (sounding) this.#releaseTracks()
   }
@@ -292,10 +490,22 @@ export class Sequencer {
       const horizon = now + LOOKAHEAD_MS
       // Releases first: a note that ends where the next step starts is let go before it.
       this.#sendOffs(horizon)
-      const places = this.#places
-      if (places && this.#clock.running) {
-        this.#seenBeat = this.#clock.beatAt(now)
-        for (const [engine, place] of places) this.#stepTrack(engine, place, now, horizon)
+      if (this.#clock.running) {
+        if (this.#places) {
+          this.#seenBeat = this.#clock.beatAt(now)
+          this.#land(now, horizon)
+        }
+        // A pattern that was left sends the steps it still owes, before the new one's.
+        this.#retiring = this.#retiring.filter(
+          (r) => !this.#stepTrack(r.engine, r.place, now, horizon, r.bound, r.track),
+        )
+        const places = this.#places
+        if (places) {
+          const bound = this.#switchPending() ? this.#runEnd() : Number.POSITIVE_INFINITY
+          for (const [engine, place] of places) {
+            this.#stepTrack(engine, place, now, horizon, bound)
+          }
+        }
         this.#sendOffs(horizon)
       }
     } finally {
@@ -304,10 +514,95 @@ export class Sequencer {
     }
   }
 
-  /** Play `engine`'s steps that are due, moving its place past each. */
-  #stepTrack(engine: EngineId, place: TrackPlace, now: number, horizon: number): void {
+  /** The beat the live pattern's run ends on: its bars from where it started. */
+  #runEnd(): number {
+    return (this.#run?.startBeat ?? 0) + patternBars(this.#pattern) * BEATS_PER_BAR
+  }
+
+  /** Whether the bar line will start the tracks over: a queued pattern, or a chain to follow. */
+  #switchPending(): boolean {
+    return this.#queued !== null || (this.#followChain && this.#chain.links.length > 0)
+  }
+
+  /**
+   * Take every bar line that falls inside the lookahead: the next play of a
+   * chain's link, the queued pattern, or just the next bar of a lone pattern.
+   */
+  #land(now: number, horizon: number): void {
+    while (this.#run && this.#places) {
+      const at = this.#runEnd()
+      const time = this.#clock.timeAt(at)
+      // Not due yet, or no time at all: never land on a time that is not a number.
+      if (!Number.isFinite(time) || time > horizon) return
+      if (time < now - LOOKAHEAD_MS) {
+        // A bar line long past (the live pattern was made shorter, a stalled loop): nothing
+        // lands there. The run goes on to the first bar line still to come.
+        const span = patternBars(this.#pattern) * BEATS_PER_BAR
+        const behind = this.#clock.beatAt(now) - at
+        this.#run = {
+          startBeat: this.#run.startBeat + Math.max(1, Math.ceil(behind / span)) * span,
+        }
+        continue
+      }
+      const leaving = this.#pattern
+      let restart = false
+      if (this.#queued !== null) {
+        this.#current = this.#queued
+        this.#queued = null
+        this.#followChain = false
+        this.#chainPosition = null
+        restart = true
+      } else if (this.#followChain && this.#chain.links.length > 0) {
+        const next = this.#chainPosition
+          ? chainNext(this.#chain, this.#chainPosition)
+          : chainStart(this.#chain)
+        if (next === null) {
+          this.#endChain(at)
+          return
+        }
+        this.#chainPosition = next
+        this.#current = (this.#chain.links[next.link] as { pattern: number }).pattern
+        restart = true
+      }
+      if (restart) {
+        this.#retireAll(at, leaving)
+        this.#places = this.#freshPlaces(at)
+      }
+      this.#run = { startBeat: at }
+    }
+  }
+
+  /** The chain is over: the transport stops at its bar line, and every note ends on its own gate. */
+  #endChain(at: number): void {
+    this.#retireAll(at, this.#pattern)
+    this.#playing = false
+    this.#places = null
+    this.#run = null
+    this.#chainPosition = null
+  }
+
+  /** Hand every live track to `#retiring`: it sends the steps of `left` that fall before `bound`. */
+  #retireAll(bound: number, left: Pattern): void {
+    for (const [engine, place] of this.#places ?? []) {
+      this.#retiring.push({ engine, track: left.tracks[engine], place, bound })
+    }
+  }
+  /**
+   * Play `engine`'s steps that are due, moving its place past each. A step on
+   * the grid at or past `bound` (a beat) is never played: the pattern ends
+   * there, and this returns true. `held` is the track of a pattern that was
+   * left; the live pattern's track is read afresh at each step.
+   */
+  #stepTrack(
+    engine: EngineId,
+    place: TrackPlace,
+    now: number,
+    horizon: number,
+    bound: number,
+    held?: Track,
+  ): boolean {
     for (;;) {
-      const track = this.#pattern.tracks[engine]
+      const track = held ?? this.#pattern.tracks[engine]
       if (place.division !== track.division) {
         // A new division: from this step's grid place on, with no gap or overlap.
         place.baseBeat += place.count * divisionBeats(place.division)
@@ -318,12 +613,14 @@ export class Sequencer {
       // A track made shorter than where it stands wraps at once.
       const index = place.index % track.length
       const step = stepAt(track, index)
-      const onBeat = place.baseBeat + place.count * stepBeats + nudgeBeats(step, track.division)
+      const gridBeat = place.baseBeat + place.count * stepBeats
+      if (gridBeat >= bound - BOUND_EPSILON) return true
+      const onBeat = gridBeat + nudgeBeats(step, track.division)
       let at = this.#clock.timeAt(onBeat)
-      // Nothing sounds before play: a first step nudged early starts at the start.
-      if (place.first) at = Math.max(at, this.#startMs)
+      // Nothing sounds before play or the switch beat: a first step nudged early starts there.
+      if (place.first) at = Math.max(at, this.#clock.timeAt(place.floorBeat))
       // Not due yet — or no time at all: never step on a time that is not a number.
-      if (!(at <= horizon)) return
+      if (!(at <= horizon)) return false
       place.first = false
       place.index = (index + 1) % track.length
       place.count += 1
@@ -379,7 +676,7 @@ export class Sequencer {
   #arm(): void {
     this.#clearTimer()
     if (this.#disposed) return
-    const stepping = this.#places !== null && this.#clock.running
+    const stepping = (this.#places !== null || this.#retiring.length > 0) && this.#clock.running
     if (!stepping && this.#offs.length === 0) return
     this.#timer = this.#timers.setTimeout(() => {
       this.#timer = null

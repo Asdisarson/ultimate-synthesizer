@@ -29,7 +29,10 @@ Where things are:
   `sc-core/src/engines/perform/pattern.ts` (seven tracks, each with its own length and division;
   a step's notes, probability and nudge), the Node runtime in `sc-core/src/perform/sequencer.ts`
   (the transport, each track stepping on the clock inside the lookahead), reached as
-  `rack.sequencer`. No WS, MCP or window surface yet.
+  `rack.sequencer`. The bank (#129): the pure model (sixteen patterns, the chain, the tolerant
+  `parseBank`, a pattern's `bars`) in `engines/perform/bank.ts`; the live slot, the queued switch
+  and the chain's place are the runtime's. In memory only until #131. No WS, MCP or window
+  surface yet.
 - MIDI clock out (#134, README, Playing; GLOSSARY): the pure pulse maths and planner in
   `sc-core/src/engines/perform/clock-out.ts` (`ClockOutGrid`, `ClockOutPlanner`: Start on a whole
   beat, 24 pulses a quarter, Stop after the last queued pulse), the grid from
@@ -122,8 +125,18 @@ Where things are:
   shares (`benchCommandSchema`, `runBenchCommand`: the WS `bench` method, `sc:bench`, the
   `bench_*` tools in `packages/mcp/src/bench-tools.ts`). Each host owns one Bench, attached
   and detached with the rack (`InstrumentHost.#bench`; headless: `HeadlessManager.#bench`, made
-  by the first Bench command). The patch is in memory until patch files land (#234); the
-  view is a ticket on the map. `sc:bench` and the `bench` event are `mac` in the surface
+  by the first Bench command). **The patch is files** (#234, `bench/patch-files.ts`,
+  `BenchPatchFiles`): the working patch and its name in `<support dir>/bench/current.json`,
+  written after every change and restored when a Bench is made (`follow`), and one JSON per
+  named patch in `bench/patches/` (`save`, `open`, `deletePatch`), all read tolerantly through
+  `Bench.load`. **A patch name is never a path** (`BENCH_PATCH_NAME`, checked by the schema and
+  again where the file name is built). **The view** (#236) is `components/bench/BenchView.tsx`, the rail's Bench item (`panel` `bench`,
+  the Mac's window only): its state is `state/bench.ts` (`benchEditor`: main's patch from the
+  `bench` event and each answer, the focus, the waiting Connect, a drag's values as one `set`
+  per module per frame), its words `lib/bench-view.ts`, its styles `styles/bench.css`. It keeps
+  no patch of its own, never sends the `sample` op (a path) and reads the catalog from
+  `@usyn/sc-core/bench` (`bench/browser.ts`: the browser-safe half, **never the runtime or the
+  patch files**). The smoke drives it in `scripts/app-smoke-bench.mjs`. `sc:bench` and the `bench` event are `mac` in the surface
   policy. Terms: `GLOSSARY.md`, The Bench.
 - MCP tools: `packages/mcp/src/tools.ts` (`sc_*`, `app_*`), `synth-tools.ts` (`synth_*`) and
   `bench-tools.ts` (`bench_*`);
@@ -252,6 +265,15 @@ Where things are:
   `nodeAudioBusRange` derives from the boot's outputs, inputs and `maxLogins` (sclang, client
   0, owns the first share); the engine buses are reserved first (`createSessionBuses`), the
   same numbers the bootstrap writes. Never hard-code a bus.
+- **The Bench's bus is the session's, and a strip is what feeds it** (#237): `benchBusFor`
+  (`server/allocators.ts`, the stereo pair right after the return buses, `AudioBusSet.benchBus`),
+  the same number the bootstrap writes into `usyn-strip`. A strip's `toBench` (0..1, lagged)
+  crossfades the engine after fader and pan: that share onto the Bench's bus, the rest onto
+  bus 0; sends and meter read the whole. `toBench` is the mix's (the `strips` part), never a
+  preset's, never a modulation or MIDI-learn target, and the Mac's: a surface set that names it
+  is refused (`refusedMixPart`). **A host that has a rack has a Bench**
+  (headless makes its Bench with the session): a routed engine with no `usyn-bench-out` is
+  silent. The Bench never frees that bus.
 - **The Bench's nodes are Node-owned and live in BENCH_GROUP 999_990_060** (#231,
   `server/layout.ts`; right after STRIPS, before RETURNS, built by `~usynSpawnTree`). Node
   order in the group is the chain: a param's `usyn-bench-base` at the head, each connection
@@ -260,12 +282,16 @@ Where things are:
   returns everything it passes on and never reads `bus`, `bypass` or `morph`: the wrapper
   (`bench/defs.ts`) clips each param, lags it by `morph` and fades `bypass`. **A connection is
   a node of its own** (that is what makes each destination move on its own): don't turn a Bench
-  modulator into one shared source bus. A modulated param is never `/n_set`: its value goes to
+  modulator into one shared source bus. **A connection onto a modulator's param** (#238) runs
+  as one node for every node that modulator runs as (`Running` in `bench.ts`, ids
+  `<connection>><owner>`), each with a base and a bus of its own; `bench/routing.ts` refuses a
+  loop and caps the nodes all connections make together (`MAX_CONNECTION_NODES`), in `connect`
+  and in `normalizePatch` alike. A modulated param is never `/n_set`: its value goes to
   its base node (`Bench.#apply`), and a processor and its `/n_map`s go in one bundle. Ids,
   buses and bufnums come from the session's allocators as everywhere else; after a CmdPeriod
   the whole patch is spawned again on the same buses and buffers (`master`), and a new scsynth
   gets new ones. The morph's end is a Node timer that puts `morph` back: a schedule, never a
-  readiness guess. A new processor needs a row in `BENCH_MODULES`, a body, and a clause in
+  readiness guess. **A recording is the player's buffer, never the patch's** (#242, `Bench.record`): a `usyn-bench-rec` node right before the player writes a buffer from the session's allocator at scsynth's own rate, frees itself, and its `/n_end` is what swaps the buffer in (a CmdPeriod's `/n_end` gives the buffer back instead). The patch keeps the sound file's name, so a new scsynth plays the file again. A new processor needs a row in `BENCH_MODULES`, a body, and a clause in
   `bench.integration.test.ts` that shows it changes the sound.
 - **Sustain is per source** (`engines/voice-manager.ts`, #29): a note-off sustains while
   any source's pedal is down. MIDI's CC64 is the `midi` pedal, a WS `sustain` without a source
@@ -375,6 +401,16 @@ Where things are:
   bundle for a step's note-ons and one for the notes that end together, never a
   `scheduleNoteOn` per note (#124: a bundle each, 16 datagrams for an eight-note step). Each
   step note is a key of its own, and steps play as written, past the pipeline (74.7).
+- **The bank's switch is the runtime's, on bar lines counted in beats** (#129, `Sequencer`): a
+  pattern chosen while playing is `queue`d for the end of the live pattern's `bars` (a pattern's
+  own count, apart from its tracks' lengths), replaceable and cancellable until the bar line
+  comes inside `LOOKAHEAD_MS`; a landing starts every track of the new pattern at step 0 on the
+  switch beat. A step of the old pattern on the grid at or past that beat never plays (a bound
+  on each track's place, only while a switch is pending), a step it started keeps its
+  note-off, and a step that left the bar by its nudge still goes out (`#retiring`). Nothing a
+  switch does ever releases a voice. Only a landing restarts tracks: a lone pattern's loop at
+  its bar lines, with no chain, goes on free. A chain's end stops the transport without a
+  release. A hand-picked pattern takes the player off the chain; `setChain` puts it back.
 - **The arp and the sequencer share one grid** (`mayAnchor`, `rack.ts`): whichever starts from
   silence puts the internal clock's beat 0 at its first step; the other joins at its next step
   or beat. Nothing else calls `Clock.anchor`.

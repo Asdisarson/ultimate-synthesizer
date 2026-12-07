@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { decodeWav } from '../audio/wav.js'
+import { EngineRack } from '../engines/rack.js'
 import { BENCH_GROUP } from '../server/layout.js'
 import { ScSession } from '../session.js'
 import { Bench } from './bench.js'
@@ -155,6 +156,50 @@ describe('the Bench on real SuperCollider', () => {
     expect(take.rmsDb).toBeGreaterThan(-45)
   })
 
+  it('a player records what reaches it and plays it once the source is gone; a one-shot waits for its trigger and ends by itself (#242)', async () => {
+    const gen = bench.add('gen', { params: sine(440) })
+    const play = bench.add('play', { params: { level: 1 } })
+    await bench.settled()
+    await bench.record(play, 1)
+    bench.remove(gen)
+    await wait(300)
+    const looped = await record(0.8)
+    // The bundled sample is speech: a steady 440 Hz is the recording.
+    expect(looped.silent).toBe(false)
+    expect(Math.min(...envelope(looped, 440))).toBeGreaterThan(0.01)
+    expect(spread(envelope(looped, 440))).toBeLessThan(0.2)
+
+    // Two heads an octave apart: the second sounds the recording at 880 Hz.
+    expect(mean(envelope(looped, 880))).toBeLessThan(0.002)
+    bench.set(play, { heads: 2, ratio: 2 })
+    await wait(300)
+    expect(mean(envelope(await record(0.6), 880))).toBeGreaterThan(0.01)
+    bench.set(play, { heads: 1, ratio: 1 })
+
+    bench.set(play, { loop: 0, length: 0.4 })
+    await wait(300)
+    expect((await record(0.5)).rmsDb).toBeLessThan(-60)
+    const once = await record(1.5, () => bench.trigger(play))
+    const shape = envelope(once, 440)
+    expect(Math.max(...shape)).toBeGreaterThan(0.01)
+    expect(Math.max(...shape.slice(-8))).toBeLessThan(0.001)
+
+    // Fired again while it plays, it fades and starts over: no step in the wave (a 440 Hz
+    // sine moves under 6% of its peak a sample; a bare jump back could move twice the peak).
+    const twice = await record(1, () => {
+      bench.trigger(play)
+      setTimeout(() => bench.trigger(play), 137)
+    })
+    let peak = 0
+    let step = 0
+    for (let i = 1; i < twice.left.length; i++) {
+      peak = Math.max(peak, Math.abs(twice.left[i] as number))
+      step = Math.max(step, Math.abs((twice.left[i] as number) - (twice.left[i - 1] as number)))
+    }
+    expect(peak).toBeGreaterThan(0.02)
+    expect(step).toBeLessThan(peak * 0.15)
+  })
+
   it('the chain is serial: bands carve the noise, and moving the generator after them undoes it', async () => {
     const gen = bench.add('gen', { params: noise })
     const plain = await record(0.8)
@@ -255,6 +300,61 @@ describe('the Bench on real SuperCollider', () => {
     const back = await record(1.5)
     expect(spread(envelope(back, 300))).toBeLessThan(0.05)
     expect(mean(envelope(back, 300))).toBeCloseTo(mean(envelope(steady, 300)), 2)
+  })
+
+  it('a modulator moves another modulator’s param: a lever opens an agitate’s amount, and taking it off closes it (#238)', async () => {
+    const low = bench.add('gen', { params: sine(300) })
+    const agitate = bench.add('agitate', { params: { rate: 10, amount: 0, ease: 0 } })
+    bench.connect(agitate, { module: low, param: 'level' }, 0.4)
+    const lever = bench.add('lever', { params: { value: 0, smooth: 0.02 } })
+    const onto = bench.connect(lever, { module: agitate, param: 'amount' }, 1)
+    await wait(200)
+    expect(spread(envelope(await record(2), 300))).toBeLessThan(0.05)
+
+    bench.set(lever, { value: 1 })
+    await wait(200)
+    expect(spread(envelope(await record(4), 300))).toBeGreaterThan(0.2)
+
+    bench.disconnect(onto)
+    await wait(300)
+    expect(spread(envelope(await record(2), 300))).toBeLessThan(0.05)
+  })
+
+  it('an engine sent into the Bench is heard through its chain, and only there at 1 (#237)', async () => {
+    const rack = new EngineRack()
+    rack.setParams({ envAmt: 0, attack: 0.005, sustain: 1, release: 0.05, level: 0, cutoff: 2000 })
+    rack.attach(session)
+    try {
+      rack.noteOn(57, 40, 'bench-test')
+      await wait(300)
+      const dry = await record(0.6)
+      expect(dry.silent).toBe(false)
+      // All of it onto the Bench's bus: with an empty chain it comes out as it went in.
+      rack.setStrip('subtractive', { toBench: 1 })
+      await wait(300)
+      const through = await record(0.6)
+      expect(Math.abs(through.rmsDb - dry.rmsDb)).toBeLessThan(3)
+      // A processor on the Bench changes it: an octave up moves the weight off 220 Hz.
+      bench.add('pitch', { params: { shift: 12, scatter: 0, detune: 0, feedback: 0, mix: 1 } })
+      await wait(400)
+      const shifted = await record(0.6)
+      const share = (take: Take) => mean(envelope(take, 220)) / mean(envelope(take, 440))
+      expect(share(shifted)).toBeLessThan(share(through) / 3)
+      // Nothing of it is left in the mix: the Bench's level at 0 is silence.
+      bench.setLevel(0)
+      await wait(300)
+      expect((await record(0.5)).rmsDb).toBeLessThan(-60)
+      // Back at 0 the engine is in the mix again, whatever the Bench does.
+      rack.setStrip('subtractive', { toBench: 0 })
+      await wait(300)
+      expect(Math.abs((await record(0.6)).rmsDb - dry.rmsDb)).toBeLessThan(3)
+    } finally {
+      rack.allNotesOff()
+      // Past the release (50 ms): the next clause's first take must not catch this note's tail.
+      await wait(250)
+      rack.dispose()
+      bench.setLevel(1)
+    }
   })
 
   it('a lever moves every param it holds, and a Peak fires when triggered', async () => {
