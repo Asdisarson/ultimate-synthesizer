@@ -20,6 +20,8 @@ import {
   type PerformState,
   PROTOCOL_VERSION,
   responseSchema,
+  type SeqParams,
+  type SeqState,
   serverFrameSchema,
 } from '@usyn/sc-core/protocol'
 import WebSocket from 'ws'
@@ -223,6 +225,11 @@ export class AppClient implements Backend {
   /** The modulation request, relayed likewise (#95). */
   async mod(params: ModParams): Promise<ModState> {
     return (await this.request('mod', params)) as ModState
+  }
+
+  /** The sequencer request, relayed likewise (#136). */
+  async seq(params: SeqParams): Promise<SeqState> {
+    return (await this.request('seq', params)) as SeqState
   }
 
   #closedMessage(): string {

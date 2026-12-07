@@ -836,3 +836,32 @@ describe('BackendManager perform and clock in app mode (#58)', () => {
     }
   })
 })
+
+describe('BackendManager seq in app mode (#136)', () => {
+  it('relays a seq request to the app as sent, and answers with its state', async () => {
+    const received: { method: string; params: unknown }[] = []
+    const app = await startFakeApp({
+      seq: (frame) => {
+        received.push({ method: frame.method, params: frame.params })
+        return { playing: true, current: 2, position: { bar: 1, beat: 3 } }
+      },
+    })
+    try {
+      await writeLockfile(runDir, lockfileFor(app.port))
+      const manager = new BackendManager(paths)
+      const backend = await manager.engineBackend({ ensure: false })
+      expect(backend.mode).toBe('app')
+      const request = { transport: { queue: 2 }, mutes: { drum: true } } as const
+      expect(await backend.seq(request)).toMatchObject({ playing: true, current: 2 })
+      expect(await backend.seq({})).toMatchObject({ position: { bar: 1, beat: 3 } })
+      expect(received).toEqual([
+        { method: 'seq', params: request },
+        { method: 'seq', params: {} },
+      ])
+      expect(ScSession.create).not.toHaveBeenCalled()
+      await manager.dispose()
+    } finally {
+      app.close()
+    }
+  })
+})

@@ -1,4 +1,4 @@
-import type { ClockState } from '@usyn/sc-core/engines'
+import { type ClockState, emptySeqSnapshot } from '@usyn/sc-core/engines'
 import { describe, expect, it, vi } from 'vitest'
 import type { IpcEvent, ParamOrigin, UiSnapshot } from '../../../shared/ipc-contract.js'
 import { FakeFrames } from './fake-frames.js'
@@ -37,6 +37,7 @@ function setup(send = vi.fn(async (_cmd: unknown) => ({})), own: ParamOrigin = '
       state: INITIAL_INSTRUMENT_STATE.app,
       engine: { activeEngine: 'subtractive', params: RACK_PARAMS } as never,
       voices: [],
+      sequencer: emptySeqSnapshot(),
       status: null,
       postLog: [],
       storage: null,

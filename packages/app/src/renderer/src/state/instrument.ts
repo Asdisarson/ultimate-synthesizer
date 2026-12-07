@@ -29,6 +29,8 @@ import {
   ENGINE_IDS,
   ENGINES,
   type EngineId,
+  emptySeqSnapshot,
+  type SeqSnapshot,
 } from '@usyn/sc-core/engines'
 import type {
   AppUiState,
@@ -67,6 +69,8 @@ export interface InstrumentState {
   readonly status: ServerStatus | null
   /** The window's own param values over main's, by `paramKey`. */
   readonly local: Readonly<Record<string, LocalParam>>
+  /** The sequencer's transport and pattern (#136): main's, replaced whole by each `seq` event; no position. */
+  readonly sequencer: SeqSnapshot
   /** Why engine state and presets aren't saved this session (the snapshot's); null: they are. */
   readonly storage: StorageNotice | null
   /** What's wrong with the audio output (#65): main's notice, shown by the session pill; null: nothing. */
@@ -92,6 +96,7 @@ export const INITIAL_INSTRUMENT_STATE: InstrumentState = {
   rack: null,
   voices: [],
   status: null,
+  sequencer: emptySeqSnapshot(),
   local: {},
   storage: null,
   deviceNotice: null,
@@ -113,6 +118,7 @@ export function applySnapshot(state: InstrumentState, snapshot: UiSnapshot): Ins
     activeEngine: rack.activeEngine,
     rack,
     voices: shareEqual(state.voices, snapshot.voices),
+    sequencer: shareEqual(state.sequencer, snapshot.sequencer),
     status: app.booted ? shareEqual(state.status, snapshot.status) : null,
     storage: shareEqual(state.storage, snapshot.storage),
     deviceNotice: shareEqual(state.deviceNotice, snapshot.deviceNotice),
@@ -169,6 +175,8 @@ export function applyEvent(
       return { ...withMix(state, event.mix), seq }
     case 'mod':
       return { ...withMod(state, event.mod), seq }
+    case 'seq':
+      return { ...state, seq, sequencer: shareEqual(state.sequencer, event.sequencer) }
     case 'status':
       return { ...state, seq, status: shareEqual(state.status, event.status) }
     case 'params': {

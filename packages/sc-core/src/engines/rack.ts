@@ -3,12 +3,15 @@ import { sliceDecodeFile, sliceOnsetPoints } from '../audio/onsets.js'
 import type { OscMessage } from '../osc/types.js'
 import { Arpeggiator } from '../perform/arp.js'
 import { type Clock, type ClockTimers, PerformanceClock } from '../perform/clock.js'
+import { Metronome, type MetronomeClick } from '../perform/metronome.js'
+import { CLICK_DEF } from '../perform/metronome-def.js'
 import { LiveRecorder } from '../perform/recorder.js'
 import { Scheduler } from '../perform/scheduler.js'
 import { Sequencer } from '../perform/sequencer.js'
 import { type PerformState, performParamsSchema } from '../protocol/control.js'
 import { type AudioBusSet, BufnumAllocator } from '../server/allocators.js'
 import {
+  CLICK_GROUP,
   engineGroupId,
   MASTER_INSERTS_GROUP,
   MODULATION_GROUP,
@@ -80,6 +83,12 @@ import {
   type MasterSection,
   masterPatchSchema,
 } from './mix/master.js'
+import {
+  DEFAULT_METRONOME,
+  type MetronomePatch,
+  type MetronomeSettings,
+  metronomePatchSchema,
+} from './mix/metronome.js'
 import type { LearnTarget, MidiLearnState } from './mix/midi-learn.js'
 import { mixStripOf, storedModulationOf } from './mix/mix-block.js'
 import {
@@ -143,9 +152,9 @@ import {
   applyArpPatch,
   arpSettingsPatchSchema,
 } from './perform/arp.js'
-import type { Bank } from './perform/bank.js'
+import { type Bank, bankSchema } from './perform/bank.js'
 import type { ClockState } from './perform/clock-schema.js'
-import { assertStepLocks, type StepLock } from './perform/pattern.js'
+import { assertStepLocks, type Pattern, type StepLock } from './perform/pattern.js'
 import {
   applyScaleChordPatch,
   liveNotes,
@@ -162,6 +171,13 @@ import {
   type PerformancePatch,
   performancePatchSchema,
 } from './perform/schema.js'
+import {
+  planStepEdits,
+  type SeqParams,
+  type SeqState,
+  seqParamsSchema,
+  slotSummary,
+} from './perform/seq-request.js'
 import {
   type VoiceModeSettings,
   type VoiceModeSettingsPatch,
@@ -419,6 +435,8 @@ export interface RackState {
   readonly midiLearn: MidiLearnState
   /** The curve a MIDI input's live notes play through (#168). The hardware setup's, like the mappings. */
   readonly velocityCurve: VelocityCurveSetting
+  /** The metronome's on/off and level (#133). The hardware setup's, a part of the mix of its own. */
+  readonly metronome: MetronomeSettings
   /** The engines whose last roll can be taken back (#142). */
   readonly rollBack: readonly EngineId[]
 }
@@ -481,6 +499,15 @@ export interface EngineRackEvents {
   state: (state: RackState) => void
   /** The full current voice set (self-healing: a missed event loses nothing). */
   voices: (voices: readonly RackVoice[]) => void
+  /**
+   * The sequencer's state changed by itself (#136): the transport started, stopped or
+   * ended, the count-in ended, a queued pattern landed, the chain moved on. Never per step
+   * or beat, and not for a request's own changes (`seq`'s caller reports those). Carries
+   * nothing: read `seqSnapshot()`.
+   */
+  seq: () => void
+  /** The bank changed, whoever wrote it (#136): the host throttles what the window is told. */
+  seqBank: () => void
 }
 
 /** Leading edge at once, then at most one trailing call per window. */
@@ -695,6 +722,10 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   readonly #midiLearn: MidiLearn
   /** The curve a MIDI input's live notes play through (#168): the hardware setup's, beside the mappings. */
   #velocityCurve: VelocityCurveSetting = DEFAULT_VELOCITY_CURVE
+  /** The metronome's on/off and level (#133): the hardware setup's, in the mix. */
+  #metronomeSettings: MetronomeSettings = DEFAULT_METRONOME
+  /** The click on each beat (#133): follows the clock while the transport plays or counts in. */
+  readonly #metronome: Metronome
   /**
    * The holders are being set from the store (#94: the restore at construction,
    * a preset's block on load): the store already holds it, so nothing is written back.
@@ -847,6 +878,13 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       ...opts.sequencer,
       // And while the arp is on the grid, the pattern joins it.
       mayAnchor: () => !this.#arp.holding,
+      // Play from a stopped transport counts in a bar while record is armed (#133).
+      countIn: () => this.#recorder.recordArmed,
+      onTransport: () => {
+        this.#metronome.refresh()
+        this.#announceSeq()
+      },
+      onStateChange: () => this.#announceSeq(),
       // Every change of the bank (a write, the recorder's, Keep, step entry, a loaded set, the chain) lands in the store (#131).
       onBankChange: (bank) => this.#syncSequencer(bank),
       player: {
@@ -859,6 +897,13 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       },
     })
     this.#recorder = new LiveRecorder({ clock: this.#clock, sequencer: this.#sequencer })
+    this.#metronome = new Metronome({
+      clock: this.#clock,
+      source: this.#sequencer,
+      settings: () => this.#metronomeSettings,
+      player: { click: (click) => this.#click(click) },
+      ...(opts.sequencer?.timers && { timers: opts.sequencer.timers }),
+    })
     this.#restoreSequencer()
     // A clock whose settings are ours to keep (the rack's own, or the app
     // host's): every tempo or source change — set, tapped — lands in the store.
@@ -916,6 +961,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     // Their step voices are released with the rest, just below.
     this.#arp.clear({ release: false })
     this.#sequencer.stop({ release: false })
+    this.#metronome.stop()
     if (running) this.#apply(this.#router.releaseAll())
     // The tree keeps running: our inserts fade out of it (the voices' tails still sound).
     if (running) {
@@ -941,6 +987,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#unsubscribeBeat?.()
     this.#arp.dispose()
     this.#sequencer.dispose()
+    this.#metronome.dispose()
     this.#ownClock?.dispose()
     this.#stateEvents.dispose()
     this.#voiceEvents.dispose()
@@ -1558,6 +1605,58 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#sequencer.stop(opts)
   }
 
+  /**
+   * Stop the metronome's look-ahead (#133), as `stopSequencer`: called with it before
+   * any CmdPeriod the owner sends. The click follows the transport, so stopping the
+   * transport silences it too; this forgets its place as well. A click already sent
+   * (at most one lookahead) is dropped by the CmdPeriod's `/clearSched`.
+   */
+  stopMetronome(): void {
+    this.#metronome.stop()
+  }
+
+  /** The metronome's on/off and level (#133). */
+  get metronome(): MetronomeSettings {
+    return this.#metronomeSettings
+  }
+
+  /**
+   * Switch the click on or off and set its level in dB, each kept when left out; a bad
+   * patch throws and changes nothing. Stored (the mix's `metronome` part). The count-in's
+   * bar sounds whatever `on` says, at this level.
+   */
+  setMetronome(patch: MetronomePatch): MetronomeSettings {
+    const parsed = metronomePatchSchema.parse(patch)
+    this.#metronomeSettings = { ...this.#metronomeSettings, ...parsed }
+    this.#syncMetronome()
+    this.#metronome.refresh()
+    this.#stateEvents.request()
+    return this.#metronomeSettings
+  }
+
+  /** Whether `play` is counting in: a bar of clicks before the pattern starts (#133). */
+  get countingIn(): boolean {
+    return this.#sequencer.countingIn
+  }
+
+  /**
+   * One click, a timetagged bundle for scsynth to run at `click.atMs`: a one-shot
+   * `usyn-click` at the tail of the click group, after the master and after the
+   * recorder (server/layout.ts, CLICK_GROUP). Its node id is never reused.
+   */
+  #click(click: MetronomeClick): void {
+    const port = this.#readyPort()
+    const scheduler = this.#scheduler
+    // While a CmdPeriod rebuilds the tree there is no click group to add to.
+    if (!port || !scheduler || this.#heldBack) return
+    scheduler.at(click.atMs, [
+      sNewMessage(CLICK_DEF, port.effectNodeIds.alloc(), ADD_TO_TAIL, CLICK_GROUP, {
+        freq: click.freq,
+        amp: click.amp,
+      }),
+    ])
+  }
+
   /** The global transpose, in semitones. */
   get transpose(): number {
     return this.#store.transpose
@@ -1674,6 +1773,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       }
       restore('the MIDI mappings', () => this.#midiLearn.load(mix.midi))
       this.#velocityCurve = mix.velocity
+      this.#metronomeSettings = mix.metronome
     } finally {
       this.#restoring = false
     }
@@ -1701,6 +1801,134 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       this.#store.setSequencer(bank)
     } catch (err) {
       console.error(`[usyn] could not store the sequencer's bank: ${errorText(err)}`)
+    }
+    // A write from anywhere (a request, the recorder, Keep, step entry): the host decides when the window hears it.
+    if (!this.#disposed) this.emit('seqBank')
+  }
+
+  #announceSeq(): void {
+    if (!this.#disposed) this.emit('seq')
+  }
+
+  /**
+   * The sequencer's state as the `seq` event, the window's snapshot and the
+   * mirror carry it (#136): the transport, the live and queued pattern, the
+   * chain, the track mutes, a summary of each slot, the live pattern in full,
+   * record, the metronome, the saved sets' names (as the store last read them)
+   * and Keep's buffer. No position: that is read on demand (`seqState`).
+   */
+  seqSnapshot(): Omit<SeqState, 'position' | 'read' | 'keep'> {
+    const seq = this.#sequencer
+    const bank = seq.bank
+    return {
+      playing: seq.playing,
+      countingIn: seq.countingIn,
+      current: seq.current,
+      queued: seq.queued,
+      chainPosition: seq.chainPosition,
+      mutes: Object.fromEntries(ENGINE_IDS.map((id) => [id, seq.mutes.has(id)])) as Record<
+        EngineId,
+        boolean
+      >,
+      slots: bank.patterns.map(slotSummary),
+      following: seq.followingChain,
+      chain: bank.chain,
+      pattern: seq.pattern,
+      recordArmed: this.#recorder.recordArmed,
+      metronome: this.#metronomeSettings,
+      sets: this.#store.patternSets().map((set) => set.name),
+      kept: this.#recorder.buffered,
+    }
+  }
+
+  /** `seqSnapshot` with the transport's position at this moment: what an empty `seq` request answers. */
+  seqState(): SeqState {
+    return { ...this.seqSnapshot(), position: this.#sequencer.position() }
+  }
+
+  /**
+   * The sequencer request (#136: the MCP's `synth_seq`, the WS and IPC `seq`),
+   * untrusted. None of its parts reads the state; the parts apply in the fixed
+   * order of `SEQ_APPLY_ORDER` (perform/seq-request.ts) after the whole request
+   * is checked — the schema, every step edit over a copy of the bank, a set's
+   * name, SuperCollider running for a play — so a bad part anywhere changes
+   * nothing. The one await (the sets' file, read afresh) comes before the check;
+   * from the check to the end of the apply nothing yields. Answers with the
+   * state after, and the position.
+   */
+  async seq(params: unknown, opts: { readonly reload?: boolean } = {}): Promise<SeqState> {
+    const request = seqParamsSchema.parse(params)
+    // The sets' file is read afresh for a set part and for every request but one told
+    // not to (a surface's never touches the file).
+    if (request.set || opts.reload !== false) {
+      try {
+        await this.#store.reloadPresets()
+      } catch (err) {
+        // A read answers with the sets it last knew; a request that names one needs the file.
+        if (request.set) throw err
+      }
+    }
+    if (this.#disposed) throw new Error('the engine rack is disposed')
+    const plan = this.#planSeq(request)
+    return this.#applySeq(request, plan)
+  }
+
+  #planSeq(request: SeqParams) {
+    const seq = this.#sequencer
+    const { set } = request
+    const loaded = set && 'load' in set ? bankSchema.parse(this.#store.patternSet(set.load)) : null
+    const planned = request.steps
+      ? planStepEdits(request.steps, (loaded ?? seq.bank).patterns, seq.current)
+      : new Map<number, Pattern>()
+    if (set && 'save' in set) this.#store.checkPatternSetSave(set.save)
+    if (set && 'delete' in set) this.#store.checkPatternSetDelete(set.delete)
+    if (request.transport?.play && !this.#live) {
+      throw new Error('the transport needs SuperCollider running: boot it first')
+    }
+    return { loaded, planned }
+  }
+
+  #applySeq(
+    request: SeqParams,
+    { loaded, planned }: { loaded: Bank | null; planned: ReadonlyMap<number, Pattern> },
+  ): SeqState {
+    const seq = this.#sequencer
+    if (loaded) seq.setBank(loaded)
+    for (const [slot, pattern] of planned) seq.setPatternAt(slot, pattern)
+    if (request.chain) {
+      seq.setChain(
+        {
+          links: request.chain.links ?? seq.chain.links,
+          loop: request.chain.loop ?? seq.chain.loop,
+        },
+        // A loop flag alone leaves a hand-picked pattern hand-picked.
+        { follow: request.chain.links !== undefined },
+      )
+    }
+    for (const [engine, muted] of Object.entries(request.mutes ?? {}) as [EngineId, boolean][]) {
+      seq.setMuted(engine, muted)
+    }
+    if (request.metronome) this.setMetronome(request.metronome)
+    if (request.record !== undefined) this.recordArmed = request.record
+    const keep = request.keep ? this.#recorder.keep() : undefined
+    const { set } = request
+    if (set && 'save' in set) this.#store.savePatternSet(set.save, seq.bank)
+    if (set && 'delete' in set) this.#store.deletePatternSet(set.delete)
+    const transport = request.transport
+    if (transport?.stop) seq.stop()
+    if (transport && transport.queue !== undefined) {
+      if (transport.queue === null) seq.cancelQueue()
+      else seq.queue(transport.queue)
+    }
+    if (transport?.play) seq.play()
+    const read =
+      request.pattern === undefined
+        ? undefined
+        : { slot: request.pattern, pattern: seq.patternAt(request.pattern) }
+    return {
+      ...this.seqState(),
+      ...(read && { read }),
+      ...(keep && { keep }),
     }
   }
 
@@ -1845,6 +2073,11 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   #syncMidi(): void {
     if (this.#restoring) return
     this.#store.setMidiMappings(this.#midiLearn.state().mappings)
+  }
+
+  #syncMetronome(): void {
+    if (this.#restoring) return
+    this.#store.setMetronome(this.#metronomeSettings)
   }
 
   #syncVelocityCurve(): void {
@@ -2604,6 +2837,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#tapRecorder(() => this.#recorder.releaseAll())
     // Its tracks' voices are released with the rest, just below.
     this.#sequencer.stop({ release: false })
+    this.#metronome.stop()
     const pedalDown = this.#router.sustained
     this.#router.liftPedals()
     this.#apply(this.#router.releaseAll())
@@ -2952,6 +3186,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     this.#arp.clear({ release: false })
     const wasPlaying = this.#sequencer.playing
     this.#sequencer.stop({ release: false })
+    this.#metronome.stop()
     this.#router.cmdPeriod()
     // Every effect node so far has an id below this one: after the rebuild, one still alive is
     // a stray (#freeStrays). Taken last: an allocator with no id left must not keep the arp running.
@@ -3136,6 +3371,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   #endGeneration(): void {
     this.#arp.clear({ release: false })
     this.#sequencer.stop({ release: false })
+    this.#metronome.stop()
     const wasLive = this.#live
     this.#live = false
     this.#generation += 1
@@ -3248,6 +3484,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       modulation: this.#modulation.state(),
       midiLearn: this.#midiLearn.state(),
       velocityCurve: this.#velocityCurve,
+      metronome: this.#metronomeSettings,
       rollBack: ENGINE_IDS.filter((engine) => this.#beforeRoll[engine] !== undefined),
     }
   }

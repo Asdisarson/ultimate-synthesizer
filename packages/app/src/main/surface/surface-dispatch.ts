@@ -1,8 +1,13 @@
-import { arpSettingsPatchSchema, engineCommandSchema } from '@usyn/sc-core/engines'
+import {
+  arpSettingsPatchSchema,
+  engineCommandSchema,
+  projectSeqSurface,
+} from '@usyn/sc-core/engines'
 import {
   mixParamsSchema,
   modParamsSchema,
   performParamsSchema,
+  seqParamsSchema,
   setVolumeParamsSchema,
 } from '@usyn/sc-core/protocol'
 import { SNAPSHOT_POST_LINES, type UiSnapshot } from '../../shared/ipc-contract.js'
@@ -11,6 +16,7 @@ import {
   projectSnapshot,
   projectState,
   refusedMixPart,
+  refusedSeqPart,
   surfaceChannelRole,
   surfaceEngineRole,
 } from '../../shared/surface-policy.js'
@@ -35,6 +41,7 @@ export type SurfaceHost = Pick<
   | 'setPerform'
   | 'mix'
   | 'mod'
+  | 'seq'
   | 'tapClock'
 >
 
@@ -101,6 +108,14 @@ export function createSurfaceDispatch(host: SurfaceHost, seq: () => number): Sur
       }
       case 'sc:mod':
         return host.mod(modParamsSchema.parse(first))
+      case 'sc:seq': {
+        // Per part, from the parsed request: only the transport and the mutes (74.13).
+        const request = seqParamsSchema.parse(first)
+        const refused = refusedSeqPart(request)
+        if (refused !== null) throw new SurfaceRefusal(`the sequencer's ${refused}`)
+        // The answer is projected: no step, no set name, no position (#136).
+        return projectSeqSurface(await host.seq(request, 'surface'))
+      }
       default:
         throw new SurfaceRefusal(String(channel))
     }

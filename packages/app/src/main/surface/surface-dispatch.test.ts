@@ -1,6 +1,16 @@
+import { emptySeqSnapshot } from '@usyn/sc-core/engines'
 import { describe, expect, it, vi } from 'vitest'
 import { SNAPSHOT_POST_LINES } from '../../shared/ipc-contract.js'
 import { createSurfaceDispatch, type SurfaceHost, SurfaceRefusal } from './surface-dispatch.js'
+
+/** What the rack knows of the sequencer: a surface must hear none of the step data, set names or record state. */
+const SEQ = {
+  ...emptySeqSnapshot(),
+  playing: true,
+  recordArmed: true,
+  kept: 9,
+  sets: ['Secret set'],
+}
 
 const rack = {
   activeEngine: 'subtractive',
@@ -33,6 +43,7 @@ function makeHost() {
       state: appState,
       engine: rack,
       voices: [],
+      sequencer: SEQ,
       status: null,
       postLog: ['eval printed a secret'],
       storage: { kind: 'readOnly', detail: '/Users/me/state.json' },
@@ -45,6 +56,11 @@ function makeHost() {
     setPerform: vi.fn((set: unknown) => ({ set })),
     mix: vi.fn((request: unknown) => ({ mix: request })),
     mod: vi.fn((request: unknown) => ({ mod: request })),
+    seq: vi.fn(async (_request: unknown) => ({
+      ...SEQ,
+      position: { bar: 2 },
+      read: { pattern: 'x' },
+    })),
     tapClock: vi.fn(() => ({ tapped: true })),
   }
 }
@@ -316,6 +332,55 @@ describe('surface dispatch: setVolume, stopAll, clock, arp, perform, mix, mod', 
     }
     expect(host.mix).not.toHaveBeenCalled()
     expect(host.mod).not.toHaveBeenCalled()
+  })
+
+  it('sc:seq passes the transport and the mutes and answers the surface projection only (#136)', async () => {
+    const { dispatch, host } = setup()
+    const request = { transport: { queue: 2 }, mutes: { drum: true } }
+    const answer = await dispatch('sc:seq', [request])
+    // Told it is a surface's: the sets file is never read for it.
+    expect(host.seq).toHaveBeenCalledWith(request, 'surface')
+    expect(answer).toMatchObject({ playing: true })
+    for (const hidden of [
+      'pattern',
+      'chain',
+      'chainPosition',
+      'sets',
+      'recordArmed',
+      'kept',
+      'position',
+      'read',
+    ]) {
+      expect(answer, hidden).not.toHaveProperty(hidden)
+    }
+    expect(JSON.stringify(answer)).not.toContain('Secret set')
+    await dispatch('sc:seq', [{}])
+    expect(host.seq).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    ['steps', { steps: [{ op: 'clearStep', engine: 'drum', index: 0 }] }],
+    ['chain', { chain: { loop: true } }],
+    ['record', { record: true }],
+    ['keep', { keep: true }],
+    ['metronome', { metronome: { on: true } }],
+    ['set', { set: { save: 'x' } }],
+    ['pattern', { pattern: 1 }],
+  ])('sc:seq refuses a request naming %s whole, even beside an allowed part', async (part, mac) => {
+    const { dispatch, host } = setup()
+    await expect(dispatch('sc:seq', [mac])).rejects.toBeInstanceOf(SurfaceRefusal)
+    await expect(dispatch('sc:seq', [{ transport: { play: true }, ...mac }])).rejects.toThrow(
+      new RegExp(part),
+    )
+    expect(host.seq).not.toHaveBeenCalled()
+  })
+
+  it('sc:seq rejects an invalid request before the host', async () => {
+    const { dispatch, host } = setup()
+    for (const bad of [null, 'play', { transport: {} }, { holdStep: true }]) {
+      await expect(dispatch('sc:seq', [bad])).rejects.toBeDefined()
+    }
+    expect(host.seq).not.toHaveBeenCalled()
   })
 
   it('sc:mix refuses a set that carries delta listen, whole, before the host (#174)', async () => {

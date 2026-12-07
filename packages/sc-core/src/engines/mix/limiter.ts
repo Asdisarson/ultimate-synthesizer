@@ -6,6 +6,17 @@
 /** The master limiter's ceiling (`usyn-master`), linear. */
 export const LIMITER_CEILING = 0.99
 
+/**
+ * The master limiter's lookahead (`Limiter.ar`'s `dur`, SC's own default, now
+ * named). SC's Limiter delays its signal by twice this, so everything through
+ * the master is `MASTER_LATENCY_S` late; whatever bypasses the master and has
+ * to sit on the mix (the metronome's click, #133) is delayed by the same.
+ */
+export const MASTER_LIMITER_DUR = 0.01
+
+/** The master's fixed latency in seconds: the limiter's 2 × `dur`. */
+export const MASTER_LATENCY_S = 2 * MASTER_LIMITER_DUR
+
 /** A strip within this many dB of the loudest is marked with it. */
 export const LOUDEST_WITHIN_DB = 3
 

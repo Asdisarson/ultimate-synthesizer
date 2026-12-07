@@ -42,6 +42,7 @@ import {
   modulationSynthDefs,
   returnSynthDefs,
 } from '../packages/sc-core/dist/engines/synthdefs.js'
+import { metronomeSynthDefs } from '../packages/sc-core/dist/perform/metronome-def.js'
 import {
   checkRunOnTestDevice,
   requireTestAudioDeviceInstalled,
@@ -80,6 +81,7 @@ const EXPECTED_TOOLS = [
   'synth_presets',
   'synth_randomize',
   'synth_select_engine',
+  'synth_seq',
   'synth_set_params',
   'synth_variations',
 ]
@@ -154,6 +156,15 @@ const SIGNATURES = {
  * silent clip reads 1.0).
  */
 const PRESET_FLOOR = { minPeakDb: -42, minRmsDb: -62, maxSilent: 0.95 }
+
+const KICK = { note: 36, velocity: 110, gate: 0.5 }
+/** One kick on each beat of a default 16-step 1/16 track: four on the floor. */
+const FOUR_ON_THE_FLOOR = [0, 4, 8, 12].map((index) => ({
+  op: 'step',
+  engine: 'drum',
+  index,
+  notes: [KICK],
+}))
 
 function check(label, condition, detail) {
   const mark = condition ? 'ok ' : 'FAIL'
@@ -271,6 +282,7 @@ try {
   await synthWithScOff()
   await mixWithScOff()
   await benchWithScOff()
+  await seqWithScOff()
 
   const boot = await call('sc_boot')
   check(
@@ -311,6 +323,7 @@ try {
   await benchWithSc()
   await benchRecordWithSc()
   await benchInputWithSc()
+  await seqWithSc()
 
   const log = await call('sc_post_log', { lines: 50 })
   check(
@@ -357,6 +370,7 @@ async function synthDefSizes() {
     ...insertSynthDefs(),
     ...returnSynthDefs(),
     ...modulationSynthDefs(),
+    ...metronomeSynthDefs(),
   ]) {
     const size = await call('sc_eval', { code: `(${def.code}).asBytes.size` })
     const bytes = Number(size.result)
@@ -590,6 +604,124 @@ async function headlessArp() {
     await call('synth_note', { action: 'release' })
     await call('synth_perform', { action: 'set', performance: { arp: { on: false } } })
     await call('synth_presets', { action: 'init' })
+  }
+}
+
+/**
+ * synth_seq with SC off (#136): the state reads, the steps and the mutes write
+ * the headless rack's pattern, a bad part refuses the whole request (the good
+ * part beside it never lands) and a play without SC is refused rather than
+ * booting nothing and sounding nothing. None of it boots SC.
+ */
+async function seqWithScOff() {
+  const read = await call('synth_seq')
+  check(
+    'synth_seq with no arguments answers the stopped state with SC off: 16 empty slots, nothing muted, no position',
+    read.mode === 'headless' &&
+      read.playing === false &&
+      read.current === 0 &&
+      read.queued === null &&
+      read.position === null &&
+      read.slots?.length === 16 &&
+      read.slots.every((slot) => slot.empty === true) &&
+      ENGINES.every((engine) => read.mutes?.[engine] === false),
+    read.error ?? JSON.stringify(read).slice(0, 160),
+  )
+
+  const written = await call('synth_seq', { steps: FOUR_ON_THE_FLOOR, mutes: { fm: true } })
+  check(
+    'synth_seq writes four on the floor on the Drum and mutes the FM track, answering with the state after',
+    written.slots?.[0]?.empty === false &&
+      written.mutes?.fm === true &&
+      [0, 4, 8, 12].every(
+        (i) => written.pattern?.tracks?.drum?.steps?.[i]?.notes?.[0]?.note === 36,
+      ) &&
+      written.pattern.tracks.drum.steps[1]?.notes?.length === 0,
+    written.error ?? JSON.stringify(written).slice(0, 160),
+  )
+
+  const badNote = await call('synth_seq', {
+    mutes: { drum: true },
+    steps: [{ op: 'step', engine: 'drum', index: 1, notes: [{ ...KICK, note: 200 }] }],
+  })
+  const unknownSet = await call('synth_seq', { mutes: { drum: true }, set: { load: 'nothing' } })
+  const after = await call('synth_seq', { pattern: 0 })
+  check(
+    'synth_seq refuses a note past 127 and an unknown set whole: the Drum mute beside each never lands, the pattern stays as written',
+    // Refused by the tool's own schema (the SDK's plain-text error) or by the rack.
+    (typeof badNote.error === 'string' || /error/i.test(badNote.raw ?? '')) &&
+      typeof unknownSet.error === 'string' &&
+      after.mutes?.drum === false &&
+      after.read?.slot === 0 &&
+      after.read.pattern.tracks.drum.steps[12]?.notes?.[0]?.note === 36 &&
+      after.read.pattern.tracks.drum.steps[1]?.notes?.length === 0,
+    JSON.stringify([badNote.error, unknownSet.error, after.mutes?.drum]).slice(0, 200),
+  )
+  // Back to an empty bank with nothing muted, for the sound check after the boot.
+  await call('synth_seq', { mutes: { fm: false }, steps: [{ op: 'clearPattern' }] })
+
+  const still = await call('sc_status')
+  check(
+    'none of the sequencer reads and writes booted SC',
+    still.sessionState === 'off',
+    JSON.stringify(still),
+  )
+}
+
+/**
+ * The sequencer heard (#136): synth_seq plays four on the floor on the Drum at
+ * 120 BPM, a 2 s sc_record hears a kick every 500 ms, the state's position
+ * moves while it plays, a mute on the Drum track silences the steps and a
+ * stop ends it. Sound: kicks for about 5 s.
+ */
+async function seqWithSc() {
+  const BEAT_MS = 500
+  await call('synth_clock', { action: 'set', bpm: 120 })
+  try {
+    const started = await call('synth_seq', {
+      steps: FOUR_ON_THE_FLOOR,
+      transport: { play: true },
+    })
+    const recording = await call('sc_record', { seconds: 2, name: 'smoke-seq-floor' })
+    const moved = await call('synth_seq')
+    const wav = recording.path ? decodeWav(new Uint8Array(await readFile(recording.path))) : null
+    const onsets = wav ? envelopeOnsets(wav).filter((t) => t > 0.02) : []
+    const spacings = onsets.slice(1).map((t, k) => (t - onsets[k]) * 1000)
+    const worst = Math.max(...spacings.map((ms) => Math.abs(ms - BEAT_MS)))
+    check(
+      'synth_seq play: four on the floor on the Drum at 120 BPM → a kick every 500 ms (±10 ms), the state playing with a position',
+      started.playing === true &&
+        moved.playing === true &&
+        typeof moved.position?.bar === 'number' &&
+        moved.position.bar >= 1 &&
+        onsets.length >= 3 &&
+        worst < 10,
+      recording.error ??
+        `${onsets.length} onsets, spacing (ms) ${spacings.map((ms) => ms.toFixed(1)).join(' ')}`,
+    )
+
+    await call('synth_seq', { mutes: { drum: true } })
+    const muted = await call('sc_record', { seconds: 1, name: 'smoke-seq-muted' })
+    const mutedWav = muted.path ? decodeWav(new Uint8Array(await readFile(muted.path))) : null
+    const mutedOnsets = mutedWav ? envelopeOnsets(mutedWav).filter((t) => t > 0.3) : []
+    check(
+      'synth_seq mutes the Drum track: its steps stop sounding while the transport runs',
+      muted.error === undefined && mutedOnsets.length === 0,
+      muted.error ?? `${mutedOnsets.length} onsets after the first 0.3 s`,
+    )
+
+    const stopped = await call('synth_seq', { transport: { stop: true } })
+    check(
+      'synth_seq stop ends the transport; the position is gone',
+      stopped.playing === false && stopped.position === null,
+      JSON.stringify(stopped).slice(0, 160),
+    )
+  } finally {
+    await call('synth_seq', {
+      transport: { stop: true },
+      mutes: { drum: false },
+      steps: [{ op: 'clearPattern' }],
+    }).catch(() => {})
   }
 }
 

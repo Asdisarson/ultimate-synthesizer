@@ -225,6 +225,32 @@ describe('normalizeMix (#94)', () => {
     ).toBe(false)
   })
 
+  it('metronome: a part of its own, off at -12 dB by default, each field on its own (#133)', () => {
+    expect(DEFAULT_MIX.metronome).toEqual({ on: false, level: -12 })
+    expect(MIX_PARTS).toContain('metronome')
+    expect(normalizeMix({ metronome: { on: true, level: -20 } }).metronome).toEqual({
+      on: true,
+      level: -20,
+    })
+    // A mix stored before the metronome has none; a bad field falls back alone, and the parts beside it are untouched.
+    expect(normalizeMix({}).metronome).toEqual(DEFAULT_MIX.metronome)
+    const mix = normalizeMix({
+      metronome: { on: 'yes', level: 40 },
+      velocity: { curve: 'hard' },
+    })
+    expect(mix.metronome).toEqual({ on: false, level: 0 })
+    expect(mix.velocity.curve).toBe('hard')
+    expect(normalizeMix({ metronome: { level: -99 } }).metronome.level).toBe(-48)
+    expect(normalizeMix({ metronome: 'loud' }).metronome).toEqual(DEFAULT_MIX.metronome)
+    expect(isDefaultMixPart(DEFAULT_MIX, 'metronome')).toBe(true)
+    expect(
+      isDefaultMixPart({ ...DEFAULT_MIX, metronome: { on: true, level: -12 } }, 'metronome'),
+    ).toBe(false)
+    expect(
+      isDefaultMixPart({ ...DEFAULT_MIX, metronome: { on: false, level: -6 } }, 'metronome'),
+    ).toBe(false)
+  })
+
   it('a mapping on the sostenuto or soft pedal is dropped, and counted for the notice (#169)', () => {
     const macro = { kind: 'macro', index: 0 } as const
     const raw = {

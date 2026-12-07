@@ -32,6 +32,7 @@ import {
   sameEffects,
 } from './mix/effects-block.js'
 import type { MasterSection } from './mix/master.js'
+import { type MetronomeSettings, normalizeMetronome } from './mix/metronome.js'
 import type { MidiMapping } from './mix/midi-learn.js'
 import {
   type BusInserts,
@@ -187,6 +188,7 @@ const WHOLE_MIX_PARTS: readonly WholeMixPart[] = [
   'midi',
   'velocity',
   'inserts',
+  'metronome',
 ]
 const DEFAULT_ENGINE: EngineId = ENGINE_IDS[0]
 
@@ -369,6 +371,7 @@ export class EngineStore {
     midi: 0,
     velocity: 0,
     inserts: 0,
+    metronome: 0,
   }
   readonly #stripChanges = new Map<EngineId, number>()
   /** The sequencer's bank (#131) and its latest unwritten change (0 = none). */
@@ -635,6 +638,11 @@ export class EngineStore {
   /** The velocity curve MIDI notes play through (#168): the hardware setup's, beside the mappings. */
   setVelocityCurve(setting: VelocityCurveSetting): void {
     this.#setMixPart('velocity', normalizeVelocityCurve(setting))
+  }
+
+  /** The metronome's on/off and level (#133): the hardware setup's, a mix part of its own. */
+  setMetronome(setting: MetronomeSettings): void {
+    this.#setMixPart('metronome', normalizeMetronome(setting))
   }
 
   #setMixPart<P extends WholeMixPart>(part: P, value: MixBlock[P]): void {
@@ -924,6 +932,32 @@ export class EngineStore {
    * preset's is. There are no factory sets.
    */
   savePatternSet(name: string, bank: Bank): PatternSetEntry {
+    const { clean, replaced } = this.#checkSetSave(name)
+    const set: PatternSet = {
+      name: clean,
+      bank,
+      // Never older than the set it replaces, so the merge keeps this save over it.
+      updatedAt: latest(this.#now().toISOString(), replaced?.updatedAt),
+    }
+    this.#changeSets({ kind: 'save', set })
+    return { name: set.name, updatedAt: set.updatedAt }
+  }
+
+  /**
+   * Everything `savePatternSet` would refuse `name` for, without saving (#136:
+   * the `seq` request checks a whole request before anything moves, and the save
+   * is applied after other parts). Throws as the save would.
+   */
+  checkPatternSetSave(name: string): void {
+    this.#checkSetSave(name)
+  }
+
+  /** The same, for `deletePatternSet`. */
+  checkPatternSetDelete(name: string): void {
+    this.#checkSetDelete(name)
+  }
+
+  #checkSetSave(name: string): { clean: string; replaced: PatternSet | undefined } {
     this.#assertOpen()
     const clean = normalizePresetName(name)
     const replaced = this.#sets.find((candidate) => sameName(candidate.name, clean))
@@ -936,23 +970,21 @@ export class EngineStore {
       )
     }
     this.#assertPresetsWritable()
-    const set: PatternSet = {
-      name: clean,
-      bank,
-      // Never older than the set it replaces, so the merge keeps this save over it.
-      updatedAt: latest(this.#now().toISOString(), replaced?.updatedAt),
-    }
-    this.#changeSets({ kind: 'save', set })
-    return { name: set.name, updatedAt: set.updatedAt }
+    return { clean, replaced }
   }
 
-  /** Delete pattern set `name` (any case). */
-  deletePatternSet(name: string): void {
+  #checkSetDelete(name: string): PatternSet {
     this.#assertOpen()
     const clean = name.trim()
     const doomed = this.#sets.find((candidate) => sameName(candidate.name, clean))
     if (!doomed) throw new Error(`there is no pattern set '${clean}'`)
     this.#assertPresetsWritable()
+    return doomed
+  }
+
+  /** Delete pattern set `name` (any case). */
+  deletePatternSet(name: string): void {
+    const doomed = this.#checkSetDelete(name)
     this.#changeSets({
       kind: 'delete',
       name: doomed.name,
@@ -1127,6 +1159,7 @@ export class EngineStore {
             midi,
             velocity: part('velocity'),
             inserts: part('inserts'),
+            metronome: part('metronome'),
           },
           // Not changed here: the file's value goes back as it was read, never parsed (a newer build's block stays whole).
           sequencerChange === 0 ? { raw: current.sequencer } : { bank: this.#sequencer },

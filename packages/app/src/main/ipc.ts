@@ -22,6 +22,7 @@ import {
   performParamsSchema,
   postLogParamsSchema,
   recordParamsSchema,
+  seqParamsSchema,
   setVolumeParamsSchema,
 } from '@usyn/sc-core/protocol'
 import type { BrowserWindow, RenderProcessGoneDetails } from 'electron'
@@ -74,6 +75,7 @@ export interface IpcHost
     | 'setPerform'
     | 'mix'
     | 'mod'
+    | 'seq'
     | 'bench'
     | 'tapClock'
     | 'audioOutputs'
@@ -350,6 +352,8 @@ export function registerIpc(
   // The mix and the modulation (#95): the WS methods' schemas, checked whole; the rack checks again.
   ipcMain.handle('sc:mix', (_event, params: unknown) => host.mix(mixParamsSchema.parse(params)))
   ipcMain.handle('sc:mod', (_event, params: unknown) => host.mod(modParamsSchema.parse(params)))
+  // The sequencer request (#136), likewise.
+  ipcMain.handle('sc:seq', (_event, params: unknown) => host.seq(seqParamsSchema.parse(params)))
   // The Bench (#233): the WS method's schema; the Bench checks ids and ranges.
   ipcMain.handle('sc:bench', (_event, command: unknown) =>
     host.bench(benchCommandSchema.parse(command)),

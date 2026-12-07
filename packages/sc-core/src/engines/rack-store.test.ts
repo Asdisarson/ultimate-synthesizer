@@ -1310,6 +1310,59 @@ describe('the mix and each engine’s effects block are store-backed (#94)', () 
     expect(again.snapshot().velocityCurve).toEqual(kept)
   })
 
+  it('the metronome syncs to the store and comes back with a second rack from the same files (#133)', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    expect(rack.metronome).toEqual({ on: false, level: -12 })
+    expect(rack.snapshot().metronome).toEqual({ on: false, level: -12 })
+    rack.setMetronome({ on: true })
+    rack.setMetronome({ level: -20 })
+    const kept = { on: true, level: -20 }
+    expect(store.mix().metronome).toEqual(kept)
+    expect(() => rack.setMetronome({ level: 5 })).toThrow()
+    expect(() => rack.setMetronome({ level: -60 })).toThrow()
+    expect(() => rack.setMetronome({ loud: true } as never)).toThrow()
+    expect(store.mix().metronome).toEqual(kept)
+    expect(rack.metronome).toEqual(kept)
+    await store.flush()
+    const disk = JSON.parse(await readFile(join(dir, STATE_FILE), 'utf8'))
+    expect(disk.mix.metronome).toEqual(kept)
+    expect(disk.version).toBe(1)
+    rack.dispose()
+    await store.dispose()
+
+    const again = makeRack({ store: await openStore() })
+    expect(again.metronome).toEqual(kept)
+    expect(again.snapshot().metronome).toEqual(kept)
+  })
+
+  it('the metronome is written only off its defaults and merged on its own part; an old file is read and left untouched (#133)', async () => {
+    const stored = JSON.stringify({
+      version: 1,
+      activeEngine: 'fm',
+      mix: { velocity: { curve: 'hard' } },
+    })
+    await writeFile(join(dir, STATE_FILE), stored, 'utf8')
+    const store = await openStore()
+    const rack = makeRack({ store })
+    expect(rack.metronome).toEqual({ on: false, level: -12 })
+    expect(rack.snapshot().velocityCurve.curve).toBe('hard')
+    await store.flush()
+    // Restoring wrote nothing.
+    expect(await readFile(join(dir, STATE_FILE), 'utf8')).toBe(stored)
+
+    rack.setMetronome({ on: true })
+    await store.flush()
+    const disk = JSON.parse(await readFile(join(dir, STATE_FILE), 'utf8'))
+    expect(disk.mix.metronome).toEqual({ on: true, level: -12 })
+    expect(disk.mix.velocity.curve).toBe('hard')
+    // Back to the defaults: the part leaves the file.
+    rack.setMetronome({ on: false })
+    await store.flush()
+    const back = JSON.parse(await readFile(join(dir, STATE_FILE), 'utf8'))
+    expect(back.mix.metronome).toBeUndefined()
+  })
+
   it('a refused patch writes nothing', async () => {
     const store = await openStore()
     const rack = makeRack({ store })

@@ -211,12 +211,16 @@ _Avoid_: Set, song, held set
 The sequencer's play, stop and record state. The clock keeps time whether or not the transport is playing.
 _Avoid_: Clock, playback
 
+**Track mute**:
+Silencing one track's steps. Live keys, the arp and phrases on that engine still sound, it holds across patterns, and it is never saved: every start has all tracks unmuted.
+_Avoid_: Strip mute, solo, disable
+
 **Metronome**:
-The click that sounds the clock's beats, heard at the output and never recorded.
+The click that sounds the clock's beats while the transport plays, higher and louder on the first beat of the bar, heard at the output and never recorded. It does not click while the transport is stopped.
 _Avoid_: Click track, clock
 
 **Count-in**:
-One bar of metronome before recording starts from a stopped transport.
+One bar of metronome, four clicks, before the transport starts when play is pressed from a stopped transport with record armed; it sounds even when the metronome is off, and the pattern starts on the beat after its last click.
 _Avoid_: Pre-roll, lead-in
 
 **Keep**:

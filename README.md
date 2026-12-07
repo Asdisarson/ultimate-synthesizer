@@ -700,8 +700,10 @@ through CoreMIDI and Logic's behaviour (ticket #134 holds the manual check).
 
 The sequencer plays a pattern on the clock: seven tracks, one per engine, each sounding through
 its engine's channel strip while live keys still play the active engine. So far it is the model
-and the runtime only (`rack.sequencer`): nothing in the window, the MCP or the iPad reaches it
-yet, and neither the patterns nor the chain are saved.
+and the runtime (`rack.sequencer`), and one request, `seq` (below): the MCP's `synth_seq`, the WS
+`seq` method and the window's `sc:seq` reach all of it, an iPad only the transport and the mutes.
+The bank and the chain are saved (Saving, below); the live pattern, the transport and the
+mutes are not.
 
 - **A track** has its own length (1–64 steps) and its own division (the clock's 18), and loops
   on its own, so tracks of different lengths drift against each other. Tracks have no swing.
@@ -744,8 +746,33 @@ yet, and neither the patterns nor the chain are saved.
   listed, loaded and deleted as user presets are (`rack.savePatternSet`, `patternSets`,
   `loadPatternSet`, `deletePatternSet`; the same name rules, overwriting a name in any case, merged
   by name between stores). Loading one goes through `setBank` (checked whole) and is stored like
-  any change; the live pattern stays. No window, MCP or iPad surface yet.
-- **Step entry, record and Keep** (`rack.recorder`, #130; no window, MCP or iPad surface yet).
+  any change; the live pattern stays. Reached through the `seq` request's `set` (below).
+- **The `seq` request** (#136), the one way in for the MCP, the window and the iPad, shaped like
+  `mix` and `mod`: `rack.seq`, `seqParamsSchema` (`sc-core/src/engines/perform/seq-request.ts`),
+  the WS `seq` method, the window's `sc:seq`, the MCP's `synth_seq`. Every part is optional, and
+  the whole request is checked before anything moves (the schema, every step edit played over a
+  copy of the bank and the result checked as a pattern, the set's name, SC running for a play), so
+  one bad part changes nothing. The parts: `steps` (set or clear a step, a track's length or
+  division, a pattern's bars, a whole pattern, in a slot, the live one by default), `chain`,
+  `transport` (`play`, `stop`, `queue` a slot or `null` to cancel), `mutes`, `record` (arm or
+  disarm), `keep` (run Keep), `metronome`, `set` (`save`, `load` or `delete` a pattern set) and
+  `pattern: n`, which only asks the answer to carry that slot's whole pattern. They apply in one
+  fixed order: set load, steps, chain, mutes, metronome, record, keep, set save or delete, then
+  the transport (stop, queue, play), so a request can load a set and play it. With no part it
+  changes nothing and answers the state: the live pattern in full and a summary of each slot,
+  the chain, current, queued, playing, counting in, record armed, the mutes, the metronome, the
+  set names, how many notes Keep holds and the position (bar, beat and each track's step now;
+  read on demand, never streamed). A change goes out as one `seq` event per request, and one for
+  each transport change nobody asked for (the chain ending, a queued pattern landing, the
+  count-in ending), never one per step or beat; the event carries the state without the position.
+  **Track mutes** are the sequencer's own, global across patterns and never stored: a muted track's
+  steps don't sound (live keys, the arp and phrases on that engine still do), and every start has
+  them all off. `holdStep` is not in the request: holding a step is the window's.
+  **The iPad** may play, stop, queue (or cancel) and mute, and hears only the transport, the live
+  and queued slot, the mutes, the slots' summaries (empty or not, bars) and whether it is playing
+  or counting in: no step, no chain or its place, no set name, no record or Keep state, no position. A request that names
+  any other part is refused whole.
+- **Step entry, record and Keep** (`rack.recorder`, #130; the window's, and Keep through `seq`).
   All three take a live key where the note pipeline hands it on: after transpose, scale lock and
   chord, before the arp, at the velocity the voice gets. Only live keys of the active engine
   (MIDI, typing, the strip's mouse keys, the pads, `synth_note`, a WS note): never a track's
@@ -761,7 +788,8 @@ yet, and neither the patterns nor the chain are saved.
     holds, never replace it, and a pitch the step already holds is skipped. A step written
     before the player has taken it plays what the key did not sound this pass, so a recorded
     note never sounds twice in one pass; it plays from the next loop. A stopped transport records
-    nothing (a count-in is a ticket of its own).
+    nothing until the transport plays, and a count-in precedes it when `play` starts from stopped
+    (below).
   - **Keep**: the rack always keeps the last eight bars of live notes (at most 2,048 notes),
     transport or not. `keep()` lays them on the tracks of the engines they were played on,
     quantised the same way, over the track's own loop (the position modulo its length), then
@@ -778,6 +806,27 @@ yet, and neither the patterns nor the chain are saved.
   voice mode and glide apply; in mono and legato a step sounds its top note.
 - **The transport** is play and stop. Play starts every track from its first step; stop releases
   the tracks' voices and leaves live keys sounding. Panic and All notes off stop it.
+- **The metronome and the count-in** (#133; the rack's `setMetronome({ on, level })`, `metronome`,
+  `countingIn`; no window, MCP or iPad control yet). The click is a short sine tick, higher and
+  louder on the first beat of the bar (1500 Hz at the level, the other beats 1000 Hz and 4 dB
+  under), one per beat of the clock, internal or MIDI, scheduled like a step. It sounds while the
+  transport plays and the metronome is on, never while it is stopped. `level` is the accent's peak
+  in dB (-48 to 0, -12 by default); `on` and `level` are stored in the mix (`state.json`,
+  `mix.metronome`, written only off its defaults). **Heard at the output and never in a
+  recording**: the click is added to the hardware bus after the master section, so it bypasses the
+  master's volume, mute, EQ and limiter (audible whatever the mix does, hence modest; `level` 0 dB is the def's own ceiling, an amp of 0.5) and the mono
+  check (it is delayed by the master limiter's lookahead, 20 ms, so it sits on the notes), and it comes after the recording's tap, which reads the same bus before it (two groups
+  at the end of the tree, the recorder's and the click's: `server/layout.ts`). **The count-in**:
+  with record armed, `play` from a stopped transport sounds one bar of four clicks first (even
+  with the metronome off, at its level), then the pattern starts on the next beat, so its beat 0
+  is exactly four beats after the first click and recording begins there. Keys played during it
+  sound and stay in the Keep buffer but are not written. `stop` cancels it; disarming record during it lets the bar play out and starts the pattern
+  without recording; on a MIDI clock that
+  is not running it waits, as play does, and starts over if the clock stops and runs again. With
+  record not armed, play starts at once, as before.
+  A synth that eval'd code places at the root's tail after the master lands after the recorder's
+  group, so it is heard but no longer in a recording (ordinary eval'd synths in the default group
+  still are).
 - **One grid with the arp.** On the internal clock, whichever starts from silence, the transport
   or the arp's first key, puts beat 0 at its first step, and the other joins that grid (the arp
   at its next step, the pattern at the next beat). On MIDI clock the pattern starts on the next
@@ -786,7 +835,8 @@ yet, and neither the patterns nor the chain are saved.
 
 The model is `sc-core/src/engines/perform/pattern.ts` and, for the bank and the chain,
 `bank.ts` beside it (pure, browser-safe); the runtime is
-`sc-core/src/perform/sequencer.ts`; step entry, record and Keep are `engines/perform/record.ts`
+`sc-core/src/perform/sequencer.ts`; the metronome is `perform/metronome.ts` (its def is
+`metronome-def.ts`, its setting `engines/mix/metronome.ts`); step entry, record and Keep are `engines/perform/record.ts`
 (the pure quantising and buffer) and `perform/recorder.ts`. Each track looks ahead `LOOKAHEAD_MS` on the clock and hands
 the rack a whole step at once (`scheduleStepOn`), so a step's note-ons are one bundle and the
 notes that end together are one more.
@@ -925,7 +975,7 @@ ephemeral control port (`packages/app/src/main/app-paths.ts`, `packages/mcp/src/
 
 | Path | What |
 |---|---|
-| `state.json` | the active engine, each engine's last params, preset, sample, performance block, effects block (its channel strip's inserts and sends, and the assignments onto the engine, #94) and, for the sampler, its slices (#132), the global clock (`bpm`, `source`) and `transpose`, and the mix (`mix`: the strips' level, pan, mute and solo, the three returns, the master section, the returns' and the master's insert chains (`inserts`, #190), the modulators, macro knobs and the assignments onto a strip's level or pan or onto one of those chains' inserts, the MIDI learn mappings, and `velocity`: the velocity curve, its fixed velocity and the soft pedal's depth, #168, #169), and the sequencer's bank (`sequencer`: the sixteen patterns and the chain, #131; never the live pattern, a queued one, the chain's place, the transport or record arm, so a restart begins on pattern 1). Each block and each part of the mix is written only off its defaults, and the bank only once it holds something. A build from before #131 drops the `sequencer` block and the pattern sets on its next write, as it did for `mix` when that was added; when two stores both changed the bank, the later write wins whole. Shared by the app and headless MCP (`packages/sc-core/src/engines/store.ts`) |
+| `state.json` | the active engine, each engine's last params, preset, sample, performance block, effects block (its channel strip's inserts and sends, and the assignments onto the engine, #94) and, for the sampler, its slices (#132), the global clock (`bpm`, `source`) and `transpose`, and the mix (`mix`: the strips' level, pan, mute and solo, the three returns, the master section, the returns' and the master's insert chains (`inserts`, #190), the modulators, macro knobs and the assignments onto a strip's level or pan or onto one of those chains' inserts, the MIDI learn mappings, `velocity`: the velocity curve, its fixed velocity and the soft pedal's depth, #168, #169, and `metronome`: the click's on/off and level, #133), and the sequencer's bank (`sequencer`: the sixteen patterns and the chain, #131; never the live pattern, a queued one, the chain's place, the transport or record arm, so a restart begins on pattern 1). Each block and each part of the mix is written only off its defaults, and the bank only once it holds something. A build from before #131 drops the `sequencer` block and the pattern sets on its next write, as it did for `mix` when that was added; when two stores both changed the bank, the later write wins whole. Shared by the app and headless MCP (`packages/sc-core/src/engines/store.ts`) |
 | `presets.json` | user presets, each with its performance block, its effects block and, on the sampler, its slices. Loading a preset restores its processing and never moves the mix; an effect change marks it dirty, and so does a moved slice. The named pattern sets (`patternSets`, #131) sit beside them: a saved copy of the whole bank, global, not an engine's. Factory presets live in the catalog, never on disk (some carry an effects block: Warm Pad, Bell, Morph Pad, Shimmer Choir, Nylon Pluck, the Vowel's and the Organ's three, Tight Kit, Tine Piano, Glass Bells) |
 | `settings.json` | app only: `autoBoot`, `midiInput`, `midiClockOut` (the MIDI output the internal clock is sent to, null = off, #134), `qwertyOctave`, `typingVelocity` (a rung of the typing ladder, default 100, #163), `typingLayout` (`piano`, `wicki` or `fourths`, #166), `audioOutput`, `rollLocks` (the groups each engine's rolls leave alone, #142), `ui` (the window's own block, read tolerantly: `railNarrow`, `scale`, `density`, `engineView` (`knobs`, `sliders` or `performance`), `seenTour`, `favourites`, `recents`, `tags`; `packages/app/src/shared/ui-prefs.ts`) (`packages/app/src/main/settings-store.ts`) |
 | `surfaces.json` | app only, mode 0600: the remembered iPads of the control surface (#98), each with its USB serial, the SHA-256 of its browser's cookie, and whether it is **Always** (`packages/app/src/main/surface/surface-devices.ts`) |
@@ -1013,6 +1063,7 @@ returns the analysis (peak/RMS dB, pitch, spectral summary). Claude hears what i
 | `synth_clock` | `get` the clock (bpm, source, locked, running, sync), `set` the tempo (20–300) and source, `tap` | never |
 | `synth_mix` | `get` the mix, or `set` part of it: each strip (level, pan, mute, solo, its three sends), each insert slot (type, bypass, params, or clear) and its order (`moves`) for an engine or for `reverb`, `delay`, `drive` or `master`, the reverb (with `duck`), delay (with `freeze` and the held `brake`) and drive (`driveDb`, `levelDb`) returns, the master section (with `width`), and `delta` (delta listen on one insert, or `null`; needs SC running); one bad field changes nothing | never |
 | `synth_mod` | `get` the modulation, or `set` part of it: LFOs and macro knobs by index, the follower, assignments to add (one per target) and to remove (by id or target); one bad field changes nothing | never |
+| `synth_seq` | no arguments: the sequencer's state and position; otherwise the parts to change, all checked first so one bad part changes nothing: `steps` (set or clear a step, a track's length or division, a pattern's bars, a whole pattern), `chain`, `transport` (`play`, `stop`, `queue` a slot or `null`), `mutes` (silence a track's steps), `record`, `keep`, `metronome`, `set` (save, load or delete a pattern set), and `pattern: n` to read a slot in full | a play |
 | `bench_state` | the Bench's patch: processors in chain order, modulators, connections, level; the name it was last opened or saved under and the saved patches' names | never |
 | `bench_edit` | 1–64 Bench commands in order (`add`, `remove`, `move`, `set`, `bypass`, `level`, `connect`, `disconnect`, `depth`, `trigger`, `store`, `recall`, `randomize`, `lock`, `sample`, `load`, and the patch files' `save`, `open`, `deletePatch` by name); every shape is checked first, and a command the Bench refuses stops the run there | never |
 | `bench_levels` | the peak and RMS a `viz` processor hears at its place in the chain (SC must be running) | never |
@@ -1061,8 +1112,8 @@ Headless runs the same mix: the rack restores it
 from the shared store and hands the master section to every session it attaches to. In app mode
 the window follows (the WS `mix` and `mod` events, sent once per request on change; the mixer
 view and the effects row read them, README, Playing), and `app_get_state` carries both. MIDI learn is the app's alone, never exposed. The WS protocol is
-v4: `perform`, `clock`, `mix` and `mod` methods, the `perform`, `mix` and `mod` events, and all
-four in the app state; the clock's per-beat event stays in the app.
+v6: `perform`, `clock`, `mix`, `mod` and `seq` methods, the `perform`, `mix`, `mod` and `seq` events, and the first four in the app state;
+the clock's per-beat event and the sequencer's steps and beats stay in the app.
 
 Headless mode keeps engine state and user presets in the same `state.json` /
 `presets.json` as the app; writes merge under the store's lock. `USYN_APP_SUPPORT_DIR` moves
@@ -1139,11 +1190,12 @@ with the real, built MCP server (`scripts/app-smoke-mcp.mjs`).
   │                                volume, width (#188), Limiter (0.99), then the SendPeakRMS meters (a peak tap before the limiter and the loudness figures ride in the same frame, #183, #184)
   ├─ usyn-scope-tap 999_990_100    after the master, only while the window watches (#38);
   │                                 for an engine source it is usyn-scope-tap-bus at the head of STRIPS
-  └─ recorder                      Server.record adds it at the root tail, after the master
+  ├─ RECORDER 999_990_101          the recorder's group: `/usyn/record` puts Server.record's synth in it (#133)
+  └─ CLICK 999_990_102             the metronome's click synths (#133), after the recorder
   ```
 
   So every voice runs before the strips and the master, and recordings carry the
-  post-limiter mix. Each voice writes its engine's private bus, never bus 0. Voices
+  post-limiter mix, never the metronome's click (it is added to bus 0 after the recorder has read it). Each voice writes its engine's private bus, never bus 0. Voices
   are `/s_new`'d into their engine's group, and `/n_set` on the group retunes every voice.
   The scope tap (`sc-core/src/server/scope-tap.ts`) counts as placed only once its own `/n_go`
   comes, and as gone on any `/n_end` for its id (CmdPeriod, or its own `/n_free`). A

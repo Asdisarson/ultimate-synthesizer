@@ -1,4 +1,10 @@
-import { engineCommandSchema, mixParamsSchema } from '@usyn/sc-core/engines'
+import {
+  emptySeqSnapshot,
+  engineCommandSchema,
+  mixParamsSchema,
+  projectSeqSurface,
+  seqParamsSchema,
+} from '@usyn/sc-core/engines'
 import { describe, expect, it } from 'vitest'
 import { IPC_CHANNELS, type IpcEvent, type UiSnapshot } from './ipc-contract'
 import {
@@ -7,6 +13,7 @@ import {
   projectRack,
   projectSnapshot,
   refusedMixPart,
+  refusedSeqPart,
   SAMPLE_NOTICE_ON_SURFACE,
   SURFACE_KINDS,
   surfaceChannelRole,
@@ -26,6 +33,7 @@ describe('surface policy: channels', () => {
         'sc:mix',
         'sc:mod',
         'sc:perform',
+        'sc:seq',
         'sc:setArp',
         'sc:setClock',
         'sc:setVolume',
@@ -115,6 +123,43 @@ describe('surface policy: the mix request', () => {
   })
 })
 
+describe('surface policy: the seq request (#136, 74.13)', () => {
+  const seq = (input: unknown) => seqParamsSchema.parse(input)
+
+  it('allows the transport and the mutes, whole', () => {
+    for (const request of [
+      {},
+      { transport: { play: true } },
+      { transport: { stop: true } },
+      { transport: { queue: 3 } },
+      { transport: { queue: null } },
+      { mutes: { drum: true, fm: false } },
+      { transport: { queue: 1 }, mutes: { drum: true } },
+    ]) {
+      expect(refusedSeqPart(seq(request)), JSON.stringify(request)).toBeNull()
+    }
+  })
+
+  it('names the first part a surface may not make, so a mixed request is refused whole', () => {
+    const mac: Record<string, unknown>[] = [
+      { steps: [{ op: 'clearStep', engine: 'drum', index: 0 }] },
+      { chain: { loop: true } },
+      { record: true },
+      { keep: true },
+      { metronome: { on: true } },
+      { set: { save: 'a' } },
+      { set: { load: 'a' } },
+      { set: { delete: 'a' } },
+      // A read of another slot is step data.
+      { pattern: 2 },
+    ]
+    for (const part of mac) {
+      expect(refusedSeqPart(seq(part)), JSON.stringify(part)).toBe(Object.keys(part)[0])
+      expect(refusedSeqPart(seq({ transport: { play: true }, ...part }))).toBe(Object.keys(part)[0])
+    }
+  })
+})
+
 describe('surface policy: engine commands', () => {
   it('allows engine switching, params, the mod wheel and preset list, load, init and save', () => {
     const allowed = [
@@ -187,6 +232,7 @@ describe('surface policy: events', () => {
         'mod',
         'params',
         'perform',
+        'seq',
         'state',
         'status',
         'storage',
@@ -319,6 +365,7 @@ describe('surface policy: snapshot', () => {
         unavailable: {},
       },
       voices: [],
+      sequencer: emptySeqSnapshot(),
       status: null,
       postLog: ['a', 'b'],
       storage: { kind: 'readOnly', detail: '/Users/someone/presets.json' },
@@ -338,6 +385,7 @@ describe('surface policy: snapshot', () => {
         unavailable: {},
       },
       voices: [],
+      sequencer: projectSeqSurface(emptySeqSnapshot()),
       status: null,
       postLog: [],
       storage: { kind: 'readOnly', detail: '' },
@@ -348,6 +396,40 @@ describe('surface policy: snapshot', () => {
 
   it('the mono check is the Mac’s: a surface may not call it (#188)', () => {
     expect(surfaceChannelRole('sc:masterMono')).toBe('mac')
+  })
+})
+
+describe('surface policy: what crosses of the sequencer (#136)', () => {
+  const full = {
+    ...emptySeqSnapshot(),
+    playing: true,
+    current: 2,
+    queued: 3,
+    recordArmed: true,
+    kept: 12,
+    sets: ['Secret set'],
+    mutes: { ...emptySeqSnapshot().mutes, drum: true },
+  }
+
+  it('carries the transport, the mutes and the slot summaries, never a step, a set name or record state', () => {
+    const event = projectEvent({ kind: 'seq', sequencer: full })
+    expect(event).toEqual({ kind: 'seq', sequencer: projectSeqSurface(full) })
+    const sent = (event as { sequencer: Record<string, unknown> }).sequencer
+    expect(sent).toMatchObject({ playing: true, current: 2, queued: 3 })
+    expect(sent.mutes).toMatchObject({ drum: true })
+    expect(sent.slots).toHaveLength(16)
+    for (const hidden of [
+      'pattern',
+      'chain',
+      'chainPosition',
+      'sets',
+      'recordArmed',
+      'kept',
+      'metronome',
+    ]) {
+      expect(sent, hidden).not.toHaveProperty(hidden)
+    }
+    expect(JSON.stringify(event)).not.toContain('Secret set')
   })
 })
 

@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { ARP_SOURCE, TypedEmitter } from '@usyn/sc-core'
-import { getEngine } from '@usyn/sc-core/engines'
+import { emptySeqSnapshot, getEngine } from '@usyn/sc-core/engines'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   IPC_CHANNELS,
@@ -53,6 +53,7 @@ class FakeHost extends TypedEmitter<{ event: (event: IpcEvent) => void }> {
   setPerform = vi.fn((set: unknown) => ({ set }) as never)
   mix = vi.fn((request: unknown) => ({ mix: request }) as never)
   mod = vi.fn((request: unknown) => ({ mod: request }) as never)
+  seq = vi.fn(async (request: unknown) => ({ seq: request }) as never)
   bench = vi.fn(async (command: unknown) => ({ bench: command }) as never)
   tapClock = vi.fn(() => ({ tapped: true }) as never)
   audioOutputs = vi.fn(async () => ({
@@ -76,6 +77,7 @@ class FakeHost extends TypedEmitter<{ event: (event: IpcEvent) => void }> {
     state: { sessionState: 'off' } as never,
     engine: { activeEngine: 'fm' } as never,
     voices: [],
+    sequencer: emptySeqSnapshot(),
     status: null,
     postLog: this.posted.slice(-postLines),
     storage: null,
@@ -1004,6 +1006,16 @@ describe('the perform and tap channels (#58)', () => {
     }
     expect(host.mix).toHaveBeenCalledTimes(2)
     expect(host.mod).toHaveBeenCalledTimes(1)
+  })
+
+  it('sc:seq hands the host a checked request, and rejects a bad one before it (#136)', async () => {
+    await expect(call('sc:seq', {})).resolves.toEqual({ seq: {} })
+    const play = { transport: { play: true }, mutes: { drum: true } }
+    await expect(call('sc:seq', play)).resolves.toEqual({ seq: play })
+    for (const bad of [undefined, null, { transport: {} }, { steps: [] }, { holdStep: true }]) {
+      await expect(call('sc:seq', bad), JSON.stringify(bad)).rejects.toThrow()
+    }
+    expect(host.seq).toHaveBeenCalledTimes(2)
   })
 
   it('sc:perform rejects a bad request before the host sees it', async () => {

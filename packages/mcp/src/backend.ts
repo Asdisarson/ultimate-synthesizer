@@ -11,6 +11,8 @@ import type {
   ModState,
   PerformParams,
   PerformState,
+  SeqParams,
+  SeqState,
 } from '@usyn/sc-core/protocol'
 
 /**
@@ -57,6 +59,13 @@ export interface Backend {
    */
   mod(params: ModParams): Promise<ModState>
   /**
+   * The sequencer request (#136, `seqParamsSchema`): steps, the chain, the
+   * transport, track mutes, record, Keep, the metronome and the pattern sets,
+   * read or changed, checked whole. Never boots SC: a play is refused while it
+   * is off, every other part works.
+   */
+  seq(params: SeqParams): Promise<SeqState>
+  /**
    * One Bench command (#233, `benchCommandSchema`): the chain, the modulators,
    * connections, snapshots and the patch. Never boots SC: a patch built with SC
    * off sounds once SC is up.
@@ -74,7 +83,7 @@ export interface Backend {
 /** What the `synth_*` tools drive: the engine side of a backend. */
 export type EngineBackend = Pick<
   Backend,
-  'mode' | 'boot' | 'engine' | 'perform' | 'clock' | 'mix' | 'mod' | 'bench'
+  'mode' | 'boot' | 'engine' | 'perform' | 'clock' | 'mix' | 'mod' | 'seq' | 'bench'
 >
 
 export class AppOnlyError extends Error {

@@ -44,11 +44,12 @@ export function createSessionBuses(numOut: number): AudioBusSet {
  *   ├─ MASTER INSERTS 999_990_018   right after RETURNS: the master's insert chain, on the mix (#190)
  *   ├─ usyn-master                  root tail: the master section — EQ, compressor, volume, limiter, meters (#89)
  *   ├─ usyn-scope-tap 999_990_100   right after the master, while the window watches (#38)
- *   └─ recorder                     Server.record adds at the root tail, after the master
+ *   ├─ RECORDER 999_990_101         the root tail's first group: `/usyn/record` puts the recorder in it (#133)
+ *   └─ CLICK 999_990_102            the root tail's last group: the metronome's click, after the recorder (#133)
  *
  * Every voice writes its engine's private bus (allocators.ts `engineBusFor`)
  * and runs before the strips, which run before the master chain; recordings
- * carry the post-limiter mix. A strip node outside the engine group is what
+ * carry the post-limiter mix, and never the click (below). A strip node outside the engine group is what
  * keeps it after every voice: the rack adds voices at their group's tail.
  *
  * The ids sit above sclang's node ids (4 clients × 2^26) and below Node's own
@@ -70,6 +71,23 @@ export const MODULATION_GROUP = 999_989_999
  * everything else, and placed again on the rebuilt tree.
  */
 export const SCOPE_TAP_NODE = 999_990_100
+
+/**
+ * Where the metronome's click enters the signal path (#133), and why the
+ * recorder never hears it. `Server.record` adds its recorder synth at the tail
+ * of whatever group it is given (the root, when none is) and reads the hardware
+ * buses 0…numOut-1, so a click written to bus 0 by any node before it would be
+ * in every take. Two groups at the root tail, in this order, make the order
+ * certain: RECORDER (`/usyn/record` passes it as the recorder's `node`) and then
+ * CLICK. The recorder reads bus 0 after the master and its limiter, as it always
+ * did; the click synth is added to CLICK, runs after the recorder in the same
+ * block and adds itself to bus 0, so it reaches the speakers and nothing that
+ * was recorded. Both are built by `~usynSpawnTree` right after `usyn-master`,
+ * and so are rebuilt after a CmdPeriod. Eval'd code that adds a synth at the
+ * root tail after the boot lands after both: it is no longer in a recording.
+ */
+export const RECORDER_GROUP = 999_990_101
+export const CLICK_GROUP = 999_990_102
 
 /**
  * The first seven engines' ids are `first + rail index`, as they always were

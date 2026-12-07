@@ -44,7 +44,14 @@ export {
   type ResonatorRatios,
   SHAPER_CURVES,
 } from './inserts.js'
-export { LIMITER_CEILING, type LimiterWork, LOUDEST_WITHIN_DB, limiterWork } from './limiter.js'
+export {
+  LIMITER_CEILING,
+  type LimiterWork,
+  LOUDEST_WITHIN_DB,
+  limiterWork,
+  MASTER_LATENCY_S,
+  MASTER_LIMITER_DUR,
+} from './limiter.js'
 export { formatLoudness, LOUDNESS_QUIET, LOUDNESS_UNIT } from './loudness.js'
 export {
   applyMasterPatch,
@@ -55,6 +62,22 @@ export {
   type MasterSection,
   masterPatchSchema,
 } from './master.js'
+export {
+  CLICK_ACCENT_HZ,
+  CLICK_AMP_CEILING,
+  CLICK_BEAT_GAIN_DB,
+  CLICK_BEAT_HZ,
+  clickVoice,
+  DEFAULT_METRONOME,
+  DEFAULT_METRONOME_LEVEL_DB,
+  isDefaultMetronome,
+  METRONOME_LEVEL_MAX_DB,
+  METRONOME_LEVEL_MIN_DB,
+  type MetronomePatch,
+  type MetronomeSettings,
+  metronomePatchSchema,
+  normalizeMetronome,
+} from './metronome.js'
 export {
   CC_CHANNEL_MODE_FIRST,
   CC_MOD_WHEEL,
