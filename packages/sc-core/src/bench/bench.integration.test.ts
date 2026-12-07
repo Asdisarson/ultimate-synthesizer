@@ -306,6 +306,8 @@ describe('the Bench on real SuperCollider', () => {
       expect(Math.abs((await record(0.6)).rmsDb - dry.rmsDb)).toBeLessThan(3)
     } finally {
       rack.allNotesOff()
+      // Past the release (50 ms): the next clause's first take must not catch this note's tail.
+      await wait(250)
       rack.dispose()
       bench.setLevel(1)
     }
