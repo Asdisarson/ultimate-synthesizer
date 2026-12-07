@@ -6,6 +6,7 @@ import {
   emptyPattern,
   type Pattern,
   type Step,
+  type StepLock,
   type StepNote,
   type Track,
 } from '../engines/index.js'
@@ -57,7 +58,14 @@ function fakeTime(start: number) {
 }
 
 type Call =
-  | { op: 'on'; engine: EngineId; notes: readonly SequencerNote[]; at: number; sentAt: number }
+  | {
+      op: 'on'
+      engine: EngineId
+      notes: readonly SequencerNote[]
+      at: number
+      sentAt: number
+      locks?: readonly StepLock[]
+    }
   | { op: 'off'; engine: EngineId; keys: readonly number[]; at: number; sentAt: number }
   | { op: 'release' }
 
@@ -66,13 +74,18 @@ class FakePlayer implements SequencerPlayer {
   failNext: Error | null = null
   constructor(readonly now: () => number) {}
 
-  stepOn(engine: EngineId, notes: readonly SequencerNote[], at: number): void {
+  stepOn(
+    engine: EngineId,
+    notes: readonly SequencerNote[],
+    at: number,
+    locks?: readonly StepLock[],
+  ): void {
     if (this.failNext) {
       const err = this.failNext
       this.failNext = null
       throw err
     }
-    this.calls.push({ op: 'on', engine, notes, at, sentAt: this.now() })
+    this.calls.push({ op: 'on', engine, notes, at, sentAt: this.now(), ...(locks && { locks }) })
   }
   stepOff(engine: EngineId, keys: readonly number[], at: number): void {
     this.calls.push({ op: 'off', engine, keys, at, sentAt: this.now() })
@@ -529,6 +542,33 @@ describe('Sequencer: a step’s notes', () => {
     // The refused step has no release of its own.
     time.advanceTo(T0 + 1.6 * STEP)
     expect(player.offs('subtractive')).toHaveLength(1)
+  })
+})
+
+describe('Sequencer: param locks (#128)', () => {
+  it('hands the player a step’s locks with its notes, and none for a step without', () => {
+    const { seq, player, time } = setup()
+    const locks = [{ param: 'cutoff', value: 300 }]
+    seq.setPattern(pattern({ subtractive: track([step(60, { locks }), step(62)]) }))
+    seq.play()
+    time.advanceTo(T0 + STEP)
+    const [locked, plain] = player.ons('subtractive')
+    expect(locked?.locks).toEqual(locks)
+    expect(plain?.locks).toBeUndefined()
+  })
+
+  it('refuses a pattern with a lock its track’s engine can’t take, keeping the one it has', () => {
+    const { seq } = setup()
+    const good = pattern({ subtractive: track([step(60)]) })
+    seq.setPattern(good)
+    for (const locks of [
+      [{ param: 'cutoff', value: 99_999 }],
+      [{ param: 'index', value: 1 }],
+      [{ param: 'freq', value: 440 }],
+    ]) {
+      expect(() => seq.setPattern(pattern({ subtractive: track([step(60, { locks })]) }))).toThrow()
+    }
+    expect(seq.pattern).toEqual(good)
   })
 })
 

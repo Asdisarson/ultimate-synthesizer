@@ -665,8 +665,19 @@ yet, and the pattern is not saved.
 - **A track** has its own length (1–64 steps) and its own division (the clock's 18), and loops
   on its own, so tracks of different lengths drift against each other. Tracks have no swing.
 - **A step** holds up to eight notes, each with its velocity and its gate (in steps of its
-  track, so a note can ring over later steps and over the loop), plus a probability and a nudge
-  of up to half a step before or after its place on the grid.
+  track, so a note can ring over later steps and over the loop), a probability, a nudge of up
+  to half a step before or after its place on the grid, and up to eight param locks.
+- **A param lock** gives the voices one step starts a value of one of its engine's params, and
+  nothing else: the next step, a held live note and the knob keep theirs. The value rides in
+  each voice's own `/s_new`, so it can never arrive before its voice. A lock is checked with the
+  whole pattern: one of the engine's params, inside its range, never a control the rack sets on
+  every voice (`freq`, `amp`, `out`…) and never a param that picks the voice's SynthDef
+  (Unison, Model, Algorithm, the Drum's Map and Piece), which takes the knob's value before a
+  lock could reach it. A lock on a modulated param wins for its own voices: their `/n_map` for
+  it is left out, and the assignment and every other voice read the bus as ever. A Sampler cut
+  into a kit ignores a lock on Start, End or Root, as it ignores those knobs: the slice is the
+  kit's. A knob moved while a locked voice sounds still reaches it, as it reaches every voice;
+  in legato a step that slides the sounding voice starts none, so its locks reach nothing.
 - **Steps play as written**: no transpose, scale lock, chord or arp on the way. The engine's
   voice mode and glide apply; in mono and legato a step sounds its top note.
 - **The transport** is play and stop. Play starts every track from its first step; stop releases

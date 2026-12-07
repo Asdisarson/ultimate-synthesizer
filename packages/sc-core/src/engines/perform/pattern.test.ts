@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { ENGINE_IDS } from '../catalog.js'
 import {
+  assertStepLocks,
   EMPTY_STEP,
   emptyPattern,
   emptyTrack,
@@ -9,6 +10,7 @@ import {
   nudgeBeats,
   patternSchema,
   STEP_GATE_MAX,
+  STEP_LOCKS_MAX,
   STEP_NOTES_MAX,
   type Step,
   stepAt,
@@ -134,5 +136,80 @@ describe('a step’s times, in beats', () => {
   it('holds a note for its gate in steps of the track', () => {
     expect(gateBeats(note(60, 100, 0.5), '1/8')).toBe(0.25)
     expect(gateBeats(note(60, 100, 3), '1/8')).toBe(1.5)
+  })
+})
+
+describe('a step’s param locks (#128)', () => {
+  const ok = (locks: unknown) => stepSchema.safeParse({ ...step(), locks }).success
+  const lock = (param: string, value: number) => ({ param, value })
+  /** The whole pattern with `locks` on the subtractive track's first step. */
+  const lockedPattern = (
+    locks: Step['locks'],
+    engine: 'subtractive' | 'sampler' = 'subtractive',
+  ) => {
+    const pattern = emptyPattern()
+    return {
+      tracks: { ...pattern.tracks, [engine]: withStep(emptyTrack(), 0, step({ locks })) },
+    }
+  }
+  const patternOk = (locks: Step['locks'], engine?: 'subtractive' | 'sampler') =>
+    patternSchema.safeParse(lockedPattern(locks, engine)).success
+
+  it('are optional: a step written before them is still a step, and keeps none', () => {
+    expect(stepSchema.parse(step())).toEqual(step())
+    expect(ok([lock('cutoff', 400)])).toBe(true)
+  })
+
+  it('hold up to eight, never two on one param', () => {
+    const params = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i']
+    expect(ok(params.slice(0, STEP_LOCKS_MAX).map((p) => lock(p, 0)))).toBe(true)
+    expect(ok(params.slice(0, STEP_LOCKS_MAX + 1).map((p) => lock(p, 0)))).toBe(false)
+    expect(ok([lock('cutoff', 400), lock('cutoff', 800)])).toBe(false)
+  })
+
+  it('never name a control the rack sets on every voice', () => {
+    for (const reserved of ['freq', 'gate', 'amp', 'out', 'bend', 'glide']) {
+      expect(ok([lock(reserved, 1)])).toBe(false)
+    }
+  })
+
+  it('carry a finite value', () => {
+    expect(ok([lock('cutoff', Number.NaN)])).toBe(false)
+    expect(ok([lock('cutoff', Number.POSITIVE_INFINITY)])).toBe(false)
+  })
+
+  it('in a pattern, name one of the track engine’s params, inside its range', () => {
+    expect(patternOk([lock('cutoff', 30), lock('res', 0.9)])).toBe(true)
+    expect(patternOk([lock('cutoff', 18_000)])).toBe(true)
+    expect(patternOk([lock('cutoff', 18_001)])).toBe(false)
+    expect(patternOk([lock('cutoff', 29)])).toBe(false)
+    // FM's, not the subtractive's.
+    expect(patternOk([lock('index', 2)])).toBe(false)
+    expect(patternOk([lock('nope', 1)])).toBe(false)
+  })
+
+  it('never lock a param that picks the voice’s SynthDef (a note-on param)', () => {
+    // Unison picks the def from the engine's params, before any lock could reach the voice.
+    expect(patternOk([lock('unison', 3)])).toBe(false)
+  })
+
+  it('may name a slice control: a kit ignores it at the voice, a plain Sampler plays it', () => {
+    expect(patternOk([lock('start', 0.25)], 'sampler')).toBe(true)
+  })
+
+  it('assertStepLocks checks one engine’s locks the same way, throwing what is wrong', () => {
+    expect(() => assertStepLocks('subtractive', [lock('cutoff', 400)])).not.toThrow()
+    expect(() => assertStepLocks('subtractive', [lock('cutoff', 99_999)])).toThrow(/cutoff/)
+    expect(() => assertStepLocks('subtractive', [lock('freq', 400)])).toThrow(/freq/)
+    expect(() => assertStepLocks('subtractive', [lock('unison', 2)])).toThrow(/unison/)
+    expect(() =>
+      assertStepLocks('subtractive', [lock('cutoff', 400), lock('cutoff', 500)]),
+    ).toThrow(/cutoff/)
+    expect(() =>
+      assertStepLocks(
+        'subtractive',
+        Array.from({ length: STEP_LOCKS_MAX + 1 }, () => lock('cutoff', 400)),
+      ),
+    ).toThrow(RangeError)
   })
 })

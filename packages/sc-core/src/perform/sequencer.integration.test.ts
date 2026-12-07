@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
-import { envelopeOnsets } from '../audio/spectrum.js'
+import { envelopeOnsets, mixdown } from '../audio/spectrum.js'
 import { type PitchPoint, pitchTrack } from '../audio/tracks.js'
 import { decodeWav, type WavData } from '../audio/wav.js'
 import {
@@ -40,6 +40,9 @@ import { PerformanceClock } from './clock.js'
  * - A Panic mid-pattern, the app's (the sequencer stopped first) and a plain
  *   CmdPeriod from eval'd code: the transport is stopped, no voice and no
  *   engine node is left, and nothing plays after.
+ * - A param lock (#128): a step that locks the cutoff low sounds dark, the
+ *   next step with the knob's cutoff sounds bright, and a live note held
+ *   across both keeps its spectrum.
  *
  * Each take writes its measured timing to stderr as a `[timing-proof]` line.
  *
@@ -318,5 +321,85 @@ describe('the sequencer on real SuperCollider (#127)', () => {
     await sleep(400)
     expect(rack.snapshot().voices).toEqual([])
     expect(await engineSynths()).toEqual([])
+  })
+})
+
+/** The power of `hz` in `mono[start, end)` (s), Hann-windowed (Goertzel): one bin, read where it falls. */
+function tonePower(
+  mono: Float32Array,
+  rate: number,
+  start: number,
+  end: number,
+  hz: number,
+): number {
+  const from = Math.max(0, Math.round(start * rate))
+  const to = Math.min(mono.length, Math.round(end * rate))
+  const length = to - from
+  const w = (2 * Math.PI * hz) / rate
+  let re = 0
+  let im = 0
+  for (let i = 0; i < length; i++) {
+    const x = (mono[from + i] as number) * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / length))
+    re += x * Math.cos(w * i)
+    im -= x * Math.sin(w * i)
+  }
+  return (re * re + im * im) / (length * length)
+}
+
+const db = (power: number) => 10 * Math.log10(power)
+
+describe('param locks on real SuperCollider (#128)', () => {
+  it('a step that locks the cutoff sounds dark; the next step and a live note held across both keep the knob', async () => {
+    expect(rack.snapshot().unavailable.subtractive).toBeUndefined()
+    // Bright by the knob: every saw harmonic up to 6 kHz.
+    rack.setParams({ cutoff: 6000 })
+    // Steps 0 (locked to 200 Hz) and 8 of sixteen: 1000 ms apart, each held three steps.
+    const step = (locks?: Step['locks']): Step => ({
+      ...EMPTY_STEP,
+      notes: [{ note: 48, velocity: 40, gate: 3 }],
+      ...(locks && { locks }),
+    })
+    rack.sequencer.setPattern(
+      pattern({
+        subtractive: track(16, { 0: step([{ param: 'cutoff', value: 200 }]), 8: step() }),
+      }),
+    )
+    // The held note: 90 (1480 Hz), no harmonic of 48's (130.8 Hz) near its own two.
+    rack.noteOn(90, 40, 'kbd')
+    try {
+      await voicesUntil((voices) => voices.some((v) => v.state === 'held'))
+      const wav = await take('sequencer-param-lock', 1.8)
+      const mono = mixdown(wav)
+      const rate = wav.sampleRate
+      const root = 130.81
+      // The first step's onset: its fundamental rising, read in 20 ms frames (the held note has nothing there).
+      const frames: number[] = []
+      for (let t = 0; t + 0.02 <= 0.6; t += 0.005)
+        frames.push(tonePower(mono, rate, t, t + 0.02, root))
+      const loudest = Math.max(...frames)
+      const onset = frames.findIndex((power) => power > loudest * 0.1) * 0.005
+      const window = (from: number, to: number) => [onset + from, onset + to] as const
+      const locked = window(0.05, 0.3)
+      const alone = window(0.5, 0.9)
+      const plain = window(1.05, 1.3)
+      const at = ([from, to]: readonly [number, number], hz: number) =>
+        db(tonePower(mono, rate, from, to, hz))
+      // The step's 10th harmonic (1308 Hz): far over a 200 Hz cutoff, under a 6 kHz one.
+      const lockedHarmonic = at(locked, 10 * root)
+      const plainHarmonic = at(plain, 10 * root)
+      // The held note's fundamental and 2nd harmonic, alone and under the locked step.
+      const heldAlone = [at(alone, 1480), at(alone, 2960)]
+      const heldLocked = [at(locked, 1480), at(locked, 2960)]
+      const seen = `onset ${onset.toFixed(3)} s; 1308 Hz locked ${lockedHarmonic.toFixed(1)} dB, plain ${plainHarmonic.toFixed(1)} dB; held 1480/2960 Hz alone ${heldAlone.map((v) => v.toFixed(1))} dB, under the lock ${heldLocked.map((v) => v.toFixed(1))} dB`
+      measured(`param lock: ${seen}`)
+      expect(onset, seen).toBeGreaterThan(0)
+      expect(plainHarmonic - lockedHarmonic, seen).toBeGreaterThan(20)
+      heldAlone.forEach((power, k) => {
+        expect(Math.abs((heldLocked[k] as number) - power), seen).toBeLessThan(1.5)
+      })
+    } finally {
+      rack.noteOff(90, 'kbd')
+      rack.setParams({ cutoff: PLUCK.cutoff })
+    }
   })
 })

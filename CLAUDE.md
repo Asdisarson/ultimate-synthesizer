@@ -381,6 +381,14 @@ Where things are:
   active or not; live keys and a track share an engine as two sources (74.15). No pedal holds a
   step (`VoiceManager`), and the wheels are the active engine's: a voice on any other engine
   starts with `bend` and `mod` at 0.
+- **A param lock reaches only the voices its step starts, in their own `/s_new`** (#128,
+  `Step.locks`, `engines/perform/pattern.ts`; `#lockedSpawns` and `#send` in `rack.ts`): never a
+  `/n_set` on the group, never a set before the voice's `/s_new`, never a steal's release or a
+  legato retune. A locked param that is mapped wins for that voice alone: its own `/n_map` for it
+  is left out (never a `/n_set` after the map), the assignment and its `base` stay as they are.
+  The pattern is checked whole (`patternSchema`, `assertStepLocks`): no reserved control, no
+  note-on param (it picks the SynthDef from the engine's params), the engine's own params, in
+  range, one per param, eight at most. A kit's slice is laid over a lock on Start, End or Root.
 - **The clock's beat events stay in the app** (`BROADCAST_KINDS`, `main/control-server.ts`): the
   MCP reads the clock with `synth_clock`, never a per-beat stream.
 - **A tied arp step has no release queued** (#135, `perform/arp.ts`, `#tied`): a step whose

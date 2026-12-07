@@ -892,6 +892,28 @@ describe('the sampler as a kit: slices (#132)', () => {
     expect(port.spawns.at(-1)?.params).toMatchObject({ start: 0.25, end: 0.5, root: 25 })
   })
 
+  it('a step’s lock on Start, End or Root is ignored by a slice voice and played by a plain one (#128)', async () => {
+    const { rack, port } = sampling()
+    await playable(rack)
+    const source = trackSource('sampler')
+    const locks = [
+      { param: 'start', value: 0.6 },
+      { param: 'root', value: 48 },
+      { param: 'cutoff', value: 900 },
+    ]
+    const at = rack.clock.now() + 20
+    rack.scheduleStepOn('sampler', [{ key: 1, note: 60, velocity: 100 }], source, at, locks)
+    const plain = port.bundles.at(-1)?.messages.find((message) => message.address === '/s_new')
+    expect(bundled(plain)).toMatchObject({ start: 0.6, root: 48, cutoff: 900 })
+
+    await cut(rack)
+    port.bundles.length = 0
+    rack.scheduleStepOn('sampler', [{ key: 2, note: 25, velocity: 100 }], source, at, locks)
+    const slice = port.bundles.at(-1)?.messages.find((message) => message.address === '/s_new')
+    // The slice is the kit's: the lock moves the rest of the voice only.
+    expect(bundled(slice)).toMatchObject({ start: 0.25, end: 0.5, root: 25, cutoff: 900 })
+  })
+
   it('without slices the Start knob retunes the sounding voices as ever', async () => {
     const { rack, port } = sampling()
     await playable(rack)

@@ -28,6 +28,9 @@
  * `release` it sends nothing (a CmdPeriod frees every node, and no step may
  * land between its `/clearSched` and the tree rebuild).
  *
+ * A step's param locks (#128) go with its notes, checked against the track's
+ * engine with the rest of the pattern in `setPattern`.
+ *
  * Steps play as written (74.7): no pipeline stage sees them. Each step note is
  * a key of its own (a counter), so a release never reaches a later step's
  * voice of the same pitch.
@@ -43,6 +46,7 @@ import {
   nudgeBeats,
   type Pattern,
   patternSchema,
+  type StepLock,
   stepAt,
   stepPlays,
 } from '../engines/index.js'
@@ -68,8 +72,16 @@ export interface SequencerNote {
 
 /** What the sequencer plays through (the rack): whole steps, on any engine. */
 export interface SequencerPlayer {
-  /** Start a step's notes on `engine`'s track at `atMs`, together. */
-  stepOn(engine: EngineId, notes: readonly SequencerNote[], atMs: number): void
+  /**
+   * Start a step's notes on `engine`'s track at `atMs`, together; `locks`
+   * (#128), when the step has any, go to the voices it starts and nothing else.
+   */
+  stepOn(
+    engine: EngineId,
+    notes: readonly SequencerNote[],
+    atMs: number,
+    locks?: readonly StepLock[],
+  ): void
   /** End the step notes `keys` of `engine`'s track at `atMs`, together. */
   stepOff(engine: EngineId, keys: readonly number[], atMs: number): void
   /** End every track's voices now — a pending one at its start. */
@@ -325,7 +337,9 @@ export class Sequencer {
         velocity: written.velocity,
       }))
       try {
-        this.#player.stepOn(engine, notes, at)
+        if (step.locks && step.locks.length > 0) {
+          this.#player.stepOn(engine, notes, at, step.locks)
+        } else this.#player.stepOn(engine, notes, at)
       } catch (err) {
         this.#onError(err)
         continue
