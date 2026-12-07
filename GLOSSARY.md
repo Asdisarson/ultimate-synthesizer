@@ -141,6 +141,10 @@ _Avoid_: Sustain
 The tempo source the arp and the sequencer step on: internal tempo, or MIDI clock in.
 _Avoid_: Transport, timer, metronome
 
+**MIDI clock out**:
+The internal clock sent to one chosen MIDI output as 24 pulses a quarter note, with Start and Stop, so another device follows the app's tempo. The hardware setup's, never a preset's.
+_Avoid_: MIDI sync, clock send
+
 **Voice mode**:
 How an engine allocates voices to notes: poly, mono or legato.
 _Avoid_: Play mode, polyphony mode

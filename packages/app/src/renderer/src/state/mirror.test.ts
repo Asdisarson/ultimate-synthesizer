@@ -144,6 +144,20 @@ describe('storesTarget', () => {
     expect(LOG_LINES).toBe(1000)
   })
 
+  it("keeps main's MIDI clock out grid in its own store, off the instrument and the clock (#134)", () => {
+    const { stores, target } = setup()
+    const clockListener = vi.fn()
+    const instrumentListener = vi.fn()
+    stores.clock.subscribe(clockListener)
+    stores.instrument.subscribe(instrumentListener)
+    expect(stores.clockOut.getState()).toBeNull()
+    const grid = { running: true, bpm: 100, anchorMs: 1_000, anchorBeat: 0, epoch: 0 }
+    target.event({ kind: 'clockOut', grid, seq: 4 })
+    expect(stores.clockOut.getState()).toEqual(grid)
+    expect(clockListener).not.toHaveBeenCalled()
+    expect(instrumentListener).not.toHaveBeenCalled()
+  })
+
   it('clears the meters when SC goes down — no more frames will come to replace the last', () => {
     const { stores, target } = setup()
     target.event({ kind: 'meter', meter: FRAME, seq: 4 })

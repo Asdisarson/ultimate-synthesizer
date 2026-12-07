@@ -147,6 +147,8 @@ const EVENT_ROLES = {
   surface: 'mac',
   engine: 'surface',
   clock: 'surface',
+  // MIDI clock out's grid (#134): main's clock phase for the Mac window's output, not a parameter.
+  clockOut: 'mac',
   voices: 'surface',
   perform: 'surface',
   mix: 'surface',

@@ -655,6 +655,47 @@ window and the loss timeout are provisional until the Logic-over-IAC probe (#59)
 `scripts/midi-clock-probe.mjs` logs what a master puts on the wire against a running, built app
 (see the `run-app` skill).
 
+#### MIDI clock out
+
+The internal clock can drive another device: **Settings → MIDI clock out** picks one Web MIDI
+output (Off by default: nothing is sent). While the clock source is **Internal** and an output is
+chosen, the app sends 24 timing clocks (F8) to the quarter note, Start (FA) and Stop (FC) to it;
+never Continue or Song Position. Start goes out on a whole beat of the clock's grid, with the first
+pulse at the same time, so the device's beat is the app's; the first note after silence moves beat
+0 on the internal clock, and a new Start follows it. A tempo change keeps the pulse phase: pulses
+already queued stay and the later ones follow the new tempo. Stop goes out when the source leaves
+Internal, the output is changed or Off is picked, and after the last queued pulse (Chromium has no
+`MIDIOutput.clear()`, so a pulse queued up to `CLOCK_OUT_HORIZON_MS` = 100 ms ahead still plays). A
+chosen output that is unplugged stops the clock; the choice is kept, and a new Start follows when
+the device returns. The choice is the hardware setup's (`midiClockOut` in `settings.json`, beside
+`midiInput`): never in a preset, never over WS or the MCP, and the Mac's alone on the control
+surface.
+
+Main owns the pulse grid on `wallClockMs()` (`PerformanceClock.clockOutGridForPage`) and sends the
+window a `clockOut` event: tempo line, running, and a restart count, with the phase moved onto the
+page's `performance.now()` by the same clock-offset handshake MIDI clock in uses (re-sent after
+each handshake and on any change, not each beat). The renderer's pump
+(`input/midi-clock-out.ts`) runs a `ClockOutPlanner` (`engines/perform/clock-out.ts`, pure) every
+`CLOCK_OUT_PUMP_MS` and hands each message to `output.send([status], timestamp)`, at most 100 ms
+ahead, so CoreMIDI does the timing. A page that stalls for more than `CLOCK_OUT_RESYNC_MS` (a
+throttled hidden window) restarts on the next whole beat with a new Start instead of sending late
+pulses in a burst. Details worth knowing:
+
+- Start and Stop are derived in the renderer's planner from the grid's `running` and `epoch`, not
+  sent as separate transport events (the research proposed those); the grid is the one truth.
+- A re-anchor of beat 0 (the first note after silence) sends a new Start and no Stop.
+- Pulses go out whenever the internal clock runs and an output is chosen, even with SuperCollider
+  off: the clock is main's, not the audio server's.
+- The pump is ticked by a dedicated Web Worker (`input/clock-out-tick.worker.ts`), because a hidden
+  or covered window's page timers are throttled to once a second and a worker's are not; the page's
+  handler still does the pumping and the `send`. `backgroundThrottling` stays on.
+- `pagehide` and detach send a Stop first, so a closed or reloaded window leaves no device running.
+- Clock in never follows the input that shares a name with the chosen clock out output (an IAC bus
+  is one name for both directions), so the app can't follow its own pulses back.
+
+Not yet measured against a real device: the jitter of timestamped sends
+through CoreMIDI and Logic's behaviour (ticket #134 holds the manual check).
+
 ### The sequencer
 
 The sequencer plays a pattern on the clock: seven tracks, one per engine, each sounding through
@@ -804,7 +845,7 @@ ephemeral control port (`packages/app/src/main/app-paths.ts`, `packages/mcp/src/
 |---|---|
 | `state.json` | the active engine, each engine's last params, preset, sample, performance block, effects block (its channel strip's inserts and sends, and the assignments onto the engine, #94) and, for the sampler, its slices (#132), the global clock (`bpm`, `source`) and `transpose`, and the mix (`mix`: the strips' level, pan, mute and solo, the three returns, the master section, the returns' and the master's insert chains (`inserts`, #190), the modulators, macro knobs and the assignments onto a strip's level or pan or onto one of those chains' inserts, the MIDI learn mappings, and `velocity`: the velocity curve, its fixed velocity and the soft pedal's depth, #168, #169). Each block and each part of the mix is written only off its defaults. Shared by the app and headless MCP (`packages/sc-core/src/engines/store.ts`) |
 | `presets.json` | user presets, each with its performance block, its effects block and, on the sampler, its slices. Loading a preset restores its processing and never moves the mix; an effect change marks it dirty, and so does a moved slice. Factory presets live in the catalog, never on disk (some carry an effects block: Warm Pad, Bell, Morph Pad, Shimmer Choir, Nylon Pluck, the Vowel's and the Organ's three, Tight Kit, Tine Piano, Glass Bells) |
-| `settings.json` | app only: `autoBoot`, `midiInput`, `qwertyOctave`, `typingVelocity` (a rung of the typing ladder, default 100, #163), `typingLayout` (`piano`, `wicki` or `fourths`, #166), `audioOutput`, `rollLocks` (the groups each engine's rolls leave alone, #142), `ui` (the window's own block, read tolerantly: `railNarrow`, `scale`, `density`, `engineView` (`knobs`, `sliders` or `performance`), `seenTour`, `favourites`, `recents`, `tags`; `packages/app/src/shared/ui-prefs.ts`) (`packages/app/src/main/settings-store.ts`) |
+| `settings.json` | app only: `autoBoot`, `midiInput`, `midiClockOut` (the MIDI output the internal clock is sent to, null = off, #134), `qwertyOctave`, `typingVelocity` (a rung of the typing ladder, default 100, #163), `typingLayout` (`piano`, `wicki` or `fourths`, #166), `audioOutput`, `rollLocks` (the groups each engine's rolls leave alone, #142), `ui` (the window's own block, read tolerantly: `railNarrow`, `scale`, `density`, `engineView` (`knobs`, `sliders` or `performance`), `seenTour`, `favourites`, `recents`, `tags`; `packages/app/src/shared/ui-prefs.ts`) (`packages/app/src/main/settings-store.ts`) |
 | `surfaces.json` | app only, mode 0600: the remembered iPads of the control surface (#98), each with its USB serial, the SHA-256 of its browser's cookie, and whether it is **Always** (`packages/app/src/main/surface/surface-devices.ts`) |
 | `run/` | the app's run dir: `control.json` (the lockfile, with the WS port and token), `session.lock`, `pids.json`, `bootstrap.scd`, `eval.scd`, `sclang_conf.yaml`, `sclang-home/` |
 | `run-mcp-<pid>/` | each headless MCP server's own run dir (#40). At startup an MCP server deletes the run dirs of MCP servers that are gone, after stopping the SC each one left running (`packages/mcp/src/run-dirs.ts`) |
@@ -1088,7 +1129,7 @@ with the real, built MCP server (`scripts/app-smoke-mcp.mjs`).
 - **The clock** (`sc-core/src/perform/clock.ts`, #55). In the app, main owns one clock
   (`InstrumentHost`), the rack's arp steps on it, and its step times are on the scheduler's time
   base, so nothing is converted. The renderer only follows MIDI clock and sends main the fit
-  (see Playing). Main sends the window a `clock` event at each beat and on any change; it stays
+  (see Playing). Main sends the window a `clock` event at each beat and on any change, and a `clockOut` event (the pulse grid on the page's time base) for MIDI clock out; both stay
   off the MCP broadcast, and the MCP reads the clock with `synth_clock`. `Clock` and `Scheduler`
   are the seam the sequencer steps on too (`perform/sequencer.ts`).
 - **Engine SynthDefs** are a generated NamedControl preamble (one control per catalog

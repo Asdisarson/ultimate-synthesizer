@@ -5,6 +5,7 @@ import {
   createInputActions,
   INITIAL_INPUT_STATE,
   selectAudioOutput,
+  selectMidiClockOut,
   selectMidiInput,
   selectTypingLayout,
   selectTypingOctave,
@@ -20,6 +21,7 @@ const SAVED: AppSettings = {
   typingVelocity: 100,
   typingLayout: 'piano',
   audioOutput: null,
+  midiClockOut: null,
   rollLocks: {},
   ui: DEFAULT_UI_PREFS,
 }
@@ -156,6 +158,23 @@ describe('input store', () => {
     actions.setMidiInput(null)
     expect(selectMidiInput(store.getState())).toBeNull()
     expect(main.setSettings.mock.calls).toEqual([[{ midiInput: 'in-1' }], [{ midiInput: null }]])
+  })
+
+  it('the MIDI clock output (#134): unknown until the settings load, then saved at once; null is off', async () => {
+    const { main, store, actions } = setup()
+    expect(selectMidiClockOut(store.getState())).toBeUndefined()
+    actions.setMidiClockOut('out-early')
+    expect(main.setSettings).not.toHaveBeenCalled()
+    await actions.load()
+    expect(selectMidiClockOut(store.getState())).toBeNull()
+    actions.setMidiClockOut('out-1')
+    expect(selectMidiClockOut(store.getState())).toBe('out-1')
+    actions.setMidiClockOut(null)
+    expect(selectMidiClockOut(store.getState())).toBeNull()
+    expect(main.setSettings.mock.calls).toEqual([
+      [{ midiClockOut: 'out-1' }],
+      [{ midiClockOut: null }],
+    ])
   })
 
   it('reports a MIDI input main could not save, and keeps playing it', async () => {

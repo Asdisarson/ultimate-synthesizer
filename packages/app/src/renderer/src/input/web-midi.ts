@@ -51,9 +51,21 @@ export interface MidiPortLike {
   ): void
 }
 
+/** The slice of a Web MIDI `MIDIOutput` (or a test's fake) MIDI clock out writes to (#134). */
+export interface MidiOutputLike {
+  readonly id: string
+  readonly name?: string | null
+  readonly type?: string
+  readonly state: string
+  /** `timestamp` is on the page's `performance.now()` base; 0, or one already past, sends at once. */
+  send(data: readonly number[], timestamp?: number): void
+}
+
 /** The slice of Web MIDI's `MIDIAccess` read here. */
 export interface MidiAccessLike {
   readonly inputs: { values(): Iterable<MidiPortLike> }
+  /** The outputs, for MIDI clock out; absent in fakes that only play. */
+  readonly outputs?: { values(): Iterable<MidiOutputLike> }
   addEventListener(
     type: 'statechange',
     listener: (event: { readonly port: MidiPortLike | null }) => void,

@@ -33,6 +33,7 @@ import {
   createInputActions,
   INITIAL_INPUT_STATE,
   type InputState,
+  selectMidiClockOut,
   selectMidiInput,
   selectTypingLayout,
   selectTypingOctave,
@@ -145,9 +146,16 @@ export interface MidiState {
   /** Why it is unavailable (no Web MIDI, or access refused); null otherwise. */
   readonly reason: string | null
   readonly devices: readonly MidiDevice[]
+  /** The outputs connected now, for the clock out picker (#134). */
+  readonly outputs: readonly MidiDevice[]
 }
 
-export const midiStore = createStore<MidiState>({ status: 'pending', reason: null, devices: [] })
+export const midiStore = createStore<MidiState>({
+  status: 'pending',
+  reason: null,
+  devices: [],
+  outputs: [],
+})
 
 /** The notes MIDI holds down, in pitch order: lit at once, SC up or not (like typing's). */
 export const midiHeldStore = createStore<readonly number[]>([])
@@ -193,6 +201,20 @@ export const midiSinks: WebMidiSinks = {
   selection: {
     get: () => selectMidiInput(inputStore.getState()),
     subscribe: (listener) => inputStore.subscribe(listener),
+  },
+  // MIDI clock out (#134): the saved output, and main's grid for it.
+  clockOutSelection: {
+    get: () => selectMidiClockOut(inputStore.getState()),
+    subscribe: (listener) => inputStore.subscribe(listener),
+  },
+  clockOutGrid: {
+    get: () => mirror.clockOut.getState(),
+    subscribe: (listener) => mirror.clockOut.subscribe(listener),
+  },
+  onOutputs: (outputs) => {
+    const state = midiStore.getState()
+    const shared = shareEqual(state.outputs, outputs)
+    if (shared !== state.outputs) midiStore.set({ ...state, outputs: shared })
   },
   // The mirror's clock: unknown (undefined) until main's snapshot is in.
   clockSource: {

@@ -31,6 +31,7 @@ describe('SettingsStore', () => {
       typingVelocity: 100,
       typingLayout: 'piano',
       audioOutput: null,
+      midiClockOut: null,
       rollLocks: {},
       ui: DEFAULT_UI_PREFS,
     })
@@ -53,6 +54,7 @@ describe('SettingsStore', () => {
       typingVelocity: 100,
       typingLayout: 'piano',
       audioOutput: null,
+      midiClockOut: null,
       rollLocks: {},
       ui: DEFAULT_UI_PREFS,
     })
@@ -95,6 +97,7 @@ describe('SettingsStore', () => {
       typingVelocity: 100,
       typingLayout: 'piano',
       audioOutput: null,
+      midiClockOut: null,
       rollLocks: {},
       ui: DEFAULT_UI_PREFS,
     })
@@ -133,6 +136,7 @@ describe('SettingsStore', () => {
       typingVelocity: 100,
       typingLayout: 'piano',
       audioOutput: null,
+      midiClockOut: null,
       rollLocks: {},
       ui: DEFAULT_UI_PREFS,
     })
@@ -148,12 +152,27 @@ describe('SettingsStore', () => {
     expect(store.update({ midiInput: null }).midiInput).toBeNull()
   })
 
+  it('keeps the MIDI clock output (#134) apart from the input: off by default, an id, back to off with null', async () => {
+    const store = await SettingsStore.open(path)
+    expect(store.get().midiClockOut).toBeNull()
+    store.update({ midiClockOut: 'IAC Bus 1 out' })
+    await store.flush()
+    expect((await SettingsStore.open(path)).get()).toMatchObject({
+      midiClockOut: 'IAC Bus 1 out',
+      midiInput: null,
+    })
+    expect(store.update({ midiClockOut: null }).midiClockOut).toBeNull()
+  })
+
   it.each([
     ['a wrong type', { autoBoot: 'yes' }],
     ['a fractional octave', { qwertyOctave: 3.5 }],
     ['an octave above the MIDI range', { qwertyOctave: 9 }],
     ['an octave below the MIDI range', { qwertyOctave: -2 }],
     ['an empty MIDI input name', { midiInput: '' }],
+    ['an empty MIDI clock output id', { midiClockOut: '' }],
+    ['a non-string MIDI clock output', { midiClockOut: 3 }],
+    ['an explicit undefined MIDI clock output', structuredClone({ midiClockOut: undefined })],
     ['an empty audio output name', { audioOutput: '' }],
     ['a non-string audio output', { audioOutput: 3 }],
     ['an explicit undefined audio output', structuredClone({ audioOutput: undefined })],
@@ -182,6 +201,7 @@ describe('SettingsStore', () => {
       typingVelocity: 100,
       typingLayout: 'piano',
       audioOutput: null,
+      midiClockOut: null,
       rollLocks: {},
       ui: DEFAULT_UI_PREFS,
     })
@@ -266,6 +286,7 @@ describe('autoBootEnabled', () => {
     typingVelocity: 100,
     typingLayout: 'piano',
     audioOutput: null,
+    midiClockOut: null,
     rollLocks: {},
     ui: DEFAULT_UI_PREFS,
   } as const
