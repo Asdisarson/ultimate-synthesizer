@@ -273,8 +273,9 @@ export async function driveSequencerOff(app, client) {
       JSON.stringify({ armed, armedShown, disarmed }),
     )
 
-    // Lock: select step 1 (the note cell is in the grid), add a lock, see it in main, remove it.
-    await clickCell(0, 60)
+    // Lock: select step 1 by its mark (a click on its cell would take the note out), add a
+    // lock, see it in main, remove it.
+    await click(app, MARK(0))
     await waitFor(app, `document.querySelector('.seq-insp[data-step="0"]') ? true : null`)
     const heldAgain = await until(async () => (await notesAt(0)).includes(60))
     const param = await app.eval(
