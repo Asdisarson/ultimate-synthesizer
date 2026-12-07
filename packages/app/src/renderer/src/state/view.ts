@@ -1,7 +1,7 @@
 /**
  * What the panel area shows (#96): the active engine's panel, the mixer view
  * (on one of its tabs), the Scope view (the live waveform and spectrum of
- * the output) or the Bench view (#236). The window's own: main never knows which view is up, and
+ * the output), the Bench view (#236) or the Sequencer view (#137). The window's own: main never knows which view is up, and
  * musical typing plays the rail's engine either way.
  */
 import type { ScopeSource } from '@usyn/sc-core'
@@ -9,7 +9,7 @@ import type { Store } from './store.js'
 
 export type MixerTab = 'mix' | 'bus' | 'mod'
 
-export type ViewPanel = 'engine' | 'mixer' | 'scope' | 'bench'
+export type ViewPanel = 'engine' | 'mixer' | 'scope' | 'bench' | 'sequencer'
 
 export interface ViewState {
   readonly panel: ViewPanel
@@ -35,6 +35,10 @@ export interface ViewActions {
   toggleBench(): void
   /** The Bench view, whatever shows now. */
   showBench(): void
+  /** The Sequencer view (#137), or back to the engine panel when it is up. */
+  toggleSequencer(): void
+  /** The Sequencer view, whatever shows now. */
+  showSequencer(): void
   setScopeSource(source: ScopeSource): void
   showTab(tab: MixerTab): void
 }
@@ -52,6 +56,11 @@ export function createViewActions(store: Store<ViewState>): ViewActions {
     toggleBench: () => store.update((state) => toggled(state, 'bench')),
     showBench: () =>
       store.update((state) => (state.panel === 'bench' ? state : { ...state, panel: 'bench' })),
+    toggleSequencer: () => store.update((state) => toggled(state, 'sequencer')),
+    showSequencer: () =>
+      store.update((state) =>
+        state.panel === 'sequencer' ? state : { ...state, panel: 'sequencer' },
+      ),
     setScopeSource: (source) =>
       store.update((state) =>
         state.scopeSource === source ? state : { ...state, scopeSource: source },
@@ -68,5 +77,6 @@ function toggled(state: ViewState, panel: ViewPanel): ViewState {
 export const selectPanel = (state: ViewState): ViewPanel => state.panel
 export const selectMixerOpen = (state: ViewState): boolean => state.panel === 'mixer'
 export const selectScopeSource = (state: ViewState): ScopeSource => state.scopeSource
+export const selectSequencerOpen = (state: ViewState): boolean => state.panel === 'sequencer'
 export const selectScopeOpen = (state: ViewState): boolean => state.panel === 'scope'
 export const selectMixerTab = (state: ViewState): MixerTab => state.tab

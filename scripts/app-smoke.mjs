@@ -243,6 +243,7 @@ import {
 import { driveRollBar } from './app-smoke-roll.mjs'
 import { driveSampleDropLive, driveSampleDropOff } from './app-smoke-samples.mjs'
 import { driveScopeLive, driveScopeOff } from './app-smoke-scope.mjs'
+import { driveSequencerLive, driveSequencerOff } from './app-smoke-sequencer.mjs'
 import { driveStripLive, driveStripOff, driveStripScale } from './app-smoke-strip.mjs'
 import { driveSurface } from './app-smoke-surface.mjs'
 import { driveEngineViews, ENGINE_VIEW, setEngineView } from './app-smoke-views.mjs'
@@ -980,6 +981,19 @@ async function drive(instance) {
     }
   } finally {
     mixerClient.close()
+  }
+
+  // The Sequencer view (#137), SC off: the rail's item, the fit at both sizes, cells written
+  // by real clicks, play from the strip's pill with the playhead moving, a mute, the bank, record
+  // arm, a param lock in the inspector, typing with the view up (app-smoke-sequencer.mjs).
+  phase = 'drive: sequencer'
+  const sequencerClient = await controlClient(paths.lockfile)
+  try {
+    for (const { label, ok, detail } of await driveSequencerOff(app, sequencerClient)) {
+      driveCheck(label, ok, detail)
+    }
+  } finally {
+    sequencerClient.close()
   }
 
   // Scale shading on the keyboard strip (48.8, #64), SC off: main's scale shades the
@@ -2646,6 +2660,11 @@ async function autoBoot(instance) {
   // The mixer's strip meters (#96), SC up (app-smoke-mixer.mjs).
   phase = 'auto-boot: mixer meters'
   for (const { label, ok, detail } of await driveMixerLive(app)) driveCheck(label, ok, detail)
+
+  // The Sequencer view (#137), SC up: Play, the playhead, a mute, the queued slot and the count-in,
+  // at 20 BPM so a bar outlasts the checks (app-smoke-sequencer.mjs).
+  phase = 'auto-boot: sequencer'
+  for (const { label, ok, detail } of await driveSequencerLive(app)) driveCheck(label, ok, detail)
 
   // The live display slot (#38), SC up: a held note shows, then goes quiet (app-smoke-scope.mjs).
   phase = 'auto-boot: display slot'

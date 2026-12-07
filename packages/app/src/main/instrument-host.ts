@@ -478,11 +478,13 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
    * nothing. A change goes out as one `seq` event for the whole request, a pure
    * read as none. Answers with the sequencer's state, its position included.
    */
-  async seq(request: SeqParams, origin?: 'surface'): Promise<SeqState> {
+  async seq(request: SeqParams, _origin?: 'surface'): Promise<SeqState> {
     this.#seqRequests++
     try {
-      // A surface's request never reads the sets' file (a surface has no set part to need it).
-      return await this.#rack.seq(request, { reload: origin !== 'surface' })
+      // The sets' file is read afresh only for a request that names a set part (the rack
+      // reads it for those whatever this says): an empty read, the window's 4-a-second
+      // position poll and a steps-only edit never need it. A surface's never does either.
+      return await this.#rack.seq(request, { reload: false })
     } finally {
       this.#seqRequests--
       // A pure read never sends an event, whatever moved since the last one.
