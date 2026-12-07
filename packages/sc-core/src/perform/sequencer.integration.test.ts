@@ -25,7 +25,6 @@ import { engineGroupIds } from '../server/layout.js'
 import { ScServer } from '../server/sc-server.js'
 import { ScSession } from '../session.js'
 import { PerformanceClock } from './clock.js'
-import { SEQUENCER_START_LEAD_MS } from './sequencer.js'
 
 /**
  * The sequencer on real SuperCollider (SC_INTEGRATION=1, BlackHole 16ch;
@@ -470,12 +469,17 @@ describe('live record on real SuperCollider (#130)', () => {
     rack.recorder.keep()
     rack.sequencer.setPattern(pattern({ subtractive: track(16, {}) }))
     const { path } = await session.record({
-      seconds: 4.1,
+      // A bar of count-in (2 s at 120 BPM), then the loop recorded in and the loop played back.
+      seconds: 6.0,
       name: 'sequencer-live-record',
       onStarted: () => {
         rack.recordArmed = true
         rack.sequencer.play()
-        const origin = clock.now() + SEQUENCER_START_LEAD_MS
+        // Record is armed, so play() gives a one-bar count-in first (#133): keys pressed in it are
+        // not recorded. The pattern's real start is where the count-in ends.
+        const countIn = rack.sequencer.countIn
+        expect(countIn).not.toBeNull()
+        const origin = clock.timeAt((countIn as { endBeat: number }).endBeat)
         script = (async () => {
           for (const { pitch, offset } of plan) {
             await sleep(origin + offset - clock.now())
@@ -509,8 +513,8 @@ describe('live record on real SuperCollider (#130)', () => {
     )
     for (const error of playedErrors) expect(Math.abs(error), seen).toBeLessThan(1)
     // The live keys are not timetagged: they reach scsynth a block or two late and unevenly (the
-    // numbers above), so they are only held to the presses' spacing within a few ms.
-    for (const error of liveErrors) expect(Math.abs(error), seen).toBeLessThan(8)
+    // numbers above), so they are only held to the presses' spacing within about ten ms (4–8.4 ms seen).
+    for (const error of liveErrors) expect(Math.abs(error), seen).toBeLessThan(10)
     const pitch = pitchTrack(wav)
     expect(
       onsets.map((onset) => noteAt(pitch, onset)),

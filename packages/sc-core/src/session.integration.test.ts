@@ -10,7 +10,14 @@ import { ugenPluginsDirFor } from './find-sc.js'
 import { encodePacket } from './osc/encode.js'
 import { numericArgs, type OscArg } from './osc/types.js'
 import { OscUdpPort } from './osc/udp.js'
-import { ENGINES_GROUP, engineGroupId, engineGroupIds, MODULATION_GROUP } from './server/layout.js'
+import {
+  CLICK_GROUP,
+  ENGINES_GROUP,
+  engineGroupId,
+  engineGroupIds,
+  MODULATION_GROUP,
+  RECORDER_GROUP,
+} from './server/layout.js'
 import { ADD_TO_HEAD, type MeterFrame, ScServer } from './server/sc-server.js'
 import { isPidAlive, ScSession } from './session.js'
 
@@ -94,7 +101,7 @@ async function queryTree(): Promise<TreeNode> {
 
 const childIds = (node: TreeNode | undefined) => (node?.children ?? []).map((child) => child.id)
 
-/** The tree of server/layout.ts: group 1 → ENGINES (7 engine groups) → … → master at the root tail. */
+/** The tree of server/layout.ts: group 1 → ENGINES (7 engine groups) → … → master, the recorder group and the click group at the root tail. */
 async function expectEngineTree(master: number): Promise<TreeNode> {
   const root = await queryTree()
   const top = childIds(root)
@@ -136,10 +143,11 @@ describe('ScSession against real SuperCollider', () => {
     expect(session.synthDefFailures).toEqual([])
   })
 
-  it('announces the boot-time tree, and builds it: group 1 → MODULATION → ENGINES → master at the root tail', async () => {
+  it('announces the boot-time tree, and builds it: group 1 → MODULATION → ENGINES → master, then the recorder group, then the click group last', async () => {
     expect(masters).toHaveLength(1)
     const root = await expectEngineTree(masters[0] as number)
-    expect(childIds(root).at(-1)).toBe(masters[0])
+    // The root's tail: the master, the recorder's group, the click's group (layout.ts, #133).
+    expect(childIds(root).slice(-3)).toEqual([masters[0], RECORDER_GROUP, CLICK_GROUP])
   })
 
   it('reports SuperCollider’s resource dir, where the default sample lives', () => {
@@ -273,9 +281,12 @@ describe('ScSession against real SuperCollider', () => {
     expect(analysis.rmsDb).toBeGreaterThan(-50)
     expect(analysis.clipped).toBe(false)
     expect(Number.isFinite(analysis.peak)).toBe(true)
-    // Server.record puts its recorder at the root tail, right after the master.
-    const top = childIds(await started.tree)
-    expect(top.at(-2)).toBe(masters.at(-1))
+    // Server.record puts its recorder in the recorder group (#133), after the master and before the click group.
+    const tree = await started.tree
+    const top = childIds(tree)
+    expect(top.slice(-3)).toEqual([masters.at(-1), RECORDER_GROUP, CLICK_GROUP])
+    const recorderGroup = tree?.children?.find((node) => node.id === RECORDER_GROUP)
+    expect(recorderGroup?.children?.length).toBeGreaterThanOrEqual(1)
   })
 
   it('sets master volume over the direct OSC fast path', async () => {
