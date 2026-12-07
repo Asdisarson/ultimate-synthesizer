@@ -45,6 +45,13 @@ export const selectTypingLayout = (state: InputState): TypingLayout =>
 export const selectMidiInput = (state: InputState): string | null | undefined =>
   state.settings === null ? undefined : state.settings.midiInput
 
+/**
+ * The Web MIDI output the internal clock's pulses go to (#134): an output's id, null for off,
+ * or undefined until main's settings load (nothing is sent before the saved choice is known).
+ */
+export const selectMidiClockOut = (state: InputState): string | null | undefined =>
+  state.settings === null ? undefined : state.settings.midiClockOut
+
 /** The pinned audio output (#65): a name, null for System default, undefined until the settings load. */
 export const selectAudioOutput = (state: InputState): string | null | undefined =>
   state.settings === null ? undefined : state.settings.audioOutput
@@ -76,6 +83,8 @@ export interface InputActions {
   setTypingLayout(layout: TypingLayout): void
   /** Play from one MIDI input (its id) or all (null): shown at once, then saved. Ignored until the settings load. */
   setMidiInput(input: string | null): void
+  /** Send MIDI clock to one output (its id) or none (null, the default): shown at once, then saved. Ignored until the settings load. */
+  setMidiClockOut(output: string | null): void
   /** Boot SC on launch or not — shown as main holds it once it answers. */
   setAutoBoot(on: boolean): Promise<void>
   /**
@@ -111,6 +120,7 @@ export function createInputActions(store: Store<InputState>, main: SettingsSourc
             typingVelocity: shown.typingVelocity,
             typingLayout: shown.typingLayout,
             midiInput: shown.midiInput,
+            midiClockOut: shown.midiClockOut,
             // The window's own block too: a star set while this was out must not be lost.
             ui: shown.ui,
           }
@@ -155,6 +165,15 @@ export function createInputActions(store: Store<InputState>, main: SettingsSourc
       main.setSettings({ midiInput }).catch((err: unknown) => {
         const reason = err instanceof Error ? err.message : String(err)
         console.error(`[usyn] could not save the MIDI input: ${reason}`)
+      })
+    },
+    setMidiClockOut(midiClockOut) {
+      const { settings } = store.getState()
+      if (!settings) return
+      show({ ...settings, midiClockOut })
+      main.setSettings({ midiClockOut }).catch((err: unknown) => {
+        const reason = err instanceof Error ? err.message : String(err)
+        console.error(`[usyn] could not save the MIDI clock output: ${reason}`)
       })
     },
     async setAutoBoot(autoBoot) {

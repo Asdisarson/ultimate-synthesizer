@@ -47,6 +47,24 @@ Where things are:
   rolling buffer in `engines/perform/record.ts`, the runtime in `perform/recorder.ts`
   (`rack.recorder`: `recordArmed`, `holdStep`, `keep`), fed from the rack's `#liveKeyOn`; the
   sequencer gives it `trackGrid` and `markHeard`.
+- MIDI clock out (#134, README, Playing; GLOSSARY): the pure pulse maths and planner in
+  `sc-core/src/engines/perform/clock-out.ts` (`ClockOutGrid`, `ClockOutPlanner`: Start on a whole
+  beat, 24 pulses a quarter, Stop after the last queued pulse), the grid from
+  `PerformanceClock.clockOutGridForPage` (main's `wallClockMs()` line moved onto the page's
+  `performance.now()` by the clock-offset handshake; `epoch` counts `anchor`s), sent as the
+  `clockOut` event (`mac` in the surface policy; never on the MCP broadcast). The renderer's thin
+  pump is `input/midi-clock-out.ts`; the output choice is `settings.json` `midiClockOut` (null =
+  off), picked in Settings (`SettingsPopover.tsx`, `lib/midi-clock-out-view.ts`). **Main owns the
+  grid, the renderer only writes the port**: never compute a pulse time in the renderer, never
+  `send` more than `CLOCK_OUT_HORIZON_MS` ahead (a queued message cannot be recalled: Chromium has no
+  `MIDIOutput.clear()`), only while the source is `internal`, real-time bytes only (F8, FA, FC; no
+  Continue, no Song Position, no SysEx). The choice is the hardware setup's: never a preset's,
+  never over WS or the MCP. Start and Stop are the renderer planner's, derived from the grid's
+  `running` and `epoch` (not separate transport events); a re-anchor is a new Start with no Stop;
+  pulses go out with SC off. **The pump's tick is a dedicated Worker** (`clock-out-tick.worker.ts`,
+  `new Worker(new URL(...))`, no blob URL): never a page timer (a hidden window's are throttled to
+  1 s), and never `backgroundThrottling: false`. `pagehide` sends a Stop. Clock in skips the input
+  named like the chosen output (`ignoreInput`).
 - Musical typing and Web MIDI: `packages/app/src/renderer/src/input/` (README, Playing). The key
   map and the three typing layouts are `qwerty.ts`, the listeners (Tab's pedal, the bend, mod
   and velocity keys, the pads, Hold) `use-musical-typing.ts`, the strip's mouse keys

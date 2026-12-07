@@ -1694,6 +1694,55 @@ describe('InstrumentHost clock (#55)', () => {
     await host.dispose()
   })
 
+  describe('MIDI clock out grid (#134)', () => {
+    function clockOutEvents(host: InstrumentHost) {
+      const events: Extract<IpcEvent, { kind: 'clockOut' }>['grid'][] = []
+      host.on('event', (event) => {
+        if (event.kind === 'clockOut') events.push(event.grid)
+      })
+      return events
+    }
+
+    it('sends the grid in the page time once the page has handshaken, and again on each change', async () => {
+      const time = handClock()
+      const host = new InstrumentHost({
+        createSession: hangingBoot().createSession,
+        clock: time.clock,
+      })
+      const grids = clockOutEvents(host)
+      // No handshake yet: main cannot put the grid on the page's clock, so nothing goes.
+      host.setClock({ bpm: 100 })
+      expect(grids).toEqual([])
+      // The page's clock reads 40 000 when main's reads 100 000.
+      host.clockHandshake({ timeOrigin: 1.7e12, now: 40_000 })
+      expect(grids.at(-1)).toMatchObject({ running: true, bpm: 100 })
+      expect(grids.at(-1)?.anchorMs).toBeLessThan(100_000)
+      const count = grids.length
+      host.setClock({ bpm: 90 })
+      expect(grids.length).toBe(count + 1)
+      expect(grids.at(-1)).toMatchObject({ bpm: 90, running: true })
+      host.setClock({ source: 'midi' })
+      expect(grids.at(-1)).toMatchObject({ running: false })
+      await host.dispose()
+    })
+
+    it('repeats the grid after every handshake (a reloaded page missed it), not on a change that is none', async () => {
+      const time = handClock()
+      const host = new InstrumentHost({
+        createSession: hangingBoot().createSession,
+        clock: time.clock,
+      })
+      const grids = clockOutEvents(host)
+      host.clockHandshake({ timeOrigin: 1.7e12, now: 40_000 })
+      const count = grids.length
+      host.setClock({ bpm: 120 })
+      expect(grids.length).toBe(count)
+      host.clockHandshake({ timeOrigin: 1.7e12, now: 40_000 })
+      expect(grids.length).toBe(count + 1)
+      await host.dispose()
+    })
+  })
+
   it('stops the clock on dispose: no more beat events, no timer left', async () => {
     const time = handClock()
     const host = new InstrumentHost({

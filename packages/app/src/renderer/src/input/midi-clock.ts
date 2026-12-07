@@ -67,6 +67,12 @@ export interface MidiClockOptions {
   readonly now?: () => number
   readonly timeOrigin?: number
   readonly timers?: MidiClockTimers
+  /**
+   * Inputs never to follow (#134): the one MIDI clock out sends to. An input that hears our own
+   * clock would follow it back. `ignoreChanged` subscribes to what the answer depends on.
+   */
+  readonly ignoreInput?: (port: MidiPortLike) => boolean
+  readonly ignoreChanged?: (listener: () => void) => () => void
 }
 
 export interface MidiClock {
@@ -197,6 +203,7 @@ export function attachMidiClock(opts: MidiClockOptions): MidiClock {
     if (current.listening && selected !== undefined) {
       for (const port of opts.access.inputs.values()) {
         if (port.type === 'output' || port.state !== 'connected') continue
+        if (opts.ignoreInput?.(port)) continue
         if (selected === null || selected === port.id) wanted.set(port.id, port)
       }
     }
@@ -280,6 +287,9 @@ export function attachMidiClock(opts: MidiClockOptions): MidiClock {
 
   const unsubscribeSource = opts.source.subscribe(update)
   const unsubscribeSelection = opts.selection.subscribe(update)
+  const unsubscribeIgnore = opts.ignoreChanged?.(() => {
+    if (spell) reconcile(spell)
+  })
   opts.access.addEventListener('statechange', onStateChange)
   update()
 
@@ -290,6 +300,7 @@ export function attachMidiClock(opts: MidiClockOptions): MidiClock {
       detached = true
       unsubscribeSource()
       unsubscribeSelection()
+      unsubscribeIgnore?.()
       opts.access.removeEventListener('statechange', onStateChange)
     },
   }

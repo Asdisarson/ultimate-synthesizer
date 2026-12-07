@@ -238,3 +238,49 @@ describe('connectWebMidi: MIDI clock in (#55)', () => {
     expect(ctx.midi.listeners.size).toBe(0)
   })
 })
+
+describe('connectWebMidi: MIDI clock out on pagehide (#134)', () => {
+  it('sends a Stop to the output when the page goes, if a run is sounding', async () => {
+    const midi = fakeAccess()
+    const sentBytes: number[] = []
+    const output = {
+      id: 'o1',
+      name: 'Bus',
+      type: 'output',
+      state: 'connected',
+      send: (data: readonly number[]) => {
+        sentBytes.push(data[0] ?? -1)
+      },
+    }
+    const access: MidiAccessLike = { ...midi.access, outputs: { values: () => [output].values() } }
+    const target = new EventTarget()
+    const detach = connectWebMidi({
+      request: async () => access,
+      target,
+      isHidden: () => false,
+      selection: { get: () => null, subscribe: () => () => {} },
+      send: () => {},
+      clockOut: {
+        selection: { get: () => 'o1', subscribe: () => () => {} },
+        source: { get: () => 'internal' as const, subscribe: () => () => {} },
+        // Beat 0 falls just ahead: a Start is due within the horizon.
+        grid: {
+          get: () => ({
+            running: true,
+            bpm: 120,
+            anchorMs: performance.now() + 20,
+            anchorBeat: 0,
+            epoch: 0,
+          }),
+          subscribe: () => () => {},
+        },
+        handshake: async () => {},
+      },
+    })
+    await settle()
+    expect(sentBytes[0]).toBe(0xfa)
+    target.dispatchEvent(new Event('pagehide'))
+    expect(sentBytes.at(-1)).toBe(0xfc)
+    detach()
+  })
+})

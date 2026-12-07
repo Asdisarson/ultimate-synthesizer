@@ -276,6 +276,8 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   #reportedEngine: EngineId
   /** The tempo source the arp will step on (#55): outlives sessions, like the rack. */
   readonly #clock: PerformanceClock
+  /** The grid last sent as a `clockOut` event (#134), to skip a repeat. */
+  #lastClockOut: string | null = null
   /** What the last `perform`, `mix` and `mod` events reported (JSON): each is sent on a change only. */
   readonly #reported = { perform: '', mix: '', mod: '' }
   /**
@@ -352,6 +354,23 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     const emitClock = (clock: ClockState) => this.emit('event', { kind: 'clock', clock })
     this.#clock.onBeat(emitClock)
     this.#clock.onChange(emitClock)
+    // #134: the grid MIDI clock out pulses on, whenever it changed (not at each beat).
+    this.#clock.onChange(() => this.#emitClockOutGrid(false))
+  }
+
+  /**
+   * The internal clock's grid on the page's time base, for the window's MIDI clock
+   * out (#134): sent once the page has handshaken, and on a change of it. `force`
+   * sends it whatever was last sent (a page that handshakes may be a reloaded one).
+   */
+  #emitClockOutGrid(force: boolean): void {
+    if (this.#disposed) return
+    const grid = this.#clock.clockOutGridForPage()
+    if (!grid) return
+    const key = JSON.stringify(grid)
+    if (!force && key === this.#lastClockOut) return
+    this.#lastClockOut = key
+    this.emit('event', { kind: 'clockOut', grid })
   }
 
   /** The clock, for the stages that step on it (the arp, #56). */
@@ -470,6 +489,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   /** The window's page clock, for MIDI clock in (validated by the caller: clockHandshakeSchema). */
   clockHandshake(page: ClockHandshake): void {
     this.#clock.handshake(page)
+    this.#emitClockOutGrid(true)
   }
 
   /** The window's MIDI clock follower state (validated by the caller: clockFollowSchema). */

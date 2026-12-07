@@ -21,10 +21,12 @@ import {
   BEATS_PER_BAR,
   type ClockFollowUpdate,
   type ClockHandshake,
+  type ClockOutGrid,
   type ClockSettings,
   type ClockSettingsPatch,
   type ClockSource,
   type ClockState,
+  clockOutGridToPageTime,
   DEFAULT_CLOCK_SETTINGS,
   type Division,
   normalizeBpm,
@@ -119,6 +121,8 @@ export class PerformanceClock implements Clock {
   /** Renderer `performance.now()` → main's time base, from the page's handshake; null without one. */
   #pageOffset: number | null = null
   #pageOrigin: number | null = null
+  /** Restarts of beat 0 on the internal grid (`anchor`): MIDI clock out sends a new Start for each (#134). */
+  #epoch = 0
   #beatTimer: unknown = null
   /** The beat event last emitted, and when its beat fell: a timer that fires early must not emit it twice. */
   #lastBeat: { readonly beat: number; readonly atMs: number } | null = null
@@ -252,7 +256,32 @@ export class PerformanceClock implements Clock {
     if (this.#sync !== 'internal') return
     this.#change(() => {
       this.#line = { anchorMs: timeMs, anchorBeat: 0, bpm: this.#line.bpm }
+      this.#epoch += 1
     }, true)
+  }
+
+  /**
+   * The grid MIDI clock out pulses on (#134), on main's time base: the tempo
+   * line while the source is internal and running, else `running: false`.
+   */
+  clockOutGrid(): ClockOutGrid {
+    return {
+      running: this.#settings.source === 'internal' && this.#running,
+      bpm: this.#line.bpm,
+      anchorMs: this.#line.anchorMs,
+      anchorBeat: this.#line.anchorBeat,
+      epoch: this.#epoch,
+    }
+  }
+
+  /**
+   * The same grid on the page's `performance.now()` base (what Web MIDI's send
+   * stamps take), through the handshake's offset; null until the page has handshaken.
+   */
+  clockOutGridForPage(): ClockOutGrid | null {
+    return this.#pageOffset === null
+      ? null
+      : clockOutGridToPageTime(this.clockOutGrid(), this.#pageOffset)
   }
 
   /**
