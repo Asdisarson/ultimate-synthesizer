@@ -80,6 +80,22 @@ export interface Track {
 
 export interface Pattern {
   readonly tracks: Readonly<Record<EngineId, Track>>
+  /**
+   * How many bars the pattern lasts, 1-64 (74.3): what a queued switch and the
+   * chain count in. It is the pattern's own and apart from its tracks' lengths,
+   * which loop on their own. Absent is one bar (`patternBars`).
+   */
+  readonly bars?: number
+}
+
+/** A pattern's length in bars (74.3), at least one, whole. */
+export const PATTERN_BARS_MIN = 1
+export const PATTERN_BARS_MAX = 64
+export const PATTERN_BARS_DEFAULT = 1
+
+/** `pattern`'s length in bars: one if it never said. */
+export function patternBars(pattern: Pattern): number {
+  return pattern.bars ?? PATTERN_BARS_DEFAULT
 }
 
 export const EMPTY_STEP: Step = { notes: [], probability: 1, nudge: 0 }
@@ -183,6 +199,7 @@ function engineTrackSchema(engine: EngineId) {
 
 /** A whole pattern: every engine's track, each checked, its locks against its engine. */
 export const patternSchema = z.object({
+  bars: z.int().min(PATTERN_BARS_MIN).max(PATTERN_BARS_MAX).optional(),
   tracks: z.object(
     // Sound: the keys are exactly ENGINE_IDS.
     Object.fromEntries(ENGINE_IDS.map((engine) => [engine, engineTrackSchema(engine)])) as Record<

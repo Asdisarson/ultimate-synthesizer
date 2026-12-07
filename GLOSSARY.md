@@ -172,7 +172,7 @@ The part of the instrument that plays patterns on the clock, one track per engin
 _Avoid_: Groovebox, arp, step sequencer
 
 **Pattern**:
-Seven tracks of steps that play together and loop. A bare "pattern" always means this.
+Seven tracks of steps that play together and loop, and last a number of bars. A bare "pattern" always means this.
 _Avoid_: Sequence, phrase, clip, arp pattern
 
 **Track**:
