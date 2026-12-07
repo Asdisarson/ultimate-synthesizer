@@ -416,7 +416,7 @@ A module of the Bench that makes motion instead of sound: Agitate (bounded rando
 _Avoid_: LFO, macro, envelope (as their names), modulator (alone, when the mix's is meant)
 
 **Connection**:
-One link from a Bench modulator to one param of a processor, with its depth (−200 % to 200 % of the param's range). Every connection moves on its own, even two from the same modulator, and the connections on one param add up.
+One link from a Bench modulator to one param of a processor or of another Bench modulator, with its depth (−200 % to 200 % of the param's range). Every connection moves on its own, even two from the same modulator, and the connections on one param add up. A connection onto a modulator's param moves each of that modulator's own connections on its own; a loop between modulators is refused.
 _Avoid_: Assignment (the mix's), wire, cable, route
 
 **Snapshot**:

@@ -17,7 +17,7 @@ const CATALOG = Object.values(BENCH_MODULES)
 const COMMANDS =
   'add { type, at?, params? } (answers the new id) · remove { id } · move { id, index } · ' +
   'set { id, params } · bypass { id, on } · level { level 0..2 } · ' +
-  'connect { from: modulator id, to: { module, param }, depth? -2..2 of the param’s range } (answers the connection id) · ' +
+  'connect { from: modulator id, to: { module, param }, depth? -2..2 of the param’s range } (answers the connection id; module is a processor, or another modulator whose own connections are then each moved on their own; a loop is refused) · ' +
   'disconnect { id } · depth { id, depth } · trigger { id } (a peak) · ' +
   'store { id, slot 0..7 } · recall { id, slot, morph? seconds } · randomize { id, amount? 0..1, morph? } · lock { id, param, on } · ' +
   'sample { id, path | null } (a player’s file, absolute; null = SuperCollider’s bundled sample) · load { patch } · ' +

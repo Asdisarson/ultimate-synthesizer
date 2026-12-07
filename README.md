@@ -725,7 +725,9 @@ and deleted by name (Where state lives, `bench/`).
   inserts, EQ, compressor and limiter apply to it.
 - **A connection** links a modulator to one param with a depth of −200 % to 200 % of the
   param's range. Every connection moves on its own, even two from the same modulator, and
-  the connections on one param add up; the param is clipped to its range.
+  the connections on one param add up; the param is clipped to its range. The param may be
+  another modulator's (a Lever on an Agitate's amount): each of that modulator's own
+  connections is then moved on its own, and a loop between modulators is refused.
 - **Snapshots.** Each processor has eight. A recall puts one back at once or over a morph
   time; a roll throws new values (never a level); a locked param is left alone by both.
 - **A patch** is everything above as one JSON value (`Bench.patch()`, `Bench.load()`), read
