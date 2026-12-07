@@ -308,6 +308,7 @@ try {
   await headlessArp()
   await mixWithSc()
   await benchWithSc()
+  await benchInputWithSc()
 
   const log = await call('sc_post_log', { lines: 50 })
   check(
@@ -616,6 +617,33 @@ async function benchWithScOff() {
       status.sessionState === 'off',
     `ids ${JSON.stringify(built.ids)}, refused ${JSON.stringify(refused).slice(0, 120)}, session ${status.sessionState}`,
   )
+}
+
+/** An engine sent into the Bench (#237): heard through the empty chain, and nowhere else at 1. */
+async function benchInputWithSc() {
+  await call('synth_select_engine', { engine: 'subtractive' })
+  await call('synth_presets', { action: 'init' })
+  try {
+    const dry = await playActive('A3')
+    const set = await call('synth_mix', { action: 'set', strips: { subtractive: { toBench: 1 } } })
+    const through = await playActive('A3')
+    await call('bench_edit', { commands: [{ op: 'level', level: 0 }] })
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    const muted = await playActive('A3')
+    const dryRms = dry.recording?.analysis?.rmsDb
+    const throughRms = through.recording?.analysis?.rmsDb
+    const mutedRms = muted.recording?.analysis?.rmsDb
+    check(
+      'synth_mix toBench 1 → the engine is heard through the empty Bench at the same level (±3 dB), and the Bench level at 0 takes it 40+ dB down',
+      set.strips?.subtractive?.toBench === 1 &&
+        Math.abs(throughRms - dryRms) <= 3 &&
+        (muted.recording?.analysis?.silent === true || dryRms - mutedRms >= 40),
+      `${set.error ?? ''}dry ${fixed(dryRms)} dB, through ${fixed(throughRms)} dB, Bench at 0: ${fixed(mutedRms)} dB`,
+    )
+  } finally {
+    await call('bench_edit', { commands: [{ op: 'level', level: 1 }] }).catch(() => {})
+    await call('synth_mix', { action: 'set', strips: { subtractive: { toBench: 0 } } })
+  }
 }
 
 /** The Bench with SC up: the patch built with SC off sounds, and its level silences it. */

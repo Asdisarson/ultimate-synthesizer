@@ -20,6 +20,7 @@ describe('channel strip state (#88)', () => {
       sendReverb: 0,
       sendDelay: 0,
       sendDrive: 0,
+      toBench: 0,
     })
     const strips = defaultStrips()
     expect(Object.keys(strips)).toEqual([...ENGINE_IDS])
@@ -62,6 +63,7 @@ describe('strip controls: what each strip node is sent (#88)', () => {
       sendReverb: 0,
       sendDelay: 0.3,
       sendDrive: 0,
+      toBench: 0,
     })
     expect(controls.subtractive).toEqual({
       levelDb: 0,
@@ -70,6 +72,7 @@ describe('strip controls: what each strip node is sent (#88)', () => {
       sendReverb: 0,
       sendDelay: 0,
       sendDrive: 0,
+      toBench: 0,
     })
   })
 

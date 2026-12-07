@@ -2506,7 +2506,15 @@ describe('EngineRack: channel strips (#88)', () => {
       {
         op: '/n_set',
         nodeId: stripNodeId('fm'),
-        params: { levelDb: -6, pan: -1, on: 1, sendReverb: 0, sendDelay: 0, sendDrive: 0 },
+        params: {
+          levelDb: -6,
+          pan: -1,
+          on: 1,
+          sendReverb: 0,
+          sendDelay: 0,
+          sendDrive: 0,
+          toBench: 0,
+        },
       },
     ])
     expect(rack.strips().fm).toEqual({ ...DEFAULT_STRIP, levelDb: -6, pan: -1 })
@@ -2907,7 +2915,7 @@ describe('EngineRack: modulation (#92)', () => {
       {
         op: '/n_set',
         nodeId: stripNodeId('fm'),
-        params: { levelDb: -3, on: 1, sendReverb: 0, sendDelay: 0, sendDrive: 0 },
+        params: { levelDb: -3, on: 1, sendReverb: 0, sendDelay: 0, sendDrive: 0, toBench: 0 },
       },
     ])
     expect(port.modSent).toContainEqual({ op: '/n_set', nodeId: assignNode, params: { base: 0.5 } })

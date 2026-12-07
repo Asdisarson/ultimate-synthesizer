@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { decodeWav } from '../audio/wav.js'
+import { EngineRack } from '../engines/rack.js'
 import { BENCH_GROUP } from '../server/layout.js'
 import { ScSession } from '../session.js'
 import { Bench } from './bench.js'
@@ -273,6 +274,41 @@ describe('the Bench on real SuperCollider', () => {
     bench.disconnect(onto)
     await wait(300)
     expect(spread(envelope(await record(2), 300))).toBeLessThan(0.05)
+  })
+
+  it('an engine sent into the Bench is heard through its chain, and only there at 1 (#237)', async () => {
+    const rack = new EngineRack()
+    rack.setParams({ envAmt: 0, attack: 0.005, sustain: 1, release: 0.05, level: 0, cutoff: 2000 })
+    rack.attach(session)
+    try {
+      rack.noteOn(57, 40, 'bench-test')
+      await wait(300)
+      const dry = await record(0.6)
+      expect(dry.silent).toBe(false)
+      // All of it onto the Bench's bus: with an empty chain it comes out as it went in.
+      rack.setStrip('subtractive', { toBench: 1 })
+      await wait(300)
+      const through = await record(0.6)
+      expect(Math.abs(through.rmsDb - dry.rmsDb)).toBeLessThan(3)
+      // A processor on the Bench changes it: an octave up moves the weight off 220 Hz.
+      bench.add('pitch', { params: { shift: 12, scatter: 0, detune: 0, feedback: 0, mix: 1 } })
+      await wait(400)
+      const shifted = await record(0.6)
+      const share = (take: Take) => mean(envelope(take, 220)) / mean(envelope(take, 440))
+      expect(share(shifted)).toBeLessThan(share(through) / 3)
+      // Nothing of it is left in the mix: the Bench's level at 0 is silence.
+      bench.setLevel(0)
+      await wait(300)
+      expect((await record(0.5)).rmsDb).toBeLessThan(-60)
+      // Back at 0 the engine is in the mix again, whatever the Bench does.
+      rack.setStrip('subtractive', { toBench: 0 })
+      await wait(300)
+      expect(Math.abs((await record(0.6)).rmsDb - dry.rmsDb)).toBeLessThan(3)
+    } finally {
+      rack.allNotesOff()
+      rack.dispose()
+      bench.setLevel(1)
+    }
   })
 
   it('a lever moves every param it holds, and a Peak fires when triggered', async () => {

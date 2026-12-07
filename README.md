@@ -691,6 +691,11 @@ and deleted by name (Where state lives, `bench/`).
 - **The chain is serial.** Each processor hears every one before it; order is changed with
   `move`. The Bench's output joins the mix after the channel strips, so the master's
   inserts, EQ, compressor and limiter apply to it.
+- **An engine can play into the chain** (#237). Each channel strip has a Bench amount,
+  `toBench` (0 to 1, set with `synth_mix`): that share of the engine, after its fader and
+  pan, goes into the Bench before its first processor, and the rest stays in the mix. At 1
+  the engine is heard only through the Bench. It is the mix's, like level and pan, never a
+  preset's. The engine's sends and meter still read the whole signal.
 - **A connection** links a modulator to one param with a depth of −200 % to 200 % of the
   param's range. Every connection moves on its own, even two from the same modulator, and
   the connections on one param add up; the param is clipped to its range. The param may be
