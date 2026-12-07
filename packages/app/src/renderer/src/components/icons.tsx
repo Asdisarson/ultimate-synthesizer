@@ -152,6 +152,18 @@ export function ScopeIcon() {
   )
 }
 
+/** Three boxes in a row, joined: the Bench's chain. */
+export function BenchIcon() {
+  return (
+    <Icon size={18}>
+      <rect x="2" y="7" width="4" height="6" rx="1" />
+      <rect x="8" y="7" width="4" height="6" rx="1" />
+      <rect x="14" y="7" width="4" height="6" rx="1" />
+      <path d="M6 10 H8 M12 10 H14" />
+    </Icon>
+  )
+}
+
 /** Two sheets: copy. A sheet on a board: paste. */
 export function CopyIcon() {
   return (

@@ -109,6 +109,17 @@ vi.mock('@usyn/sc-core', async (importOriginal) => {
       create: vi.fn(async () => fake),
     },
     EngineRack: FakeRack,
+    // The rack brings a Bench with it (#237); these sessions are no ports for a real one.
+    Bench: class {
+      attach() {}
+      detach() {}
+      on() {}
+      off() {}
+      load() {}
+      patch() {
+        return {}
+      }
+    },
     EngineStore: {
       ...actual.EngineStore,
       open: vi.fn(async (dir: string) => {

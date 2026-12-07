@@ -6,8 +6,10 @@ export {
   type BenchPort,
 } from './bench.js'
 export {
+  BENCH_PATCH_NAME,
   type BenchCommand,
   type BenchCommandInput,
+  type BenchPatchStore,
   type BenchResult,
   benchCommandSchema,
   runBenchCommand,
@@ -47,4 +49,5 @@ export {
   MAX_PROCESSORS,
   normalizePatch,
 } from './patch.js'
+export { BenchPatchFiles, type BenchPatchFilesOptions, benchDirUnder } from './patch-files.js'
 export { randomized, recalled, SNAPSHOT_SLOTS } from './snapshots.js'

@@ -216,6 +216,7 @@ import {
   teardownInstance,
 } from './app-instance.mjs'
 import { driveAudioOutput } from './app-smoke-audio.mjs'
+import { driveBenchOff } from './app-smoke-bench.mjs'
 import { driveEnvelope } from './app-smoke-envelope.mjs'
 import { driveKnob } from './app-smoke-knob.mjs'
 import { driveMcpLive, driveMcpOff } from './app-smoke-mcp.mjs'
@@ -812,6 +813,12 @@ async function drive(instance) {
   // The live display slot (#38), SC off: hidden at 1280×800, shown idle at 1600×1000 (app-smoke-scope.mjs).
   phase = 'drive: display slot'
   for (const { label, ok, detail } of await driveScopeOff(app)) {
+    driveCheck(label, ok, detail)
+  }
+
+  // The Bench view (#236), SC off: the chain, a connection, a snapshot, the patch files (app-smoke-bench.mjs).
+  phase = 'drive: bench view'
+  for (const { label, ok, detail } of await driveBenchOff(app)) {
     driveCheck(label, ok, detail)
   }
 

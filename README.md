@@ -756,20 +756,28 @@ A second instrument beside the engines: a chain of processors on a bus of its ow
 modulators connected to their params. It is an original instrument with the kind of
 mechanics INA GRM's Atelier has (a serial chain, modulation that moves each destination on
 its own, snapshots that morph), built from SuperCollider's core UGens. It is played through
-the `bench_*` MCP tools (below, MCP), in the app and headless; its window and its patch files
-are the next tickets on map #231, so for now a patch lives until the app or the MCP server
-quits.
+the `bench_*` MCP tools (below, MCP), in the app and headless; its window is the next ticket on map
+#231. The patch is kept as it stands from one session to the next, and can be saved, opened
+and deleted by name (Where state lives, `bench/`).
 
 | Processor | id | What it does | Params |
 |---|---|---|---|
 | Generator | `gen` | up to eight oscillators and noise, added to what comes in | `freq`, `ratio`, `count`, `shape`, `noise`, `spread`, `level` |
-| Player | `play` | loops a stretch of a sound file at any speed, either way | `rate`, `start`, `length`, `level` |
+| Player | `play` | plays a stretch of a sound file or of a recording at any speed, either way, with up to four playheads, looped or once on a trigger | `rate`, `start`, `length`, `heads`, `ratio`, `spacing`, `loop`, `level` |
 | Bands | `band` | four bands that pass or reject, spaced by a ratio | `freq`, `spacing`, `width`, `reject`, `gain` |
 | Pitch | `pitch` | a granular pitch shift that can feed itself | `shift`, `scatter`, `detune`, `feedback`, `mix` |
 | Time | `time` | four delay taps spaced by a ratio, feedback, damping | `time`, `spacing`, `feedback`, `damp`, `mix` |
 | Gain | `gain` | a level tied to distance: farther is quieter, duller, later, more reverberant | `level`, `distance` |
 | Levels | `viz` | passes the sound on and reports its peak and RMS there | none |
 | Comb | `comb` | four tuned comb resonators | `pitch`, `ratio`, `decay`, `damp`, `mix` |
+
+The Player can be fed: `record { id, seconds, source }` records what reaches it on the Bench's
+bus (`bench`, the default) or one engine's bus into a buffer of its own, one channel, 0.1 to 30
+seconds, and the player plays that from then on. A recording lasts as long as SuperCollider
+runs (it survives Panic); after a restart the player is back on its sound file. Each playhead
+after the first runs `ratio` times the speed of the one before, from a point `spacing` of the
+sound further in. With `loop` at 0 the player is silent until `trigger { id }`, plays its stretch
+once and stops.
 
 | Modulator | id | What it does | Params |
 |---|---|---|---|
@@ -780,13 +788,30 @@ quits.
 - **The chain is serial.** Each processor hears every one before it; order is changed with
   `move`. The Bench's output joins the mix after the channel strips, so the master's
   inserts, EQ, compressor and limiter apply to it.
+- **An engine can play into the chain** (#237). Each channel strip has a Bench amount,
+  `toBench` (0 to 1, set with `synth_mix`): that share of the engine, after its fader and
+  pan, goes into the Bench before its first processor, and the rest stays in the mix. At 1
+  the engine is heard only through the Bench. It is the mix's, like level and pan, never a
+  preset's. The engine's sends and meter still read the whole signal.
+- **In the window** (#236) the Bench item on the rail swaps the Bench view in for the engine
+  panel. The chain is a row of chips: click one to see its knobs, add one from the list, move
+  it earlier or later, bypass or remove it. Under the knobs are the eight snapshots (Store,
+  then a slot; a click on a filled slot recalls it over the Morph time), Roll and Nudge, and a
+  small lock under each knob that the roll leaves be. The modulators sit in a column beside it.
+  To connect one, press its Connect and click the knob it should move (Esc stops); each
+  connection is a line under its modulator with its depth and a × that takes it off, and a
+  knob that is moved carries a count. The patch row names the patch, opens a saved one, saves
+  under a typed name and empties the Bench. The Inputs row has each engine's Bench amount.
 - **A connection** links a modulator to one param with a depth of −200 % to 200 % of the
   param's range. Every connection moves on its own, even two from the same modulator, and
-  the connections on one param add up; the param is clipped to its range.
+  the connections on one param add up; the param is clipped to its range. The param may be
+  another modulator's (a Lever on an Agitate's amount): each of that modulator's own
+  connections is then moved on its own, and a loop between modulators is refused.
 - **Snapshots.** Each processor has eight. A recall puts one back at once or over a morph
   time; a roll throws new values (never a level); a locked param is left alone by both.
 - **A patch** is everything above as one JSON value (`Bench.patch()`, `Bench.load()`), read
-  tolerantly. Patch files on disk are a ticket on the map.
+  tolerantly, and a file on disk (`BenchPatchFiles`): the working patch follows every change,
+  and a saved patch has a name, never a path.
 
 ```ts
 const bench = new Bench()
@@ -863,6 +888,7 @@ ephemeral control port (`packages/app/src/main/app-paths.ts`, `packages/mcp/src/
 | `presets.json` | user presets, each with its performance block, its effects block and, on the sampler, its slices. Loading a preset restores its processing and never moves the mix; an effect change marks it dirty, and so does a moved slice. The named pattern sets (`patternSets`, #131) sit beside them: a saved copy of the whole bank, global, not an engine's. Factory presets live in the catalog, never on disk (some carry an effects block: Warm Pad, Bell, Morph Pad, Shimmer Choir, Nylon Pluck, the Vowel's and the Organ's three, Tight Kit, Tine Piano, Glass Bells) |
 | `settings.json` | app only: `autoBoot`, `midiInput`, `qwertyOctave`, `typingVelocity` (a rung of the typing ladder, default 100, #163), `typingLayout` (`piano`, `wicki` or `fourths`, #166), `audioOutput`, `rollLocks` (the groups each engine's rolls leave alone, #142), `ui` (the window's own block, read tolerantly: `railNarrow`, `scale`, `density`, `engineView` (`knobs`, `sliders` or `performance`), `seenTour`, `favourites`, `recents`, `tags`; `packages/app/src/shared/ui-prefs.ts`) (`packages/app/src/main/settings-store.ts`) |
 | `surfaces.json` | app only, mode 0600: the remembered iPads of the control surface (#98), each with its USB serial, the SHA-256 of its browser's cookie, and whether it is **Always** (`packages/app/src/main/surface/surface-devices.ts`) |
+| `bench/` | the Bench's patch (#234): `current.json` is the working patch and the name it was last opened or saved under, written a moment after every change and restored at the next start; `patches/<name>.json` is one saved patch each. Shared by the app and headless MCP. A damaged patch loads what it can (`packages/sc-core/src/bench/patch-files.ts`) |
 | `run/` | the app's run dir: `control.json` (the lockfile, with the WS port and token), `session.lock`, `pids.json`, `bootstrap.scd`, `eval.scd`, `sclang_conf.yaml`, `sclang-home/` |
 | `run-mcp-<pid>/` | each headless MCP server's own run dir (#40). At startup an MCP server deletes the run dirs of MCP servers that are gone, after stopping the SC each one left running (`packages/mcp/src/run-dirs.ts`) |
 | `audio/` | scsynth's only file dir (`-P`): `recordings/` and `samples/` |
@@ -945,8 +971,8 @@ returns the analysis (peak/RMS dB, pitch, spectral summary). Claude hears what i
 | `synth_clock` | `get` the clock (bpm, source, locked, running, sync), `set` the tempo (20–300) and source, `tap` | never |
 | `synth_mix` | `get` the mix, or `set` part of it: each strip (level, pan, mute, solo, its three sends), each insert slot (type, bypass, params, or clear) and its order (`moves`) for an engine or for `reverb`, `delay`, `drive` or `master`, the reverb (with `duck`), delay (with `freeze` and the held `brake`) and drive (`driveDb`, `levelDb`) returns, the master section (with `width`), and `delta` (delta listen on one insert, or `null`; needs SC running); one bad field changes nothing | never |
 | `synth_mod` | `get` the modulation, or `set` part of it: LFOs and macro knobs by index, the follower, assignments to add (one per target) and to remove (by id or target); one bad field changes nothing | never |
-| `bench_state` | the Bench's patch: processors in chain order, modulators, connections, level | never |
-| `bench_edit` | 1–64 Bench commands in order (`add`, `remove`, `move`, `set`, `bypass`, `level`, `connect`, `disconnect`, `depth`, `trigger`, `store`, `recall`, `randomize`, `lock`, `sample`, `load`); every shape is checked first, and a command the Bench refuses stops the run there | never |
+| `bench_state` | the Bench's patch: processors in chain order, modulators, connections, level; the name it was last opened or saved under and the saved patches' names | never |
+| `bench_edit` | 1–64 Bench commands in order (`add`, `remove`, `move`, `set`, `bypass`, `level`, `connect`, `disconnect`, `depth`, `trigger`, `store`, `recall`, `randomize`, `lock`, `sample`, `load`, and the patch files' `save`, `open`, `deletePatch` by name); every shape is checked first, and a command the Bench refuses stops the run there | never |
 | `bench_levels` | the peak and RMS a `viz` processor hears at its place in the chain (SC must be running) | never |
 | `bench_capture` | record the master for N seconds while the Bench plays; the analysis and the patch that played | boots |
 | `synth_note` | `on` / `off` live notes of the source `mcp` (names or numbers, up to 16), `release` every one the MCP holds | `on` does |
