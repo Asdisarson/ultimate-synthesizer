@@ -3513,6 +3513,125 @@ describe('EngineRack: the sequencer (#127)', () => {
     })
   })
 
+  describe('param locks (#128)', () => {
+    const CUTOFF = { kind: 'param', engine: 'subtractive', param: 'cutoff' } as const
+    const source = trackSource('subtractive')
+    const one = (key: number, note: number) => [{ key, note, velocity: 100 }]
+
+    it('a step’s voices start with its locks in their own /s_new; the next step and a held live note keep the knob', () => {
+      const { rack, port } = playing()
+      rack.setParams({ cutoff: 4000 })
+      rack.noteOn(48, 100, 'kbd')
+      // The knob's own group set, before any step.
+      const knobSets = port.sets().length
+      rack.scheduleStepOn('subtractive', [...one(1, 60), ...one(2, 64)], source, T, [
+        { param: 'cutoff', value: 300 },
+        { param: 'res', value: 0.8 },
+      ])
+      rack.scheduleStepOn('subtractive', one(3, 67), source, T + STEP)
+      expect(port.spawns()[0]?.params).toMatchObject({ cutoff: 4000 })
+      const locked = spawnsIn(port.bundles[0])
+      expect(locked.map((m) => argOf(m, 'cutoff'))).toEqual([300, 300])
+      expect(locked.map((m) => argOf(m, 'res'))).toEqual([0.8, 0.8])
+      expect(spawnsIn(port.bundles[1]).map((m) => argOf(m, 'cutoff'))).toEqual([4000])
+      // Nothing but the voices' own /s_news: no set on the group, none on the held note.
+      expect(port.bundles.flatMap((b) => b.messages).map((m) => m.address)).toEqual([
+        '/s_new',
+        '/s_new',
+        '/s_new',
+      ])
+      expect(port.sets()).toHaveLength(knobSets)
+      expect(rack.snapshot().params.subtractive).toMatchObject({ cutoff: 4000 })
+    })
+
+    it('rounds a whole-step param as a knob would', () => {
+      const { rack, port } = playing()
+      // Sync is a switch: 0.6 is 1, as setParams would store it.
+      rack.scheduleStepOn('subtractive', one(1, 60), source, T, [{ param: 'sync', value: 0.6 }])
+      expect(argOf(spawnsIn(port.bundles[0])[0], 'sync')).toBe(1)
+    })
+
+    it('a lock on a mapped param wins for its own voices only: their /n_map is left out, the assignment is untouched', () => {
+      const { rack, port } = playing()
+      rack.assign({ source: { kind: 'lfo', index: 0 }, target: CUTOFF, depth: 0.5 })
+      const modulation = rack.modulation()
+      rack.scheduleStepOn('subtractive', one(1, 60), source, T, [{ param: 'cutoff', value: 300 }])
+      rack.scheduleStepOn('subtractive', one(2, 62), source, T + STEP)
+      expect(port.bundles[0]?.messages.map((m) => m.address)).toEqual(['/s_new'])
+      expect(argOf(port.bundles[0]?.messages[0], 'cutoff')).toBe(300)
+      // The next step's voice reads the assignment's bus as ever.
+      expect(port.bundles[1]?.messages.map((m) => m.address)).toEqual(['/s_new', '/n_map'])
+      expect(port.bundles[1]?.messages[1]?.args.slice(0, 2)).toEqual([1001, 'cutoff'])
+      expect(rack.modulation()).toEqual(modulation)
+      expect(port.sets()).toEqual([])
+    })
+
+    it('a lock on one mapped param leaves the voice’s other maps in place', () => {
+      const { rack, port } = playing()
+      rack.assign({ source: { kind: 'lfo', index: 0 }, target: CUTOFF, depth: 0.5 })
+      rack.assign({
+        source: { kind: 'lfo', index: 1 },
+        target: { kind: 'param', engine: 'subtractive', param: 'res' },
+        depth: 0.5,
+      })
+      rack.scheduleStepOn('subtractive', one(1, 60), source, T, [{ param: 'cutoff', value: 300 }])
+      const maps = (port.bundles[0]?.messages ?? []).filter((m) => m.address === '/n_map')
+      expect(maps.map((m) => m.args[1])).toEqual(['res'])
+    })
+
+    it('in legato a step that retunes the sounding voice starts none, so its locks reach nothing', () => {
+      const { rack, port } = playing()
+      rack.setVoiceModeSettings({ voiceMode: 'legato' }, 'subtractive')
+      rack.scheduleStepOn('subtractive', one(1, 60), source, T)
+      rack.scheduleStepOn('subtractive', one(2, 62), source, T + STEP, [
+        { param: 'cutoff', value: 300 },
+      ])
+      const second = port.bundles[1]?.messages ?? []
+      expect(second.map((m) => m.address)).toEqual(['/n_set'])
+      expect(second[0]?.args).not.toContain('cutoff')
+    })
+
+    it('checks the locks before anything moves', () => {
+      const { rack, port } = playing()
+      for (const locks of [
+        [{ param: 'cutoff', value: 99_999 }],
+        [{ param: 'index', value: 1 }],
+        [{ param: 'freq', value: 440 }],
+        [{ param: 'unison', value: 3 }],
+        [
+          { param: 'cutoff', value: 300 },
+          { param: 'cutoff', value: 400 },
+        ],
+      ]) {
+        expect(() => rack.scheduleStepOn('subtractive', one(1, 60), source, T, locks)).toThrow()
+      }
+      expect(port.bundles).toEqual([])
+      expect(rack.snapshot().voices).toEqual([])
+    })
+
+    it('the transport plays a step’s locks on that step’s voices only', () => {
+      const { rack, port, time } = seqRack()
+      rack.setParams({ cutoff: 4000 })
+      rack.sequencer.setPattern(
+        pattern({
+          subtractive: track([
+            { ...chordStep(60), locks: [{ param: 'cutoff', value: 300 }] },
+            chordStep(62),
+          ]),
+        }),
+      )
+      rack.sequencer.play()
+      time.advanceTo(START + LEAD + STEP)
+      const cutoffs = port.bundles
+        .flatMap((b) => spawnsIn(b))
+        .map((m) => [noteOf(m), argOf(m, 'cutoff')])
+      expect(cutoffs).toEqual([
+        [60, 300],
+        [62, 4000],
+      ])
+    })
+  })
+
   describe('the transport', () => {
     it('plays a pattern’s tracks on their own engines, as their own sources, a bundle per step', () => {
       const { rack, port, time } = seqRack()
