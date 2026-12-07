@@ -157,6 +157,15 @@ const SIGNATURES = {
  */
 const PRESET_FLOOR = { minPeakDb: -42, minRmsDb: -62, maxSilent: 0.95 }
 
+const KICK = { note: 36, velocity: 110, gate: 0.5 }
+/** One kick on each beat of a default 16-step 1/16 track: four on the floor. */
+const FOUR_ON_THE_FLOOR = [0, 4, 8, 12].map((index) => ({
+  op: 'step',
+  engine: 'drum',
+  index,
+  notes: [KICK],
+}))
+
 function check(label, condition, detail) {
   const mark = condition ? 'ok ' : 'FAIL'
   console.log(`[smoke] ${mark} ${label}${detail ? ` — ${detail}` : ''}`)
@@ -597,15 +606,6 @@ async function headlessArp() {
     await call('synth_presets', { action: 'init' })
   }
 }
-
-const KICK = { note: 36, velocity: 110, gate: 0.5 }
-/** One kick on each beat of a default 16-step 1/16 track: four on the floor. */
-const FOUR_ON_THE_FLOOR = [0, 4, 8, 12].map((index) => ({
-  op: 'step',
-  engine: 'drum',
-  index,
-  notes: [KICK],
-}))
 
 /**
  * synth_seq with SC off (#136): the state reads, the steps and the mutes write
