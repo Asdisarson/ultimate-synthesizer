@@ -31,8 +31,8 @@
  * A step's param locks (#128) go with its notes, checked against the track's
  * engine with the rest of the pattern in `setPattern`.
  *
- * The bank (#129; 74.5): sixteen patterns and a chain, in memory (the store is
- * #131's). The live pattern is a slot of the bank, `current`. A pattern lasts
+ * The bank (#129; 74.5): sixteen patterns and a chain (the owner stores them: `onBankChange`,
+ * #131; the live slot, a queued pattern and the chain's place are never stored). The live pattern is a slot of the bank, `current`. A pattern lasts
  * its `bars` from where its run started; choosing another with `queue` while
  * the transport plays queues it for that bar line, replaceable and
  * cancellable until it lands, and while stopped it is chosen at once. A
@@ -79,6 +79,7 @@ import {
   patternBars,
   patternIndexOk,
   patternSchema,
+  type RecordGrid,
   type StepLock,
   stepAt,
   stepPlays,
@@ -132,6 +133,14 @@ export interface SequencerOptions {
   readonly mayAnchor?: () => boolean
   /** A step or release the player refused: the sequencer steps on. Default: stderr. */
   readonly onError?: (err: unknown) => void
+  /**
+   * The bank changed (#131): a pattern written (`setPattern`, `setPatternAt`, so
+   * the recorder's writes, Keep and step entry too), the whole bank, or the
+   * chain. The owner stores it; the sequencer knows no store. Not called for
+   * the live slot, a queued pattern, the chain's place or the transport. A throw
+   * is reported through `onError` and never undoes the change.
+   */
+  readonly onBankChange?: (bank: Bank) => void
 }
 
 const NODE_TIMERS: ClockTimers = {
@@ -153,6 +162,11 @@ interface TrackPlace {
   first: boolean
   /** The beat before which nothing of this run sounds (its start, or the switch beat). */
   floorBeat: number
+  /**
+   * Pitches a live press already sounded for a step not yet taken, by its count
+   * (#130): the step, written under the player's hands, plays the rest.
+   */
+  heard: Map<number, readonly number[]>
 }
 
 /** The pattern's run: from `startBeat` it lasts the pattern's bars. */
@@ -185,6 +199,7 @@ export class Sequencer {
   readonly #random: () => number
   readonly #mayAnchor: () => boolean
   readonly #onError: (err: unknown) => void
+  readonly #onBankChange: ((bank: Bank) => void) | undefined
   /** The bank's sixteen patterns; replaced whole, never edited in place. */
   #patterns: readonly Pattern[] = Array.from({ length: BANK_SIZE }, () => emptyPattern())
   #chain: Chain = emptyChain()
@@ -219,6 +234,7 @@ export class Sequencer {
       opts.onError ??
       ((err) =>
         console.error(`[usyn] a step or its release could not be scheduled: ${errorText(err)}`))
+    this.#onBankChange = opts.onBankChange
     this.#unsubscribe = this.#clock.onChange((state) => this.#onClockChange(state.running))
   }
 
@@ -278,11 +294,58 @@ export class Sequencer {
     this.setPatternAt(this.#current, pattern)
   }
 
+  /**
+   * The grid `engine`'s track steps on, for live record and Keep (#130). While
+   * the transport plays and the clock runs it is the run's own: the track's
+   * place decides where its steps fall (`originBeat` is the beat its place
+   * counts from, which is not beat 0 when play joined the grid on a whole
+   * beat), and `live` is true. Otherwise it is the clock's beat 0, the track's
+   * own division, and `live` is false (a stopped pattern starts there).
+   */
+  trackGrid(engine: EngineId): { readonly grid: RecordGrid; readonly live: boolean } {
+    const track = this.#pattern.tracks[engine]
+    const place = this.#clock.running ? this.#places?.get(engine) : undefined
+    if (place) {
+      return {
+        live: true,
+        grid: {
+          originBeat: place.baseBeat,
+          stepBeats: divisionBeats(place.division),
+          length: track.length,
+          firstIndex: place.index - place.count,
+        },
+      }
+    }
+    return {
+      live: false,
+      grid: {
+        originBeat: 0,
+        stepBeats: divisionBeats(track.division),
+        length: track.length,
+        firstIndex: 0,
+      },
+    }
+  }
+
+  /**
+   * A live press sounded `pitches` for the step at grid number `n` of
+   * `engine`'s track (`trackGrid`), which is being written with them (#130):
+   * if the player has not taken that step yet, it leaves those pitches out
+   * this once, so the note does not sound a second time in the same pass.
+   * A step already taken needs nothing: it is played next loop with them.
+   */
+  markHeard(engine: EngineId, n: number, pitches: readonly number[]): void {
+    const place = this.#places?.get(engine)
+    if (!place || n < place.count) return
+    place.heard.set(n, [...(place.heard.get(n) ?? []), ...pitches])
+  }
+
   /** Replace the bank's slot `slot`; the live one is `setPattern`'s. */
   setPatternAt(slot: number, pattern: Pattern): void {
     this.#assertSlot(slot)
     const checked = patternSchema.parse(pattern)
     this.#patterns = this.#patterns.map((held, at) => (at === slot ? checked : held))
+    this.#bankChanged()
   }
 
   /**
@@ -299,6 +362,7 @@ export class Sequencer {
     this.#patterns = bank.patterns.map((pattern) => patternSchema.parse(pattern))
     this.#chain = chain
     this.#chainPosition = null
+    this.#bankChanged()
   }
 
   /**
@@ -311,6 +375,15 @@ export class Sequencer {
     this.#chain = chainSchema.parse(chain)
     this.#followChain = true
     if (this.#chain.links.length === 0) this.#chainPosition = null
+    this.#bankChanged()
+  }
+
+  #bankChanged(): void {
+    try {
+      this.#onBankChange?.(this.bank)
+    } catch (err) {
+      this.#onError(err)
+    }
   }
 
   /**
@@ -438,6 +511,7 @@ export class Sequencer {
           division: this.#pattern.tracks[engine].division,
           first: true,
           floorBeat: originBeat,
+          heard: new Map(),
         },
       ]),
     )
@@ -608,6 +682,7 @@ export class Sequencer {
         place.baseBeat += place.count * divisionBeats(place.division)
         place.count = 0
         place.division = track.division
+        place.heard.clear()
       }
       const stepBeats = divisionBeats(track.division)
       // A track made shorter than where it stands wraps at once.
@@ -623,11 +698,20 @@ export class Sequencer {
       if (!(at <= horizon)) return false
       place.first = false
       place.index = (index + 1) % track.length
+      // The step's count in the place's frame (`trackGrid`'s grid number) before it moves on.
+      const taken = place.count
       place.count += 1
+      const heard = place.heard.get(taken)
+      place.heard.delete(taken)
       // Missed by more than the lookahead (a stalled loop, a jump ahead): skipped.
       if (at < now - LOOKAHEAD_MS) continue
       if (step.notes.length === 0 || !stepPlays(step, this.#random)) continue
-      const keyed = step.notes.map((written) => ({ written, key: ++this.#keySeq }))
+      // Live record (#130): what the player sounded as this step was written plays next loop, not twice now.
+      const sounding = heard
+        ? step.notes.filter((written) => !heard.includes(written.note))
+        : step.notes
+      if (sounding.length === 0) continue
+      const keyed = sounding.map((written) => ({ written, key: ++this.#keySeq }))
       const notes = keyed.map(({ written, key }) => ({
         key,
         note: written.note,

@@ -48,6 +48,7 @@ export {
   chainStart,
   emptyBank,
   emptyChain,
+  isEmptyBank,
   parseBank,
   patternIndexOk,
 } from './bank.js'
@@ -164,6 +165,26 @@ export {
   TRANSPOSE_MAX,
   transposeSchema,
 } from './pipeline.js'
+export {
+  KEEP_BARS,
+  KEEP_BUFFER_MAX,
+  KeepBuffer,
+  type KeepNote,
+  type KeepPlaced,
+  keepPlace,
+  keepSpanMs,
+  RECORD_CHORD_WINDOW_MS,
+  RECORD_GATE_DEFAULT,
+  type RecordGrid,
+  type RecordOverdub,
+  type RecordSnap,
+  recordChordGroups,
+  recordGate,
+  recordJoinsChord,
+  recordOverdub,
+  recordSnap,
+  recordToggle,
+} from './record.js'
 export {
   CHROMATIC_MASK,
   degreeNote,

@@ -31,8 +31,22 @@ Where things are:
   (the transport, each track stepping on the clock inside the lookahead), reached as
   `rack.sequencer`. The bank (#129): the pure model (sixteen patterns, the chain, the tolerant
   `parseBank`, a pattern's `bars`) in `engines/perform/bank.ts`; the live slot, the queued switch
-  and the chain's place are the runtime's. In memory only until #131. No WS, MCP or window
-  surface yet.
+  and the chain's place are the runtime's, and never stored. The bank is stored (#131): one global,
+  additive `sequencer` block in `state.json` beside `mix` (`EngineStore.sequencer` /
+  `setSequencer`, read by `parseBank`, written only off the empty bank, merged on its own so two
+  stores never overwrite each other's), restored by the rack's `#restoreSequencer` (after the
+  sequencer is built; writing nothing, `#restoring`) and synced by the sequencer's
+  `onBankChange` hook (`setPattern`, `setPatternAt`, `setBank`, `setChain`: the recorder, Keep and
+  step entry go through them, and the store's debounce coalesces), never by the sequencer
+  knowing the store. Named pattern sets are `presets.json`'s additive `patternSets` (the store's
+  `savePatternSet`, `patternSets`, `patternSet`, `deletePatternSet`; the rack's async
+  `savePatternSet`, `patternSets`, `loadPatternSet` (through `setBank`), `deletePatternSet`):
+  the user presets' name rules and merge, global not per engine. A pattern holds steps and
+  locks only (74.8); the arp's row travels in the performance block. No WS, MCP or window
+  surface yet. Step entry, live record and Keep (#130): the pure quantising, chord window and
+  rolling buffer in `engines/perform/record.ts`, the runtime in `perform/recorder.ts`
+  (`rack.recorder`: `recordArmed`, `holdStep`, `keep`), fed from the rack's `#liveKeyOn`; the
+  sequencer gives it `trackGrid` and `markHeard`.
 - MIDI clock out (#134, README, Playing; GLOSSARY): the pure pulse maths and planner in
   `sc-core/src/engines/perform/clock-out.ts` (`ClockOutGrid`, `ClockOutPlanner`: Start on a whole
   beat, 24 pulses a quarter, Stop after the last queued pulse), the grid from
@@ -370,6 +384,7 @@ Where things are:
   is a master section field. `sc:masterMono` is `mac` in the surface policy.
 - **The delay's brake is a held control, never stored** (#186, `storedReturns`): a loaded mix
   always has it off, and a frozen loop ignores it.
+- **The sequencer's bank is a stored part in the same way** (#131): its restore is `#restoreSequencer` and its test starts a second rack from the same files (`rack-store.test.ts`). A new setter that changes the bank goes through the sequencer's, so `onBankChange` fires.
 - **A new stored part of the mix needs its `restore(...)` line in the rack's `#restore`** and a
   rack-store test that starts a second rack from the same files (#189's drive return was saved
   and never restored until a reviewer saw it).
@@ -435,6 +450,20 @@ Where things are:
   each gated voice gets its own `/n_set bend` (a pending one in a bundle at its start, never
   before), and with the switch off the wheel goes to the group again. A body reads `bend` and
   never clips it.
+- **Step entry, record and the rolling buffer tap `#liveKeyOn`, once per live key** (#130,
+  `perform/recorder.ts`): after transpose, scale lock and chord, before the arp, at the
+  velocity the voice gets. Never `#noteOn`, `#stepOn` or the arp's player, so a phrase, a track
+  and an arp step never reach it (`isLiveSource` refuses `arp`, `track:` and `play:` again). A
+  key-up for a key it never tapped is a silent no-op (a phrase ends its notes through the public
+  `noteOff`). Every write is `setPatternAt` into the slot the note was written to, checked whole,
+  never `setPattern`: a queued switch or a chain can move `current` between a press and its
+  release. A recorded step is written under the player's hands: `Sequencer.markHeard` makes the
+  player leave out, once, the pitches the press already sounded (`TrackPlace.heard`, by grid
+  count, cleared on a division change), or a step written before its turn would sound twice.
+  The buffer stores wall-clock ms and reads a beat off the clock only when Keep runs
+  (`clock.beatAt` returns the held beat while stopped: a clock that does not run takes the first
+  note as beat 0). The chord window (`RECORD_CHORD_WINDOW_MS`, 30) runs from a chord's first
+  onset, never chained.
 - **Each track has a source of its own** (`trackSource(engine)`, `engines/track-source.ts`, #126):
   the whole `track:` prefix is reserved, so no input may send notes or a pedal as one, and a
   track's source plays its own engine only. A scheduled note sounds on the engine it names,
@@ -578,10 +607,10 @@ hear-what-you-make loop for sclang code; `synth_play_notes` with `capture: true`
 for the engines. With the app running, every tool relays through it (app mode) and the UI
 mirrors the `synth_*` tools; otherwise the server boots its own headless SC when a tool
 needs it. Headless, only `sc_boot`, `sc_eval`, `sc_set_volume`, `sc_record`,
-`sc_play_and_capture`, `synth_play_notes`, `synth_load_sample`, `synth_note` `on` and
-`bench_capture` boot SC. In app mode,
+`sc_play_and_capture`, `synth_play_notes`, `synth_variations`, `synth_load_sample`, `synth_note`
+`on` and `bench_capture` boot SC. In app mode,
 `sc_boot`, `sc_eval`, `sc_record` and `sc_play_and_capture` boot the app's SC, while
-`synth_play_notes` and a `synth_load_sample` with a path fail while it is off. The server
+`synth_play_notes`, `synth_variations` and a `synth_load_sample` with a path fail while it is off. The server
 ends on stdin end/close, SIGINT/SIGTERM or a stdout EPIPE/ERR_STREAM_DESTROYED (exit 0), or
 on a crash (exit 1): either way it flushes the store and disposes SC first, under one 15 s
 deadline (`packages/mcp/src/process-exit.ts`), logging to stderr only. README, MCP.

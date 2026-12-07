@@ -174,6 +174,8 @@ export function surfaceChannelRole(channel: unknown): SurfaceChannelRole {
  */
 export function surfaceEngineRole(cmd: EngineCommand): SurfaceRole {
   const role = roleIn(ENGINE_OP_ROLES, cmd.op)
+  // An audition (#143) keeps no step back: it is the MCP's synth_variations, never a surface's roll.
+  if (role === 'surface' && cmd.op === 'randomize' && cmd.audition !== undefined) return 'mac'
   if (role !== 'surface' || cmd.op !== 'presets') return role
   return roleIn(PRESET_ACTION_ROLES, cmd.action)
 }

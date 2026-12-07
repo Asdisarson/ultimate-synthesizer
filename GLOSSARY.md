@@ -220,8 +220,20 @@ One bar of metronome before recording starts from a stopped transport.
 _Avoid_: Pre-roll, lead-in
 
 **Keep**:
-Writing the last eight bars of live notes onto a track, as if record had been on.
+Writing the last eight bars of live notes onto the tracks of the engines they were played on, as if record had been on. The instrument always keeps those eight bars, played or not; Keep empties them.
 _Avoid_: Capture, retro record, undo
+
+**Step entry**:
+Writing notes into a step by holding it and playing keys: a key played on its engine goes into the step and still sounds, and a second press of a note the step holds takes it out.
+_Avoid_: Step record, step input
+
+**Record**:
+While armed and the transport plays, the active engine's live notes go onto its track at the nearest step, the remainder as the step's nudge, and are added to what the steps hold.
+_Avoid_: Overdub, capture
+
+**Chord window**:
+The 30 ms from a chord's first note in which later notes count as the same chord: all go to the step nearest the first, with the first's nudge, so a chord spread across a step boundary never splits.
+_Avoid_: Strum window, grace time
 
 **Slice**:
 One cut of the Sampler's sample, from one point to the next.

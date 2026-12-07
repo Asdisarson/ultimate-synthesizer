@@ -731,6 +731,49 @@ yet, and neither the patterns nor the chain are saved.
   play of a link is a landing, so its tracks start over, a repeat included. At its end the chain
   loops to its first link or stops; stopping ends the transport at that bar line and leaves the
   last notes to end on their gates. Choosing a pattern by hand takes the player off the chain.
+- **Saving** (#131). The bank and the chain are one global block, `sequencer`, in `state.json`
+  beside `mix`: restored when the rack is built (writing nothing) and stored again on every change
+  (a pattern written, the whole bank, the chain; the recorder's writes, Keep and step entry go
+  through the same setters), on the store's usual debounced save, so a recorded note is not a file
+  write. A file from before has no block and is not rewritten. It is read part by part: a pattern,
+  track, step or lock it can't read falls back alone, and a lock on a param the catalog no longer
+  has is dropped with its step kept. Two stores (the app and a headless MCP) each replace only
+  the parts they changed. A pattern holds steps and locks, no preset and no engine params
+  beyond its locks; the arp's pattern row is not here (it travels in the performance block).
+  **Pattern sets** are named copies of the whole bank in `presets.json` (`patternSets`), saved,
+  listed, loaded and deleted as user presets are (`rack.savePatternSet`, `patternSets`,
+  `loadPatternSet`, `deletePatternSet`; the same name rules, overwriting a name in any case, merged
+  by name between stores). Loading one goes through `setBank` (checked whole) and is stored like
+  any change; the live pattern stays. No window, MCP or iPad surface yet.
+- **Step entry, record and Keep** (`rack.recorder`, #130; no window, MCP or iPad surface yet).
+  All three take a live key where the note pipeline hands it on: after transpose, scale lock and
+  chord, before the arp, at the velocity the voice gets. Only live keys of the active engine
+  (MIDI, typing, the strip's mouse keys, the pads, `synth_note`, a WS note): never a track's
+  steps, the arp's, or a phrase.
+  - **Step entry**: while a step is held (`holdStep`), a key played on its engine goes into the
+    step at its velocity and a default gate of half a step, and still sounds. A second press of a
+    note the step holds takes it out (a chord comes out whole when all its notes are in); a step
+    holds eight. Entry wins over record for that press.
+  - **Record** (`recordArmed`, not stored): while armed and the transport plays, a key goes onto
+    its engine's track at the nearest step, the remainder as the step's nudge (a note half way
+    goes to the earlier step); it is written as it starts and its gate is set when the key is
+    let go, in steps of the track, at most one loop of it. Notes are added to what the step
+    holds, never replace it, and a pitch the step already holds is skipped. A step written
+    before the player has taken it plays what the key did not sound this pass, so a recorded
+    note never sounds twice in one pass; it plays from the next loop. A stopped transport records
+    nothing (a count-in is a ticket of its own).
+  - **Keep**: the rack always keeps the last eight bars of live notes (at most 2,048 notes),
+    transport or not. `keep()` lays them on the tracks of the engines they were played on,
+    quantised the same way, over the track's own loop (the position modulo its length), then
+    empties the buffer. A time is read off the clock's grid when Keep runs: notes noodled before
+    play keep their place against the beat play puts at 0. A clock with no running grid (MIDI
+    clock stopped) takes the first note as beat 0. A track that plays is laid out from its own
+    place, any other from the clock's beat 0.
+  - **A chord played slightly spread across a step boundary**: notes within 30 ms of a chord's
+    first onset are one chord, measured from that first note and never chained (onsets at 0, 25
+    and 50 ms are a chord and a note). The chord goes whole to the step nearest its first
+    onset, with the first note's nudge. A step has one nudge: an empty step takes the chord's,
+    a step that holds notes keeps its own.
 - **Steps play as written**: no transpose, scale lock, chord or arp on the way. The engine's
   voice mode and glide apply; in mono and legato a step sounds its top note.
 - **The transport** is play and stop. Play starts every track from its first step; stop releases
@@ -743,7 +786,8 @@ yet, and neither the patterns nor the chain are saved.
 
 The model is `sc-core/src/engines/perform/pattern.ts` and, for the bank and the chain,
 `bank.ts` beside it (pure, browser-safe); the runtime is
-`sc-core/src/perform/sequencer.ts`. Each track looks ahead `LOOKAHEAD_MS` on the clock and hands
+`sc-core/src/perform/sequencer.ts`; step entry, record and Keep are `engines/perform/record.ts`
+(the pure quantising and buffer) and `perform/recorder.ts`. Each track looks ahead `LOOKAHEAD_MS` on the clock and hands
 the rack a whole step at once (`scheduleStepOn`), so a step's note-ons are one bundle and the
 notes that end together are one more.
 
@@ -881,8 +925,8 @@ ephemeral control port (`packages/app/src/main/app-paths.ts`, `packages/mcp/src/
 
 | Path | What |
 |---|---|
-| `state.json` | the active engine, each engine's last params, preset, sample, performance block, effects block (its channel strip's inserts and sends, and the assignments onto the engine, #94) and, for the sampler, its slices (#132), the global clock (`bpm`, `source`) and `transpose`, and the mix (`mix`: the strips' level, pan, mute and solo, the three returns, the master section, the returns' and the master's insert chains (`inserts`, #190), the modulators, macro knobs and the assignments onto a strip's level or pan or onto one of those chains' inserts, the MIDI learn mappings, and `velocity`: the velocity curve, its fixed velocity and the soft pedal's depth, #168, #169). Each block and each part of the mix is written only off its defaults. Shared by the app and headless MCP (`packages/sc-core/src/engines/store.ts`) |
-| `presets.json` | user presets, each with its performance block, its effects block and, on the sampler, its slices. Loading a preset restores its processing and never moves the mix; an effect change marks it dirty, and so does a moved slice. Factory presets live in the catalog, never on disk (some carry an effects block: Warm Pad, Bell, Morph Pad, Shimmer Choir, Nylon Pluck, the Vowel's and the Organ's three, Tight Kit, Tine Piano, Glass Bells) |
+| `state.json` | the active engine, each engine's last params, preset, sample, performance block, effects block (its channel strip's inserts and sends, and the assignments onto the engine, #94) and, for the sampler, its slices (#132), the global clock (`bpm`, `source`) and `transpose`, and the mix (`mix`: the strips' level, pan, mute and solo, the three returns, the master section, the returns' and the master's insert chains (`inserts`, #190), the modulators, macro knobs and the assignments onto a strip's level or pan or onto one of those chains' inserts, the MIDI learn mappings, and `velocity`: the velocity curve, its fixed velocity and the soft pedal's depth, #168, #169), and the sequencer's bank (`sequencer`: the sixteen patterns and the chain, #131; never the live pattern, a queued one, the chain's place, the transport or record arm, so a restart begins on pattern 1). Each block and each part of the mix is written only off its defaults, and the bank only once it holds something. A build from before #131 drops the `sequencer` block and the pattern sets on its next write, as it did for `mix` when that was added; when two stores both changed the bank, the later write wins whole. Shared by the app and headless MCP (`packages/sc-core/src/engines/store.ts`) |
+| `presets.json` | user presets, each with its performance block, its effects block and, on the sampler, its slices. Loading a preset restores its processing and never moves the mix; an effect change marks it dirty, and so does a moved slice. The named pattern sets (`patternSets`, #131) sit beside them: a saved copy of the whole bank, global, not an engine's. Factory presets live in the catalog, never on disk (some carry an effects block: Warm Pad, Bell, Morph Pad, Shimmer Choir, Nylon Pluck, the Vowel's and the Organ's three, Tight Kit, Tine Piano, Glass Bells) |
 | `settings.json` | app only: `autoBoot`, `midiInput`, `midiClockOut` (the MIDI output the internal clock is sent to, null = off, #134), `qwertyOctave`, `typingVelocity` (a rung of the typing ladder, default 100, #163), `typingLayout` (`piano`, `wicki` or `fourths`, #166), `audioOutput`, `rollLocks` (the groups each engine's rolls leave alone, #142), `ui` (the window's own block, read tolerantly: `railNarrow`, `scale`, `density`, `engineView` (`knobs`, `sliders` or `performance`), `seenTour`, `favourites`, `recents`, `tags`; `packages/app/src/shared/ui-prefs.ts`) (`packages/app/src/main/settings-store.ts`) |
 | `surfaces.json` | app only, mode 0600: the remembered iPads of the control surface (#98), each with its USB serial, the SHA-256 of its browser's cookie, and whether it is **Always** (`packages/app/src/main/surface/surface-devices.ts`) |
 | `bench/` | the Bench's patch (#234): `current.json` is the working patch and the name it was last opened or saved under, written a moment after every change and restored at the next start; `patches/<name>.json` is one saved patch each. Shared by the app and headless MCP. A damaged patch loads what it can (`packages/sc-core/src/bench/patch-files.ts`) |
@@ -964,6 +1008,7 @@ returns the analysis (peak/RMS dB, pitch, spectral summary). Claude hears what i
 | `synth_load_sample` | load a sound file into sampler or granular by absolute path; `null` goes back to `a11wlk01.wav` | yes |
 | `synth_presets` | `list`, `load`, `save`, `delete`, `init`; shared with the app's preset bar | never |
 | `synth_randomize` | roll an engine's knobs: `mutate` (by a `spread`), `randomize` or `back`; `locked` groups stay put (default: the app's locks; headless, the envelope and the amp); returns the `seed`, what moved and the params, and the same seed repeats the roll | never |
+| `synth_variations` | hear up to 8 seeded rolls of an engine (`mode`, `spread` and `locked` once for the round, as `synth_randomize`): `seeds`, or `count` (default 4) from one base `seed`; each plays the same phrase (within 10 s) with capture and answers its seed, peak and RMS dB, spectral centroid, `silent`, `overlap` and the WAV path; the params and the step back are as before the round, so keep one by passing its seed to `synth_randomize` | yes |
 | `synth_perform` | `get`, or `set` part of an engine's performance block (voice mode, glide, scale lock, the stepped wheel, chord, arp and its arp pattern; the active engine or `engine`) and the global `transpose`; one bad field changes nothing | never |
 | `synth_clock` | `get` the clock (bpm, source, locked, running, sync), `set` the tempo (20–300) and source, `tap` | never |
 | `synth_mix` | `get` the mix, or `set` part of it: each strip (level, pan, mute, solo, its three sends), each insert slot (type, bypass, params, or clear) and its order (`moves`) for an engine or for `reverb`, `delay`, `drive` or `master`, the reverb (with `duck`), delay (with `freeze` and the held `brake`) and drive (`driveDb`, `levelDb`) returns, the master section (with `width`), and `delta` (delta listen on one insert, or `null`; needs SC running); one bad field changes nothing | never |
@@ -979,7 +1024,8 @@ The last column is headless mode. In app mode the app's SC is used: `sc_boot`, `
 `packages/app/src/main/instrument-host.ts`). `synth_play_notes`, and `synth_load_sample` with a
 path, fail with "SuperCollider is not running" instead, and `sc_set_volume` sets the level the
 app applies at its next boot. The tools marked never work with SC off in both modes: engine
-choice, knobs and presets need no SC. `synth_note` `on` boots as `synth_play_notes` does.
+choice, knobs and presets need no SC. `synth_note` `on` and `synth_variations` boot as
+`synth_play_notes` does.
 
 **The performance layer over the MCP** (#58). `synth_perform` reads and patches the preset's
 `performance` block field by field, the names the preset file uses; it marks the preset dirty,
