@@ -9,6 +9,7 @@ import { selectActiveEngine } from '../state/instrument.js'
 import { selectMixerOpen } from '../state/view.js'
 import { usyn } from '../usyn-client.js'
 import { SurfaceHeader } from './SurfaceHeader.js'
+import { SurfaceTransport } from './SurfaceTransport.js'
 
 /**
  * The instrument on the iPad (#98, #101): the Mac window's own rail, panel,
@@ -42,6 +43,7 @@ export function SurfaceApp() {
           {mixerOpen ? <MixerView /> : <EnginePanel key={engineId} engine={getEngine(engineId)} />}
         </main>
       </div>
+      <SurfaceTransport />
       <PerformStrip />
     </div>
   )

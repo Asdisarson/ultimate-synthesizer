@@ -469,6 +469,136 @@
   max-width: 28ch;
 }
 
+/* ---------- The sequencer's transport row (#138, surface/SurfaceTransport.tsx) ---------- */
+
+/* One 52 px row above the performance strip, like it: Play, Stop, and two pills whose
+   trays float over the page, so the parameter controls keep their room. */
+:root[data-surface] .surface-seq {
+  --seq-row: 52px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--seq-row);
+  padding-inline: var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-1);
+}
+
+:root[data-surface] .surface-seq-play,
+:root[data-surface] .surface-seq-stop {
+  min-width: 96px;
+}
+
+/* A count-in shows on the play control: it pulses until the pattern starts. */
+:root[data-surface] .surface-seq[data-state="counting"] .surface-seq-play {
+  animation: surface-seq-count 0.9s ease-in-out infinite;
+}
+
+@keyframes surface-seq-count {
+  50% {
+    background: var(--accent-line);
+  }
+}
+
+:root[data-surface] .surface-seq-pills {
+  display: flex;
+  gap: var(--space-2);
+  margin-left: auto;
+  min-width: 0;
+  /* As the strip's pills: the scroller fills the row's 52 px, so a pill's 44 px area is not clipped to its 40. */
+  align-items: center;
+  align-self: stretch;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+:root[data-surface] .surface-seq-pills::-webkit-scrollbar {
+  display: none;
+}
+
+:root[data-surface] .surface-seq-pills .ps-pill {
+  flex: none;
+}
+
+:root[data-surface] .surface-seq-tray {
+  position: fixed;
+  right: var(--space-3);
+  bottom: calc(2 * 52px + var(--space-2));
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  box-sizing: border-box;
+  width: min(460px, calc(100vw - 2 * var(--space-3)));
+  max-height: calc(100dvh - var(--header-height) - 2 * 52px - 2 * var(--space-3));
+  padding: var(--space-4);
+  overflow-y: auto;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-float);
+}
+
+:root[data-surface] .surface-seq-slots {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(var(--surface-hit), 1fr));
+  gap: var(--space-2);
+}
+
+:root[data-surface] .surface-seq-mutes {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: var(--space-2);
+}
+
+:root[data-surface] .surface-seq-slot,
+:root[data-surface] .surface-seq-mute {
+  min-width: var(--surface-hit);
+  min-height: var(--surface-hit);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-3);
+  color: var(--text-primary);
+  font-size: var(--text-md);
+  font-variant-numeric: tabular-nums;
+  touch-action: manipulation;
+}
+
+/* An empty slot is dimmer, and still a pattern to choose. */
+:root[data-surface] .surface-seq-slot[data-empty="true"] {
+  border-color: var(--border-subtle);
+  background: var(--surface-1);
+  color: var(--text-tertiary);
+}
+
+/* Live: filled with the accent; queued: the accent's line, dashed, until the bar line. */
+:root[data-surface] .surface-seq-slot[data-live="true"] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--text-primary);
+  box-shadow: inset 0 -3px 0 var(--accent);
+}
+
+:root[data-surface] .surface-seq-slot[data-queued="true"] {
+  border: 2px dashed var(--accent);
+  color: var(--text-primary);
+}
+
+/* A muted track reads as off: struck through and dim. */
+:root[data-surface] .surface-seq-mute[data-muted="true"] {
+  border-color: var(--border-subtle);
+  background: var(--surface-1);
+  color: var(--text-tertiary);
+  text-decoration: line-through;
+}
+
+:root[data-surface] .surface-seq-hint {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-tertiary);
+}
+
 /* ---------- Layout, portrait: the engines on top ---------- */
 
 @media (orientation: portrait) {

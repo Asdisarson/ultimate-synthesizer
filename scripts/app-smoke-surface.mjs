@@ -22,17 +22,30 @@
  *   control  the paired page sets Cutoff and the Mac's instrument has it; the
  *            Mac sets it and the page hears the event; eval, a note and the
  *            surface's own switch are refused, and nothing ran
+ *   seq      the transport on the page (#138): the `seq` state the page hears has the
+ *            transport, the live and queued slot, the mutes and sixteen slots'
+ *            summaries and nothing else (no pattern, chain, chainPosition, sets,
+ *            recordArmed, kept); a `seq` request naming steps, record, keep, chain,
+ *            metronome, set or pattern is refused whole, one that is valid on the
+ *            Mac, and nothing moves; queue and a track mute work with SC off. Then SC
+ *            is booted from the header, the surface's own page is opened in a second
+ *            page of the app's browser (CDP /json/new, the pairing cookie set), and
+ *            real taps on it drive Play (the Mac plays, Play shows on), a slot
+ *            (queued: dashed on the page, `queued` in the Mac's state; again: cancelled),
+ *            a track mute (the Mac's mute, struck through on the page) and Stop
  *   stop     a real click on Stop: the notice goes away, the page's socket is
  *            closed with the goodbye code and the port stops accepting
  *            connections
  *   settings the iPads section lists the remembered "Test iPad"; Forget
  *            leaves "No iPad is remembered…"
  *
- * driveSurface(app) returns one { label, ok, detail } per check.
+ * driveSurface(app, { afterBoot }) returns one { label, ok, detail } per check; `afterBoot`
+ * (optional) is awaited once SC is up, for the caller's own bookkeeping of what it started.
  */
 import { request } from 'node:http'
 import { connect } from 'node:net'
 import { WebSocket } from 'ws'
+import { openPageTarget } from './app-driver.mjs'
 import { click, waitFor } from './app-smoke-panel.mjs'
 import { STRIP_KEY_AT } from './app-smoke-strip.mjs'
 
@@ -66,10 +79,15 @@ function openSocket(port, { origin = `http://127.0.0.1:${port}`, cookie } = {}) 
   })
   const queue = []
   const waiting = []
+  let collecting = null
   ws.on('message', (data) => {
     const frame = JSON.parse(data.toString())
     // The keepalive is not part of any exchange.
     if (frame.beat) return
+    if (collecting) {
+      collecting.push(frame)
+      return
+    }
     const waiter = waiting.shift()
     if (waiter) waiter(frame)
     else queue.push(frame)
@@ -100,6 +118,22 @@ function openSocket(port, { origin = `http://127.0.0.1:${port}`, cookie } = {}) 
         if (frame.event?.kind === kind) return frame.event
       }
     },
+    /** Forget every frame that arrived and was not read. */
+    drain: () => {
+      queue.length = 0
+    },
+    /** Run `act`, then every frame that arrives within `ms` (no waiter is left behind). */
+    async collect(ms, act) {
+      const frames = []
+      collecting = frames
+      try {
+        await act?.()
+        await new Promise((resolve) => setTimeout(resolve, ms))
+      } finally {
+        collecting = null
+      }
+      return frames
+    },
     end: () => ws.terminate(),
   }
 }
@@ -129,8 +163,11 @@ function claim(port, ticket) {
 
 const CUTOFF = `window.usyn.invoke('sc:getSnapshot').then((s) => s.engine.params.subtractive.cutoff)`
 
-/** @param {object} app the driver */
-export async function driveSurface(app) {
+/**
+ * @param {object} app the driver
+ * @param {{ afterBoot?: () => Promise<void>, cdpPort?: number }} [hooks]
+ */
+export async function driveSurface(app, { afterBoot, cdpPort } = {}) {
   const results = []
   const check = (label, ok, detail) =>
     results.push({ label: `surface: ${label}`, ok: Boolean(ok), detail })
@@ -298,6 +335,289 @@ export async function driveSurface(app) {
       state.voices === 0,
     JSON.stringify({ evalAnswer, noteAnswer, switchAnswer, state }),
   )
+
+  // seq: the transport on the page (#138). What it hears, what it may not ask, what it may.
+  const SEQ_STATE_KEYS = ['countingIn', 'current', 'mutes', 'playing', 'queued', 'slots']
+  const MAC_ONLY_KEYS = [
+    'pattern',
+    'chain',
+    'chainPosition',
+    'sets',
+    'recordArmed',
+    'kept',
+    'following',
+    'metronome',
+    'position',
+  ]
+  let callId = 100
+  const seqCall = async (request) => {
+    page.send({ id: ++callId, channel: 'sc:seq', args: [request] })
+    return page.answer()
+  }
+  const macSeq = (request = {}) =>
+    app.eval(`window.usyn.invoke('sc:seq', ${JSON.stringify(request)})`)
+  const onlySurfaceKeys = (state) =>
+    JSON.stringify(Object.keys(state ?? {}).sort()) === JSON.stringify(SEQ_STATE_KEYS) &&
+    MAC_ONLY_KEYS.every((key) => !(key in state)) &&
+    state.slots?.length === 16 &&
+    state.slots.every((slot) => JSON.stringify(Object.keys(slot).sort()) === '["bars","empty"]')
+
+  const first = await seqCall({})
+  const snapshot = (
+    await (async () => {
+      page.send({ id: ++callId, channel: 'sc:getSnapshot', args: [] })
+      return page.answer()
+    })()
+  )?.result?.sequencer
+  check(
+    'the seq state the page is answered and mirrors from has the transport, the live and queued slot, the mutes and sixteen slot summaries, and no pattern, chain, chainPosition, sets, recordArmed or kept',
+    first?.ok === true && onlySurfaceKeys(first.result) && onlySurfaceKeys(snapshot),
+    JSON.stringify({
+      answer: Object.keys(first?.result ?? {}),
+      snapshot: Object.keys(snapshot ?? {}),
+    }),
+  )
+
+  // Each is valid on the Mac (it parses); the page's is the refusal, and says which part.
+  const refusedRequests = [
+    ['steps', { steps: [{ op: 'step', engine: 'fm', index: 0, probability: 0.5 }] }],
+    ['record', { record: true }],
+    ['keep', { keep: true }],
+    ['chain', { chain: { loop: true } }],
+    ['metronome', { metronome: { on: true } }],
+    ['set', { set: { save: 'surface-smoke' } }],
+    ['pattern', { pattern: 2 }],
+  ]
+  const macBefore = await macSeq()
+  const refusals = []
+  for (const [part, request] of refusedRequests) {
+    const answer = await seqCall(request)
+    refusals.push({ part, ok: answer?.ok, error: answer?.error })
+  }
+  // A refused part beside an allowed one refuses the whole request: the queue does not move.
+  const mixed = await seqCall({ transport: { queue: 4 }, mutes: { fm: true }, record: true })
+  const macAfterRefusals = await macSeq()
+  check(
+    'a seq request naming steps, record, keep, chain, metronome, set or pattern: n is refused whole from the page, and nothing moves',
+    refusals.every(({ part, ok, error }) => ok === false && error === `the sequencer's ${part}`) &&
+      mixed?.ok === false &&
+      mixed.error === "the sequencer's record" &&
+      macAfterRefusals?.current === 0 &&
+      macAfterRefusals.queued === null &&
+      macAfterRefusals.mutes.fm === false &&
+      macAfterRefusals.recordArmed === false &&
+      macAfterRefusals.kept === 0 &&
+      JSON.stringify(macAfterRefusals.sets) === '[]' &&
+      JSON.stringify(macAfterRefusals.metronome) === JSON.stringify(macBefore.metronome) &&
+      JSON.stringify(macAfterRefusals.chain) === JSON.stringify(macBefore.chain) &&
+      JSON.stringify(macAfterRefusals.pattern) === JSON.stringify(macBefore.pattern),
+    JSON.stringify({
+      refusals,
+      mixed,
+      mac: macAfterRefusals && { ...macAfterRefusals, slots: undefined, pattern: undefined },
+    }),
+  )
+
+  // Stopped: a tap chooses at once; a mute is the Mac's state too. Neither needs SC.
+  const chose = await seqCall({ transport: { queue: 2 } })
+  const muted = await seqCall({ mutes: { fm: true } })
+  const macChose = await macSeq()
+  check(
+    'with SC off, the page chooses a pattern (queue while stopped) and mutes a track; the Mac has both, and the answers stay surface-only',
+    chose?.ok === true &&
+      chose.result.current === 2 &&
+      chose.result.queued === null &&
+      onlySurfaceKeys(chose.result) &&
+      muted?.ok === true &&
+      muted.result.mutes.fm === true &&
+      onlySurfaceKeys(muted.result) &&
+      macChose?.current === 2 &&
+      macChose.mutes.fm === true,
+    JSON.stringify({
+      chose: chose?.result?.current,
+      muted: muted?.result?.mutes?.fm,
+      mac: macChose?.current,
+    }),
+  )
+  const unmuted = await seqCall({ mutes: { fm: false } })
+  const back = await seqCall({ transport: { queue: 0 } })
+  check(
+    'the page unmutes the track and chooses the first pattern again',
+    unmuted?.ok === true && unmuted.result.mutes.fm === false && back?.result?.current === 0,
+    JSON.stringify({ unmuted: unmuted?.result?.mutes?.fm, back: back?.result?.current }),
+  )
+  const playOff = await seqCall({ transport: { play: true } })
+  check(
+    'Play from the page with SC off is refused by the rack (it needs SuperCollider) and nothing plays',
+    playOff?.ok === false && (await macSeq())?.playing === false,
+    JSON.stringify(playOff),
+  )
+
+  // With SC up: Play, queue and its cancel, a mute, Stop, all through the page's socket.
+  await app.eval('document.activeElement?.blur()')
+  await app.clickText('Boot SC')
+  let booted = null
+  try {
+    booted = await waitFor(
+      app,
+      `window.usyn.invoke('sc:getState').then((s) => s.sessionState === 'ready' && s.booted)`,
+      90_000,
+    )
+  } finally {
+    // Whatever SC exists is recorded, a boot that timed out included, so teardown can see an orphan.
+    if (afterBoot) await afterBoot()
+  }
+  check('SC boots from the header for the transport clauses', booted)
+  if (booted) await drivePageTransport()
+
+  async function drivePageTransport() {
+    // The page itself: a second page in the app's browser, the surface's own, paired by the cookie.
+    const value = cookie.slice(cookie.indexOf('=') + 1)
+    let surf = null
+    try {
+      surf = await openPageTarget({ port: cdpPort })
+      await surf.send('Emulation.setDeviceMetricsOverride', {
+        width: 1024,
+        height: 768,
+        deviceScaleFactor: 1,
+        mobile: false,
+      })
+      await surf.send('Network.setCookie', {
+        name: 'usyn_surface',
+        value,
+        url: `http://127.0.0.1:${port}/`,
+        httpOnly: true,
+        sameSite: 'Strict',
+      })
+      await surf.send('Page.navigate', { url: `http://127.0.0.1:${port}/` })
+    } catch (err) {
+      check(
+        "the surface's own page opens in a page of the app's browser, as the iPad's Safari would",
+        false,
+        err instanceof Error ? err.message : String(err),
+      )
+      await surf?.closeTarget(cdpPort)
+      return
+    }
+    try {
+      const SEQ = `document.querySelector('.surface-seq')`
+      const PLAY = `document.querySelector('.surface-seq-play')`
+      const STOP = `document.querySelector('.surface-seq-stop')`
+      const PILL = (tray) => `document.querySelector('.ps-pill[data-tray="${tray}"]')`
+      const SLOT = (n) => `document.querySelectorAll('.surface-seq-slot')[${n}]`
+      const MUTE = (label) =>
+        `[...document.querySelectorAll('.surface-seq-mute')].find((el) => el.textContent === ${JSON.stringify(label)})`
+      const macPlaying = (want) =>
+        waitFor(app, `window.usyn.invoke('sc:seq', {}).then((s) => s.playing === ${want})`)
+      const macState = () => macSeq()
+
+      const up = await waitFor(surf, `${SEQ} !== null`, 30_000)
+      check(
+        'the page shows the transport row: Play, Stop and the Pattern and Track mutes pills',
+        up &&
+          (await surf.eval(
+            `!!${PLAY} && !!${STOP} && !!${PILL('bank')} && !!${PILL('mutes')} && ${SEQ}.getBoundingClientRect().height === 52`,
+          )),
+        String(up),
+      )
+      if (!up) return
+      // A bar must outlast the checks that follow: 20 beats a minute is twelve seconds a bar.
+      await app.eval(`window.usyn.invoke('sc:setClock', { bpm: 20 })`)
+
+      await click(surf, PLAY)
+      const playing = await macPlaying(true)
+      const shownOn = await waitFor(
+        surf,
+        `${PLAY}.getAttribute('aria-pressed') === 'true' && ${PLAY}.textContent === 'Playing'`,
+      )
+      check(
+        "a real tap on the page's Play starts the Mac's transport, and Play shows as on",
+        playing && shownOn,
+        JSON.stringify({ playing, shownOn }),
+      )
+      // The tracks have a place once the clock's first tick has run; before it a queue is chosen at once.
+      await waitFor(app, `window.usyn.invoke('sc:seq', {}).then((s) => s.position !== null)`)
+
+      await click(surf, PILL('bank'))
+      const bankOpen = await waitFor(
+        surf,
+        `document.querySelector('.surface-seq-tray[data-tray="bank"]') !== null`,
+      )
+      await click(surf, SLOT(5))
+      const macQueued = await waitFor(
+        app,
+        `window.usyn.invoke('sc:seq', {}).then((s) => s.queued === 5)`,
+      )
+      const dashed = await waitFor(
+        surf,
+        `(() => { const el = ${SLOT(5)}; return el.dataset.queued === 'true' && getComputedStyle(el).borderTopStyle === 'dashed' })()`,
+      )
+      const live = await surf.eval(`${SLOT(0)}.dataset.live`)
+      check(
+        "a tap on a slot while playing queues it: the page draws it dashed, the Mac's state says queued 5, and the live slot stays",
+        bankOpen && macQueued && dashed && live === 'true' && (await macState())?.current === 0,
+        JSON.stringify({ bankOpen, macQueued, dashed, live }),
+      )
+      await click(surf, SLOT(5))
+      const macCancelled = await waitFor(
+        app,
+        `window.usyn.invoke('sc:seq', {}).then((s) => s.queued === null)`,
+      )
+      const undashed = await waitFor(surf, `${SLOT(5)}.dataset.queued === 'false'`)
+      check(
+        "a tap on the queued slot again cancels it, on the page and in the Mac's state",
+        macCancelled && undashed && (await macState())?.current === 0,
+        JSON.stringify({ macCancelled, undashed }),
+      )
+
+      await click(surf, PILL('mutes'))
+      await waitFor(surf, `${MUTE('FM')} !== null`)
+      await click(surf, MUTE('FM'))
+      const macMuted = await waitFor(
+        app,
+        `window.usyn.invoke('sc:seq', {}).then((s) => s.mutes.fm === true)`,
+      )
+      const struck = await waitFor(
+        surf,
+        `(() => { const el = ${MUTE('FM')}; return el.dataset.muted === 'true' && getComputedStyle(el).textDecorationLine.includes('line-through') })()`,
+      )
+      check(
+        "a tap on a track in the mutes tray mutes its steps: the Mac's state has it and the page strikes the track through",
+        macMuted && struck,
+        JSON.stringify({ macMuted, struck }),
+      )
+      await click(surf, MUTE('FM'))
+      const macUnmuted = await waitFor(
+        app,
+        `window.usyn.invoke('sc:seq', {}).then((s) => s.mutes.fm === false)`,
+      )
+      check('a second tap unmutes it again', macUnmuted)
+
+      // Stop: only seq events that arrive after the press count, and each is surface-only.
+      page.drain()
+      const frames = await page.collect(1500, () => click(surf, STOP))
+      const heard = frames.filter((frame) => frame.event?.kind === 'seq').map((f) => f.event)
+      const stopped = await macPlaying(false)
+      const off = await waitFor(surf, `${PLAY}.getAttribute('aria-pressed') === 'false'`)
+      check(
+        "a real tap on the page's Stop stops the Mac's transport and Play shows as off; the seq events that followed carried the surface state only",
+        stopped &&
+          off &&
+          heard.length > 0 &&
+          heard.every((event) => onlySurfaceKeys(event.sequencer)),
+        JSON.stringify({ stopped, off, events: heard.length }),
+      )
+      const errors = await surf.eval(`window.__usynErrors ?? null`)
+      check(
+        'the page raised no renderer errors',
+        errors === null || (Array.isArray(errors) && errors.length === 0),
+        JSON.stringify(errors),
+      )
+    } finally {
+      await app.eval(`window.usyn.invoke('sc:setClock', { bpm: 120 })`).catch(() => {})
+      await surf.closeTarget(cdpPort)
+    }
+  }
 
   // stop: the notice goes and so does the port.
   await click(app, NOTICE_BUTTON('Stop'))

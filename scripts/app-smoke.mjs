@@ -3011,7 +3011,16 @@ await scenario(
   { autoBoot: false, env: { USYN_TEST_SURFACE_ADDRESS: '127.0.0.1' } },
   async (instance) => {
     phase = 'ipad-surface: notice, link, stop'
-    for (const { label, ok, detail } of await driveSurface(instance.app)) {
+    const surfaceResults = await driveSurface(instance.app, {
+      cdpPort: instance.port,
+      // Boot SC from the header as the drive scenario does: its tree and files are checked at the end.
+      afterBoot: async () => {
+        await recordScTree(instance)
+        await recordPidsFile(instance)
+        await checkDevice(instance, 'ipad-surface: Boot SC from the header')
+      },
+    })
+    for (const { label, ok, detail } of surfaceResults) {
       driveCheck(label, ok, detail)
     }
     const errors = await instance.app.errors()

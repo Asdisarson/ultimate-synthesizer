@@ -530,6 +530,14 @@ down (320 px for the full range), slide the finger sideways off it for fine step
 to reset. A control under your finger ignores changes from the Mac or the MCP until you let
 go; then the last move from anywhere stands.
 
+The sequencer's transport sits in a row above the performance strip (#138): **Play** and
+**Stop** (a count-in pulses on Play), a **Pattern** pill that opens the bank's sixteen slots
+(the live one filled, the queued one dashed, empty ones dimmer; tap a slot to queue it for the
+bar line while it plays, or to choose it while stopped; tap the queued one again to cancel) and a
+**Track mutes** pill with the eleven tracks (steps only: live keys, the arp and the mixer's mutes
+are not touched; none is saved). Steps, the chain, record, Keep, the metronome and the pattern
+sets stay on the Mac, and the iPad is never told them. Play needs SuperCollider running.
+
 Not on the iPad: notes and the keyboard strip, Boot/Quit SC, the Code drawer, Settings,
 loading samples, cutting or moving the Sampler's slices (they show, and stay put), deleting
 presets, MIDI learn and the velocity curve, the output display. SuperCollider is booted on
