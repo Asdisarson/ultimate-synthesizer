@@ -77,6 +77,7 @@ const EXPECTED_TOOLS = [
   'synth_randomize',
   'synth_select_engine',
   'synth_set_params',
+  'synth_variations',
 ]
 const ENGINES = [
   'subtractive',
@@ -954,5 +955,30 @@ async function synthWithSc() {
     typeof missingGranular.error === 'string' &&
       audible(granularAfter.recording?.analysis, SIGNATURES.granular),
     `${missingGranular.error}; ${describe(granularAfter.recording?.analysis)}`,
+  )
+
+  const settled = await call('synth_randomize', { mode: 'back', engine: 'fm' })
+
+  // A round of variations (#143): each seed heard and analyzed, the params put back after it,
+  // and no step back left behind (a back with nothing kept answers moved {} and canGoBack false).
+  const round = await call('synth_variations', {
+    mode: 'mutate',
+    engine: 'fm',
+    seeds: [4242, 4243],
+    spread: 0.3,
+    notes: [{ note: 'A3', duration: 0.4 }],
+  })
+  const afterRound = await call('synth_randomize', { mode: 'back', engine: 'fm' })
+  check(
+    'synth_variations: two seeds heard with a capture each, the params put back, no step back left',
+    round.variations?.length === 2 &&
+      round.variations.every(
+        (v) => typeof v.path === 'string' && v.silent === false && Number.isFinite(v.peakDb),
+      ) &&
+      JSON.stringify(round.params) === JSON.stringify(settled.params) &&
+      JSON.stringify(afterRound.params) === JSON.stringify(settled.params) &&
+      afterRound.canGoBack === false &&
+      Object.keys(afterRound.moved ?? {}).length === 0,
+    round.error ?? JSON.stringify(round.variations),
   )
 }

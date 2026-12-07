@@ -395,6 +395,30 @@ describe('EngineRack.execute presets', () => {
     expect(rack.snapshot().rollBack).toEqual([])
   })
 
+  it('an audition roll is the same roll and leaves the step back as it was (#143)', async () => {
+    const { rack } = playing({ store: await openStore() })
+    const start = rack.snapshot().params.subtractive
+    const heard = await rack.execute({
+      op: 'randomize',
+      mode: 'randomize',
+      seed: 11,
+      locked: [],
+      audition: true,
+    })
+    // Nothing kept: back after an audition changes nothing.
+    expect(heard.state.rollBack).toEqual([])
+    rack.setParams(start)
+    const kept = await rack.execute({ op: 'randomize', mode: 'randomize', seed: 11, locked: [] })
+    expect(heard.rolled?.params).toEqual(kept.rolled?.params)
+    expect(heard.rolled?.params).not.toEqual({})
+    // A step kept before an audition is still the one back takes.
+    const afterRoll = rack.snapshot().params.subtractive
+    await rack.execute({ op: 'randomize', mode: 'mutate', seed: 5, audition: true })
+    rack.setParams(afterRoll)
+    const back = await rack.execute({ op: 'randomize', mode: 'back' })
+    expect(back.state.params.subtractive).toEqual(start)
+  })
+
   it('a roll with every group locked changes nothing and keeps no step back (#142)', async () => {
     const { rack } = playing({ store: await openStore() })
     const { rolled, state } = await rack.execute({

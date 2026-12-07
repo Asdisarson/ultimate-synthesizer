@@ -1177,6 +1177,28 @@ describe('InstrumentHost param events', () => {
     await host.dispose()
   })
 
+  it('an audition that names no locks rolls under the owner’s too: the roll synth_randomize makes, no step back kept (#143)', async () => {
+    const host = new InstrumentHost({
+      createSession: hangingBoot().createSession,
+      rollLocks: () => ['source', 'motion', 'env', 'amp'],
+    })
+    const start = (await host.engine({ op: 'list' }, 'mcp')).state.params.fm
+    const heard = await host.engine(
+      { op: 'randomize', mode: 'randomize', engine: 'fm', seed: 3, audition: true },
+      'mcp',
+    )
+    expect(heard.state.rollBack).toEqual([])
+    await host.engine({ op: 'setParams', engine: 'fm', params: start }, 'mcp')
+    const kept = await host.engine(
+      { op: 'randomize', mode: 'randomize', engine: 'fm', seed: 3 },
+      'mcp',
+    )
+    expect(Object.keys(heard.rolled?.params ?? {}).length).toBeGreaterThan(0)
+    expect(heard.rolled?.params).toEqual(kept.rolled?.params)
+    expect(kept.state.rollBack).toEqual(['fm'])
+    await host.dispose()
+  })
+
   it('names the engine a setParams changed even when the command left it to the active one', async () => {
     const host = new InstrumentHost({ createSession: hangingBoot().createSession })
     const events = recordEvents(host)

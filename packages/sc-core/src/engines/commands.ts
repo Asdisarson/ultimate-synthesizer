@@ -127,19 +127,28 @@ const presetsCommand = z.discriminatedUnion('action', [
  * nudges them by `spread` of their travel, `randomize` throws them anywhere
  * safe, `back` puts back what the last roll replaced. `locked` groups stay
  * put (absent: the owner's default); the same `seed` on the same params is
- * the same roll (absent: one is drawn, and the result names it).
+ * the same roll (absent: one is drawn, and the result names it). An
+ * `audition` (#143, `synth_variations`) is the same roll, heard and then put
+ * back by its caller: it keeps no step back, so `back` still takes the last
+ * roll the player kept. A `back` is never an audition.
  */
-const randomizeCommand = z.strictObject({
-  op: z.literal('randomize'),
-  engine: engineIdSchema.optional(),
-  mode: z.enum([...ROLL_MODES, 'back']),
-  spread: z.number().min(0).max(1).optional(),
-  seed: z.int().min(0).max(ROLL_SEED_MAX).optional(),
-  locked: z
-    .array(z.enum(PARAM_GROUP_IDS as [string, ...string[]]))
-    .max(PARAM_GROUP_IDS.length)
-    .optional(),
-})
+const randomizeCommand = z
+  .strictObject({
+    op: z.literal('randomize'),
+    engine: engineIdSchema.optional(),
+    mode: z.enum([...ROLL_MODES, 'back']),
+    spread: z.number().min(0).max(1).optional(),
+    seed: z.int().min(0).max(ROLL_SEED_MAX).optional(),
+    locked: z
+      .array(z.enum(PARAM_GROUP_IDS as [string, ...string[]]))
+      .max(PARAM_GROUP_IDS.length)
+      .optional(),
+    audition: z.boolean().optional(),
+  })
+  .refine((cmd) => cmd.mode !== 'back' || cmd.audition === undefined, {
+    message: 'a back is never an audition',
+    path: ['audition'],
+  })
 
 /**
  * The Sampler's slices (#132, slices.ts): cut its sample into a kit of up to

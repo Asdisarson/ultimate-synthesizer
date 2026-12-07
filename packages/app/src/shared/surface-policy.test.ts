@@ -151,6 +151,11 @@ describe('surface policy: engine commands', () => {
     expect(surfaceEngineRole(cmd({ op: 'presets', action: 'delete', name: 'Mine' }))).toBe('mac')
   })
 
+  it('keeps an audition roll on the Mac: a surface rolls with its step back (#143)', () => {
+    expect(surfaceEngineRole(cmd({ op: 'randomize', mode: 'mutate', audition: true }))).toBe('mac')
+    expect(surfaceEngineRole(cmd({ op: 'randomize', mode: 'mutate', audition: false }))).toBe('mac')
+  })
+
   it('keeps the velocity curve on the Mac, with the MIDI input it shapes (#168)', () => {
     expect(surfaceEngineRole(cmd({ op: 'velocityCurve', curve: 'hard' }))).toBe('mac')
   })
