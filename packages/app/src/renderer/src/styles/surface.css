@@ -357,6 +357,27 @@
   grid-template-columns: repeat(6, minmax(var(--surface-hit), 1fr));
 }
 
+/* The arp pattern (#135): sixteen slots do not fit one row of fingers, so two rows of
+   eight; every accent mark and every cell is a 44 px target of its own. */
+:root[data-surface] .ps-arp-row {
+  grid-template-columns: repeat(8, minmax(var(--surface-hit), 1fr));
+  row-gap: var(--space-3);
+}
+
+:root[data-surface] .ps-arp-accent,
+:root[data-surface] .ps-arp-cell {
+  height: var(--surface-hit);
+}
+
+/* The second row starts at the tray's edge: no group line there, and a tie's line starts at it. */
+:root[data-surface] .ps-arp-slot:nth-child(8n + 1) {
+  box-shadow: none;
+}
+
+:root[data-surface] .ps-arp-slot:nth-child(8n + 1) .ps-arp-cell[data-kind="tie"]::before {
+  left: 0;
+}
+
 :root[data-surface] .ps-range {
   min-height: var(--surface-hit);
 }

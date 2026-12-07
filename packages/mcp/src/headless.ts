@@ -1,14 +1,19 @@
 import {
+  Bench,
   EngineRack,
   type EngineResult,
   EngineStore,
   type EvalResult,
   PerformanceClock,
   type RecordingResult,
+  runBenchCommand,
   ScSession,
 } from '@usyn/sc-core'
 import { type EngineCommandInput, pedalMappingNotice } from '@usyn/sc-core/engines'
 import {
+  type BenchCommandInput,
+  type BenchResult,
+  benchCommandSchema,
   type ClockParams,
   type ClockStatus,
   clockParamsSchema,
@@ -92,6 +97,10 @@ export class HeadlessBackend implements Backend {
   mod(params: ModParams): Promise<ModState> {
     return this.manager.mod(params)
   }
+
+  bench(cmd: BenchCommandInput): Promise<BenchResult> {
+    return this.manager.bench(cmd)
+  }
 }
 
 interface HeadlessEngines {
@@ -138,6 +147,8 @@ export class HeadlessManager implements EngineBackend {
   #disposing: Promise<void> | null = null
   /** The check (and maybe re-open) in progress that engine commands share. */
   #checking: Promise<HeadlessEngines> | null = null
+  /** The Bench (#233), made by the first Bench command; its patch is in memory. */
+  #bench: Bench | null = null
 
   constructor(readonly paths: McpPaths) {}
 
@@ -153,6 +164,7 @@ export class HeadlessManager implements EngineBackend {
       this.current() !== null ||
       this.#creating !== null ||
       this.#engines !== null ||
+      this.#bench !== null ||
       this.#disposing !== null
     )
   }
@@ -182,6 +194,7 @@ export class HeadlessManager implements EngineBackend {
         .then((session) => {
           this.#session = session
           this.#current?.rack.attach(session)
+          this.#bench?.attach(session)
           return session
         })
         .finally(() => {
@@ -255,6 +268,22 @@ export class HeadlessManager implements EngineBackend {
     return rack.mix(request)
   }
 
+  /**
+   * One Bench command on the headless Bench (#233; untrusted: checked here, and
+   * the Bench checks ids and ranges). Built with SC off, the patch sounds once
+   * a tool boots SC.
+   */
+  async bench(cmd: BenchCommandInput): Promise<BenchResult> {
+    const command = benchCommandSchema.parse(cmd)
+    await this.#idle()
+    if (!this.#bench) {
+      this.#bench = new Bench()
+      const session = this.current()
+      if (session) this.#bench.attach(session)
+    }
+    return runBenchCommand(this.#bench, command)
+  }
+
   /** The modulation request on the headless rack (#95; untrusted: the rack checks it whole). */
   async mod(params: ModParams): Promise<ModState> {
     const request = modParamsSchema.parse(params)
@@ -296,6 +325,8 @@ export class HeadlessManager implements EngineBackend {
     try {
       // The rack before the session: it releases held notes while SC still runs.
       engines?.rack.dispose()
+      this.#bench?.detach()
+      this.#bench = null
       if (session) await session.dispose()
     } finally {
       await flushed?.catch(() => {})

@@ -20,6 +20,20 @@ export {
   DEFAULT_ARP_SETTINGS,
 } from './arp.js'
 export {
+  ARP_ACCENT_LIFT,
+  ARP_CELL_KINDS,
+  ARP_PATTERN_MAX,
+  ARP_PLAY_CELL,
+  type ArpCell,
+  type ArpCellKind,
+  type ArpPattern,
+  arpAccentVelocity,
+  arpCellAt,
+  arpCellSchema,
+  arpPatternSchema,
+  normalizeArpPattern,
+} from './arp-pattern.js'
+export {
   BANK_SIZE,
   type Bank,
   bankSchema,

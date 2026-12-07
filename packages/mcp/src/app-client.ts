@@ -8,6 +8,8 @@ import type {
 import type { EngineCommandInput } from '@usyn/sc-core/engines'
 import {
   appStateSchema,
+  type BenchCommandInput,
+  type BenchResult,
   type ClockParams,
   type ClockStatus,
   type MixParams,
@@ -211,6 +213,11 @@ export class AppClient implements Backend {
   /** The mix request, relayed: the app's rack checks it whole and runs it; the window follows (#95). */
   async mix(params: MixParams): Promise<MixState> {
     return (await this.request('mix', params)) as MixState
+  }
+
+  /** One Bench command, relayed: the app's Bench runs it; the window follows (#233). */
+  async bench(cmd: BenchCommandInput): Promise<BenchResult> {
+    return (await this.request('bench', cmd)) as BenchResult
   }
 
   /** The modulation request, relayed likewise (#95). */

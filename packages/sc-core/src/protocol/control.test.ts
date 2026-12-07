@@ -28,10 +28,10 @@ const APP_STATE = {
 
 describe('control protocol v4', () => {
   it('speaks protocol version 4 (mix and mod are not wire-compatible with v3)', () => {
-    expect(PROTOCOL_VERSION).toBe(4)
+    expect(PROTOCOL_VERSION).toBe(5)
   })
 
-  it.each(['engine', 'perform', 'clock', 'mix', 'mod'])('has a %s method', (method) => {
+  it.each(['engine', 'perform', 'clock', 'mix', 'mod', 'bench'])('has a %s method', (method) => {
     expect(controlMethodSchema.safeParse(method).success).toBe(true)
   })
 
@@ -106,6 +106,59 @@ describe('the perform method (50.7)', () => {
     ['a glide over 2 s', { performance: { glide: 3 } }],
   ])('refuses %s', (_what, fields) => {
     expect(performParamsSchema.safeParse({ action: 'set', ...fields }).success).toBe(false)
+  })
+})
+
+describe('the arp pattern on the wire (#135, 74.11)', () => {
+  const ROW = [
+    { kind: 'play', accent: true },
+    { kind: 'rest', accent: false },
+    { kind: 'tie', accent: false },
+  ]
+  const withRow = (pattern: unknown) => ({
+    ...APP_STATE,
+    perform: {
+      ...APP_STATE.perform,
+      performance: { ...DEFAULT_PERFORMANCE, arp: { ...DEFAULT_PERFORMANCE.arp, pattern } },
+    },
+  })
+
+  it('a perform set carries a whole row, or an empty one to clear it', () => {
+    const set = { action: 'set', engine: 'fm', performance: { arp: { pattern: ROW } } }
+    expect(performParamsSchema.parse(set)).toEqual(set)
+    const clear = { action: 'set', performance: { arp: { pattern: [] } } }
+    expect(performParamsSchema.parse(clear)).toEqual(clear)
+  })
+
+  it('a cell sent without an accent arrives not accented', () => {
+    const parsed = performParamsSchema.parse({
+      action: 'set',
+      performance: { arp: { pattern: [{ kind: 'tie' }] } },
+    })
+    expect(parsed).toMatchObject({
+      performance: { arp: { pattern: [{ kind: 'tie', accent: false }] } },
+    })
+  })
+
+  it.each([
+    ['seventeen cells', Array.from({ length: 17 }, () => ({ kind: 'play', accent: false }))],
+    ['an unknown kind', [{ kind: 'slide', accent: false }]],
+    ['an octave per cell', [{ kind: 'play', accent: false, octave: 1 }]],
+    ['a row that is not a list', 'x.-X'],
+  ])('refuses a set with %s', (_what, pattern) => {
+    expect(
+      performParamsSchema.safeParse({ action: 'set', performance: { arp: { pattern } } }).success,
+    ).toBe(false)
+  })
+
+  it('the app state passes with a row and with none: the field is optional, so an app from before it still passes', () => {
+    expect(appStateSchema.parse(withRow(ROW))).toEqual(withRow(ROW))
+    const none = appStateSchema.parse(APP_STATE)
+    expect(none).toEqual(APP_STATE)
+    expect('pattern' in none.perform.performance.arp).toBe(false)
+    expect(appStateSchema.safeParse(withRow([{ kind: 'slide', accent: false }])).success).toBe(
+      false,
+    )
   })
 })
 

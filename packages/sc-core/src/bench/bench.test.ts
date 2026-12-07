@@ -535,6 +535,14 @@ describe('buffers', () => {
     await expect(bench.setSample(play, 'kick.wav')).rejects.toThrow(/must be absolute/)
     expect(bench.patch().processors.find((p) => p.id === play)?.sample).toBeNull()
   })
+
+  it('a sample scsynth cannot be given rejects with the reason and keeps the old name', async () => {
+    bench.attach(port as unknown as BenchPort)
+    const play = bench.add('play')
+    await bench.settled()
+    await expect(bench.setSample(play, '/nowhere/missing.wav')).rejects.toThrow(/missing\.wav/)
+    expect(bench.patch().processors.find((p) => p.id === play)?.sample).toBeNull()
+  })
 })
 
 describe('the patch', () => {

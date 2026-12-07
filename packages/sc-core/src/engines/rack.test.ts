@@ -2474,6 +2474,145 @@ describe('EngineRack: the arp (#56)', () => {
     ).toHaveLength(1)
   })
 
+  describe('the arp pattern (#135, 74.11)', () => {
+    const ACCENT = { kind: 'play', accent: true } as const
+    const PLAY = { kind: 'play', accent: false } as const
+    const REST = { kind: 'rest', accent: false } as const
+    const TIE = { kind: 'tie', accent: false } as const
+    const stepAmps = (port: FakePort) =>
+      port.bundles.flatMap((b) =>
+        b.messages.filter((m) => m.address === '/s_new').map((m) => argOf(m, 'amp') as number),
+      )
+    /** The timetags of the releases sent to voice `nodeId`. */
+    const releasesOf = (port: FakePort, nodeId: number) =>
+      port.bundles
+        .filter((b) => b.messages.some((m) => m.address === '/n_set' && m.args[0] === nodeId))
+        .map((b) => b.timetag)
+
+    it('a row is part of the arp settings: a patch with one replaces it whole, one without leaves it, an empty one clears it', () => {
+      const rack = makeRack()
+      expect(rack.setArpSettings({ pattern: [ACCENT, REST, TIE] })).toEqual({
+        ...DEFAULT_ARP_SETTINGS,
+        pattern: [ACCENT, REST, TIE],
+      })
+      expect(rack.setArpSettings({ on: true, gate: 0.3 }).pattern).toEqual([ACCENT, REST, TIE])
+      expect(rack.setPerformance({ glide: 0.2 }).arp.pattern).toEqual([ACCENT, REST, TIE])
+      expect(rack.setPerformance({ arp: { pattern: [REST] } }).arp.pattern).toEqual([REST])
+      expect(
+        rack.perform({ action: 'set', performance: { arp: { pattern: [TIE, PLAY] } } }).performance
+          .arp.pattern,
+      ).toEqual([TIE, PLAY])
+      expect(rack.arpSettings('fm')).toEqual(DEFAULT_ARP_SETTINGS)
+      expect(rack.setArpSettings({ pattern: [] })).toEqual({
+        ...DEFAULT_ARP_SETTINGS,
+        on: true,
+        gate: 0.3,
+      })
+      expect('pattern' in rack.arpSettings()).toBe(false)
+    })
+
+    it('a row the schema refuses throws and leaves the row in place', () => {
+      const rack = makeRack()
+      rack.setArpSettings({ pattern: [PLAY, REST] })
+      const seventeen = Array.from({ length: 17 }, () => PLAY)
+      for (const bad of [seventeen, [{ kind: 'slide', accent: false }], 'x.-X']) {
+        expect(() => rack.setArpSettings({ pattern: bad } as never)).toThrow()
+        expect(() => rack.setPerformance({ arp: { pattern: bad } } as never)).toThrow()
+      }
+      expect(rack.arpSettings().pattern).toEqual([PLAY, REST])
+    })
+
+    it('a rest sends no voice and the grid runs on; an accent sends a louder one', () => {
+      const { rack, port, time } = arpRack()
+      rack.setArpSettings({ pattern: [ACCENT, REST, PLAY] })
+      rack.noteOn(60, 100, 'kbd')
+      time.advanceTo(START + LEAD + 2 * STEP)
+      expect(stepNotes(port)).toEqual([
+        [60, ntpTimetag(START + LEAD)],
+        [60, ntpTimetag(START + LEAD + 2 * STEP)],
+      ])
+      const [accented, plain] = stepAmps(port) as [number, number]
+      expect(plain).toBeCloseTo((MAX_VOICE_AMP * 100) / 127, 9)
+      expect(accented).toBeCloseTo((MAX_VOICE_AMP * 124) / 127, 9)
+    })
+
+    it('an accent never sends a velocity past 127', () => {
+      const { rack, port, time } = arpRack()
+      rack.setArpSettings({ pattern: [ACCENT] })
+      rack.noteOn(60, 120, 'kbd')
+      time.advanceTo(START + LEAD + 10)
+      expect(stepAmps(port)).toEqual([MAX_VOICE_AMP])
+    })
+
+    it('a tie sends no voice: the one before it is released by the gate of the tied step', () => {
+      const { rack, port, time } = arpRack()
+      rack.setArpSettings({ pattern: [PLAY, TIE] })
+      rack.noteOn(60, 100, 'kbd')
+      time.advanceTo(START + LEAD + 10)
+      port.startNode(1000)
+      time.advanceTo(START + LEAD + STEP + STEP / 2)
+      expect(notesOnly(port)).toEqual([60])
+      expect(releasesOf(port, 1000)).toEqual([ntpTimetag(START + LEAD + STEP + STEP / 2)])
+    })
+
+    it('a row edited mid-tie: the tied voice is released where the next step starts its own', () => {
+      const { rack, port, time } = arpRack()
+      rack.setArpSettings({ pattern: [PLAY, TIE, TIE, TIE] })
+      rack.noteOn(60, 100, 'kbd')
+      time.advanceTo(START + LEAD + 10)
+      port.startNode(1000)
+      rack.setArpSettings({ pattern: [PLAY] })
+      time.advanceTo(START + LEAD + STEP)
+      expect(stepNotes(port)).toEqual([
+        [60, ntpTimetag(START + LEAD)],
+        [60, ntpTimetag(START + LEAD + STEP)],
+      ])
+      expect(releasesOf(port, 1000)).toEqual([ntpTimetag(START + LEAD + STEP)])
+    })
+
+    it('a tied voice is released when the arp is turned off, at a key-up that empties the set, and by Init', async () => {
+      const held = (rack: EngineRack) =>
+        rack.snapshot().voices.filter((v) => v.state === 'pending' || v.state === 'held')
+      const tiedOn = () => {
+        const ctx = arpRack()
+        ctx.rack.setArpSettings({ pattern: [PLAY, TIE, TIE, TIE] })
+        ctx.rack.noteOn(60, 100, 'kbd')
+        ctx.time.advanceTo(START + LEAD + 10)
+        ctx.port.startNode(1000)
+        expect(held(ctx.rack)).toHaveLength(1)
+        return ctx
+      }
+      const off = tiedOn()
+      off.rack.setArpSettings({ on: false })
+      expect(held(off.rack)).toEqual([])
+
+      const keyUp = tiedOn()
+      keyUp.rack.noteOff(60, 'kbd')
+      keyUp.time.advanceTo(START + LEAD + 2 * STEP)
+      expect(held(keyUp.rack)).toEqual([])
+      expect(releasesOf(keyUp.port, 1000)).toEqual([ntpTimetag(START + LEAD + STEP)])
+
+      const init = tiedOn()
+      await init.rack.execute({ op: 'presets', action: 'init' })
+      expect(held(init.rack)).toEqual([])
+      expect(init.rack.arpSettings()).toEqual(DEFAULT_ARP_SETTINGS)
+    })
+
+    it('a tied voice on the old engine is released at the next step after an engine switch', () => {
+      const { rack, port, time } = arpRack()
+      rack.setArpSettings({ pattern: [PLAY, TIE, TIE, TIE] })
+      rack.setArpSettings({ on: true, pattern: [PLAY, TIE, TIE, TIE] }, 'fm')
+      rack.noteOn(60, 100, 'kbd')
+      time.advanceTo(START + LEAD + 10)
+      port.startNode(1000)
+      rack.select('fm')
+      time.advanceTo(START + LEAD + 3 * STEP)
+      expect(releasesOf(port, 1000)).toEqual([ntpTimetag(START + LEAD + STEP)])
+      // fm's ties at steps 1-3 have nothing of fm's to extend: silent.
+      expect(notesOnly(port)).toEqual([60])
+    })
+  })
+
   it('with SC off a note does not start the arp', () => {
     const time = handTime()
     const clock = new PerformanceClock({ now: time.now, timers: time.timers })

@@ -26,6 +26,9 @@ import type {
 } from '@usyn/sc-core/engines'
 import type {
   AppState,
+  BenchCommandInput,
+  BenchPatch,
+  BenchResult,
   MixParams,
   MixState,
   ModParams,
@@ -348,8 +351,10 @@ export interface IpcCommands {
   'sc:clockFollow': (update: ClockFollowUpdate) => Promise<void>
   /**
    * Change the active engine's arp settings (#56): on, mode, octaves,
-   * division, gate, swing, latch. Rejects (changing nothing) unless the patch
-   * is valid. The change comes back as a `perform` event too.
+   * division, gate, swing, latch, and the arp pattern (#135: `pattern`, the
+   * whole row of up to sixteen cells; an empty one clears it, a patch without
+   * one leaves it). Rejects (changing nothing) unless the patch is valid. The
+   * change comes back as a `perform` event too.
    */
   'sc:setArp': (patch: ArpSettingsPatch) => Promise<ArpSettings>
   /**
@@ -371,6 +376,11 @@ export interface IpcCommands {
    * through its assignments leaves the parts before it standing.
    */
   'sc:mod': (params: ModParams) => Promise<ModState>
+  /**
+   * The WS `bench` method's request (#233): one Bench command (`benchCommandSchema`).
+   * Answers with the patch after it, and what the command made or read.
+   */
+  'sc:bench': (command: BenchCommandInput) => Promise<BenchResult>
   /** A tap of tap tempo (46.3); the clock's state after it. */
   'sc:tapClock': () => Promise<ClockState>
   /** The audio outputs, for the Settings picker (#65): listed afresh on each call. */
@@ -428,6 +438,7 @@ const IPC_CHANNEL_ALLOWLIST = {
   'sc:perform': true,
   'sc:mix': true,
   'sc:mod': true,
+  'sc:bench': true,
   'sc:tapClock': true,
   'sc:listAudioOutputs': true,
   'sc:useDefaultOutputOnce': true,
@@ -480,6 +491,8 @@ export type IpcEvent =
   | { kind: 'mix'; mix: MixState }
   /** The modulation (#95): LFOs, follower, macro knobs, assignments, sent when any of it changed. */
   | { kind: 'mod'; mod: ModState }
+  /** The Bench's patch (#233), sent when it changed. */
+  | { kind: 'bench'; patch: BenchPatch }
   /**
    * Params one command changed, sent at once (the `engine` event follows at
    * ≤ 30 Hz): the values the rack stored (clamped) and who changed them. The

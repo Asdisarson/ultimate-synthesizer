@@ -32,10 +32,27 @@
  * and ignores the gate, the line ending where the next step would have
  * started once the set is empty. Each step note is a key of its own (a step
  * counter), so a release never reaches the next step's voice.
+ *
+ * The arp pattern (#135, 74.11; `engines/perform/arp-pattern.ts`): the row
+ * cycles under the step count, so it restarts with the set and is not locked
+ * to the bar. It only decides what sounds: the note index moves on at every
+ * step, whatever its cell. A rest starts nothing (and ends a legato line). An
+ * accent lifts the velocity of what its step starts. A tie starts nothing
+ * either: what the step before it started sounds on through the tied step and
+ * ends by that step's gate. A step's release is queued a lookahead before the
+ * step ends, too early to extend later, so a step whose next cell is a tie
+ * queues none: its keys wait in `#tied`, and each following step either ties
+ * them on, or ends them — by its gate if it is the last tie of the run, at its
+ * own time if it is no tie after all (the row was edited, the set emptied, the
+ * arp is off, another engine is active, a latched set was replaced and the
+ * row started over). A tie with nothing held for it on the engine it plays
+ * (the first step, after a rest, after a switch) is a rest.
  */
 import {
   type ArpNote,
   type ArpSettings,
+  arpAccentVelocity,
+  arpCellAt,
   arpStep,
   type Division,
   divisionBeats,
@@ -106,6 +123,14 @@ interface PendingOff {
   readonly at: number
 }
 
+/** Step notes a tie holds on: started, and given no release yet. */
+interface Tied {
+  readonly engine: string
+  readonly keys: readonly number[]
+  /** The step count that may tie them on: the one right after the step that started or last held them. */
+  readonly next: number
+}
+
 /** The grid step last scheduled: which one, on which grid. */
 interface LastStep {
   readonly index: number
@@ -140,6 +165,8 @@ export class Arpeggiator {
   #offs: PendingOff[] = []
   /** Legato: the step key sounding now. */
   #legato: { readonly engine: string; readonly key: number } | null = null
+  /** What the last step started and the next cell ties on (the arp pattern); never set in legato. */
+  #tied: Tied | null = null
   #timer: unknown = null
   #disposed = false
   readonly #unsubscribe: () => void
@@ -231,6 +258,7 @@ export class Arpeggiator {
     this.#set.clear()
     this.#down.clear()
     this.#offs = []
+    this.#dropTie()
     this.#running = false
     this.#clearTimer()
   }
@@ -270,6 +298,7 @@ export class Arpeggiator {
     this.#lastStep = null
     this.#offs = []
     this.#legato = null
+    this.#dropTie()
     this.#clearTimer()
     if (release) this.#releaseSteps()
   }
@@ -279,6 +308,7 @@ export class Arpeggiator {
     if (!this.#running) return
     this.#offs = []
     this.#legato = null
+    this.#dropTie()
     this.#lastStepAt = null
     this.#lastStep = null
     this.#firstAt = null
@@ -372,27 +402,44 @@ export class Arpeggiator {
     this.#lastStep = { index: gridStep.index, division: settings.division, swing: settings.swing }
     const held = [...this.#set.values()].flatMap((entry) => entry.notes)
     if (held.length === 0) {
-      // The set is empty at a step: the arp stops; a legato line ends here.
+      // The set is empty at a step: the arp stops; a legato line or a tied note ends here.
       this.#endLegato(at)
+      this.#endTie(at)
       this.#running = false
       return
     }
     if (!settings.on) {
       // This engine's arp is off: a rest; the set waits for one whose arp is on.
       this.#endLegato(at)
+      this.#endTie(at)
       return
     }
     const mode = this.#player.voiceMode(engine)
-    const step = arpStep(held, settings.mode, settings.octaves, this.#position++, this.#random)
-    const notes = mode === 'poly' ? step : step.slice(-1)
-    if (mode !== 'legato') this.#endLegato(at)
+    // The note index moves on at every step, whatever its cell (the arp pattern).
+    const index = this.#position++
+    const step = arpStep(held, settings.mode, settings.octaves, index, this.#random)
+    const cell = arpCellAt(settings.pattern, index)
+    const tiesOn = arpCellAt(settings.pattern, index + 1).kind === 'tie'
     const next = this.#stepAfter(at, settings.division, settings.swing)?.timeMs
     const length = next ?? at + divisionBeats(settings.division) * msPerBeat(this.#clock.bpm)
     const offAt = at + settings.gate * (length - at)
+    if (cell.kind === 'tie') {
+      this.#tieStep(engine, index, at, offAt, tiesOn)
+      return
+    }
+    this.#endTie(at)
+    if (cell.kind === 'rest') {
+      this.#endLegato(at)
+      return
+    }
+    const notes = mode === 'poly' ? step : step.slice(-1)
+    if (mode !== 'legato') this.#endLegato(at)
+    const tied: number[] = []
     for (const { note, velocity } of notes) {
       const key = ++this.#keySeq
+      const stepVelocity = cell.accent ? arpAccentVelocity(velocity) : velocity
       try {
-        this.#player.stepOn(engine, key, note, velocity, at)
+        this.#player.stepOn(engine, key, note, stepVelocity, at)
       } catch (err) {
         this.#onError(err)
         continue
@@ -400,11 +447,52 @@ export class Arpeggiator {
       if (mode === 'legato') {
         this.#endLegato(at)
         this.#legato = { engine, key }
+      } else if (tiesOn) {
+        tied.push(key)
       } else {
         this.#offs.push({ engine, key, at: offAt })
       }
     }
+    if (tied.length > 0) this.#tied = { engine, keys: tied, next: index + 1 }
     this.#offs.sort((a, b) => a.at - b.at)
+  }
+
+  /**
+   * A tied step on `engine`, step count `index`: nothing starts. What the
+   * step before it started there sounds on, and ends by this step's gate
+   * (`offAt`) unless the next cell ties it on again. A legato line holds
+   * itself; one on another engine, like a tied note there, ends here: a tie
+   * extends only what its own engine sounds. So does a note the count has
+   * left behind (a latched set replaced restarts the row at its first cell).
+   */
+  #tieStep(engine: string, index: number, at: number, offAt: number, tiesOn: boolean): void {
+    if (this.#legato && this.#legato.engine !== engine) this.#endLegato(at)
+    const tied = this.#tied
+    if (!tied) return
+    if (tied.engine !== engine || tied.next !== index) {
+      this.#endTie(at)
+      return
+    }
+    if (tiesOn) {
+      this.#tied = { ...tied, next: index + 1 }
+      return
+    }
+    this.#tied = null
+    for (const key of tied.keys) this.#offs.push({ engine, key, at: offAt })
+    this.#offs.sort((a, b) => a.at - b.at)
+  }
+
+  /** End what a tie holds on at `at`: the step there is no tie, or the arp plays nothing at it. */
+  #endTie(at: number): void {
+    const tied = this.#tied
+    if (!tied) return
+    this.#tied = null
+    for (const key of tied.keys) this.#stepOff(tied.engine, key, at)
+  }
+
+  /** Forget what a tie holds on, sending nothing: `releaseSteps` ends it, or CmdPeriod freed it. */
+  #dropTie(): void {
+    this.#tied = null
   }
 
   #endLegato(at: number): void {

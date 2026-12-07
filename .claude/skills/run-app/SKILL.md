@@ -100,7 +100,11 @@ headless run dir in the instance's dir:
   opens its panel, one at a time, Esc closes it with focus back on the pill, and a press outside
   closes one; `key KeyA` still plays with a panel open; the Scale panel's Stepped wheel switch is
   disabled under chromatic, and under a scale a real click turns it on in main's block and a second
-  off (#170); with the strip, every engine panel fits
+  off (#170); the Arp panel's arp pattern (#135):
+  sixteen cells that all play and no row in main, real clicks on a cell (play → rest → tie) and
+  on its accent mark land in main as the whole row, halving the length cuts cells and doubling
+  brings them back, `key KeyA` still plays with a cell focused, the panel stays inside the
+  window at both sizes and Reset leaves main with no row; with the strip, every engine panel fits
   1280×800 and 1600×1000. The mixer (`scripts/app-smoke-mixer.mjs`, #96): a real click on the
   rail's Mixer item swaps the panel for the mixer (eleven strips in rail order, three returns,
   the master row, the macro bank, no current engine on the rail); the three tabs fit 1280×800 and

@@ -1,6 +1,7 @@
 import {
   type AudioDeviceEvent,
   type AudioOutput,
+  Bench,
   type Clock,
   defaultOutputOf,
   EngineRack,
@@ -13,6 +14,7 @@ import {
   type RackState,
   type RecordingResult,
   type RecordOptions,
+  runBenchCommand,
   ScDeviceError,
   type ScopeSource,
   ScopeTap,
@@ -39,6 +41,8 @@ import type {
 } from '@usyn/sc-core/engines'
 import { ENGINE_IDS, pedalMappingNotice } from '@usyn/sc-core/engines'
 import {
+  type BenchCommand,
+  type BenchResult,
   type ClockStatus,
   clockStatus,
   type MixParams,
@@ -249,6 +253,8 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   #lastEval: string | null = null
   #disposed = false
   readonly #rack: EngineRack
+  /** The Bench (#233): one a host, attached with the rack; its patch is in memory. */
+  readonly #bench = new Bench()
   /** The live display's tap (#38): runs on the rack's generations, polls only while watched. */
   readonly #scope = new ScopeTap()
   #lastRecording: string | null = null
@@ -328,6 +334,9 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
         ))
     this.#rack.on('state', (state) => this.#onRackState(state))
     this.#rack.on('voices', (voices) => this.emit('event', { kind: 'voices', voices }))
+    this.#bench.on('change', (patch) => {
+      if (!this.#disposed) this.emit('event', { kind: 'bench', patch })
+    })
     this.#scope.on('frame', (frame) => this.emit('event', { kind: 'scope', frame }))
     // 46.7: one `clock` event at each beat boundary and on any change.
     const emitClock = (clock: ClockState) => this.emit('event', { kind: 'clock', clock })
@@ -411,6 +420,16 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
    */
   mod(request: ModParams): ModState {
     return this.#mixRequest(() => this.#rack.modulate(request))
+  }
+
+  /**
+   * One Bench command (#233: the MCP's `bench_*` tools, the window's
+   * `sc:bench`), its shape checked by the caller, its ids and ranges by the
+   * Bench. Works with SC off: the patch is built and sounds once SC is up.
+   * A change goes out as a `bench` event. Answers with the patch after.
+   */
+  bench(command: BenchCommand): Promise<BenchResult> {
+    return runBenchCommand(this.#bench, command)
   }
 
   /**
@@ -798,6 +817,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     // While its scsynth still runs: held and pedal-sustained voices are released
     // there first, or they would ring until the session is gone (stuck notes).
     this.#rack.detach()
+    this.#bench.detach()
     const disposals: Promise<void>[] = []
     if (attempt) {
       attempt.aborted = true
@@ -873,6 +893,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     // during the boot, the ready session ends at the level the header shows.
     session.setMasterVolume(this.#masterVolumeDb)
     this.#rack.attach(session)
+    this.#bench.attach(session)
     this.#sessionDevice = attempt.device
     this.#startWatch(session, attempt.device)
   }

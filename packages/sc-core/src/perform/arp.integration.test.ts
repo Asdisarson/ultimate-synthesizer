@@ -3,10 +3,16 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
-import { envelopeOnsets } from '../audio/spectrum.js'
+import { envelopeOnsets, mixdown } from '../audio/spectrum.js'
 import { type PitchPoint, pitchTrack } from '../audio/tracks.js'
 import { decodeWav, type WavData } from '../audio/wav.js'
-import { DEFAULT_ARP_SETTINGS, type Division, stepBeat } from '../engines/index.js'
+import {
+  ARP_ACCENT_LIFT,
+  type ArpCell,
+  DEFAULT_ARP_SETTINGS,
+  type Division,
+  stepBeat,
+} from '../engines/index.js'
 import { EngineRack, midiToFreq, type RackVoice } from '../engines/rack.js'
 import { numericArgs } from '../osc/types.js'
 import { OscUdpPort } from '../osc/udp.js'
@@ -30,6 +36,11 @@ import { LOOKAHEAD_MS, wallClockMs } from './scheduler.js'
  * arp.ts), mono and legato steps gliding as a pitch track, and CmdPeriod
  * while a step is pending and while one sounds. Each take writes its measured
  * timing to stderr as a `[timing-proof]` line.
+ *
+ * The arp pattern (#135) on the same scsynth: a rest leaves its grid slot
+ * silent while the steps around it stay on the grid; a tied step starts no
+ * note, the one before it sounding through it and ending by its gate; an
+ * accent is louder by its velocity lift.
  *
  * Sound: short saw plucks through a low-pass at velocity 40 and −20 dB; the
  * glide takes hold a softer saw through a 500 Hz low-pass at −20 dB. Under
@@ -77,7 +88,8 @@ beforeAll(async () => {
 })
 
 afterEach(async () => {
-  rack.setArpSettings({ ...DEFAULT_ARP_SETTINGS })
+  // The defaults hold no arp pattern, and a patch without one leaves it: clear it by name.
+  rack.setArpSettings({ ...DEFAULT_ARP_SETTINGS, pattern: [] })
   rack.releaseSource('kbd')
   rack.setVoiceModeSettings({ voiceMode: 'poly', glide: 0 })
   rack.setParams(PLUCK)
@@ -269,6 +281,143 @@ describe('the arp on real SuperCollider (#56)', () => {
     await sleep(400)
     expect(await engineSynths()).toEqual([])
     expect(rack.snapshot().voices).toEqual([])
+  })
+})
+
+/** The level (RMS, 0-1) of `wav` between `from` and `to` seconds. */
+function levelIn(wav: WavData, from: number, to: number): number {
+  const mono = mixdown(wav)
+  const start = Math.max(0, Math.round(from * wav.sampleRate))
+  const end = Math.min(mono.length, Math.round(to * wav.sampleRate))
+  let sum = 0
+  for (let i = start; i < end; i++) sum += (mono[i] as number) ** 2
+  return end > start ? Math.sqrt(sum / (end - start)) : 0
+}
+
+/** −60 dBFS: the level `envelopeOnsets` counts as silence. */
+const SILENT = 0.001
+
+describe('the arp pattern on real SuperCollider (#135)', () => {
+  const P: ArpCell = { kind: 'play', accent: false }
+  const A: ArpCell = { kind: 'play', accent: true }
+  const R: ArpCell = { kind: 'rest', accent: false }
+  const T: ArpCell = { kind: 'tie', accent: false }
+
+  it('a rest is silent on the grid: play play rest play, the steps around each rest within 1 ms of their grid times', async () => {
+    rack.setArpSettings({ on: true, division: '1/16', gate: 0.3, pattern: [P, P, R, P] })
+    let grid: number[] = []
+    const { wav, onsets } = await arpTake('arp-pattern-rest', 1.6, TRIAD, () => {
+      grid = gridTimes('1/16', 0.5, 0, 15)
+    })
+    const seen = `onsets (ms) ${ms(onsets.map((t) => t * 1000))}`
+    const playing = grid.map((_, step) => step).filter((step) => step % 4 !== 2)
+    // 1.6 s holds at least 12 grid steps: 9 of them play.
+    expect(onsets.length, seen).toBeGreaterThanOrEqual(9)
+    // One onset per playing step and none on a rest: an onset in a rest's slot
+    // would put every later one a step out.
+    const errors = errorsAgainst(
+      onsets,
+      playing.map((step) => grid[step] as number),
+    )
+    report('arp pattern P P R P, 1/16 at 120 BPM', spacingsOf(onsets), errors)
+    for (const error of errors) expect(Math.abs(error), seen).toBeLessThan(1)
+
+    // Each rest's slot is silent from its grid time to the step after it.
+    const start = onsets[0] as number
+    const at = (step: number) => start + ((grid[step] as number) - (grid[0] as number)) / 1000
+    const rests = [2, 6, 10].map((step) => levelIn(wav, at(step) + 0.002, at(step) + 0.12))
+    const sounding = levelIn(wav, at(1) + 0.005, at(1) + 0.03)
+    const levels = `step 1 sounds at ${sounding.toExponential(2)}, rests at ${rests.map((level) => level.toExponential(2)).join(', ')}`
+    measured(`arp pattern rest (level): ${levels}`)
+    // The plucks are quiet by design (velocity 40 at −20 dB); a rest is 20 dB under them or more.
+    expect(sounding, levels).toBeGreaterThan(SILENT)
+    for (const level of rests) expect(level, levels).toBeLessThan(sounding / 10)
+
+    // The rest used up its note: each onset sounds the note of its own step.
+    const pitch = pitchTrack(wav)
+    const heard = onsets.slice(0, -1).map((onset) => noteAt(pitch, onset))
+    expect(heard, seen).toEqual(heard.map((_, k) => TRIAD[(playing[k] as number) % TRIAD.length]))
+
+    await voicesUntil((voices) => voices.length === 0)
+    expect(await synthsIn(GROUP)).toEqual([])
+  })
+
+  it('a tied step starts no note: play tie, an onset every second step, each note sounding through the tie and ending by its gate', async () => {
+    rack.setArpSettings({ on: true, division: '1/16', gate: 0.5, pattern: [P, T] })
+    let grid: number[] = []
+    const { wav, onsets } = await arpTake('arp-pattern-tie', 1.6, TRIAD, () => {
+      grid = gridTimes('1/16', 0.5, 0, 15)
+    })
+    const seen = `onsets (ms) ${ms(onsets.map((t) => t * 1000))}`
+    expect(onsets.length, seen).toBeGreaterThanOrEqual(5)
+    const errors = errorsAgainst(
+      onsets,
+      grid.filter((_, step) => step % 2 === 0),
+    )
+    report('arp pattern P T, 1/16 at 120 BPM', spacingsOf(onsets), errors)
+    for (const error of errors) expect(Math.abs(error), seen).toBeLessThan(1)
+
+    const pitch = pitchTrack(wav)
+    const levels: string[] = []
+    // The last onset may be cut by the end of the recording: read the ones before it.
+    onsets.slice(0, -1).forEach((onset, k) => {
+      const note = TRIAD[(2 * k) % TRIAD.length]
+      const tie = onset + STEP_MS / 1000
+      const before = levelIn(wav, onset + 0.03, onset + 0.06)
+      const through = levelIn(wav, tie + 0.015, tie + 0.045)
+      const after = levelIn(wav, tie + 0.09, tie + 0.12)
+      levels.push(`${k}: ${before.toFixed(4)} / ${through.toFixed(4)} / ${after.toFixed(5)}`)
+      const detail = `${seen}; levels ${levels.join('; ')}`
+      // Past its own gate (62.5 ms) the note still sounds, at the level it held:
+      // one voice, not a second one started on top of it.
+      expect(through / before, detail).toBeGreaterThan(0.8)
+      expect(through / before, detail).toBeLessThan(1.25)
+      // And it is still the note of its own step: the tied step's note never sounds.
+      expect(noteAt(pitch, onset), detail).toBe(note)
+      expect(noteAt(pitch, tie), detail).toBe(note)
+      // It ends by the gate of the tied step: silent before the next step plays.
+      expect(after, detail).toBeLessThan(SILENT)
+    })
+    measured(
+      `arp pattern tie (level before / through the tie / after its gate): ${levels.join('; ')}`,
+    )
+
+    await voicesUntil((voices) => voices.length === 0)
+    expect(await synthsIn(GROUP)).toEqual([])
+  })
+
+  it('keys let go mid-tie: the tied note ends at the next step, no voice and no node left', async () => {
+    rack.setArpSettings({ on: true, division: '1/4', gate: 0.5, pattern: [P, T, T, T] })
+    rack.noteOn(60, 40, 'kbd')
+    await arpVoiceIn('held')
+    // Past the first step's own gate (250 ms of a 1/4 at 120 BPM): untied, the note would have ended.
+    await sleep(320)
+    expect(rack.snapshot().voices.filter((voice) => voice.state === 'held')).toHaveLength(1)
+    rack.noteOff(60, 'kbd')
+    await voicesUntil((voices) => voices.length === 0)
+    expect(await synthsIn(GROUP)).toEqual([])
+  })
+
+  it('an accent is louder by its velocity lift: accent play on one note, every other step', async () => {
+    rack.setArpSettings({ on: true, division: '1/16', gate: 0.3, pattern: [A, P] })
+    const { wav, onsets } = await arpTake('arp-pattern-accent', 1.3, [60])
+    const seen = `onsets (ms) ${ms(onsets.map((t) => t * 1000))}`
+    expect(onsets.length, seen).toBeGreaterThanOrEqual(8)
+    const spacings = spacingsOf(onsets)
+    for (const spacing of spacings) expect(Math.abs(spacing - STEP_MS), seen).toBeLessThan(1)
+    const levels = onsets.slice(0, -1).map((onset) => levelIn(wav, onset + 0.01, onset + 0.03))
+    const ratios = levels.slice(1).map((level, k) => {
+      const prev = levels[k] as number
+      // Step k is accented when k is even: the louder of each pair over the softer.
+      return k % 2 === 0 ? prev / level : level / prev
+    })
+    measured(`arp pattern accent (accented / plain level): ${ms(ratios)}`)
+    // Velocity 40 lifted to 64: the voice's amp follows velocity, so 1.6 times.
+    const lift = (40 + ARP_ACCENT_LIFT) / 40
+    for (const ratio of ratios) {
+      expect(ratio, `${seen}; ratios ${ms(ratios)}`).toBeGreaterThan(lift * 0.9)
+      expect(ratio, `${seen}; ratios ${ms(ratios)}`).toBeLessThan(lift * 1.1)
+    }
   })
 })
 

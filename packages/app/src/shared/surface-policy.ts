@@ -64,6 +64,8 @@ const CHANNEL_ROLES = {
   // Per part: MIX_PART_ROLES (delta listen stays on the Mac, #174).
   'sc:mix': 'surface',
   'sc:mod': 'surface',
+  // The Bench is the Mac's until the user decides otherwise (#233).
+  'sc:bench': 'mac',
   'sc:tapClock': 'surface',
   'sc:listAudioOutputs': 'mac',
   'sc:useDefaultOutputOnce': 'mac',
@@ -149,6 +151,7 @@ const EVENT_ROLES = {
   perform: 'surface',
   mix: 'surface',
   mod: 'surface',
+  bench: 'mac',
   params: 'surface',
 } as const satisfies Record<IpcEvent['kind'], SurfaceRole>
 

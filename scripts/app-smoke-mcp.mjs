@@ -200,6 +200,36 @@ export async function driveMcpOff(app, supportDir) {
   return results
 }
 
+/** The Bench through the app (#233): a patch built by the tools is heard in the app's own recording. */
+async function mcpBench(call, prefix, before) {
+  const built = await call('bench_edit', {
+    commands: [{ op: 'add', type: 'gen', params: { freq: 220, level: 0.1 } }],
+  })
+  await call('sc_set_volume', { db: CAPTURE_MASTER_DB })
+  let heard
+  let cleared
+  try {
+    heard = await call('bench_capture', { seconds: 1 })
+  } finally {
+    cleared = await call('bench_edit', { commands: [{ op: 'load', patch: {} }] })
+    await call('sc_set_volume', { db: typeof before === 'number' ? before : -90 })
+  }
+  return {
+    label: `${prefix}: bench_edit adds a generator to the app's Bench and bench_capture hears it; load {} clears it`,
+    ok:
+      built.mode === 'app' &&
+      built.ids?.[0] === 'p1' &&
+      heard.mode === 'app' &&
+      heard.analysis?.silent === false &&
+      heard.analysis?.rmsDb > AUDIBLE_RMS_DB &&
+      cleared.patch?.processors?.length === 0,
+    detail:
+      built.error ??
+      heard.error ??
+      `rms ${heard.analysis?.rmsDb} dB, ids ${JSON.stringify(built.ids)}`,
+  }
+}
+
 export async function driveMcpLive(app, supportDir) {
   const prefix = 'auto-boot: MCP'
   const results = []
@@ -245,6 +275,7 @@ export async function driveMcpLive(app, supportDir) {
     })
     results.push(await mcpLevel(mcp.call, prefix, analysis?.rmsDb, before))
     results.push(await mcpArp(app, mcp.call, prefix))
+    results.push(await mcpBench(mcp.call, prefix, before))
     noHeadless(supportDir, results, prefix)
   } catch (err) {
     results.push({
@@ -312,7 +343,18 @@ async function mcpArp(app, call, prefix) {
     set = await call('synth_perform', {
       action: 'set',
       engine: 'subtractive',
-      performance: { arp: { on: true, mode: 'up', octaves: 2, division: '1/8', gate: 0.9 } },
+      // A row of two plays, the first accented: every step still sounds, and the
+      // app's own state must pass the protocol's schema with the row in it (#135).
+      performance: {
+        arp: {
+          on: true,
+          mode: 'up',
+          octaves: 2,
+          division: '1/8',
+          gate: 0.9,
+          pattern: [{ kind: 'play', accent: true }, { kind: 'play' }],
+        },
+      },
     })
     state = await call('app_get_state')
     held = await call('synth_note', { action: 'on', notes: ['C4', 'E4', 'G4'], velocity: 60 })
@@ -330,17 +372,20 @@ async function mcpArp(app, call, prefix) {
   await call('synth_perform', {
     action: 'set',
     engine: 'subtractive',
-    performance: { arp: { on: false } },
+    performance: { arp: { on: false, pattern: [] } },
   })
   const inTurn = steps.some(
     (note, i) => note === UPPER[0] && steps[i + 1] === UPPER[1] && steps[i + 2] === UPPER[2],
   )
   return {
-    label: `${prefix}: synth_perform arp on → the app's state carries it; synth_note C-E-G → the strip lights the arp's upper C, E and G in turn, and nothing after release`,
+    label: `${prefix}: synth_perform arp on with an arp pattern → the app's state carries both; synth_note C-E-G → the strip lights the arp's upper C, E and G in turn, and nothing after release`,
     ok:
       set?.mode === 'app' &&
       set.performance?.arp?.on === true &&
+      set.performance.arp.pattern?.length === 2 &&
       state?.perform?.performance?.arp?.on === true &&
+      state.perform.performance.arp.pattern?.[0]?.accent === true &&
+      state.perform.performance.arp.pattern[1]?.accent === false &&
       held?.notes?.join() === LOW.join() &&
       released?.action === 'release' &&
       inTurn &&

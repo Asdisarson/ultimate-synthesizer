@@ -103,9 +103,15 @@ Where things are:
   `packages/sc-core/src/bench/`. `modules.ts` is the catalog (eight processors, three Bench
   modulators, their params), `defs.ts` the `usyn-bench-*` SynthDefs, `bench.ts` the runtime
   (`Bench`: the chain, connections, snapshots, the patch), `snapshots.ts` and `patch.ts` the
-  pure parts (recall, roll, `normalizePatch`). No host owns one yet: the MCP tools and the
-  view are tickets on the map. Terms: `GLOSSARY.md`, The Bench.
-- MCP tools: `packages/mcp/src/tools.ts` (`sc_*`, `app_*`) and `synth-tools.ts` (`synth_*`);
+  pure parts (recall, roll, `normalizePatch`), `commands.ts` the one command union every way in
+  shares (`benchCommandSchema`, `runBenchCommand`: the WS `bench` method, `sc:bench`, the
+  `bench_*` tools in `packages/mcp/src/bench-tools.ts`). Each host owns one Bench, attached
+  and detached with the rack (`InstrumentHost.#bench`; headless: `HeadlessManager.#bench`, made
+  by the first Bench command). The patch is in memory until patch files land (#234); the
+  view is a ticket on the map. `sc:bench` and the `bench` event are `mac` in the surface
+  policy. Terms: `GLOSSARY.md`, The Bench.
+- MCP tools: `packages/mcp/src/tools.ts` (`sc_*`, `app_*`), `synth-tools.ts` (`synth_*`) and
+  `bench-tools.ts` (`bench_*`);
   app mode vs headless is decided per call in `backend-manager.ts`.
 
 ## Hard rules
@@ -404,6 +410,16 @@ Where things are:
   range, one per param, eight at most. A kit's slice is laid over a lock on Start, End or Root.
 - **The clock's beat events stay in the app** (`BROADCAST_KINDS`, `main/control-server.ts`): the
   MCP reads the clock with `synth_clock`, never a per-beat stream.
+- **A tied arp step has no release queued** (#135, `perform/arp.ts`, `#tied`): a step whose
+  next arp-pattern cell is a tie queues no `PendingOff`; its keys wait for the next step, which
+  ties them on, ends them by its gate, or ends them at its own time (`#endTie`: the cell is no
+  tie any more, the set is empty, the arp is off, another engine is active). Whatever stops or
+  resets the arp must end or drop them (`#dropTie` beside every `this.#offs = []`), or a note
+  sticks. The arp pattern (`engines/perform/arp-pattern.ts`) is the one arp field that is absent
+  by default: `ArpSettings.pattern` is never an empty array in the store, a patch without it
+  leaves the row, and only `pattern: []` clears it (patching `DEFAULT_ARP_SETTINGS` does not).
+  A new arp field goes in every hand-kept list: `arpSettingsPatchSchema`, the inline `arp` of
+  `performanceSchema`, `canonical`, `normalizeArp`, the MCP's `performanceInput.arp`.
 - **Never multiply GrainBuf's rate by `BufRateScale`**: GrainBuf already applies the
   buffer's sample rate (the #2 table was wrong; `defs/granular.ts`). PlayBuf does need it, and so
   does the sampler's own reader (a `Phasor` into `BufRd`, `defs/sampler.ts`).
@@ -521,7 +537,8 @@ hear-what-you-make loop for sclang code; `synth_play_notes` with `capture: true`
 for the engines. With the app running, every tool relays through it (app mode) and the UI
 mirrors the `synth_*` tools; otherwise the server boots its own headless SC when a tool
 needs it. Headless, only `sc_boot`, `sc_eval`, `sc_set_volume`, `sc_record`,
-`sc_play_and_capture`, `synth_play_notes`, `synth_load_sample` and `synth_note` `on` boot SC. In app mode,
+`sc_play_and_capture`, `synth_play_notes`, `synth_load_sample`, `synth_note` `on` and
+`bench_capture` boot SC. In app mode,
 `sc_boot`, `sc_eval`, `sc_record` and `sc_play_and_capture` boot the app's SC, while
 `synth_play_notes` and a `synth_load_sample` with a path fail while it is off. The server
 ends on stdin end/close, SIGINT/SIGTERM or a stdout EPIPE/ERR_STREAM_DESTROYED (exit 0), or

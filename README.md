@@ -191,10 +191,11 @@ move.
   every pedal comes up, sustain, sostenuto and soft (`engines/rack.ts`). The `allNotesOff` command releases every
   voice and lifts every pedal too.
 - **Performance block.** Every preset, factory or user, carries the engine's performance
-  settings: voice mode, glide, scale lock and the stepped wheel, chord mode and arp (see Playing, The performance layer;
+  settings: voice mode, glide, scale lock and the stepped wheel, chord mode and arp, the arp pattern with it (see Playing, The performance layer;
   `engines/perform/schema.ts`). A preset load applies its block, Save writes it, Init resets it
-  to the defaults (poly, no glide, chromatic, no chord, arp off), and a change marks the preset
-  dirty like a knob. Each engine keeps the block it last had, so switching engines applies the
+  to the defaults (poly, no glide, chromatic, no chord, arp off,
+  no arp pattern), and a change marks the preset dirty like a knob. The arp pattern is written
+  only when there is one, so a block from before it existed loads as it always did. Each engine keeps the block it last had, so switching engines applies the
   new engine's own. A preset without a block plays the defaults. Four factory presets carry one
   (`catalog.ts`): Acid Bass (arp `up`, 1/16, 1 octave, gate 50 %), Digital Pluck (arp `upDown`,
   1/16, 2 octaves), Shimmer Choir (triad, spread 1) and Stutter (arp `random`, 1/32, 1 octave).
@@ -333,8 +334,9 @@ notes follow Logic's layout (#146).
   active engine's performance block (Voice, Scale, Chord, Arp), the transpose and the clock.
   A pill opens its controls in a panel above the row, one panel at a time; Esc or a click
   outside closes it. The Arp pill is split: its label turns the arp on and off and its Latch tag
-  toggles latch in one click, while the value opens the panel. Its dots light one per arp step,
-  and the Clock pill's dot flashes on each beat (frozen, in amber, when MIDI clock is lost).
+  toggles latch in one click, while the value opens the panel. Its dots light one per arp step
+  that starts a note (a rest or a tie in the arp pattern moves none), and the Clock pill's dot
+  flashes on each beat (frozen, in amber, when MIDI clock is lost).
   Nothing on it takes letters, so the keys keep playing with a panel open. Every change goes
   through main, like `synth_perform` and `synth_clock`, so the strip and the MCP mirror each other.
 - **The mixer view** (#96) swaps in for the engine panel from the **Mixer** item at the foot of the rail (the
@@ -591,11 +593,30 @@ dropped.
   set up an octave per pass; notes above MIDI 127 are dropped. The rate is one of 18 divisions,
   1/1 to 1/32, each straight, triplet (`t`) or dotted (`d`). Gate is 5–100 % of a step, never
   more, and swing (50–75 %) delays every second step. Each step plays at the velocity of the key
-  it came from. Steps are voices of their own source, `arp`, so a key-up never cuts a sounding
-  step: it ends by its gate. Mono restarts a voice per step (a chord step sounds its top note);
-  legato retunes one voice per step with glide and ignores the gate. An engine switch keeps the
-  set: the arp plays the new engine from its next step, and the old engine's step ends by its
-  gate.
+  it came from (an accent in the arp pattern lifts it). Steps are voices of their own source,
+  `arp`, so a key-up never cuts a sounding step: it ends by its gate. Mono restarts a voice per
+  step (a chord step sounds its top note); legato retunes one voice per step with glide and
+  ignores the gate. An engine switch keeps the set: the arp plays the new engine from its next
+  step, and the old engine's step ends by its gate.
+- **Arp pattern** (#135; `engines/perform/arp-pattern.ts`). A row of 1–16 cells that cycles
+  under the arp's steps. A cell **plays**, **rests** (a silent step) or **ties** (it starts no
+  note: the one the step before started sounds on through it and ends by the tied step's gate),
+  and can carry an **accent**, which lifts the velocity of what its step starts by 24, to 127 at
+  most. The row only decides what sounds: the arp's note index moves on at every step, so a rest
+  or a tie uses up the note it replaces. Step n since the arp started plays cell n mod the row's
+  length; the count restarts with the held set (the first note after silence, a latched set
+  replaced), so the row is not locked to the bar or to the sequencer's transport. A tie with no
+  note before it on the engine it plays (the first step of a run or of a set that replaced a
+  latched one, after a rest, after an engine switch) is a rest. Swapping keys between steps
+  never cuts a tied note short: it keeps the length the row gives it. A tie across the end of the row holds the last cell's note into the first. In
+  legato a tie does not retune and a rest ends the line. A tied note is let go wherever the arp
+  lets its steps go (the set emptied, the arp off, Panic, MIDI Stop, an engine switch) and at
+  the next step when the row was edited from under it. The row is part of the arp's settings,
+  so it is in the preset's performance block; with no row every step plays. In the Arp panel:
+  sixteen slots, each an accent mark over a cell; a click on a cell moves it play → rest → tie,
+  a click on its mark accents it, Length (1–16, ÷2, ×2) shortens or lengthens the row, and Reset
+  removes it. A shortened row gets its cut cells back when lengthened again in the same window.
+  On the iPad the slots wrap into two rows of eight.
 - **Latch.** With latch on, letting go of every key keeps the set stepping. A new key replaces
   the set when no key is held and joins it when one is. The sustain pedal never keeps a key in
   the set; it sustains each step's note-off instead. A latched set survives a window blur, a
@@ -690,9 +711,10 @@ notes that end together are one more.
 A second instrument beside the engines: a chain of processors on a bus of its own, with
 modulators connected to their params. It is an original instrument with the kind of
 mechanics INA GRM's Atelier has (a serial chain, modulation that moves each destination on
-its own, snapshots that morph), built from SuperCollider's core UGens. So far it is the
-playing core in `packages/sc-core/src/bench/` with no window and no MCP tools of its own:
-those are the next tickets on map #231.
+its own, snapshots that morph), built from SuperCollider's core UGens. It is played through
+the `bench_*` MCP tools (below, MCP), in the app and headless; its window and its patch files
+are the next tickets on map #231, so for now a patch lives until the app or the MCP server
+quits.
 
 | Processor | id | What it does | Params |
 |---|---|---|---|
@@ -875,10 +897,14 @@ returns the analysis (peak/RMS dB, pitch, spectral summary). Claude hears what i
 | `synth_load_sample` | load a sound file into sampler or granular by absolute path; `null` goes back to `a11wlk01.wav` | yes |
 | `synth_presets` | `list`, `load`, `save`, `delete`, `init`; shared with the app's preset bar | never |
 | `synth_randomize` | roll an engine's knobs: `mutate` (by a `spread`), `randomize` or `back`; `locked` groups stay put (default: the app's locks; headless, the envelope and the amp); returns the `seed`, what moved and the params, and the same seed repeats the roll | never |
-| `synth_perform` | `get`, or `set` part of an engine's performance block (voice mode, glide, scale lock, the stepped wheel, chord, arp; the active engine or `engine`) and the global `transpose`; one bad field changes nothing | never |
+| `synth_perform` | `get`, or `set` part of an engine's performance block (voice mode, glide, scale lock, the stepped wheel, chord, arp and its arp pattern; the active engine or `engine`) and the global `transpose`; one bad field changes nothing | never |
 | `synth_clock` | `get` the clock (bpm, source, locked, running, sync), `set` the tempo (20–300) and source, `tap` | never |
 | `synth_mix` | `get` the mix, or `set` part of it: each strip (level, pan, mute, solo, its three sends), each insert slot (type, bypass, params, or clear) and its order (`moves`) for an engine or for `reverb`, `delay`, `drive` or `master`, the reverb (with `duck`), delay (with `freeze` and the held `brake`) and drive (`driveDb`, `levelDb`) returns, the master section (with `width`), and `delta` (delta listen on one insert, or `null`; needs SC running); one bad field changes nothing | never |
 | `synth_mod` | `get` the modulation, or `set` part of it: LFOs and macro knobs by index, the follower, assignments to add (one per target) and to remove (by id or target); one bad field changes nothing | never |
+| `bench_state` | the Bench's patch: processors in chain order, modulators, connections, level | never |
+| `bench_edit` | 1–64 Bench commands in order (`add`, `remove`, `move`, `set`, `bypass`, `level`, `connect`, `disconnect`, `depth`, `trigger`, `store`, `recall`, `randomize`, `lock`, `sample`, `load`); every shape is checked first, and a command the Bench refuses stops the run there | never |
+| `bench_levels` | the peak and RMS a `viz` processor hears at its place in the chain (SC must be running) | never |
+| `bench_capture` | record the master for N seconds while the Bench plays; the analysis and the patch that played | boots |
 | `synth_note` | `on` / `off` live notes of the source `mcp` (names or numbers, up to 16), `release` every one the MCP holds | `on` does |
 
 The last column is headless mode. In app mode the app's SC is used: `sc_boot`, `sc_eval`,
@@ -890,7 +916,11 @@ choice, knobs and presets need no SC. `synth_note` `on` boots as `synth_play_not
 
 **The performance layer over the MCP** (#58). `synth_perform` reads and patches the preset's
 `performance` block field by field, the names the preset file uses; it marks the preset dirty,
-and in app mode the window follows it (the WS `perform` event). `synth_clock` is global, never
+and in app mode the window follows it (the WS `perform` event). The arp pattern is the one
+field sent whole: `arp.pattern` is the row, up to sixteen `{ kind: 'play' | 'rest' | 'tie',
+accent }` cells (`accent` may be left out); sending it replaces the row, `[]` removes it, and a
+block with no row has no `pattern` field. It is optional on the wire, so the protocol version
+did not change. `synth_clock` is global, never
 in a preset. A phrase (`synth_play_notes`) plays as written; a live note (`synth_note`, like a
 key or MIDI) passes the note pipeline, so `synth_perform` with the arp on and a chord held with
 `synth_note` plays an arpeggio on the clock until `synth_note` `release` (or, latched, until the
