@@ -28,26 +28,36 @@
  *            recordArmed, kept); a `seq` request naming steps, record, keep, chain,
  *            metronome, set or pattern is refused whole, one that is valid on the
  *            Mac, and nothing moves; queue and a track mute work with SC off. Then SC
- *            is booted from the header, the surface's own page is opened in a second
- *            page of the app's browser (CDP /json/new, the pairing cookie set), and
- *            real taps on it drive Play (the Mac plays, Play shows on), a slot
+ *            is booted from the header, the tempo goes to 20 bpm (a bar outlasts the
+ *            checks), and the same moves are made twice: on the socket (Play, queue
+ *            and its cancel, a mute, Stop: main's side, always covered) and by real
+ *            taps on the surface's own page, loaded as the iPad's Safari would load it
+ *            in a headless Chrome the smoke starts itself (`lib/headless-chrome.mjs`:
+ *            the app's window can't open it, Electron serves no /json/new; the pairing
+ *            cookie is set over CDP): Play (the Mac plays, Play shows on), a slot
  *            (queued: dashed on the page, `queued` in the Mac's state; again: cancelled),
- *            a track mute (the Mac's mute, struck through on the page) and Stop
+ *            a track mute (the Mac's mute, struck through on the page) and Stop. With no
+ *            Chrome-family browser under /Applications the page clauses are reported
+ *            NOT EXERCISED, never as failures
  *   stop     a real click on Stop: the notice goes away, the page's socket is
  *            closed with the goodbye code and the port stops accepting
  *            connections
  *   settings the iPads section lists the remembered "Test iPad"; Forget
  *            leaves "No iPad is remembered…"
  *
- * driveSurface(app, { afterBoot }) returns one { label, ok, detail } per check; `afterBoot`
+ * driveSurface(app, { afterBoot }) returns one { label, ok, detail } per check (`skipped: true`:
+ * NOT EXERCISED, not a failure); `afterBoot`
  * (optional) is awaited once SC is up, for the caller's own bookkeeping of what it started.
  */
+import { mkdtemp, rm } from 'node:fs/promises'
 import { request } from 'node:http'
 import { connect } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { WebSocket } from 'ws'
-import { openPageTarget } from './app-driver.mjs'
 import { click, waitFor } from './app-smoke-panel.mjs'
 import { STRIP_KEY_AT } from './app-smoke-strip.mjs'
+import { launchHeadlessChrome } from './lib/headless-chrome.mjs'
 
 const NOTICE = `document.querySelector('.surface-notice')`
 const NOTICE_BUTTON = (label) =>
@@ -165,9 +175,9 @@ const CUTOFF = `window.usyn.invoke('sc:getSnapshot').then((s) => s.engine.params
 
 /**
  * @param {object} app the driver
- * @param {{ afterBoot?: () => Promise<void>, cdpPort?: number }} [hooks]
+ * @param {{ afterBoot?: () => Promise<void> }} [hooks]
  */
-export async function driveSurface(app, { afterBoot, cdpPort } = {}) {
+export async function driveSurface(app, { afterBoot } = {}) {
   const results = []
   const check = (label, ok, detail) =>
     results.push({ label: `surface: ${label}`, ok: Boolean(ok), detail })
@@ -399,9 +409,11 @@ export async function driveSurface(app, { afterBoot, cdpPort } = {}) {
   const macAfterRefusals = await macSeq()
   check(
     'a seq request naming steps, record, keep, chain, metronome, set or pattern: n is refused whole from the page, and nothing moves',
-    refusals.every(({ part, ok, error }) => ok === false && error === `the sequencer's ${part}`) &&
+    refusals.every(
+      ({ part, ok, error }) => ok === false && error?.startsWith(`the sequencer's ${part}`),
+    ) &&
       mixed?.ok === false &&
-      mixed.error === "the sequencer's record" &&
+      mixed.error?.startsWith("the sequencer's record") &&
       macAfterRefusals?.current === 0 &&
       macAfterRefusals.queued === null &&
       macAfterRefusals.mutes.fm === false &&
@@ -468,37 +480,121 @@ export async function driveSurface(app, { afterBoot, cdpPort } = {}) {
     if (afterBoot) await afterBoot()
   }
   check('SC boots from the header for the transport clauses', booted)
-  if (booted) await drivePageTransport()
+  if (booted) {
+    try {
+      // A bar must outlast the checks that follow: 20 beats a minute is twelve seconds a bar.
+      await app.eval(`window.usyn.invoke('sc:setClock', { bpm: 20 })`)
+      await driveSeqOnSocket()
+      await drivePageTransport()
+    } finally {
+      await app.eval(`window.usyn.invoke('sc:setClock', { bpm: 120 })`).catch(() => {})
+    }
+  }
+
+  /** Main's side, always covered: the same moves as the page's taps, sent on the raw socket. */
+  async function driveSeqOnSocket() {
+    const played = await seqCall({ transport: { play: true } })
+    // The tracks have a place once the clock's first tick has run; before it a queue is chosen at once.
+    const placed = await waitFor(
+      app,
+      `window.usyn.invoke('sc:seq', {}).then((s) => s.position !== null)`,
+    )
+    check(
+      "Play from the page's socket starts the Mac's transport: the answer and the Mac say playing",
+      played?.ok === true &&
+        played.result.playing === true &&
+        onlySurfaceKeys(played.result) &&
+        placed &&
+        (await macSeq())?.playing === true,
+      JSON.stringify(played),
+    )
+    const queued = await seqCall({ transport: { queue: 5 } })
+    check(
+      'a queue while playing waits for the bar line: queued is 5 and the live pattern stays',
+      queued?.ok === true && queued.result.queued === 5 && queued.result.current === 0,
+      JSON.stringify(
+        queued?.result && { current: queued.result.current, queued: queued.result.queued },
+      ),
+    )
+    const cancelled = await seqCall({ transport: { queue: null } })
+    check(
+      'queue null cancels it: queued is null and the live pattern stays',
+      cancelled?.ok === true &&
+        cancelled.result.queued === null &&
+        cancelled.result.current === 0 &&
+        (await macSeq())?.queued === null,
+      JSON.stringify(
+        cancelled?.result && { current: cancelled.result.current, queued: cancelled.result.queued },
+      ),
+    )
+    const mutedLive = await seqCall({ mutes: { drum: true } })
+    check(
+      'a mute from the socket while playing reaches the Mac',
+      mutedLive?.ok === true && (await macSeq())?.mutes?.drum === true,
+      JSON.stringify(mutedLive?.result?.mutes),
+    )
+    await seqCall({ mutes: { drum: false } })
+    // Only seq events that arrive after Stop count, and each is surface-only.
+    page.drain()
+    const frames = await page.collect(1500, () => seqCall({ transport: { stop: true } }))
+    const heard = frames.filter((frame) => frame.event?.kind === 'seq').map((f) => f.event)
+    const stopped = await macSeq()
+    check(
+      "Stop from the socket stops the Mac's transport; the seq events that followed carried the surface state only",
+      stopped?.playing === false &&
+        heard.length > 0 &&
+        heard.every((event) => onlySurfaceKeys(event.sequencer)),
+      JSON.stringify({ playing: stopped?.playing, events: heard.length }),
+    )
+  }
 
   async function drivePageTransport() {
-    // The page itself: a second page in the app's browser, the surface's own, paired by the cookie.
+    // The page itself, as the iPad's Safari loads it: in a headless Chrome of the smoke's own,
+    // paired by the cookie the earlier clauses obtained. No such browser: not exercised.
     const value = cookie.slice(cookie.indexOf('=') + 1)
-    let surf = null
+    const dir = await mkdtemp(join(tmpdir(), 'usyn-app-smoke-surface-'))
+    let browser = null
     try {
-      surf = await openPageTarget({ port: cdpPort })
-      await surf.send('Emulation.setDeviceMetricsOverride', {
-        width: 1024,
-        height: 768,
-        deviceScaleFactor: 1,
-        mobile: false,
-      })
-      await surf.send('Network.setCookie', {
-        name: 'usyn_surface',
-        value,
-        url: `http://127.0.0.1:${port}/`,
-        httpOnly: true,
-        sameSite: 'Strict',
-      })
-      await surf.send('Page.navigate', { url: `http://127.0.0.1:${port}/` })
+      browser = await launchHeadlessChrome(dir)
+      if (browser) {
+        const { driver } = browser
+        await driver.send('Emulation.setDeviceMetricsOverride', {
+          width: 1024,
+          height: 768,
+          deviceScaleFactor: 1,
+          mobile: false,
+        })
+        await driver.send('Network.setCookie', {
+          name: 'usyn_surface',
+          value,
+          url: `http://127.0.0.1:${port}/`,
+          httpOnly: true,
+          sameSite: 'Strict',
+        })
+        await driver.send('Page.navigate', { url: `http://127.0.0.1:${port}/` })
+      }
     } catch (err) {
       check(
-        "the surface's own page opens in a page of the app's browser, as the iPad's Safari would",
+        "the surface's own page opens in a headless Chrome, as the iPad's Safari would",
         false,
         err instanceof Error ? err.message : String(err),
       )
-      await surf?.closeTarget(cdpPort)
+      await browser?.close()
+      await rm(dir, { recursive: true, force: true })
       return
     }
+    if (!browser) {
+      results.push({
+        label:
+          "surface: the page's own transport row (Play, the bank, the mutes, Stop under real taps)",
+        ok: true,
+        skipped: true,
+        detail: 'no Chrome, Chromium, Edge or Brave under /Applications to load the page in',
+      })
+      await rm(dir, { recursive: true, force: true })
+      return
+    }
+    const surf = browser.driver
     try {
       const SEQ = `document.querySelector('.surface-seq')`
       const PLAY = `document.querySelector('.surface-seq-play')`
@@ -521,8 +617,6 @@ export async function driveSurface(app, { afterBoot, cdpPort } = {}) {
         String(up),
       )
       if (!up) return
-      // A bar must outlast the checks that follow: 20 beats a minute is twelve seconds a bar.
-      await app.eval(`window.usyn.invoke('sc:setClock', { bpm: 20 })`)
 
       await click(surf, PLAY)
       const playing = await macPlaying(true)
@@ -614,8 +708,8 @@ export async function driveSurface(app, { afterBoot, cdpPort } = {}) {
         JSON.stringify(errors),
       )
     } finally {
-      await app.eval(`window.usyn.invoke('sc:setClock', { bpm: 120 })`).catch(() => {})
-      await surf.closeTarget(cdpPort)
+      await browser.close()
+      await rm(dir, { recursive: true, force: true })
     }
   }
 

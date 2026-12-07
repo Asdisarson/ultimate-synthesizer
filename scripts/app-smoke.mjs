@@ -2993,7 +2993,6 @@ await scenario(
   async (instance) => {
     phase = 'ipad-surface: notice, link, stop'
     const surfaceResults = await driveSurface(instance.app, {
-      cdpPort: instance.port,
       // Boot SC from the header as the drive scenario does: its tree and files are checked at the end.
       afterBoot: async () => {
         await recordScTree(instance)
@@ -3001,8 +3000,9 @@ await scenario(
         await checkDevice(instance, 'ipad-surface: Boot SC from the header')
       },
     })
-    for (const { label, ok, detail } of surfaceResults) {
-      driveCheck(label, ok, detail)
+    for (const { label, ok, detail, skipped: notRun } of surfaceResults) {
+      if (notRun) skipped(label, detail)
+      else driveCheck(label, ok, detail)
     }
     const errors = await instance.app.errors()
     driveCheck(
