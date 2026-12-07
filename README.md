@@ -690,6 +690,35 @@ yet, and neither the patterns nor the chain are saved.
   play of a link is a landing, so its tracks start over, a repeat included. At its end the chain
   loops to its first link or stops; stopping ends the transport at that bar line and leaves the
   last notes to end on their gates. Choosing a pattern by hand takes the player off the chain.
+- **Step entry, record and Keep** (`rack.recorder`, #130; no window, MCP or iPad surface yet).
+  All three take a live key where the note pipeline hands it on: after transpose, scale lock and
+  chord, before the arp, at the velocity the voice gets. Only live keys of the active engine
+  (MIDI, typing, the strip's mouse keys, the pads, `synth_note`, a WS note): never a track's
+  steps, the arp's, or a phrase.
+  - **Step entry**: while a step is held (`holdStep`), a key played on its engine goes into the
+    step at its velocity and a default gate of half a step, and still sounds. A second press of a
+    note the step holds takes it out (a chord comes out whole when all its notes are in); a step
+    holds eight. Entry wins over record for that press.
+  - **Record** (`recordArmed`, not stored): while armed and the transport plays, a key goes onto
+    its engine's track at the nearest step, the remainder as the step's nudge (a note half way
+    goes to the earlier step); it is written as it starts and its gate is set when the key is
+    let go, in steps of the track, at most one loop of it. Notes are added to what the step
+    holds, never replace it, and a pitch the step already holds is skipped. A step written
+    before the player has taken it plays what the key did not sound this pass, so a recorded
+    note never sounds twice in one pass; it plays from the next loop. A stopped transport records
+    nothing (a count-in is a ticket of its own).
+  - **Keep**: the rack always keeps the last eight bars of live notes (at most 2,048 notes),
+    transport or not. `keep()` lays them on the tracks of the engines they were played on,
+    quantised the same way, over the track's own loop (the position modulo its length), then
+    empties the buffer. A time is read off the clock's grid when Keep runs: notes noodled before
+    play keep their place against the beat play puts at 0. A clock with no running grid (MIDI
+    clock stopped) takes the first note as beat 0. A track that plays is laid out from its own
+    place, any other from the clock's beat 0.
+  - **A chord played slightly spread across a step boundary**: notes within 30 ms of a chord's
+    first onset are one chord, measured from that first note and never chained (onsets at 0, 25
+    and 50 ms are a chord and a note). The chord goes whole to the step nearest its first
+    onset, with the first note's nudge. A step has one nudge: an empty step takes the chord's,
+    a step that holds notes keeps its own.
 - **Steps play as written**: no transpose, scale lock, chord or arp on the way. The engine's
   voice mode and glide apply; in mono and legato a step sounds its top note.
 - **The transport** is play and stop. Play starts every track from its first step; stop releases
@@ -702,7 +731,8 @@ yet, and neither the patterns nor the chain are saved.
 
 The model is `sc-core/src/engines/perform/pattern.ts` and, for the bank and the chain,
 `bank.ts` beside it (pure, browser-safe); the runtime is
-`sc-core/src/perform/sequencer.ts`. Each track looks ahead `LOOKAHEAD_MS` on the clock and hands
+`sc-core/src/perform/sequencer.ts`; step entry, record and Keep are `engines/perform/record.ts`
+(the pure quantising and buffer) and `perform/recorder.ts`. Each track looks ahead `LOOKAHEAD_MS` on the clock and hands
 the rack a whole step at once (`scheduleStepOn`), so a step's note-ons are one bundle and the
 notes that end together are one more.
 

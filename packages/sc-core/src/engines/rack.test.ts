@@ -3481,6 +3481,220 @@ describe('EngineRack: multitimbral play (#126)', () => {
   })
 })
 
+describe('EngineRack: step entry, live record and Keep (#130)', () => {
+  const START = 1_700_000_000_000
+  const LEAD = SEQUENCER_START_LEAD_MS
+  /** 120 BPM, 1/16. */
+  const STEP = 125
+
+  function handTime() {
+    let now = START
+    let id = 0
+    const timers = new Map<number, { at: number; fn: () => void }>()
+    const api: ClockTimers = {
+      setTimeout: (fn, ms) => {
+        timers.set(++id, { at: now + Math.max(0, ms), fn })
+        return id
+      },
+      clearTimeout: (handle) => {
+        timers.delete(handle as number)
+      },
+    }
+    return {
+      now: () => now,
+      timers: api,
+      advanceTo(to: number) {
+        for (;;) {
+          const due = [...timers.entries()]
+            .filter(([, timer]) => timer.at <= to)
+            .sort((a, b) => a[1].at - b[1].at)[0]
+          if (!due) break
+          timers.delete(due[0])
+          now = Math.max(now, due[1].at)
+          due[1].fn()
+        }
+        now = to
+      },
+    }
+  }
+
+  function recRack() {
+    const time = handTime()
+    const clock = new PerformanceClock({ now: time.now, timers: time.timers })
+    const { rack, port } = playing({
+      clock,
+      arp: { timers: time.timers },
+      sequencer: { timers: time.timers },
+    })
+    return { rack, port, time, clock }
+  }
+
+  const stepNotesOf = (rack: EngineRack, engine: EngineId, index: number) =>
+    (rack.sequencer.pattern.tracks[engine].steps[index]?.notes ?? []).map((n) => n.note)
+
+  it('takes the notes after transpose, scale lock and chord: what the pipeline hands the next stage', () => {
+    const { rack, time } = recRack()
+    rack.setScaleChordSettings({ scale: { root: 0, name: 'major' }, chord: { shape: 'triad' } })
+    rack.setTranspose(2)
+    rack.noteOn(60, 100, 'kbd') // D: the triad D F A
+    expect(rack.recorder.buffered).toBe(3)
+    time.advanceTo(START + 100)
+    rack.noteOff(60, 'kbd')
+    expect(rack.recorder.keep()).toMatchObject({ written: 3, engines: ['subtractive'] })
+    expect(stepNotesOf(rack, 'subtractive', 0)).toEqual([62, 65, 69])
+  })
+
+  it('with the arp on the notes are still the pipeline’s, and nothing sounds now', () => {
+    const { rack, port } = recRack()
+    rack.setArpSettings({ on: true })
+    rack.setScaleChordSettings({ scale: { root: 0, name: 'major' }, chord: { shape: 'triad' } })
+    expect(rack.noteOn(60, 100, 'kbd')).toBeNull()
+    expect(port.spawns()).toEqual([])
+    expect(rack.recorder.buffered).toBe(3)
+    rack.recorder.keep()
+    expect(stepNotesOf(rack, 'subtractive', 0)).toEqual([60, 64, 67])
+  })
+
+  it('a chord pad is a live key too', () => {
+    const { rack } = recRack()
+    rack.setScaleChordSettings({ scale: { root: 0, name: 'major' }, chord: { shape: 'triad' } })
+    rack.padOn(1, 4, 100, 'typing')
+    expect(rack.recorder.buffered).toBe(3)
+    rack.padOff(1, 'typing')
+  })
+
+  it('records on the active engine’s track, velocity as the voice gets it', async () => {
+    const { rack, time } = recRack()
+    await rack.execute({ op: 'select', engine: 'fm' })
+    rack.sequencer.play()
+    time.advanceTo(START + LEAD + 1000 + 20)
+    rack.recordArmed = true
+    rack.noteOn(60, 90, 'kbd')
+    expect(rack.recordArmed).toBe(true)
+    expect(stepNotesOf(rack, 'fm', 8)).toEqual([60])
+    expect(rack.sequencer.pattern.tracks.fm.steps[8]?.notes[0]?.velocity).toBe(90)
+    expect(rack.sequencer.pattern.tracks.fm.steps[8]?.nudge).toBeCloseTo(20 / STEP, 6)
+    expect(stepNotesOf(rack, 'subtractive', 8)).toEqual([])
+    time.advanceTo(START + LEAD + 1000 + 20 + 2 * STEP)
+    rack.noteOff(60, 'kbd')
+    expect(rack.sequencer.pattern.tracks.fm.steps[8]?.notes[0]?.gate).toBeCloseTo(2, 6)
+  })
+
+  it('a held step takes the key and the key still sounds', () => {
+    const { rack, port } = recRack()
+    rack.recorder.holdStep('subtractive', 3)
+    rack.noteOn(64, 80, 'kbd')
+    expect(port.spawns()).toHaveLength(1)
+    expect(stepNotesOf(rack, 'subtractive', 3)).toEqual([64])
+    rack.noteOff(64, 'kbd')
+    rack.noteOn(64, 80, 'kbd')
+    expect(stepNotesOf(rack, 'subtractive', 3)).toEqual([])
+    expect(port.spawns()).toHaveLength(2)
+  })
+
+  it('a track’s steps, scheduled notes, the arp and a phrase are never buffered', async () => {
+    const { rack, time } = recRack()
+    rack.scheduleNoteOn('fm', 60, 100, 'arp', START + 10)
+    rack.scheduleStepOn('fm', [{ key: 1, note: 62, velocity: 100 }], trackSource('fm'), START + 10)
+    rack.sequencer.setPattern({
+      ...emptyPattern(),
+      tracks: {
+        ...emptyPattern().tracks,
+        fm: {
+          length: 1,
+          division: '1/16',
+          steps: [{ ...EMPTY_STEP, notes: [{ note: 60, velocity: 100, gate: 0.5 }] }],
+        },
+      },
+    })
+    rack.sequencer.play()
+    time.advanceTo(START + LEAD + 1000)
+    rack.setArpSettings({ on: true })
+    rack.noteOn(67, 100, 'kbd')
+    // Only the key: its arp steps, the track and the scheduled notes are voices of other sources.
+    expect(rack.recorder.buffered).toBe(1)
+    vi.useFakeTimers()
+    try {
+      const played = rack.execute({
+        op: 'playNotes',
+        notes: [{ note: 57, velocity: 64, start: 0, duration: 0.1 }],
+      })
+      await vi.advanceTimersByTimeAsync(500)
+      await played
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(rack.recorder.buffered).toBe(1)
+  })
+
+  it('a note off for a source that never pressed it does nothing, and releaseSource ends a source’s keys', () => {
+    const { rack, time } = recRack()
+    rack.noteOff(60, 'midi')
+    rack.noteOn(60, 100, 'midi')
+    rack.noteOn(64, 100, 'midi')
+    time.advanceTo(START + 250)
+    rack.releaseSource('midi')
+    rack.recorder.keep()
+    expect(rack.sequencer.pattern.tracks.subtractive.steps[0]?.notes.map((n) => n.gate)).toEqual([
+      2, 2,
+    ])
+  })
+
+  it('allNotesOff ends every key the buffer holds', () => {
+    const { rack, time } = recRack()
+    rack.noteOn(60, 100, 'kbd')
+    time.advanceTo(START + 375)
+    rack.allNotesOff()
+    rack.recorder.keep()
+    expect(rack.sequencer.pattern.tracks.subtractive.steps[0]?.notes[0]?.gate).toBe(3)
+  })
+
+  it('a recorder that throws never silences a key: it sounds, and the failure is reported', () => {
+    const { rack, port } = recRack()
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(rack.recorder, 'keyDown').mockImplementation(() => {
+      throw new Error('tap broke')
+    })
+    vi.spyOn(rack.recorder, 'keyUp').mockImplementation(() => {
+      throw new Error('tap broke')
+    })
+    expect(() => rack.noteOn(60, 100, 'kbd')).not.toThrow()
+    expect(port.spawns()).toHaveLength(1)
+    expect(() => rack.noteOff(60, 'kbd')).not.toThrow()
+    expect(err.mock.calls.flat().join(' ')).toContain('tap broke')
+    err.mockRestore()
+  })
+
+  it('a CmdPeriod closes the open notes', () => {
+    const { rack, port, time } = recRack()
+    rack.noteOn(60, 100, 'kbd')
+    time.advanceTo(START + 375)
+    port.emit('cmdPeriod')
+    time.advanceTo(START + 1000)
+    rack.recorder.keep()
+    expect(rack.sequencer.pattern.tracks.subtractive.steps[0]?.notes[0]?.gate).toBe(3)
+  })
+
+  it('with the arp on, a recorded press is not marked as heard: it does not sound now', () => {
+    const { rack, time } = recRack()
+    rack.sequencer.play()
+    time.advanceTo(START + LEAD + 440)
+    rack.setArpSettings({ on: true })
+    rack.recordArmed = true
+    const spy = vi.spyOn(rack.sequencer, 'markHeard')
+    rack.noteOn(60, 100, 'kbd')
+    expect(stepNotesOf(rack, 'subtractive', 4)).toEqual([60])
+    expect(spy).not.toHaveBeenCalled()
+  })
+
+  it('the arm is not stored: a new rack starts with it off', () => {
+    const { rack } = recRack()
+    rack.recordArmed = true
+    expect(recRack().rack.recordArmed).toBe(false)
+    expect(rack.recordArmed).toBe(true)
+  })
+})
+
 describe('EngineRack: the sequencer (#127)', () => {
   const START = 1_700_000_000_000
   const LEAD = SEQUENCER_START_LEAD_MS

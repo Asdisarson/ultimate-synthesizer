@@ -32,7 +32,10 @@ Where things are:
   `rack.sequencer`. The bank (#129): the pure model (sixteen patterns, the chain, the tolerant
   `parseBank`, a pattern's `bars`) in `engines/perform/bank.ts`; the live slot, the queued switch
   and the chain's place are the runtime's. In memory only until #131. No WS, MCP or window
-  surface yet.
+  surface yet. Step entry, live record and Keep (#130): the pure quantising, chord window and
+  rolling buffer in `engines/perform/record.ts`, the runtime in `perform/recorder.ts`
+  (`rack.recorder`: `recordArmed`, `holdStep`, `keep`), fed from the rack's `#liveKeyOn`; the
+  sequencer gives it `trackGrid` and `markHeard`.
 - Musical typing and Web MIDI: `packages/app/src/renderer/src/input/` (README, Playing). The key
   map and the three typing layouts are `qwerty.ts`, the listeners (Tab's pedal, the bend, mod
   and velocity keys, the pads, Hold) `use-musical-typing.ts`, the strip's mouse keys
@@ -394,6 +397,20 @@ Where things are:
   each gated voice gets its own `/n_set bend` (a pending one in a bundle at its start, never
   before), and with the switch off the wheel goes to the group again. A body reads `bend` and
   never clips it.
+- **Step entry, record and the rolling buffer tap `#liveKeyOn`, once per live key** (#130,
+  `perform/recorder.ts`): after transpose, scale lock and chord, before the arp, at the
+  velocity the voice gets. Never `#noteOn`, `#stepOn` or the arp's player, so a phrase, a track
+  and an arp step never reach it (`isLiveSource` refuses `arp`, `track:` and `play:` again). A
+  key-up for a key it never tapped is a silent no-op (a phrase ends its notes through the public
+  `noteOff`). Every write is `setPatternAt` into the slot the note was written to, checked whole,
+  never `setPattern`: a queued switch or a chain can move `current` between a press and its
+  release. A recorded step is written under the player's hands: `Sequencer.markHeard` makes the
+  player leave out, once, the pitches the press already sounded (`TrackPlace.heard`, by grid
+  count, cleared on a division change), or a step written before its turn would sound twice.
+  The buffer stores wall-clock ms and reads a beat off the clock only when Keep runs
+  (`clock.beatAt` returns the held beat while stopped: a clock that does not run takes the first
+  note as beat 0). The chord window (`RECORD_CHORD_WINDOW_MS`, 30) runs from a chord's first
+  onset, never chained.
 - **Each track has a source of its own** (`trackSource(engine)`, `engines/track-source.ts`, #126):
   the whole `track:` prefix is reserved, so no input may send notes or a pedal as one, and a
   track's source plays its own engine only. A scheduled note sounds on the engine it names,

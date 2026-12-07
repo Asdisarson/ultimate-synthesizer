@@ -79,6 +79,7 @@ import {
   patternBars,
   patternIndexOk,
   patternSchema,
+  type RecordGrid,
   type StepLock,
   stepAt,
   stepPlays,
@@ -153,6 +154,11 @@ interface TrackPlace {
   first: boolean
   /** The beat before which nothing of this run sounds (its start, or the switch beat). */
   floorBeat: number
+  /**
+   * Pitches a live press already sounded for a step not yet taken, by its count
+   * (#130): the step, written under the player's hands, plays the rest.
+   */
+  heard: Map<number, readonly number[]>
 }
 
 /** The pattern's run: from `startBeat` it lasts the pattern's bars. */
@@ -276,6 +282,52 @@ export class Sequencer {
    */
   setPattern(pattern: Pattern): void {
     this.setPatternAt(this.#current, pattern)
+  }
+
+  /**
+   * The grid `engine`'s track steps on, for live record and Keep (#130). While
+   * the transport plays and the clock runs it is the run's own: the track's
+   * place decides where its steps fall (`originBeat` is the beat its place
+   * counts from, which is not beat 0 when play joined the grid on a whole
+   * beat), and `live` is true. Otherwise it is the clock's beat 0, the track's
+   * own division, and `live` is false (a stopped pattern starts there).
+   */
+  trackGrid(engine: EngineId): { readonly grid: RecordGrid; readonly live: boolean } {
+    const track = this.#pattern.tracks[engine]
+    const place = this.#clock.running ? this.#places?.get(engine) : undefined
+    if (place) {
+      return {
+        live: true,
+        grid: {
+          originBeat: place.baseBeat,
+          stepBeats: divisionBeats(place.division),
+          length: track.length,
+          firstIndex: place.index - place.count,
+        },
+      }
+    }
+    return {
+      live: false,
+      grid: {
+        originBeat: 0,
+        stepBeats: divisionBeats(track.division),
+        length: track.length,
+        firstIndex: 0,
+      },
+    }
+  }
+
+  /**
+   * A live press sounded `pitches` for the step at grid number `n` of
+   * `engine`'s track (`trackGrid`), which is being written with them (#130):
+   * if the player has not taken that step yet, it leaves those pitches out
+   * this once, so the note does not sound a second time in the same pass.
+   * A step already taken needs nothing: it is played next loop with them.
+   */
+  markHeard(engine: EngineId, n: number, pitches: readonly number[]): void {
+    const place = this.#places?.get(engine)
+    if (!place || n < place.count) return
+    place.heard.set(n, [...(place.heard.get(n) ?? []), ...pitches])
   }
 
   /** Replace the bank's slot `slot`; the live one is `setPattern`'s. */
@@ -438,6 +490,7 @@ export class Sequencer {
           division: this.#pattern.tracks[engine].division,
           first: true,
           floorBeat: originBeat,
+          heard: new Map(),
         },
       ]),
     )
@@ -608,6 +661,7 @@ export class Sequencer {
         place.baseBeat += place.count * divisionBeats(place.division)
         place.count = 0
         place.division = track.division
+        place.heard.clear()
       }
       const stepBeats = divisionBeats(track.division)
       // A track made shorter than where it stands wraps at once.
@@ -623,11 +677,20 @@ export class Sequencer {
       if (!(at <= horizon)) return false
       place.first = false
       place.index = (index + 1) % track.length
+      // The step's count in the place's frame (`trackGrid`'s grid number) before it moves on.
+      const taken = place.count
       place.count += 1
+      const heard = place.heard.get(taken)
+      place.heard.delete(taken)
       // Missed by more than the lookahead (a stalled loop, a jump ahead): skipped.
       if (at < now - LOOKAHEAD_MS) continue
       if (step.notes.length === 0 || !stepPlays(step, this.#random)) continue
-      const keyed = step.notes.map((written) => ({ written, key: ++this.#keySeq }))
+      // Live record (#130): what the player sounded as this step was written plays next loop, not twice now.
+      const sounding = heard
+        ? step.notes.filter((written) => !heard.includes(written.note))
+        : step.notes
+      if (sounding.length === 0) continue
+      const keyed = sounding.map((written) => ({ written, key: ++this.#keySeq }))
       const notes = keyed.map(({ written, key }) => ({
         key,
         note: written.note,

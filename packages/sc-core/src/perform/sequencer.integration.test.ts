@@ -25,6 +25,7 @@ import { engineGroupIds } from '../server/layout.js'
 import { ScServer } from '../server/sc-server.js'
 import { ScSession } from '../session.js'
 import { PerformanceClock } from './clock.js'
+import { SEQUENCER_START_LEAD_MS } from './sequencer.js'
 
 /**
  * The sequencer on real SuperCollider (SC_INTEGRATION=1, BlackHole 16ch;
@@ -48,6 +49,11 @@ import { PerformanceClock } from './clock.js'
  * - The bank (#129): a pattern queued while another plays lands on the bar
  *   line of the one it leaves (its onset on the grid within 1 ms, the new
  *   pattern's pitch), and a chain that does not loop stops where it ends.
+ *
+ * - Live record (#130): four keys pressed off the grid while the transport plays and record
+ *   is armed, then the transport loops on with record off: the recorded step plays each
+ *   note again one loop later, on the same onsets as the presses (to within 1 ms of the
+ *   presses' own spacing), and a note recorded just before its step does not sound twice.
  *
  * Each take writes its measured timing to stderr as a `[timing-proof]` line.
  *
@@ -94,6 +100,9 @@ beforeAll(async () => {
 })
 
 afterEach(async () => {
+  rack.recordArmed = false
+  rack.recorder.releaseAll()
+  rack.recorder.keep()
   rack.sequencer.stop()
   rack.sequencer.setBank(emptyBank())
   rack.sequencer.queue(0)
@@ -433,6 +442,80 @@ describe('the bank on real SuperCollider (#129)', () => {
       onsets.map((onset) => noteAt(pitch, onset)),
       seen,
     ).toEqual([60, 60, 72, 72])
+    await voicesUntil((voices) => voices.length === 0)
+    expect(await engineSynths()).toEqual([])
+  })
+})
+
+describe('live record on real SuperCollider (#130)', () => {
+  it('four keys pressed off the grid while recording play back one loop later on the presses’ own onsets, none of them twice', async () => {
+    expect(rack.snapshot().unavailable.subtractive).toBeUndefined()
+    expect(rack.activeEngine).toBe('subtractive')
+    // Offsets from the pattern's start, in ms: 12 after step 2, 22 before step 4 (the step is
+    // taken within the lookahead, written under the player), 13 after step 8 and 10 after step 11.
+    const plan = [
+      { pitch: 60, offset: 262 },
+      { pitch: 64, offset: 478 },
+      { pitch: 67, offset: 1013 },
+      { pitch: 72, offset: 1380 },
+    ]
+    const presses: { pitch: number; at: number }[] = []
+    let script: Promise<void> = Promise.resolve()
+    // Warm the key path (cold, the first press takes a ms or two between the time read here and
+    // the rack's own): one quiet note with record off, ended before the take.
+    rack.noteOn(60, 40, 'kbd')
+    await sleep(60)
+    rack.noteOff(60, 'kbd')
+    await voicesUntil((voices) => voices.length === 0)
+    rack.recorder.keep()
+    rack.sequencer.setPattern(pattern({ subtractive: track(16, {}) }))
+    const { path } = await session.record({
+      seconds: 4.1,
+      name: 'sequencer-live-record',
+      onStarted: () => {
+        rack.recordArmed = true
+        rack.sequencer.play()
+        const origin = clock.now() + SEQUENCER_START_LEAD_MS
+        script = (async () => {
+          for (const { pitch, offset } of plan) {
+            await sleep(origin + offset - clock.now())
+            presses.push({ pitch, at: clock.now() })
+            rack.noteOn(pitch, 40, 'kbd')
+            await sleep(60)
+            rack.noteOff(pitch, 'kbd')
+          }
+          // Record off before the loop comes round: the second pass is playback alone.
+          await sleep(origin + 1700 - clock.now())
+          rack.recordArmed = false
+        })()
+      },
+    })
+    await script
+    rack.sequencer.stop()
+    const wav = await wavAt(path)
+    const onsets = envelopeOnsets(wav)
+    const seen = `onsets (ms) ${ms(onsets.map((t) => t * 1000))}`
+    // Four live notes, then the same four from the pattern: eight, and no step sounded a note twice.
+    expect(onsets.length, seen).toBe(8)
+    const live = onsets.slice(0, 4)
+    const played = onsets.slice(4)
+    const pressSpacing = presses.map((press) => press.at - (presses[0] as { at: number }).at)
+    const playedErrors = errorsAgainst(played, pressSpacing)
+    const liveErrors = errorsAgainst(live, pressSpacing)
+    const loopErrors = played.map((t, k) => (t - (live[k] as number)) * 1000 - 2000)
+    const spacing = `presses at ${ms(pressSpacing)} ms`
+    measured(
+      `live record (four off-grid presses, one loop later): ${onsets.length} onsets; ${spacing}; playback vs the presses' spacing |error| max ${Math.max(...playedErrors.map(Math.abs)).toFixed(3)} ms (${ms(playedErrors)}); live vs the presses' spacing max ${Math.max(...liveErrors.map(Math.abs)).toFixed(3)} ms; playback vs live one loop earlier ${ms(loopErrors)}`,
+    )
+    for (const error of playedErrors) expect(Math.abs(error), seen).toBeLessThan(1)
+    // The live keys are not timetagged: they reach scsynth a block or two late and unevenly (the
+    // numbers above), so they are only held to the presses' spacing within a few ms.
+    for (const error of liveErrors) expect(Math.abs(error), seen).toBeLessThan(8)
+    const pitch = pitchTrack(wav)
+    expect(
+      onsets.map((onset) => noteAt(pitch, onset)),
+      seen,
+    ).toEqual([...plan, ...plan].map((press) => press.pitch))
     await voicesUntil((voices) => voices.length === 0)
     expect(await engineSynths()).toEqual([])
   })
