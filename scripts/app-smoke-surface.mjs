@@ -114,10 +114,33 @@ function openSocket(port, { origin = `http://127.0.0.1:${port}`, cookie } = {}) 
     closed: new Promise((resolve) => ws.once('close', (code) => resolve(code))),
     next,
     send: (message) => ws.send(JSON.stringify(message)),
-    /** The next frame that is not an event: a call's answer. */
-    async answer() {
+    /**
+     * The next frame that is not an event: a call's answer. None within `ms`: null, and the
+     * waiter is taken back, so a call main never answers fails its check instead of hanging the run.
+     */
+    async answer(ms = 15_000) {
+      const deadline = Date.now() + ms
       for (;;) {
-        const frame = await next()
+        if (queue.length > 0) {
+          const frame = queue.shift()
+          if (!frame.event) return frame
+          continue
+        }
+        const left = deadline - Date.now()
+        if (left <= 0) return null
+        const frame = await new Promise((resolve) => {
+          const waiter = (value) => {
+            clearTimeout(timer)
+            resolve(value)
+          }
+          const timer = setTimeout(() => {
+            const at = waiting.indexOf(waiter)
+            if (at >= 0) waiting.splice(at, 1)
+            resolve(null)
+          }, left)
+          waiting.push(waiter)
+        })
+        if (frame === null) return null
         if (!frame.event) return frame
       }
     },
@@ -536,7 +559,10 @@ export async function driveSurface(app, { afterBoot } = {}) {
     await seqCall({ mutes: { drum: false } })
     // Only seq events that arrive after Stop count, and each is surface-only.
     page.drain()
-    const frames = await page.collect(1500, () => seqCall({ transport: { stop: true } }))
+    // Sent, not awaited: while frames are collected the answer is collected with them.
+    const frames = await page.collect(1500, () =>
+      page.send({ id: ++callId, channel: 'sc:seq', args: [{ transport: { stop: true } }] }),
+    )
     const heard = frames.filter((frame) => frame.event?.kind === 'seq').map((f) => f.event)
     const stopped = await macSeq()
     check(
