@@ -43,20 +43,33 @@ let manager: {
   resolve: ReturnType<typeof vi.fn>
 }
 let client: Client
+/** Each play's engine params, as they were when it played. */
+let heard: Record<string, number>[]
 /** What the app answers app_set_params with. */
 let appBackend: Partial<Backend> | null
 
 beforeEach(async () => {
   rack = new EngineRack()
+  heard = []
   backend = {
     mode: 'headless',
     boot: vi.fn(async () => {}),
     engine: vi.fn(async (cmd: EngineCommandInput): Promise<EngineResult> => {
       if (cmd.op === 'playNotes') {
+        const engine = rack.activeEngine
+        heard.push({ ...rack.snapshot().params[engine] })
+        // A capture comes back analyzed; only the fields the tools read.
+        const analysis = { peakDb: -6, rmsDb: -20, silent: false, spectrum: { centroidHz: 900 } }
+        const recording = { path: `/captures/${heard.length}.wav`, seconds: 1, analysis }
         return {
           state: rack.snapshot(),
-          played: { engine: rack.activeEngine, notes: cmd.notes.length, seconds: 1 },
-        }
+          played: {
+            engine,
+            notes: cmd.notes.length,
+            seconds: 1,
+            ...(cmd.capture ? { recording } : {}),
+          },
+        } as EngineResult
       }
       if (cmd.op === 'loadSample') {
         return {
@@ -140,6 +153,7 @@ describe('the tool list', () => {
         'synth_randomize',
         'synth_select_engine',
         'synth_set_params',
+        'synth_variations',
       ].sort(),
     )
   })
@@ -477,6 +491,7 @@ describe('top-level tool inputs are strict', () => {
     ['synth_load_sample', { path: '/Users/someone/kick.wav', engnie: 'sampler' }, 'engnie'],
     ['synth_presets', { action: 'list', engien: 'fm' }, 'engien'],
     ['synth_randomize', { mode: 'mutate', sede: 3 }, 'sede'],
+    ['synth_variations', { mode: 'mutate', notes: [{ note: 'C4' }], cuont: 3 }, 'cuont'],
     ['synth_list_engines', { verbose: true }, 'verbose'],
     ['synth_mix', { action: 'get', engine: 'fm' }, 'engine'],
     ['synth_mod', { action: 'set', macro: [{ index: 0, value: 1 }] }, 'macro'],
@@ -524,6 +539,117 @@ describe('synth_randomize (#142)', () => {
   it('refuses a spread past 1 and an unknown group', async () => {
     expect((await call('synth_randomize', { mode: 'mutate', spread: 2 })).isError).toBe(true)
     expect((await call('synth_randomize', { mode: 'mutate', locked: ['fx'] })).isError).toBe(true)
+    expect(backend.engine).not.toHaveBeenCalled()
+  })
+})
+
+describe('synth_variations (#143)', () => {
+  const NOTES = [{ note: 'C4', duration: 0.5 }]
+
+  it('boots SC, selects the engine, plays each seed and answers its analysis', async () => {
+    const start = rack.snapshot().params.fm
+    const { isError, payload } = await call('synth_variations', {
+      mode: 'randomize',
+      engine: 'fm',
+      notes: NOTES,
+      seeds: [5, 6],
+    })
+    expect(isError).toBeFalsy()
+    expect(backend.boot).toHaveBeenCalledOnce()
+    expect(manager.engineBackend).toHaveBeenCalledWith({ ensure: true })
+    expect(rack.activeEngine).toBe('fm')
+    expect(payload).toMatchObject({ mode: 'headless', engine: 'fm', rolled: 'randomize' })
+    expect(payload.baseSeed).toBeUndefined()
+    expect(payload.variations).toEqual([
+      {
+        seed: 5,
+        peakDb: -6,
+        rmsDb: -20,
+        centroidHz: 900,
+        silent: false,
+        overlap: false,
+        path: '/captures/1.wav',
+      },
+      expect.objectContaining({ seed: 6, path: '/captures/2.wav' }),
+    ])
+    expect(payload.params).toEqual(start)
+    expect(rack.snapshot().params.fm).toEqual(start)
+    expect(rack.snapshot().rollBack).toEqual([])
+    const plays = commands().filter((cmd) => cmd.op === 'playNotes')
+    expect(plays).toEqual([
+      {
+        op: 'playNotes',
+        capture: true,
+        notes: [{ note: 60, velocity: 100, start: 0, duration: 0.5 }],
+      },
+      expect.objectContaining({ op: 'playNotes', capture: true }),
+    ])
+  })
+
+  it('a seed it heard is what synth_randomize with that seed applies', async () => {
+    const round = await call('synth_variations', {
+      mode: 'mutate',
+      engine: 'fm',
+      notes: NOTES,
+      seeds: [1234],
+      spread: 0.5,
+      locked: ['env'],
+    })
+    expect(round.isError).toBeFalsy()
+    const applied = await call('synth_randomize', {
+      mode: 'mutate',
+      engine: 'fm',
+      seed: 1234,
+      spread: 0.5,
+      locked: ['env'],
+    })
+    expect(Object.keys(applied.payload.moved).length).toBeGreaterThan(0)
+    expect(applied.payload.params).toEqual(heard[0])
+  })
+
+  it('derives the seeds from one base seed: the same base, the same round', async () => {
+    const one = await call('synth_variations', {
+      mode: 'randomize',
+      notes: NOTES,
+      seed: 99,
+      count: 3,
+    })
+    const two = await call('synth_variations', {
+      mode: 'randomize',
+      notes: NOTES,
+      seed: 99,
+      count: 3,
+    })
+    expect(one.payload.baseSeed).toBe(99)
+    expect(one.payload.variations).toHaveLength(3)
+    const seeds = one.payload.variations.map((v: { seed: number }) => v.seed)
+    expect(two.payload.variations.map((v: { seed: number }) => v.seed)).toEqual(seeds)
+    expect(heard.slice(3)).toEqual(heard.slice(0, 3))
+  })
+
+  it('plays four by default and names the base seed it drew', async () => {
+    const { payload } = await call('synth_variations', { mode: 'mutate', notes: NOTES })
+    expect(payload.variations).toHaveLength(4)
+    expect(Number.isInteger(payload.baseSeed)).toBe(true)
+    expect(payload.engine).toBe('subtractive')
+  })
+
+  it.each([
+    ['nine seeds', { seeds: [1, 2, 3, 4, 5, 6, 7, 8, 9] }],
+    ['no seeds', { seeds: [] }],
+    ['a count of nine', { count: 9 }],
+    ['a count of none', { count: 0 }],
+    ['seeds and a count', { seeds: [1], count: 1 }],
+    ['seeds and a base seed', { seeds: [1], seed: 3 }],
+    ['back as the kind', { mode: 'back' }],
+    ['a spread past 1', { spread: 1.5 }],
+    ['an unknown group', { locked: ['fx'] }],
+    ['a phrase past 10 s', { notes: [{ note: 'C4', start: 9.8, duration: 0.5 }] }],
+    ['a bad note', { notes: [{ note: 'H2' }] }],
+  ])('refuses %s before anything boots or moves', async (_name, args) => {
+    const { isError } = await call('synth_variations', { mode: 'mutate', notes: NOTES, ...args })
+    expect(isError).toBe(true)
+    expect(backend.boot).not.toHaveBeenCalled()
     expect(backend.engine).not.toHaveBeenCalled()
   })
 })

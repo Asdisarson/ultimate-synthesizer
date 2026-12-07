@@ -395,6 +395,30 @@ describe('EngineRack.execute presets', () => {
     expect(rack.snapshot().rollBack).toEqual([])
   })
 
+  it('an audition roll is the same roll and leaves the step back as it was (#143)', async () => {
+    const { rack } = playing({ store: await openStore() })
+    const start = rack.snapshot().params.subtractive
+    const heard = await rack.execute({
+      op: 'randomize',
+      mode: 'randomize',
+      seed: 11,
+      locked: [],
+      audition: true,
+    })
+    // Nothing kept: back after an audition changes nothing.
+    expect(heard.state.rollBack).toEqual([])
+    rack.setParams(start)
+    const kept = await rack.execute({ op: 'randomize', mode: 'randomize', seed: 11, locked: [] })
+    expect(heard.rolled?.params).toEqual(kept.rolled?.params)
+    expect(heard.rolled?.params).not.toEqual({})
+    // A step kept before an audition is still the one back takes.
+    const afterRoll = rack.snapshot().params.subtractive
+    await rack.execute({ op: 'randomize', mode: 'mutate', seed: 5, audition: true })
+    rack.setParams(afterRoll)
+    const back = await rack.execute({ op: 'randomize', mode: 'back' })
+    expect(back.state.params.subtractive).toEqual(start)
+  })
+
   it('a roll with every group locked changes nothing and keeps no step back (#142)', async () => {
     const { rack } = playing({ store: await openStore() })
     const { rolled, state } = await rack.execute({
@@ -1074,6 +1098,7 @@ describe('the mix and each engine’s effects block are store-backed (#94)', () 
       sendReverb: 0.3,
       sendDelay: 0,
       sendDrive: 0,
+      toBench: 0,
     })
     expect(state.inserts.subtractive[0]).toMatchObject({ type: 'chorus', bypass: false })
     expect(state.inserts.subtractive[0]?.params.rateHz).toBe(0.3)
@@ -1172,6 +1197,32 @@ describe('the mix and each engine’s effects block are store-backed (#94)', () 
     expect(store.mix().inserts.master.every((insert) => insert === null)).toBe(true)
   })
 
+  it('toBench is the mix’s: stored with the strip, sent to it, restored by a second rack, and no preset moves it (#237)', async () => {
+    const store = await openStore()
+    const { rack, port } = playing({ store })
+    port.sent.length = 0
+    expect(rack.setStrip('fm', { toBench: 0.75 }).toBench).toBe(0.75)
+    expect(port.sent).toContainEqual({
+      op: '/n_set',
+      nodeId: stripNodeId('fm'),
+      params: expect.objectContaining({ toBench: 0.75 }),
+    })
+    expect(store.mix().strips.fm.toBench).toBe(0.75)
+    expect(store.effects('fm').sends).toEqual({ reverb: 0, delay: 0, drive: 0 })
+    expect(() => rack.setStrip('fm', { toBench: 1.5 })).toThrow()
+    await rack.execute({ op: 'presets', action: 'init' })
+    expect(rack.strips().fm.toBench).toBe(0.75)
+    await store.flush()
+    // The next start: a new rack on a store opened from the same files.
+    const again = playing({ store: await openStore() })
+    expect(again.rack.strips().fm.toBench).toBe(0.75)
+    const strip = again.port.sent.find(
+      (s): s is Extract<typeof s, { op: '/n_set' }> =>
+        s.op === '/n_set' && s.nodeId === stripNodeId('fm'),
+    )
+    expect(strip?.params).toMatchObject({ toBench: 0.75 })
+  })
+
   it('every mix and effects setter writes through to the store, each to its part, and on disk after a flush', async () => {
     const store = await openStore()
     const rack = makeRack({ store })
@@ -1191,7 +1242,13 @@ describe('the mix and each engine’s effects block are store-backed (#94)', () 
     rack.learnMidi({ kind: 'macro', index: 2 })
     rack.controlChange(1, 20, 0)
 
-    expect(store.mix().strips.fm).toEqual({ levelDb: -6, pan: 0, mute: false, solo: false })
+    expect(store.mix().strips.fm).toEqual({
+      levelDb: -6,
+      pan: 0,
+      mute: false,
+      solo: false,
+      toBench: 0,
+    })
     expect(store.effects('fm').sends).toEqual({ reverb: 0.4, delay: 0, drive: 0 })
     expect(store.effects('fm').inserts[0]).toMatchObject({ type: 'drive', bypass: false })
     expect(store.effects('fm').inserts[0]?.params.driveDb).toBe(20)
@@ -1351,6 +1408,7 @@ describe('the mix and each engine’s effects block are store-backed (#94)', () 
       sendReverb: 0.35,
       sendDelay: 0,
       sendDrive: 0,
+      toBench: 0,
     })
     expect(state.returns.reverb.size).toBe(0.9)
     expect(state.modulation.macros[0]).toBe(0.3)
@@ -1369,6 +1427,7 @@ describe('the mix and each engine’s effects block are store-backed (#94)', () 
       sendReverb: 0.35,
       sendDelay: 0,
       sendDrive: 0,
+      toBench: 0,
     })
     expect(store.effects('subtractive').inserts[0]?.type).toBe('chorus')
     expect(store.effects('subtractive').sends).toEqual({ reverb: 0.35, delay: 0, drive: 0 })

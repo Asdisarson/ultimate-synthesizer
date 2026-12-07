@@ -6,8 +6,27 @@ import { nSetMessage, sNewMessage } from '../server/sc-server.js'
 import type { ScSessionEvents, SessionState } from '../session.js'
 import { TypedEmitter } from '../util/typed-emitter.js'
 import { BENCH_FREE_AFTER_MS, Bench, type BenchPort } from './bench.js'
-import { BENCH_BASE_DEF, BENCH_OUT_DEF, benchDefName, DEFAULT_MORPH_SECONDS } from './defs.js'
+import {
+  BENCH_BASE_DEF,
+  BENCH_OUT_DEF,
+  BENCH_REC_DEF,
+  benchDefName,
+  DEFAULT_MORPH_SECONDS,
+} from './defs.js'
 import { defaultParams } from './modules.js'
+
+/** With `on`, a player's sound file is taken as read: the fake scsynth has no files. */
+const samples = vi.hoisted(() => ({ on: false }))
+vi.mock('../engines/samples.js', async (original) => {
+  const actual = await original<typeof import('../engines/samples.js')>()
+  return {
+    ...actual,
+    importSample: (source: string, audioDir: string) =>
+      samples.on
+        ? Promise.resolve({ sourcePath: source, copyPath: `${audioDir}/samples/fake.wav` })
+        : actual.importSample(source, audioDir),
+  }
+})
 
 /** A scsynth that records what it is sent; bundles are kept whole. */
 class FakePort extends TypedEmitter<ScSessionEvents> {
@@ -41,6 +60,10 @@ class FakePort extends TypedEmitter<ScSessionEvents> {
     this.buffers.push(msg)
     if (!this.holdBuffers) return Promise.resolve()
     return new Promise((resolve) => this.holdBuffers?.push(resolve))
+  }
+  rate = 44_100
+  async bufferInfo(bufnum: number) {
+    return { bufnum, frames: 0, channels: 1, sampleRate: this.rate }
   }
   async bufferGetn(): Promise<Float32Array> {
     return this.levels
@@ -279,11 +302,134 @@ describe('connections', () => {
     expect(() => bench.connect('m9', { module: comb, param: 'pitch' })).toThrow(/no modulator m9/)
     expect(() => bench.connect(mod, { module: 'p9', param: 'pitch' })).toThrow(/no processor p9/)
     expect(() => bench.connect(mod, { module: comb, param: 'nope' })).toThrow(/no param nope/)
-    expect(() => bench.connect(mod, { module: mod, param: 'rate' })).toThrow(/no processor/)
+    expect(() => bench.connect(mod, { module: mod, param: 'rate' })).toThrow(
+      /cannot move its own rate/,
+    )
     bench.connect(mod, { module: comb, param: 'pitch' })
     bench.remove(mod)
     expect(bench.patch().connections).toEqual([])
     expect(bench.patch().modulators).toEqual([])
+  })
+
+  it('a connection onto a modulator moves each of that modulator’s connection nodes on its own (#238)', () => {
+    bench.attach(port as unknown as BenchPort)
+    const comb = bench.add('comb')
+    const gen = bench.add('gen')
+    const agitate = bench.add('agitate', { params: { rate: 2 } })
+    const lever = bench.add('lever', { params: { value: 0.5 } })
+    bench.connect(agitate, { module: comb, param: 'pitch' })
+    bench.connect(agitate, { module: gen, param: 'level' })
+    const [first, second] = [0, 1].map((nth) => nodeOf(port, benchDefName('agitate'), nth))
+    port.take()
+
+    const onto = bench.connect(lever, { module: agitate, param: 'rate' }, 0.5)
+    const sent = port.take()
+    const bases = sent.filter((m) => m.address === '/s_new' && m.args[0] === BENCH_BASE_DEF)
+    const levers = sent.filter((m) => m.address === '/s_new' && m.args[0] === benchDefName('lever'))
+    const maps = sent.filter((m) => m.address === '/n_map')
+    // One base, one lever node and one map for each of the agitate's two nodes.
+    expect(bases.map((m) => param(m, 'value'))).toEqual([2, 2])
+    expect(levers).toHaveLength(2)
+    expect(levers.map((m) => param(m, 'span'))).toEqual([49.99, 49.99])
+    expect(maps.map((m) => m.args.slice(0, 2))).toEqual([
+      [first, 'rate'],
+      [second, 'rate'],
+    ])
+    expect(new Set(maps.map((m) => m.args[2])).size).toBe(2)
+
+    // The modulated rate goes to the two bases, never to the mapped controls; the rest to the nodes.
+    bench.set(agitate, { rate: 5, amount: 0.25 })
+    const set = port.take()
+    expect(set.filter((m) => m.address === '/n_set').map((m) => m.args)).toEqual([
+      [bases[0]?.args[1], 'value', 5],
+      [first, 'amount', 0.25],
+      [bases[1]?.args[1], 'value', 5],
+      [second, 'amount', 0.25],
+    ])
+
+    // A third connection of the agitate brings a lever node of its own with it.
+    const third = bench.connect(agitate, { module: comb, param: 'mix' })
+    expect(
+      port
+        .take()
+        .filter((m) => m.address === '/s_new')
+        .map((m) => m.args[0]),
+    ).toEqual([BENCH_BASE_DEF, benchDefName('agitate'), BENCH_BASE_DEF, benchDefName('lever')])
+    // Taking it off frees its node, the lever node that moved it and both bases.
+    bench.disconnect(third)
+    expect(port.take().filter((m) => m.address === '/n_free')).toHaveLength(4)
+
+    // Taking the lever off puts each rate back and frees the two lever nodes and their bases.
+    bench.disconnect(onto)
+    const off = port.take()
+    expect(off.filter((m) => m.address === '/n_map').map((m) => m.args)).toEqual([
+      [first, 'rate', -1],
+      [second, 'rate', -1],
+    ])
+    expect(off.filter((m) => m.address === '/n_set').map((m) => m.args)).toEqual([
+      [first, 'rate', 5],
+      [second, 'rate', 5],
+    ])
+    expect(off.filter((m) => m.address === '/n_free')).toHaveLength(4)
+  })
+
+  it('refuses a loop between modulators, and comes back whole on a rebuilt tree (#238)', () => {
+    bench.attach(port as unknown as BenchPort)
+    const comb = bench.add('comb')
+    const agitate = bench.add('agitate')
+    const lever = bench.add('lever')
+    const peak = bench.add('peak')
+    bench.connect(agitate, { module: comb, param: 'pitch' })
+    bench.connect(lever, { module: agitate, param: 'amount' })
+    bench.connect(peak, { module: lever, param: 'value' })
+    expect(() => bench.connect(agitate, { module: peak, param: 'rate' })).toThrow(/close a loop/)
+    expect(() => bench.connect(agitate, { module: lever, param: 'smooth' })).toThrow(/close a loop/)
+    const patch = bench.patch()
+    expect(patch.connections).toHaveLength(3)
+
+    port.take()
+    port.fire('cmdPeriod')
+    port.masterNodeId = 5001
+    port.fire('master', 5001)
+    const defs = port
+      .take()
+      .filter((m) => m.address === '/s_new')
+      .map((m) => m.args[0])
+    // The comb's pitch, the agitate on it, the lever on that agitate, the peak on that lever.
+    expect(defs.filter((d) => d === BENCH_BASE_DEF)).toHaveLength(3)
+    for (const type of ['agitate', 'lever', 'peak'] as const) {
+      expect(defs.filter((d) => d === benchDefName(type))).toHaveLength(1)
+    }
+
+    // The same patch loads again as it was; a stored loop is dropped.
+    const again = new Bench()
+    expect(again.load(patch).connections).toEqual(patch.connections)
+    const looped = again.load({
+      ...patch,
+      connections: [
+        ...patch.connections,
+        { id: 'c99', from: agitate, to: { module: peak, param: 'rate' }, depth: 1 },
+      ],
+    })
+    expect(looped.connections).toEqual(patch.connections)
+
+    // Removing the modulator in the middle takes the connections from it and onto it.
+    bench.remove(lever)
+    expect(bench.patch().connections.map((c) => c.from)).toEqual([agitate])
+    expect(port.take().filter((m) => m.address === '/n_free')).toHaveLength(4)
+  })
+
+  it('refuses a connection that would pass the cap on connection nodes (#238)', () => {
+    const comb = bench.add('comb')
+    const mods = Array.from({ length: 4 }, () => bench.add('lever'))
+    for (let i = 0; i < 40; i++) bench.connect(mods[0] as string, { module: comb, param: 'mix' })
+    // Each of these runs once for every one of the 40.
+    bench.connect(mods[1] as string, { module: mods[0] as string, param: 'value' })
+    bench.connect(mods[2] as string, { module: mods[0] as string, param: 'value' })
+    expect(() =>
+      bench.connect(mods[3] as string, { module: mods[0] as string, param: 'smooth' }),
+    ).toThrow(/at most 128 nodes/)
+    expect(bench.patch().connections).toHaveLength(42)
   })
 
   it('triggers a Peak on each of its connections, and nothing else has a trigger', () => {
@@ -542,6 +688,127 @@ describe('buffers', () => {
     await bench.settled()
     await expect(bench.setSample(play, '/nowhere/missing.wav')).rejects.toThrow(/missing\.wav/)
     expect(bench.patch().processors.find((p) => p.id === play)?.sample).toBeNull()
+  })
+})
+
+describe('recording into a player (#242)', () => {
+  beforeEach(() => {
+    samples.on = true
+  })
+  afterEach(() => {
+    samples.on = false
+  })
+
+  const settle = async () => {
+    for (let i = 0; i < 10; i++) await Promise.resolve()
+  }
+
+  it('makes a buffer at scsynth’s own rate, records right before the player, and swaps the buffer in once the recorder ends', async () => {
+    bench.attach(port as unknown as BenchPort)
+    const id = bench.add('play')
+    await bench.settled()
+    const player = nodeOf(port, benchDefName('play'))
+    const first = param(
+      port.sent.find((m) => args(m)[0] === benchDefName('play')),
+      'buf',
+    )
+    port.take()
+    port.buffers = []
+    let done = false
+    const recording = bench.record(id, 2, 'bench').then(() => {
+      done = true
+    })
+    await settle()
+    // 48 kHz was the guess; the fake scsynth runs at 44.1 kHz.
+    const allocs = port.buffers.filter((m) => m.address === '/b_alloc')
+    expect(allocs.map((m) => m.args[1])).toEqual([96_000, 88_200])
+    const bufnum = allocs[0]?.args[0] as number
+    expect(bufnum).not.toBe(first)
+    const [rec] = port.take()
+    expect(args(rec).slice(0, 4)).toEqual([BENCH_REC_DEF, expect.any(Number), 2, player])
+    expect(param(rec, 'bus')).toBe(port.buses.benchBus)
+    expect(param(rec, 'buf')).toBe(bufnum)
+    expect(done).toBe(false)
+    await expect(bench.record(id, 1)).rejects.toThrow(/recording already/)
+
+    port.fire('nodeEnd', args(rec)[1] as number)
+    await recording
+    expect(port.take()).toEqual([nSetMessage(player, { buf: bufnum })])
+    expect(port.buffers.at(-1)).toEqual({ address: '/b_free', args: [first] })
+  })
+
+  it('records an engine from that engine’s bus', async () => {
+    bench.attach(port as unknown as BenchPort)
+    const id = bench.add('play')
+    await bench.settled()
+    port.take()
+    const recording = bench.record(id, 1, 'fm')
+    await settle()
+    const [rec] = port.take()
+    expect(param(rec, 'bus')).toBe(port.buses.engineBuses[1])
+    port.fire('nodeEnd', args(rec)[1] as number)
+    await recording
+  })
+
+  it('a CmdPeriod cuts a recording short: the old sound stays and the new buffer is freed', async () => {
+    bench.attach(port as unknown as BenchPort)
+    const id = bench.add('play')
+    await bench.settled()
+    port.take()
+    port.buffers = []
+    const recording = bench.record(id, 1)
+    await settle()
+    const [rec] = port.take()
+    const bufnum = param(rec, 'buf')
+    port.fire('cmdPeriod', 1)
+    port.fire('nodeEnd', args(rec)[1] as number)
+    await expect(recording).rejects.toThrow(/cut short/)
+    expect(port.buffers.at(-1)).toEqual({ address: '/b_free', args: [bufnum] })
+    expect(port.sent.some((m) => m.address === '/n_set')).toBe(false)
+  })
+
+  it('a second recording asked for at once is refused, and a detach mid-recording frees the buffer on the scsynth it was made on', async () => {
+    bench.attach(port as unknown as BenchPort)
+    const id = bench.add('play')
+    await bench.settled()
+    port.take()
+    port.buffers = []
+    const recording = bench.record(id, 1)
+    await expect(bench.record(id, 1)).rejects.toThrow(/recording already/)
+    await settle()
+    const [rec] = port.take()
+    bench.detach()
+    port.buffers = []
+    port.fire('nodeEnd', args(rec)[1] as number)
+    await expect(recording).rejects.toThrow(/cut short/)
+    expect(port.buffers).toContainEqual({ address: '/b_free', args: [param(rec, 'buf')] })
+    // And the player may record again once it is back.
+    bench.attach(port as unknown as BenchPort)
+    await bench.settled()
+    const again = bench.record(id, 1)
+    await settle()
+    port.fire('nodeEnd', args(port.take().find((m) => args(m)[0] === BENCH_REC_DEF))[1] as number)
+    await again
+  })
+
+  it('refuses a module that is no player, a length out of range, and a player that is not running', async () => {
+    const off = bench.add('play')
+    await expect(bench.record(off, 1)).rejects.toThrow(/not running/)
+    bench.attach(port as unknown as BenchPort)
+    const gen = bench.add('gen')
+    await expect(bench.record(gen, 1)).rejects.toThrow(/records nothing/)
+    await expect(bench.record(off, 31)).rejects.toThrow(/seconds long/)
+    await expect(bench.record(off, 0)).rejects.toThrow(/seconds long/)
+  })
+
+  it('a trigger starts a player’s one-shot', async () => {
+    bench.attach(port as unknown as BenchPort)
+    const id = bench.add('play', { params: { loop: 0 } })
+    await bench.settled()
+    const player = nodeOf(port, benchDefName('play'))
+    port.take()
+    bench.trigger(id)
+    expect(port.take()).toEqual([nSetMessage(player, { t_trig: 1 })])
   })
 })
 

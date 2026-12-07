@@ -64,6 +64,22 @@ export {
   USER_SHAPE_MAX,
 } from './chord.js'
 export {
+  CLOCK_OUT_HORIZON_MS,
+  CLOCK_OUT_MIN_GAP_MS,
+  CLOCK_OUT_PPQN,
+  CLOCK_OUT_PUMP_MS,
+  CLOCK_OUT_RESYNC_MS,
+  CLOCK_OUT_START,
+  CLOCK_OUT_STOP,
+  CLOCK_OUT_TIMING,
+  type ClockOutGrid,
+  type ClockOutMessage,
+  ClockOutPlanner,
+  type ClockOutStatus,
+  clockOutGridToPageTime,
+  pulseTimeMs,
+} from './clock-out.js'
+export {
   BEATS_PER_BAR,
   CLOCK_SOURCES,
   type ClockFollowUpdate,

@@ -24,6 +24,7 @@ import { resolveAppEnv } from './app-paths.js'
 const fields = {
   autoBoot: z.boolean(),
   midiInput: z.string().min(1).nullable(),
+  midiClockOut: z.string().min(1).nullable(),
   qwertyOctave: z.number().int().min(QWERTY_OCTAVE_MIN).max(QWERTY_OCTAVE_MAX),
   typingVelocity: z.number().refine(isTypingVelocity, 'not a rung of the typing velocity ladder'),
   typingLayout: z.enum(TYPING_LAYOUTS),
@@ -39,6 +40,8 @@ const settingsSchema: z.ZodType<AppSettings> = z.object({
   version: z.literal(1),
   autoBoot: fields.autoBoot.default(true),
   midiInput: fields.midiInput.default(null),
+  // #134: the MIDI output the internal clock's pulses go to; null = off, and an older file sends none.
+  midiClockOut: fields.midiClockOut.default(null),
   qwertyOctave: fields.qwertyOctave.default(QWERTY_OCTAVE_DEFAULT),
   // #163: read tolerantly, so a hand-edited or future value never sets the file aside; it plays at the default.
   typingVelocity: z
@@ -67,6 +70,7 @@ const settingsSchema: z.ZodType<AppSettings> = z.object({
 const patchSchema = z.strictObject({
   autoBoot: fields.autoBoot.exactOptional(),
   midiInput: fields.midiInput.exactOptional(),
+  midiClockOut: fields.midiClockOut.exactOptional(),
   qwertyOctave: fields.qwertyOctave.exactOptional(),
   typingVelocity: fields.typingVelocity.exactOptional(),
   typingLayout: fields.typingLayout.exactOptional(),
@@ -81,6 +85,7 @@ function defaultSettings(): AppSettings {
     version: 1,
     autoBoot: true,
     midiInput: null,
+    midiClockOut: null,
     qwertyOctave: QWERTY_OCTAVE_DEFAULT,
     typingVelocity: TYPING_VELOCITY_DEFAULT,
     typingLayout: TYPING_LAYOUT_DEFAULT,

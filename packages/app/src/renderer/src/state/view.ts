@@ -1,7 +1,7 @@
 /**
  * What the panel area shows (#96): the active engine's panel, the mixer view
- * (on one of its tabs) or the Scope view (the live waveform and spectrum of
- * the output). The window's own: main never knows which view is up, and
+ * (on one of its tabs), the Scope view (the live waveform and spectrum of
+ * the output) or the Bench view (#236). The window's own: main never knows which view is up, and
  * musical typing plays the rail's engine either way.
  */
 import type { ScopeSource } from '@usyn/sc-core'
@@ -9,7 +9,7 @@ import type { Store } from './store.js'
 
 export type MixerTab = 'mix' | 'bus' | 'mod'
 
-export type ViewPanel = 'engine' | 'mixer' | 'scope'
+export type ViewPanel = 'engine' | 'mixer' | 'scope' | 'bench'
 
 export interface ViewState {
   readonly panel: ViewPanel
@@ -31,6 +31,10 @@ export interface ViewActions {
   toggleScope(): void
   /** The Scope view, whatever shows now. */
   showScope(): void
+  /** The Bench view, or back to the engine panel when it is up. */
+  toggleBench(): void
+  /** The Bench view, whatever shows now. */
+  showBench(): void
   setScopeSource(source: ScopeSource): void
   showTab(tab: MixerTab): void
 }
@@ -45,6 +49,9 @@ export function createViewActions(store: Store<ViewState>): ViewActions {
     toggleScope: () => store.update((state) => toggled(state, 'scope')),
     showScope: () =>
       store.update((state) => (state.panel === 'scope' ? state : { ...state, panel: 'scope' })),
+    toggleBench: () => store.update((state) => toggled(state, 'bench')),
+    showBench: () =>
+      store.update((state) => (state.panel === 'bench' ? state : { ...state, panel: 'bench' })),
     setScopeSource: (source) =>
       store.update((state) =>
         state.scopeSource === source ? state : { ...state, scopeSource: source },

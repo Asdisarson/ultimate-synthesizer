@@ -73,6 +73,13 @@ import type { EngineBackend } from './backend.js'
 import type { BackendManager } from './backend-manager.js'
 import { noteNumber } from './note-names.js'
 import { fail, ok } from './tool-result.js'
+import {
+  DEFAULT_VARIATIONS,
+  MAX_VARIATION_SECONDS,
+  MAX_VARIATIONS,
+  runVariations,
+  variationSeeds,
+} from './variations.js'
 
 /** A phrase note with no `duration` lasts this long. */
 export const DEFAULT_NOTE_SECONDS = 0.5
@@ -384,6 +391,14 @@ const stripInput = z
       .max(1)
       .optional()
       .describe('post-fader send to the drive return, 0–1 (the preset’s)'),
+    toBench: z
+      .number()
+      .min(0)
+      .max(1)
+      .optional()
+      .describe(
+        'how much of the engine goes through the Bench’s chain instead of straight into the mix, 0–1 (the mix’s; at 1 it is heard only through the Bench: see bench_state)',
+      ),
   })
   .describe('a channel strip, field by field; omit a field to keep it')
 
@@ -719,6 +734,93 @@ export function registerSynthTools(server: McpServer, manager: BackendManager): 
   )
 
   server.registerTool(
+    'synth_variations',
+    {
+      title: 'Hear several rolls',
+      description: `Audition rolls before keeping one: makes up to ${MAX_VARIATIONS} seeded rolls of the active engine (or of \`engine\`, which is selected first and stays active), plays the same phrase on each in turn with capture, and answers each seed with what was heard: peak and RMS dB, spectral centroid (Hz), silent, the capture's WAV path (for sc_analyze_wav) and overlap (the engine was still sounding when that candidate began, so its capture may hold some of it). mode, spread and locked are given once for the round and mean what they mean for synth_randomize (no locked: the app's own locks, headless ${DEFAULT_ROLL_LOCKS.join(' and ')}). Seeds: give \`seeds\`, or \`count\` (default ${DEFAULT_VARIATIONS}) drawn from one base \`seed\` (drawn if absent and answered as baseSeed; the same base is the same round). After each candidate the engine's params go back to where they were, even if its play fails, and the round leaves the step back as it found it. Each roll is the one synth_randomize makes with that seed, mode, spread and locked from the same params, so keep a candidate by passing them there. The phrase ends within ${MAX_VARIATION_SECONDS} s. Boots SC if needed. In app mode the knobs move while it plays.`,
+      inputSchema: z.strictObject({
+        mode: z.enum(ROLL_MODES),
+        notes: z
+          .array(phraseNote)
+          .min(1)
+          .max(MAX_PLAY_NOTES)
+          .describe('the phrase each candidate plays'),
+        engine: engineId.optional().describe('default: the active engine'),
+        seeds: z
+          .array(z.int().min(0).max(ROLL_SEED_MAX))
+          .min(1)
+          .max(MAX_VARIATIONS)
+          .optional()
+          .describe('the rolls to hear, one candidate each (not with count or seed)'),
+        count: z
+          .int()
+          .min(1)
+          .max(MAX_VARIATIONS)
+          .optional()
+          .describe(`candidates drawn from the base seed (default ${DEFAULT_VARIATIONS})`),
+        seed: z
+          .int()
+          .min(0)
+          .max(ROLL_SEED_MAX)
+          .optional()
+          .describe('the base seed count draws the round from'),
+        spread: z.number().min(0).max(1).optional().describe('mutate only: 0–1 of the knob travel'),
+        locked: z
+          .array(z.enum(PARAM_GROUP_IDS as [string, ...string[]]))
+          .max(PARAM_GROUP_IDS.length)
+          .optional(),
+      }),
+    },
+    async ({ mode, notes, engine, seeds, count, seed, spread, locked }) => {
+      try {
+        // Checked whole before anything boots or switches: a bad round changes nothing.
+        if (seeds !== undefined && (count !== undefined || seed !== undefined)) {
+          throw new Error('give seeds, or count and a base seed, not both')
+        }
+        const phrase = engineCommandSchema.parse({ op: 'playNotes', notes: phraseFrom(notes) })
+        // Narrows the parsed union; a playNotes command always parses as one.
+        if (phrase.op !== 'playNotes') throw new Error('not a phrase')
+        const end = Math.max(...phrase.notes.map((note) => note.start + note.duration))
+        if (end > MAX_VARIATION_SECONDS) {
+          throw new Error(
+            `the phrase must end within ${MAX_VARIATION_SECONDS} s (it ends at ${end} s)`,
+          )
+        }
+        let round: readonly number[]
+        let baseSeed: number | undefined
+        if (seeds !== undefined) {
+          round = seeds
+        } else {
+          baseSeed = seed ?? Math.floor(Math.random() * (ROLL_SEED_MAX + 1))
+          round = variationSeeds(baseSeed, count ?? DEFAULT_VARIATIONS)
+        }
+        // One backend for the whole round, so every put-back reaches the rack that rolled.
+        const backend = await engineSide(manager, true)
+        if (engine) await backend.engine({ op: 'select', engine })
+        const target = engine ?? (await activeEngine(backend))
+        const { variations, params } = await runVariations(backend, {
+          engine: target,
+          mode,
+          seeds: round,
+          notes: phrase.notes,
+          spread,
+          locked,
+        })
+        return ok({
+          mode: backend.mode,
+          engine: target,
+          rolled: mode,
+          ...(baseSeed === undefined ? {} : { baseSeed }),
+          variations,
+          params,
+        })
+      } catch (err) {
+        return fail(err)
+      }
+    },
+  )
+
+  server.registerTool(
     'synth_load_sample',
     {
       title: 'Load a sample',
@@ -854,7 +956,7 @@ export function registerSynthTools(server: McpServer, manager: BackendManager): 
     'synth_mix',
     {
       title: 'The mix',
-      description: `The mix every engine plays into (global, not per preset, except each strip's three sends and its inserts, which travel with the engine's preset). get: every engine's channel strip (level, pan, mute, solo, sendReverb, sendDelay, sendDrive), its four insert slots (null = empty; else type, bypass, params; inserts also lists the chains of reverb, delay and drive, each on what the strips send that return, before it, and of master, on the whole mix before the master section: those four are global, never a preset's), the reverb, delay and drive returns, the master section, and delta (the insert delta listen plays, or null). set: change part of it — name only what moves; every field is checked first (an insert param the effect lacks included), so one bad field changes nothing. Insert slot changes apply in order, so a slot can get its type then its params in one call; moves (reorders) apply after them. Every insert has a dry/wet mix, 0 (dry) to 1 (wet). Inserts: ${INSERT_CATALOG}. delta: { engine, slot } plays only what that insert adds or takes away (its wet minus its dry, whatever its mix; silence when bypassed), for one insert at a time; null ends it. It applies last, needs SC running, is never stored and never marks a preset dirty, and ends by itself when that insert is cleared, replaced, moved or bypassed, when its engine loads a preset, or with a Stop all. In app mode the window follows. Works with SC off (but turning delta on needs it running); never boots it. Hear it with synth_play_notes capture: true.`,
+      description: `The mix every engine plays into (global, not per preset, except each strip's three sends and its inserts, which travel with the engine's preset). get: every engine's channel strip (level, pan, mute, solo, sendReverb, sendDelay, sendDrive, and toBench: the share of it that plays through the Bench instead of the mix), its four insert slots (null = empty; else type, bypass, params; inserts also lists the chains of reverb, delay and drive, each on what the strips send that return, before it, and of master, on the whole mix before the master section: those four are global, never a preset's), the reverb, delay and drive returns, the master section, and delta (the insert delta listen plays, or null). set: change part of it — name only what moves; every field is checked first (an insert param the effect lacks included), so one bad field changes nothing. Insert slot changes apply in order, so a slot can get its type then its params in one call; moves (reorders) apply after them. Every insert has a dry/wet mix, 0 (dry) to 1 (wet). Inserts: ${INSERT_CATALOG}. delta: { engine, slot } plays only what that insert adds or takes away (its wet minus its dry, whatever its mix; silence when bypassed), for one insert at a time; null ends it. It applies last, needs SC running, is never stored and never marks a preset dirty, and ends by itself when that insert is cleared, replaced, moved or bypassed, when its engine loads a preset, or with a Stop all. In app mode the window follows. Works with SC off (but turning delta on needs it running); never boots it. Hear it with synth_play_notes capture: true.`,
       inputSchema: z.strictObject({
         action: z.enum(['get', 'set']),
         strips: z.partialRecord(engineId, stripInput).optional().describe('by engine'),

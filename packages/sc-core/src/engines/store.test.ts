@@ -1726,7 +1726,13 @@ describe('the effects block and the mix (#94)', () => {
     expect(second.effects('subtractive')).toEqual(EFFECTS)
     expect(second.effects('fm')).toEqual(DEFAULT_EFFECTS)
     expect(second.mix()).toEqual(first.mix())
-    expect(second.mix().strips.fm).toEqual({ levelDb: -6, pan: 0.25, mute: true, solo: false })
+    expect(second.mix().strips.fm).toEqual({
+      levelDb: -6,
+      pan: 0.25,
+      mute: true,
+      solo: false,
+      toBench: 0,
+    })
     expect(second.mix().returns.reverb.type).toBe('gverb')
     expect(second.mix().master.compRatio).toBe(3)
     expect(second.mix().modulation.lfos[0]).toEqual({ shape: 'square', rateHz: 2, sync: '1/8' })
@@ -1901,7 +1907,8 @@ describe('the effects block and the mix (#94)', () => {
     expect(engines.fm).not.toHaveProperty('effects')
     // Only fm's strip, and no other part.
     expect(state.mix).toEqual(
-      { mix: { strips: { fm: { levelDb: -6, pan: 0, mute: false, solo: false } } } }.mix,
+      { mix: { strips: { fm: { levelDb: -6, pan: 0, mute: false, solo: false, toBench: 0 } } } }
+        .mix,
     )
 
     store.setMixStrip('fm', DEFAULT_MIX_STRIP)
@@ -2044,6 +2051,7 @@ describe('the effects block and the mix (#94)', () => {
       pan: 0.5,
       mute: false,
       solo: false,
+      toBench: 0,
     })
   })
 

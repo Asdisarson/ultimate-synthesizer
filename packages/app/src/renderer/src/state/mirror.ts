@@ -7,6 +7,8 @@
  *               outside React by its canvas, so a frame re-renders nothing
  *   clock       the clock (#55): tempo, source, lock, transport, the last beat —
  *               an event every beat, kept off the instrument store
+ *   clockOut    main's grid for MIDI clock out (#134), on this page's time base: what the
+ *               renderer's pump paces its pulses on, kept off the instrument store
  *   log         the post window's last LOG_LINES lines, oldest dropped first
  *   errors      how many error lines were posted since the window loaded (the
  *               Code button's unread badge counts from it; the snapshot's are
@@ -14,7 +16,7 @@
  *               and is replaced whole by a snapshot
  */
 import type { MeterFrame, ScopeFrame } from '@usyn/sc-core'
-import type { ClockState } from '@usyn/sc-core/engines'
+import type { ClockOutGrid, ClockState } from '@usyn/sc-core/engines'
 import { SNAPSHOT_POST_LINES } from '../../../shared/ipc-contract.js'
 import { isErrorLine } from '../post-log.js'
 import {
@@ -35,6 +37,8 @@ export interface MirrorStores {
   readonly scope: Store<ScopeFrame | null>
   /** Null until the snapshot is in. */
   readonly clock: Store<ClockState | null>
+  /** Null until main sends one (it does once this page has handshaken, with a MIDI output chosen). */
+  readonly clockOut: Store<ClockOutGrid | null>
   readonly log: Store<readonly string[]>
   readonly errors: Store<number>
 }
@@ -45,6 +49,7 @@ export function createMirrorStores(): MirrorStores {
     meter: createStore<MeterFrame | null>(null),
     scope: createStore<ScopeFrame | null>(null),
     clock: createStore<ClockState | null>(null),
+    clockOut: createStore<ClockOutGrid | null>(null),
     log: createStore<readonly string[]>([]),
     errors: createStore(0),
   }
@@ -75,6 +80,9 @@ export function storesTarget(stores: MirrorStores): SyncTarget {
           return
         case 'clock':
           stores.clock.set(event.clock)
+          return
+        case 'clockOut':
+          stores.clockOut.set(event.grid)
           return
         case 'post':
           stores.log.update((lines) => [...lines.slice(1 - LOG_LINES), event.line])

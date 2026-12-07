@@ -655,6 +655,47 @@ window and the loss timeout are provisional until the Logic-over-IAC probe (#59)
 `scripts/midi-clock-probe.mjs` logs what a master puts on the wire against a running, built app
 (see the `run-app` skill).
 
+#### MIDI clock out
+
+The internal clock can drive another device: **Settings → MIDI clock out** picks one Web MIDI
+output (Off by default: nothing is sent). While the clock source is **Internal** and an output is
+chosen, the app sends 24 timing clocks (F8) to the quarter note, Start (FA) and Stop (FC) to it;
+never Continue or Song Position. Start goes out on a whole beat of the clock's grid, with the first
+pulse at the same time, so the device's beat is the app's; the first note after silence moves beat
+0 on the internal clock, and a new Start follows it. A tempo change keeps the pulse phase: pulses
+already queued stay and the later ones follow the new tempo. Stop goes out when the source leaves
+Internal, the output is changed or Off is picked, and after the last queued pulse (Chromium has no
+`MIDIOutput.clear()`, so a pulse queued up to `CLOCK_OUT_HORIZON_MS` = 100 ms ahead still plays). A
+chosen output that is unplugged stops the clock; the choice is kept, and a new Start follows when
+the device returns. The choice is the hardware setup's (`midiClockOut` in `settings.json`, beside
+`midiInput`): never in a preset, never over WS or the MCP, and the Mac's alone on the control
+surface.
+
+Main owns the pulse grid on `wallClockMs()` (`PerformanceClock.clockOutGridForPage`) and sends the
+window a `clockOut` event: tempo line, running, and a restart count, with the phase moved onto the
+page's `performance.now()` by the same clock-offset handshake MIDI clock in uses (re-sent after
+each handshake and on any change, not each beat). The renderer's pump
+(`input/midi-clock-out.ts`) runs a `ClockOutPlanner` (`engines/perform/clock-out.ts`, pure) every
+`CLOCK_OUT_PUMP_MS` and hands each message to `output.send([status], timestamp)`, at most 100 ms
+ahead, so CoreMIDI does the timing. A page that stalls for more than `CLOCK_OUT_RESYNC_MS` (a
+throttled hidden window) restarts on the next whole beat with a new Start instead of sending late
+pulses in a burst. Details worth knowing:
+
+- Start and Stop are derived in the renderer's planner from the grid's `running` and `epoch`, not
+  sent as separate transport events (the research proposed those); the grid is the one truth.
+- A re-anchor of beat 0 (the first note after silence) sends a new Start and no Stop.
+- Pulses go out whenever the internal clock runs and an output is chosen, even with SuperCollider
+  off: the clock is main's, not the audio server's.
+- The pump is ticked by a dedicated Web Worker (`input/clock-out-tick.worker.ts`), because a hidden
+  or covered window's page timers are throttled to once a second and a worker's are not; the page's
+  handler still does the pumping and the `send`. `backgroundThrottling` stays on.
+- `pagehide` and detach send a Stop first, so a closed or reloaded window leaves no device running.
+- Clock in never follows the input that shares a name with the chosen clock out output (an IAC bus
+  is one name for both directions), so the app can't follow its own pulses back.
+
+Not yet measured against a real device: the jitter of timestamped sends
+through CoreMIDI and Logic's behaviour (ticket #134 holds the manual check).
+
 ### The sequencer
 
 The sequencer plays a pattern on the clock: seven tracks, one per engine, each sounding through
@@ -779,20 +820,28 @@ A second instrument beside the engines: a chain of processors on a bus of its ow
 modulators connected to their params. It is an original instrument with the kind of
 mechanics INA GRM's Atelier has (a serial chain, modulation that moves each destination on
 its own, snapshots that morph), built from SuperCollider's core UGens. It is played through
-the `bench_*` MCP tools (below, MCP), in the app and headless; its window and its patch files
-are the next tickets on map #231, so for now a patch lives until the app or the MCP server
-quits.
+the `bench_*` MCP tools (below, MCP), in the app and headless; its window is the next ticket on map
+#231. The patch is kept as it stands from one session to the next, and can be saved, opened
+and deleted by name (Where state lives, `bench/`).
 
 | Processor | id | What it does | Params |
 |---|---|---|---|
 | Generator | `gen` | up to eight oscillators and noise, added to what comes in | `freq`, `ratio`, `count`, `shape`, `noise`, `spread`, `level` |
-| Player | `play` | loops a stretch of a sound file at any speed, either way | `rate`, `start`, `length`, `level` |
+| Player | `play` | plays a stretch of a sound file or of a recording at any speed, either way, with up to four playheads, looped or once on a trigger | `rate`, `start`, `length`, `heads`, `ratio`, `spacing`, `loop`, `level` |
 | Bands | `band` | four bands that pass or reject, spaced by a ratio | `freq`, `spacing`, `width`, `reject`, `gain` |
 | Pitch | `pitch` | a granular pitch shift that can feed itself | `shift`, `scatter`, `detune`, `feedback`, `mix` |
 | Time | `time` | four delay taps spaced by a ratio, feedback, damping | `time`, `spacing`, `feedback`, `damp`, `mix` |
 | Gain | `gain` | a level tied to distance: farther is quieter, duller, later, more reverberant | `level`, `distance` |
 | Levels | `viz` | passes the sound on and reports its peak and RMS there | none |
 | Comb | `comb` | four tuned comb resonators | `pitch`, `ratio`, `decay`, `damp`, `mix` |
+
+The Player can be fed: `record { id, seconds, source }` records what reaches it on the Bench's
+bus (`bench`, the default) or one engine's bus into a buffer of its own, one channel, 0.1 to 30
+seconds, and the player plays that from then on. A recording lasts as long as SuperCollider
+runs (it survives Panic); after a restart the player is back on its sound file. Each playhead
+after the first runs `ratio` times the speed of the one before, from a point `spacing` of the
+sound further in. With `loop` at 0 the player is silent until `trigger { id }`, plays its stretch
+once and stops.
 
 | Modulator | id | What it does | Params |
 |---|---|---|---|
@@ -803,13 +852,30 @@ quits.
 - **The chain is serial.** Each processor hears every one before it; order is changed with
   `move`. The Bench's output joins the mix after the channel strips, so the master's
   inserts, EQ, compressor and limiter apply to it.
+- **An engine can play into the chain** (#237). Each channel strip has a Bench amount,
+  `toBench` (0 to 1, set with `synth_mix`): that share of the engine, after its fader and
+  pan, goes into the Bench before its first processor, and the rest stays in the mix. At 1
+  the engine is heard only through the Bench. It is the mix's, like level and pan, never a
+  preset's. The engine's sends and meter still read the whole signal.
+- **In the window** (#236) the Bench item on the rail swaps the Bench view in for the engine
+  panel. The chain is a row of chips: click one to see its knobs, add one from the list, move
+  it earlier or later, bypass or remove it. Under the knobs are the eight snapshots (Store,
+  then a slot; a click on a filled slot recalls it over the Morph time), Roll and Nudge, and a
+  small lock under each knob that the roll leaves be. The modulators sit in a column beside it.
+  To connect one, press its Connect and click the knob it should move (Esc stops); each
+  connection is a line under its modulator with its depth and a × that takes it off, and a
+  knob that is moved carries a count. The patch row names the patch, opens a saved one, saves
+  under a typed name and empties the Bench. The Inputs row has each engine's Bench amount.
 - **A connection** links a modulator to one param with a depth of −200 % to 200 % of the
   param's range. Every connection moves on its own, even two from the same modulator, and
-  the connections on one param add up; the param is clipped to its range.
+  the connections on one param add up; the param is clipped to its range. The param may be
+  another modulator's (a Lever on an Agitate's amount): each of that modulator's own
+  connections is then moved on its own, and a loop between modulators is refused.
 - **Snapshots.** Each processor has eight. A recall puts one back at once or over a morph
   time; a roll throws new values (never a level); a locked param is left alone by both.
 - **A patch** is everything above as one JSON value (`Bench.patch()`, `Bench.load()`), read
-  tolerantly. Patch files on disk are a ticket on the map.
+  tolerantly, and a file on disk (`BenchPatchFiles`): the working patch follows every change,
+  and a saved patch has a name, never a path.
 
 ```ts
 const bench = new Bench()
@@ -884,8 +950,9 @@ ephemeral control port (`packages/app/src/main/app-paths.ts`, `packages/mcp/src/
 |---|---|
 | `state.json` | the active engine, each engine's last params, preset, sample, performance block, effects block (its channel strip's inserts and sends, and the assignments onto the engine, #94) and, for the sampler, its slices (#132), the global clock (`bpm`, `source`) and `transpose`, and the mix (`mix`: the strips' level, pan, mute and solo, the three returns, the master section, the returns' and the master's insert chains (`inserts`, #190), the modulators, macro knobs and the assignments onto a strip's level or pan or onto one of those chains' inserts, the MIDI learn mappings, `velocity`: the velocity curve, its fixed velocity and the soft pedal's depth, #168, #169, and `metronome`: the click's on/off and level, #133), and the sequencer's bank (`sequencer`: the sixteen patterns and the chain, #131; never the live pattern, a queued one, the chain's place, the transport or record arm, so a restart begins on pattern 1). Each block and each part of the mix is written only off its defaults, and the bank only once it holds something. A build from before #131 drops the `sequencer` block and the pattern sets on its next write, as it did for `mix` when that was added; when two stores both changed the bank, the later write wins whole. Shared by the app and headless MCP (`packages/sc-core/src/engines/store.ts`) |
 | `presets.json` | user presets, each with its performance block, its effects block and, on the sampler, its slices. Loading a preset restores its processing and never moves the mix; an effect change marks it dirty, and so does a moved slice. The named pattern sets (`patternSets`, #131) sit beside them: a saved copy of the whole bank, global, not an engine's. Factory presets live in the catalog, never on disk (some carry an effects block: Warm Pad, Bell, Morph Pad, Shimmer Choir, Nylon Pluck, the Vowel's and the Organ's three, Tight Kit, Tine Piano, Glass Bells) |
-| `settings.json` | app only: `autoBoot`, `midiInput`, `qwertyOctave`, `typingVelocity` (a rung of the typing ladder, default 100, #163), `typingLayout` (`piano`, `wicki` or `fourths`, #166), `audioOutput`, `rollLocks` (the groups each engine's rolls leave alone, #142), `ui` (the window's own block, read tolerantly: `railNarrow`, `scale`, `density`, `engineView` (`knobs`, `sliders` or `performance`), `seenTour`, `favourites`, `recents`, `tags`; `packages/app/src/shared/ui-prefs.ts`) (`packages/app/src/main/settings-store.ts`) |
+| `settings.json` | app only: `autoBoot`, `midiInput`, `midiClockOut` (the MIDI output the internal clock is sent to, null = off, #134), `qwertyOctave`, `typingVelocity` (a rung of the typing ladder, default 100, #163), `typingLayout` (`piano`, `wicki` or `fourths`, #166), `audioOutput`, `rollLocks` (the groups each engine's rolls leave alone, #142), `ui` (the window's own block, read tolerantly: `railNarrow`, `scale`, `density`, `engineView` (`knobs`, `sliders` or `performance`), `seenTour`, `favourites`, `recents`, `tags`; `packages/app/src/shared/ui-prefs.ts`) (`packages/app/src/main/settings-store.ts`) |
 | `surfaces.json` | app only, mode 0600: the remembered iPads of the control surface (#98), each with its USB serial, the SHA-256 of its browser's cookie, and whether it is **Always** (`packages/app/src/main/surface/surface-devices.ts`) |
+| `bench/` | the Bench's patch (#234): `current.json` is the working patch and the name it was last opened or saved under, written a moment after every change and restored at the next start; `patches/<name>.json` is one saved patch each. Shared by the app and headless MCP. A damaged patch loads what it can (`packages/sc-core/src/bench/patch-files.ts`) |
 | `run/` | the app's run dir: `control.json` (the lockfile, with the WS port and token), `session.lock`, `pids.json`, `bootstrap.scd`, `eval.scd`, `sclang_conf.yaml`, `sclang-home/` |
 | `run-mcp-<pid>/` | each headless MCP server's own run dir (#40). At startup an MCP server deletes the run dirs of MCP servers that are gone, after stopping the SC each one left running (`packages/mcp/src/run-dirs.ts`) |
 | `audio/` | scsynth's only file dir (`-P`): `recordings/` and `samples/` |
@@ -964,12 +1031,13 @@ returns the analysis (peak/RMS dB, pitch, spectral summary). Claude hears what i
 | `synth_load_sample` | load a sound file into sampler or granular by absolute path; `null` goes back to `a11wlk01.wav` | yes |
 | `synth_presets` | `list`, `load`, `save`, `delete`, `init`; shared with the app's preset bar | never |
 | `synth_randomize` | roll an engine's knobs: `mutate` (by a `spread`), `randomize` or `back`; `locked` groups stay put (default: the app's locks; headless, the envelope and the amp); returns the `seed`, what moved and the params, and the same seed repeats the roll | never |
+| `synth_variations` | hear up to 8 seeded rolls of an engine (`mode`, `spread` and `locked` once for the round, as `synth_randomize`): `seeds`, or `count` (default 4) from one base `seed`; each plays the same phrase (within 10 s) with capture and answers its seed, peak and RMS dB, spectral centroid, `silent`, `overlap` and the WAV path; the params and the step back are as before the round, so keep one by passing its seed to `synth_randomize` | yes |
 | `synth_perform` | `get`, or `set` part of an engine's performance block (voice mode, glide, scale lock, the stepped wheel, chord, arp and its arp pattern; the active engine or `engine`) and the global `transpose`; one bad field changes nothing | never |
 | `synth_clock` | `get` the clock (bpm, source, locked, running, sync), `set` the tempo (20–300) and source, `tap` | never |
 | `synth_mix` | `get` the mix, or `set` part of it: each strip (level, pan, mute, solo, its three sends), each insert slot (type, bypass, params, or clear) and its order (`moves`) for an engine or for `reverb`, `delay`, `drive` or `master`, the reverb (with `duck`), delay (with `freeze` and the held `brake`) and drive (`driveDb`, `levelDb`) returns, the master section (with `width`), and `delta` (delta listen on one insert, or `null`; needs SC running); one bad field changes nothing | never |
 | `synth_mod` | `get` the modulation, or `set` part of it: LFOs and macro knobs by index, the follower, assignments to add (one per target) and to remove (by id or target); one bad field changes nothing | never |
-| `bench_state` | the Bench's patch: processors in chain order, modulators, connections, level | never |
-| `bench_edit` | 1–64 Bench commands in order (`add`, `remove`, `move`, `set`, `bypass`, `level`, `connect`, `disconnect`, `depth`, `trigger`, `store`, `recall`, `randomize`, `lock`, `sample`, `load`); every shape is checked first, and a command the Bench refuses stops the run there | never |
+| `bench_state` | the Bench's patch: processors in chain order, modulators, connections, level; the name it was last opened or saved under and the saved patches' names | never |
+| `bench_edit` | 1–64 Bench commands in order (`add`, `remove`, `move`, `set`, `bypass`, `level`, `connect`, `disconnect`, `depth`, `trigger`, `store`, `recall`, `randomize`, `lock`, `sample`, `load`, and the patch files' `save`, `open`, `deletePatch` by name); every shape is checked first, and a command the Bench refuses stops the run there | never |
 | `bench_levels` | the peak and RMS a `viz` processor hears at its place in the chain (SC must be running) | never |
 | `bench_capture` | record the master for N seconds while the Bench plays; the analysis and the patch that played | boots |
 | `synth_note` | `on` / `off` live notes of the source `mcp` (names or numbers, up to 16), `release` every one the MCP holds | `on` does |
@@ -979,7 +1047,8 @@ The last column is headless mode. In app mode the app's SC is used: `sc_boot`, `
 `packages/app/src/main/instrument-host.ts`). `synth_play_notes`, and `synth_load_sample` with a
 path, fail with "SuperCollider is not running" instead, and `sc_set_volume` sets the level the
 app applies at its next boot. The tools marked never work with SC off in both modes: engine
-choice, knobs and presets need no SC. `synth_note` `on` boots as `synth_play_notes` does.
+choice, knobs and presets need no SC. `synth_note` `on` and `synth_variations` boot as
+`synth_play_notes` does.
 
 **The performance layer over the MCP** (#58). `synth_perform` reads and patches the preset's
 `performance` block field by field, the names the preset file uses; it marks the preset dirty,
@@ -1169,7 +1238,7 @@ with the real, built MCP server (`scripts/app-smoke-mcp.mjs`).
 - **The clock** (`sc-core/src/perform/clock.ts`, #55). In the app, main owns one clock
   (`InstrumentHost`), the rack's arp steps on it, and its step times are on the scheduler's time
   base, so nothing is converted. The renderer only follows MIDI clock and sends main the fit
-  (see Playing). Main sends the window a `clock` event at each beat and on any change; it stays
+  (see Playing). Main sends the window a `clock` event at each beat and on any change, and a `clockOut` event (the pulse grid on the page's time base) for MIDI clock out; both stay
   off the MCP broadcast, and the MCP reads the clock with `synth_clock`. `Clock` and `Scheduler`
   are the seam the sequencer steps on too (`perform/sequencer.ts`).
 - **Engine SynthDefs** are a generated NamedControl preamble (one control per catalog

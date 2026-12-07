@@ -161,6 +161,41 @@ describe('attachMidiClock', () => {
     expect(ctx.ports[0]?.listeners.size).toBe(0)
   })
 
+  it('never follows an input the clock out sends to (#134), and follows the others', async () => {
+    const ignored = new Set(['clock-in-0'])
+    const changed = new Set<() => void>()
+    const ports = [fakePort('clock-in-0'), fakePort('other')]
+    const time = fakeTime(5_000)
+    const follows: ClockFollowUpdate[] = []
+    attachMidiClock({
+      access: {
+        inputs: { values: () => ports.map((p) => p.port).values() },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
+      selection: watchable<string | null | undefined>(null),
+      source: watchable<ClockSource | undefined>('midi'),
+      send: { handshake: async () => {}, follow: (u) => follows.push(u) },
+      now: time.now,
+      timeOrigin: 1.7e12,
+      timers: time.timers,
+      ignoreInput: (port) => ignored.has(port.id),
+      ignoreChanged: (listener) => {
+        changed.add(listener)
+        return () => changed.delete(listener)
+      },
+    })
+    await settle()
+    expect(ports[0]?.listeners.size).toBe(0)
+    expect(ports[1]?.listeners.size).toBe(1)
+    // The choice moves to the other input: the first is followed, the second let go.
+    ignored.clear()
+    ignored.add('other')
+    for (const listener of changed) listener()
+    expect(ports[0]?.listeners.size).toBe(1)
+    expect(ports[1]?.listeners.size).toBe(0)
+  })
+
   it('on midi: handshakes first (timeOrigin + now), then follows the ticks', async () => {
     const ctx = setup({ source: 'midi' })
     await settle()

@@ -53,6 +53,24 @@ Where things are:
   count-in in the sequencer itself (`countIn`, `countingIn`, `barOrigin`, `COUNT_IN_BEATS`;
   `rack.countingIn`). The click's place in the tree is `RECORDER_GROUP` and `CLICK_GROUP` in
   `server/layout.ts`. No WS, MCP, IPC or window surface yet. Terms: `GLOSSARY.md`.
+- MIDI clock out (#134, README, Playing; GLOSSARY): the pure pulse maths and planner in
+  `sc-core/src/engines/perform/clock-out.ts` (`ClockOutGrid`, `ClockOutPlanner`: Start on a whole
+  beat, 24 pulses a quarter, Stop after the last queued pulse), the grid from
+  `PerformanceClock.clockOutGridForPage` (main's `wallClockMs()` line moved onto the page's
+  `performance.now()` by the clock-offset handshake; `epoch` counts `anchor`s), sent as the
+  `clockOut` event (`mac` in the surface policy; never on the MCP broadcast). The renderer's thin
+  pump is `input/midi-clock-out.ts`; the output choice is `settings.json` `midiClockOut` (null =
+  off), picked in Settings (`SettingsPopover.tsx`, `lib/midi-clock-out-view.ts`). **Main owns the
+  grid, the renderer only writes the port**: never compute a pulse time in the renderer, never
+  `send` more than `CLOCK_OUT_HORIZON_MS` ahead (a queued message cannot be recalled: Chromium has no
+  `MIDIOutput.clear()`), only while the source is `internal`, real-time bytes only (F8, FA, FC; no
+  Continue, no Song Position, no SysEx). The choice is the hardware setup's: never a preset's,
+  never over WS or the MCP. Start and Stop are the renderer planner's, derived from the grid's
+  `running` and `epoch` (not separate transport events); a re-anchor is a new Start with no Stop;
+  pulses go out with SC off. **The pump's tick is a dedicated Worker** (`clock-out-tick.worker.ts`,
+  `new Worker(new URL(...))`, no blob URL): never a page timer (a hidden window's are throttled to
+  1 s), and never `backgroundThrottling: false`. `pagehide` sends a Stop. Clock in skips the input
+  named like the chosen output (`ignoreInput`).
 - Musical typing and Web MIDI: `packages/app/src/renderer/src/input/` (README, Playing). The key
   map and the three typing layouts are `qwerty.ts`, the listeners (Tab's pedal, the bend, mod
   and velocity keys, the pads, Hold) `use-musical-typing.ts`, the strip's mouse keys
@@ -127,8 +145,18 @@ Where things are:
   shares (`benchCommandSchema`, `runBenchCommand`: the WS `bench` method, `sc:bench`, the
   `bench_*` tools in `packages/mcp/src/bench-tools.ts`). Each host owns one Bench, attached
   and detached with the rack (`InstrumentHost.#bench`; headless: `HeadlessManager.#bench`, made
-  by the first Bench command). The patch is in memory until patch files land (#234); the
-  view is a ticket on the map. `sc:bench` and the `bench` event are `mac` in the surface
+  by the first Bench command). **The patch is files** (#234, `bench/patch-files.ts`,
+  `BenchPatchFiles`): the working patch and its name in `<support dir>/bench/current.json`,
+  written after every change and restored when a Bench is made (`follow`), and one JSON per
+  named patch in `bench/patches/` (`save`, `open`, `deletePatch`), all read tolerantly through
+  `Bench.load`. **A patch name is never a path** (`BENCH_PATCH_NAME`, checked by the schema and
+  again where the file name is built). **The view** (#236) is `components/bench/BenchView.tsx`, the rail's Bench item (`panel` `bench`,
+  the Mac's window only): its state is `state/bench.ts` (`benchEditor`: main's patch from the
+  `bench` event and each answer, the focus, the waiting Connect, a drag's values as one `set`
+  per module per frame), its words `lib/bench-view.ts`, its styles `styles/bench.css`. It keeps
+  no patch of its own, never sends the `sample` op (a path) and reads the catalog from
+  `@usyn/sc-core/bench` (`bench/browser.ts`: the browser-safe half, **never the runtime or the
+  patch files**). The smoke drives it in `scripts/app-smoke-bench.mjs`. `sc:bench` and the `bench` event are `mac` in the surface
   policy. Terms: `GLOSSARY.md`, The Bench.
 - MCP tools: `packages/mcp/src/tools.ts` (`sc_*`, `app_*`), `synth-tools.ts` (`synth_*`) and
   `bench-tools.ts` (`bench_*`);
@@ -257,6 +285,15 @@ Where things are:
   `nodeAudioBusRange` derives from the boot's outputs, inputs and `maxLogins` (sclang, client
   0, owns the first share); the engine buses are reserved first (`createSessionBuses`), the
   same numbers the bootstrap writes. Never hard-code a bus.
+- **The Bench's bus is the session's, and a strip is what feeds it** (#237): `benchBusFor`
+  (`server/allocators.ts`, the stereo pair right after the return buses, `AudioBusSet.benchBus`),
+  the same number the bootstrap writes into `usyn-strip`. A strip's `toBench` (0..1, lagged)
+  crossfades the engine after fader and pan: that share onto the Bench's bus, the rest onto
+  bus 0; sends and meter read the whole. `toBench` is the mix's (the `strips` part), never a
+  preset's, never a modulation or MIDI-learn target, and the Mac's: a surface set that names it
+  is refused (`refusedMixPart`). **A host that has a rack has a Bench**
+  (headless makes its Bench with the session): a routed engine with no `usyn-bench-out` is
+  silent. The Bench never frees that bus.
 - **The Bench's nodes are Node-owned and live in BENCH_GROUP 999_990_060** (#231,
   `server/layout.ts`; right after STRIPS, before RETURNS, built by `~usynSpawnTree`). Node
   order in the group is the chain: a param's `usyn-bench-base` at the head, each connection
@@ -265,12 +302,16 @@ Where things are:
   returns everything it passes on and never reads `bus`, `bypass` or `morph`: the wrapper
   (`bench/defs.ts`) clips each param, lags it by `morph` and fades `bypass`. **A connection is
   a node of its own** (that is what makes each destination move on its own): don't turn a Bench
-  modulator into one shared source bus. A modulated param is never `/n_set`: its value goes to
+  modulator into one shared source bus. **A connection onto a modulator's param** (#238) runs
+  as one node for every node that modulator runs as (`Running` in `bench.ts`, ids
+  `<connection>><owner>`), each with a base and a bus of its own; `bench/routing.ts` refuses a
+  loop and caps the nodes all connections make together (`MAX_CONNECTION_NODES`), in `connect`
+  and in `normalizePatch` alike. A modulated param is never `/n_set`: its value goes to
   its base node (`Bench.#apply`), and a processor and its `/n_map`s go in one bundle. Ids,
   buses and bufnums come from the session's allocators as everywhere else; after a CmdPeriod
   the whole patch is spawned again on the same buses and buffers (`master`), and a new scsynth
   gets new ones. The morph's end is a Node timer that puts `morph` back: a schedule, never a
-  readiness guess. A new processor needs a row in `BENCH_MODULES`, a body, and a clause in
+  readiness guess. **A recording is the player's buffer, never the patch's** (#242, `Bench.record`): a `usyn-bench-rec` node right before the player writes a buffer from the session's allocator at scsynth's own rate, frees itself, and its `/n_end` is what swaps the buffer in (a CmdPeriod's `/n_end` gives the buffer back instead). The patch keeps the sound file's name, so a new scsynth plays the file again. A new processor needs a row in `BENCH_MODULES`, a body, and a clause in
   `bench.integration.test.ts` that shows it changes the sound.
 - **Sustain is per source** (`engines/voice-manager.ts`, #29): a note-off sustains while
   any source's pedal is down. MIDI's CC64 is the `midi` pedal, a WS `sustain` without a source
@@ -604,10 +645,10 @@ hear-what-you-make loop for sclang code; `synth_play_notes` with `capture: true`
 for the engines. With the app running, every tool relays through it (app mode) and the UI
 mirrors the `synth_*` tools; otherwise the server boots its own headless SC when a tool
 needs it. Headless, only `sc_boot`, `sc_eval`, `sc_set_volume`, `sc_record`,
-`sc_play_and_capture`, `synth_play_notes`, `synth_load_sample`, `synth_note` `on` and
-`bench_capture` boot SC. In app mode,
+`sc_play_and_capture`, `synth_play_notes`, `synth_variations`, `synth_load_sample`, `synth_note`
+`on` and `bench_capture` boot SC. In app mode,
 `sc_boot`, `sc_eval`, `sc_record` and `sc_play_and_capture` boot the app's SC, while
-`synth_play_notes` and a `synth_load_sample` with a path fail while it is off. The server
+`synth_play_notes`, `synth_variations` and a `synth_load_sample` with a path fail while it is off. The server
 ends on stdin end/close, SIGINT/SIGTERM or a stdout EPIPE/ERR_STREAM_DESTROYED (exit 0), or
 on a crash (exit 1): either way it flushes the store and disposes SC first, under one 15 s
 deadline (`packages/mcp/src/process-exit.ts`), logging to stderr only. README, MCP.

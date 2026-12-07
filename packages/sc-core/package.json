@@ -17,6 +17,10 @@
       "types": "./dist/engines/index.d.ts",
       "default": "./dist/engines/index.js"
     },
+    "./bench": {
+      "types": "./dist/bench/browser.d.ts",
+      "default": "./dist/bench/browser.js"
+    },
     "./dsp": {
       "types": "./dist/dsp.d.ts",
       "default": "./dist/dsp.js"

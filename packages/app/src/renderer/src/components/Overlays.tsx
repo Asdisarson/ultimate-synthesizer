@@ -73,6 +73,7 @@ function Palette({ onPanic }: { onPanic: () => void }) {
         },
         showMixer: () => viewActions.openMixer(),
         showScope: () => viewActions.showScope(),
+        showBench: () => viewActions.showBench(),
         showEngine: () => viewActions.showEngine(),
         panic: onPanic,
         undo: () => undoActions.undo(engineId),

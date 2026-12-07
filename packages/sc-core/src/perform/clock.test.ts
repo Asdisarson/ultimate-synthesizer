@@ -481,3 +481,57 @@ describe('one time base for the clock and the scheduler (#55 follow-up, #56)', (
     clock.dispose()
   })
 })
+
+describe('PerformanceClock: the grid MIDI clock out reads (#134)', () => {
+  it('is the internal tempo line, running, on main time', () => {
+    const { clock } = setup(100_000)
+    expect(clock.clockOutGrid()).toEqual({
+      running: true,
+      bpm: 120,
+      anchorMs: 100_000,
+      anchorBeat: 0,
+      epoch: 0,
+    })
+  })
+
+  it('keeps the beat continuous across a tempo change and does not start a new epoch', () => {
+    const { clock, time } = setup(100_000)
+    time.advanceTo(101_000)
+    clock.set({ bpm: 60 })
+    const grid = clock.clockOutGrid()
+    expect(grid.bpm).toBe(60)
+    expect(grid.anchorMs).toBe(101_000)
+    expect(grid.anchorBeat).toBeCloseTo(2)
+    expect(grid.epoch).toBe(0)
+  })
+
+  it('counts a new epoch when the first note after silence restarts beat 0', () => {
+    const { clock } = setup(100_000)
+    clock.anchor(100_730)
+    expect(clock.clockOutGrid()).toMatchObject({ anchorMs: 100_730, anchorBeat: 0, epoch: 1 })
+  })
+
+  it('is not running unless the source is internal', () => {
+    const { clock } = setup(100_000)
+    clock.set({ source: 'midi' })
+    expect(clock.clockOutGrid().running).toBe(false)
+    clock.set({ source: 'internal' })
+    expect(clock.clockOutGrid().running).toBe(true)
+  })
+
+  it('moves to the page time with the handshake offset, and is null before one', () => {
+    const { clock, time } = setup(100_000)
+    expect(clock.clockOutGridForPage()).toBeNull()
+    // The page's clock reads 40 000 when main's reads 100 000 (IPC delay ignored here).
+    clock.handshake({ timeOrigin: 1.7e12, now: 40_000 }, 100_000)
+    time.advanceTo(100_500)
+    expect(clock.clockOutGridForPage()).toMatchObject({ anchorMs: 40_000, bpm: 120, running: true })
+  })
+
+  it('loses the page grid when the page is gone', () => {
+    const { clock } = setup(100_000)
+    clock.handshake({ timeOrigin: 1.7e12, now: 40_000 }, 100_000)
+    clock.externalGone()
+    expect(clock.clockOutGridForPage()).toBeNull()
+  })
+})

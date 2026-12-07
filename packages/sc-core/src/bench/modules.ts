@@ -19,6 +19,10 @@ export const PROCESSOR_TYPES = [
 ] as const
 export const MODULATOR_TYPES = ['agitate', 'lever', 'peak'] as const
 
+/** A recording's length, seconds (#242): a buffer of that many frames is made for it. */
+export const BENCH_RECORD_MIN_SECONDS = 0.1
+export const BENCH_RECORD_MAX_SECONDS = 30
+
 export type ProcessorType = (typeof PROCESSOR_TYPES)[number]
 export type ModulatorType = (typeof MODULATOR_TYPES)[number]
 export type ModuleType = ProcessorType | ModulatorType
@@ -56,6 +60,8 @@ export interface BenchModuleSpec {
   readonly params: readonly BenchParamSpec[]
   /** What the node reads or writes in a buffer of its own: a sample, or its level read-out. */
   readonly buffer?: 'sample' | 'levels'
+  /** Its node takes a trigger (`t_trig`): the Peak's envelope, the player's one-shot. */
+  readonly trigger?: boolean
 }
 
 const p = (
@@ -89,12 +95,18 @@ export const BENCH_MODULES: Readonly<Record<ModuleType, BenchModuleSpec>> = {
     type: 'play',
     kind: 'processor',
     label: 'Player',
-    about: 'Loops a stretch of a sound file at any speed, forwards or backwards.',
+    about:
+      'Plays a stretch of a sound file or of a recording, with up to four playheads, looped or once on a trigger.',
     buffer: 'sample',
+    trigger: true,
     params: [
       p('rate', 'Rate', -4, 4, 1),
       p('start', 'Start', 0, 1, 0),
       p('length', 'Length', 0.001, 1, 1),
+      p('heads', 'Heads', 1, 4, 1),
+      p('ratio', 'Ratio', 0.25, 4, 1, EXP),
+      p('spacing', 'Spacing', 0, 0.5, 0),
+      p('loop', 'Loop', 0, 1, 1, STEADY),
       p('level', 'Level', 0, 1, 0.5, STEADY),
     ],
   },
@@ -186,6 +198,7 @@ export const BENCH_MODULES: Readonly<Record<ModuleType, BenchModuleSpec>> = {
   peak: {
     type: 'peak',
     kind: 'modulator',
+    trigger: true,
     label: 'Peak',
     about: 'A rise and a fall, looped or triggered, each time with a chance of happening.',
     params: [

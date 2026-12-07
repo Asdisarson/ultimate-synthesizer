@@ -102,6 +102,11 @@ describe('surface policy: the mix request', () => {
     }
     expect(refusedMixPart(mix({ action: 'set', delta: { engine: 'fm', slot: 0 } }))).toBe('delta')
     expect(refusedMixPart(mix({ action: 'set', delta: null }))).toBe('delta')
+    // The Bench is the Mac's: so is how much of an engine plays into it (#237).
+    expect(refusedMixPart(mix({ action: 'set', strips: { fm: { toBench: 0.5 } } }))).toBe(
+      'strips.toBench',
+    )
+    expect(refusedMixPart(mix({ action: 'set', strips: { fm: { levelDb: -6 } } }))).toBeNull()
     expect(
       refusedMixPart(
         mix({ action: 'set', strips: { fm: { levelDb: -6 } }, delta: { engine: 'fm', slot: 0 } }),
@@ -149,6 +154,11 @@ describe('surface policy: engine commands', () => {
 
   it('keeps preset delete on the Mac', () => {
     expect(surfaceEngineRole(cmd({ op: 'presets', action: 'delete', name: 'Mine' }))).toBe('mac')
+  })
+
+  it('keeps an audition roll on the Mac: a surface rolls with its step back (#143)', () => {
+    expect(surfaceEngineRole(cmd({ op: 'randomize', mode: 'mutate', audition: true }))).toBe('mac')
+    expect(surfaceEngineRole(cmd({ op: 'randomize', mode: 'mutate', audition: false }))).toBe('mac')
   })
 
   it('keeps the velocity curve on the Mac, with the MIDI input it shapes (#168)', () => {

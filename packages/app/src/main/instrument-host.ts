@@ -2,6 +2,8 @@ import {
   type AudioDeviceEvent,
   type AudioOutput,
   Bench,
+  type BenchPatch,
+  type BenchPatchFiles,
   type Clock,
   defaultOutputOf,
   EngineRack,
@@ -179,6 +181,12 @@ export interface InstrumentHostOptions {
    */
   readonly store?: EngineStore
   /**
+   * The Bench's patch files (#234), opened by the caller: the Bench comes up
+   * as its working patch stood, and `dispose()` flushes them. Without them the
+   * patch is in memory and `save` / `open` are refused.
+   */
+  readonly benchFiles?: BenchPatchFiles
+  /**
    * Why `store` can't save this session, as opening it found (engine-store-open.ts);
    * the window shows it (#41). Default null: every change is saved.
    */
@@ -255,6 +263,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   readonly #rack: EngineRack
   /** The Bench (#233): one a host, attached with the rack; its patch is in memory. */
   readonly #bench = new Bench()
+  readonly #benchFiles: BenchPatchFiles | null
   /** The live display's tap (#38): runs on the rack's generations, polls only while watched. */
   readonly #scope = new ScopeTap()
   #lastRecording: string | null = null
@@ -267,6 +276,8 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   #reportedEngine: EngineId
   /** The tempo source the arp will step on (#55): outlives sessions, like the rack. */
   readonly #clock: PerformanceClock
+  /** The grid last sent as a `clockOut` event (#134), to skip a repeat. */
+  #lastClockOut: string | null = null
   /** What the last `perform`, `mix` and `mod` events reported (JSON): each is sent on a change only. */
   readonly #reported = { perform: '', mix: '', mod: '' }
   /**
@@ -301,6 +312,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     super()
     const { runDir, audioDir } = opts
     this.#store = opts.store ?? null
+    this.#benchFiles = opts.benchFiles ?? null
     this.#openNotice = opts.storage ?? null
     // The tempo and clock source are global and kept in state.json (#57, 50.5):
     // a clock the host makes starts there, and the rack writes changes back.
@@ -334,14 +346,31 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
         ))
     this.#rack.on('state', (state) => this.#onRackState(state))
     this.#rack.on('voices', (voices) => this.emit('event', { kind: 'voices', voices }))
-    this.#bench.on('change', (patch) => {
-      if (!this.#disposed) this.emit('event', { kind: 'bench', patch })
-    })
+    // Before the listener: the restored patch is the state the window asks for, not a change.
+    this.#benchFiles?.follow(this.#bench)
+    this.#bench.on('change', (patch) => this.#emitBench(patch))
     this.#scope.on('frame', (frame) => this.emit('event', { kind: 'scope', frame }))
     // 46.7: one `clock` event at each beat boundary and on any change.
     const emitClock = (clock: ClockState) => this.emit('event', { kind: 'clock', clock })
     this.#clock.onBeat(emitClock)
     this.#clock.onChange(emitClock)
+    // #134: the grid MIDI clock out pulses on, whenever it changed (not at each beat).
+    this.#clock.onChange(() => this.#emitClockOutGrid(false))
+  }
+
+  /**
+   * The internal clock's grid on the page's time base, for the window's MIDI clock
+   * out (#134): sent once the page has handshaken, and on a change of it. `force`
+   * sends it whatever was last sent (a page that handshakes may be a reloaded one).
+   */
+  #emitClockOutGrid(force: boolean): void {
+    if (this.#disposed) return
+    const grid = this.#clock.clockOutGridForPage()
+    if (!grid) return
+    const key = JSON.stringify(grid)
+    if (!force && key === this.#lastClockOut) return
+    this.#lastClockOut = key
+    this.emit('event', { kind: 'clockOut', grid })
   }
 
   /** The clock, for the stages that step on it (the arp, #56). */
@@ -428,8 +457,16 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
    * Bench. Works with SC off: the patch is built and sounds once SC is up.
    * A change goes out as a `bench` event. Answers with the patch after.
    */
-  bench(command: BenchCommand): Promise<BenchResult> {
-    return runBenchCommand(this.#bench, command)
+  async bench(command: BenchCommand): Promise<BenchResult> {
+    const result = await runBenchCommand(this.#bench, command, this.#benchFiles ?? undefined)
+    // A save or a delete changes the name and the list, not the patch: no `change` came.
+    if (command.op === 'save' || command.op === 'deletePatch') this.#emitBench(result.patch)
+    return result
+  }
+
+  #emitBench(patch: BenchPatch): void {
+    if (this.#disposed) return
+    this.emit('event', { kind: 'bench', patch, name: this.#benchFiles?.name ?? null })
   }
 
   /**
@@ -452,6 +489,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   /** The window's page clock, for MIDI clock in (validated by the caller: clockHandshakeSchema). */
   clockHandshake(page: ClockHandshake): void {
     this.#clock.handshake(page)
+    this.#emitClockOutGrid(true)
   }
 
   /** The window's MIDI clock follower state (validated by the caller: clockFollowSchema). */
@@ -787,6 +825,14 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     this.#epoch++
     // Flush first: making the last knob move and preset save durable needs no
     // SC, so it must not wait behind (or be skipped by) SC's teardown.
+    // The Bench's patch is written on its own: a failure there is logged and
+    // never keeps the engine store from being flushed and disposed.
+    this.#benchFiles?.unfollow()
+    const benchFlushed = this.#benchFiles?.flush().catch((err: unknown) => {
+      console.error(
+        `[usyn] could not save the Bench's patch at quit: ${err instanceof Error ? err.message : err}`,
+      )
+    })
     const flushed = this.#store?.flush().then(
       () => null,
       (err: unknown) => ({ err }),
@@ -798,6 +844,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
       await this.#stop()
       this.#rack.dispose()
     } finally {
+      await benchFlushed
       failed = await flushed
       // A flush that failed has already waited out the disk or a lock (up to
       // ~12 s): trying again at once only doubles the quit (#41 review), so

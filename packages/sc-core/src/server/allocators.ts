@@ -264,7 +264,12 @@ export function returnBusFor(layout: BusLayout, engineCount: number, index: numb
   return engineBusFor(layout, engineCount) + index * ENGINE_BUS_CHANNELS
 }
 
-/** One scsynth's buses: the audio and control sets, with the engine and return buses already taken. */
+/** The Bench's stereo bus: the pair right after the returns' (#237). Each strip can feed it; the Bench's chain runs on it. */
+export function benchBusFor(layout: BusLayout, engineCount: number): number {
+  return returnBusFor(layout, engineCount, RETURN_COUNT)
+}
+
+/** One scsynth's buses: the audio and control sets, with the engine, return and Bench buses already taken. */
 export interface AudioBusSet {
   readonly audio: BusAllocator
   readonly control: BusAllocator
@@ -272,11 +277,13 @@ export interface AudioBusSet {
   readonly engineBuses: readonly number[]
   /** Return r's stereo bus, `returnBusFor(layout, engineCount, r)` (#91). */
   readonly returnBuses: readonly number[]
+  /** The Bench's stereo bus, `benchBusFor(layout, engineCount)` (#237). */
+  readonly benchBus: number
 }
 
 /**
- * The buses of a new scsynth: the engine buses, then the return buses, are
- * reserved first, at the base of Node's audio range, so they are the numbers
+ * The buses of a new scsynth: the engine buses, then the return buses, then
+ * the Bench's, are reserved first, at the base of Node's audio range, so they are the numbers
  * the bootstrap wrote into sclang's channel strip nodes (`engineBusFor`,
  * `returnBusFor`).
  */
@@ -287,7 +294,7 @@ export function createAudioBusSet(layout: BusLayout, engineCount: number): Audio
   const control = new BusAllocator(controlRange.start, controlRange.end)
   // One source of truth: the bootstrap writes engineBusFor into the strip nodes,
   // so the reservation must land exactly there — first, at the range's start.
-  const base = audio.alloc((engineCount + RETURN_COUNT) * ENGINE_BUS_CHANNELS)
+  const base = audio.alloc((engineCount + RETURN_COUNT + 1) * ENGINE_BUS_CHANNELS)
   if (base !== range.start) {
     throw new Error(`engine buses must be reserved first (got ${base}, want ${range.start})`)
   }
@@ -296,5 +303,6 @@ export function createAudioBusSet(layout: BusLayout, engineCount: number): Audio
     { length: RETURN_COUNT },
     (_, r) => base + (engineCount + r) * ENGINE_BUS_CHANNELS,
   )
-  return { audio, control, engineBuses, returnBuses }
+  const benchBus = base + (engineCount + RETURN_COUNT) * ENGINE_BUS_CHANNELS
+  return { audio, control, engineBuses, returnBuses, benchBus }
 }

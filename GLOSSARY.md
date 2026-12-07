@@ -141,6 +141,10 @@ _Avoid_: Sustain
 The tempo source the arp and the sequencer step on: internal tempo, or MIDI clock in.
 _Avoid_: Transport, timer, metronome
 
+**MIDI clock out**:
+The internal clock sent to one chosen MIDI output as 24 pulses a quarter note, with Start and Stop, so another device follows the app's tempo. The hardware setup's, never a preset's.
+_Avoid_: MIDI sync, clock send
+
 **Voice mode**:
 How an engine allocates voices to notes: poly, mono or legato.
 _Avoid_: Play mode, polyphony mode
@@ -416,7 +420,7 @@ One module of the Bench's chain: it reads what the processors before it made and
 _Avoid_: Insert, effect, engine, module (alone, when a processor is meant)
 
 **Generator**, **Player**, **Bands**, **Pitch**, **Time**, **Gain**, **Levels**, **Comb**:
-The Bench's eight processors, by their labels (ids `gen`, `play`, `band`, `pitch`, `time`, `gain`, `viz`, `comb`): oscillators and noise; a looped sound file; four bands that pass or reject; a granular pitch shift; four delay taps; a level tied to distance; a peak and RMS read-out; four tuned combs.
+The Bench's eight processors, by their labels (ids `gen`, `play`, `band`, `pitch`, `time`, `gain`, `viz`, `comb`): oscillators and noise; a sound file or a recording played by up to four playheads; four bands that pass or reject; a granular pitch shift; four delay taps; a level tied to distance; a peak and RMS read-out; four tuned combs.
 _Avoid_: Oscillator, sampler, EQ, delay, visualizer, resonator (as their names)
 
 **Chain** (the Bench's):
@@ -428,7 +432,7 @@ A module of the Bench that makes motion instead of sound: Agitate (bounded rando
 _Avoid_: LFO, macro, envelope (as their names), modulator (alone, when the mix's is meant)
 
 **Connection**:
-One link from a Bench modulator to one param of a processor, with its depth (−200 % to 200 % of the param's range). Every connection moves on its own, even two from the same modulator, and the connections on one param add up.
+One link from a Bench modulator to one param of a processor or of another Bench modulator, with its depth (−200 % to 200 % of the param's range). Every connection moves on its own, even two from the same modulator, and the connections on one param add up. A connection onto a modulator's param moves each of that modulator's own connections on its own; a loop between modulators is refused.
 _Avoid_: Assignment (the mix's), wire, cable, route
 
 **Snapshot**:
@@ -439,7 +443,11 @@ _Avoid_: Preset (an engine's), scene, state
 A recall or a roll that glides to its values over a time instead of jumping.
 _Avoid_: Interpolation, crossfade, glide (the performance layer's)
 
+**Bench amount** (a strip's):
+How much of an engine plays into the Bench's chain instead of straight into the mix, 0 to 1, taken after the strip's fader and pan. At 1 the engine is heard only through the Bench. The mix's, like level and pan: no preset moves it.
+_Avoid_: Bench send (the rest does not stay in the mix, as it does with a send)
+
 **Bench patch**:
-Everything the Bench holds: the chain, each processor's params, snapshots and locks, the Bench modulators and the connections. Stored whole, apart from every preset and from the mix.
+Everything the Bench holds: the chain, each processor's params, snapshots and locks, the Bench modulators and the connections. Stored whole, apart from every preset and from the mix: the working patch is kept as it stands between sessions, and a saved one is a file with a name.
 _Avoid_: Preset, session, patch (alone, for an engine's sound)
 

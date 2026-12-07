@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import {
   ARP_START_LEAD_MS,
   type AudioOutput,
+  BenchPatchFiles,
   BufnumAllocator,
   type ClockTimers,
   createEffectNodeIdAllocator,
@@ -1177,6 +1178,28 @@ describe('InstrumentHost param events', () => {
     await host.dispose()
   })
 
+  it('an audition that names no locks rolls under the owner’s too: the roll synth_randomize makes, no step back kept (#143)', async () => {
+    const host = new InstrumentHost({
+      createSession: hangingBoot().createSession,
+      rollLocks: () => ['source', 'motion', 'env', 'amp'],
+    })
+    const start = (await host.engine({ op: 'list' }, 'mcp')).state.params.fm
+    const heard = await host.engine(
+      { op: 'randomize', mode: 'randomize', engine: 'fm', seed: 3, audition: true },
+      'mcp',
+    )
+    expect(heard.state.rollBack).toEqual([])
+    await host.engine({ op: 'setParams', engine: 'fm', params: start }, 'mcp')
+    const kept = await host.engine(
+      { op: 'randomize', mode: 'randomize', engine: 'fm', seed: 3 },
+      'mcp',
+    )
+    expect(Object.keys(heard.rolled?.params ?? {}).length).toBeGreaterThan(0)
+    expect(heard.rolled?.params).toEqual(kept.rolled?.params)
+    expect(kept.state.rollBack).toEqual(['fm'])
+    await host.dispose()
+  })
+
   it('names the engine a setParams changed even when the command left it to the active one', async () => {
     const host = new InstrumentHost({ createSession: hangingBoot().createSession })
     const events = recordEvents(host)
@@ -1671,6 +1694,55 @@ describe('InstrumentHost clock (#55)', () => {
     await host.dispose()
   })
 
+  describe('MIDI clock out grid (#134)', () => {
+    function clockOutEvents(host: InstrumentHost) {
+      const events: Extract<IpcEvent, { kind: 'clockOut' }>['grid'][] = []
+      host.on('event', (event) => {
+        if (event.kind === 'clockOut') events.push(event.grid)
+      })
+      return events
+    }
+
+    it('sends the grid in the page time once the page has handshaken, and again on each change', async () => {
+      const time = handClock()
+      const host = new InstrumentHost({
+        createSession: hangingBoot().createSession,
+        clock: time.clock,
+      })
+      const grids = clockOutEvents(host)
+      // No handshake yet: main cannot put the grid on the page's clock, so nothing goes.
+      host.setClock({ bpm: 100 })
+      expect(grids).toEqual([])
+      // The page's clock reads 40 000 when main's reads 100 000.
+      host.clockHandshake({ timeOrigin: 1.7e12, now: 40_000 })
+      expect(grids.at(-1)).toMatchObject({ running: true, bpm: 100 })
+      expect(grids.at(-1)?.anchorMs).toBeLessThan(100_000)
+      const count = grids.length
+      host.setClock({ bpm: 90 })
+      expect(grids.length).toBe(count + 1)
+      expect(grids.at(-1)).toMatchObject({ bpm: 90, running: true })
+      host.setClock({ source: 'midi' })
+      expect(grids.at(-1)).toMatchObject({ running: false })
+      await host.dispose()
+    })
+
+    it('repeats the grid after every handshake (a reloaded page missed it), not on a change that is none', async () => {
+      const time = handClock()
+      const host = new InstrumentHost({
+        createSession: hangingBoot().createSession,
+        clock: time.clock,
+      })
+      const grids = clockOutEvents(host)
+      host.clockHandshake({ timeOrigin: 1.7e12, now: 40_000 })
+      const count = grids.length
+      host.setClock({ bpm: 120 })
+      expect(grids.length).toBe(count)
+      host.clockHandshake({ timeOrigin: 1.7e12, now: 40_000 })
+      expect(grids.length).toBe(count + 1)
+      await host.dispose()
+    })
+  })
+
   it('stops the clock on dispose: no more beat events, no timer left', async () => {
     const time = handClock()
     const host = new InstrumentHost({
@@ -1954,11 +2026,47 @@ describe('InstrumentHost mix and mod (#95)', () => {
     expect(added.id).toBe('p1')
     expect(added.patch.processors.map((p) => p.type)).toEqual(['gen'])
     expect(events.filter((e) => e.kind === 'bench')).toEqual([
-      { kind: 'bench', patch: added.patch },
+      { kind: 'bench', patch: added.patch, name: null },
     ])
     await expect(host.bench({ op: 'remove', id: 'p9' })).rejects.toThrow(/no processor p9/)
     expect((await host.bench({ op: 'get' })).patch).toEqual(added.patch)
     await host.dispose()
+  })
+
+  it('the Bench comes up from its patch files, a save names the patch in a bench event, and dispose writes it (#234)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'usyn-host-bench-'))
+    try {
+      const first = new InstrumentHost({
+        createSession: hangingBoot().createSession,
+        benchFiles: await BenchPatchFiles.open(dir),
+      })
+      const events = recordEvents(first)
+      await first.bench({ op: 'add', type: 'gen', params: { freq: 330 } })
+      const saved = await first.bench({ op: 'save', name: 'Kept' })
+      expect(saved).toMatchObject({ name: 'Kept', patches: ['Kept'] })
+      expect(events.filter((e) => e.kind === 'bench').at(-1)).toEqual({
+        kind: 'bench',
+        patch: saved.patch,
+        name: 'Kept',
+      })
+      await first.bench({ op: 'level', level: 0.5 })
+      await first.dispose()
+
+      const second = new InstrumentHost({
+        createSession: hangingBoot().createSession,
+        benchFiles: await BenchPatchFiles.open(dir),
+      })
+      const again = recordEvents(second)
+      const state = await second.bench({ op: 'get' })
+      expect(state.patch.processors[0]?.params.freq).toBe(330)
+      expect(state.patch.level).toBe(0.5)
+      expect(state.name).toBe('Kept')
+      // Restored, not changed: nothing went out.
+      expect(again.filter((e) => e.kind === 'bench')).toEqual([])
+      await second.dispose()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('mix get changes nothing and sends nothing; a set answers with the mix after and sends one mix event', async () => {

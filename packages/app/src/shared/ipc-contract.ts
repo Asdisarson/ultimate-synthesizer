@@ -18,6 +18,7 @@ import type {
   ArpSettingsPatch,
   ClockFollowUpdate,
   ClockHandshake,
+  ClockOutGrid,
   ClockSettingsPatch,
   ClockState,
   EngineCommandInput,
@@ -92,6 +93,11 @@ export interface AppSettings {
   readonly autoBoot: boolean
   /** The Web MIDI input to play from; null = all inputs. */
   readonly midiInput: string | null
+  /**
+   * The Web MIDI output the internal clock's pulses, Start and Stop go to (#134); null = off,
+   * nothing sent. The hardware setup's, never a preset's, set only from the Mac window.
+   */
+  readonly midiClockOut: string | null
   /** Musical typing: the octave the A key plays C in (C4 = MIDI 60). */
   readonly qwertyOctave: number
   /** Musical typing: the velocity every typed note plays at, a rung of `TYPING_VELOCITIES` (#163). */
@@ -480,6 +486,13 @@ export type IpcEvent =
    * alone: never broadcast to WS (MCP) clients, which read it through status.
    */
   | { kind: 'clock'; clock: ClockState }
+  /**
+   * The grid MIDI clock out pulses on (#134), on the window's own `performance.now()`
+   * base: sent once the page has handshaken, after each handshake and on any change of
+   * tempo, source, transport or beat 0. The window's alone (`mac`; never to a
+   * surface or the MCP): it carries main's clock phase, not a parameter.
+   */
+  | { kind: 'clockOut'; grid: ClockOutGrid }
   /** The full current voice set (self-healing: a missed event loses nothing). */
   | { kind: 'voices'; voices: readonly RackVoice[] }
   /**
@@ -492,7 +505,7 @@ export type IpcEvent =
   /** The modulation (#95): LFOs, follower, macro knobs, assignments, sent when any of it changed. */
   | { kind: 'mod'; mod: ModState }
   /** The Bench's patch (#233), sent when it changed. */
-  | { kind: 'bench'; patch: BenchPatch }
+  | { kind: 'bench'; patch: BenchPatch; name: string | null }
   /**
    * Params one command changed, sent at once (the `engine` event follows at
    * ≤ 30 Hz): the values the rack stored (clamped) and who changed them. The

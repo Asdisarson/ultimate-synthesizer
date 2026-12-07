@@ -14,6 +14,7 @@
  *   mouseHeld   the note a mouse press on the strip's keys holds now (#167, lit the same way)
  *   layout      what the user's keyboard layout types on each typing key (strip labels)
  *   view        what the panel area shows: the engine panel, or the mixer and its tab (#96)
+ *   bench       the Bench's patch as main reports it, and the view's own focus (#236)
  */
 import type { MeterFrame } from '@usyn/sc-core'
 import {
@@ -28,17 +29,19 @@ import { type KeyboardLayout, readLayout } from '../input/keyboard-layout.js'
 import type { MidiStatus, WebMidiSinks } from '../input/use-web-midi.js'
 import type { MidiDevice } from '../input/web-midi.js'
 import { usyn } from '../usyn-client.js'
+import { type BenchOverrides, type BenchViewState, createBenchEditor } from './bench.js'
 import { createHoldReset, type HoldReset, onSessionEnd, tapUnlessMidiClock } from './hold.js'
 import {
   createInputActions,
   INITIAL_INPUT_STATE,
   type InputState,
+  selectMidiClockOut,
   selectMidiInput,
   selectTypingLayout,
   selectTypingOctave,
   selectTypingVelocity,
 } from './input.js'
-import type { InstrumentState } from './instrument.js'
+import { type InstrumentState, withMix } from './instrument.js'
 import { createMirrorStores, storesTarget } from './mirror.js'
 import { createMixEditor, type MixOverrides } from './mix-editor.js'
 import { createParamEditor } from './param-editor.js'
@@ -67,6 +70,24 @@ export const scopeWatch = createScopeWatch((on) => usyn.scope(on))
 export const mixEditor = createMixEditor(mirror.instrument, {
   mix: (set: MixSet) => usyn.mix(set),
   mod: (set: ModSet) => usyn.mod(set),
+})
+
+/**
+ * The Bench (#236): main's patch and the view's edits. An engine's Bench amount
+ * is the mix's, so it goes out as a `mix` set.
+ */
+export const benchEditor = createBenchEditor({
+  bench: (command) => usyn.bench(command),
+  // The answer goes into the mirror before the knob lets go of its own value, as the mixer's does.
+  input: (amounts) =>
+    usyn
+      .mix({
+        action: 'set',
+        strips: Object.fromEntries(
+          Object.entries(amounts).map(([engine, toBench]) => [engine, { toBench }]),
+        ),
+      })
+      .then((mix) => mirror.instrument.update((current) => withMix(current, mix))),
 })
 
 /** A change main refused or could not take: logged; the mixer keeps showing main's state. */
@@ -145,9 +166,16 @@ export interface MidiState {
   /** Why it is unavailable (no Web MIDI, or access refused); null otherwise. */
   readonly reason: string | null
   readonly devices: readonly MidiDevice[]
+  /** The outputs connected now, for the clock out picker (#134). */
+  readonly outputs: readonly MidiDevice[]
 }
 
-export const midiStore = createStore<MidiState>({ status: 'pending', reason: null, devices: [] })
+export const midiStore = createStore<MidiState>({
+  status: 'pending',
+  reason: null,
+  devices: [],
+  outputs: [],
+})
 
 /** The notes MIDI holds down, in pitch order: lit at once, SC up or not (like typing's). */
 export const midiHeldStore = createStore<readonly number[]>([])
@@ -193,6 +221,20 @@ export const midiSinks: WebMidiSinks = {
   selection: {
     get: () => selectMidiInput(inputStore.getState()),
     subscribe: (listener) => inputStore.subscribe(listener),
+  },
+  // MIDI clock out (#134): the saved output, and main's grid for it.
+  clockOutSelection: {
+    get: () => selectMidiClockOut(inputStore.getState()),
+    subscribe: (listener) => inputStore.subscribe(listener),
+  },
+  clockOutGrid: {
+    get: () => mirror.clockOut.getState(),
+    subscribe: (listener) => mirror.clockOut.subscribe(listener),
+  },
+  onOutputs: (outputs) => {
+    const state = midiStore.getState()
+    const shared = shareEqual(state.outputs, outputs)
+    if (shared !== state.outputs) midiStore.set({ ...state, outputs: shared })
   },
   // The mirror's clock: unknown (undefined) until main's snapshot is in.
   clockSource: {
@@ -275,6 +317,15 @@ export function useMixOverride(key: string): number | undefined {
   return useStore(mixEditor.overrides, (overrides: MixOverrides) => overrides[key])
 }
 
+export function useBench<T>(selector: (state: BenchViewState) => T): T {
+  return useStore(benchEditor.store, selector)
+}
+
+/** The value the Bench view shows for an edit key while a drag holds it. */
+export function useBenchOverride(key: string): number | undefined {
+  return useStore(benchEditor.overrides, (overrides: BenchOverrides) => overrides[key])
+}
+
 const itself = <T>(value: T): T => value
 
 /** The clock as its last `clock` event had it (beat, lock, tempo); null before the snapshot. */
@@ -303,14 +354,19 @@ export function startStores(): void {
     {
       snapshot: base.snapshot,
       // The surface's status is its own store's: the instrument's reducer never hears of it.
-      event: (event) =>
-        event.kind === 'surface' ? surface.apply(event.surface) : base.event(event),
+      // So is the Bench's patch: the Bench view's store.
+      event: (event) => {
+        if (event.kind === 'surface') surface.apply(event.surface)
+        else if (event.kind === 'bench') benchEditor.apply(event.patch, event.name)
+        else base.event(event)
+      },
     },
     (err) => {
       console.error(`[usyn] could not read the instrument's state from main: ${errorText(err)}`)
     },
   )
   void surface.load()
+  void benchEditor.load()
   inputActions.load().catch((err: unknown) => {
     console.error(`[usyn] could not read the settings: ${errorText(err)}`)
   })

@@ -8,16 +8,19 @@ import {
   type UiEngineView,
 } from '../../../shared/ui-prefs.js'
 import { outputOptions, pickedOutput, selectedOutputValue } from '../lib/audio-output.js'
+import { clockOutOptions, clockOutValue, pickedClockOut } from '../lib/midi-clock-out-view.js'
 import { softDepthOptions } from '../lib/velocity-curve-view.js'
 import {
   inputActions,
+  midiStore,
   surface,
   useInput,
   useInstrument,
   useSurface,
   velocityCurveActions,
 } from '../state/app-stores.js'
-import { selectTypingLayout, selectUi } from '../state/input.js'
+import { selectMidiClockOut, selectTypingLayout, selectUi } from '../state/input.js'
+import { useStore } from '../state/store.js'
 import { NO_IPADS, rememberedRows, selectRemembered } from '../state/surface-status.js'
 import type { AppSettings, AudioOutputList } from '../usyn-client.js'
 import { ChevronIcon } from './icons.js'
@@ -132,6 +135,7 @@ export function SettingsPopover({
       <WindowSettings />
       <TourSetting />
       <SoftDepthSetting />
+      <MidiClockOutSetting />
       <div className="setting-row setting-row-stacked">
         <div className="setting-text">
           <span className="setting-name">iPads</span>
@@ -383,6 +387,51 @@ function SoftDepthSetting() {
                 {option.label}
               </option>
             ))}
+        </select>
+        <ChevronIcon />
+      </div>
+    </div>
+  )
+}
+
+/**
+ * MIDI clock out (#134): the output the internal clock's 24 pulses a quarter, Start and Stop
+ * go to; Off (the default) sends nothing. The hardware setup's, saved in the app settings
+ * beside the MIDI input, never in a preset. Sent only while the clock source is internal.
+ */
+function MidiClockOutSetting() {
+  const outputs = useStore(midiStore, (state) => state.outputs)
+  const saved = useInput(selectMidiClockOut)
+  const id = useId()
+  return (
+    <div className="setting-row setting-row-stacked">
+      <div className="setting-text">
+        <label className="setting-name" htmlFor={id}>
+          MIDI clock out
+        </label>
+        <span className="setting-hint">
+          Sends the internal clock, with Start and Stop, to one MIDI output. Only while the clock
+          source is Internal.
+        </span>
+      </div>
+      <div className="setting-select">
+        <select
+          id={id}
+          className="midi-clock-out-select"
+          value={clockOutValue(saved ?? null)}
+          disabled={saved === undefined}
+          // Lets go of focus after a pick, as the Output select does: the next keys play.
+          onChange={(event) => {
+            const value = event.currentTarget.value
+            event.currentTarget.blur()
+            inputActions.setMidiClockOut(pickedClockOut(value))
+          }}
+        >
+          {clockOutOptions(outputs, saved ?? null).map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
         </select>
         <ChevronIcon />
       </div>

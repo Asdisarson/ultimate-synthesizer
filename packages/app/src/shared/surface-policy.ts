@@ -147,6 +147,8 @@ const EVENT_ROLES = {
   surface: 'mac',
   engine: 'surface',
   clock: 'surface',
+  // MIDI clock out's grid (#134): main's clock phase for the Mac window's output, not a parameter.
+  clockOut: 'mac',
   voices: 'surface',
   perform: 'surface',
   mix: 'surface',
@@ -172,6 +174,8 @@ export function surfaceChannelRole(channel: unknown): SurfaceChannelRole {
  */
 export function surfaceEngineRole(cmd: EngineCommand): SurfaceRole {
   const role = roleIn(ENGINE_OP_ROLES, cmd.op)
+  // An audition (#143) keeps no step back: it is the MCP's synth_variations, never a surface's roll.
+  if (role === 'surface' && cmd.op === 'randomize' && cmd.audition !== undefined) return 'mac'
   if (role !== 'surface' || cmd.op !== 'presets') return role
   return roleIn(PRESET_ACTION_ROLES, cmd.action)
 }
@@ -183,6 +187,10 @@ export function surfaceEngineRole(cmd: EngineCommand): SurfaceRole {
 export function refusedMixPart(request: MixParams): string | null {
   if (request.action === 'get') return null
   const parts = Object.keys(request).filter((part) => part !== 'action')
+  // The Bench is the Mac's (its view and its events are): so is what plays into it (#237).
+  if (Object.values(request.strips ?? {}).some((strip) => strip?.toBench !== undefined)) {
+    return 'strips.toBench'
+  }
   return parts.find((part) => roleIn(MIX_PART_ROLES, part) !== 'surface') ?? null
 }
 

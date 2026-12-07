@@ -58,6 +58,7 @@ export {
 export { decodeWav, encodeWav16, sineWav, type WavData } from './audio/wav.js'
 export {
   BENCH_MODULES,
+  BENCH_PATCH_NAME,
   Bench,
   type BenchCommand,
   type BenchCommandInput,
@@ -68,10 +69,13 @@ export {
   type BenchModuleSpec,
   type BenchParamSpec,
   type BenchPatch,
+  BenchPatchFiles,
+  type BenchPatchStore,
   type BenchPort,
   type BenchProcessor,
   type BenchResult,
   benchCommandSchema,
+  benchDirUnder,
   EMPTY_PATCH as EMPTY_BENCH_PATCH,
   MODULATOR_TYPES,
   type ModulatorType,

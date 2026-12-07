@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { MAX_SYNTHDEF_BYTES } from '../engines/synthdefs.js'
-import { BENCH_BASE_DEF, BENCH_OUT_DEF, benchDefName, benchSynthDefs } from './defs.js'
+import {
+  BENCH_BASE_DEF,
+  BENCH_OUT_DEF,
+  BENCH_REC_DEF,
+  benchDefName,
+  benchSynthDefs,
+} from './defs.js'
 import { BENCH_MODULES, MODULATOR_TYPES, PROCESSOR_TYPES } from './modules.js'
 
 const DEF_NAME = /^usyn-[a-z]+(-[a-z][a-z0-9]*)*$/
@@ -16,6 +22,7 @@ describe('the Bench SynthDefs', () => {
       ...PROCESSOR_TYPES.map(benchDefName),
       ...MODULATOR_TYPES.map(benchDefName),
       BENCH_BASE_DEF,
+      BENCH_REC_DEF,
       BENCH_OUT_DEF,
     ])
     for (const def of defs) {
