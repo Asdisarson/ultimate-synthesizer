@@ -72,6 +72,7 @@ import { usyn } from '../usyn-client.js'
 import { ChevronIcon } from './icons.js'
 import { PlayReadout } from './PlayReadout.js'
 import { Switch } from './Switch.js'
+import { TransportPill } from './sequencer/TransportPill.js'
 import { handBackFocus, useDismissLayer } from './use-dismiss-layer.js'
 
 type Section = 'voice' | 'scale' | 'chord' | 'arp' | 'transpose' | 'clock'
@@ -234,6 +235,8 @@ export function PerformStrip() {
         {!isSurface() && <PlayReadout />}
       </div>
       <div className="ps-pills ps-pills-end">
+        {/* The sequencer's transport (#137): the Mac's, before Transpose. */}
+        {!isSurface() && <TransportPill />}
         {anchor('transpose', pill('transpose', signed(transpose)), () => (
           <TransposePanel transpose={transpose} />
         ))}

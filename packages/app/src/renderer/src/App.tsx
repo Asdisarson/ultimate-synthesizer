@@ -11,6 +11,7 @@ import { Overlays } from './components/Overlays.js'
 import { PerformStrip } from './components/PerformStrip.js'
 import { ScopeSlot } from './components/ScopeSlot.js'
 import { ScopeView } from './components/ScopeView.js'
+import { SequencerView } from './components/sequencer/SequencerView.js'
 import { handBackFocus, useDismissLayer } from './components/use-dismiss-layer.js'
 import { useMusicalTyping } from './input/use-musical-typing.js'
 import { useWebMidi } from './input/use-web-midi.js'
@@ -21,6 +22,7 @@ import {
   holdStore,
   inputActions,
   midiSinks,
+  playhead,
   readTypingLayout,
   readTypingOctave,
   readTypingVelocity,
@@ -33,7 +35,7 @@ import {
   viewActions,
 } from './state/app-stores.js'
 import { selectSettings, selectTypingOctave, selectUi } from './state/input.js'
-import { selectActiveEngine, selectApp } from './state/instrument.js'
+import { selectActiveEngine, selectApp, selectSequencerTransport } from './state/instrument.js'
 import { selectPanel } from './state/view.js'
 import { useRenderCount } from './use-render-count.js'
 import { usyn } from './usyn-client.js'
@@ -165,6 +167,8 @@ export function App() {
           onScope={viewActions.toggleScope}
           benchOpen={panel === 'bench'}
           onBench={viewActions.toggleBench}
+          sequencerOpen={panel === 'sequencer'}
+          onSequencer={viewActions.toggleSequencer}
           narrow={ui.railNarrow}
           onNarrow={setRailNarrow}
         />
@@ -177,6 +181,8 @@ export function App() {
             <ScopeView />
           ) : panel === 'bench' ? (
             <BenchView />
+          ) : panel === 'sequencer' ? (
+            <SequencerView />
           ) : (
             <>
               {/* Keyed on the view too: a control's drag axis is fixed for its life. */}
@@ -201,6 +207,7 @@ export function App() {
           onLeaveEditor={() => codeButton.current?.focus()}
         />
       </div>
+      <PlayheadHost />
       {/* The performance layer (#60): voice, scale, chord, arp, transpose, clock. */}
       <PerformStrip />
       <KeyboardStrip octave={typingOctave} onOctave={inputActions.setOctave} />
@@ -208,6 +215,22 @@ export function App() {
       <Overlays onPanic={panic} />
     </div>
   )
+}
+
+/**
+ * Runs the playhead's position reads (#137) only while the Sequencer view is up and the transport
+ * plays, or the count-in sounds (the strip's pill counts its clicks). Its own component: a step
+ * edit re-renders this and nothing else.
+ */
+function PlayheadHost() {
+  const panel = useView(selectPanel)
+  const { playing, countingIn } = useInstrument(selectSequencerTransport)
+  const on = playing && (panel === 'sequencer' || countingIn)
+  useEffect(() => {
+    playhead.setActive(on)
+    return () => playhead.setActive(false)
+  }, [on])
+  return null
 }
 
 const setRailNarrow = (railNarrow: boolean) => inputActions.setUi({ railNarrow })

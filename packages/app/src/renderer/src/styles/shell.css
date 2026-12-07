@@ -583,9 +583,13 @@
   font-weight: var(--weight-semibold);
 }
 
-/* The second section's heading: a gap above it, after the engines. */
-.rail-heading-mix {
-  margin-top: var(--space-4);
+/* The divider between the engines and the tools (#137): it took the second heading's line, so the Sequencer's item fits at 1280×800. */
+.rail-divider {
+  flex: none;
+  height: 1px;
+  border: 0;
+  margin: var(--space-3) var(--space-3) var(--space-2);
+  background: var(--border-subtle);
 }
 
 .rail-list {
@@ -596,7 +600,7 @@
   list-style: none;
 }
 
-:is(.rail-item, .rail-mixer, .rail-scope, .rail-bench) {
+:is(.rail-item, .rail-mixer, .rail-sequencer, .rail-scope, .rail-bench) {
   position: relative;
   display: flex;
   align-items: center;
@@ -614,21 +618,21 @@
   cursor: default;
 }
 
-:is(.rail-item, .rail-mixer, .rail-scope, .rail-bench) .icon {
+:is(.rail-item, .rail-mixer, .rail-sequencer, .rail-scope, .rail-bench) .icon {
   color: var(--text-tertiary);
 }
 
-:is(.rail-item, .rail-mixer, .rail-scope, .rail-bench):hover {
+:is(.rail-item, .rail-mixer, .rail-sequencer, .rail-scope, .rail-bench):hover {
   background: var(--surface-2);
   color: var(--text-primary);
 }
 
-:is(.rail-item, .rail-mixer, .rail-scope, .rail-bench)[aria-current="true"] {
+:is(.rail-item, .rail-mixer, .rail-sequencer, .rail-scope, .rail-bench)[aria-current="true"] {
   background: var(--surface-3);
   color: var(--text-primary);
 }
 
-:is(.rail-item, .rail-mixer, .rail-scope, .rail-bench)[aria-current="true"] .icon {
+:is(.rail-item, .rail-mixer, .rail-sequencer, .rail-scope, .rail-bench)[aria-current="true"] .icon {
   color: var(--accent);
 }
 
@@ -646,7 +650,13 @@
 }
 
 /* The active marker sits on the rail's left edge. */
-:is(.rail-item, .rail-mixer, .rail-scope, .rail-bench)[aria-current="true"]::before {
+:is(
+  .rail-item,
+  .rail-mixer,
+  .rail-sequencer,
+  .rail-scope,
+  .rail-bench
+)[aria-current="true"]::before {
   content: "";
   position: absolute;
   top: 10px;
@@ -730,13 +740,13 @@
 }
 
 .workspace[data-rail="narrow"]:not(:has(.rail .surface-notice))
-  :is(.rail-item, .rail-mixer, .rail-scope, .rail-bench) {
+  :is(.rail-item, .rail-mixer, .rail-sequencer, .rail-scope, .rail-bench) {
   justify-content: center;
   padding: 0;
 }
 
-.workspace[data-rail="narrow"]:not(:has(.rail .surface-notice)) .rail-mixer {
-  margin-top: var(--space-3);
+.workspace[data-rail="narrow"]:not(:has(.rail .surface-notice)) .rail-divider {
+  margin-inline: var(--space-2);
 }
 
 .workspace[data-rail="narrow"]:not(:has(.rail .surface-notice)) .ringing-dot {

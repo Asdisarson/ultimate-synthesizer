@@ -292,6 +292,34 @@ export function withMix(state: InstrumentState, mix: AppUiState['mix']): Instrum
   return shared === state.app.mix ? state : { ...state, app: { ...state.app, mix: shared } }
 }
 
+/** The sequencer as main answered a request with it: the same as its `seq` event, applied whichever lands first. */
+export function withSequencer(state: InstrumentState, sequencer: SeqSnapshot): InstrumentState {
+  const shared = shareEqual(state.sequencer, sequencer)
+  return shared === state.sequencer ? state : { ...state, sequencer: shared }
+}
+
+export const selectSequencer = (state: InstrumentState): SeqSnapshot => state.sequencer
+
+/** The transport's two flags, as one stable object per pair of values (the playhead host re-renders for these alone). */
+const TRANSPORTS = {
+  stopped: { playing: false, countingIn: false },
+  playing: { playing: true, countingIn: false },
+  counting: { playing: true, countingIn: true },
+  waiting: { playing: false, countingIn: true },
+} as const
+export const selectSequencerTransport = (
+  state: InstrumentState,
+): { readonly playing: boolean; readonly countingIn: boolean } => {
+  const { playing, countingIn } = state.sequencer
+  return playing
+    ? countingIn
+      ? TRANSPORTS.counting
+      : TRANSPORTS.playing
+    : countingIn
+      ? TRANSPORTS.waiting
+      : TRANSPORTS.stopped
+}
+
 export function withMod(state: InstrumentState, mod: AppUiState['mod']): InstrumentState {
   const shared = shareEqual(state.app.mod, mod)
   return shared === state.app.mod ? state : { ...state, app: { ...state.app, mod: shared } }

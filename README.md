@@ -955,6 +955,21 @@ What the interface pack added ([map #206](https://github.com/Asdisarson/ultimate
   readout under the pointer, or the spectrum over time. The waveform is drawn through
   band-limited interpolation and its label names the note and the cents off it. Save picture
   writes both screens as one PNG to `<support dir>/pictures/`. The macro knobs sit at its foot.
+- **Sequencer view.** The Sequencer item on the rail (beside the Mixer; the rail's "Mix"
+  heading is a divider now) swaps it in for the engine panel. The top line is the bank of
+  sixteen patterns (click queues one for the bar line while it plays and chooses it while
+  stopped; the live one and the queued one are marked), the chain (chips with repeats, add,
+  remove, Loop) and a Sets menu (save as, load, delete by name). Eleven track rows on the left
+  (a miniature, length and division, Mute for the track's steps, a "Strip" marker when the
+  mixer strip is muted); the selected track's editor on the right: a note grid (a click writes
+  or takes out a note, a vertical drag on a note sets its velocity) or, for a kit (the Sampler's
+  slices, the Drum in Kit), one lane per slice or piece; the track's steps, division and the
+  pattern's bars in its header; and under it the step's notes, chance, nudge and param locks.
+  Every change goes to main as one `seq` request a frame; the view keeps no pattern. The
+  playhead is drawn in the window from the clock and the transport, with a position read at
+  most four times a second while the view is up and playing. The transport is one pill in the
+  performance strip before Transpose (play and stop, record arm, Keep, metronome); the
+  count-in shows on it. The Mac's window only, the iPad's surface has none of it.
 - **Sheets.** ⌘K opens a search box for every action; ⌘/ shows what each key does on the
   typing layout in use. A tour of five stops is in Settings and the palette.
 - **Settings.** Interface size (the page zoomed to 110 or 125 percent; larger sizes need a
@@ -963,7 +978,7 @@ What the interface pack added ([map #206](https://github.com/Asdisarson/ultimate
   two rows of knobs), Sliders (every parameter as a row of label, slider and value, a choice
   as a stepped slider; a slider drags sideways and has the knob's wheel, keys, menu and MIDI
   learn) or Performance (the eight macro knobs drawn large over the output display, for
-  playing; no parameter groups). The mixer, the Scope view and the iPad surface are the same
+  playing; no parameter groups). The mixer, the Scope view, the Sequencer view and the iPad surface are the same
   in all three.
 
 ## Where state lives
