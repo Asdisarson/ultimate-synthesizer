@@ -607,6 +607,23 @@ async function benchWithScOff() {
       { op: 'level', level: 0 },
     ],
   })
+  // Patch files (#234): saved by name, cleared, opened again; a name is never a path.
+  const filed = await call('bench_edit', {
+    commands: [
+      { op: 'save', name: 'Smoke patch' },
+      { op: 'load', patch: {} },
+      { op: 'open', name: 'Smoke patch' },
+    ],
+  })
+  const escaped = await call('bench_edit', { commands: [{ op: 'save', name: '../escape' }] })
+  check(
+    'bench_edit saves the patch by name, clears it and opens it again; a path for a name is refused',
+    filed.name === 'Smoke patch' &&
+      JSON.stringify(filed.patches) === JSON.stringify(['Smoke patch']) &&
+      JSON.stringify(filed.patch) === JSON.stringify(built.patch) &&
+      typeof (escaped.error ?? escaped.raw) === 'string',
+    `name ${filed.name}, patches ${JSON.stringify(filed.patches)}, refused ${JSON.stringify(escaped).slice(0, 100)}`,
+  )
   const state = await call('bench_state')
   const refused = await call('bench_edit', { commands: [{ op: 'set', id: 'p9', params: {} }] })
   const status = await call('sc_status')

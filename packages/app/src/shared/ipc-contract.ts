@@ -492,7 +492,7 @@ export type IpcEvent =
   /** The modulation (#95): LFOs, follower, macro knobs, assignments, sent when any of it changed. */
   | { kind: 'mod'; mod: ModState }
   /** The Bench's patch (#233), sent when it changed. */
-  | { kind: 'bench'; patch: BenchPatch }
+  | { kind: 'bench'; patch: BenchPatch; name: string | null }
   /**
    * Params one command changed, sent at once (the `engine` event follows at
    * ≤ 30 Hz): the values the rack stored (clamped) and who changed them. The

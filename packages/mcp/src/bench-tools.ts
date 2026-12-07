@@ -20,19 +20,21 @@ const COMMANDS =
   'connect { from: modulator id, to: { module, param }, depth? -2..2 of the param’s range } (answers the connection id) · ' +
   'disconnect { id } · depth { id, depth } · trigger { id } (a peak) · ' +
   'store { id, slot 0..7 } · recall { id, slot, morph? seconds } · randomize { id, amount? 0..1, morph? } · lock { id, param, on } · ' +
-  'sample { id, path | null } (a player’s file, absolute; null = SuperCollider’s bundled sample) · load { patch }'
+  'sample { id, path | null } (a player’s file, absolute; null = SuperCollider’s bundled sample) · load { patch } · ' +
+  'save { name } (the patch as a file of that name, replacing one) · open { name } (replace the patch with that file) · deletePatch { name }'
 
 /**
  * The `bench_*` tools (#233): the Bench, a chain of processors beside the
  * engines, with modulators that move any processor param. App mode relays to
- * the app's Bench; headless keeps one of its own. The patch is in memory.
+ * the app's Bench; headless keeps one of its own. The working patch and the
+ * named ones are files in the support dir (#234).
  */
 export function registerBenchTools(server: McpServer, manager: BackendManager): void {
   server.registerTool(
     'bench_state',
     {
       title: 'The Bench',
-      description: `The Bench's patch: the processors in chain order (id, type, params, bypass, snapshots, locks), the modulators, the connections (from a modulator to a processor's param, with a depth) and the level into the mix. The Bench is a second instrument beside the engines: sound runs left to right through the chain and joins the mix before the returns and the master. Modules: ${CATALOG} Works with SC off; never boots it.`,
+      description: `The Bench's patch: the processors in chain order (id, type, params, bypass, snapshots, locks), the modulators, the connections (from a modulator to a processor's param, with a depth) and the level into the mix; with it, the name the patch was last opened or saved under and the saved patches' names. The patch is kept as it stands between sessions. The Bench is a second instrument beside the engines: sound runs left to right through the chain and joins the mix before the returns and the master. Modules: ${CATALOG} Works with SC off; never boots it.`,
       inputSchema: {},
     },
     async () => {
@@ -83,7 +85,13 @@ export function registerBenchTools(server: McpServer, manager: BackendManager): 
           }
           ids.push(last.id ?? null)
         }
-        return ok({ mode: backend.mode, ids, patch: last?.patch })
+        return ok({
+          mode: backend.mode,
+          ids,
+          patch: last?.patch,
+          ...(last?.name !== undefined ? { name: last.name } : {}),
+          ...(last?.patches ? { patches: last.patches } : {}),
+        })
       } catch (err) {
         return fail(err)
       }
