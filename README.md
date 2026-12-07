@@ -923,6 +923,7 @@ returns the analysis (peak/RMS dB, pitch, spectral summary). Claude hears what i
 | `synth_load_sample` | load a sound file into sampler or granular by absolute path; `null` goes back to `a11wlk01.wav` | yes |
 | `synth_presets` | `list`, `load`, `save`, `delete`, `init`; shared with the app's preset bar | never |
 | `synth_randomize` | roll an engine's knobs: `mutate` (by a `spread`), `randomize` or `back`; `locked` groups stay put (default: the app's locks; headless, the envelope and the amp); returns the `seed`, what moved and the params, and the same seed repeats the roll | never |
+| `synth_variations` | hear up to 8 seeded rolls of an engine (`mode`, `spread` and `locked` once for the round, as `synth_randomize`): `seeds`, or `count` (default 4) from one base `seed`; each plays the same phrase (within 10 s) with capture and answers its seed, peak and RMS dB, spectral centroid, `silent`, `overlap` and the WAV path; the params and the step back are as before the round, so keep one by passing its seed to `synth_randomize` | yes |
 | `synth_perform` | `get`, or `set` part of an engine's performance block (voice mode, glide, scale lock, the stepped wheel, chord, arp and its arp pattern; the active engine or `engine`) and the global `transpose`; one bad field changes nothing | never |
 | `synth_clock` | `get` the clock (bpm, source, locked, running, sync), `set` the tempo (20–300) and source, `tap` | never |
 | `synth_mix` | `get` the mix, or `set` part of it: each strip (level, pan, mute, solo, its three sends), each insert slot (type, bypass, params, or clear) and its order (`moves`) for an engine or for `reverb`, `delay`, `drive` or `master`, the reverb (with `duck`), delay (with `freeze` and the held `brake`) and drive (`driveDb`, `levelDb`) returns, the master section (with `width`), and `delta` (delta listen on one insert, or `null`; needs SC running); one bad field changes nothing | never |
@@ -938,7 +939,8 @@ The last column is headless mode. In app mode the app's SC is used: `sc_boot`, `
 `packages/app/src/main/instrument-host.ts`). `synth_play_notes`, and `synth_load_sample` with a
 path, fail with "SuperCollider is not running" instead, and `sc_set_volume` sets the level the
 app applies at its next boot. The tools marked never work with SC off in both modes: engine
-choice, knobs and presets need no SC. `synth_note` `on` boots as `synth_play_notes` does.
+choice, knobs and presets need no SC. `synth_note` `on` and `synth_variations` boot as
+`synth_play_notes` does.
 
 **The performance layer over the MCP** (#58). `synth_perform` reads and patches the preset's
 `performance` block field by field, the names the preset file uses; it marks the preset dirty,

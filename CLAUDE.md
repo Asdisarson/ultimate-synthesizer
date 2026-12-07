@@ -560,10 +560,10 @@ hear-what-you-make loop for sclang code; `synth_play_notes` with `capture: true`
 for the engines. With the app running, every tool relays through it (app mode) and the UI
 mirrors the `synth_*` tools; otherwise the server boots its own headless SC when a tool
 needs it. Headless, only `sc_boot`, `sc_eval`, `sc_set_volume`, `sc_record`,
-`sc_play_and_capture`, `synth_play_notes`, `synth_load_sample`, `synth_note` `on` and
-`bench_capture` boot SC. In app mode,
+`sc_play_and_capture`, `synth_play_notes`, `synth_variations`, `synth_load_sample`, `synth_note`
+`on` and `bench_capture` boot SC. In app mode,
 `sc_boot`, `sc_eval`, `sc_record` and `sc_play_and_capture` boot the app's SC, while
-`synth_play_notes` and a `synth_load_sample` with a path fail while it is off. The server
+`synth_play_notes`, `synth_variations` and a `synth_load_sample` with a path fail while it is off. The server
 ends on stdin end/close, SIGINT/SIGTERM or a stdout EPIPE/ERR_STREAM_DESTROYED (exit 0), or
 on a crash (exit 1): either way it flushes the store and disposes SC first, under one 15 s
 deadline (`packages/mcp/src/process-exit.ts`), logging to stderr only. README, MCP.

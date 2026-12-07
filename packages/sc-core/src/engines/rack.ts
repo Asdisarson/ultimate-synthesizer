@@ -952,7 +952,9 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
    * note-on param waits for the next note and the preset turns dirty. The
    * params from before the roll are kept, one step deep: `back` puts them all
    * back, whatever was turned since, and forgets them; with none kept it
-   * changes nothing. A preset load or Init forgets them too.
+   * changes nothing. A preset load or Init forgets them too. An `audition`
+   * (#143) keeps none: its caller puts the params back, and the step the
+   * player kept stays the one `back` takes.
    */
   roll(request: {
     readonly mode: RollMode | 'back'
@@ -960,6 +962,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     readonly spread?: number | undefined
     readonly seed?: number | undefined
     readonly locked?: readonly string[] | undefined
+    readonly audition?: boolean | undefined
   }): Roll {
     const engine = request.engine ?? this.#active
     if (request.mode === 'back') {
@@ -977,7 +980,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       ...(request.locked === undefined ? {} : { locked: request.locked as ParamGroup[] }),
     })
     if (Object.keys(rolled).length === 0) return { engine, mode: request.mode, seed, params: {} }
-    this.#beforeRoll[engine] = current
+    if (request.audition !== true) this.#beforeRoll[engine] = current
     return { engine, mode: request.mode, seed, params: this.setParams(rolled, engine) }
   }
 
