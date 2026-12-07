@@ -6,7 +6,8 @@
  * A chain is an ordered list of links, each a bank slot played `repeats` times
  * in a row, that loops back to its first link or stops after its last. The
  * glossary's words: the bank is live, a pattern set is a saved copy of one
- * (#131, which also owns persistence: nothing here is stored yet).
+ * (#131, which also owns persistence: state.json's `sequencer` block holds the
+ * bank, presets.json's `patternSets` the saved copies; see engines/store.ts).
  *
  * `parseBank` is the tolerant read for a stored bank (additive, store version
  * 1); see `parseBank`.
@@ -76,6 +77,22 @@ export function emptyBank(): Bank {
     patterns: Array.from({ length: BANK_SIZE }, () => emptyPattern()),
     chain: emptyChain(),
   }
+}
+
+/**
+ * Whether `bank` is the empty one (no step anywhere, the default chain): what
+ * state.json leaves out, as it leaves out a default mix part (#131).
+ */
+export function isEmptyBank(bank: Bank): boolean {
+  if (bank.chain.links.length > 0 || !bank.chain.loop) return false
+  return bank.patterns.every(
+    (pattern) =>
+      pattern.bars === undefined &&
+      ENGINE_IDS.every((engine) => {
+        const track = pattern.tracks[engine]
+        return track.steps.length === 0 && track.length === 16 && track.division === '1/16'
+      }),
+  )
 }
 
 export const chainLinkSchema = z.object({

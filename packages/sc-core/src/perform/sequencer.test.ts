@@ -138,7 +138,13 @@ function pattern(tracks: Partial<Record<EngineId, Track>>): Pattern {
   return { tracks: { ...emptyPattern().tracks, ...tracks } }
 }
 
-function setup(opts: { random?: () => number; mayAnchor?: () => boolean } = {}) {
+function setup(
+  opts: {
+    random?: () => number
+    mayAnchor?: () => boolean
+    onBankChange?: (bank: import('../engines/index.js').Bank) => void
+  } = {},
+) {
   const time = fakeTime(START)
   const clock = new PerformanceClock({ now: time.now, timers: time.timers })
   const player = new FakePlayer(time.now)
@@ -1276,5 +1282,38 @@ describe('Sequencer: dispose', () => {
     time.advanceTo(T0 + 10 * STEP)
     expect(player.calls).toHaveLength(before)
     expect(seq.playing).toBe(false)
+  })
+})
+
+describe('Sequencer: onBankChange (#131)', () => {
+  it('fires for a pattern write, the whole bank and the chain, never for the live slot, the queue or the transport', () => {
+    const seen: number[] = []
+    const { seq } = setup({ onBankChange: (bank) => seen.push(bank.chain.links.length) })
+    seq.setPatternAt(3, emptyPattern())
+    seq.setPattern(emptyPattern())
+    seq.setChain({ links: [{ pattern: 1, repeats: 1 }], loop: true })
+    seq.setBank(emptyBank())
+    expect(seen).toEqual([0, 0, 1, 0])
+    seq.queue(5)
+    seq.cancelQueue()
+    seq.play()
+    seq.stop()
+    expect(seen).toHaveLength(4)
+  })
+
+  it('a refused write fires nothing and a throwing hook never undoes the change', () => {
+    let calls = 0
+    const { seq, errors } = setup({
+      onBankChange: () => {
+        calls++
+        throw new Error('store gone')
+      },
+    })
+    expect(() => seq.setChain({ links: [{ pattern: 99, repeats: 1 }], loop: true })).toThrow()
+    expect(calls).toBe(0)
+    seq.setChain({ links: [{ pattern: 2, repeats: 1 }], loop: true })
+    expect(calls).toBe(1)
+    expect(errors).toHaveLength(1)
+    expect(seq.chain.links).toEqual([{ pattern: 2, repeats: 1 }])
   })
 })

@@ -1498,3 +1498,134 @@ describe('the mix and each engine’s effects block are store-backed (#94)', () 
     expect(store.mix().midi).toHaveLength(1)
   })
 })
+
+describe('the sequencer’s bank is store-backed (#131)', () => {
+  const noteStep = (note: number) => ({
+    notes: [{ note, velocity: 100, gate: 0.5 }],
+    probability: 1,
+    nudge: 0,
+  })
+
+  /** The empty bank's pattern with `engine`'s track holding `steps`. */
+  function patternWith(rack: EngineRack, slot: number, steps: ReturnType<typeof noteStep>[]) {
+    const pattern = rack.sequencer.patternAt(slot)
+    return {
+      ...pattern,
+      tracks: { ...pattern.tracks, fm: { ...pattern.tracks.fm, steps } },
+    }
+  }
+
+  it('every setter writes the bank through to the store, and a second rack from the same files has it; the live slot is not stored', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    rack.sequencer.setPatternAt(2, patternWith(rack, 2, [noteStep(60)]))
+    rack.sequencer.setChain({ links: [{ pattern: 2, repeats: 3 }], loop: true })
+    rack.sequencer.queue(2)
+    expect(rack.sequencer.current).toBe(2)
+    rack.sequencer.setPattern(patternWith(rack, 2, [noteStep(60), noteStep(64)]))
+    rack.sequencer.setBank({
+      ...rack.sequencer.bank,
+      patterns: rack.sequencer.bank.patterns.map((held, at) =>
+        at === 7 ? patternWith(rack, 7, [noteStep(70)]) : held,
+      ),
+    })
+    expect(store.sequencer()).toEqual(rack.sequencer.bank)
+    await store.flush()
+    const disk = JSON.parse(await readFile(join(dir, STATE_FILE), 'utf8'))
+    expect(disk.version).toBe(1)
+    expect(Object.keys(disk.sequencer).sort()).toEqual(['chain', 'patterns'])
+    rack.dispose()
+    await store.dispose()
+
+    const second = makeRack({ store: await openStore() })
+    expect(second.sequencer.bank).toEqual(rack.sequencer.bank)
+    expect(second.sequencer.chain.links).toEqual([{ pattern: 2, repeats: 3 }])
+    // The live slot, the queue, the chain's place and the transport are never stored.
+    expect(second.sequencer.current).toBe(0)
+    expect(second.sequencer.queued).toBeNull()
+    expect(second.sequencer.chainPosition).toBeNull()
+    expect(second.sequencer.playing).toBe(false)
+    expect(second.recorder.recordArmed).toBe(false)
+  })
+
+  it('opening a rack on a file from before, or on a stored bank, writes nothing', async () => {
+    const stored = JSON.stringify({ version: 1, activeEngine: 'fm' })
+    await writeFile(join(dir, STATE_FILE), stored, 'utf8')
+    const store = await openStore()
+    makeRack({ store })
+    await store.flush()
+    expect(await readFile(join(dir, STATE_FILE), 'utf8')).toBe(stored)
+
+    const first = makeRack({ store })
+    first.sequencer.setPatternAt(1, patternWith(first, 1, [noteStep(50)]))
+    await store.flush()
+    const written = await readFile(join(dir, STATE_FILE), 'utf8')
+    const store2 = await openStore()
+    makeRack({ store: store2 })
+    await store2.flush()
+    expect(await readFile(join(dir, STATE_FILE), 'utf8')).toBe(written)
+  })
+
+  it('a bank restored with a lock on a param the catalog dropped keeps its step', async () => {
+    const empty = new EngineRack({ nodeIds: new MonotonicAllocator(1000, 9999), synthDefs: [] })
+    const pattern = patternWith(empty, 0, [
+      {
+        ...noteStep(55),
+        locks: [
+          { param: 'index', value: 3 },
+          { param: 'gone', value: 1 },
+        ],
+      } as never,
+    ])
+    empty.dispose()
+    const bank = { patterns: [pattern], chain: { links: [], loop: true } }
+    await writeFile(join(dir, STATE_FILE), JSON.stringify({ version: 1, sequencer: bank }), 'utf8')
+    const rack = makeRack({ store: await openStore() })
+    const step = rack.sequencer.patternAt(0).tracks.fm.steps[0]
+    expect(step?.notes[0]?.note).toBe(55)
+    expect(step?.locks).toEqual([{ param: 'index', value: 3 }])
+  })
+
+  it('step entry and a recorded note reach the store', async () => {
+    const store = await openStore()
+    const { rack } = playing({ store })
+    rack.select('fm')
+    rack.recorder.holdStep('fm', 2)
+    rack.noteOn(62, 90, 'kbd')
+    const step = store.sequencer().patterns[0]?.tracks.fm.steps[2]
+    expect(step?.notes.map((held) => held.note)).toEqual([62])
+    await store.flush()
+    const disk = JSON.parse(await readFile(join(dir, STATE_FILE), 'utf8'))
+    expect(disk.sequencer.patterns[0].tracks.fm.steps[2].notes[0].note).toBe(62)
+  })
+
+  it('named pattern sets: save, list, load, overwrite and delete through the rack', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    rack.sequencer.setPatternAt(0, patternWith(rack, 0, [noteStep(60)]))
+    const saved = rack.sequencer.bank
+    expect(await rack.patternSets()).toEqual([])
+    await rack.savePatternSet('Verse')
+    rack.sequencer.setPatternAt(0, patternWith(rack, 0, [noteStep(72)]))
+    await rack.savePatternSet('Chorus')
+    expect((await rack.patternSets()).map((set) => set.name)).toEqual(['Verse', 'Chorus'])
+    rack.sequencer.queue(4)
+    await rack.loadPatternSet('verse')
+    expect(rack.sequencer.bank).toEqual(saved)
+    // The load went through setBank and synced; the live slot stayed.
+    expect(store.sequencer()).toEqual(saved)
+    expect(rack.sequencer.current).toBe(4)
+    await rack.savePatternSet('VERSE')
+    expect((await rack.patternSets()).map((set) => set.name)).toEqual(['VERSE', 'Chorus'])
+    await rack.deletePatternSet('chorus')
+    expect((await rack.patternSets()).map((set) => set.name)).toEqual(['VERSE'])
+    await expect(rack.loadPatternSet('nope')).rejects.toThrow(/no pattern set/)
+    await store.flush()
+    rack.dispose()
+    await store.dispose()
+    const second = makeRack({ store: await openStore() })
+    expect((await second.patternSets()).map((set) => set.name)).toEqual(['VERSE'])
+    await second.loadPatternSet('verse')
+    expect(second.sequencer.bank).toEqual(saved)
+  })
+})

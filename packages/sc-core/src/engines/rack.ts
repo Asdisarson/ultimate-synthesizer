@@ -3,6 +3,7 @@ import { sliceDecodeFile, sliceOnsetPoints } from '../audio/onsets.js'
 import type { OscMessage } from '../osc/types.js'
 import { Arpeggiator } from '../perform/arp.js'
 import { type Clock, type ClockTimers, PerformanceClock } from '../perform/clock.js'
+import { LiveRecorder } from '../perform/recorder.js'
 import { Scheduler } from '../perform/scheduler.js'
 import { Sequencer } from '../perform/sequencer.js'
 import { type PerformState, performParamsSchema } from '../protocol/control.js'
@@ -142,6 +143,7 @@ import {
   applyArpPatch,
   arpSettingsPatchSchema,
 } from './perform/arp.js'
+import type { Bank } from './perform/bank.js'
 import type { ClockState } from './perform/clock-schema.js'
 import { assertStepLocks, type StepLock } from './perform/pattern.js'
 import {
@@ -182,7 +184,7 @@ import {
   slicePoints,
   sliceSame,
 } from './slices.js'
-import { EngineStore } from './store.js'
+import { EngineStore, type PatternSetEntry } from './store.js'
 import { engineSynthDefs, type SynthDefFailure } from './synthdefs.js'
 import { isTrackSource, trackSource } from './track-source.js'
 import {
@@ -586,6 +588,13 @@ function gridMoved(last: ClockState, state: ClockState, nowMs: number): boolean 
  * owner's Panic. The arp and the sequencer share one grid: whichever starts
  * from silence puts beat 0 there, and the other joins it.
  *
+ * Step entry, live record and Keep (#130): `recorder` (perform/recorder.ts) is
+ * handed every live key (`noteOn`, `padOn`) in `#liveKeyOn`, once its notes
+ * are the pipeline's last (after transpose, scale lock and chord) and before
+ * the arp: it keeps the last eight bars in a rolling buffer, writes a held
+ * step, and, with `recordArmed` while the transport plays, records onto the
+ * live pattern. Phrases, a track's steps and the arp's never reach it.
+ *
  * Voices end only by `/n_end` (Panic/CmdPeriod included). Releases go out the
  * moment they happen, however soon after the spawn: a note-off in the same
  * tick as its note-on (a tap, a 1 ms `playNotes` note) reaches scsynth before
@@ -646,6 +655,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   readonly #arp: Arpeggiator
   /** The sequencer (#127): the transport and the pattern's seven tracks, each stepping its own engine. */
   readonly #sequencer: Sequencer
+  /** Step entry, live record and Keep (#130): fed every live key at the chord stage's end. */
+  readonly #recorder: LiveRecorder
 
   readonly #store: EngineStore
   readonly #router: VoiceRouter
@@ -836,6 +847,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       ...opts.sequencer,
       // And while the arp is on the grid, the pattern joins it.
       mayAnchor: () => !this.#arp.holding,
+      // Every change of the bank (a write, the recorder's, Keep, step entry, a loaded set, the chain) lands in the store (#131).
+      onBankChange: (bank) => this.#syncSequencer(bank),
       player: {
         stepOn: (engine, notes, atMs, locks) =>
           this.#stepOn(engine, notes, trackSource(engine), atMs, locks),
@@ -845,6 +858,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         },
       },
     })
+    this.#recorder = new LiveRecorder({ clock: this.#clock, sequencer: this.#sequencer })
+    this.#restoreSequencer()
     // A clock whose settings are ours to keep (the rack's own, or the app
     // host's): every tempo or source change — set, tapped — lands in the store.
     const clock = this.#clock
@@ -1516,6 +1531,25 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   }
 
   /**
+   * Step entry, live record and Keep (#130): the rolling buffer of the last
+   * eight bars of live notes, `keep()`, `recordArmed` and the held step. It is
+   * fed by `noteOn` and `padOn` only, after transpose, scale lock and chord
+   * and before the arp: never a phrase, a track's step or an arp step.
+   */
+  get recorder(): LiveRecorder {
+    return this.#recorder
+  }
+
+  /** Whether live record is armed (not stored; it records while the transport plays). */
+  get recordArmed(): boolean {
+    return this.#recorder.recordArmed
+  }
+
+  set recordArmed(armed: boolean) {
+    this.#recorder.recordArmed = armed
+  }
+
+  /**
    * Stop the transport. Its tracks' voices are released, unless `release` is
    * false (a Panic about to free every node): as `stopArp`, and called with it
    * before any CmdPeriod the owner sends.
@@ -1643,6 +1677,63 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     } finally {
       this.#restoring = false
     }
+  }
+
+  /**
+   * The sequencer's bank (#131) from the store, into the sequencer — the part of
+   * `#restore` that needs the sequencer, which is built after it. Nothing is
+   * written back (`#restoring`), and the live slot stays on pattern 1.
+   */
+  #restoreSequencer(): void {
+    this.#restoring = true
+    try {
+      this.#sequencer.setBank(this.#store.sequencer())
+    } catch (err) {
+      console.error(`[usyn] could not restore the sequencer's bank: ${errorText(err)}`)
+    } finally {
+      this.#restoring = false
+    }
+  }
+
+  #syncSequencer(bank: Bank): void {
+    if (this.#restoring) return
+    try {
+      this.#store.setSequencer(bank)
+    } catch (err) {
+      console.error(`[usyn] could not store the sequencer's bank: ${errorText(err)}`)
+    }
+  }
+
+  /**
+   * The named pattern sets (#131): the whole bank saved under a name, as user
+   * presets are. Each first takes in what other processes sharing the store's
+   * dir saved or deleted (as the `presets` op does). A set is the bank's copy at
+   * the time: pattern steps and locks and the chain, nothing else.
+   */
+  async patternSets(): Promise<PatternSetEntry[]> {
+    await this.#store.reloadPresets()
+    return this.#store.patternSets()
+  }
+
+  /** Save the live bank as set `name` (any case overwrites; the user presets' name rules). */
+  async savePatternSet(name: string): Promise<PatternSetEntry> {
+    await this.#store.reloadPresets()
+    return this.#store.savePatternSet(name, this.#sequencer.bank)
+  }
+
+  /**
+   * Replace the live bank with set `name`: checked whole by the sequencer
+   * (`setBank`), which syncs it to the store. The live slot, a queued pattern
+   * and the transport stay as they are.
+   */
+  async loadPatternSet(name: string): Promise<void> {
+    await this.#store.reloadPresets()
+    this.#sequencer.setBank(this.#store.patternSet(name))
+  }
+
+  async deletePatternSet(name: string): Promise<void> {
+    await this.#store.reloadPresets()
+    this.#store.deletePatternSet(name)
   }
 
   /** An assignment from a stored block: the store's load vouched for it, so a refusal is logged, never thrown. */
@@ -2322,6 +2413,15 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       : shaped
   }
 
+  /** The recorder's tap: a failure is reported on stderr and never reaches the key (#130). */
+  #tapRecorder(tap: () => void): void {
+    try {
+      tap()
+    } catch (err) {
+      console.error(`[usyn] step entry or record failed: ${errorText(err)}`)
+    }
+  }
+
   /** Live key `key` of `source` sounds `notes` (the pipeline's), or joins the arp's set. */
   #liveKeyOn(
     engine: EngineId,
@@ -2331,6 +2431,18 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     velocity: number,
   ): number | null {
     if (!this.#readyPort() || this.#unavailableReason(engine)) return null
+    // The tap (#130): what the arp or the voice mode is handed, heard now or not.
+    this.#tapRecorder(() =>
+      this.#recorder.keyDown(
+        engine,
+        source,
+        key,
+        notes,
+        velocity,
+        !this.#store.performance(engine).arp.on &&
+          !notes.every((sounding) => this.#outsideKit(engine, sounding)),
+      ),
+    )
     if (!this.#store.performance(engine).arp.on) {
       // No slice, no voice (#132): nothing is stolen for it.
       if (notes.every((sounding) => this.#outsideKit(engine, sounding))) return null
@@ -2468,12 +2580,14 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
    * switch), and take its key out of the arp's set — pedal or not (47.4).
    */
   noteOff(note: number, source: string): void {
+    this.#tapRecorder(() => this.#recorder.keyUp(source, note))
     this.#arp.keyUp(source, note)
     this.#apply(this.#router.noteOff(source, note))
   }
 
   /** Release every note `source` holds, pedal or not (stuck-note safety), and lift its pedal. */
   releaseSource(source: string): void {
+    this.#tapRecorder(() => this.#recorder.releaseSource(source))
     this.#arp.releaseSource(source)
     const pedalDown = this.#router.sustained
     this.#apply(this.#router.releaseSource(source))
@@ -2487,6 +2601,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
   allNotesOff(): void {
     // The latched set too, and the arp stops (47.4); so does the transport (#127).
     this.#arp.clear()
+    this.#tapRecorder(() => this.#recorder.releaseAll())
     // Its tracks' voices are released with the rest, just below.
     this.#sequencer.stop({ release: false })
     const pedalDown = this.#router.sustained
@@ -2827,6 +2942,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
 
   /** A CmdPeriod began: the voices scheduled so far are the ones its `/clearSched` drops (#54 review). */
   #onCmdPeriod = (): void => {
+    this.#tapRecorder(() => this.#recorder.releaseAll())
     // CmdPeriod frees our insert, return and modulation nodes; the rebuilt tree gets them again (#onMaster).
     for (const nodes of this.#treeNodes) nodes.treeGone()
     // Live voice sends wait for the rebuilt tree (#heldBack); a second CmdPeriod keeps the queue.
