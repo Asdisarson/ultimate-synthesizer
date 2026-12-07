@@ -772,6 +772,78 @@ describe('the performance block is store-backed (#57, 50.3, 50.6)', () => {
   })
 })
 
+describe('the arp pattern is part of the stored block (#135, 74.11)', () => {
+  const ROW = [
+    { kind: 'play', accent: true },
+    { kind: 'rest', accent: false },
+    { kind: 'tie', accent: false },
+  ] as const
+
+  it('a row survives a restart and a user preset; a patch without one leaves it', async () => {
+    const first = await openStore()
+    const rack = makeRack({ store: first })
+    rack.setArpSettings({ on: true, pattern: ROW })
+    rack.setArpSettings({ gate: 0.3 })
+    await rack.execute({ op: 'presets', action: 'save', name: 'Stutter Row' })
+    rack.setArpSettings({ pattern: [] })
+    expect(first.status('subtractive').dirty).toBe(true)
+    rack.dispose()
+    await first.dispose()
+    const disk = JSON.parse(await readFile(join(dir, PRESETS_FILE), 'utf8'))
+    expect(disk.user.subtractive[0].performance.arp.pattern).toEqual(ROW)
+    const state = JSON.parse(await readFile(join(dir, STATE_FILE), 'utf8'))
+    expect(state.engines.subtractive.performance.arp).not.toHaveProperty('pattern')
+
+    const second = await openStore()
+    const again = makeRack({ store: second })
+    expect('pattern' in again.arpSettings()).toBe(false)
+    await again.execute({ op: 'presets', action: 'load', name: 'Stutter Row' })
+    expect(again.arpSettings()).toEqual({
+      ...DEFAULT_PERFORMANCE.arp,
+      on: true,
+      gate: 0.3,
+      pattern: ROW,
+    })
+    expect(second.status('subtractive').dirty).toBe(false)
+  })
+
+  it('a row edit sends a state event with the preset dirty; Init clears the row', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    await rack.execute({ op: 'presets', action: 'load', name: 'Acid Bass' })
+    const next = new Promise<RackState>((resolve) => rack.once('state', resolve))
+    rack.setArpSettings({ pattern: ROW })
+    expect((await next).presets.subtractive.dirty).toBe(true)
+    await rack.execute({ op: 'presets', action: 'init' })
+    expect(rack.arpSettings()).toEqual(DEFAULT_PERFORMANCE.arp)
+  })
+
+  it('a factory preset has no row, and loading one over a row removes it', async () => {
+    const store = await openStore()
+    const rack = makeRack({ store })
+    rack.setArpSettings({ pattern: ROW })
+    await rack.execute({ op: 'presets', action: 'load', name: 'Acid Bass' })
+    expect('pattern' in rack.arpSettings()).toBe(false)
+    expect(store.status('subtractive').dirty).toBe(false)
+  })
+
+  it('an old state file whose arp has no row starts the rack with none, and opening it writes nothing', async () => {
+    const state = JSON.stringify({
+      version: 1,
+      activeEngine: 'subtractive',
+      engines: { subtractive: { params: {}, preset: null, performance: STORED } },
+    })
+    await writeFile(join(dir, STATE_FILE), state, 'utf8')
+    const store = await openStore()
+    const rack = makeRack({ store })
+    expect(rack.arpSettings()).toEqual(STORED.arp)
+    expect('pattern' in rack.arpSettings()).toBe(false)
+    rack.dispose()
+    await store.dispose()
+    expect(await readFile(join(dir, STATE_FILE), 'utf8')).toBe(state)
+  })
+})
+
 describe('no stuck note when a preset load or an engine switch flips the arp (#57)', () => {
   it('a key held through a load that turns the arp on is released at its key-up', async () => {
     const store = await openStore()

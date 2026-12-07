@@ -7,8 +7,13 @@
  */
 import type { RackVoice } from '@usyn/sc-core'
 import {
+  ARP_PATTERN_MAX,
+  ARP_PLAY_CELL,
   ARP_SOURCE,
+  type ArpCell,
+  type ArpCellKind,
   type ArpMode,
+  type ArpPattern,
   type ArpSettings,
   BPM_MAX,
   BPM_MIN,
@@ -214,6 +219,77 @@ export function userScaleDegrees(scale: Scale): number[] {
 export function toggleUserDegree(scale: Scale, degree: number): Scale {
   const mask = scaleMask(scale) ^ (1 << degree)
   return mask === 0 ? scale : { root: scale.root, mask: mask & CHROMATIC_MASK }
+}
+
+// ---------- The arp pattern editor (#135) ----------
+
+/** What the editor shows of an engine's arp pattern. */
+export interface ArpRowView {
+  /**
+   * Sixteen slots: the row's cells, then what lengthening the row would bring
+   * back (the cells a shortening cut, while the row is still the one that was
+   * shortened; plays otherwise).
+   */
+  readonly slots: readonly ArpCell[]
+  /** How many of the slots are the row. With no row, all sixteen (every step plays). */
+  readonly length: number
+  /** Whether the engine has a row at all. */
+  readonly stored: boolean
+}
+
+/** A click on a cell: play → rest → tie → play. */
+const NEXT_ARP_CELL_KIND: Record<ArpCellKind, ArpCellKind> = {
+  play: 'rest',
+  rest: 'tie',
+  tie: 'play',
+}
+
+export function nextArpCellKind(kind: ArpCellKind): ArpCellKind {
+  return NEXT_ARP_CELL_KIND[kind]
+}
+
+const sameCell = (a: ArpCell | undefined, b: ArpCell) =>
+  a !== undefined && a.kind === b.kind && a.accent === b.accent
+
+/**
+ * The view of `pattern` (main's). `remembered` is the sixteen slots this
+ * window last showed for the engine: its cells past the row's end are used
+ * only while the row is still what they followed, so a row changed elsewhere
+ * (a preset load, the MCP, another window) starts from plays again.
+ */
+export function arpRowView(
+  pattern: ArpPattern | undefined,
+  remembered: ArpPattern | undefined,
+): ArpRowView {
+  const row = pattern ?? []
+  const stored = row.length > 0
+  const follows =
+    stored && remembered !== undefined && row.every((c, i) => sameCell(remembered[i], c))
+  const slots = Array.from(
+    { length: ARP_PATTERN_MAX },
+    (_, index) => row[index] ?? (follows ? remembered?.[index] : undefined) ?? ARP_PLAY_CELL,
+  )
+  return { slots, length: stored ? row.length : ARP_PATTERN_MAX, stored }
+}
+
+/** The whole row to send after cell `index` became `cell` (the first edit of no row makes sixteen). */
+export function arpRowWithCell(view: ArpRowView, index: number, cell: ArpCell): ArpCell[] {
+  return view.slots.slice(0, view.length).map((old, at) => (at === index ? cell : old))
+}
+
+/** The whole row to send at `length` (1-16): a shorter one keeps its first cells, a longer one takes the slots after it. */
+export function arpRowResized(view: ArpRowView, length: number): ArpCell[] {
+  return view.slots.slice(0, Math.min(ARP_PATTERN_MAX, Math.max(1, Math.round(length))))
+}
+
+/** What to remember once `next` is sent from `view`: the new row, then the slots already after it. */
+export function arpRowRemembered(next: ArpPattern, view: ArpRowView): ArpCell[] {
+  return [...next, ...view.slots.slice(next.length)]
+}
+
+export function arpRowSummary(view: ArpRowView): string {
+  if (!view.stored) return 'Every step plays'
+  return view.length === 1 ? '1 cell' : `${view.length} cells`
 }
 
 // ---------- The arp's step dots ----------

@@ -2,10 +2,13 @@ import { isAbsolute } from 'node:path'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { type EngineResult, INSERT_SLOTS, type RackSnapshot } from '@usyn/sc-core'
 import {
+  ARP_ACCENT_LIFT,
+  ARP_CELL_KINDS,
   ARP_GATE_MAX,
   ARP_GATE_MIN,
   ARP_MODES,
   ARP_OCTAVES_MAX,
+  ARP_PATTERN_MAX,
   BPM_MAX,
   BPM_MIN,
   CHORD_SHAPES,
@@ -307,6 +310,27 @@ const performanceInput = z
           .describe('fraction of the step a note sounds'),
         swing: z.number().min(SWING_MIN).max(SWING_MAX).optional(),
         latch: z.boolean().optional().describe('keep running after the keys are released'),
+        pattern: z
+          .array(
+            z.strictObject({
+              kind: z
+                .enum(ARP_CELL_KINDS)
+                .describe(
+                  'play; rest (a silent step); tie (no new note: the one the step before started sounds on through this step)',
+                ),
+              accent: z
+                .boolean()
+                .optional()
+                .describe(
+                  `lift the velocity of what this step starts by ${ARP_ACCENT_LIFT} (to 127 at most); default false`,
+                ),
+            }),
+          )
+          .max(ARP_PATTERN_MAX)
+          .optional()
+          .describe(
+            `the arp pattern: the whole row, 1-${ARP_PATTERN_MAX} cells cycling under the arp's steps (step n plays cell n mod the row's length, from the first step after silence). Sending it replaces the row; [] clears it; with no row every step plays. A rest or a tie uses up the note it replaces. A tie with no note before it (the first step, after a rest) is a rest.`,
+          ),
       })
       .optional()
       .describe('the arpeggiator, field by field; it steps on the clock (synth_clock)'),
@@ -776,7 +800,7 @@ export function registerSynthTools(server: McpServer, manager: BackendManager): 
     {
       title: 'Performance settings',
       description:
-        "An engine's performance block (default: the active engine) and the global transpose: voice mode and glide, scale lock, chord mode and the arpeggiator. get: the block. set: change part of it — the fields of the preset's `performance` block, omit one to keep it — and/or the transpose (whole semitones, ±24, every engine). It is part of the preset (a change marks it dirty; synth_presets save keeps it). Live notes (the keyboard, MIDI, synth_note) pass transpose → scale lock → chord → arp → voice mode; synth_play_notes phrases play as written. Every field is checked first, so a bad one changes nothing. In app mode the window follows. Works with SC off; never boots it.",
+        "An engine's performance block (default: the active engine) and the global transpose: voice mode and glide, scale lock, chord mode and the arpeggiator with its arp pattern (a row of cells that play, rest or tie, each optionally accented). get: the block. set: change part of it — the fields of the preset's `performance` block, omit one to keep it — and/or the transpose (whole semitones, ±24, every engine). It is part of the preset (a change marks it dirty; synth_presets save keeps it). Live notes (the keyboard, MIDI, synth_note) pass transpose → scale lock → chord → arp → voice mode; synth_play_notes phrases play as written. Every field is checked first, so a bad one changes nothing. In app mode the window follows. Works with SC off; never boots it.",
       inputSchema: z.strictObject({
         action: z.enum(['get', 'set']),
         engine: engineId.optional(),

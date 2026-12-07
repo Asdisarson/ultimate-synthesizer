@@ -32,6 +32,11 @@ const FULL: PerformanceBlock = {
     gate: 0.8,
     swing: 0.62,
     latch: true,
+    pattern: [
+      { kind: 'play', accent: true },
+      { kind: 'tie', accent: false },
+      { kind: 'rest', accent: false },
+    ],
   },
 }
 
@@ -271,6 +276,126 @@ describe('presets carry the block (50.3, 50.6)', () => {
     expect(store.performance('subtractive')).toEqual(DEFAULT_PERFORMANCE)
     store.loadInit('subtractive')
     expect(store.performance('fm')).toEqual(FULL)
+  })
+})
+
+describe('the arp pattern on disk (#135, 74.11)', () => {
+  const ROW = FULL.arp.pattern ?? []
+  const { pattern: _row, ...ARP_NO_ROW } = FULL.arp
+  /** FULL as a file from before the arp pattern held it. */
+  const OLD_FULL = { ...FULL, arp: ARP_NO_ROW }
+
+  it('an old slot and an old user preset with no row load with no row, and are not rewritten', async () => {
+    await writeJson(STATE_FILE, {
+      version: 1,
+      activeEngine: 'subtractive',
+      engines: { subtractive: { params: {}, preset: 'Old Arp', performance: OLD_FULL } },
+    })
+    await writeJson(PRESETS_FILE, {
+      version: 1,
+      user: {
+        subtractive: [
+          { name: 'Old Arp', params: {}, performance: OLD_FULL, updatedAt: NOW.toISOString() },
+        ],
+      },
+    })
+    const before = {
+      state: await readFile(join(dir, STATE_FILE), 'utf8'),
+      presets: await readFile(join(dir, PRESETS_FILE), 'utf8'),
+    }
+    const store = await open()
+    expect(store.loadOutcome).toEqual({
+      state: { status: 'loaded' },
+      presets: { status: 'loaded' },
+    })
+    expect(store.performance('subtractive')).toEqual(OLD_FULL)
+    expect('pattern' in store.performance('subtractive').arp).toBe(false)
+    expect(store.presets('subtractive').user[0]?.performance).toEqual(OLD_FULL)
+    expect(store.status('subtractive')).toEqual({ name: 'Old Arp', factory: false, dirty: false })
+    await store.dispose()
+    expect(await readFile(join(dir, STATE_FILE), 'utf8')).toBe(before.state)
+    expect(await readFile(join(dir, PRESETS_FILE), 'utf8')).toBe(before.presets)
+  })
+
+  it('a row is written with its block and no field is written without one', async () => {
+    const store = await open()
+    store.setPerformance('subtractive', FULL)
+    store.setPerformance('fm', ARP_ON)
+    await store.flush()
+    const engines = (await readJson(STATE_FILE)).engines as Record<
+      string,
+      { performance: PerformanceBlock }
+    >
+    expect(engines.subtractive?.performance.arp.pattern).toEqual(ROW)
+    expect(engines.fm?.performance.arp).not.toHaveProperty('pattern')
+  })
+
+  it('a row alone is a block worth writing; cleared, the block is the default again and is left out', async () => {
+    const store = await open()
+    const rowOnly = { ...DEFAULT_PERFORMANCE, arp: { ...DEFAULT_PERFORMANCE.arp, pattern: ROW } }
+    store.setPerformance('fm', rowOnly)
+    await store.flush()
+    const withRow = (await readJson(STATE_FILE)).engines as Record<string, Record<string, unknown>>
+    expect(withRow.fm?.performance).toEqual(rowOnly)
+    store.setPerformance('fm', {
+      ...DEFAULT_PERFORMANCE,
+      arp: { ...DEFAULT_PERFORMANCE.arp, pattern: [] },
+    })
+    expect(store.performance('fm')).toEqual(DEFAULT_PERFORMANCE)
+    expect('pattern' in store.performance('fm').arp).toBe(false)
+    await store.flush()
+    const cleared = (await readJson(STATE_FILE)).engines as Record<string, Record<string, unknown>>
+    expect(cleared.fm).not.toHaveProperty('performance')
+  })
+
+  it('a row makes the preset dirty; a cell changed makes a saved one dirty; Init clears the row', async () => {
+    const store = await open()
+    store.loadPreset('subtractive', 'Warm Pad')
+    const rowOnly = { ...DEFAULT_PERFORMANCE, arp: { ...DEFAULT_PERFORMANCE.arp, pattern: ROW } }
+    store.setPerformance('subtractive', rowOnly)
+    expect(store.status('subtractive').dirty).toBe(true)
+    store.savePreset('subtractive', 'Warm Row')
+    expect(store.status('subtractive')).toEqual({ name: 'Warm Row', factory: false, dirty: false })
+    store.setPerformance('subtractive', {
+      ...rowOnly,
+      arp: { ...rowOnly.arp, pattern: [...ROW.slice(0, 2), { kind: 'rest', accent: true }] },
+    })
+    expect(store.status('subtractive').dirty).toBe(true)
+    store.loadPreset('subtractive', 'Warm Row')
+    expect(store.performance('subtractive').arp.pattern).toEqual(ROW)
+    store.loadInit('subtractive')
+    expect(store.performance('subtractive')).toEqual(DEFAULT_PERFORMANCE)
+    expect('pattern' in store.performance('subtractive').arp).toBe(false)
+  })
+
+  it('a damaged row in a file loads cell by cell and never sets the file aside', async () => {
+    await writeJson(STATE_FILE, {
+      version: 1,
+      engines: {
+        subtractive: {
+          params: {},
+          preset: null,
+          performance: {
+            ...FULL,
+            arp: { ...FULL.arp, pattern: [{ kind: 'glide' }, { kind: 'rest', accent: 3 }, null] },
+          },
+        },
+        fm: {
+          params: {},
+          preset: null,
+          performance: { ...FULL, arp: { ...FULL.arp, pattern: 'x.-X' } },
+        },
+      },
+    })
+    const store = await open()
+    expect(store.loadOutcome.state).toEqual({ status: 'loaded' })
+    expect((await readdir(dir)).filter((name) => name.includes('.corrupt-'))).toEqual([])
+    expect(store.performance('subtractive').arp.pattern).toEqual([
+      { kind: 'play', accent: false },
+      { kind: 'rest', accent: false },
+      { kind: 'play', accent: false },
+    ])
+    expect(store.performance('fm')).toEqual(OLD_FULL)
   })
 })
 

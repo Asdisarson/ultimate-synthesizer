@@ -461,10 +461,23 @@ async function synthWithScOff() {
   const perform = await call('synth_perform', {
     action: 'set',
     engine: 'fm',
-    performance: { arp: { on: true, division: '1/8t' }, voiceMode: 'mono' },
+    performance: {
+      // The arp pattern (#135) rides the arp's settings: a whole row, accent optional per cell.
+      arp: {
+        on: true,
+        division: '1/8t',
+        pattern: [{ kind: 'play', accent: true }, { kind: 'rest' }, { kind: 'tie' }],
+      },
+      voiceMode: 'mono',
+    },
     transpose: 2,
   })
   const performGet = await call('synth_perform', { action: 'get', engine: 'fm' })
+  const badRow = await call('synth_perform', {
+    action: 'set',
+    engine: 'fm',
+    performance: { arp: { pattern: [{ kind: 'slide' }] } },
+  })
   const badPerform = await call('synth_perform', {
     action: 'set',
     engine: 'fm',
@@ -473,10 +486,18 @@ async function synthWithScOff() {
   })
   const afterBad = await call('synth_perform', { action: 'get', engine: 'fm' })
   check(
-    'synth_perform sets part of fm’s block and the transpose; a bad set changes nothing',
+    'synth_perform sets part of fm’s block, its arp pattern as a whole row, and the transpose; a bad set changes nothing',
     perform.engine === 'fm' &&
       performGet.performance?.arp?.on === true &&
       performGet.performance?.arp?.division === '1/8t' &&
+      JSON.stringify(performGet.performance?.arp?.pattern) ===
+        JSON.stringify([
+          { kind: 'play', accent: true },
+          { kind: 'rest', accent: false },
+          { kind: 'tie', accent: false },
+        ]) &&
+      (typeof badRow.error === 'string' || /error/i.test(badRow.raw ?? '')) &&
+      afterBad.performance?.arp?.pattern?.length === 3 &&
       performGet.performance?.voiceMode === 'mono' &&
       performGet.transpose === 2 &&
       // Refused by the tool's own schema (the SDK's plain-text error) or by the rack.
@@ -487,7 +508,7 @@ async function synthWithScOff() {
   await call('synth_perform', {
     action: 'set',
     engine: 'fm',
-    performance: { arp: { on: false, division: '1/16' }, voiceMode: 'poly' },
+    performance: { arp: { on: false, division: '1/16', pattern: [] }, voiceMode: 'poly' },
     transpose: 0,
   })
   const clock = await call('synth_clock', { action: 'set', bpm: 96 })

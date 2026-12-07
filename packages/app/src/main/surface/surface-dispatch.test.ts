@@ -262,6 +262,25 @@ describe('surface dispatch: setVolume, stopAll, clock, arp, perform, mix, mod', 
     expect(host.setArp).not.toHaveBeenCalled()
   })
 
+  it('sc:setArp carries the arp pattern from a surface, and rejects a bad row (#135)', async () => {
+    const { dispatch, host } = setup()
+    const pattern = [
+      { kind: 'play', accent: true },
+      { kind: 'tie', accent: false },
+    ]
+    await dispatch('sc:setArp', [{ pattern }])
+    expect(host.setArp).toHaveBeenCalledWith({ pattern })
+    host.setArp.mockClear()
+    for (const bad of [
+      Array.from({ length: 17 }, () => ({ kind: 'rest', accent: false })),
+      [{ kind: 'eval', accent: false }],
+      [{ kind: 'play', accent: false, path: '/etc/passwd' }],
+    ]) {
+      await expect(dispatch('sc:setArp', [{ pattern: bad }])).rejects.toBeDefined()
+    }
+    expect(host.setArp).not.toHaveBeenCalled()
+  })
+
   it('sc:perform get goes to host.perform, set to host.setPerform without the action', async () => {
     const { dispatch, host } = setup()
     await dispatch('sc:perform', [{ action: 'get', engine: 'fm' }])

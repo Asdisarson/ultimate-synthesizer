@@ -17,6 +17,13 @@
  *     step wheel  the Scale panel's Stepped wheel switch is disabled under
  *                 chromatic; under a scale a real click turns it on in main's
  *                 block and a second off (#170)
+ *     arp pattern the Arp panel's row (#135): sixteen cells that all play and
+ *                 no row in main; real clicks on a cell move it play → rest →
+ *                 tie and on its mark accent it, each landing in main as the
+ *                 whole row; halving the length cuts cells and doubling brings
+ *                 them back; with a cell focused KeyA still plays and changes
+ *                 no cell; the panel stays inside the window; Reset leaves
+ *                 main with no row
  *     fit         with the strip, every engine panel fits 1280×800 and
  *                 1600×1000 without scrolling (51.6)
  *
@@ -34,6 +41,29 @@ const ARP_VALUE = `document.querySelector('${STRIP} .ps-split-value')`
 const PANEL = (section) => `document.querySelector('#ps-panel-${section}')`
 const OPEN_PANELS = `document.querySelectorAll('${STRIP} .ps-panel').length`
 const C4_STATE = `(document.querySelector('.keyboard-strip .key[data-midi="60"]')?.dataset.state ?? null)`
+
+const ARP_CELL = (index) => `document.querySelectorAll('#ps-panel-arp .ps-arp-cell')[${index}]`
+const ARP_ACCENT = (index) => `document.querySelectorAll('#ps-panel-arp .ps-arp-accent')[${index}]`
+const ARP_BUTTON = (label) =>
+  `[...document.querySelectorAll('#ps-panel-arp .ps-arp-pattern button')].find((el) => (el.getAttribute('aria-label') ?? el.textContent) === ${JSON.stringify(label)})`
+/** What the Arp panel's row shows: each cell's kind and accent, the slots past the row's end, the summary. */
+const ARP_ROW = `(() => {
+  const panel = document.querySelector('#ps-panel-arp')
+  if (!panel) return null
+  const slots = [...panel.querySelectorAll('.ps-arp-slot')]
+  const box = panel.getBoundingClientRect()
+  const row = panel.querySelector('.ps-arp-row')
+  return {
+    kinds: slots.map((slot) => slot.querySelector('.ps-arp-cell')?.dataset.kind).join(),
+    accents: slots.filter((slot) => slot.querySelector('.ps-arp-accent')?.getAttribute('aria-pressed') === 'true').length,
+    off: slots.filter((slot) => slot.dataset.off === 'true').length,
+    offDisabled: slots.filter((slot) => slot.dataset.off === 'true').every((slot) => [...slot.querySelectorAll('button')].every((b) => b.disabled)),
+    summary: panel.querySelector('.ps-arp-pattern .ps-row-value')?.textContent ?? null,
+    textFields: panel.querySelectorAll('input:not([type="range"]):not([type="checkbox"]), textarea, [contenteditable="true"]').length,
+    inside: box.top >= 0 && box.left >= 0 && box.right <= window.innerWidth && box.bottom <= window.innerHeight,
+    rowFits: row.scrollWidth <= row.clientWidth,
+  }
+})()`
 
 const performBlock = async (app) =>
   (await app.eval(`window.usyn.invoke('sc:perform', { action: 'get' })`))?.performance
@@ -214,6 +244,123 @@ export async function drivePerformOff(app) {
         .catch(() => {})
     }
     if ((await app.eval(OPEN_PANELS).catch(() => 0)) > 0) await app.key('Escape', 'press')
+  }
+
+  // The arp pattern (#135): the row in the Arp panel, driven by real clicks, read back from main.
+  try {
+    await click(app, ARP_VALUE)
+    const arpOpen = await waitFor(app, `${PANEL('arp')} !== null && ${ARP_CELL(15)} != null`)
+    const none = await app.eval(ARP_ROW)
+    const noneInMain = await performBlock(app)
+    check(
+      'the Arp panel shows the arp pattern as sixteen cells that all play, and main holds no row',
+      arpOpen &&
+        none?.kinds === Array(16).fill('play').join() &&
+        none.accents === 0 &&
+        none.off === 0 &&
+        none.summary === 'Every step plays' &&
+        none.textFields === 0 &&
+        noneInMain !== undefined &&
+        !('pattern' in noneInMain.arp),
+      JSON.stringify({ arpOpen, none, arp: noneInMain?.arp }),
+    )
+
+    const pattern = async () => (await performBlock(app))?.arp.pattern
+    await click(app, ARP_CELL(2))
+    const rested = await until(async () => (await pattern())?.[2]?.kind === 'rest')
+    const firstRow = await pattern()
+    await click(app, ARP_CELL(2))
+    const tied = await until(async () => (await pattern())?.[2]?.kind === 'tie')
+    await click(app, ARP_ACCENT(0))
+    const accented = await until(async () => (await pattern())?.[0]?.accent === true)
+    const shown = await waitFor(
+      app,
+      `${ARP_CELL(2)}?.dataset.kind === 'tie' && ${ARP_ACCENT(0)}?.getAttribute('aria-pressed') === 'true'`,
+    )
+    check(
+      'a click on a cell moves it play → rest → tie and one on its mark accents it: main has the whole row, the page shows it',
+      rested && firstRow?.length === 16 && tied && accented && shown,
+      JSON.stringify({ rested, cells: firstRow?.length, tied, accented, shown }),
+    )
+
+    // A cell button has focus now: the letters are still musical typing's (51.7).
+    const beforeKey = JSON.stringify(await pattern())
+    await app.key('KeyA', 'down')
+    const typedOnCell = await waitFor(app, `${C4_STATE} === 'held'`)
+    await app.key('KeyA', 'up')
+    const releasedOnCell = await waitFor(app, `${C4_STATE} === null`)
+    check(
+      'with an arp pattern cell focused, key KeyA still plays and changes no cell',
+      typedOnCell && releasedOnCell && JSON.stringify(await pattern()) === beforeKey,
+      JSON.stringify({ typedOnCell, releasedOnCell }),
+    )
+
+    // 16 → 8 → 4 → 2 cuts cell 3; doubling brings it back as it was.
+    for (const length of [8, 4, 2]) {
+      await click(app, ARP_BUTTON("Halve the arp pattern's length"))
+      await until(async () => (await pattern())?.length === length)
+    }
+    const short = await pattern()
+    const shortShown = await app.eval(ARP_ROW)
+    await click(app, ARP_BUTTON("Double the arp pattern's length"))
+    const back = await until(async () => (await pattern())?.length === 4)
+    const long = await pattern()
+    await click(app, ARP_BUTTON('Arp pattern length up'))
+    const five = await until(async () => (await pattern())?.length === 5)
+    check(
+      'halving the length cuts cells in main and dims their slots; doubling brings the cut cells back as they were',
+      short?.length === 2 &&
+        shortShown?.off === 14 &&
+        shortShown.offDisabled &&
+        shortShown.summary === '2 cells' &&
+        back &&
+        long?.[2]?.kind === 'tie' &&
+        long[0]?.accent === true &&
+        five,
+      JSON.stringify({ short, shortShown, long, five }),
+    )
+
+    for (const [width, height] of [
+      [1280, 800],
+      [1600, 1000],
+    ]) {
+      await app.size(width, height)
+      const placed = await app.eval(ARP_ROW)
+      check(
+        `the Arp panel with its arp pattern stays inside the window at ${width}×${height}`,
+        placed?.inside && placed.rowFits,
+        JSON.stringify(placed),
+      )
+    }
+    await app.size(1280, 800)
+
+    await click(app, ARP_BUTTON('Reset'))
+    const cleared = await until(async () => {
+      const arp = (await performBlock(app))?.arp
+      return arp !== undefined && !('pattern' in arp)
+    })
+    const clearedShown = await waitFor(
+      app,
+      `document.querySelector('#ps-panel-arp .ps-arp-pattern .ps-row-value')?.textContent === 'Every step plays'`,
+    )
+    check(
+      'Reset leaves main with no row: every step plays again',
+      cleared && clearedShown,
+      JSON.stringify({ cleared, clearedShown }),
+    )
+  } finally {
+    // Whatever failed above, no row and no panel are left (only if a row is still there).
+    if (engine && (await performBlock(app).catch(() => null))?.arp.pattern) {
+      await app
+        .eval(
+          `window.usyn.invoke('sc:perform', { action: 'set', engine: ${JSON.stringify(engine)}, performance: { arp: { pattern: [] } } })`,
+        )
+        .catch(() => {})
+    }
+    if ((await app.eval(OPEN_PANELS).catch(() => 0)) > 0) {
+      await app.key('Escape', 'press').catch(() => {})
+      await waitFor(app, `${OPEN_PANELS} === 0`).catch(() => {})
+    }
   }
 
   // The layout floor with the strip in it (51.6), at the minimum window and a big one.
