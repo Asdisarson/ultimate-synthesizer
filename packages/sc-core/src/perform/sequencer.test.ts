@@ -3,6 +3,8 @@ import {
   type Division,
   EMPTY_STEP,
   type EngineId,
+  emptyBank,
+  emptyChain,
   emptyPattern,
   type Pattern,
   type Step,
@@ -689,6 +691,576 @@ describe('Sequencer: on MIDI clock', () => {
     time.advanceTo(START + 2 * STEP + 100)
     expect(player.notes('subtractive')).toEqual([60, 62, 64, 60])
     near(player.times('subtractive').slice(-1), [START + 2 * STEP + 100])
+  })
+})
+
+describe('Sequencer: the bank and the queued switch (#129)', () => {
+  /** 120 BPM: a bar is 2000 ms. One note on step 0 of a sixteen-step 1/16 track, every bar. */
+  const bar = (note: number, bars = 1, patch: Partial<Track> = {}, at = 0): Pattern => ({
+    bars,
+    ...pattern({
+      subtractive: track([...Array(at).fill(EMPTY_STEP), step(note)], { length: 16, ...patch }),
+    }),
+  })
+  const BAR = 4 * BEAT
+
+  function banked(patterns: readonly Pattern[], opts: Parameters<typeof setup>[0] = {}) {
+    const made = setup(opts)
+    for (const [slot, p] of patterns.entries()) made.seq.setPatternAt(slot, p)
+    return made
+  }
+
+  it('is a bank of sixteen patterns, the first one live, nothing queued', () => {
+    const { seq } = setup()
+    expect(seq.bank.patterns).toHaveLength(16)
+    expect(seq.current).toBe(0)
+    expect(seq.queued).toBeNull()
+    expect(seq.pattern).toBe(seq.bank.patterns[0])
+  })
+
+  it('setPattern is the live slot’s, and a slot of the bank can be set on its own', () => {
+    const { seq } = setup()
+    const a = bar(60)
+    seq.setPattern(a)
+    expect(seq.bank.patterns[0]).toEqual(a)
+    const b = bar(62)
+    seq.setPatternAt(5, b)
+    expect(seq.patternAt(5)).toEqual(b)
+    expect(seq.pattern).toEqual(a)
+    expect(() => seq.setPatternAt(16, b)).toThrow(RangeError)
+    expect(() => seq.setPatternAt(-1, b)).toThrow(RangeError)
+  })
+
+  it('refuses a bank, a chain or a slot that breaks the model, keeping what it has', () => {
+    const { seq } = setup()
+    seq.setPattern(bar(60))
+    expect(() => seq.setBank({ ...emptyBank(), patterns: [] })).toThrow()
+    expect(() => seq.setChain({ links: [{ pattern: 16, repeats: 1 }], loop: true })).toThrow()
+    expect(() => seq.setPatternAt(1, { ...bar(60), bars: 0 })).toThrow()
+    expect(seq.pattern).toEqual(bar(60))
+    expect(seq.chain).toEqual(emptyChain())
+  })
+
+  it('chooses a pattern at once while stopped', () => {
+    const { seq, player, time } = banked([bar(60), bar(72)])
+    seq.queue(1)
+    expect(seq.current).toBe(1)
+    expect(seq.queued).toBeNull()
+    seq.play()
+    time.advanceTo(T0 + 10)
+    expect(player.notes('subtractive')).toEqual([72])
+  })
+
+  it('refuses a pattern that is not in the bank', () => {
+    const { seq } = banked([bar(60)])
+    expect(() => seq.queue(16)).toThrow(RangeError)
+    expect(() => seq.queue(1.5)).toThrow(RangeError)
+    expect(seq.queued).toBeNull()
+  })
+
+  it('queues a pattern chosen while playing for the end of the current pattern’s bars', () => {
+    const { seq, player, time } = banked([bar(60, 2), bar(72)])
+    seq.play()
+    time.advanceTo(T0 + 500)
+    seq.queue(1)
+    expect(seq.queued).toBe(1)
+    expect(seq.current).toBe(0)
+    time.advanceTo(T0 + 2 * BAR + 10)
+    // Two bars of the first pattern's own loop, then the new one on the switch beat.
+    expect(player.notes('subtractive')).toEqual([60, 60, 72])
+    near(player.times('subtractive'), [T0, T0 + BAR, T0 + 2 * BAR])
+    expect(seq.current).toBe(1)
+    expect(seq.queued).toBeNull()
+  })
+
+  it('lands on the bar of the pattern it left, not the grid’s next bar', () => {
+    const { seq, player, time } = banked([bar(60, 3), bar(72)])
+    seq.play()
+    time.advanceTo(T0 + 5 * BAR + 10)
+    seq.queue(1)
+    // At the first pattern's three-bar mark, then the next pattern's loop.
+    time.advanceTo(T0 + 7 * BAR + 10)
+    expect(player.ons('subtractive').map((c) => [c.notes[0]?.note, c.at - T0])).toEqual([
+      [60, 0],
+      [60, BAR],
+      [60, 2 * BAR],
+      [60, 3 * BAR],
+      [60, 4 * BAR],
+      [60, 5 * BAR],
+      [72, 6 * BAR],
+      [72, 7 * BAR],
+    ])
+  })
+
+  it('starts every track of the new pattern at its first step on the switch beat', () => {
+    const old = pattern({ subtractive: track([step(60), step(61), step(62)], { length: 3 }) })
+    const next = pattern({
+      subtractive: track([step(70), step(71), step(72)], { length: 3 }),
+      fm: track([step(80), step(81)]),
+    })
+    const { seq, player, time } = banked([
+      { ...old, bars: 1 },
+      { ...next, bars: 1 },
+    ])
+    seq.play()
+    time.advanceTo(T0 + 100)
+    seq.queue(1)
+    time.advanceTo(T0 + BAR + 3 * STEP + 10)
+    // 2000 ms is not a multiple of the old loop's 375 ms: the old track is cut mid-loop.
+    const sub = player.ons('subtractive').map((c) => [c.notes[0]?.note, c.at - T0])
+    expect(sub).toEqual([
+      [60, 0],
+      [61, STEP],
+      [62, 2 * STEP],
+      [60, 3 * STEP],
+      [61, 4 * STEP],
+      [62, 5 * STEP],
+      [60, 6 * STEP],
+      [61, 7 * STEP],
+      [62, 8 * STEP],
+      [60, 9 * STEP],
+      [61, 10 * STEP],
+      [62, 11 * STEP],
+      [60, 12 * STEP],
+      [61, 13 * STEP],
+      [62, 14 * STEP],
+      [60, 15 * STEP],
+      [70, 16 * STEP],
+      [71, 17 * STEP],
+      [72, 18 * STEP],
+      [70, 19 * STEP],
+    ])
+    // A track the old pattern had none on starts with the new pattern too.
+    expect(player.ons('fm').map((c) => [c.notes[0]?.note, c.at - T0])).toEqual([
+      [80, 16 * STEP],
+      [81, 17 * STEP],
+      [80, 18 * STEP],
+      [81, 19 * STEP],
+    ])
+  })
+
+  it('does not play the old pattern’s steps from the switch beat on', () => {
+    // Step 20 of 24 (a track longer than the bar) would sound at 2500 ms in the free loop.
+    const long = (note: number) =>
+      pattern({
+        subtractive: track([step(note), ...Array(19).fill(EMPTY_STEP), step(note + 1)], {
+          length: 24,
+        }),
+      })
+    const free = banked([{ ...long(60), bars: 1 }, { ...bar(72) }])
+    free.seq.play()
+    free.time.advanceTo(T0 + BAR + 5 * STEP + 10)
+    expect(free.player.notes('subtractive')).toEqual([60, 61])
+
+    const { seq, player, time } = banked([{ ...long(60), bars: 1 }, { ...bar(72) }])
+    seq.play()
+    time.advanceTo(T0 + 100)
+    seq.queue(1)
+    time.advanceTo(T0 + BAR + 5 * STEP + 10)
+    expect(player.notes('subtractive')).toEqual([60, 72])
+  })
+
+  it('never lets the old pattern’s tail play on: an early nudged first step of the new one starts on the switch beat', () => {
+    const early = pattern({ subtractive: track([step(72, { nudge: -0.5 })], { length: 16 }) })
+    const { seq, player, time } = banked([bar(60), { ...early, bars: 1 }])
+    seq.play()
+    time.advanceTo(T0 + 100)
+    seq.queue(1)
+    time.advanceTo(T0 + BAR + 10)
+    near(player.times('subtractive'), [T0, T0 + BAR])
+    expect(player.notes('subtractive')).toEqual([60, 72])
+  })
+
+  it('still sounds an old step whose nudge carries it past the switch beat', () => {
+    // 1/2 dotted: a step is 1500 ms. Step 1 sits at 1500 ms; nudged half a step late it sounds at 2250.
+    const slow = (note: number, nudge = 0): Pattern => ({
+      bars: 1,
+      ...pattern({
+        subtractive: track([step(note), step(note + 1, { nudge })], {
+          length: 2,
+          division: '1/2d',
+        }),
+      }),
+    })
+    const { seq, player, time } = banked([slow(60, 0.5), bar(72)])
+    seq.play()
+    time.advanceTo(T0 + 100)
+    seq.queue(1)
+    time.advanceTo(T0 + BAR + 600)
+    const ons = player.ons('subtractive').map((c) => [c.notes[0]?.note, c.at - T0])
+    // The new pattern's first step goes out first: it is due first. Both sound where they should.
+    expect(ons).toEqual([
+      [60, 0],
+      [72, BAR],
+      [61, 2250],
+    ])
+    // Sent in time order, each inside its own lookahead.
+    for (const call of player.calls.filter((c) => c.op !== 'release')) {
+      expect(call.at - call.sentAt).toBeLessThanOrEqual(LOOKAHEAD_MS)
+    }
+  })
+
+  it('lets the notes the old pattern started play out their own gate: nothing is cut', () => {
+    // A note held for 20 steps (2500 ms) from step 0; the switch at 2000 ms comes before its end.
+    const held = pattern({
+      subtractive: track([{ ...EMPTY_STEP, notes: [n(60, 100, 20)] }], { length: 16 }),
+    })
+    const { seq, player, time } = banked([{ ...held, bars: 1 }, bar(72)])
+    seq.play()
+    time.advanceTo(T0 + 100)
+    seq.queue(1)
+    time.advanceTo(T0 + BAR + 5 * STEP)
+    expect(player.calls.some((c) => c.op === 'release')).toBe(false)
+    const firstKey = player.ons('subtractive')[0]?.notes[0]?.key
+    const off = player.offs('subtractive').find((c) => c.keys.includes(firstKey as number))
+    expect(off).toBeDefined()
+    expect((off?.at ?? 0) - T0).toBeCloseTo(20 * STEP, 6)
+    // The new pattern's note sounded at the switch beat, before the old one ended.
+    expect(player.times('subtractive')[1]).toBeCloseTo(T0 + BAR, 6)
+  })
+
+  it('replaces a queued pattern with a later choice', () => {
+    const { seq, player, time } = banked([bar(60), bar(72), bar(84)])
+    seq.play()
+    time.advanceTo(T0 + 100)
+    seq.queue(1)
+    seq.queue(2)
+    expect(seq.queued).toBe(2)
+    time.advanceTo(T0 + BAR + 10)
+    expect(player.notes('subtractive')).toEqual([60, 84])
+    expect(seq.current).toBe(2)
+  })
+
+  it('cancels a queued pattern before it lands', () => {
+    const { seq, player, time } = banked([bar(60), bar(72)])
+    seq.play()
+    time.advanceTo(T0 + 100)
+    seq.queue(1)
+    seq.cancelQueue()
+    expect(seq.queued).toBeNull()
+    time.advanceTo(T0 + 2 * BAR + 10)
+    expect(player.notes('subtractive')).toEqual([60, 60, 60])
+    expect(seq.current).toBe(0)
+  })
+
+  it('a choice made after the bar has landed waits for the bar after', () => {
+    const { seq, player, time } = banked([bar(60), bar(72)])
+    seq.play()
+    time.advanceTo(T0 + BAR + 20)
+    seq.queue(1)
+    time.advanceTo(T0 + 2 * BAR + 10)
+    expect(player.notes('subtractive')).toEqual([60, 60, 72])
+  })
+
+  it('choosing the pattern that plays starts it over at its bar’s end', () => {
+    const odd = pattern({ subtractive: track([step(60), step(61), step(62)], { length: 3 }) })
+    const { seq, player, time } = banked([{ ...odd, bars: 1 }])
+    seq.play()
+    time.advanceTo(T0 + 100)
+    seq.queue(0)
+    time.advanceTo(T0 + BAR + 10)
+    // The 375 ms loop would be at its step 0 at 2250: the switch restarts it at 2000.
+    expect(player.ons('subtractive').at(-1)?.at).toBeCloseTo(T0 + BAR, 6)
+  })
+
+  it('stopping cancels a queued pattern', () => {
+    const { seq, time } = banked([bar(60), bar(72)])
+    seq.play()
+    time.advanceTo(T0 + 100)
+    seq.queue(1)
+    seq.stop()
+    expect(seq.queued).toBeNull()
+    expect(seq.current).toBe(0)
+    seq.play()
+    time.advanceTo(T0 + 3000)
+    expect(seq.current).toBe(0)
+  })
+
+  it('keeps every step and release inside the lookahead across a switch', () => {
+    const { seq, player, time } = banked([bar(60, 1, {}, 3), bar(72, 1, {}, 5)])
+    seq.play()
+    time.advanceTo(T0 + 100)
+    seq.queue(1)
+    time.advanceTo(T0 + 3 * BAR)
+    const timed = player.calls.filter((c) => c.op !== 'release')
+    expect(timed.length).toBeGreaterThan(4)
+    for (const call of timed) expect(call.at - call.sentAt).toBeLessThanOrEqual(LOOKAHEAD_MS)
+  })
+
+  it('moves the switch with the tempo: the bar is counted in beats', () => {
+    const { seq, player, clock, time } = banked([bar(60), bar(72)])
+    seq.play()
+    time.advanceTo(T0 + 100)
+    seq.queue(1)
+    time.advanceTo(T0 + 500)
+    clock.set({ bpm: 60 })
+    time.advanceTo(T0 + 3 * BAR)
+    // Beat 1 was at T0 + 500; the other three beats of the bar run at 1000 ms each.
+    const switchAt = T0 + 500 + 3 * 1000
+    expect(player.ons('subtractive').at(-1)?.at).toBeCloseTo(switchAt, 6)
+    expect(player.notes('subtractive')).toEqual([60, 72])
+  })
+
+  it('a live pattern made shorter mid-run switches at its next bar line, never one long past', () => {
+    const { seq, player, time } = banked([bar(60, 4), bar(72)])
+    seq.play()
+    time.advanceTo(T0 + 2.5 * BAR)
+    seq.setPattern(bar(60, 1))
+    seq.queue(1)
+    time.advanceTo(T0 + 4 * BAR - 100)
+    const ons = player.ons('subtractive')
+    const first72 = ons.find((on) => on.notes[0]?.note === 72)
+    expect((first72?.at ?? 0) - T0).toBeCloseTo(3 * BAR, 6)
+  })
+
+  describe('the chain', () => {
+    const links = (...pairs: [number, number][]) =>
+      pairs.map(([pattern, repeats]) => ({ pattern, repeats }))
+
+    it('plays the patterns in order, each its repeat count of bars, and loops', () => {
+      const { seq, player, time } = banked([bar(60), bar(72), bar(84)])
+      seq.setChain({ links: links([0, 2], [2, 1], [1, 3]), loop: true })
+      seq.play()
+      time.advanceTo(T0 + 13 * BAR + 10)
+      // 2 + 1 + 3 bars = six, then again.
+      const heard = player.ons('subtractive').map((c) => [c.notes[0]?.note, (c.at - T0) / BAR])
+      expect(heard).toEqual([
+        [60, 0],
+        [60, 1],
+        [84, 2],
+        [72, 3],
+        [72, 4],
+        [72, 5],
+        [60, 6],
+        [60, 7],
+        [84, 8],
+        [72, 9],
+        [72, 10],
+        [72, 11],
+        [60, 12],
+        [60, 13],
+      ])
+      expect(seq.playing).toBe(true)
+    })
+
+    it('counts each pattern in its own bars', () => {
+      const { seq, player, time } = banked([bar(60, 2), bar(72, 1)])
+      seq.setChain({ links: links([0, 1], [1, 2]), loop: true })
+      seq.play()
+      time.advanceTo(T0 + 5 * BAR + 10)
+      expect(player.ons('subtractive').map((c) => [c.notes[0]?.note, (c.at - T0) / BAR])).toEqual([
+        [60, 0],
+        [60, 1],
+        [72, 2],
+        [72, 3],
+        [60, 4],
+        [60, 5],
+      ])
+    })
+
+    it('stops at its end when it does not loop, with the transport stopped', () => {
+      const { seq, player, time } = banked([bar(60), bar(72)])
+      seq.setChain({ links: links([0, 1], [1, 2]), loop: false })
+      seq.play()
+      time.advanceTo(T0 + 3 * BAR - 100)
+      expect(seq.playing).toBe(true)
+      time.advanceTo(T0 + 10 * BAR)
+      expect(seq.playing).toBe(false)
+      expect(player.ons('subtractive').map((c) => [c.notes[0]?.note, (c.at - T0) / BAR])).toEqual([
+        [60, 0],
+        [72, 1],
+        [72, 2],
+      ])
+      expect(seq.chainPosition).toBeNull()
+    })
+
+    it('leaves the last notes to end on their own gate when it stops', () => {
+      const held = pattern({
+        subtractive: track([{ ...EMPTY_STEP, notes: [n(60, 100, 20)] }], { length: 16 }),
+      })
+      const { seq, player, time } = banked([{ ...held, bars: 1 }])
+      seq.setChain({ links: links([0, 1]), loop: false })
+      seq.play()
+      time.advanceTo(T0 + 3 * BAR)
+      expect(seq.playing).toBe(false)
+      expect(player.calls.some((c) => c.op === 'release')).toBe(false)
+      expect(player.offs('subtractive')).toHaveLength(1)
+      expect((player.offs('subtractive')[0]?.at ?? 0) - T0).toBeCloseTo(20 * STEP, 6)
+    })
+
+    it('releases the last notes if the clock stops after the chain ended', () => {
+      const held = pattern({
+        subtractive: track([{ ...EMPTY_STEP, notes: [n(60, 100, 20)] }], { length: 16 }),
+      })
+      const { seq, player, clock, time } = banked([{ ...held, bars: 1 }])
+      seq.setChain({ links: links([0, 1]), loop: false })
+      seq.play()
+      time.advanceTo(T0 + BAR + 10)
+      expect(seq.playing).toBe(false)
+      expect(player.offs('subtractive')).toHaveLength(0)
+      clock.set({ source: 'midi' })
+      expect(player.calls.some((c) => c.op === 'release')).toBe(true)
+    })
+
+    it('plays the chain from its first link again after it ended, or after a stop', () => {
+      const { seq, player, time } = banked([bar(60), bar(72)])
+      seq.setChain({ links: links([0, 1], [1, 1]), loop: true })
+      seq.play()
+      time.advanceTo(T0 + 1.5 * BAR)
+      expect(seq.chainPosition).toEqual({ link: 1, repeat: 1 })
+      seq.stop()
+      expect(seq.chainPosition).toBeNull()
+      const mark = player.ons('subtractive').length
+      time.advanceTo(T0 + 3 * BAR)
+      seq.play()
+      time.advanceTo(T0 + 3 * BAR + SEQUENCER_START_LEAD_MS + BAR + 10)
+      expect(
+        player
+          .ons('subtractive')
+          .slice(mark)
+          .map((c) => c.notes[0]?.note),
+      ).toEqual([60, 72])
+    })
+
+    it('starts every track over at each play of a link, a repeat included', () => {
+      const odd = pattern({ subtractive: track([step(60), step(61), step(62)], { length: 3 }) })
+      const { seq, player, time } = banked([{ ...odd, bars: 1 }])
+      seq.setChain({ links: links([0, 2]), loop: true })
+      seq.play()
+      time.advanceTo(T0 + 2 * BAR + 10)
+      const starts = player
+        .ons('subtractive')
+        .filter((c) => c.notes[0]?.note === 60)
+        .map((c) => c.at - T0)
+      // Without the chain the loop would be at step 0 at 2250 ms: the repeat starts it at 2000.
+      expect(starts).toContain(BAR)
+      expect(starts).toContain(2 * BAR)
+      expect(starts).not.toContain(2250)
+    })
+
+    it('a lone pattern with no chain loops its tracks freely, bars or not', () => {
+      const odd = pattern({ subtractive: track([step(60), step(61), step(62)], { length: 3 }) })
+      const { seq, player, time } = banked([{ ...odd, bars: 1 }])
+      seq.play()
+      time.advanceTo(T0 + BAR + 600)
+      const starts = player
+        .ons('subtractive')
+        .filter((c) => c.notes[0]?.note === 60)
+        .map((c) => c.at - T0)
+      expect(starts).toContain(2250)
+      expect(starts).not.toContain(BAR)
+    })
+
+    it('a pattern chosen by hand takes the player off the chain', () => {
+      const { seq, player, time } = banked([bar(60), bar(72), bar(84)])
+      seq.setChain({ links: links([0, 1], [1, 1]), loop: true })
+      seq.play()
+      time.advanceTo(T0 + 100)
+      seq.queue(2)
+      time.advanceTo(T0 + 4 * BAR + 10)
+      expect(player.notes('subtractive')).toEqual([60, 84, 84, 84, 84])
+      expect(seq.followingChain).toBe(false)
+      expect(seq.chainPosition).toBeNull()
+    })
+
+    it('a pattern chosen while stopped is played from the first bar, not the chain', () => {
+      const { seq, player, time } = banked([bar(60), bar(72), bar(84)])
+      seq.setChain({ links: links([0, 1], [1, 1]), loop: true })
+      seq.queue(2)
+      seq.play()
+      time.advanceTo(T0 + 2 * BAR + 10)
+      expect(player.notes('subtractive')).toEqual([84, 84, 84])
+    })
+
+    it('setting the chain again puts the player back on it, from its first link at the next bar', () => {
+      const { seq, player, time } = banked([bar(60), bar(72), bar(84)])
+      seq.queue(2)
+      seq.play()
+      time.advanceTo(T0 + 100)
+      seq.setChain({ links: links([1, 1], [0, 1]), loop: true })
+      expect(seq.followingChain).toBe(true)
+      time.advanceTo(T0 + 3 * BAR + 10)
+      expect(player.notes('subtractive')).toEqual([84, 72, 60, 72])
+    })
+
+    it('a loaded bank starts its chain over at the next bar line, and leaves a hand-picked pattern off the chain', () => {
+      const { seq, player, time } = banked([bar(60), bar(72)])
+      seq.setChain({ links: links([0, 1], [1, 1]), loop: true })
+      seq.play()
+      time.advanceTo(T0 + BAR + 100)
+      expect(seq.chainPosition).toEqual({ link: 1, repeat: 1 })
+      const other = emptyBank()
+      seq.setBank({
+        patterns: [bar(80), bar(81), ...other.patterns.slice(2)],
+        chain: { links: links([1, 1], [0, 1]), loop: true },
+      })
+      expect(seq.chainPosition).toBeNull()
+      time.advanceTo(T0 + 3 * BAR + 10)
+      expect(player.notes('subtractive').slice(2)).toEqual([81, 80])
+
+      const off = banked([bar(60), bar(72)])
+      off.seq.queue(1)
+      off.seq.setBank({ ...emptyBank(), patterns: [bar(80), bar(81), ...other.patterns.slice(2)] })
+      expect(off.seq.followingChain).toBe(false)
+      expect(off.seq.current).toBe(1)
+    })
+
+    it('an empty chain is no chain: the pattern loops', () => {
+      const { seq, player, time } = banked([bar(60)])
+      seq.play()
+      time.advanceTo(T0 + 3 * BAR + 10)
+      expect(player.notes('subtractive')).toEqual([60, 60, 60, 60])
+      expect(seq.chainPosition).toBeNull()
+    })
+
+    it('reports where it stands while it plays', () => {
+      const { seq, time } = banked([bar(60), bar(72)])
+      seq.setChain({ links: links([0, 2], [1, 1]), loop: true })
+      expect(seq.chainPosition).toBeNull()
+      seq.play()
+      time.advanceTo(T0 + 100)
+      expect(seq.chainPosition).toEqual({ link: 0, repeat: 1 })
+      expect(seq.current).toBe(0)
+      time.advanceTo(T0 + BAR + 100)
+      expect(seq.chainPosition).toEqual({ link: 0, repeat: 2 })
+      time.advanceTo(T0 + 2 * BAR + 100)
+      expect(seq.chainPosition).toEqual({ link: 1, repeat: 1 })
+      expect(seq.current).toBe(1)
+    })
+
+    it('a chain made shorter than where it stands is over at the next bar', () => {
+      const { seq, time } = banked([bar(60), bar(72)])
+      seq.setChain({ links: links([0, 1], [1, 1], [0, 1]), loop: false })
+      seq.play()
+      time.advanceTo(T0 + 2 * BAR + 100)
+      seq.setChain({ links: links([0, 1]), loop: false })
+      time.advanceTo(T0 + 4 * BAR)
+      expect(seq.playing).toBe(false)
+    })
+  })
+
+  it('goes back to the top of the chain when a MIDI clock stops and runs again', () => {
+    const { seq, player, clock, time } = setup()
+    clock.set({ source: 'midi' })
+    clock.handshake({ timeOrigin: 1, now: 0 }, START)
+    seq.setPatternAt(0, bar(60))
+    seq.setPatternAt(1, bar(72))
+    seq.setChain({
+      links: [
+        { pattern: 0, repeats: 1 },
+        { pattern: 1, repeats: 1 },
+      ],
+      loop: true,
+    })
+    seq.play()
+    clock.follow({ sync: 'locked', bpm: 120, phaseAtMs: 10, running: true })
+    time.advanceTo(START + 10 + BAR + 100)
+    expect(seq.chainPosition).toEqual({ link: 1, repeat: 1 })
+    clock.follow({ sync: 'locked', bpm: 120, phaseAtMs: 10, running: false })
+    clock.follow({ sync: 'locked', bpm: 120, phaseAtMs: 3000, running: true })
+    time.advanceTo(START + 3000 + 100)
+    expect(seq.chainPosition).toEqual({ link: 0, repeat: 1 })
+    expect(player.notes('subtractive').slice(-1)).toEqual([60])
   })
 })
 
