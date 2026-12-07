@@ -175,7 +175,6 @@ export class Bench extends TypedEmitter<BenchEvents> {
   #epoch = 0
   /** The bus set our buses came from: a new scsynth has a new one. */
   #busSet: BenchPort['buses'] | null = null
-  #audio: BusAllocator | null = null
   #control: BusAllocator | null = null
   #bufnums: BufnumAllocator | null = null
   #bus: number | null = null
@@ -602,7 +601,6 @@ export class Bench extends TypedEmitter<BenchEvents> {
     port.off('cmdPeriod', this.#onCmdPeriod)
     this.#freeNodes()
     this.#freeBuffers()
-    if (this.#bus !== null) this.#audio?.free(this.#bus)
     this.#forget()
     this.#port = null
   }
@@ -643,7 +641,6 @@ export class Bench extends TypedEmitter<BenchEvents> {
     this.#buffers.clear()
     this.#paramBuses.clear()
     this.#busSet = null
-    this.#audio = null
     this.#control = null
     this.#bufnums = null
     this.#bus = null
@@ -666,7 +663,6 @@ export class Bench extends TypedEmitter<BenchEvents> {
       // A new scsynth: new buses, no buffers.
       this.#epoch += 1
       this.#busSet = port.buses
-      this.#audio = port.buses.audio.view()
       this.#control = port.buses.control.view()
       this.#bufnums = port.bufnums.view()
       this.#buffers.clear()
@@ -679,7 +675,8 @@ export class Bench extends TypedEmitter<BenchEvents> {
       this.#paramBuses.clear()
     }
     try {
-      this.#bus ??= (this.#audio as BusAllocator).alloc(2)
+      // The session's own (#237): the strips feed it, so it is the same for every Bench.
+      this.#bus = port.buses.benchBus
       if (this.#silent(port, BENCH_OUT_DEF)) return
       this.#outNode = port.effectNodeIds.alloc()
       port.sNew(BENCH_OUT_DEF, this.#outNode, ADD_TO_TAIL, BENCH_GROUP, {

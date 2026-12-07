@@ -238,6 +238,15 @@ Where things are:
   `nodeAudioBusRange` derives from the boot's outputs, inputs and `maxLogins` (sclang, client
   0, owns the first share); the engine buses are reserved first (`createSessionBuses`), the
   same numbers the bootstrap writes. Never hard-code a bus.
+- **The Bench's bus is the session's, and a strip is what feeds it** (#237): `benchBusFor`
+  (`server/allocators.ts`, the stereo pair right after the return buses, `AudioBusSet.benchBus`),
+  the same number the bootstrap writes into `usyn-strip`. A strip's `toBench` (0..1, lagged)
+  crossfades the engine after fader and pan: that share onto the Bench's bus, the rest onto
+  bus 0; sends and meter read the whole. `toBench` is the mix's (the `strips` part), never a
+  preset's, never a modulation or MIDI-learn target, and the Mac's: a surface set that names it
+  is refused (`refusedMixPart`). **A host that has a rack has a Bench**
+  (headless makes its Bench with the session): a routed engine with no `usyn-bench-out` is
+  silent. The Bench never frees that bus.
 - **The Bench's nodes are Node-owned and live in BENCH_GROUP 999_990_060** (#231,
   `server/layout.ts`; right after STRIPS, before RETURNS, built by `~usynSpawnTree`). Node
   order in the group is the chain: a param's `usyn-bench-base` at the head, each connection

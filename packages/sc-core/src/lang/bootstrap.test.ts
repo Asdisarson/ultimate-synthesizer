@@ -180,12 +180,17 @@ describe('buildBootstrap', () => {
   it('a strip reads its engine bus and adds it to bus 0 with Out (summing the engines), never ReplaceOut (#87, #88)', () => {
     const def = defOf(code, 'usyn-strip')
     expect(def).toContain(
-      '|bus = 0, levelDb = 0, pan = 0, on = 1, sendReverb = 0, sendDelay = 0, sendDrive = 0, meterId = 0|',
+      '|bus = 0, levelDb = 0, pan = 0, on = 1, sendReverb = 0, sendDelay = 0, sendDrive = 0, toBench = 0, meterId = 0|',
     )
     // Its meter (#96): the post-fader signal, its replyID the strip's meter id.
     expect(def).toContain("SendPeakRMS.kr(sig, 20, 3, '/usyn/meter/strip', meterId)")
     expect(def).toContain('In.ar(bus, 2)')
     expect(def).toContain('Out.ar(0, sig)')
+    // The Bench's share (#237) leaves the mix and goes onto the Bench's bus.
+    expect(def).toContain('var feed = toBench.clip(0, 1).lag(0.02);')
+    expect(def).toMatch(
+      /Out\.ar\(\d+, sig \* feed\);\s+sig = sig \* \(1 - feed\);\s+Out\.ar\(0, sig\)/,
+    )
     expect(def).not.toContain('ReplaceOut')
     expect(code).not.toContain('usyn-pass')
     expect(code.indexOf('SynthDef("usyn-strip"')).toBeLessThan(
