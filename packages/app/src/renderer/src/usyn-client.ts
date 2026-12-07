@@ -8,6 +8,7 @@ import type {
   ScopeSource,
   ServerStatus,
 } from '@usyn/sc-core'
+import type { BenchCommandInput, BenchResult } from '@usyn/sc-core/bench'
 import type {
   ArpSettings,
   ArpSettingsPatch,
@@ -109,6 +110,9 @@ export const usyn = {
   mix: (params: MixParams): Promise<MixState> => window.usyn.invoke('sc:mix', params),
   /** Read or change the modulation (#95, #96): LFOs, follower, macro knobs, assignments. */
   mod: (params: ModParams): Promise<ModState> => window.usyn.invoke('sc:mod', params),
+  /** One Bench command (#236); the answer is the patch as it stands. */
+  bench: (command: BenchCommandInput): Promise<BenchResult> =>
+    window.usyn.invoke('sc:bench', command),
   /** One tap of tap tempo (46.3); the clock's state after it. */
   tapClock: (): Promise<ClockState> => window.usyn.invoke('sc:tapClock'),
   /** The machine's audio outputs and the macOS default's name (#65); rejects if they can't be listed. */

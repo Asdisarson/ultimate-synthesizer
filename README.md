@@ -696,6 +696,15 @@ and deleted by name (Where state lives, `bench/`).
   pan, goes into the Bench before its first processor, and the rest stays in the mix. At 1
   the engine is heard only through the Bench. It is the mix's, like level and pan, never a
   preset's. The engine's sends and meter still read the whole signal.
+- **In the window** (#236) the Bench item on the rail swaps the Bench view in for the engine
+  panel. The chain is a row of chips: click one to see its knobs, add one from the list, move
+  it earlier or later, bypass or remove it. Under the knobs are the eight snapshots (Store,
+  then a slot; a click on a filled slot recalls it over the Morph time), Roll and Nudge, and a
+  small lock under each knob that the roll leaves be. The modulators sit in a column beside it.
+  To connect one, press its Connect and click the knob it should move (Esc stops); each
+  connection is a line under its modulator with its depth and a × that takes it off, and a
+  knob that is moved carries a count. The patch row names the patch, opens a saved one, saves
+  under a typed name and empties the Bench. The Inputs row has each engine's Bench amount.
 - **A connection** links a modulator to one param with a depth of −200 % to 200 % of the
   param's range. Every connection moves on its own, even two from the same modulator, and
   the connections on one param add up; the param is clipped to its range. The param may be

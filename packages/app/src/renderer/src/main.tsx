@@ -10,6 +10,7 @@ import './styles/base.css'
 import './styles/shell.css'
 import './styles/controls.css'
 import './styles/mixer.css'
+import './styles/bench.css'
 
 installDropGuard(window)
 // Once, before the first render: StrictMode's double mount must not subscribe twice.
