@@ -36,6 +36,9 @@ import type {
   ModState,
   PerformParams,
   PerformState,
+  SeqParams,
+  SeqSnapshot,
+  SeqState,
 } from '@usyn/sc-core/protocol'
 import type { UiPrefs } from './ui-prefs.js'
 
@@ -162,6 +165,8 @@ export interface UiSnapshot {
   readonly clock: ClockState
   /** What's wrong with the audio output now (#65); null when nothing is. */
   readonly deviceNotice: DeviceNotice | null
+  /** The sequencer (#136), as the `seq` event carries it: no position. A surface's lacks the Mac's part. Not `seq`: that is the event counter. */
+  readonly sequencer: SeqSnapshot
 }
 
 /**
@@ -383,6 +388,13 @@ export interface IpcCommands {
    */
   'sc:mod': (params: ModParams) => Promise<ModState>
   /**
+   * The WS `seq` method's request (#136): none of its parts reads the sequencer's state
+   * (and the position, on demand); steps, the chain, the transport, track mutes, record,
+   * Keep, the metronome and the pattern sets change it. Rejects (changing nothing) unless
+   * the whole request is valid. The change comes back as a `seq` event too.
+   */
+  'sc:seq': (params: SeqParams) => Promise<SeqState>
+  /**
    * The WS `bench` method's request (#233): one Bench command (`benchCommandSchema`).
    * Answers with the patch after it, and what the command made or read.
    */
@@ -444,6 +456,7 @@ const IPC_CHANNEL_ALLOWLIST = {
   'sc:perform': true,
   'sc:mix': true,
   'sc:mod': true,
+  'sc:seq': true,
   'sc:bench': true,
   'sc:tapClock': true,
   'sc:listAudioOutputs': true,
@@ -504,6 +517,13 @@ export type IpcEvent =
   | { kind: 'mix'; mix: MixState }
   /** The modulation (#95): LFOs, follower, macro knobs, assignments, sent when any of it changed. */
   | { kind: 'mod'; mod: ModState }
+  /**
+   * The sequencer (#136), sent once per request that changed it and when it changes by
+   * itself (the transport ended, a queued pattern landed, the chain moved on): never per
+   * step or beat, and without its position (read on demand with `sc:seq`). The payload is
+   * `sequencer`, not `seq`: that is the event counter.
+   */
+  | { kind: 'seq'; sequencer: SeqSnapshot }
   /** The Bench's patch (#233), sent when it changed. */
   | { kind: 'bench'; patch: BenchPatch; name: string | null }
   /**

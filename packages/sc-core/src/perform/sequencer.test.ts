@@ -143,6 +143,8 @@ function setup(
     random?: () => number
     mayAnchor?: () => boolean
     onBankChange?: (bank: import('../engines/index.js').Bank) => void
+    onTransport?: () => void
+    onStateChange?: () => void
   } = {},
 ) {
   const time = fakeTime(START)
@@ -1315,5 +1317,181 @@ describe('Sequencer: onBankChange (#131)', () => {
     expect(calls).toBe(1)
     expect(errors).toHaveLength(1)
     expect(seq.chain.links).toEqual([{ pattern: 2, repeats: 1 }])
+  })
+})
+
+describe('Sequencer: track mutes (#136)', () => {
+  const BAR = 4 * BEAT
+  const twoTracks = () =>
+    pattern({
+      subtractive: track([step(60), step(62)]),
+      fm: track([step(48), step(50)]),
+    })
+
+  it('has none at start and keeps them across stop and play: never stored, never a bank change', () => {
+    const changes: number[] = []
+    const { seq, time } = setup({ onBankChange: () => changes.push(1) })
+    expect([...seq.mutes]).toEqual([])
+    seq.setMuted('fm', true)
+    seq.play()
+    time.advanceTo(T0 + 10)
+    seq.stop()
+    seq.play()
+    expect([...seq.mutes]).toEqual(['fm'])
+    expect(changes).toEqual([])
+  })
+
+  it('sends no step of a muted track, and the others play on', () => {
+    const { seq, player, time } = setup()
+    seq.setPattern(twoTracks())
+    seq.setMuted('fm', true)
+    seq.play()
+    time.advanceTo(T0 + 4 * STEP + 10)
+    expect(player.notes('fm')).toEqual([])
+    expect(player.notes('subtractive')).toEqual([60, 62, 60, 62, 60])
+  })
+
+  it('keeps the track on its grid: unmuting plays the step the grid is at, not the first', () => {
+    const { seq, player, time } = setup()
+    seq.setPattern(twoTracks())
+    seq.setMuted('fm', true)
+    seq.play()
+    // Before step 3 is inside the lookahead: steps 0-2 passed muted.
+    time.advanceTo(T0 + 3 * STEP - 80)
+    seq.setMuted('fm', false)
+    time.advanceTo(T0 + 5 * STEP + 10)
+    // Step 3 of the grid is the track's step 1 (two steps long): 50, then 48 — never the first again.
+    expect(player.notes('fm').slice(0, 2)).toEqual([50, 48])
+    expect(player.times('fm')[0]).toBeCloseTo(T0 + 3 * STEP, 6)
+  })
+
+  it('lets a note already sounding end on its own gate', () => {
+    const { seq, player, time } = setup()
+    seq.setPattern(pattern({ fm: track([step(48, { notes: [n(48, 100, 4)] })], { length: 4 }) }))
+    seq.play()
+    time.advanceTo(T0 + 20)
+    expect(player.ons('fm')).toHaveLength(1)
+    seq.setMuted('fm', true)
+    time.advanceTo(T0 + 6 * STEP)
+    expect(player.offs('fm')).toHaveLength(1)
+    expect(player.calls.some((c) => c.op === 'release')).toBe(false)
+  })
+
+  it('stays muted through a queued switch: the new pattern’s track is skipped too', () => {
+    const { seq, player, time } = setup()
+    seq.setPatternAt(0, pattern({ fm: track([step(48)], { length: 16 }) }))
+    seq.setPatternAt(1, pattern({ fm: track([step(72)], { length: 16 }) }))
+    seq.setMuted('fm', true)
+    seq.play()
+    seq.queue(1)
+    time.advanceTo(T0 + 2 * BAR)
+    expect(seq.current).toBe(1)
+    expect(player.notes('fm')).toEqual([])
+  })
+
+  it('draws no probability for a muted step, so the draws the others see do not shift', () => {
+    const draws: number[] = []
+    const { seq, time } = setup({
+      random: () => {
+        draws.push(1)
+        return 0
+      },
+    })
+    seq.setPattern(pattern({ fm: track([step(48, { probability: 0.5 })]) }))
+    seq.setMuted('fm', true)
+    seq.play()
+    time.advanceTo(T0 + 4 * STEP)
+    expect(draws).toEqual([])
+  })
+
+  it('refuses an engine it does not have', () => {
+    const { seq } = setup()
+    expect(() => seq.setMuted('theremin' as EngineId, true)).toThrow(/no engine/)
+  })
+})
+
+describe('Sequencer: state changes by itself (#136)', () => {
+  const BAR = 4 * BEAT
+  it('reports a queued pattern landing, and each link of a chain, never a step', () => {
+    let reports = 0
+    const { seq, time } = setup({ onStateChange: () => (reports += 1) })
+    const bar = (note: number): Pattern =>
+      pattern({ subtractive: track([step(note)], { length: 16 }) })
+    seq.setPatternAt(0, bar(60))
+    seq.setPatternAt(1, bar(72))
+    seq.play()
+    time.advanceTo(T0 + 3 * BAR)
+    // A lone pattern with nothing queued: its bar lines change nothing.
+    expect(reports).toBe(0)
+    seq.queue(1)
+    time.advanceTo(T0 + 4 * BAR + 10)
+    expect(reports).toBe(1)
+    expect(seq.current).toBe(1)
+    seq.setChain({
+      links: [
+        { pattern: 0, repeats: 2 },
+        { pattern: 1, repeats: 1 },
+      ],
+      loop: true,
+    })
+    seq.stop()
+    seq.play()
+    reports = 0
+    time.advanceTo(T0 + 100_000)
+    time.advanceTo(time.now() + 3 * BAR)
+    expect(reports).toBeGreaterThanOrEqual(3)
+  })
+
+  it('reports the transport through onTransport only: play, stop, a chain ending', () => {
+    const seen: string[] = []
+    const { seq, time } = setup({
+      onTransport: () => seen.push(seq.playing ? 'playing' : 'stopped'),
+    })
+    seq.setPatternAt(0, pattern({ subtractive: track([step(60)], { length: 16 }) }))
+    seq.setChain({ links: [{ pattern: 0, repeats: 1 }], loop: false })
+    seq.play()
+    time.advanceTo(T0 + 2 * BAR + 10)
+    seq.stop()
+    expect(seen).toEqual(['playing', 'stopped'])
+  })
+})
+
+describe('Sequencer: position (#136)', () => {
+  const BAR = 4 * BEAT
+  it('is null while stopped', () => {
+    expect(setup().seq.position()).toBeNull()
+  })
+
+  it('reads the bar, the beat and each track’s step at this moment, not a lookahead ahead', () => {
+    const { seq, time } = setup()
+    seq.setPattern({
+      bars: 2,
+      ...pattern({
+        subtractive: track([step(60)], { length: 16 }),
+        fm: track([step(48)], { length: 4, division: '1/8' }),
+      }),
+    })
+    seq.play()
+    time.advanceTo(T0 - 20)
+    // Inside the start's lead: nothing has sounded.
+    expect(seq.position()).toMatchObject({ bar: 1, beat: 1 })
+    expect(seq.position()?.steps.subtractive).toBeNull()
+    time.advanceTo(T0 + 3 * STEP + 5)
+    expect(seq.position()).toMatchObject({ countingIn: false, bar: 1, beat: 1 })
+    expect(seq.position()?.steps.subtractive).toBe(3)
+    time.advanceTo(T0 + BAR + 2 * BEAT + 5)
+    const at = seq.position()
+    expect(at).toMatchObject({ bar: 2, beat: 3 })
+    // 1/16 track: 6 beats = 24 steps → 24 mod 16 = 8; 1/8 track of 4 steps: 12 steps → 0.
+    expect(at?.steps.subtractive).toBe(8)
+    expect(at?.steps.fm).toBe(0)
+  })
+
+  it('wraps back to bar 1 at the pattern’s end, never past its bars', () => {
+    const { seq, time } = setup()
+    seq.setPattern(pattern({ subtractive: track([step(60)], { length: 16 }) }))
+    seq.play()
+    time.advanceTo(T0 + 3 * BAR + BEAT + 5)
+    expect(seq.position()).toMatchObject({ bar: 1, beat: 2 })
   })
 })

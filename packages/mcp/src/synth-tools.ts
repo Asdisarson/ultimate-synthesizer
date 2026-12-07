@@ -44,6 +44,7 @@ import {
   modSourceSchema,
   modTargetSchema,
   PARAM_GROUP_IDS,
+  PATTERN_BARS_MAX,
   RETURN_LEVEL_MAX_DB,
   RETURN_LEVEL_MIN_DB,
   REVERB_RANGES,
@@ -57,6 +58,7 @@ import {
   SWING_MAX,
   SWING_MIN,
   splitEngineParams,
+  TRACK_LENGTH_MAX,
   TRANSPOSE_MAX,
   USER_OFFSET_MAX,
   USER_SHAPE_MAX,
@@ -67,6 +69,7 @@ import {
   mixParamsSchema,
   modParamsSchema,
   performParamsSchema,
+  seqParamsSchema,
 } from '@usyn/sc-core/protocol'
 import { z } from 'zod'
 import type { EngineBackend } from './backend.js'
@@ -1018,6 +1021,36 @@ export function registerSynthTools(server: McpServer, manager: BackendManager): 
         const request = modParamsSchema.parse(withoutUndefined(args))
         const backend = await engineSide(manager, false)
         return ok({ mode: backend.mode, ...(await backend.mod(request)) })
+      } catch (err) {
+        return fail(err)
+      }
+    },
+  )
+
+  // One kick on each beat of a default 16-step 1/16 track, then play: the description's one example.
+  const FOUR_ON_THE_FLOOR = JSON.stringify({
+    steps: [0, 4, 8, 12].map((index) => ({
+      op: 'step',
+      engine: 'drum',
+      index,
+      notes: [{ note: 36, velocity: 110, gate: 0.5 }],
+    })),
+    transport: { play: true },
+  })
+
+  server.registerTool(
+    'synth_seq',
+    {
+      title: 'The sequencer',
+      description: `The step sequencer: sixteen patterns in a bank (the live slot is current), each with a track per engine (length 1-${TRACK_LENGTH_MAX} steps, a division such as 1/16, up to ${PATTERN_BARS_MAX} bars), a step holding notes (note, velocity 1-127, gate in steps), a probability and a nudge. No arguments: the state — playing, countingIn, current, queued, following, chainPosition, mutes, the chain, the live pattern in full, a summary of each slot, recordArmed, the metronome, the saved set names, kept (notes in Keep's buffer) — and position (bar, beat and each track's step now). pattern: n adds slot n's whole pattern as read. Otherwise name the parts that change, all checked first so one bad part changes nothing, applied in this order: set.load, steps, chain, mutes, metronome, record, keep, set.save/set.delete, transport (stop, then queue, then play). steps: edits in order, each on a slot (default the live one): step (engine, index, then notes/probability/nudge/locks to set), clearStep, track (length, division), bars, pattern (a whole one), clearPattern. chain: links and loop. transport: play, stop, queue n (the slot takes over at the live pattern's bar line; null cancels). mutes: engine → true silences that track's steps only (live keys, the arp and phrases still sound; not stored). record: arm or disarm (play from stopped then counts in one bar). keep: true turns Keep's last notes into steps. metronome: on, level. set: save, load or delete a named bank. Four on the floor on the Drum (a kick is C, note 36; a track is 16 steps of 1/16 by default), then play: ${FOUR_ON_THE_FLOOR}. Everything but play works with SC off; play boots SC. In app mode the window follows.`,
+      inputSchema: seqParamsSchema,
+    },
+    async (args) => {
+      try {
+        // Checked whole, strictly, before anything changes (the backend checks it again).
+        const request = seqParamsSchema.parse(withoutUndefined(args))
+        const backend = await engineSide(manager, request.transport?.play === true)
+        return ok({ mode: backend.mode, ...(await backend.seq(request)) })
       } catch (err) {
         return fail(err)
       }

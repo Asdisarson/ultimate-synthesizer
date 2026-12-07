@@ -152,9 +152,9 @@ import {
   applyArpPatch,
   arpSettingsPatchSchema,
 } from './perform/arp.js'
-import type { Bank } from './perform/bank.js'
+import { type Bank, bankSchema } from './perform/bank.js'
 import type { ClockState } from './perform/clock-schema.js'
-import { assertStepLocks, type StepLock } from './perform/pattern.js'
+import { assertStepLocks, type Pattern, type StepLock } from './perform/pattern.js'
 import {
   applyScaleChordPatch,
   liveNotes,
@@ -171,6 +171,13 @@ import {
   type PerformancePatch,
   performancePatchSchema,
 } from './perform/schema.js'
+import {
+  planStepEdits,
+  type SeqParams,
+  type SeqState,
+  seqParamsSchema,
+  slotSummary,
+} from './perform/seq-request.js'
 import {
   type VoiceModeSettings,
   type VoiceModeSettingsPatch,
@@ -492,6 +499,15 @@ export interface EngineRackEvents {
   state: (state: RackState) => void
   /** The full current voice set (self-healing: a missed event loses nothing). */
   voices: (voices: readonly RackVoice[]) => void
+  /**
+   * The sequencer's state changed by itself (#136): the transport started, stopped or
+   * ended, the count-in ended, a queued pattern landed, the chain moved on. Never per step
+   * or beat, and not for a request's own changes (`seq`'s caller reports those). Carries
+   * nothing: read `seqSnapshot()`.
+   */
+  seq: () => void
+  /** The bank changed, whoever wrote it (#136): the host throttles what the window is told. */
+  seqBank: () => void
 }
 
 /** Leading edge at once, then at most one trailing call per window. */
@@ -864,7 +880,11 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       mayAnchor: () => !this.#arp.holding,
       // Play from a stopped transport counts in a bar while record is armed (#133).
       countIn: () => this.#recorder.recordArmed,
-      onTransport: () => this.#metronome.refresh(),
+      onTransport: () => {
+        this.#metronome.refresh()
+        this.#announceSeq()
+      },
+      onStateChange: () => this.#announceSeq(),
       // Every change of the bank (a write, the recorder's, Keep, step entry, a loaded set, the chain) lands in the store (#131).
       onBankChange: (bank) => this.#syncSequencer(bank),
       player: {
@@ -1781,6 +1801,134 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       this.#store.setSequencer(bank)
     } catch (err) {
       console.error(`[usyn] could not store the sequencer's bank: ${errorText(err)}`)
+    }
+    // A write from anywhere (a request, the recorder, Keep, step entry): the host decides when the window hears it.
+    if (!this.#disposed) this.emit('seqBank')
+  }
+
+  #announceSeq(): void {
+    if (!this.#disposed) this.emit('seq')
+  }
+
+  /**
+   * The sequencer's state as the `seq` event, the window's snapshot and the
+   * mirror carry it (#136): the transport, the live and queued pattern, the
+   * chain, the track mutes, a summary of each slot, the live pattern in full,
+   * record, the metronome, the saved sets' names (as the store last read them)
+   * and Keep's buffer. No position: that is read on demand (`seqState`).
+   */
+  seqSnapshot(): Omit<SeqState, 'position' | 'read' | 'keep'> {
+    const seq = this.#sequencer
+    const bank = seq.bank
+    return {
+      playing: seq.playing,
+      countingIn: seq.countingIn,
+      current: seq.current,
+      queued: seq.queued,
+      chainPosition: seq.chainPosition,
+      mutes: Object.fromEntries(ENGINE_IDS.map((id) => [id, seq.mutes.has(id)])) as Record<
+        EngineId,
+        boolean
+      >,
+      slots: bank.patterns.map(slotSummary),
+      following: seq.followingChain,
+      chain: bank.chain,
+      pattern: seq.pattern,
+      recordArmed: this.#recorder.recordArmed,
+      metronome: this.#metronomeSettings,
+      sets: this.#store.patternSets().map((set) => set.name),
+      kept: this.#recorder.buffered,
+    }
+  }
+
+  /** `seqSnapshot` with the transport's position at this moment: what an empty `seq` request answers. */
+  seqState(): SeqState {
+    return { ...this.seqSnapshot(), position: this.#sequencer.position() }
+  }
+
+  /**
+   * The sequencer request (#136: the MCP's `synth_seq`, the WS and IPC `seq`),
+   * untrusted. None of its parts reads the state; the parts apply in the fixed
+   * order of `SEQ_APPLY_ORDER` (perform/seq-request.ts) after the whole request
+   * is checked — the schema, every step edit over a copy of the bank, a set's
+   * name, SuperCollider running for a play — so a bad part anywhere changes
+   * nothing. The one await (the sets' file, read afresh) comes before the check;
+   * from the check to the end of the apply nothing yields. Answers with the
+   * state after, and the position.
+   */
+  async seq(params: unknown, opts: { readonly reload?: boolean } = {}): Promise<SeqState> {
+    const request = seqParamsSchema.parse(params)
+    // The sets' file is read afresh for a set part and for every request but one told
+    // not to (a surface's never touches the file).
+    if (request.set || opts.reload !== false) {
+      try {
+        await this.#store.reloadPresets()
+      } catch (err) {
+        // A read answers with the sets it last knew; a request that names one needs the file.
+        if (request.set) throw err
+      }
+    }
+    if (this.#disposed) throw new Error('the engine rack is disposed')
+    const plan = this.#planSeq(request)
+    return this.#applySeq(request, plan)
+  }
+
+  #planSeq(request: SeqParams) {
+    const seq = this.#sequencer
+    const { set } = request
+    const loaded = set && 'load' in set ? bankSchema.parse(this.#store.patternSet(set.load)) : null
+    const planned = request.steps
+      ? planStepEdits(request.steps, (loaded ?? seq.bank).patterns, seq.current)
+      : new Map<number, Pattern>()
+    if (set && 'save' in set) this.#store.checkPatternSetSave(set.save)
+    if (set && 'delete' in set) this.#store.checkPatternSetDelete(set.delete)
+    if (request.transport?.play && !this.#live) {
+      throw new Error('the transport needs SuperCollider running: boot it first')
+    }
+    return { loaded, planned }
+  }
+
+  #applySeq(
+    request: SeqParams,
+    { loaded, planned }: { loaded: Bank | null; planned: ReadonlyMap<number, Pattern> },
+  ): SeqState {
+    const seq = this.#sequencer
+    if (loaded) seq.setBank(loaded)
+    for (const [slot, pattern] of planned) seq.setPatternAt(slot, pattern)
+    if (request.chain) {
+      seq.setChain(
+        {
+          links: request.chain.links ?? seq.chain.links,
+          loop: request.chain.loop ?? seq.chain.loop,
+        },
+        // A loop flag alone leaves a hand-picked pattern hand-picked.
+        { follow: request.chain.links !== undefined },
+      )
+    }
+    for (const [engine, muted] of Object.entries(request.mutes ?? {}) as [EngineId, boolean][]) {
+      seq.setMuted(engine, muted)
+    }
+    if (request.metronome) this.setMetronome(request.metronome)
+    if (request.record !== undefined) this.recordArmed = request.record
+    const keep = request.keep ? this.#recorder.keep() : undefined
+    const { set } = request
+    if (set && 'save' in set) this.#store.savePatternSet(set.save, seq.bank)
+    if (set && 'delete' in set) this.#store.deletePatternSet(set.delete)
+    const transport = request.transport
+    if (transport?.stop) seq.stop()
+    if (transport && transport.queue !== undefined) {
+      if (transport.queue === null) seq.cancelQueue()
+      else seq.queue(transport.queue)
+    }
+    if (transport?.play) seq.play()
+    const read =
+      request.pattern === undefined
+        ? undefined
+        : { slot: request.pattern, pattern: seq.patternAt(request.pattern) }
+    return {
+      ...this.seqState(),
+      ...(read && { read }),
+      ...(keep && { keep }),
     }
   }
 

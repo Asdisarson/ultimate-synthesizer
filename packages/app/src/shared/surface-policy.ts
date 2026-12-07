@@ -1,6 +1,7 @@
 // Type-only imports, like ipc-contract.ts: the surface page bundles this module too.
 import type { EngineResult, RackState } from '@usyn/sc-core'
-import type { EngineCommand, MixParams, MixSet } from '@usyn/sc-core/engines'
+import type { EngineCommand, MixParams, MixSet, SeqParams } from '@usyn/sc-core/engines'
+import { projectSeqSurface } from '@usyn/sc-core/engines'
 import type { AppUiState, IpcChannel, IpcEvent, UiSnapshot } from './ipc-contract'
 
 /**
@@ -64,6 +65,8 @@ const CHANNEL_ROLES = {
   // Per part: MIX_PART_ROLES (delta listen stays on the Mac, #174).
   'sc:mix': 'surface',
   'sc:mod': 'surface',
+  // Per part: SEQ_PART_ROLES. The answer is projected (`projectSeqSurface`): no step ever crosses (#136, 74.13).
+  'sc:seq': 'surface',
   // The Bench is the Mac's until the user decides otherwise (#233).
   'sc:bench': 'mac',
   'sc:tapClock': 'surface',
@@ -133,6 +136,25 @@ const MIX_PART_ROLES = {
   delta: 'mac',
 } as const satisfies Record<Exclude<keyof MixSet, 'action'>, SurfaceRole>
 
+/**
+ * Each part of a `seq` request (#136, decision 74.13): from a surface only play,
+ * stop, a pattern queue (or its cancel) and track mutes. Writing steps, the chain,
+ * record, Keep, the metronome, the pattern sets and reading another slot's pattern
+ * are the Mac's: a request naming any of them is refused whole, nothing moves.
+ */
+const SEQ_PART_ROLES = {
+  transport: 'surface',
+  mutes: 'surface',
+  steps: 'mac',
+  chain: 'mac',
+  record: 'mac',
+  keep: 'mac',
+  metronome: 'mac',
+  set: 'mac',
+  // A read of step data.
+  pattern: 'mac',
+} as const satisfies Record<keyof SeqParams, SurfaceRole>
+
 const EVENT_ROLES = {
   post: 'refused',
   status: 'surface',
@@ -153,6 +175,8 @@ const EVENT_ROLES = {
   perform: 'surface',
   mix: 'surface',
   mod: 'surface',
+  // Projected: the transport, the live and queued slot, the chain place, the mutes and the slots' summaries (#136).
+  seq: 'surface',
   bench: 'mac',
   params: 'surface',
 } as const satisfies Record<IpcEvent['kind'], SurfaceRole>
@@ -192,6 +216,14 @@ export function refusedMixPart(request: MixParams): string | null {
     return 'strips.toBench'
   }
   return parts.find((part) => roleIn(MIX_PART_ROLES, part) !== 'surface') ?? null
+}
+
+/**
+ * The first part of a `seq` request a surface may not make, or null. Read from the
+ * parsed request: one naming any such part is refused whole (#136).
+ */
+export function refusedSeqPart(request: SeqParams): string | null {
+  return Object.keys(request).find((part) => roleIn(SEQ_PART_ROLES, part) !== 'surface') ?? null
 }
 
 /** The event kinds a surface hears (`SURFACE_KINDS`); `ControlServer`'s `BROADCAST_KINDS` is the MCP's and separate. */
@@ -261,6 +293,8 @@ export function projectEvent<E extends IpcEvent>(event: E): E | null {
   if (!SURFACE_KINDS.has(event.kind)) return null
   if (event.kind === 'state') return { ...event, state: projectState(event.state) }
   if (event.kind === 'engine') return { ...event, state: projectRack(event.state) }
+  // No step, no chain, no set name, no record or Keep state (74.13).
+  if (event.kind === 'seq') return { ...event, sequencer: projectSeqSurface(event.sequencer) }
   if (event.kind === 'storage' && event.storage) {
     return { ...event, storage: { kind: event.storage.kind, detail: '' } }
   }
@@ -273,6 +307,7 @@ export function projectSnapshot(snapshot: UiSnapshot): UiSnapshot {
     ...snapshot,
     state: projectState(snapshot.state),
     engine: projectRack(snapshot.engine),
+    sequencer: projectSeqSurface(snapshot.sequencer),
     postLog: [],
     storage: snapshot.storage ? { kind: snapshot.storage.kind, detail: '' } : null,
     deviceNotice: null,

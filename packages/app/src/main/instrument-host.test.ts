@@ -2093,6 +2093,146 @@ describe('InstrumentHost mix and mod (#95)', () => {
     vi.useRealTimers()
   })
 
+  it('seq: a read sends nothing, a request sends one seq event, a refused one none, and the same request again none (#136)', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+    const seqEvents = () => events.flatMap((e) => (e.kind === 'seq' ? [e.sequencer] : []))
+    const before = await host.seq({})
+    expect(before).toMatchObject({ playing: false, current: 0, queued: null })
+    expect(host.snapshot(0).sequencer).toEqual(
+      expect.objectContaining({ playing: false, current: 0, mutes: before.mutes }),
+    )
+    expect(seqEvents()).toEqual([])
+    // A pure read of another slot is still a read.
+    await host.seq({ pattern: 3 })
+    expect(seqEvents()).toEqual([])
+
+    const request = {
+      steps: [
+        {
+          op: 'step' as const,
+          engine: 'drum' as const,
+          index: 0,
+          notes: [{ note: 36, velocity: 110, gate: 0.5 }],
+        },
+        { op: 'bars' as const, bars: 2 },
+      ],
+      mutes: { fm: true },
+    }
+    const after = await host.seq(request)
+    expect(after.mutes.fm).toBe(true)
+    expect(after.slots[0]).toEqual({ empty: false, bars: 2 })
+    expect(seqEvents()).toHaveLength(1)
+    expect(seqEvents()[0]).toMatchObject({ mutes: { fm: true } })
+    expect(seqEvents()[0]?.slots[0]).toEqual({ empty: false, bars: 2 })
+    // The event is the state without its position.
+    expect(seqEvents()[0]).not.toHaveProperty('position')
+
+    // Nothing changed the second time: nothing is sent.
+    await host.seq(request)
+    expect(seqEvents()).toHaveLength(1)
+
+    // A bad part refuses the whole request, and the good part beside it changes nothing.
+    await expect(
+      host.seq({ mutes: { drum: true }, transport: { queue: 5 }, set: { load: 'nothing saved' } }),
+    ).rejects.toThrow()
+    expect((await host.seq({})).mutes.drum).toBe(false)
+    expect(seqEvents()).toHaveLength(1)
+    await host.dispose()
+  })
+
+  it('a transport change nobody asked for sends one seq event: the count-in ending, never a step or a beat (#136)', async () => {
+    vi.useFakeTimers()
+    try {
+      const boot = controlledBoot()
+      const host = new InstrumentHost({ createSession: boot.createSession })
+      const booted = host.boot()
+      await boot.attached
+      boot.succeed()
+      await booted
+      const events = recordEvents(host)
+      const seqEvents = () => events.flatMap((e) => (e.kind === 'seq' ? [e.sequencer] : []))
+      await host.seq({
+        steps: [
+          { op: 'step', engine: 'fm', index: 0, notes: [{ note: 60, velocity: 100, gate: 0.5 }] },
+        ],
+        record: true,
+        transport: { play: true },
+      })
+      // One for the whole request: the count-in is sounding.
+      expect(seqEvents()).toHaveLength(1)
+      expect(seqEvents()[0]).toMatchObject({ playing: true, countingIn: true })
+      // A bar of count-in at 120 BPM ends: one more, and no more for the steps and beats after it.
+      await vi.advanceTimersByTimeAsync(2_600)
+      expect(seqEvents()).toHaveLength(2)
+      expect(seqEvents()[1]).toMatchObject({ playing: true, countingIn: false })
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(seqEvents()).toHaveLength(2)
+      await host.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a bank change nobody requested (live record, Keep, step entry) is told at most once per 200 ms, trailing, and a pure read after it sends nothing (#136)', async () => {
+    vi.useFakeTimers()
+    try {
+      const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+      const events = recordEvents(host)
+      const seqEvents = () => events.flatMap((e) => (e.kind === 'seq' ? [e.sequencer] : []))
+      const withNote = (note: number) => {
+        const pattern = emptyPattern()
+        host.sequencer.setPattern({
+          tracks: {
+            ...pattern.tracks,
+            fm: withStep(pattern.tracks.fm, 0, {
+              ...EMPTY_STEP,
+              notes: [{ note, velocity: 100, gate: 0.5 }],
+            }),
+          },
+        })
+      }
+      withNote(60)
+      await vi.advanceTimersByTimeAsync(100)
+      withNote(62)
+      withNote(64)
+      // Nothing yet inside the window; then one event, the last write's.
+      expect(seqEvents()).toHaveLength(0)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(seqEvents()).toHaveLength(1)
+      expect(seqEvents()[0]?.pattern?.tracks.fm.steps[0]?.notes[0]?.note).toBe(64)
+      // The same snapshot again: no event.
+      withNote(64)
+      await vi.advanceTimersByTimeAsync(400)
+      expect(seqEvents()).toHaveLength(1)
+      // A pure read never sends, even with the Keep buffer or anything else moved since.
+      await host.seq({})
+      await host.seq({ pattern: 1 })
+      await vi.advanceTimersByTimeAsync(400)
+      expect(seqEvents()).toHaveLength(1)
+      // A change pending at dispose never fires.
+      withNote(65)
+      await host.dispose()
+      await vi.advanceTimersByTimeAsync(400)
+      expect(seqEvents()).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a request in flight (or two) holds the rack announcements back until the last one is done (#136)', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+    const count = () => events.filter((e) => e.kind === 'seq').length
+    const first = host.seq({ mutes: { fm: true } })
+    const second = host.seq({ mutes: { drum: true } })
+    await Promise.all([first, second])
+    // One event per request at most, none from the rack's own announcements in between.
+    expect(count()).toBeLessThanOrEqual(2)
+    expect(host.snapshot(0).sequencer.mutes).toMatchObject({ fm: true, drum: true })
+    await host.dispose()
+  })
+
   it('delta listen is part of the mix: turning it on or off sends a mix event (#174)', async () => {
     const boot = controlledBoot()
     const host = new InstrumentHost({ createSession: boot.createSession })

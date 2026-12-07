@@ -5,6 +5,7 @@ import {
   DEFAULT_PERFORMANCE,
   defaultMixState,
   ENGINE_IDS,
+  emptySeqSnapshot,
 } from '@usyn/sc-core/engines'
 import { describe, expect, it } from 'vitest'
 import type {
@@ -99,6 +100,7 @@ function snapshot(seq: number, overrides: Partial<UiSnapshot> = {}): UiSnapshot 
     state: APP,
     engine: rackState(),
     voices: [],
+    sequencer: emptySeqSnapshot(),
     status: STATUS,
     postLog: [],
     storage: null,
@@ -572,6 +574,7 @@ describe('the perform event (#58, 50.9)', () => {
       state: APP,
       engine: rackState(),
       voices: [],
+      sequencer: emptySeqSnapshot(),
       status: null,
       postLog: [],
       storage: null,
@@ -600,6 +603,52 @@ describe('the perform event (#58, 50.9)', () => {
   })
 })
 
+describe('the seq event (#136)', () => {
+  const synced = applySnapshot(INITIAL_INSTRUMENT_STATE, {
+    seq: 1,
+    state: APP,
+    engine: rackState(),
+    voices: [],
+    sequencer: emptySeqSnapshot(),
+    status: null,
+    postLog: [],
+    storage: null,
+    deviceNotice: null,
+    clock: CLOCK,
+  })
+
+  it('starts stopped on the first slot, and the snapshot sets it', () => {
+    expect(INITIAL_INSTRUMENT_STATE.sequencer.playing).toBe(false)
+    const playing = { ...emptySeqSnapshot(), playing: true, current: 4 }
+    const next = applySnapshot(synced, {
+      seq: 2,
+      state: APP,
+      engine: rackState(),
+      voices: [],
+      sequencer: playing,
+      status: null,
+      postLog: [],
+      storage: null,
+      deviceNotice: null,
+      clock: CLOCK,
+    })
+    expect(next.sequencer).toMatchObject({ playing: true, current: 4 })
+  })
+
+  it('replaces the slice whole; the rest keeps its reference; a repeat is dropped', () => {
+    const sequencer = { ...emptySeqSnapshot(), playing: true, queued: 2 }
+    const next = applyEvent(synced, { kind: 'seq', sequencer, seq: 2 })
+    expect(next.sequencer).toEqual(sequencer)
+    expect(next.app).toBe(synced.app)
+    expect(next.rack).toBe(synced.rack)
+    expect(next.seq).toBe(2)
+    expect(applyEvent(next, { kind: 'seq', sequencer: emptySeqSnapshot(), seq: 2 })).toBe(next)
+    // An equal slice keeps its reference.
+    const same = applyEvent(next, { kind: 'seq', sequencer: { ...sequencer }, seq: 3 })
+    expect(same.sequencer).toBe(next.sequencer)
+  })
+})
+
 describe('the mix and mod events (#95)', () => {
   it('replace the app state’s mix or mod; the rest keeps its reference; a repeat is dropped', () => {
     const state = applySnapshot(INITIAL_INSTRUMENT_STATE, {
@@ -607,6 +656,7 @@ describe('the mix and mod events (#95)', () => {
       state: APP,
       engine: rackState(),
       voices: [],
+      sequencer: emptySeqSnapshot(),
       status: null,
       postLog: [],
       storage: null,

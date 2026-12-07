@@ -932,6 +932,32 @@ export class EngineStore {
    * preset's is. There are no factory sets.
    */
   savePatternSet(name: string, bank: Bank): PatternSetEntry {
+    const { clean, replaced } = this.#checkSetSave(name)
+    const set: PatternSet = {
+      name: clean,
+      bank,
+      // Never older than the set it replaces, so the merge keeps this save over it.
+      updatedAt: latest(this.#now().toISOString(), replaced?.updatedAt),
+    }
+    this.#changeSets({ kind: 'save', set })
+    return { name: set.name, updatedAt: set.updatedAt }
+  }
+
+  /**
+   * Everything `savePatternSet` would refuse `name` for, without saving (#136:
+   * the `seq` request checks a whole request before anything moves, and the save
+   * is applied after other parts). Throws as the save would.
+   */
+  checkPatternSetSave(name: string): void {
+    this.#checkSetSave(name)
+  }
+
+  /** The same, for `deletePatternSet`. */
+  checkPatternSetDelete(name: string): void {
+    this.#checkSetDelete(name)
+  }
+
+  #checkSetSave(name: string): { clean: string; replaced: PatternSet | undefined } {
     this.#assertOpen()
     const clean = normalizePresetName(name)
     const replaced = this.#sets.find((candidate) => sameName(candidate.name, clean))
@@ -944,23 +970,21 @@ export class EngineStore {
       )
     }
     this.#assertPresetsWritable()
-    const set: PatternSet = {
-      name: clean,
-      bank,
-      // Never older than the set it replaces, so the merge keeps this save over it.
-      updatedAt: latest(this.#now().toISOString(), replaced?.updatedAt),
-    }
-    this.#changeSets({ kind: 'save', set })
-    return { name: set.name, updatedAt: set.updatedAt }
+    return { clean, replaced }
   }
 
-  /** Delete pattern set `name` (any case). */
-  deletePatternSet(name: string): void {
+  #checkSetDelete(name: string): PatternSet {
     this.#assertOpen()
     const clean = name.trim()
     const doomed = this.#sets.find((candidate) => sameName(candidate.name, clean))
     if (!doomed) throw new Error(`there is no pattern set '${clean}'`)
     this.#assertPresetsWritable()
+    return doomed
+  }
+
+  /** Delete pattern set `name` (any case). */
+  deletePatternSet(name: string): void {
+    const doomed = this.#checkSetDelete(name)
     this.#changeSets({
       kind: 'delete',
       name: doomed.name,

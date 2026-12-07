@@ -23,8 +23,9 @@ import {
  * v3 (#58): the `perform` and `clock` methods and events, and both in the app state (50.9).
  * v4 (#95): the `mix` and `mod` methods and events, and both in the app state.
  * v5 (#233): the `bench` method and event.
+ * v6 (#136): the `seq` method and event.
  */
-export const PROTOCOL_VERSION = 5
+export const PROTOCOL_VERSION = 6
 
 export {
   type BenchCommand,
@@ -43,6 +44,14 @@ export {
   mixParamsSchema,
   modParamsSchema,
 } from '../engines/mix/mix-state.js'
+export {
+  type SeqParams,
+  type SeqPosition,
+  type SeqSnapshot,
+  type SeqState,
+  type SeqSurfaceState,
+  seqParamsSchema,
+} from '../engines/perform/seq-request.js'
 
 /** Well-known control port the app tries first; the lockfile is the source of truth. */
 export const DEFAULT_CONTROL_PORT = 47110
@@ -76,6 +85,8 @@ export const controlMethodSchema = z.enum([
   'mod',
   /** One Bench command (`benchCommandSchema`, #233): the chain, the modulators, connections, snapshots, the patch. */
   'bench',
+  /** The sequencer: steps, chain, transport, mutes, record, Keep, metronome, pattern sets; none reads its state (`seqParamsSchema`, #136). */
+  'seq',
 ])
 export type ControlMethod = z.infer<typeof controlMethodSchema>
 
@@ -103,7 +114,7 @@ export const eventSchema = z.object({
    * `engine` = the rack's state (active engine, params, wheels, pedal); `voices` = its full voice set;
    * `perform` = the active engine's performance block and the transpose, on change; `clock` = the
    * clock (46.7) — which the app keeps off its broadcast to the MCP (the MCP reads it through status);
-   * `mix` = the mix and `mod` = the modulation, each on change (#95); `bench` = the Bench's patch, on change (#233).
+   * `mix` = the mix and `mod` = the modulation, each on change (#95); `bench` = the Bench's patch, on change (#233); `seq` = the sequencer's state without its position, on change (#136).
    */
   event: z.enum([
     'post',
@@ -118,6 +129,7 @@ export const eventSchema = z.object({
     'mix',
     'mod',
     'bench',
+    'seq',
   ]),
   data: z.unknown(),
 })

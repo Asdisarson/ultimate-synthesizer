@@ -42,8 +42,7 @@ Where things are:
   `savePatternSet`, `patternSets`, `patternSet`, `deletePatternSet`; the rack's async
   `savePatternSet`, `patternSets`, `loadPatternSet` (through `setBank`), `deletePatternSet`):
   the user presets' name rules and merge, global not per engine. A pattern holds steps and
-  locks only (74.8); the arp's row travels in the performance block. No WS, MCP or window
-  surface yet. Step entry, live record and Keep (#130): the pure quantising, chord window and
+  locks only (74.8); the arp's row travels in the performance block. Step entry, live record and Keep (#130): the pure quantising, chord window and
   rolling buffer in `engines/perform/record.ts`, the runtime in `perform/recorder.ts`
   (`rack.recorder`: `recordArmed`, `holdStep`, `keep`), fed from the rack's `#liveKeyOn`; the
   sequencer gives it `trackGrid` and `markHeard`. The metronome and the count-in (#133): the
@@ -52,7 +51,24 @@ Where things are:
   `perform/metronome.ts` (`rack.metronome`, `rack.setMetronome`, `rack.stopMetronome`), the
   count-in in the sequencer itself (`countIn`, `countingIn`, `barOrigin`, `COUNT_IN_BEATS`;
   `rack.countingIn`). The click's place in the tree is `RECORDER_GROUP` and `CLICK_GROUP` in
-  `server/layout.ts`. No WS, MCP, IPC or window surface yet. Terms: `GLOSSARY.md`.
+  `server/layout.ts`. **The `seq` request** (#136) is the one way in from outside, shaped like
+  `mix` and `mod`: `engines/perform/seq-request.ts` (`seqParamsSchema`, `planStepEdits`, the state
+  types, `projectSeqSurface`), `rack.seq`, the WS `seq` method (protocol v6), the window's
+  `sc:seq`, the MCP's `synth_seq`, `InstrumentHost.seq`: one `seq` event per request on change, and
+  one more for each transport change nobody asked for (the sequencer's `onTransport` and
+  `onStateChange`: a chain's end, a queued pattern landing, the count-in ending), never one per
+  step or beat; a bank change nobody requested (live record, Keep, step entry: the rack's `seqBank`) is told at most once per 200 ms, trailing, and **a pure read never emits**. The MCP's broadcast of the event leaves out the live `pattern` (it reads one with `synth_seq`); the window's keeps it. `rack.seq(params, { reload: false })` skips the sets' file (a surface's request; a `set` part always reads it); a `chain: { loop }` alone leaves the player where it was. Parts apply in `SEQ_APPLY_ORDER`, and **the whole request is checked before
+  anything moves** (await the store's reload, then plan and check synchronously, then apply): a new
+  part gets its check in that plan, never a refusal part-way. `holdStep` is not in it. The event's
+  and the snapshot's payload is named `sequencer` (the wire's `seq` is the event counter) and
+  holds no position (`seqState()` reads it on demand). **Track mutes** are the `Sequencer`'s
+  (`setMuted`; steps only, global across patterns, never stored). **A surface may make only the
+  transport and the mutes** (`SEQ_PART_ROLES`, `refusedSeqPart`: a request naming any other part,
+  a `pattern` read included, is refused whole) **and hears only `projectSeqSurface`: the transport,
+  current and queued slot, the mutes and the slots' summaries (`empty`, `bars`) and whether it is counting in or playing. No step data, no chain or its place,
+  set name, record or Keep state and no position ever crosses to it.** `seq` is in the control
+  server's `BROADCAST_KINDS`. The mirror has a `sequencer` slice and `usyn.seq`; the view is #137.
+  Terms: `GLOSSARY.md`.
 - MIDI clock out (#134, README, Playing; GLOSSARY): the pure pulse maths and planner in
   `sc-core/src/engines/perform/clock-out.ts` (`ClockOutGrid`, `ClockOutPlanner`: Start on a whole
   beat, 24 pulses a quarter, Stop after the last queued pulse), the grid from

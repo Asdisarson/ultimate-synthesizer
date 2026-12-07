@@ -3,6 +3,7 @@ import {
   DEFAULT_MODULATION,
   DEFAULT_PERFORMANCE,
   defaultMixState,
+  emptySeqSnapshot,
 } from '@usyn/sc-core/engines'
 import { describe, expect, it, vi } from 'vitest'
 import type { AppUiState, SequencedEvent, UiSnapshot } from '../../../shared/ipc-contract.js'
@@ -41,6 +42,7 @@ function snapshot(overrides: Partial<UiSnapshot> = {}): UiSnapshot {
     state: UP,
     engine: { activeEngine: 'fm', params: {} } as never,
     voices: [],
+    sequencer: emptySeqSnapshot(),
     status: null,
     postLog: ['booting', 'ready'],
     storage: null,

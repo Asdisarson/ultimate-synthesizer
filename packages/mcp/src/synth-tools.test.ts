@@ -17,6 +17,7 @@ import {
   type MixParams,
   type ModParams,
   type PerformParams,
+  type SeqParams,
 } from '@usyn/sc-core/protocol'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Backend, EngineBackend } from './backend.js'
@@ -37,6 +38,7 @@ let backend: EngineBackend & {
   clock: ReturnType<typeof vi.fn>
   mix: ReturnType<typeof vi.fn>
   mod: ReturnType<typeof vi.fn>
+  seq: ReturnType<typeof vi.fn>
 }
 let manager: {
   engineBackend: ReturnType<typeof vi.fn>
@@ -91,6 +93,7 @@ beforeEach(async () => {
     }),
     mix: vi.fn(async (params: MixParams) => rack.mix(params)),
     mod: vi.fn(async (params: ModParams) => rack.modulate(params)),
+    seq: vi.fn(async (params: SeqParams) => rack.seq(params)),
   }
   appBackend = null
   manager = {
@@ -119,6 +122,85 @@ async function call(name: string, args: Record<string, unknown> = {}) {
 }
 
 const commands = () => backend.engine.mock.calls.map(([cmd]) => cmd as EngineCommandInput)
+
+describe('synth_seq (#136)', () => {
+  const KICK = { note: 36, velocity: 110, gate: 0.5 }
+
+  it('lists with a schema a client can read, and one four-on-the-floor example in its text', async () => {
+    const { tools } = await client.listTools()
+    const tool = tools.find((t) => t.name === 'synth_seq')
+    expect(tool?.inputSchema.type).toBe('object')
+    expect(Object.keys(tool?.inputSchema.properties ?? {}).sort()).toEqual(
+      [
+        'chain',
+        'keep',
+        'metronome',
+        'mutes',
+        'pattern',
+        'record',
+        'set',
+        'steps',
+        'transport',
+      ].sort(),
+    )
+    expect(tool?.description).toMatch(/four on the floor/i)
+    expect(tool?.description).toContain('"note":36')
+    expect((tool?.description ?? '').length).toBeLessThan(3_500)
+  })
+
+  it('with no arguments answers the state, position included, and changes nothing', async () => {
+    const { payload, isError } = await call('synth_seq')
+    expect(isError).toBe(false)
+    expect(payload).toMatchObject({
+      mode: 'headless',
+      playing: false,
+      current: 0,
+      queued: null,
+      position: null,
+    })
+    expect(payload.slots).toHaveLength(16)
+    expect(backend.seq).toHaveBeenCalledWith({})
+    // A read boots nothing.
+    expect(manager.engineBackend).toHaveBeenCalledWith({ ensure: false })
+    expect(backend.boot).not.toHaveBeenCalled()
+  })
+
+  it('writes the four on the floor and mutes a track, answering with the state after', async () => {
+    const { payload, isError } = await call('synth_seq', {
+      steps: [0, 4, 8, 12].map((index) => ({ op: 'step', engine: 'drum', index, notes: [KICK] })),
+      mutes: { fm: true },
+    })
+    expect(isError).toBe(false)
+    expect(payload.slots[0]).toEqual({ empty: false, bars: 1 })
+    expect(payload.mutes.fm).toBe(true)
+    expect(payload.pattern.tracks.drum.steps[8].notes).toEqual([KICK])
+    expect(backend.boot).not.toHaveBeenCalled()
+  })
+
+  it('a play boots SC first; nothing else does', async () => {
+    await call('synth_seq', { transport: { play: true } })
+    expect(manager.engineBackend).toHaveBeenLastCalledWith({ ensure: true })
+    expect(backend.boot).toHaveBeenCalledOnce()
+    backend.boot.mockClear()
+    await call('synth_seq', { transport: { stop: true } })
+    expect(manager.engineBackend).toHaveBeenLastCalledWith({ ensure: false })
+    expect(backend.boot).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['an unknown part', { holdStep: true }],
+    ['play and stop together', { transport: { play: true, stop: true } }],
+    ['a step edit with nothing to set', { steps: [{ op: 'step', engine: 'drum', index: 0 }] }],
+    [
+      'a note past 127',
+      { steps: [{ op: 'step', engine: 'drum', index: 0, notes: [{ ...KICK, note: 130 }] }] },
+    ],
+  ])('refuses %s before the backend sees it', async (_what, args) => {
+    const { isError } = await call('synth_seq', args)
+    expect(isError).toBe(true)
+    expect(backend.seq).not.toHaveBeenCalled()
+  })
+})
 
 describe('the tool list', () => {
   it('has every sc_*, app_*, synth_* and bench_* tool', async () => {
@@ -152,6 +234,7 @@ describe('the tool list', () => {
         'synth_presets',
         'synth_randomize',
         'synth_select_engine',
+        'synth_seq',
         'synth_set_params',
         'synth_variations',
       ].sort(),

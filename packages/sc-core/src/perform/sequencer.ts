@@ -92,6 +92,7 @@ import {
   patternIndexOk,
   patternSchema,
   type RecordGrid,
+  type SeqPosition,
   type StepLock,
   stepAt,
   stepPlays,
@@ -163,6 +164,13 @@ export interface SequencerOptions {
    * ended): the metronome looks again. A throw is reported through `onError`.
    */
   readonly onTransport?: () => void
+  /**
+   * The state a `seq` event reports changed by itself (#136): a queued pattern
+   * landed, or the chain moved to its next link or repeat. Once per bar line at
+   * most, never per step or beat. (The transport's own changes are `onTransport`'s.)
+   * A throw is reported through `onError`.
+   */
+  readonly onStateChange?: () => void
 }
 
 /** The count-in is one bar. */
@@ -233,7 +241,15 @@ export class Sequencer {
   readonly #onBankChange: ((bank: Bank) => void) | undefined
   readonly #wantsCountIn: () => boolean
   readonly #onTransport: (() => void) | undefined
+  readonly #onStateChange: (() => void) | undefined
   /** The bank's sixteen patterns; replaced whole, never edited in place. */
+  /**
+   * The tracks muted (#136): steps only. A muted track's steps are not sent
+   * while it is muted, its sounding notes end on their own gates, and live keys
+   * on its engine still play. The sequencer's own, global across patterns, never
+   * stored: every start has none.
+   */
+  readonly #muted = new Set<EngineId>()
   #patterns: readonly Pattern[] = Array.from({ length: BANK_SIZE }, () => emptyPattern())
   #chain: Chain = emptyChain()
   /** The live pattern's slot. */
@@ -274,6 +290,7 @@ export class Sequencer {
     this.#onBankChange = opts.onBankChange
     this.#wantsCountIn = opts.countIn ?? (() => false)
     this.#onTransport = opts.onTransport
+    this.#onStateChange = opts.onStateChange
     this.#unsubscribe = this.#clock.onChange((state) => this.#onClockChange(state.running))
   }
 
@@ -337,9 +354,66 @@ export class Sequencer {
     return this.#followChain
   }
 
+  /** The engines whose tracks are muted (#136). */
+  get mutes(): ReadonlySet<EngineId> {
+    return this.#muted
+  }
+
+  /**
+   * Mute or unmute `engine`'s track (#136): its steps are skipped while muted
+   * (the track keeps its place, so it comes back on the grid) and a note already
+   * sounding ends on its gate. Never a bank change: nothing is stored.
+   */
+  setMuted(engine: EngineId, muted: boolean): void {
+    if (!ENGINE_IDS.includes(engine)) throw new RangeError(`no engine '${engine}'`)
+    if (muted) this.#muted.add(engine)
+    else this.#muted.delete(engine)
+  }
+
   /** The chain's place while it plays, or null (stopped, off the chain, or past its end). */
   get chainPosition(): ChainPosition | null {
     return this.#chainPosition
+  }
+
+  /**
+   * Where the transport is now (#136), read when asked and never streamed: the
+   * bar and beat of the live pattern's run and each track's step on the grid at
+   * this moment (the player is up to a lookahead ahead of it). A count-in's bar
+   * is bar 0 and no track has a step. Null while stopped, or while a clock that
+   * is not running is waited for.
+   */
+  position(): SeqPosition | null {
+    if (!this.#playing || !this.#clock.running) return null
+    const beat = this.#clock.beatAt(this.#clock.now())
+    const none = Object.fromEntries(ENGINE_IDS.map((engine) => [engine, null])) as Record<
+      EngineId,
+      number | null
+    >
+    const countIn = this.#countIn
+    if (countIn) {
+      const into = Math.min(COUNT_IN_BEATS - 1, Math.max(0, Math.floor(beat - countIn.startBeat)))
+      return { countingIn: true, bar: 0, beat: into + 1, steps: none }
+    }
+    const run = this.#run
+    const places = this.#places
+    if (!run || !places) return null
+    const into = beat - run.startBeat
+    // Inside the start's lead: nothing has sounded yet.
+    if (!(into >= 0)) return { countingIn: false, bar: 1, beat: 1, steps: none }
+    const bar = Math.min(patternBars(this.#pattern), Math.floor(into / BEATS_PER_BAR) + 1)
+    const steps = { ...none }
+    for (const [engine, place] of places) {
+      const length = this.#pattern.tracks[engine].length
+      const taken = Math.floor((beat - place.baseBeat) / divisionBeats(place.division) + 1e-9)
+      if (taken < 0) continue
+      steps[engine] = (((place.index - place.count + taken) % length) + length) % length
+    }
+    return {
+      countingIn: false,
+      bar,
+      beat: Math.floor(into % BEATS_PER_BAR) + 1,
+      steps,
+    }
   }
 
   patternAt(slot: number): Pattern {
@@ -432,9 +506,10 @@ export class Sequencer {
    * is its end); one that was off it starts it from its first link at the next
    * bar line while playing, at play otherwise.
    */
-  setChain(chain: Chain): void {
+  setChain(chain: Chain, opts: { readonly follow?: boolean } = {}): void {
     this.#chain = chainSchema.parse(chain)
-    this.#followChain = true
+    // `follow: false` changes the chain and leaves the player where it was (a loop flag alone, #136).
+    if (opts.follow !== false) this.#followChain = true
     if (this.#chain.links.length === 0) this.#chainPosition = null
     this.#bankChanged()
   }
@@ -496,6 +571,14 @@ export class Sequencer {
     } catch (err) {
       this.#onError(err)
       return false
+    }
+  }
+
+  #stateChanged(): void {
+    try {
+      this.#onStateChange?.()
+    } catch (err) {
+      this.#onError(err)
     }
   }
 
@@ -761,6 +844,7 @@ export class Sequencer {
         this.#places = this.#freshPlaces(at)
       }
       this.#run = { startBeat: at }
+      if (restart) this.#stateChanged()
     }
   }
 
@@ -824,6 +908,8 @@ export class Sequencer {
       place.heard.delete(taken)
       // Missed by more than the lookahead (a stalled loop, a jump ahead): skipped.
       if (at < now - LOOKAHEAD_MS) continue
+      // A muted track (#136) keeps its place and sends nothing; it draws no probability either.
+      if (this.#muted.has(engine)) continue
       if (step.notes.length === 0 || !stepPlays(step, this.#random)) continue
       // Live record (#130): what the player sounded as this step was written plays next loop, not twice now.
       const sounding = heard

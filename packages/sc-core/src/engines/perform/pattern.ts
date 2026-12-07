@@ -24,7 +24,7 @@
  */
 import { z } from 'zod'
 import { ENGINE_IDS, type EngineId, getEngine, RESERVED_CONTROLS } from '../catalog.js'
-import { type Division, divisionBeats, isDivision } from './divisions.js'
+import { DIVISIONS, type Division, divisionBeats } from './divisions.js'
 
 /** A track's length, in steps (74.3). */
 export const TRACK_LENGTH_MIN = 1
@@ -114,7 +114,7 @@ export function emptyPattern(): Pattern {
   }
 }
 
-const stepNoteSchema = z.object({
+export const stepNoteSchema = z.object({
   note: z.int().min(0).max(127),
   velocity: z.int().min(1).max(127),
   gate: z.number().min(STEP_GATE_MIN).max(STEP_GATE_MAX),
@@ -122,7 +122,7 @@ const stepNoteSchema = z.object({
 
 const RESERVED: ReadonlySet<string> = new Set(RESERVED_CONTROLS)
 
-const stepLockSchema = z.object({
+export const stepLockSchema = z.object({
   param: z.string().refine((param) => !RESERVED.has(param), {
     message: 'a reserved control is the rack’s, never a lock',
   }),
@@ -144,7 +144,8 @@ export const stepSchema = z.object({
 
 export const trackSchema = z.object({
   length: z.int().min(TRACK_LENGTH_MIN).max(TRACK_LENGTH_MAX),
-  division: z.custom<Division>(isDivision, { message: 'not one of the 18 divisions' }),
+  // An enum, not a custom check: the MCP tool's input schema is built from this one (#136).
+  division: z.enum(DIVISIONS as [Division, ...Division[]]),
   steps: z.array(stepSchema).max(TRACK_LENGTH_MAX),
 })
 

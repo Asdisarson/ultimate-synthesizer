@@ -2,7 +2,12 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type EngineResult, readLockfile, TypedEmitter } from '@usyn/sc-core'
-import { DEFAULT_MODULATION, DEFAULT_PERFORMANCE, defaultMixState } from '@usyn/sc-core/engines'
+import {
+  DEFAULT_MODULATION,
+  DEFAULT_PERFORMANCE,
+  defaultMixState,
+  emptySeqSnapshot,
+} from '@usyn/sc-core/engines'
 import { type PerformState, PROTOCOL_VERSION, serverFrameSchema } from '@usyn/sc-core/protocol'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import WebSocket from 'ws'
@@ -40,6 +45,7 @@ class FakeHost extends TypedEmitter<{ event: (event: IpcEvent) => void }> implem
   mix = vi.fn((_request: unknown) => this.state.mix)
   bench = vi.fn(async (command: unknown) => ({ ran: command }) as never)
   mod = vi.fn((_request: unknown) => this.state.mod)
+  seq = vi.fn(async (request: unknown) => ({ ran: request }) as never)
   perform = vi.fn(
     (engine = 'subtractive'): PerformState => ({ ...this.state.perform, engine: engine as never }),
   )
@@ -667,6 +673,46 @@ describe('ControlServer perform and clock methods (#58, 50.7)', () => {
       { event: 'mod', data: mod },
     ])
     for (const frame of frames) expect(serverFrameSchema.safeParse(frame).success).toBe(true)
+    ws.close()
+  })
+
+  it('answers a seq request with what the host answers, run checked (#136)', async () => {
+    const ws = await connect({ token: server.token })
+    expect((await request(ws, 'seq', {})).result).toEqual({ ran: {} })
+    const go = { steps: [{ op: 'clearStep', engine: 'drum', index: 0 }], transport: { play: true } }
+    expect((await request(ws, 'seq', go)).result).toEqual({ ran: go })
+    ws.close()
+  })
+
+  it.each([
+    ['an unknown part', { holdStep: true }],
+    ['play and stop together', { transport: { play: true, stop: true } }],
+    ['an empty steps list', { steps: [] }],
+    ['a slot past 15', { transport: { queue: 16 } }],
+    ['two set actions', { set: { save: 'a', load: 'b' } }],
+  ])('answers a seq with %s as EBADREQUEST, running nothing (#136)', async (_what, params) => {
+    const ws = await connect({ token: server.token })
+    const reply = await request(ws, 'seq', params)
+    expect((reply.error as Record<string, unknown>).code).toBe('EBADREQUEST')
+    expect(host.seq).not.toHaveBeenCalled()
+    ws.close()
+  })
+
+  it('broadcasts seq events to the MCP, in frames it accepts (#136)', async () => {
+    const ws = await connect({ token: server.token })
+    const received = nextEvents(ws, 1)
+    const seq: IpcEvent = { kind: 'seq', sequencer: emptySeqSnapshot() }
+    host.trigger(seq)
+    const frames = await received
+    // The live pattern stays out of the broadcast: the MCP reads one on demand (synth_seq).
+    const { pattern: _pattern, ...without } = (seq as { sequencer: object }).sequencer as {
+      pattern: unknown
+    }
+    expect(frames).toEqual([{ event: 'seq', data: { kind: 'seq', sequencer: without } }])
+    expect(JSON.stringify(frames)).not.toContain('"tracks"')
+    // The event the host emitted is untouched: the window's keeps its pattern.
+    expect((seq as { sequencer: { pattern: unknown } }).sequencer.pattern).toBeDefined()
+    expect(serverFrameSchema.safeParse(frames[0]).success).toBe(true)
     ws.close()
   })
 

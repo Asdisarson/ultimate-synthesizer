@@ -29,6 +29,9 @@ import {
   type PerformParams,
   type PerformState,
   performParamsSchema,
+  type SeqParams,
+  type SeqState,
+  seqParamsSchema,
 } from '@usyn/sc-core/protocol'
 import type { Backend, EngineBackend } from './backend.js'
 import { type McpPaths, testAudioDeviceFrom } from './paths.js'
@@ -98,6 +101,10 @@ export class HeadlessBackend implements Backend {
 
   mod(params: ModParams): Promise<ModState> {
     return this.manager.mod(params)
+  }
+
+  seq(params: SeqParams): Promise<SeqState> {
+    return this.manager.seq(params)
   }
 
   bench(cmd: BenchCommandInput): Promise<BenchResult> {
@@ -326,6 +333,13 @@ export class HeadlessManager implements EngineBackend {
     const request = modParamsSchema.parse(params)
     const { rack } = await this.#currentEngines()
     return rack.modulate(request)
+  }
+
+  /** The sequencer request on the headless rack (#136; untrusted: the rack checks it whole, the play against SC being up). */
+  async seq(params: SeqParams): Promise<SeqState> {
+    const request = seqParamsSchema.parse(params)
+    const { rack } = await this.#currentEngines()
+    return rack.seq(request)
   }
 
   /**

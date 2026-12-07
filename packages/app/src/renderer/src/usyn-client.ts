@@ -26,6 +26,8 @@ import type {
   ModState,
   PerformParams,
   PerformState,
+  SeqParams,
+  SeqState,
 } from '@usyn/sc-core/protocol'
 import type {
   AppSettings,
@@ -110,6 +112,8 @@ export const usyn = {
   mix: (params: MixParams): Promise<MixState> => window.usyn.invoke('sc:mix', params),
   /** Read or change the modulation (#95, #96): LFOs, follower, macro knobs, assignments. */
   mod: (params: ModParams): Promise<ModState> => window.usyn.invoke('sc:mod', params),
+  /** Read the sequencer or change it (#136, #137): steps, chain, transport, mutes, record, Keep, metronome, sets. Checked whole: a bad part changes nothing. */
+  seq: (params: SeqParams): Promise<SeqState> => window.usyn.invoke('sc:seq', params),
   /** One Bench command (#236); the answer is the patch as it stands. */
   bench: (command: BenchCommandInput): Promise<BenchResult> =>
     window.usyn.invoke('sc:bench', command),
@@ -148,6 +152,8 @@ export type {
   ModState,
   RackState,
   RackVoice,
+  SeqParams,
+  SeqState,
   SequencedEvent,
   ServerStatus,
   StorageNotice,

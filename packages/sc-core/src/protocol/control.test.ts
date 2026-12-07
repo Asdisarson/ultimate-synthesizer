@@ -27,16 +27,19 @@ const APP_STATE = {
 }
 
 describe('control protocol v4', () => {
-  it('speaks protocol version 4 (mix and mod are not wire-compatible with v3)', () => {
-    expect(PROTOCOL_VERSION).toBe(5)
+  it('speaks protocol version 6 (seq is not wire-compatible with v5)', () => {
+    expect(PROTOCOL_VERSION).toBe(6)
   })
 
-  it.each(['engine', 'perform', 'clock', 'mix', 'mod', 'bench'])('has a %s method', (method) => {
-    expect(controlMethodSchema.safeParse(method).success).toBe(true)
-  })
+  it.each(['engine', 'perform', 'clock', 'mix', 'mod', 'bench', 'seq'])(
+    'has a %s method',
+    (method) => {
+      expect(controlMethodSchema.safeParse(method).success).toBe(true)
+    },
+  )
 
   // The MCP's AppClient drops any frame serverFrameSchema rejects.
-  it.each(['engine', 'voices', 'perform', 'clock', 'mix', 'mod'])(
+  it.each(['engine', 'voices', 'perform', 'clock', 'mix', 'mod', 'seq'])(
     'passes %s event frames through serverFrameSchema',
     (event) => {
       const frame = { event, data: { kind: event } }

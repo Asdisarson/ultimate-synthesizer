@@ -40,8 +40,10 @@ import type {
   MasterPatch,
   MasterSection,
   ParamGroup,
+  SeqParams,
+  SeqState,
 } from '@usyn/sc-core/engines'
-import { ENGINE_IDS, pedalMappingNotice } from '@usyn/sc-core/engines'
+import { ENGINE_IDS, pedalMappingNotice, seqIsRead } from '@usyn/sc-core/engines'
 import {
   type BenchCommand,
   type BenchResult,
@@ -250,6 +252,9 @@ interface BootAttempt {
  * starts and outlives a failed boot, so SuperCollider's boot output — and why
  * a boot died — always reaches the post window.
  */
+/** The most often a bank change nobody requested (live record, Keep) is told to the window: one `seq` event a window, trailing (#136). */
+const SEQ_EVENT_WINDOW_MS = 200
+
 export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   #createSession: CreateSession
   #session: HostSession | null = null
@@ -279,7 +284,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   /** The grid last sent as a `clockOut` event (#134), to skip a repeat. */
   #lastClockOut: string | null = null
   /** What the last `perform`, `mix` and `mod` events reported (JSON): each is sent on a change only. */
-  readonly #reported = { perform: '', mix: '', mod: '' }
+  readonly #reported = { perform: '', mix: '', mod: '', seq: '' }
   /**
    * The mix and the modulation as last compared (#95): the rack replaces a
    * part on change, so the same parts mean the same mix, with nothing serialized.
@@ -288,6 +293,12 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   #lastMod: ModState | null = null
   /** A mix or mod request is running: its parts land one by one, and one event follows the whole. */
   #inMixRequest = false
+  /** `seq` requests running: the rack's own announcements during them wait for the one event after the last (#136). */
+  #seqRequests = 0
+  /** A request or a bank change happened while one ran: the last to finish sends the event. */
+  #seqDirty = false
+  /** The trailing timer of a bank change nobody requested: at most one `seq` event per `SEQ_EVENT_WINDOW_MS`. */
+  #seqTimer: ReturnType<typeof setTimeout> | null = null
   readonly #audioOutput: () => string | null
   readonly #rollLocks: ((engine: EngineId) => readonly ParamGroup[]) | undefined
   readonly #listOutputs: (() => Promise<readonly AudioOutput[]>) | null
@@ -333,6 +344,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     this.#lastMod = this.#rack.modulation()
     this.#changed('mix', this.#lastMix)
     this.#changed('mod', this.#lastMod)
+    this.#changed('seq', this.#rack.seqSnapshot())
     this.#audioOutput = opts.audioOutput ?? (() => null)
     this.#rollLocks = opts.rollLocks
     this.#listOutputs = opts.audioDevices?.list ?? null
@@ -346,6 +358,15 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
         ))
     this.#rack.on('state', (state) => this.#onRackState(state))
     this.#rack.on('voices', (voices) => this.emit('event', { kind: 'voices', voices }))
+    // A transport change nobody asked for (a chain's end, a queued pattern landing, a count-in's end): one event each (#136).
+    this.#rack.on('seq', () => {
+      if (this.#seqRequests === 0) this.#emitSeqIfChanged()
+    })
+    // A bank change from live record, Keep or step entry: the window's mirror hears it, throttled.
+    this.#rack.on('seqBank', () => {
+      if (this.#seqRequests > 0) this.#seqDirty = true
+      else this.#scheduleSeqEvent()
+    })
     // Before the listener: the restored patch is the state the window asks for, not a change.
     this.#benchFiles?.follow(this.#bench)
     this.#bench.on('change', (patch) => this.#emitBench(patch))
@@ -422,7 +443,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     return after
   }
 
-  /** The sequencer (#127): the transport and the pattern, the rack's. Main's side only; no surface reaches it yet. */
+  /** The sequencer (#127): the transport and the pattern, the rack's. Main's side only; the window, the MCP and a surface reach it through `seq` (#136). */
   get sequencer(): Sequencer {
     return this.#rack.sequencer
   }
@@ -449,6 +470,45 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
    */
   mod(request: ModParams): ModState {
     return this.#mixRequest(() => this.#rack.modulate(request))
+  }
+
+  /**
+   * The sequencer request (#136: the MCP's `synth_seq`, the window's `sc:seq`),
+   * checked by the caller and again whole by the rack, so one bad part changes
+   * nothing. A change goes out as one `seq` event for the whole request, a pure
+   * read as none. Answers with the sequencer's state, its position included.
+   */
+  async seq(request: SeqParams, origin?: 'surface'): Promise<SeqState> {
+    this.#seqRequests++
+    try {
+      // A surface's request never reads the sets' file (a surface has no set part to need it).
+      return await this.#rack.seq(request, { reload: origin !== 'surface' })
+    } finally {
+      this.#seqRequests--
+      // A pure read never sends an event, whatever moved since the last one.
+      if (!seqIsRead(request)) this.#seqDirty = true
+      if (this.#seqRequests === 0 && this.#seqDirty) {
+        this.#seqDirty = false
+        this.#emitSeqIfChanged()
+      }
+    }
+  }
+
+  /** Tell the window of a bank change nobody asked for: once the window has passed, with whatever the bank is by then. */
+  #scheduleSeqEvent(): void {
+    if (this.#disposed || this.#seqTimer) return
+    this.#seqTimer = setTimeout(() => {
+      this.#seqTimer = null
+      if (this.#seqRequests > 0) this.#seqDirty = true
+      else this.#emitSeqIfChanged()
+    }, SEQ_EVENT_WINDOW_MS)
+  }
+
+  /** A `seq` event when the sequencer's state (never its position) changed since the last one. */
+  #emitSeqIfChanged(): void {
+    if (this.#disposed) return
+    const sequencer = this.#rack.seqSnapshot()
+    if (this.#changed('seq', sequencer)) this.emit('event', { kind: 'seq', sequencer })
   }
 
   /**
@@ -770,6 +830,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
       state,
       engine,
       voices,
+      sequencer: this.#rack.seqSnapshot(),
       status: state.booted ? this.serverStatus() : null,
       postLog: this.postLog(postLines),
       storage: this.#storageNotice(),
@@ -823,6 +884,8 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     if (this.#disposed) return
     this.#disposed = true
     this.#epoch++
+    if (this.#seqTimer) clearTimeout(this.#seqTimer)
+    this.#seqTimer = null
     // Flush first: making the last knob move and preset save durable needs no
     // SC, so it must not wait behind (or be skipped by) SC's teardown.
     // The Bench's patch is written on its own: a failure there is logged and
@@ -1266,7 +1329,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   }
 
   /** Whether `value` differs from what the last `kind` event reported; remembers it either way. */
-  #changed(kind: 'perform' | 'mix' | 'mod', value: unknown): boolean {
+  #changed(kind: 'perform' | 'mix' | 'mod' | 'seq', value: unknown): boolean {
     const json = JSON.stringify(value)
     if (json === this.#reported[kind]) return false
     this.#reported[kind] = json

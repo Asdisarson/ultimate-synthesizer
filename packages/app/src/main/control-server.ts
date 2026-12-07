@@ -40,6 +40,9 @@ import {
   postLogParamsSchema,
   recordParamsSchema,
   requestSchema,
+  type SeqParams,
+  type SeqState,
+  seqParamsSchema,
   setParamsParamsSchema,
   setVolumeParamsSchema,
 } from '@usyn/sc-core/protocol'
@@ -71,6 +74,8 @@ export interface ControlHost {
   mix(request: MixParams): MixState
   /** The modulation request (#95), likewise. */
   mod(request: ModParams): ModState
+  /** The sequencer request (#136), checked here; the rack checks it whole again. */
+  seq(request: SeqParams): Promise<SeqState>
   /** One Bench command (#233), checked here; the Bench checks ids and ranges. */
   bench(command: BenchCommand): Promise<BenchResult>
   on(event: 'event', listener: (event: IpcEvent) => void): unknown
@@ -102,6 +107,8 @@ const BROADCAST_KINDS: ReadonlySet<IpcEvent['kind']> = new Set([
   // The mix and the modulation, each on change (#95).
   'mix',
   'mod',
+  // The sequencer's transport and pattern, on change; never a step or a beat (#136).
+  'seq',
   // The Bench's patch, on change (#233).
   'bench',
 ])
@@ -324,6 +331,8 @@ export class ControlServer {
         return host.mix(mixParamsSchema.parse(params))
       case 'mod':
         return host.mod(modParamsSchema.parse(params))
+      case 'seq':
+        return host.seq(seqParamsSchema.parse(params))
       case 'bench':
         return host.bench(benchCommandSchema.parse(params))
       default:
@@ -362,9 +371,15 @@ export class ControlServer {
 
   #broadcast(event: IpcEvent): void {
     if (!BROADCAST_KINDS.has(event.kind)) return
+    // The live pattern is the window's; the MCP reads one on demand with `synth_seq` (#136).
+    let data = event
+    if (event.kind === 'seq') {
+      const { pattern: _pattern, ...sequencer } = event.sequencer
+      data = { ...event, sequencer }
+    }
     const frame = JSON.stringify({
       event: event.kind === 'state' ? 'stateChanged' : event.kind,
-      data: event,
+      data,
     })
     for (const client of this.#wss.clients) {
       if (client.readyState === client.OPEN) client.send(frame)
