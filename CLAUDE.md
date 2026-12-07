@@ -31,7 +31,18 @@ Where things are:
   (the transport, each track stepping on the clock inside the lookahead), reached as
   `rack.sequencer`. The bank (#129): the pure model (sixteen patterns, the chain, the tolerant
   `parseBank`, a pattern's `bars`) in `engines/perform/bank.ts`; the live slot, the queued switch
-  and the chain's place are the runtime's. In memory only until #131. No WS, MCP or window
+  and the chain's place are the runtime's, and never stored. The bank is stored (#131): one global,
+  additive `sequencer` block in `state.json` beside `mix` (`EngineStore.sequencer` /
+  `setSequencer`, read by `parseBank`, written only off the empty bank, merged on its own so two
+  stores never overwrite each other's), restored by the rack's `#restoreSequencer` (after the
+  sequencer is built; writing nothing, `#restoring`) and synced by the sequencer's
+  `onBankChange` hook (`setPattern`, `setPatternAt`, `setBank`, `setChain`: the recorder, Keep and
+  step entry go through them, and the store's debounce coalesces), never by the sequencer
+  knowing the store. Named pattern sets are `presets.json`'s additive `patternSets` (the store's
+  `savePatternSet`, `patternSets`, `patternSet`, `deletePatternSet`; the rack's async
+  `savePatternSet`, `patternSets`, `loadPatternSet` (through `setBank`), `deletePatternSet`):
+  the user presets' name rules and merge, global not per engine. A pattern holds steps and
+  locks only (74.8); the arp's row travels in the performance block. No WS, MCP or window
   surface yet. Step entry, live record and Keep (#130): the pure quantising, chord window and
   rolling buffer in `engines/perform/record.ts`, the runtime in `perform/recorder.ts`
   (`rack.recorder`: `recordArmed`, `holdStep`, `keep`), fed from the rack's `#liveKeyOn`; the
@@ -332,6 +343,7 @@ Where things are:
   is a master section field. `sc:masterMono` is `mac` in the surface policy.
 - **The delay's brake is a held control, never stored** (#186, `storedReturns`): a loaded mix
   always has it off, and a frozen loop ignores it.
+- **The sequencer's bank is a stored part in the same way** (#131): its restore is `#restoreSequencer` and its test starts a second rack from the same files (`rack-store.test.ts`). A new setter that changes the bank goes through the sequencer's, so `onBankChange` fires.
 - **A new stored part of the mix needs its `restore(...)` line in the rack's `#restore`** and a
   rack-store test that starts a second rack from the same files (#189's drive return was saved
   and never restored until a reviewer saw it).

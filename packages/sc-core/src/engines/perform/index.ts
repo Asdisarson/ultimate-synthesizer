@@ -48,6 +48,7 @@ export {
   chainStart,
   emptyBank,
   emptyChain,
+  isEmptyBank,
   parseBank,
   patternIndexOk,
 } from './bank.js'

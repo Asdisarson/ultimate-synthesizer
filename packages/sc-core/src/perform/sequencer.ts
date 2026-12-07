@@ -31,8 +31,8 @@
  * A step's param locks (#128) go with its notes, checked against the track's
  * engine with the rest of the pattern in `setPattern`.
  *
- * The bank (#129; 74.5): sixteen patterns and a chain, in memory (the store is
- * #131's). The live pattern is a slot of the bank, `current`. A pattern lasts
+ * The bank (#129; 74.5): sixteen patterns and a chain (the owner stores them: `onBankChange`,
+ * #131; the live slot, a queued pattern and the chain's place are never stored). The live pattern is a slot of the bank, `current`. A pattern lasts
  * its `bars` from where its run started; choosing another with `queue` while
  * the transport plays queues it for that bar line, replaceable and
  * cancellable until it lands, and while stopped it is chosen at once. A
@@ -133,6 +133,14 @@ export interface SequencerOptions {
   readonly mayAnchor?: () => boolean
   /** A step or release the player refused: the sequencer steps on. Default: stderr. */
   readonly onError?: (err: unknown) => void
+  /**
+   * The bank changed (#131): a pattern written (`setPattern`, `setPatternAt`, so
+   * the recorder's writes, Keep and step entry too), the whole bank, or the
+   * chain. The owner stores it; the sequencer knows no store. Not called for
+   * the live slot, a queued pattern, the chain's place or the transport. A throw
+   * is reported through `onError` and never undoes the change.
+   */
+  readonly onBankChange?: (bank: Bank) => void
 }
 
 const NODE_TIMERS: ClockTimers = {
@@ -191,6 +199,7 @@ export class Sequencer {
   readonly #random: () => number
   readonly #mayAnchor: () => boolean
   readonly #onError: (err: unknown) => void
+  readonly #onBankChange: ((bank: Bank) => void) | undefined
   /** The bank's sixteen patterns; replaced whole, never edited in place. */
   #patterns: readonly Pattern[] = Array.from({ length: BANK_SIZE }, () => emptyPattern())
   #chain: Chain = emptyChain()
@@ -225,6 +234,7 @@ export class Sequencer {
       opts.onError ??
       ((err) =>
         console.error(`[usyn] a step or its release could not be scheduled: ${errorText(err)}`))
+    this.#onBankChange = opts.onBankChange
     this.#unsubscribe = this.#clock.onChange((state) => this.#onClockChange(state.running))
   }
 
@@ -335,6 +345,7 @@ export class Sequencer {
     this.#assertSlot(slot)
     const checked = patternSchema.parse(pattern)
     this.#patterns = this.#patterns.map((held, at) => (at === slot ? checked : held))
+    this.#bankChanged()
   }
 
   /**
@@ -351,6 +362,7 @@ export class Sequencer {
     this.#patterns = bank.patterns.map((pattern) => patternSchema.parse(pattern))
     this.#chain = chain
     this.#chainPosition = null
+    this.#bankChanged()
   }
 
   /**
@@ -363,6 +375,15 @@ export class Sequencer {
     this.#chain = chainSchema.parse(chain)
     this.#followChain = true
     if (this.#chain.links.length === 0) this.#chainPosition = null
+    this.#bankChanged()
+  }
+
+  #bankChanged(): void {
+    try {
+      this.#onBankChange?.(this.bank)
+    } catch (err) {
+      this.#onError(err)
+    }
   }
 
   /**

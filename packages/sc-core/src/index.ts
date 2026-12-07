@@ -140,6 +140,8 @@ export {
   type EngineStoreLoadOutcome,
   type EngineStoreOptions,
   MAX_SAMPLE_PATH,
+  type PatternSet,
+  type PatternSetEntry,
   PRESETS_FILE,
   STATE_FILE,
 } from './engines/store.js'

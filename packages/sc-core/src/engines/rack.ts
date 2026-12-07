@@ -143,6 +143,7 @@ import {
   applyArpPatch,
   arpSettingsPatchSchema,
 } from './perform/arp.js'
+import type { Bank } from './perform/bank.js'
 import type { ClockState } from './perform/clock-schema.js'
 import { assertStepLocks, type StepLock } from './perform/pattern.js'
 import {
@@ -183,7 +184,7 @@ import {
   slicePoints,
   sliceSame,
 } from './slices.js'
-import { EngineStore } from './store.js'
+import { EngineStore, type PatternSetEntry } from './store.js'
 import { engineSynthDefs, type SynthDefFailure } from './synthdefs.js'
 import { isTrackSource, trackSource } from './track-source.js'
 import {
@@ -846,6 +847,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       ...opts.sequencer,
       // And while the arp is on the grid, the pattern joins it.
       mayAnchor: () => !this.#arp.holding,
+      // Every change of the bank (a write, the recorder's, Keep, step entry, a loaded set, the chain) lands in the store (#131).
+      onBankChange: (bank) => this.#syncSequencer(bank),
       player: {
         stepOn: (engine, notes, atMs, locks) =>
           this.#stepOn(engine, notes, trackSource(engine), atMs, locks),
@@ -856,6 +859,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       },
     })
     this.#recorder = new LiveRecorder({ clock: this.#clock, sequencer: this.#sequencer })
+    this.#restoreSequencer()
     // A clock whose settings are ours to keep (the rack's own, or the app
     // host's): every tempo or source change — set, tapped — lands in the store.
     const clock = this.#clock
@@ -1670,6 +1674,63 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     } finally {
       this.#restoring = false
     }
+  }
+
+  /**
+   * The sequencer's bank (#131) from the store, into the sequencer — the part of
+   * `#restore` that needs the sequencer, which is built after it. Nothing is
+   * written back (`#restoring`), and the live slot stays on pattern 1.
+   */
+  #restoreSequencer(): void {
+    this.#restoring = true
+    try {
+      this.#sequencer.setBank(this.#store.sequencer())
+    } catch (err) {
+      console.error(`[usyn] could not restore the sequencer's bank: ${errorText(err)}`)
+    } finally {
+      this.#restoring = false
+    }
+  }
+
+  #syncSequencer(bank: Bank): void {
+    if (this.#restoring) return
+    try {
+      this.#store.setSequencer(bank)
+    } catch (err) {
+      console.error(`[usyn] could not store the sequencer's bank: ${errorText(err)}`)
+    }
+  }
+
+  /**
+   * The named pattern sets (#131): the whole bank saved under a name, as user
+   * presets are. Each first takes in what other processes sharing the store's
+   * dir saved or deleted (as the `presets` op does). A set is the bank's copy at
+   * the time: pattern steps and locks and the chain, nothing else.
+   */
+  async patternSets(): Promise<PatternSetEntry[]> {
+    await this.#store.reloadPresets()
+    return this.#store.patternSets()
+  }
+
+  /** Save the live bank as set `name` (any case overwrites; the user presets' name rules). */
+  async savePatternSet(name: string): Promise<PatternSetEntry> {
+    await this.#store.reloadPresets()
+    return this.#store.savePatternSet(name, this.#sequencer.bank)
+  }
+
+  /**
+   * Replace the live bank with set `name`: checked whole by the sequencer
+   * (`setBank`), which syncs it to the store. The live slot, a queued pattern
+   * and the transport stay as they are.
+   */
+  async loadPatternSet(name: string): Promise<void> {
+    await this.#store.reloadPresets()
+    this.#sequencer.setBank(this.#store.patternSet(name))
+  }
+
+  async deletePatternSet(name: string): Promise<void> {
+    await this.#store.reloadPresets()
+    this.#store.deletePatternSet(name)
   }
 
   /** An assignment from a stored block: the store's load vouched for it, so a refusal is logged, never thrown. */

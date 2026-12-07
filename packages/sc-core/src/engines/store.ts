@@ -59,6 +59,7 @@ import {
   storedVelocityCurve,
   type VelocityCurveSetting,
 } from './mix/velocity-curve.js'
+import { type Bank, isEmptyBank, parseBank } from './perform/bank.js'
 import {
   CLOCK_SOURCES,
   type ClockSettings,
@@ -101,19 +102,22 @@ import {
  * - `state.json` `{version, activeEngine, engines: {id: {params, preset, samplePath?,
  *   performance?, effects?, slices?}}, clock?: {bpm, source}, transpose?, mix?}`: the active
  *   engine and each engine's last settings, the global tempo, clock source and
- *   transpose (#50, 50.5), and the mix (#94, mix/mix-block.ts: strips, returns, master,
- *   modulation, midi). Never the wheels or the pedal — those are performance gestures,
+ *   transpose (#50, 50.5), the mix (#94, mix/mix-block.ts: strips, returns, master,
+ *   modulation, midi) and the sequencer's bank (#131, `sequencer?: {patterns, chain}`,
+ *   perform/bank.ts: sixteen patterns and the chain; never the live slot, a queued
+ *   pattern, the chain's place or the transport). Never the wheels or the pedal — those are performance gestures,
  *   not settings.
  * - `presets.json` `{version, user: {engineId: [{name, params, samplePath?, performance?,
- *   effects?, slices?, updatedAt}]}}`: the user's presets. Factory presets live in the
- *   catalog, never on disk.
+ *   effects?, slices?, updatedAt}], patternSets?: [{name, bank, updatedAt}]}`: the user's
+ *   presets, and the named pattern sets (#131: a saved copy of the whole bank, global, not
+ *   per engine). Factory presets live in the catalog, never on disk.
  *
  * The performance layer (#50, 50.1), the effects (#94) and the Sampler's slices (#132)
  * are additive: both files stay version 1. A `performance` block (perform/schema.ts), an
  * `effects` block (mix/effects-block.ts: the strip's inserts, sends and the assignments
  * onto the engine), a `slices` block (slices.ts; the sampler's alone) and each part of
  * `mix` are written only where they differ from the defaults, `clock` and `transpose`
- * only once set off theirs; absent = the defaults, so a file from before loads as it was
+ * only once set off theirs, `sequencer` only once the bank holds something; absent = the defaults, so a file from before loads as it was
  * and is not rewritten until something changes.
  *
  * Loading is tolerant of the catalog drifting under a saved file: unknown
@@ -149,12 +153,16 @@ import {
  *   or wrote instead of the empty defaults, so it writes them back. A preset
  *   only another store had written, and this one never read, is then in the
  *   bad file's `.corrupt-<ts>` copy alone.
+ *   The pattern sets (#131) are replayed the same way, by name, with the same
+ *   rules for the newer save and the delete.
  * - state.json: a write replaces only the engines (and the active engine)
  *   this store changed since its last write, and of the mix only the parts it
  *   changed (the strips engine by engine); everything else stays as the file
  *   has it. Two stores changing the same engine (or the same part): the last
  *   to write holds that engine's whole slot, so its params never mix with the
- *   other's. A store never takes in another's state: its rack plays its own
+ *   other's. The sequencer's bank is one more whole part of that kind (#131): a
+ *   store that changed it replaces the file's, one that did not keeps it.
+ *   A store never takes in another's state: its rack plays its own
  *   sound, from what it loaded at open and has changed since.
  *
  * A holder that may sit idle while another process owns the instrument (the
@@ -229,6 +237,24 @@ interface UserPreset {
 
 type UserPresets = Record<EngineId, UserPreset[]>
 
+/** A saved copy of the whole bank (#131), under a name; global, not an engine's. */
+export interface PatternSet {
+  readonly name: string
+  readonly bank: Bank
+  readonly updatedAt: string
+}
+
+/** What a listing of the sets shows: the name and when it was saved. */
+export interface PatternSetEntry {
+  readonly name: string
+  readonly updatedAt: string
+}
+
+/** A change to the pattern sets, kept until a write has merged it into presets.json. */
+type SetOp =
+  | { readonly kind: 'save'; readonly set: PatternSet }
+  | { readonly kind: 'delete'; readonly name: string; readonly at: string }
+
 /** A change to the user presets, kept until a write has merged it into presets.json. */
 type PresetOp =
   | { readonly kind: 'save'; readonly engine: EngineId; readonly preset: UserPreset }
@@ -254,10 +280,12 @@ const stateFileSchema = z.object({
   clock: z.unknown().optional(),
   transpose: z.unknown().optional(),
   mix: z.unknown().optional(),
+  sequencer: z.unknown().optional(),
 })
 const presetsFileSchema = z.object({
   version: z.literal(1).optional(),
   user: z.unknown().optional(),
+  patternSets: z.unknown().optional(),
 })
 type StateFile = z.infer<typeof stateFileSchema>
 type PresetsFile = z.infer<typeof presetsFileSchema>
@@ -286,6 +314,13 @@ const storedPresetSchema = z.object({
   updatedAt: z.iso.datetime().catch(EPOCH),
 })
 
+/** One pattern set in presets.json; the bank is read by parseBank. */
+const storedSetSchema = z.object({
+  name: z.string(),
+  bank: z.unknown(),
+  updatedAt: z.iso.datetime().catch(EPOCH),
+})
+
 export class EngineStore {
   /** Where the files live; null for an in-memory store. */
   readonly dir: string | null
@@ -307,6 +342,10 @@ export class EngineStore {
   #user: UserPresets
   /** Preset changes not yet merged into presets.json, in order (on-disk stores only). */
   #presetOps: PresetOp[] = []
+  /** presets.json's pattern sets as last read or written (#131), and as this store sees them: plus #setOps. */
+  #setsBase: readonly PatternSet[]
+  #sets: readonly PatternSet[]
+  #setOps: SetOp[] = []
   /** Change counter: what a state write took in is cleared only if nothing changed it since. */
   #changes = 0
   /** Engines changed since the last state write, each with its latest change. */
@@ -332,6 +371,9 @@ export class EngineStore {
     inserts: 0,
   }
   readonly #stripChanges = new Map<EngineId, number>()
+  /** The sequencer's bank (#131) and its latest unwritten change (0 = none). */
+  #sequencer: Bank
+  #sequencerChange = 0
   #disposing: Promise<void> | null = null
   /** Each file's fingerprint (fileFingerprint) as this store last read or wrote it. */
   readonly #seen = { state: 'missing', presets: 'missing' }
@@ -361,6 +403,9 @@ export class EngineStore {
     const { presets, renames } = normalizeUserPresets(init.presets.user)
     this.#base = presets
     this.#user = this.#base
+    this.#setsBase = normalizePatternSets(init.presets.patternSets)
+    this.#sets = this.#setsBase
+    this.#sequencer = parseBank(init.state.sequencer)
     this.#active = isEngineId(init.state.activeEngine) ? init.state.activeEngine : DEFAULT_ENGINE
     this.#clock = normalizeClock(init.state.clock)
     this.#transpose = normalizeTranspose(init.state.transpose)
@@ -599,6 +644,27 @@ export class EngineStore {
     this.#stateWriter?.save(null)
   }
 
+  /**
+   * The sequencer's bank (#131): the sixteen patterns and the chain, one global
+   * block beside the mix. The live slot is never stored: a restart begins on
+   * pattern 1.
+   */
+  sequencer(): Bank {
+    return this.#sequencer
+  }
+
+  /**
+   * Replace the bank. The sequencer has checked it whole (its setters do), so
+   * this takes it as it is: a recorded note is one call, never a re-read of
+   * sixteen patterns. Written with the next debounced save, like every part.
+   */
+  setSequencer(bank: Bank): void {
+    this.#assertOpen()
+    this.#sequencer = bank
+    this.#sequencerChange = ++this.#changes
+    this.#stateWriter?.save(null)
+  }
+
   setActiveEngine(engine: EngineId): void {
     this.#assertOpen()
     getEngine(engine)
@@ -684,6 +750,8 @@ export class EngineStore {
         if (outcome.status === 'loaded') {
           this.#base = normalizeUserPresets(value.user).presets
           this.#user = applyPresetOps(this.#base, this.#presetOps)
+          this.#setsBase = normalizePatternSets(value.patternSets)
+          this.#sets = applySetOps(this.#setsBase, this.#setOps)
         }
         // Still under the lock: what is there now is what this read found (or
         // nothing, once a bad file is set aside — the store keeps its presets).
@@ -837,6 +905,61 @@ export class EngineStore {
     this.#saveState(engine)
   }
 
+  /** The named pattern sets (#131) as this store last read them (see `reloadPresets`), in the order first saved. */
+  patternSets(): PatternSetEntry[] {
+    return this.#sets.map(({ name, updatedAt }) => ({ name, updatedAt }))
+  }
+
+  /** The bank saved under `name` (any case); throws if there is none. */
+  patternSet(name: string): Bank {
+    const found = this.#sets.find((set) => sameName(set.name, name.trim()))
+    if (!found) throw new Error(`there is no pattern set '${name.trim()}'`)
+    return found.bank
+  }
+
+  /**
+   * Save `bank` as pattern set `name`, overwriting one of that name in any
+   * case. The name rules are the user presets' (normalizePresetName), and a
+   * new name that looks like another set's is refused (looksAlike), as a
+   * preset's is. There are no factory sets.
+   */
+  savePatternSet(name: string, bank: Bank): PatternSetEntry {
+    this.#assertOpen()
+    const clean = normalizePresetName(name)
+    const replaced = this.#sets.find((candidate) => sameName(candidate.name, clean))
+    const lookalike = replaced
+      ? undefined
+      : this.#sets.find((other) => looksAlike(other.name, clean))
+    if (lookalike) {
+      throw new Error(
+        `'${clean}' looks like your pattern set '${lookalike.name}' — save over it under that name, or pick another`,
+      )
+    }
+    this.#assertPresetsWritable()
+    const set: PatternSet = {
+      name: clean,
+      bank,
+      // Never older than the set it replaces, so the merge keeps this save over it.
+      updatedAt: latest(this.#now().toISOString(), replaced?.updatedAt),
+    }
+    this.#changeSets({ kind: 'save', set })
+    return { name: set.name, updatedAt: set.updatedAt }
+  }
+
+  /** Delete pattern set `name` (any case). */
+  deletePatternSet(name: string): void {
+    this.#assertOpen()
+    const clean = name.trim()
+    const doomed = this.#sets.find((candidate) => sameName(candidate.name, clean))
+    if (!doomed) throw new Error(`there is no pattern set '${clean}'`)
+    this.#assertPresetsWritable()
+    this.#changeSets({
+      kind: 'delete',
+      name: doomed.name,
+      at: latest(this.#now().toISOString(), doomed.updatedAt),
+    })
+  }
+
   /** Write anything unsaved now; resolves once both files hold the latest, else rejects. */
   async flush(): Promise<void> {
     const results = await Promise.allSettled([
@@ -891,6 +1014,14 @@ export class EngineStore {
     this.#presetsWriter.save(null) // the merge builds what it writes when it runs
   }
 
+  /** Apply a set change here and now, and keep it for the next presets.json merge. */
+  #changeSets(op: SetOp): void {
+    this.#sets = applySetOps(this.#sets, [op])
+    if (!this.#presetsWriter) return
+    this.#setOps.push(op)
+    this.#presetsWriter.save(null)
+  }
+
   #saveState(engine: EngineId): void {
     this.#changedEngines.set(engine, ++this.#changes)
     this.#stateWriter?.save(null) // the merge builds what it writes when it runs
@@ -899,20 +1030,26 @@ export class EngineStore {
   /** The presets writer's write: replay this store's unsaved preset changes onto presets.json. */
   async #writePresets(path: string): Promise<void> {
     let merged: UserPresets | null = null
+    let mergedSets: readonly PatternSet[] | null = null
     let replayed = 0
+    let replayedSets = 0
     await mergeJsonFile(
       path,
       presetsFileSchema,
       emptyPresetsFile,
       (current, outcome) => {
         replayed = this.#presetOps.length
+        replayedSets = this.#setOps.length
         // A file gone missing or bad since this store last read it (set aside
         // just now, or by another store) is no reset: build on the presets
         // this store last read or wrote, not the empty defaults, so it loses none.
         const base =
           outcome.status === 'loaded' ? normalizeUserPresets(current.user).presets : this.#base
         merged = applyPresetOps(base, this.#presetOps)
-        return presetsFileValue(merged)
+        const setsBase =
+          outcome.status === 'loaded' ? normalizePatternSets(current.patternSets) : this.#setsBase
+        mergedSets = applySetOps(setsBase, this.#setOps)
+        return presetsFileValue(merged, mergedSets)
       },
       async () => {
         if (!merged) return
@@ -920,6 +1057,11 @@ export class EngineStore {
         // Changes made while the write ran stay queued for the next one.
         this.#presetOps = this.#presetOps.slice(replayed)
         this.#user = applyPresetOps(merged, this.#presetOps)
+        if (mergedSets) {
+          this.#setsBase = mergedSets
+          this.#setOps = this.#setOps.slice(replayedSets)
+          this.#sets = applySetOps(mergedSets, this.#setOps)
+        }
         // The write took in what others saved: this store has read it all.
         this.#seen.presets = await fileFingerprint(path)
       },
@@ -934,6 +1076,7 @@ export class EngineStore {
     let transposeChange = 0
     let mixChanges: Record<WholeMixPart, number> = { ...this.#mixChanges }
     let stripChanges = new Map<EngineId, number>()
+    let sequencerChange = 0
     await mergeJsonFile(
       path,
       stateFileSchema,
@@ -948,6 +1091,7 @@ export class EngineStore {
         transposeChange = this.#transposeChange
         mixChanges = { ...this.#mixChanges }
         stripChanges = new Map(this.#stripChanges)
+        sequencerChange = this.#sequencerChange
         const onDisk = storedSlots(current.engines)
         const active =
           activeChange === 0 && isEngineId(current.activeEngine)
@@ -984,6 +1128,8 @@ export class EngineStore {
             velocity: part('velocity'),
             inserts: part('inserts'),
           },
+          // Not changed here: the file's value goes back as it was read, never parsed (a newer build's block stays whole).
+          sequencerChange === 0 ? { raw: current.sequencer } : { bank: this.#sequencer },
         )
       },
       async () => {
@@ -1000,6 +1146,7 @@ export class EngineStore {
         for (const [engine, change] of stripChanges) {
           if (this.#stripChanges.get(engine) === change) this.#stripChanges.delete(engine)
         }
+        if (this.#sequencerChange === sequencerChange) this.#sequencerChange = 0
         this.#seen.state = await fileFingerprint(path)
       },
     )
@@ -1044,6 +1191,7 @@ function stateFileValue(
   clock: ClockSettings,
   transpose: number,
   mix: MixBlock,
+  sequencer: { readonly raw: unknown } | { readonly bank: Bank },
 ): StateFile {
   const isDefaultClock =
     clock.bpm === DEFAULT_CLOCK_SETTINGS.bpm && clock.source === DEFAULT_CLOCK_SETTINGS.source
@@ -1069,6 +1217,13 @@ function stateFileValue(
     ...(isDefaultClock ? {} : { clock: { bpm: clock.bpm, source: clock.source } }),
     ...(transpose === 0 ? {} : { transpose }),
     ...mixField(mix),
+    ...('raw' in sequencer
+      ? sequencer.raw === undefined
+        ? {}
+        : { sequencer: sequencer.raw }
+      : isEmptyBank(sequencer.bank)
+        ? {}
+        : { sequencer: sequencer.bank }),
   }
 }
 
@@ -1133,7 +1288,7 @@ function normalizeTranspose(raw: unknown): number {
   return Math.min(TRANSPOSE_MAX, Math.max(-TRANSPOSE_MAX, Math.round(raw)))
 }
 
-function presetsFileValue(user: Readonly<UserPresets>): PresetsFile {
+function presetsFileValue(user: Readonly<UserPresets>, sets: readonly PatternSet[]): PresetsFile {
   return {
     version: 1,
     user: Object.fromEntries(
@@ -1148,7 +1303,58 @@ function presetsFileValue(user: Readonly<UserPresets>): PresetsFile {
         })),
       ]),
     ),
+    ...(sets.length > 0 ? { patternSets: sets.map((set) => ({ ...set })) } : {}),
   }
+}
+
+/**
+ * presets.json's `patternSets` (#131), tolerantly: a set without a usable name
+ * or an object bank is dropped, its bank is read part by part (parseBank), and
+ * of sets whose names are one name (sameName) the newest stays.
+ */
+function normalizePatternSets(raw: unknown): readonly PatternSet[] {
+  if (!Array.isArray(raw)) return []
+  const kept: PatternSet[] = []
+  for (const item of raw) {
+    const parsed = storedSetSchema.safeParse(item)
+    if (!parsed.success || typeof parsed.data.bank !== 'object' || parsed.data.bank === null) {
+      continue
+    }
+    let name: string
+    try {
+      name = normalizePresetName(parsed.data.name)
+    } catch {
+      continue
+    }
+    const set: PatternSet = {
+      name,
+      bank: parseBank(parsed.data.bank),
+      updatedAt: parsed.data.updatedAt,
+    }
+    const twin = kept.findIndex((other) => sameName(other.name, name))
+    if (twin < 0) kept.push(set)
+    else if (savedAt(set.updatedAt) > savedAt((kept[twin] as PatternSet).updatedAt)) {
+      kept[twin] = set
+    }
+  }
+  return kept
+}
+
+/** Set changes replayed in order onto `base`, by name in any case, with the preset rules (newer save wins, a delete takes no newer set). */
+function applySetOps(base: readonly PatternSet[], ops: readonly SetOp[]): readonly PatternSet[] {
+  const list = [...base]
+  for (const op of ops) {
+    const name = op.kind === 'save' ? op.set.name : op.name
+    const index = list.findIndex((set) => sameName(set.name, name))
+    const current = list[index]
+    if (op.kind === 'save') {
+      if (!current) list.push(op.set)
+      else if (savedAt(current.updatedAt) <= savedAt(op.set.updatedAt)) list[index] = op.set
+    } else if (current && savedAt(current.updatedAt) <= savedAt(op.at)) {
+      list.splice(index, 1)
+    }
+  }
+  return list
 }
 
 /**

@@ -690,6 +690,20 @@ yet, and neither the patterns nor the chain are saved.
   play of a link is a landing, so its tracks start over, a repeat included. At its end the chain
   loops to its first link or stops; stopping ends the transport at that bar line and leaves the
   last notes to end on their gates. Choosing a pattern by hand takes the player off the chain.
+- **Saving** (#131). The bank and the chain are one global block, `sequencer`, in `state.json`
+  beside `mix`: restored when the rack is built (writing nothing) and stored again on every change
+  (a pattern written, the whole bank, the chain; the recorder's writes, Keep and step entry go
+  through the same setters), on the store's usual debounced save, so a recorded note is not a file
+  write. A file from before has no block and is not rewritten. It is read part by part: a pattern,
+  track, step or lock it can't read falls back alone, and a lock on a param the catalog no longer
+  has is dropped with its step kept. Two stores (the app and a headless MCP) each replace only
+  the parts they changed. A pattern holds steps and locks, no preset and no engine params
+  beyond its locks; the arp's pattern row is not here (it travels in the performance block).
+  **Pattern sets** are named copies of the whole bank in `presets.json` (`patternSets`), saved,
+  listed, loaded and deleted as user presets are (`rack.savePatternSet`, `patternSets`,
+  `loadPatternSet`, `deletePatternSet`; the same name rules, overwriting a name in any case, merged
+  by name between stores). Loading one goes through `setBank` (checked whole) and is stored like
+  any change; the live pattern stays. No window, MCP or iPad surface yet.
 - **Step entry, record and Keep** (`rack.recorder`, #130; no window, MCP or iPad surface yet).
   All three take a live key where the note pipeline hands it on: after transpose, scale lock and
   chord, before the arp, at the velocity the voice gets. Only live keys of the active engine
@@ -845,8 +859,8 @@ ephemeral control port (`packages/app/src/main/app-paths.ts`, `packages/mcp/src/
 
 | Path | What |
 |---|---|
-| `state.json` | the active engine, each engine's last params, preset, sample, performance block, effects block (its channel strip's inserts and sends, and the assignments onto the engine, #94) and, for the sampler, its slices (#132), the global clock (`bpm`, `source`) and `transpose`, and the mix (`mix`: the strips' level, pan, mute and solo, the three returns, the master section, the returns' and the master's insert chains (`inserts`, #190), the modulators, macro knobs and the assignments onto a strip's level or pan or onto one of those chains' inserts, the MIDI learn mappings, and `velocity`: the velocity curve, its fixed velocity and the soft pedal's depth, #168, #169). Each block and each part of the mix is written only off its defaults. Shared by the app and headless MCP (`packages/sc-core/src/engines/store.ts`) |
-| `presets.json` | user presets, each with its performance block, its effects block and, on the sampler, its slices. Loading a preset restores its processing and never moves the mix; an effect change marks it dirty, and so does a moved slice. Factory presets live in the catalog, never on disk (some carry an effects block: Warm Pad, Bell, Morph Pad, Shimmer Choir, Nylon Pluck, the Vowel's and the Organ's three, Tight Kit, Tine Piano, Glass Bells) |
+| `state.json` | the active engine, each engine's last params, preset, sample, performance block, effects block (its channel strip's inserts and sends, and the assignments onto the engine, #94) and, for the sampler, its slices (#132), the global clock (`bpm`, `source`) and `transpose`, and the mix (`mix`: the strips' level, pan, mute and solo, the three returns, the master section, the returns' and the master's insert chains (`inserts`, #190), the modulators, macro knobs and the assignments onto a strip's level or pan or onto one of those chains' inserts, the MIDI learn mappings, and `velocity`: the velocity curve, its fixed velocity and the soft pedal's depth, #168, #169), and the sequencer's bank (`sequencer`: the sixteen patterns and the chain, #131; never the live pattern, a queued one, the chain's place, the transport or record arm, so a restart begins on pattern 1). Each block and each part of the mix is written only off its defaults, and the bank only once it holds something. A build from before #131 drops the `sequencer` block and the pattern sets on its next write, as it did for `mix` when that was added; when two stores both changed the bank, the later write wins whole. Shared by the app and headless MCP (`packages/sc-core/src/engines/store.ts`) |
+| `presets.json` | user presets, each with its performance block, its effects block and, on the sampler, its slices. Loading a preset restores its processing and never moves the mix; an effect change marks it dirty, and so does a moved slice. The named pattern sets (`patternSets`, #131) sit beside them: a saved copy of the whole bank, global, not an engine's. Factory presets live in the catalog, never on disk (some carry an effects block: Warm Pad, Bell, Morph Pad, Shimmer Choir, Nylon Pluck, the Vowel's and the Organ's three, Tight Kit, Tine Piano, Glass Bells) |
 | `settings.json` | app only: `autoBoot`, `midiInput`, `qwertyOctave`, `typingVelocity` (a rung of the typing ladder, default 100, #163), `typingLayout` (`piano`, `wicki` or `fourths`, #166), `audioOutput`, `rollLocks` (the groups each engine's rolls leave alone, #142), `ui` (the window's own block, read tolerantly: `railNarrow`, `scale`, `density`, `engineView` (`knobs`, `sliders` or `performance`), `seenTour`, `favourites`, `recents`, `tags`; `packages/app/src/shared/ui-prefs.ts`) (`packages/app/src/main/settings-store.ts`) |
 | `surfaces.json` | app only, mode 0600: the remembered iPads of the control surface (#98), each with its USB serial, the SHA-256 of its browser's cookie, and whether it is **Always** (`packages/app/src/main/surface/surface-devices.ts`) |
 | `run/` | the app's run dir: `control.json` (the lockfile, with the WS port and token), `session.lock`, `pids.json`, `bootstrap.scd`, `eval.scd`, `sclang_conf.yaml`, `sclang-home/` |
