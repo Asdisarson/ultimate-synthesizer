@@ -102,6 +102,11 @@ describe('surface policy: the mix request', () => {
     }
     expect(refusedMixPart(mix({ action: 'set', delta: { engine: 'fm', slot: 0 } }))).toBe('delta')
     expect(refusedMixPart(mix({ action: 'set', delta: null }))).toBe('delta')
+    // The Bench is the Mac's: so is how much of an engine plays into it (#237).
+    expect(refusedMixPart(mix({ action: 'set', strips: { fm: { toBench: 0.5 } } }))).toBe(
+      'strips.toBench',
+    )
+    expect(refusedMixPart(mix({ action: 'set', strips: { fm: { levelDb: -6 } } }))).toBeNull()
     expect(
       refusedMixPart(
         mix({ action: 'set', strips: { fm: { levelDb: -6 } }, delta: { engine: 'fm', slot: 0 } }),

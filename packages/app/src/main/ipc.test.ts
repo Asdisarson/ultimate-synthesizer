@@ -53,6 +53,7 @@ class FakeHost extends TypedEmitter<{ event: (event: IpcEvent) => void }> {
   setPerform = vi.fn((set: unknown) => ({ set }) as never)
   mix = vi.fn((request: unknown) => ({ mix: request }) as never)
   mod = vi.fn((request: unknown) => ({ mod: request }) as never)
+  bench = vi.fn(async (command: unknown) => ({ bench: command }) as never)
   tapClock = vi.fn(() => ({ tapped: true }) as never)
   audioOutputs = vi.fn(async () => ({
     outputs: [
@@ -968,6 +969,16 @@ describe('the perform and tap channels (#58)', () => {
     const set = { performance: { chord: { shape: 'triad' } }, transpose: 12 }
     await expect(call('sc:perform', { action: 'set', ...set })).resolves.toEqual({ set })
     expect(host.setPerform).toHaveBeenCalledExactlyOnceWith(set)
+  })
+
+  it('sc:bench hands the host a checked command, and rejects a bad one before it (#233)', async () => {
+    const add = { op: 'add', type: 'comb' }
+    await expect(call('sc:bench', add)).resolves.toEqual({ bench: add })
+    host.bench.mockClear()
+    for (const bad of [undefined, {}, { op: 'explode' }, { op: 'remove' }]) {
+      await expect(call('sc:bench', bad), JSON.stringify(bad)).rejects.toThrow()
+    }
+    expect(host.bench).not.toHaveBeenCalled()
   })
 
   it('sc:mix and sc:mod hand the host a checked request, and reject a bad one before it (#95)', async () => {

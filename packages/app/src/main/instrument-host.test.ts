@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import {
   ARP_START_LEAD_MS,
   type AudioOutput,
+  BenchPatchFiles,
   BufnumAllocator,
   type ClockTimers,
   createEffectNodeIdAllocator,
@@ -69,8 +70,8 @@ const busesRequired: BusesRequired = 'required'
 void busesRequired
 
 type MockPort = { sNew: ReturnType<typeof vi.fn>; nSet: ReturnType<typeof vi.fn> }
-/** The voices' `/s_new` calls: the returns' (#91), spawned on every tree, are not them. */
-const EFFECT_DEF = /^usyn-(return-|lfo$|follower$|macro$|assign$)/
+/** The voices' `/s_new` calls: the returns' (#91) and the Bench's (#233), spawned on every tree, are not them. */
+const EFFECT_DEF = /^usyn-(return-|bench-|lfo$|follower$|macro$|assign$)/
 const voiceSpawns = (session: MockPort) =>
   session.sNew.mock.calls.filter(([def]) => !EFFECT_DEF.test(String(def)))
 const returnNodeIds = (session: MockPort) =>
@@ -1967,6 +1968,56 @@ describe('InstrumentHost mix and mod (#95)', () => {
     expect(state.mod).toEqual(DEFAULT_MODULATION)
     expect(appStateSchema.strict().parse(state)).toEqual(state)
     await host.dispose()
+  })
+
+  it('a bench command works with SC off, answers with the patch after and sends a bench event (#233)', async () => {
+    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+    const events = recordEvents(host)
+    const added = await host.bench({ op: 'add', type: 'gen' })
+    expect(added.id).toBe('p1')
+    expect(added.patch.processors.map((p) => p.type)).toEqual(['gen'])
+    expect(events.filter((e) => e.kind === 'bench')).toEqual([
+      { kind: 'bench', patch: added.patch, name: null },
+    ])
+    await expect(host.bench({ op: 'remove', id: 'p9' })).rejects.toThrow(/no processor p9/)
+    expect((await host.bench({ op: 'get' })).patch).toEqual(added.patch)
+    await host.dispose()
+  })
+
+  it('the Bench comes up from its patch files, a save names the patch in a bench event, and dispose writes it (#234)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'usyn-host-bench-'))
+    try {
+      const first = new InstrumentHost({
+        createSession: hangingBoot().createSession,
+        benchFiles: await BenchPatchFiles.open(dir),
+      })
+      const events = recordEvents(first)
+      await first.bench({ op: 'add', type: 'gen', params: { freq: 330 } })
+      const saved = await first.bench({ op: 'save', name: 'Kept' })
+      expect(saved).toMatchObject({ name: 'Kept', patches: ['Kept'] })
+      expect(events.filter((e) => e.kind === 'bench').at(-1)).toEqual({
+        kind: 'bench',
+        patch: saved.patch,
+        name: 'Kept',
+      })
+      await first.bench({ op: 'level', level: 0.5 })
+      await first.dispose()
+
+      const second = new InstrumentHost({
+        createSession: hangingBoot().createSession,
+        benchFiles: await BenchPatchFiles.open(dir),
+      })
+      const again = recordEvents(second)
+      const state = await second.bench({ op: 'get' })
+      expect(state.patch.processors[0]?.params.freq).toBe(330)
+      expect(state.patch.level).toBe(0.5)
+      expect(state.name).toBe('Kept')
+      // Restored, not changed: nothing went out.
+      expect(again.filter((e) => e.kind === 'bench')).toEqual([])
+      await second.dispose()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('mix get changes nothing and sends nothing; a set answers with the mix after and sends one mix event', async () => {

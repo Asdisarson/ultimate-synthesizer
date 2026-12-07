@@ -1,6 +1,9 @@
 import {
   type AudioDeviceEvent,
   type AudioOutput,
+  Bench,
+  type BenchPatch,
+  type BenchPatchFiles,
   type Clock,
   defaultOutputOf,
   EngineRack,
@@ -13,6 +16,7 @@ import {
   type RackState,
   type RecordingResult,
   type RecordOptions,
+  runBenchCommand,
   ScDeviceError,
   type ScopeSource,
   ScopeTap,
@@ -39,6 +43,8 @@ import type {
 } from '@usyn/sc-core/engines'
 import { ENGINE_IDS, pedalMappingNotice } from '@usyn/sc-core/engines'
 import {
+  type BenchCommand,
+  type BenchResult,
   type ClockStatus,
   clockStatus,
   type MixParams,
@@ -175,6 +181,12 @@ export interface InstrumentHostOptions {
    */
   readonly store?: EngineStore
   /**
+   * The Bench's patch files (#234), opened by the caller: the Bench comes up
+   * as its working patch stood, and `dispose()` flushes them. Without them the
+   * patch is in memory and `save` / `open` are refused.
+   */
+  readonly benchFiles?: BenchPatchFiles
+  /**
    * Why `store` can't save this session, as opening it found (engine-store-open.ts);
    * the window shows it (#41). Default null: every change is saved.
    */
@@ -249,6 +261,9 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
   #lastEval: string | null = null
   #disposed = false
   readonly #rack: EngineRack
+  /** The Bench (#233): one a host, attached with the rack; its patch is in memory. */
+  readonly #bench = new Bench()
+  readonly #benchFiles: BenchPatchFiles | null
   /** The live display's tap (#38): runs on the rack's generations, polls only while watched. */
   readonly #scope = new ScopeTap()
   #lastRecording: string | null = null
@@ -295,6 +310,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     super()
     const { runDir, audioDir } = opts
     this.#store = opts.store ?? null
+    this.#benchFiles = opts.benchFiles ?? null
     this.#openNotice = opts.storage ?? null
     // The tempo and clock source are global and kept in state.json (#57, 50.5):
     // a clock the host makes starts there, and the rack writes changes back.
@@ -328,6 +344,9 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
         ))
     this.#rack.on('state', (state) => this.#onRackState(state))
     this.#rack.on('voices', (voices) => this.emit('event', { kind: 'voices', voices }))
+    // Before the listener: the restored patch is the state the window asks for, not a change.
+    this.#benchFiles?.follow(this.#bench)
+    this.#bench.on('change', (patch) => this.#emitBench(patch))
     this.#scope.on('frame', (frame) => this.emit('event', { kind: 'scope', frame }))
     // 46.7: one `clock` event at each beat boundary and on any change.
     const emitClock = (clock: ClockState) => this.emit('event', { kind: 'clock', clock })
@@ -411,6 +430,24 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
    */
   mod(request: ModParams): ModState {
     return this.#mixRequest(() => this.#rack.modulate(request))
+  }
+
+  /**
+   * One Bench command (#233: the MCP's `bench_*` tools, the window's
+   * `sc:bench`), its shape checked by the caller, its ids and ranges by the
+   * Bench. Works with SC off: the patch is built and sounds once SC is up.
+   * A change goes out as a `bench` event. Answers with the patch after.
+   */
+  async bench(command: BenchCommand): Promise<BenchResult> {
+    const result = await runBenchCommand(this.#bench, command, this.#benchFiles ?? undefined)
+    // A save or a delete changes the name and the list, not the patch: no `change` came.
+    if (command.op === 'save' || command.op === 'deletePatch') this.#emitBench(result.patch)
+    return result
+  }
+
+  #emitBench(patch: BenchPatch): void {
+    if (this.#disposed) return
+    this.emit('event', { kind: 'bench', patch, name: this.#benchFiles?.name ?? null })
   }
 
   /**
@@ -767,6 +804,14 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     this.#epoch++
     // Flush first: making the last knob move and preset save durable needs no
     // SC, so it must not wait behind (or be skipped by) SC's teardown.
+    // The Bench's patch is written on its own: a failure there is logged and
+    // never keeps the engine store from being flushed and disposed.
+    this.#benchFiles?.unfollow()
+    const benchFlushed = this.#benchFiles?.flush().catch((err: unknown) => {
+      console.error(
+        `[usyn] could not save the Bench's patch at quit: ${err instanceof Error ? err.message : err}`,
+      )
+    })
     const flushed = this.#store?.flush().then(
       () => null,
       (err: unknown) => ({ err }),
@@ -778,6 +823,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
       await this.#stop()
       this.#rack.dispose()
     } finally {
+      await benchFlushed
       failed = await flushed
       // A flush that failed has already waited out the disk or a lock (up to
       // ~12 s): trying again at once only doubles the quit (#41 review), so
@@ -798,6 +844,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     // While its scsynth still runs: held and pedal-sustained voices are released
     // there first, or they would ring until the session is gone (stuck notes).
     this.#rack.detach()
+    this.#bench.detach()
     const disposals: Promise<void>[] = []
     if (attempt) {
       attempt.aborted = true
@@ -873,6 +920,7 @@ export class InstrumentHost extends TypedEmitter<InstrumentHostEvents> {
     // during the boot, the ready session ends at the level the header shows.
     session.setMasterVolume(this.#masterVolumeDb)
     this.#rack.attach(session)
+    this.#bench.attach(session)
     this.#sessionDevice = attempt.device
     this.#startWatch(session, attempt.device)
   }

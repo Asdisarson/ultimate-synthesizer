@@ -88,6 +88,7 @@ export {
   tickMs,
 } from './follower.js'
 export {
+  assertStepLocks,
   EMPTY_STEP,
   emptyPattern,
   emptyTrack,
@@ -98,10 +99,13 @@ export {
   patternSchema,
   STEP_GATE_MAX,
   STEP_GATE_MIN,
+  STEP_LOCKS_MAX,
   STEP_NOTES_MAX,
   type Step,
+  type StepLock,
   type StepNote,
   stepAt,
+  stepLockProblem,
   stepPlays,
   stepSchema,
   TRACK_LENGTH_MAX,

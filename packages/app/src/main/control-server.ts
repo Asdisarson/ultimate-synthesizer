@@ -18,6 +18,9 @@ import {
   splitEngineParams,
 } from '@usyn/sc-core/engines'
 import {
+  type BenchCommand,
+  type BenchResult,
+  benchCommandSchema,
   type ClockStatus,
   clockParamsSchema,
   clockStatus,
@@ -68,6 +71,8 @@ export interface ControlHost {
   mix(request: MixParams): MixState
   /** The modulation request (#95), likewise. */
   mod(request: ModParams): ModState
+  /** One Bench command (#233), checked here; the Bench checks ids and ranges. */
+  bench(command: BenchCommand): Promise<BenchResult>
   on(event: 'event', listener: (event: IpcEvent) => void): unknown
 }
 
@@ -97,6 +102,8 @@ const BROADCAST_KINDS: ReadonlySet<IpcEvent['kind']> = new Set([
   // The mix and the modulation, each on change (#95).
   'mix',
   'mod',
+  // The Bench's patch, on change (#233).
+  'bench',
 ])
 
 /**
@@ -317,6 +324,8 @@ export class ControlServer {
         return host.mix(mixParamsSchema.parse(params))
       case 'mod':
         return host.mod(modParamsSchema.parse(params))
+      case 'bench':
+        return host.bench(benchCommandSchema.parse(params))
       default:
         throw new Error(`unknown method ${method}`)
     }

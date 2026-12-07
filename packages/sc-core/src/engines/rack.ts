@@ -143,6 +143,7 @@ import {
   arpSettingsPatchSchema,
 } from './perform/arp.js'
 import type { ClockState } from './perform/clock-schema.js'
+import { assertStepLocks, type StepLock } from './perform/pattern.js'
 import {
   applyScaleChordPatch,
   liveNotes,
@@ -836,7 +837,8 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       // And while the arp is on the grid, the pattern joins it.
       mayAnchor: () => !this.#arp.holding,
       player: {
-        stepOn: (engine, notes, atMs) => this.#stepOn(engine, notes, trackSource(engine), atMs),
+        stepOn: (engine, notes, atMs, locks) =>
+          this.#stepOn(engine, notes, trackSource(engine), atMs, locks),
         stepOff: (engine, keys, atMs) => this.#stepOff(engine, keys, trackSource(engine), atMs),
         releaseTracks: () => {
           this.#apply(ENGINE_IDS.flatMap((id) => this.#router.releaseSource(trackSource(id))))
@@ -2388,20 +2390,23 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
    * a `scheduleNoteOn` per note is a bundle each (#124). Each note is a key of
    * its own, which `scheduleStepOff` ends it by, so two steps' voices of one
    * pitch stay apart. Notes play as written, each with its velocity; in mono
-   * and legato the step sounds its top note alone. The step is checked whole
-   * before anything moves.
+   * and legato the step sounds its top note alone. `locks` (#128) are the
+   * step's param locks: the voices this step starts get them (#send), nothing
+   * else. The step is checked whole before anything moves.
    */
   scheduleStepOn(
     engine: EngineId,
     notes: readonly ScheduledStepNote[],
     source: string,
     atMs: number,
+    locks: readonly StepLock[] = [],
   ): void {
     getEngine(engine)
     assertTime(atMs)
     assertSourcePlays(source, engine)
     for (const { note, velocity } of notes) assertNote(note, velocity)
-    this.#stepOn(engine, notes, source, atMs)
+    assertStepLocks(engine, locks)
+    this.#stepOn(engine, notes, source, atMs, locks)
   }
 
   /** Release `source`'s step notes `keys` in `engine` at `atMs`, in one bundle. */
@@ -2417,6 +2422,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     notes: readonly ScheduledStepNote[],
     source: string,
     atMs: number,
+    locks: readonly StepLock[] = [],
   ): void {
     if (notes.length === 0 || !this.#readyPort() || this.#unavailableReason(engine)) return
     // One voice (mono, legato): the top note, once, not eight steals at one time.
@@ -2425,10 +2431,31 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
         ? notes
         : [notes.reduce((top, note) => (note.note > top.note ? note : top))]
     // Every note's intents, then one send: the same time is one bundle (#send).
-    this.#apply(
-      sounding.flatMap(({ key, note, velocity }) =>
-        this.#router.chordOn(engine, source, key, [note], velocity, atMs),
-      ),
+    const intents = sounding.flatMap(({ key, note, velocity }) =>
+      this.#router.chordOn(engine, source, key, [note], velocity, atMs),
+    )
+    this.#apply(intents, this.#lockedSpawns(engine, intents, locks))
+  }
+
+  /**
+   * The step's locks (#128) by the node of each voice it starts: its spawns
+   * only, never a steal's release or a legato retune (a voice an earlier step
+   * started) in the same intents. Values as a knob holds them (`clampParam`).
+   */
+  #lockedSpawns(
+    engine: EngineId,
+    intents: readonly VoiceIntent[],
+    locks: readonly StepLock[],
+  ): ReadonlyMap<number, Readonly<Record<string, number>>> | undefined {
+    if (locks.length === 0) return undefined
+    const params = getEngine(engine).params
+    const values: Record<string, number> = {}
+    for (const { param, value } of locks) {
+      const def = params.find((candidate) => candidate.id === param)
+      if (def) values[param] = clampParam(def, value)
+    }
+    return new Map(
+      intents.filter((intent) => intent.type === 'spawn').map((intent) => [intent.nodeId, values]),
     )
   }
 
@@ -2552,11 +2579,14 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
    * note's pitch as the `glideFrom` control, where the voice's glide starts
    * (synthdefs.ts, GLIDE_LAG).
    */
-  #apply(intents: readonly VoiceIntent[]): void {
+  #apply(
+    intents: readonly VoiceIntent[],
+    locks?: ReadonlyMap<number, Readonly<Record<string, number>>>,
+  ): void {
     const port = this.#readyPort()
     const scheduler = this.#scheduler
     try {
-      if (port && scheduler) this.#send(port, scheduler, intents)
+      if (port && scheduler) this.#send(port, scheduler, intents, locks)
     } finally {
       this.#voiceEvents.request()
     }
@@ -2577,8 +2607,21 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
    * never; what it carried for a voice still pending stays unsent (that voice
    * is in scsynth's queue, which is full). The other bundles still go out;
    * then the first error is thrown.
+   *
+   * `locks` (#128): a step's param locks by the node of each voice it starts.
+   * They are that voice's own `/s_new` controls, so nothing is sent before
+   * its node exists, and no other voice, the group or an assignment is
+   * touched. A locked param the modulation maps wins for that voice alone:
+   * its own `/n_map` for it is left out, never a `/n_set` after the map
+   * (`/n_set` on a mapped control unmaps it). A kit's slice still comes after
+   * a lock on Start, End or Root (#spawnParams): the slice is not a lock's to move.
    */
-  #send(port: RackPort, scheduler: Scheduler, intents: readonly VoiceIntent[]): void {
+  #send(
+    port: RackPort,
+    scheduler: Scheduler,
+    intents: readonly VoiceIntent[],
+    locks?: ReadonlyMap<number, Readonly<Record<string, number>>>,
+  ): void {
     const bundles = new Map<number, { messages: OscMessage[]; intents: VoiceIntent[] }>()
     const message = (
       intent: Exclude<VoiceIntent, { type: 'spawn' }>,
@@ -2603,13 +2646,24 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
       }
       const def = synthDefFor(getEngine(engine), this.#params[engine], intent.note)
       const group = engineGroupId(engine)
-      const params = this.#spawnParams(engine, intent.note, intent.velocity, intent.glideFrom)
+      const locked = locks?.get(intent.nodeId)
+      const params = this.#spawnParams(
+        engine,
+        intent.note,
+        intent.velocity,
+        intent.glideFrom,
+        locked,
+      )
       // A mapped param reads its assignment's bus: the /n_maps ride in the voice's own bundle (#92).
       // Never a slice voice's own controls (#132): its slice is not the knobs' to move.
+      // Nor a param this voice's step locks (#128): the lock is its value, for this voice only.
       const kit = this.#isKit(engine)
       const maps = this.#modulation
         .voiceMaps(engine)
-        .filter((m) => !(kit && SLICE_CONTROLS.has(m.param)))
+        .filter(
+          (m) =>
+            !(kit && SLICE_CONTROLS.has(m.param)) && !(locked && Object.hasOwn(locked, m.param)),
+        )
         .map((m) => nMapMessage(intent.nodeId, m.param, m.bus))
       if (intent.at === undefined) {
         const nodeId = intent.nodeId
@@ -2653,6 +2707,7 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
 
   /**
    * A new voice's controls: the engine's current params, its voice controls,
+   * its step's param locks over those (#128; never a reserved control),
    * pitch, amp, glide (from `glideFrom`'s pitch; 0 = from its own), the wheels,
    * a kit's slice for the note over all of those (#132, #sliceControls), and —
    * last, so nothing above can override it — `out`, the engine's private bus
@@ -2663,11 +2718,13 @@ export class EngineRack extends TypedEmitter<EngineRackEvents> {
     note: number,
     velocity: number,
     glideFrom?: number,
+    locks?: Readonly<Record<string, number>>,
   ): Record<string, number> {
     return {
       ...this.#params[engine],
       ...this.#voiceControls.get(engine),
       ...this.#samples.controls(engine),
+      ...locks,
       freq: midiToFreq(note),
       amp: velocityToAmp(velocity),
       glide: this.#store.performance(engine).glide,

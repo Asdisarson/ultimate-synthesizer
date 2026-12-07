@@ -91,6 +91,8 @@ const stripStateSchema = z.object({
   sendReverb: z.number(),
   sendDelay: z.number(),
   sendDrive: z.number(),
+  // An app from before #237 reports no Bench amount.
+  toBench: z.number().default(0),
 })
 
 const insertSchema = z.object({

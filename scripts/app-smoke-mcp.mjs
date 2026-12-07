@@ -200,6 +200,36 @@ export async function driveMcpOff(app, supportDir) {
   return results
 }
 
+/** The Bench through the app (#233): a patch built by the tools is heard in the app's own recording. */
+async function mcpBench(call, prefix, before) {
+  const built = await call('bench_edit', {
+    commands: [{ op: 'add', type: 'gen', params: { freq: 220, level: 0.1 } }],
+  })
+  await call('sc_set_volume', { db: CAPTURE_MASTER_DB })
+  let heard
+  let cleared
+  try {
+    heard = await call('bench_capture', { seconds: 1 })
+  } finally {
+    cleared = await call('bench_edit', { commands: [{ op: 'load', patch: {} }] })
+    await call('sc_set_volume', { db: typeof before === 'number' ? before : -90 })
+  }
+  return {
+    label: `${prefix}: bench_edit adds a generator to the app's Bench and bench_capture hears it; load {} clears it`,
+    ok:
+      built.mode === 'app' &&
+      built.ids?.[0] === 'p1' &&
+      heard.mode === 'app' &&
+      heard.analysis?.silent === false &&
+      heard.analysis?.rmsDb > AUDIBLE_RMS_DB &&
+      cleared.patch?.processors?.length === 0,
+    detail:
+      built.error ??
+      heard.error ??
+      `rms ${heard.analysis?.rmsDb} dB, ids ${JSON.stringify(built.ids)}`,
+  }
+}
+
 export async function driveMcpLive(app, supportDir) {
   const prefix = 'auto-boot: MCP'
   const results = []
@@ -245,6 +275,7 @@ export async function driveMcpLive(app, supportDir) {
     })
     results.push(await mcpLevel(mcp.call, prefix, analysis?.rmsDb, before))
     results.push(await mcpArp(app, mcp.call, prefix))
+    results.push(await mcpBench(mcp.call, prefix, before))
     noHeadless(supportDir, results, prefix)
   } catch (err) {
     results.push({

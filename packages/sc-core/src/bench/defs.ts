@@ -26,10 +26,17 @@ import {
 export const BENCH_DEF_PREFIX = 'usyn-bench-'
 export const BENCH_BASE_DEF = `${BENCH_DEF_PREFIX}base`
 export const BENCH_OUT_DEF = `${BENCH_DEF_PREFIX}out`
+/** Records a stereo bus into a one-channel buffer (the mean of the two sides, so a centred sound keeps its level), then frees itself (#242). */
+export const BENCH_REC_DEF = `${BENCH_DEF_PREFIX}rec`
 /** A param's lag when nothing morphs: long enough that a knob never steps. */
 export const DEFAULT_MORPH_SECONDS = 0.05
 /** The visualizer's buffer: peak left, peak right, RMS left, RMS right. */
 export const LEVELS_FRAMES = 4
+/**
+ * A player's trigger fades what still sounds out over this long before its playheads jump back,
+ * and in again after: a one-shot fired while it plays never clicks, and starts this much late.
+ */
+const RETRIGGER_FADE_SECONDS = 0.004
 /** The time processor's longest tap, seconds (its delay lines are this long). */
 const TIME_MAX_SECONDS = 4
 
@@ -48,9 +55,21 @@ var tone = voices / count.max(1).sqrt;
 in + (((tone * (1 - noise)) + (PinkNoise.ar([1, 1]) * noise)) * level)`,
   play: `var frames = BufFrames.kr(buf).max(2);
 var stretch = (length * frames).max(64);
-var phase = Phasor.ar(0, BufRateScale.kr(buf) * rate, 0, stretch);
-var sig = BufRd.ar(1, buf, (start * frames) + phase, 1, 4);
-in + (sig.dup * level)`,
+var looping = loop > 0.5;
+var again = TDelay.kr(t_trig, ${RETRIGGER_FADE_SECONDS + 0.001});
+var duck = EnvGen.ar(Env([1, 0, 0, 1], [${RETRIGGER_FADE_SECONDS}, 0.002, ${RETRIGGER_FADE_SECONDS}]), t_trig);
+var armed = SetResetFF.kr(again, 0);
+var voices = Mix.fill(4, { |i|
+  var step = BufRateScale.kr(buf) * rate * (ratio ** i);
+  var around = Phasor.ar(0, step, 0, stretch);
+  var run = Sweep.ar(again, step.abs * SampleRate.ir);
+  var once = Select.kr(step < 0, [0, stretch]) + (run.min(stretch) * step.sign);
+  var sounding = looping.max(armed * (run < stretch));
+  var phase = (around * looping) + (once * (1 - looping));
+  BufRd.ar(1, buf, ((start + (spacing * i)) * frames) + phase, 1, 4)
+    * Lag.ar(sounding, 0.004) * (heads - i).clip(0, 1)
+});
+in + ((voices * duck.max(looping) / heads.max(1).sqrt).dup * level)`,
   band: `var freqs = Array.fill(4, { |i| (freq * (spacing ** i)).clip(30, 16000) });
 var pass = Mix(freqs.collect { |f| BPF.ar(in, f, width) }) * width.reciprocal.sqrt.min(4);
 var cut = freqs.inject(in, { |sig, f| BRF.ar(sig, f, width) });
@@ -101,6 +120,7 @@ function processorDef(type: ProcessorType): string {
   const spec = BENCH_MODULES[type]
   const own = ['bus = 0', 'bypass = 0', `morph = ${DEFAULT_MORPH_SECONDS}`]
   if (spec.buffer) own.push('buf = 0')
+  if (spec.trigger) own.push('t_trig = 0')
   const shaped = spec.params
     .map((param) => `${param.id} = ${param.id}.clip(${param.min}, ${param.max}).lag(glide);`)
     .join('\n')
@@ -120,7 +140,7 @@ ReplaceOut.ar(bus, (in * (1 - on)) + (sig * on));
 function modulatorDef(type: ModulatorType): string {
   const spec = BENCH_MODULES[type]
   const own = ['bus = 0', 'depth = 1', 'span = 1']
-  if (type === 'peak') own.push('t_trig = 0')
+  if (spec.trigger) own.push('t_trig = 0')
   const shaped = spec.params
     .map((param) => `${param.id} = ${param.id}.clip(${param.min}, ${param.max});`)
     .join('\n')
@@ -148,6 +168,13 @@ export function benchSynthDefs(numOut = 2): BenchSynthDefSource[] {
       name: BENCH_BASE_DEF,
       code: `SynthDef("${BENCH_BASE_DEF}", { |bus = 0, value = 0|
 ReplaceOut.kr(bus, value);
+})`,
+    },
+    {
+      name: BENCH_REC_DEF,
+      code: `SynthDef("${BENCH_REC_DEF}", { |bus = 0, buf = 0|
+var edge = EnvGen.ar(Env.linen(0.005, (BufDur.kr(buf) - 0.01).max(0.001), 0.005));
+RecordBuf.ar(Mix(In.ar(bus, 2)) * 0.5 * edge, buf, loop: 0, doneAction: 2);
 })`,
     },
     {

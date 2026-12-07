@@ -2,7 +2,7 @@ import type { EngineDef, EngineId } from '@usyn/sc-core/engines'
 import { surface, useInstrument, useSurface } from '../state/app-stores.js'
 import { ringingEnginesSelector, voiceCountsSelector } from '../state/instrument.js'
 import { selectSurfaceNotice } from '../state/surface-status.js'
-import { ChevronIcon, EngineGlyph, MixerIcon, ScopeIcon } from './icons.js'
+import { BenchIcon, ChevronIcon, EngineGlyph, MixerIcon, ScopeIcon } from './icons.js'
 import { RailMeter } from './RailMeter.js'
 import { SurfaceNotice } from './SurfaceNotice.js'
 
@@ -38,6 +38,8 @@ export function EngineRail({
   mixerOpen,
   onMixer,
   scopeOpen = false,
+  benchOpen = false,
+  onBench,
   onScope,
   narrow = false,
   onNarrow,
@@ -49,6 +51,9 @@ export function EngineRail({
   /** The Mixer item was pressed: open the mixer view, or go back to the engine panel. */
   onMixer: () => void
   scopeOpen?: boolean
+  benchOpen?: boolean
+  /** The Bench view's item (#236): the Mac's window only, as the Scope's. */
+  onBench?: () => void
   /** The Scope item was pressed: open the Scope view, or go back to the engine panel. */
   onScope?: () => void
   /** The rail as icons only (#208); the toggle shows only where `onNarrow` is given. */
@@ -143,6 +148,22 @@ export function EngineRail({
         >
           <ScopeIcon />
           <span className="rail-label">Scope</span>
+        </button>
+      )}
+      {onBench && (
+        <button
+          type="button"
+          className="rail-bench bench-toggle"
+          aria-current={benchOpen ? 'true' : undefined}
+          title={
+            benchOpen
+              ? 'Back to the engine panel'
+              : 'The Bench: a chain of processors with modulators of its own'
+          }
+          onClick={onBench}
+        >
+          <BenchIcon />
+          <span className="rail-label">Bench</span>
         </button>
       )}
       <RailSurfaceStatus />

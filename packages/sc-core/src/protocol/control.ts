@@ -22,9 +22,17 @@ import {
  *
  * v3 (#58): the `perform` and `clock` methods and events, and both in the app state (50.9).
  * v4 (#95): the `mix` and `mod` methods and events, and both in the app state.
+ * v5 (#233): the `bench` method and event.
  */
-export const PROTOCOL_VERSION = 4
+export const PROTOCOL_VERSION = 5
 
+export {
+  type BenchCommand,
+  type BenchCommandInput,
+  type BenchResult,
+  benchCommandSchema,
+} from '../bench/commands.js'
+export type { BenchPatch } from '../bench/patch.js'
 export {
   type MixParams,
   type MixSet,
@@ -66,6 +74,8 @@ export const controlMethodSchema = z.enum([
   'mix',
   /** Get the modulation, or set part of it: LFOs, follower, macro knobs, assignments (`modParamsSchema`, #95). */
   'mod',
+  /** One Bench command (`benchCommandSchema`, #233): the chain, the modulators, connections, snapshots, the patch. */
+  'bench',
 ])
 export type ControlMethod = z.infer<typeof controlMethodSchema>
 
@@ -93,7 +103,7 @@ export const eventSchema = z.object({
    * `engine` = the rack's state (active engine, params, wheels, pedal); `voices` = its full voice set;
    * `perform` = the active engine's performance block and the transpose, on change; `clock` = the
    * clock (46.7) — which the app keeps off its broadcast to the MCP (the MCP reads it through status);
-   * `mix` = the mix and `mod` = the modulation, each on change (#95).
+   * `mix` = the mix and `mod` = the modulation, each on change (#95); `bench` = the Bench's patch, on change (#233).
    */
   event: z.enum([
     'post',
@@ -107,6 +117,7 @@ export const eventSchema = z.object({
     'clock',
     'mix',
     'mod',
+    'bench',
   ]),
   data: z.unknown(),
 })

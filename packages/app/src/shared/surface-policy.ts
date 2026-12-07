@@ -64,6 +64,8 @@ const CHANNEL_ROLES = {
   // Per part: MIX_PART_ROLES (delta listen stays on the Mac, #174).
   'sc:mix': 'surface',
   'sc:mod': 'surface',
+  // The Bench is the Mac's until the user decides otherwise (#233).
+  'sc:bench': 'mac',
   'sc:tapClock': 'surface',
   'sc:listAudioOutputs': 'mac',
   'sc:useDefaultOutputOnce': 'mac',
@@ -149,6 +151,7 @@ const EVENT_ROLES = {
   perform: 'surface',
   mix: 'surface',
   mod: 'surface',
+  bench: 'mac',
   params: 'surface',
 } as const satisfies Record<IpcEvent['kind'], SurfaceRole>
 
@@ -182,6 +185,10 @@ export function surfaceEngineRole(cmd: EngineCommand): SurfaceRole {
 export function refusedMixPart(request: MixParams): string | null {
   if (request.action === 'get') return null
   const parts = Object.keys(request).filter((part) => part !== 'action')
+  // The Bench is the Mac's (its view and its events are): so is what plays into it (#237).
+  if (Object.values(request.strips ?? {}).some((strip) => strip?.toBench !== undefined)) {
+    return 'strips.toBench'
+  }
   return parts.find((part) => roleIn(MIX_PART_ROLES, part) !== 'surface') ?? null
 }
 

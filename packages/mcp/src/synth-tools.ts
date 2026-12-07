@@ -391,6 +391,14 @@ const stripInput = z
       .max(1)
       .optional()
       .describe('post-fader send to the drive return, 0–1 (the preset’s)'),
+    toBench: z
+      .number()
+      .min(0)
+      .max(1)
+      .optional()
+      .describe(
+        'how much of the engine goes through the Bench’s chain instead of straight into the mix, 0–1 (the mix’s; at 1 it is heard only through the Bench: see bench_state)',
+      ),
   })
   .describe('a channel strip, field by field; omit a field to keep it')
 
@@ -948,7 +956,7 @@ export function registerSynthTools(server: McpServer, manager: BackendManager): 
     'synth_mix',
     {
       title: 'The mix',
-      description: `The mix every engine plays into (global, not per preset, except each strip's three sends and its inserts, which travel with the engine's preset). get: every engine's channel strip (level, pan, mute, solo, sendReverb, sendDelay, sendDrive), its four insert slots (null = empty; else type, bypass, params; inserts also lists the chains of reverb, delay and drive, each on what the strips send that return, before it, and of master, on the whole mix before the master section: those four are global, never a preset's), the reverb, delay and drive returns, the master section, and delta (the insert delta listen plays, or null). set: change part of it — name only what moves; every field is checked first (an insert param the effect lacks included), so one bad field changes nothing. Insert slot changes apply in order, so a slot can get its type then its params in one call; moves (reorders) apply after them. Every insert has a dry/wet mix, 0 (dry) to 1 (wet). Inserts: ${INSERT_CATALOG}. delta: { engine, slot } plays only what that insert adds or takes away (its wet minus its dry, whatever its mix; silence when bypassed), for one insert at a time; null ends it. It applies last, needs SC running, is never stored and never marks a preset dirty, and ends by itself when that insert is cleared, replaced, moved or bypassed, when its engine loads a preset, or with a Stop all. In app mode the window follows. Works with SC off (but turning delta on needs it running); never boots it. Hear it with synth_play_notes capture: true.`,
+      description: `The mix every engine plays into (global, not per preset, except each strip's three sends and its inserts, which travel with the engine's preset). get: every engine's channel strip (level, pan, mute, solo, sendReverb, sendDelay, sendDrive, and toBench: the share of it that plays through the Bench instead of the mix), its four insert slots (null = empty; else type, bypass, params; inserts also lists the chains of reverb, delay and drive, each on what the strips send that return, before it, and of master, on the whole mix before the master section: those four are global, never a preset's), the reverb, delay and drive returns, the master section, and delta (the insert delta listen plays, or null). set: change part of it — name only what moves; every field is checked first (an insert param the effect lacks included), so one bad field changes nothing. Insert slot changes apply in order, so a slot can get its type then its params in one call; moves (reorders) apply after them. Every insert has a dry/wet mix, 0 (dry) to 1 (wet). Inserts: ${INSERT_CATALOG}. delta: { engine, slot } plays only what that insert adds or takes away (its wet minus its dry, whatever its mix; silence when bypassed), for one insert at a time; null ends it. It applies last, needs SC running, is never stored and never marks a preset dirty, and ends by itself when that insert is cleared, replaced, moved or bypassed, when its engine loads a preset, or with a Stop all. In app mode the window follows. Works with SC off (but turning delta on needs it running); never boots it. Hear it with synth_play_notes capture: true.`,
       inputSchema: z.strictObject({
         action: z.enum(['get', 'set']),
         strips: z.partialRecord(engineId, stripInput).optional().describe('by engine'),

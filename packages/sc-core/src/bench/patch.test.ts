@@ -2,6 +2,16 @@ import { describe, expect, it } from 'vitest'
 import { defaultParams } from './modules.js'
 import { EMPTY_PATCH, MAX_PROCESSORS, normalizePatch } from './patch.js'
 
+describe('a stored sample path', () => {
+  it('is kept when absolute and dropped when relative', () => {
+    const patch = (sample: unknown) =>
+      normalizePatch({ processors: [{ id: 'p1', type: 'play', sample }] }).processors[0]?.sample
+    expect(patch('/sounds/a.wav')).toBe('/sounds/a.wav')
+    expect(patch('a.wav')).toBeNull()
+    expect(patch(7)).toBeNull()
+  })
+})
+
 describe('normalizePatch', () => {
   it('reads nothing as the empty patch', () => {
     for (const raw of [undefined, null, 7, 'x', [], {}])

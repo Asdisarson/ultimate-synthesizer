@@ -6,6 +6,7 @@ import {
   moduleSpec,
   type ProcessorType,
 } from './modules.js'
+import { closesLoop, connectionNodeCount, MAX_CONNECTION_NODES } from './routing.js'
 import { SNAPSHOT_SLOTS } from './snapshots.js'
 
 /**
@@ -48,6 +49,7 @@ export interface BenchConnection {
   readonly id: string
   /** A modulator's id. */
   readonly from: string
+  /** A param of a processor, or of another modulator (#238). */
   readonly to: { readonly module: string; readonly param: string }
   readonly depth: number
 }
@@ -122,7 +124,13 @@ export function normalizePatch(raw: unknown): BenchPatch {
         (lock): lock is string => typeof lock === 'string' && paramIds.includes(lock),
       ),
       ...(BENCH_MODULES[processorType].buffer === 'sample'
-        ? { sample: typeof module.sample === 'string' ? module.sample : null }
+        ? // An absolute path or nothing: a relative one would be read from wherever main runs.
+          {
+            sample:
+              typeof module.sample === 'string' && module.sample.startsWith('/')
+                ? module.sample
+                : null,
+          }
         : {}),
     })
   }
@@ -140,22 +148,26 @@ export function normalizePatch(raw: unknown): BenchPatch {
       params: normalizeParams(type as ModulatorType, module.params),
     })
   }
+  const isModulator = (id: string) => modulators.some((modulator) => modulator.id === id)
   const connections: BenchConnection[] = []
   for (const entry of list(patch.connections)) {
     if (connections.length >= MAX_CONNECTIONS) break
     const connection = record(entry)
     const to = record(connection.to)
-    const target = processors.find((processor) => processor.id === to.module)
-    if (!modulators.some((modulator) => modulator.id === connection.from) || !target) continue
+    const from = connection.from
+    // Onto a processor's param, or onto another modulator's (#238).
+    const target =
+      processors.find((processor) => processor.id === to.module) ??
+      modulators.find((modulator) => modulator.id === to.module)
+    if (typeof from !== 'string' || !isModulator(from) || !target) continue
     if (typeof to.param !== 'string' || !Object.hasOwn(target.params, to.param)) continue
+    // A loop, or one connection too many for the nodes they run as, is dropped like any other.
+    if (isModulator(target.id) && closesLoop(connections, from, target.id)) continue
+    const edge = { from, to: { module: target.id, param: to.param } }
+    if (connectionNodeCount([...connections, edge], isModulator) > MAX_CONNECTION_NODES) continue
     const id = validId(connection.id, taken)
     if (id === null) continue
-    connections.push({
-      id,
-      from: connection.from as string,
-      to: { module: target.id, param: to.param },
-      depth: clamped(connection.depth, DEPTH_MIN, DEPTH_MAX, 1),
-    })
+    connections.push({ id, ...edge, depth: clamped(connection.depth, DEPTH_MIN, DEPTH_MAX, 1) })
   }
   return {
     version: PATCH_VERSION,

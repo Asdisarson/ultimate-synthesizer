@@ -38,6 +38,7 @@ class FakeHost extends TypedEmitter<{ event: (event: IpcEvent) => void }> implem
   }
   getState = () => this.state
   mix = vi.fn((_request: unknown) => this.state.mix)
+  bench = vi.fn(async (command: unknown) => ({ ran: command }) as never)
   mod = vi.fn((_request: unknown) => this.state.mod)
   perform = vi.fn(
     (engine = 'subtractive'): PerformState => ({ ...this.state.perform, engine: engine as never }),
@@ -589,6 +590,19 @@ describe('ControlServer perform and clock methods (#58, 50.7)', () => {
     const reply = await request(ws, 'clock', params)
     expect((reply.error as Record<string, unknown>).code).toBe('EBADREQUEST')
     expect(host.setClock).not.toHaveBeenCalled()
+    ws.close()
+  })
+
+  it('a bench command reaches the host checked; a malformed one is refused before it (#233)', async () => {
+    const ws = await connect({ token: server.token })
+    const add = { op: 'add', type: 'gen', params: { freq: 220 } }
+    expect((await request(ws, 'bench', add)).result).toEqual({ ran: add })
+    expect(host.bench).toHaveBeenLastCalledWith(add)
+    host.bench.mockClear()
+    for (const bad of [undefined, {}, { op: 'explode' }, { op: 'add', type: 'gen', extra: 1 }]) {
+      expect((await request(ws, 'bench', bad)).error, JSON.stringify(bad)).toBeDefined()
+    }
+    expect(host.bench).not.toHaveBeenCalled()
     ws.close()
   })
 

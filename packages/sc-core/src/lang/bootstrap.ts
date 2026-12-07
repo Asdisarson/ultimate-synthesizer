@@ -3,6 +3,7 @@ import { LIMITER_CEILING } from '../engines/mix/limiter.js'
 import { DEFAULT_MASTER_SECTION } from '../engines/mix/master.js'
 import { DELAY_RETURN, DRIVE_RETURN, REVERB_RETURN } from '../engines/mix/returns.js'
 import {
+  benchBusFor,
   ENGINE_BUS_CHANNELS,
   engineBusFor,
   MAX_LOGINS,
@@ -269,6 +270,8 @@ export function buildBootstrap(params: BootstrapParams): string {
   const reverbBus = returnBusFor(layout, ENGINE_IDS.length, REVERB_RETURN)
   const delayBus = returnBusFor(layout, ENGINE_IDS.length, DELAY_RETURN)
   const driveBus = returnBusFor(layout, ENGINE_IDS.length, DRIVE_RETURN)
+  // The Bench's bus (#237): each strip's `toBench` moves its engine from the mix onto it.
+  const benchBus = benchBusFor(layout, ENGINE_IDS.length)
   const masterControls = Object.entries(DEFAULT_MASTER_SECTION)
     .map(([name, value]) => `${name} = ${value}`)
     .join(', ')
@@ -525,14 +528,20 @@ s.doWhenBooted({
     // that return's bus (Out sums the strips there), stereo whatever the output.
     // Its meter (#96) reads the same post-fader signal, its replyID the strip's
     // meter id (the engine's rail index), folded by Node into the master's frame.
-    SynthDef("usyn-strip", { |bus = 0, levelDb = 0, pan = 0, on = 1, sendReverb = 0, sendDelay = 0, sendDrive = 0, meterId = 0|
+    // toBench (#237) moves the engine from the mix into the Bench's chain: that
+    // much of it goes onto the Bench's bus, and the rest stays in the mix. The
+    // sends and the meter read the whole post-fader signal either way.
+    SynthDef("usyn-strip", { |bus = 0, levelDb = 0, pan = 0, on = 1, sendReverb = 0, sendDelay = 0, sendDrive = 0, toBench = 0, meterId = 0|
       var balance = pan.lag(0.02);
+      var feed = toBench.clip(0, 1).lag(0.02);
       var sig = In.ar(bus, ${ENGINE_BUS_CHANNELS}) * [(1 - balance).min(1), (1 + balance).min(1)]
         * (levelDb.dbamp * on).lag(0.02);
       SendPeakRMS.kr(sig, 20, 3, '${STRIP_METER_ADDRESS}', meterId);
       Out.ar(${reverbBus}, sig * sendReverb.lag(0.02));
       Out.ar(${delayBus}, sig * sendDelay.lag(0.02));
       Out.ar(${driveBus}, sig * sendDrive.lag(0.02));
+      Out.ar(${benchBus}, sig * feed);
+      sig = sig * (1 - feed);
       Out.ar(0, ${stripOut});
     }).add;
     SynthDef("usyn-test-tone", { |freq = 440, amp = 0.2, gate = 1, pan = 0|

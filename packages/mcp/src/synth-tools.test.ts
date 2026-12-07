@@ -121,12 +121,16 @@ async function call(name: string, args: Record<string, unknown> = {}) {
 const commands = () => backend.engine.mock.calls.map(([cmd]) => cmd as EngineCommandInput)
 
 describe('the tool list', () => {
-  it('has every sc_*, app_* and synth_* tool', async () => {
+  it('has every sc_*, app_*, synth_* and bench_* tool', async () => {
     const { tools } = await client.listTools()
     expect(tools.map((tool) => tool.name).sort()).toEqual(
       [
         'app_get_state',
         'app_set_params',
+        'bench_capture',
+        'bench_edit',
+        'bench_levels',
+        'bench_state',
         'sc_analyze_wav',
         'sc_boot',
         'sc_eval',

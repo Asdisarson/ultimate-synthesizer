@@ -55,6 +55,10 @@ let failures = 0
 const EXPECTED_TOOLS = [
   'app_get_state',
   'app_set_params',
+  'bench_capture',
+  'bench_edit',
+  'bench_levels',
+  'bench_state',
   'sc_analyze_wav',
   'sc_boot',
   'sc_eval',
@@ -266,6 +270,7 @@ try {
 
   await synthWithScOff()
   await mixWithScOff()
+  await benchWithScOff()
 
   const boot = await call('sc_boot')
   check(
@@ -303,6 +308,9 @@ try {
   await synthWithSc()
   await headlessArp()
   await mixWithSc()
+  await benchWithSc()
+  await benchRecordWithSc()
+  await benchInputWithSc()
 
   const log = await call('sc_post_log', { lines: 50 })
   check(
@@ -590,6 +598,137 @@ async function headlessArp() {
  * synth_mod read and patch the headless rack's holders; a bad field refuses
  * the whole set.
  */
+/** The Bench (#233) with SC off: a patch is built through the tools and boots nothing. */
+async function benchWithScOff() {
+  const built = await call('bench_edit', {
+    commands: [
+      { op: 'add', type: 'gen', params: { freq: 220, level: 0.05 } },
+      { op: 'add', type: 'comb', params: { pitch: 57, mix: 0.5 } },
+      { op: 'add', type: 'agitate', params: { rate: 4 } },
+      { op: 'connect', from: 'm3', to: { module: 'p2', param: 'pitch' }, depth: 0.1 },
+      // Silent until its own clause: it would sound under every capture from the boot on.
+      { op: 'level', level: 0 },
+    ],
+  })
+  // Patch files (#234): saved by name, cleared, opened again; a name is never a path.
+  const filed = await call('bench_edit', {
+    commands: [
+      { op: 'save', name: 'Smoke patch' },
+      { op: 'load', patch: {} },
+      { op: 'open', name: 'Smoke patch' },
+    ],
+  })
+  const escaped = await call('bench_edit', { commands: [{ op: 'save', name: '../escape' }] })
+  check(
+    'bench_edit saves the patch by name, clears it and opens it again; a path for a name is refused',
+    filed.name === 'Smoke patch' &&
+      JSON.stringify(filed.patches) === JSON.stringify(['Smoke patch']) &&
+      JSON.stringify(filed.patch) === JSON.stringify(built.patch) &&
+      typeof (escaped.error ?? escaped.raw) === 'string',
+    `name ${filed.name}, patches ${JSON.stringify(filed.patches)}, refused ${JSON.stringify(escaped).slice(0, 100)}`,
+  )
+  const state = await call('bench_state')
+  const refused = await call('bench_edit', { commands: [{ op: 'set', id: 'p9', params: {} }] })
+  const status = await call('sc_status')
+  check(
+    'bench_edit builds a gen → comb patch with a modulator connected, SC off; bench_state reads it back; an unknown id is refused; nothing booted',
+    built.mode === 'headless' &&
+      JSON.stringify(built.ids) === JSON.stringify(['p1', 'p2', 'm3', 'c4', null]) &&
+      state.patch?.processors?.length === 2 &&
+      state.patch?.connections?.length === 1 &&
+      typeof (refused.error ?? refused.raw) === 'string' &&
+      status.sessionState === 'off',
+    `ids ${JSON.stringify(built.ids)}, refused ${JSON.stringify(refused).slice(0, 120)}, session ${status.sessionState}`,
+  )
+}
+
+/** An engine sent into the Bench (#237): heard through the empty chain, and nowhere else at 1. */
+async function benchInputWithSc() {
+  await call('synth_select_engine', { engine: 'subtractive' })
+  await call('synth_presets', { action: 'init' })
+  try {
+    const dry = await playActive('A3')
+    const set = await call('synth_mix', { action: 'set', strips: { subtractive: { toBench: 1 } } })
+    const through = await playActive('A3')
+    await call('bench_edit', { commands: [{ op: 'level', level: 0 }] })
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    const muted = await playActive('A3')
+    const dryRms = dry.recording?.analysis?.rmsDb
+    const throughRms = through.recording?.analysis?.rmsDb
+    const mutedRms = muted.recording?.analysis?.rmsDb
+    check(
+      'synth_mix toBench 1 → the engine is heard through the empty Bench at the same level (±3 dB), and the Bench level at 0 takes it 40+ dB down',
+      set.strips?.subtractive?.toBench === 1 &&
+        Math.abs(throughRms - dryRms) <= 3 &&
+        (muted.recording?.analysis?.silent === true || dryRms - mutedRms >= 40),
+      `${set.error ?? ''}dry ${fixed(dryRms)} dB, through ${fixed(throughRms)} dB, Bench at 0: ${fixed(mutedRms)} dB`,
+    )
+  } finally {
+    await call('bench_edit', { commands: [{ op: 'level', level: 1 }] }).catch(() => {})
+    await call('synth_mix', { action: 'set', strips: { subtractive: { toBench: 0 } } })
+  }
+}
+
+/** A player fed by a recording (#242): it plays the generator back after the generator is gone. */
+async function benchRecordWithSc() {
+  try {
+    const built = await call('bench_edit', {
+      commands: [
+        { op: 'load', patch: {} },
+        { op: 'add', type: 'gen', params: { freq: 440, count: 1, spread: 0, level: 0.1 } },
+        { op: 'add', type: 'play', params: { level: 1 } },
+      ],
+    })
+    const [, gen, play] = built.ids ?? []
+    const recorded = await call('bench_edit', {
+      commands: [
+        { op: 'record', id: play, seconds: 1 },
+        { op: 'remove', id: gen },
+      ],
+    })
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    const heard = await call('bench_capture', { seconds: 1 })
+    const f0 = heard.analysis?.f0Hz
+    check(
+      'bench_edit record → the player plays the generator back after the generator is removed (≈440 Hz)',
+      recorded.patch?.processors?.length === 1 &&
+        heard.analysis?.silent === false &&
+        typeof f0 === 'number' &&
+        Math.abs(f0 - 440) < 10,
+      `${recorded.error ?? heard.error ?? ''}f0 ${f0}, ${describe(heard.analysis)}`,
+    )
+  } finally {
+    await call('bench_edit', { commands: [{ op: 'load', patch: {} }] }).catch(() => {})
+  }
+}
+
+/** The Bench with SC up: the patch built with SC off sounds, and its level silences it. */
+async function benchWithSc() {
+  try {
+    await call('bench_edit', { commands: [{ op: 'level', level: 1 }] })
+    const heard = await call('bench_capture', { seconds: 1 })
+    await call('bench_edit', { commands: [{ op: 'level', level: 0 }] })
+    // The level glides: let it land before the capture that must be silent.
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    const muted = await call('bench_capture', { seconds: 1 })
+    const drop = heard.analysis?.rmsDb - muted.analysis?.rmsDb
+    check(
+      'bench_capture hears the patch built with SC off; the Bench level at 0 takes it 40+ dB down',
+      heard.analysis?.silent === false &&
+        heard.analysis?.rmsDb > -60 &&
+        (muted.analysis?.silent === true || drop >= 40),
+      `${heard.error ?? ''}playing ${describe(heard.analysis)}; level 0: rms ${fixed(muted.analysis?.rmsDb)} dB`,
+    )
+  } finally {
+    const cleared = await call('bench_edit', { commands: [{ op: 'load', patch: {} }] })
+    check(
+      'bench_edit load {} clears the Bench',
+      cleared.patch?.processors?.length === 0 && cleared.patch?.connections?.length === 0,
+      JSON.stringify(cleared).slice(0, 120),
+    )
+  }
+}
+
 async function mixWithScOff() {
   const mix = await call('synth_mix', { action: 'get' })
   check(
