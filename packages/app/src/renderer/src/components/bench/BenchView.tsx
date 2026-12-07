@@ -220,9 +220,10 @@ function PatchBar({ state }: { state: BenchViewState }) {
         className="button bench-save"
         disabled={!saveAs}
         title={saveAs ? `Save the patch as “${saveAs}”` : 'Type a name to save the patch under'}
-        onClick={() =>
+        onClick={(event) => {
+          event.currentTarget.blur()
           void benchEditor.run({ op: 'save', name: saveAs }).then((ok) => ok && setName(''))
-        }
+        }}
       >
         Save
       </button>
@@ -230,7 +231,10 @@ function PatchBar({ state }: { state: BenchViewState }) {
         type="button"
         className="button bench-new"
         title="Empty the Bench (saved patches stay)"
-        onClick={() => void benchEditor.run({ op: 'load', patch: {} })}
+        onClick={(event) => {
+          event.currentTarget.blur()
+          void benchEditor.run({ op: 'load', patch: {} })
+        }}
       >
         New
       </button>
@@ -297,22 +301,32 @@ function LevelsReadout({ id, booted }: { id: string; booted: boolean }) {
       return
     }
     let live = true
+    let timer = 0
+    // One read at a time, the next 200 ms after the answer; none while the window is hidden.
     const read = () => {
-      usyn.bench({ op: 'levels', id }).then(
-        (result) => {
-          if (!live || !result.levels) return
-          const peak = Math.max(...result.levels.peak)
-          const rms = Math.max(...result.levels.rms)
-          setText(`Peak ${levelText(peak)} · RMS ${levelText(rms)}`)
-        },
-        () => {},
-      )
+      if (document.hidden) {
+        timer = window.setTimeout(read, 500)
+        return
+      }
+      usyn
+        .bench({ op: 'levels', id })
+        .then(
+          (result) => {
+            if (!live || !result.levels) return
+            const peak = Math.max(...result.levels.peak)
+            const rms = Math.max(...result.levels.rms)
+            setText(`Peak ${levelText(peak)} · RMS ${levelText(rms)}`)
+          },
+          () => {},
+        )
+        .finally(() => {
+          if (live) timer = window.setTimeout(read, 200)
+        })
     }
     read()
-    const timer = window.setInterval(read, 200)
     return () => {
       live = false
-      window.clearInterval(timer)
+      window.clearTimeout(timer)
     }
   }, [id, booted])
   return (
@@ -364,7 +378,10 @@ function FocusModule({
           disabled={index <= 0}
           aria-label="Move earlier in the chain"
           title="Earlier in the chain"
-          onClick={() => void run({ op: 'move', id, index: index - 1 })}
+          onClick={(event) => {
+            event.currentTarget.blur()
+            void run({ op: 'move', id, index: index - 1 })
+          }}
         >
           ←
         </button>
@@ -374,7 +391,10 @@ function FocusModule({
           disabled={index >= patch.processors.length - 1}
           aria-label="Move later in the chain"
           title="Later in the chain"
-          onClick={() => void run({ op: 'move', id, index: index + 1 })}
+          onClick={(event) => {
+            event.currentTarget.blur()
+            void run({ op: 'move', id, index: index + 1 })
+          }}
         >
           →
         </button>
@@ -382,7 +402,10 @@ function FocusModule({
           type="button"
           className="button bench-remove"
           title="Take this processor out of the chain"
-          onClick={() => void run({ op: 'remove', id })}
+          onClick={(event) => {
+            event.currentTarget.blur()
+            void run({ op: 'remove', id })
+          }}
         >
           Remove
         </button>
@@ -516,7 +539,10 @@ function ConnectionRow({ patch, connection }: { patch: BenchPatch; connection: B
         className="button button-icon bench-disconnect"
         aria-label={`Disconnect from ${connectionTarget(patch, connection)}`}
         title="Disconnect"
-        onClick={() => void benchEditor.run({ op: 'disconnect', id: connection.id })}
+        onClick={(event) => {
+          event.currentTarget.blur()
+          void benchEditor.run({ op: 'disconnect', id: connection.id })
+        }}
       >
         ×
       </button>
@@ -576,7 +602,10 @@ function ModulatorCard({
           className="button button-icon bench-remove-modulator"
           aria-label={`Remove ${moduleTitle(patch, modulator.id)}`}
           title="Remove it and its connections"
-          onClick={() => void benchEditor.run({ op: 'remove', id: modulator.id })}
+          onClick={(event) => {
+            event.currentTarget.blur()
+            void benchEditor.run({ op: 'remove', id: modulator.id })
+          }}
         >
           ×
         </button>
@@ -637,8 +666,10 @@ export function BenchView() {
   const { patch, focus, connecting } = state
   useDismissLayer(connecting !== null, () => benchEditor.connecting(null))
   // The saved patches' names are read when the view comes up: another hand may have saved one.
+  // A Connect left waiting ends with the view.
   useEffect(() => {
     void benchEditor.load()
+    return () => benchEditor.connecting(null)
   }, [])
   const processor = patch.processors.find((p) => p.id === focus)
   return (

@@ -40,7 +40,7 @@ import {
   selectTypingOctave,
   selectTypingVelocity,
 } from './input.js'
-import type { InstrumentState } from './instrument.js'
+import { type InstrumentState, withMix } from './instrument.js'
 import { createMirrorStores, storesTarget } from './mirror.js'
 import { createMixEditor, type MixOverrides } from './mix-editor.js'
 import { createParamEditor } from './param-editor.js'
@@ -77,13 +77,16 @@ export const mixEditor = createMixEditor(mirror.instrument, {
  */
 export const benchEditor = createBenchEditor({
   bench: (command) => usyn.bench(command),
+  // The answer goes into the mirror before the knob lets go of its own value, as the mixer's does.
   input: (amounts) =>
-    usyn.mix({
-      action: 'set',
-      strips: Object.fromEntries(
-        Object.entries(amounts).map(([engine, toBench]) => [engine, { toBench }]),
-      ),
-    }),
+    usyn
+      .mix({
+        action: 'set',
+        strips: Object.fromEntries(
+          Object.entries(amounts).map(([engine, toBench]) => [engine, { toBench }]),
+        ),
+      })
+      .then((mix) => mirror.instrument.update((current) => withMix(current, mix))),
 })
 
 /** A change main refused or could not take: logged; the mixer keeps showing main's state. */

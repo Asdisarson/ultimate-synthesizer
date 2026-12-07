@@ -180,20 +180,22 @@ export function createBenchEditor(
     })
   }
 
-  const took = (result: BenchResult, focus?: string) => {
+  /** `explicit`: a command the user made, which clears what was refused before; a drag's set does not. */
+  const took = (result: BenchResult, explicit: boolean, focus?: string) => {
     store.update((state) => ({
       ...withPatch(state, result.patch, {
         ...(result.name !== undefined ? { name: result.name } : {}),
         ...(result.patches !== undefined ? { patches: result.patches } : {}),
         ...(focus !== undefined ? { focus } : {}),
       }),
-      error: null,
+      ...(explicit ? { error: null } : {}),
     }))
   }
   const refused = (err: unknown) => {
     const error = errorText(err)
-    console.error(`[usyn] the Bench refused: ${error}`)
-    store.update((state) => ({ ...state, error }))
+    // Once per refusal: a refused drag says the same thing every frame.
+    if (store.getState().error !== error) console.error(`[usyn] the Bench refused: ${error}`)
+    store.update((state) => (state.error === error ? state : { ...state, error }))
   }
 
   const track = (keys: readonly string[], request: Promise<unknown>) => {
@@ -225,7 +227,7 @@ export function createBenchEditor(
     for (const { command, keys } of commands) {
       track(
         keys,
-        sends.bench(command).then((result) => took(result)),
+        sends.bench(command).then((result) => took(result, false)),
       )
     }
     if (inputs) track(inputs.keys, sends.input(inputs.amounts))
@@ -250,7 +252,7 @@ export function createBenchEditor(
         command.op === 'add'
           ? result.patch.processors.find((processor) => processor.id === result.id)?.id
           : undefined
-      took(result, added)
+      took(result, true, added)
       return result
     } catch (err) {
       refused(err)
