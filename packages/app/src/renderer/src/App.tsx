@@ -1,5 +1,6 @@
 import { ENGINES, type EngineId, getEngine } from '@usyn/sc-core/engines'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { BenchView } from './components/bench/BenchView.js'
 import { CodeDrawer } from './components/CodeDrawer.js'
 import { EnginePanel } from './components/EnginePanel.js'
 import { EngineRail } from './components/EngineRail.js'
@@ -162,6 +163,8 @@ export function App() {
           onMixer={viewActions.toggleMixer}
           scopeOpen={panel === 'scope'}
           onScope={viewActions.toggleScope}
+          benchOpen={panel === 'bench'}
+          onBench={viewActions.toggleBench}
           narrow={ui.railNarrow}
           onNarrow={setRailNarrow}
         />
@@ -172,6 +175,8 @@ export function App() {
             <MixerView />
           ) : panel === 'scope' ? (
             <ScopeView />
+          ) : panel === 'bench' ? (
+            <BenchView />
           ) : (
             <>
               {/* Keyed on the view too: a control's drag axis is fixed for its life. */}

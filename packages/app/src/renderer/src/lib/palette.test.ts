@@ -12,6 +12,7 @@ function context(over: Partial<PaletteContext> = {}): PaletteContext {
     loadPreset: vi.fn(),
     showMixer: vi.fn(),
     showScope: vi.fn(),
+    showBench: vi.fn(),
     showEngine: vi.fn(),
     panic: vi.fn(),
     undo: vi.fn(),

@@ -109,7 +109,13 @@ Where things are:
   written after every change and restored when a Bench is made (`follow`), and one JSON per
   named patch in `bench/patches/` (`save`, `open`, `deletePatch`), all read tolerantly through
   `Bench.load`. **A patch name is never a path** (`BENCH_PATCH_NAME`, checked by the schema and
-  again where the file name is built). The view is a ticket on the map. `sc:bench` and the `bench` event are `mac` in the surface
+  again where the file name is built). **The view** (#236) is `components/bench/BenchView.tsx`, the rail's Bench item (`panel` `bench`,
+  the Mac's window only): its state is `state/bench.ts` (`benchEditor`: main's patch from the
+  `bench` event and each answer, the focus, the waiting Connect, a drag's values as one `set`
+  per module per frame), its words `lib/bench-view.ts`, its styles `styles/bench.css`. It keeps
+  no patch of its own, never sends the `sample` op (a path) and reads the catalog from
+  `@usyn/sc-core/bench` (`bench/browser.ts`: the browser-safe half, **never the runtime or the
+  patch files**). The smoke drives it in `scripts/app-smoke-bench.mjs`. `sc:bench` and the `bench` event are `mac` in the surface
   policy. Terms: `GLOSSARY.md`, The Bench.
 - MCP tools: `packages/mcp/src/tools.ts` (`sc_*`, `app_*`), `synth-tools.ts` (`synth_*`) and
   `bench-tools.ts` (`bench_*`);
