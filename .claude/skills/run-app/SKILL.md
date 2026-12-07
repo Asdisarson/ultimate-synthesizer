@@ -195,7 +195,13 @@ headless run dir in the instance's dir:
   is in main and one set on the Mac reaches the page as a `params` event; `sc:eval`, a `noteOn`
   and `sc:surface` are refused and nothing ran. Stop takes the notice away, closes the page's
   socket with 4410 and frees the port; Settings lists the remembered "Test iPad" and Forget
-  empties the list.
+  empties the list. With SC booted from the header (tempo 20 bpm), the transport row (#138) is
+  driven twice: on the socket (`seq` play, queue and its cancel, a mute, stop; a `seq` naming
+  steps, record, keep, chain, metronome, set or `pattern` is refused whole and nothing moves; the
+  page hears the six surface fields only), and by real taps on the surface's own page, loaded in a
+  headless Chrome the smoke starts itself (`scripts/lib/headless-chrome.mjs`, its own throwaway
+  profile, paired by the cookie set over CDP; Electron's window can't open that page). With no
+  Chrome, Chromium, Edge or Brave under `/Applications` the page clauses are NOT EXERCISED.
 - **auto-boot**: boots **real SC** on launch with no click until the header's session pill
   (`.session-pill[data-state="ready"]`) reads `Ready` (`.run/screens/app-smoke-ready.png`); one
   note sent over `sc:engine` is a voice (held, released, gone after `/n_end`) in the renderer and

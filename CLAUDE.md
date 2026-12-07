@@ -189,7 +189,10 @@ Where things are:
   only the six fields a surface hears (`SeqSurfaceState`); a tap on the queued slot sends
   `queue: null`, any other `queue: n` (the sequencer queues it while playing and chooses it
   while stopped). Its mutes are labelled "steps only": they are not the mixer's. The smoke
-  (`scripts/app-smoke-surface.mjs`) drives it over the page's socket, boots SC for Play.
+  (`scripts/app-smoke-surface.mjs`) boots SC for Play and drives it twice: over the page's socket
+  (main's side) and by real taps on the page itself, loaded in a headless Chrome the smoke starts
+  (`scripts/lib/headless-chrome.mjs`; Electron's window can't open the page, and with no
+  Chrome-family browser installed those clauses are NOT EXERCISED).
 - The Bench (map #231; README, The Bench): a second instrument beside the rack,
   `packages/sc-core/src/bench/`. `modules.ts` is the catalog (eight processors, three Bench
   modulators, their params), `defs.ts` the `usyn-bench-*` SynthDefs, `bench.ts` the runtime
