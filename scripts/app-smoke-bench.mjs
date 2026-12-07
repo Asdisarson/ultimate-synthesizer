@@ -192,6 +192,35 @@ export async function driveBenchOff(app) {
     detail: `named ${named}, emptied ${emptied}, listed ${listed}, chips ${JSON.stringify(await app.eval(CHIPS))}`,
   })
 
+  // The player (#242): its eight knobs and its Record line fit; with SC off it records nothing.
+  await send(app, { op: 'load', patch: {} })
+  await pickWithMouse(app, `document.querySelector('.bench-add-processor select')`, 'play')
+  await waitFor(app, `${FOCUS} === 'Player'`)
+  const player = await app.eval(`(() => {
+    const area = document.querySelector('.panel-area')
+    return {
+      knobs: ${KNOBS},
+      record: document.querySelector('.bench-record')?.disabled ?? null,
+      once: document.querySelector('.bench-once')?.disabled ?? null,
+      sources: document.querySelectorAll('.bench-record-source option').length,
+      scroll: area.scrollHeight - area.clientHeight,
+      wide: area.scrollWidth - area.clientWidth,
+    }
+  })()`)
+  checks.push({
+    label:
+      'drive: the Player shows its eight knobs and its Record line (the Bench or one of 11 engines), off while SC is off; nothing scrolls (#242)',
+    ok:
+      player.knobs.length === 8 &&
+      player.knobs.includes('heads') &&
+      player.record === true &&
+      player.once === true &&
+      player.sources === 12 &&
+      player.scroll === 0 &&
+      player.wide === 0,
+    detail: JSON.stringify(player),
+  })
+
   await click(app, RAIL('Subtractive'))
   const back = await waitFor(
     app,

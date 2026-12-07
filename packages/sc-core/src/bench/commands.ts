@@ -6,8 +6,14 @@
  * Browser-safe: zod, the catalog and the patch's types.
  */
 import { z } from 'zod'
+import { ENGINE_IDS } from '../engines/catalog.js'
 import type { Bench, BenchLevels } from './bench.js'
-import { MODULATOR_TYPES, PROCESSOR_TYPES } from './modules.js'
+import {
+  BENCH_RECORD_MAX_SECONDS,
+  BENCH_RECORD_MIN_SECONDS,
+  MODULATOR_TYPES,
+  PROCESSOR_TYPES,
+} from './modules.js'
 import type { BenchPatch } from './patch.js'
 
 /**
@@ -56,6 +62,13 @@ export const benchCommandSchema = z.discriminatedUnion('op', [
   /** The player's sound file: an absolute path, or null for SuperCollider's bundled sample. */
   z.strictObject({ op: z.literal('sample'), id, path: z.string().min(1).max(4096).nullable() }),
   z.strictObject({ op: z.literal('levels'), id }),
+  // Record into a player (#242): what reaches it on the Bench's bus, or one engine.
+  z.strictObject({
+    op: z.literal('record'),
+    id,
+    seconds: z.number().min(BENCH_RECORD_MIN_SECONDS).max(BENCH_RECORD_MAX_SECONDS),
+    source: z.enum(['bench', ...ENGINE_IDS]).default('bench'),
+  }),
   /** Replace the whole patch; read tolerantly (what cannot be placed is dropped). */
   z.strictObject({ op: z.literal('load'), patch: z.unknown() }),
   /** Write the patch as the file `name` (#234), replacing one of that name. */
@@ -111,6 +124,7 @@ type Runner = Pick<
   | 'lock'
   | 'setSample'
   | 'levels'
+  | 'record'
 >
 
 /**
@@ -196,6 +210,9 @@ async function run(
       break
     case 'sample':
       await bench.setSample(cmd.id, cmd.path)
+      break
+    case 'record':
+      await bench.record(cmd.id, cmd.seconds, cmd.source)
       break
     case 'levels':
       return { patch: bench.patch(), levels: await bench.levels(cmd.id) }

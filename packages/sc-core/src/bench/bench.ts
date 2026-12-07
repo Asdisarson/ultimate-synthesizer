@@ -1,4 +1,5 @@
 import { isAbsolute } from 'node:path'
+import { ENGINE_IDS, type EngineId } from '../engines/catalog.js'
 import { retireNodes } from '../engines/effect-nodes.js'
 import type { RackPort } from '../engines/rack.js'
 import { defaultSamplePath, importSample } from '../engines/samples.js'
@@ -20,12 +21,15 @@ import { TypedEmitter } from '../util/typed-emitter.js'
 import {
   BENCH_BASE_DEF,
   BENCH_OUT_DEF,
+  BENCH_REC_DEF,
   benchDefName,
   DEFAULT_MORPH_SECONDS,
   LEVELS_FRAMES,
 } from './defs.js'
 import {
   BENCH_MODULES,
+  BENCH_RECORD_MAX_SECONDS,
+  BENCH_RECORD_MIN_SECONDS,
   clampParam,
   defaultParams,
   type ModulatorType,
@@ -85,6 +89,7 @@ export type BenchPort = Pick<
   | 'sendBundle'
   | 'bufferCommand'
   | 'bufferGetn'
+  | 'bufferInfo'
   | 'audioDir'
   | 'resourceDir'
   | 'bufnums'
@@ -99,6 +104,10 @@ export const BENCH_FREE_AFTER_MS = 60
 const BUFFER_FREE_MARGIN_MS = 40
 const IMMEDIATELY = 1n
 const BUFFER_TIMEOUT_MS = 60_000
+/** The rate a recording's buffer is first made at; scsynth's own is asked for right after. */
+const RECORD_RATE_GUESS = 48_000
+/** How long past its length a recorder may take to end before the recording is given up. */
+const RECORD_MARGIN_MS = 5000
 
 export interface BenchEvents {
   /** The patch changed (a module, a param, a connection, a snapshot, the level). */
@@ -190,6 +199,8 @@ export class Bench extends TypedEmitter<BenchEvents> {
   readonly #loading = new Map<Processor, number>()
   /** One sample change at a time: the next waits for the one before it. */
   #sampleWork: Promise<void> = Promise.resolve()
+  /** The players a recorder is running for. */
+  readonly #recording = new Set<string>()
   /** Why the last buffer load failed; null when it did not (or scsynth changed meanwhile). */
   #loadError: string | null = null
   readonly #now: () => number
@@ -457,8 +468,15 @@ export class Bench extends TypedEmitter<BenchEvents> {
     this.#changed()
   }
 
-  /** Fire a Peak by hand: every connection of it draws its own chance. */
+  /** Fire a Peak by hand (every connection of it draws its own chance), or start a player's one-shot. */
   trigger(id: string): void {
+    const player = this.#processors.find((p) => p.id === id)
+    if (player) {
+      if (!BENCH_MODULES[player.type].trigger) throw new Error(`${player.type} has no trigger`)
+      const node = this.#nodes.get(id)
+      if (node !== undefined) this.#live()?.nSet(node, { t_trig: 1 })
+      return
+    }
     const modulator = this.#modulators.find((m) => m.id === id)
     if (!modulator) throw new Error(`no modulator ${id}`)
     if (modulator.type !== 'peak') throw new Error(`${modulator.type} has no trigger`)
@@ -556,6 +574,113 @@ export class Bench extends TypedEmitter<BenchEvents> {
     if (node !== undefined) live.nSet(node, { buf: bufnum })
     else this.#spawnProcessor(live, processor)
     if (old !== undefined) this.#releaseBufnum(live, old)
+  }
+
+  /**
+   * Record `seconds` into a player (#242): what reaches it on the Bench's bus, or one engine's
+   * bus. The recording takes the place of the player's sound once it is whole, and lives as
+   * long as this scsynth: the patch keeps the sound file's name, not the recording.
+   */
+  async record(id: string, seconds: number, source: 'bench' | EngineId = 'bench'): Promise<void> {
+    const processor = this.#processor(id)
+    if (BENCH_MODULES[processor.type].buffer !== 'sample') {
+      throw new Error(`${processor.type} records nothing`)
+    }
+    if (!(seconds >= BENCH_RECORD_MIN_SECONDS && seconds <= BENCH_RECORD_MAX_SECONDS)) {
+      throw new Error(
+        `a recording is ${BENCH_RECORD_MIN_SECONDS} to ${BENCH_RECORD_MAX_SECONDS} seconds long`,
+      )
+    }
+    if (this.#recording.has(id)) throw new Error(`${id} is recording already`)
+    this.#recording.add(id)
+    // One change of a player's sound at a time: a file picked meanwhile waits, and lands after.
+    const work = this.#sampleWork
+      .then(() => this.#recordNow(processor, seconds, source))
+      .finally(() => this.#recording.delete(id))
+    this.#sampleWork = work.catch(() => {})
+    return work
+  }
+
+  async #recordNow(
+    processor: Processor,
+    seconds: number,
+    source: 'bench' | EngineId,
+  ): Promise<void> {
+    const id = processor.id
+    // Its own buffer first: the recorder goes right before the player's node.
+    await this.settled()
+    const live = this.#live()
+    const bufnums = this.#bufnums
+    if (!live || !bufnums || this.#bus === null || !this.#nodes.has(id)) {
+      throw new Error(`${id} is not running: nothing to record`)
+    }
+    if (live.synthDefFailures.some((f) => f.def === BENCH_REC_DEF)) {
+      throw new Error('this scsynth has no recorder')
+    }
+    const bus = source === 'bench' ? this.#bus : live.buses.engineBuses[ENGINE_IDS.indexOf(source)]
+    if (bus === undefined) throw new Error(`no engine ${source}`)
+    const epoch = this.#epoch
+    const cut = () => new Error('the recording was cut short')
+    const bufnum = bufnums.alloc(1)
+    let node: number | null = null
+    try {
+      // A buffer takes scsynth's own rate, which only scsynth can tell: made at a guess, asked,
+      // made again if the guess was off.
+      await live.bufferCommand(
+        { address: '/b_alloc', args: [bufnum, Math.round(seconds * RECORD_RATE_GUESS), 1] },
+        BUFFER_TIMEOUT_MS,
+      )
+      const { sampleRate } = await live.bufferInfo(bufnum)
+      if (sampleRate > 0 && sampleRate !== RECORD_RATE_GUESS) {
+        await live.bufferCommand(
+          { address: '/b_alloc', args: [bufnum, Math.round(seconds * sampleRate), 1] },
+          BUFFER_TIMEOUT_MS,
+        )
+      }
+      const target = this.#nodes.get(id)
+      if (this.#live() !== live || epoch !== this.#epoch || target === undefined) throw cut()
+      const tree = this.#tree
+      const recorder = live.effectNodeIds.alloc()
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(
+          () => done(new Error('the recorder never finished')),
+          seconds * 1000 + RECORD_MARGIN_MS,
+        )
+        const done = (err?: Error) => {
+          clearTimeout(timer)
+          live.off('nodeEnd', onEnd)
+          if (err) reject(err)
+          else resolve()
+        }
+        // The recorder frees itself at the buffer's end; a CmdPeriod frees it sooner (no tree by then).
+        const onEnd = (ended: number) => {
+          if (ended !== recorder) return
+          node = null
+          done(this.#tree === tree && epoch === this.#epoch ? undefined : cut())
+        }
+        live.on('nodeEnd', onEnd)
+        try {
+          live.sNew(BENCH_REC_DEF, recorder, ADD_BEFORE, target, { bus, buf: bufnum })
+          node = recorder
+        } catch (err) {
+          done(err instanceof Error ? err : new Error(String(err)))
+        }
+      })
+      if (!this.#processors.includes(processor) || this.#live() !== live) throw cut()
+    } catch (err) {
+      // On the scsynth it was made on, whatever became of the Bench meanwhile (a detach, a new
+      // patch): a recorder still running goes first, then its buffer.
+      if (live.state === 'ready') {
+        if (node !== null && this.#tree !== null && epoch === this.#epoch) live.nFree(node)
+        this.#releaseBufnum(live, bufnum, bufnums)
+      }
+      throw err
+    }
+    const old = this.#buffers.get(id)
+    this.#buffers.set(id, bufnum)
+    const player = this.#nodes.get(id)
+    if (player !== undefined) live.nSet(player, { buf: bufnum })
+    if (old !== undefined) this.#releaseBufnum(live, old, bufnums)
   }
 
   /** What a visualizer hears at its point of the chain. */

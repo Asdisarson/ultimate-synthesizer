@@ -6,8 +6,27 @@ import { nSetMessage, sNewMessage } from '../server/sc-server.js'
 import type { ScSessionEvents, SessionState } from '../session.js'
 import { TypedEmitter } from '../util/typed-emitter.js'
 import { BENCH_FREE_AFTER_MS, Bench, type BenchPort } from './bench.js'
-import { BENCH_BASE_DEF, BENCH_OUT_DEF, benchDefName, DEFAULT_MORPH_SECONDS } from './defs.js'
+import {
+  BENCH_BASE_DEF,
+  BENCH_OUT_DEF,
+  BENCH_REC_DEF,
+  benchDefName,
+  DEFAULT_MORPH_SECONDS,
+} from './defs.js'
 import { defaultParams } from './modules.js'
+
+/** With `on`, a player's sound file is taken as read: the fake scsynth has no files. */
+const samples = vi.hoisted(() => ({ on: false }))
+vi.mock('../engines/samples.js', async (original) => {
+  const actual = await original<typeof import('../engines/samples.js')>()
+  return {
+    ...actual,
+    importSample: (source: string, audioDir: string) =>
+      samples.on
+        ? Promise.resolve({ sourcePath: source, copyPath: `${audioDir}/samples/fake.wav` })
+        : actual.importSample(source, audioDir),
+  }
+})
 
 /** A scsynth that records what it is sent; bundles are kept whole. */
 class FakePort extends TypedEmitter<ScSessionEvents> {
@@ -41,6 +60,10 @@ class FakePort extends TypedEmitter<ScSessionEvents> {
     this.buffers.push(msg)
     if (!this.holdBuffers) return Promise.resolve()
     return new Promise((resolve) => this.holdBuffers?.push(resolve))
+  }
+  rate = 44_100
+  async bufferInfo(bufnum: number) {
+    return { bufnum, frames: 0, channels: 1, sampleRate: this.rate }
   }
   async bufferGetn(): Promise<Float32Array> {
     return this.levels
@@ -665,6 +688,127 @@ describe('buffers', () => {
     await bench.settled()
     await expect(bench.setSample(play, '/nowhere/missing.wav')).rejects.toThrow(/missing\.wav/)
     expect(bench.patch().processors.find((p) => p.id === play)?.sample).toBeNull()
+  })
+})
+
+describe('recording into a player (#242)', () => {
+  beforeEach(() => {
+    samples.on = true
+  })
+  afterEach(() => {
+    samples.on = false
+  })
+
+  const settle = async () => {
+    for (let i = 0; i < 10; i++) await Promise.resolve()
+  }
+
+  it('makes a buffer at scsynth’s own rate, records right before the player, and swaps the buffer in once the recorder ends', async () => {
+    bench.attach(port as unknown as BenchPort)
+    const id = bench.add('play')
+    await bench.settled()
+    const player = nodeOf(port, benchDefName('play'))
+    const first = param(
+      port.sent.find((m) => args(m)[0] === benchDefName('play')),
+      'buf',
+    )
+    port.take()
+    port.buffers = []
+    let done = false
+    const recording = bench.record(id, 2, 'bench').then(() => {
+      done = true
+    })
+    await settle()
+    // 48 kHz was the guess; the fake scsynth runs at 44.1 kHz.
+    const allocs = port.buffers.filter((m) => m.address === '/b_alloc')
+    expect(allocs.map((m) => m.args[1])).toEqual([96_000, 88_200])
+    const bufnum = allocs[0]?.args[0] as number
+    expect(bufnum).not.toBe(first)
+    const [rec] = port.take()
+    expect(args(rec).slice(0, 4)).toEqual([BENCH_REC_DEF, expect.any(Number), 2, player])
+    expect(param(rec, 'bus')).toBe(port.buses.benchBus)
+    expect(param(rec, 'buf')).toBe(bufnum)
+    expect(done).toBe(false)
+    await expect(bench.record(id, 1)).rejects.toThrow(/recording already/)
+
+    port.fire('nodeEnd', args(rec)[1] as number)
+    await recording
+    expect(port.take()).toEqual([nSetMessage(player, { buf: bufnum })])
+    expect(port.buffers.at(-1)).toEqual({ address: '/b_free', args: [first] })
+  })
+
+  it('records an engine from that engine’s bus', async () => {
+    bench.attach(port as unknown as BenchPort)
+    const id = bench.add('play')
+    await bench.settled()
+    port.take()
+    const recording = bench.record(id, 1, 'fm')
+    await settle()
+    const [rec] = port.take()
+    expect(param(rec, 'bus')).toBe(port.buses.engineBuses[1])
+    port.fire('nodeEnd', args(rec)[1] as number)
+    await recording
+  })
+
+  it('a CmdPeriod cuts a recording short: the old sound stays and the new buffer is freed', async () => {
+    bench.attach(port as unknown as BenchPort)
+    const id = bench.add('play')
+    await bench.settled()
+    port.take()
+    port.buffers = []
+    const recording = bench.record(id, 1)
+    await settle()
+    const [rec] = port.take()
+    const bufnum = param(rec, 'buf')
+    port.fire('cmdPeriod', 1)
+    port.fire('nodeEnd', args(rec)[1] as number)
+    await expect(recording).rejects.toThrow(/cut short/)
+    expect(port.buffers.at(-1)).toEqual({ address: '/b_free', args: [bufnum] })
+    expect(port.sent.some((m) => m.address === '/n_set')).toBe(false)
+  })
+
+  it('a second recording asked for at once is refused, and a detach mid-recording frees the buffer on the scsynth it was made on', async () => {
+    bench.attach(port as unknown as BenchPort)
+    const id = bench.add('play')
+    await bench.settled()
+    port.take()
+    port.buffers = []
+    const recording = bench.record(id, 1)
+    await expect(bench.record(id, 1)).rejects.toThrow(/recording already/)
+    await settle()
+    const [rec] = port.take()
+    bench.detach()
+    port.buffers = []
+    port.fire('nodeEnd', args(rec)[1] as number)
+    await expect(recording).rejects.toThrow(/cut short/)
+    expect(port.buffers).toContainEqual({ address: '/b_free', args: [param(rec, 'buf')] })
+    // And the player may record again once it is back.
+    bench.attach(port as unknown as BenchPort)
+    await bench.settled()
+    const again = bench.record(id, 1)
+    await settle()
+    port.fire('nodeEnd', args(port.take().find((m) => args(m)[0] === BENCH_REC_DEF))[1] as number)
+    await again
+  })
+
+  it('refuses a module that is no player, a length out of range, and a player that is not running', async () => {
+    const off = bench.add('play')
+    await expect(bench.record(off, 1)).rejects.toThrow(/not running/)
+    bench.attach(port as unknown as BenchPort)
+    const gen = bench.add('gen')
+    await expect(bench.record(gen, 1)).rejects.toThrow(/records nothing/)
+    await expect(bench.record(off, 31)).rejects.toThrow(/seconds long/)
+    await expect(bench.record(off, 0)).rejects.toThrow(/seconds long/)
+  })
+
+  it('a trigger starts a player’s one-shot', async () => {
+    bench.attach(port as unknown as BenchPort)
+    const id = bench.add('play', { params: { loop: 0 } })
+    await bench.settled()
+    const player = nodeOf(port, benchDefName('play'))
+    port.take()
+    bench.trigger(id)
+    expect(port.take()).toEqual([nSetMessage(player, { t_trig: 1 })])
   })
 })
 

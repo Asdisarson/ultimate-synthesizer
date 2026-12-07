@@ -270,7 +270,7 @@ Where things are:
   buses and bufnums come from the session's allocators as everywhere else; after a CmdPeriod
   the whole patch is spawned again on the same buses and buffers (`master`), and a new scsynth
   gets new ones. The morph's end is a Node timer that puts `morph` back: a schedule, never a
-  readiness guess. A new processor needs a row in `BENCH_MODULES`, a body, and a clause in
+  readiness guess. **A recording is the player's buffer, never the patch's** (#242, `Bench.record`): a `usyn-bench-rec` node right before the player writes a buffer from the session's allocator at scsynth's own rate, frees itself, and its `/n_end` is what swaps the buffer in (a CmdPeriod's `/n_end` gives the buffer back instead). The patch keeps the sound file's name, so a new scsynth plays the file again. A new processor needs a row in `BENCH_MODULES`, a body, and a clause in
   `bench.integration.test.ts` that shows it changes the sound.
 - **Sustain is per source** (`engines/voice-manager.ts`, #29): a note-off sustains while
   any source's pedal is down. MIDI's CC64 is the `midi` pedal, a WS `sustain` without a source

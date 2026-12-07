@@ -31,6 +31,7 @@ const UNITS_BY_MODULE: Readonly<Record<string, ParamUnit>> = {
   'agitate.rate': 'Hz',
   'peak.rate': 'Hz',
   'play.rate': 'x',
+  'play.ratio': 'x',
 }
 /** Whole numbers. */
 const INTS = new Set(['gen.count', 'comb.pitch'])

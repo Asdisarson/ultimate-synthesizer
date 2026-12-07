@@ -156,6 +156,50 @@ describe('the Bench on real SuperCollider', () => {
     expect(take.rmsDb).toBeGreaterThan(-45)
   })
 
+  it('a player records what reaches it and plays it once the source is gone; a one-shot waits for its trigger and ends by itself (#242)', async () => {
+    const gen = bench.add('gen', { params: sine(440) })
+    const play = bench.add('play', { params: { level: 1 } })
+    await bench.settled()
+    await bench.record(play, 1)
+    bench.remove(gen)
+    await wait(300)
+    const looped = await record(0.8)
+    // The bundled sample is speech: a steady 440 Hz is the recording.
+    expect(looped.silent).toBe(false)
+    expect(Math.min(...envelope(looped, 440))).toBeGreaterThan(0.01)
+    expect(spread(envelope(looped, 440))).toBeLessThan(0.2)
+
+    // Two heads an octave apart: the second sounds the recording at 880 Hz.
+    expect(mean(envelope(looped, 880))).toBeLessThan(0.002)
+    bench.set(play, { heads: 2, ratio: 2 })
+    await wait(300)
+    expect(mean(envelope(await record(0.6), 880))).toBeGreaterThan(0.01)
+    bench.set(play, { heads: 1, ratio: 1 })
+
+    bench.set(play, { loop: 0, length: 0.4 })
+    await wait(300)
+    expect((await record(0.5)).rmsDb).toBeLessThan(-60)
+    const once = await record(1.5, () => bench.trigger(play))
+    const shape = envelope(once, 440)
+    expect(Math.max(...shape)).toBeGreaterThan(0.01)
+    expect(Math.max(...shape.slice(-8))).toBeLessThan(0.001)
+
+    // Fired again while it plays, it fades and starts over: no step in the wave (a 440 Hz
+    // sine moves under 6% of its peak a sample; a bare jump back could move twice the peak).
+    const twice = await record(1, () => {
+      bench.trigger(play)
+      setTimeout(() => bench.trigger(play), 137)
+    })
+    let peak = 0
+    let step = 0
+    for (let i = 1; i < twice.left.length; i++) {
+      peak = Math.max(peak, Math.abs(twice.left[i] as number))
+      step = Math.max(step, Math.abs((twice.left[i] as number) - (twice.left[i - 1] as number)))
+    }
+    expect(peak).toBeGreaterThan(0.02)
+    expect(step).toBeLessThan(peak * 0.15)
+  })
+
   it('the chain is serial: bands carve the noise, and moving the generator after them undoes it', async () => {
     const gen = bench.add('gen', { params: noise })
     const plain = await record(0.8)
