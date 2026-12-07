@@ -26,7 +26,7 @@ Where things are:
   `PerformanceBlock` for the preset. The strip is `components/PerformStrip.tsx`; MIDI clock in is
   `input/midi-clock.ts`. Terms: `GLOSSARY.md`.
 - The sequencer (#120, GLOSSARY, The sequencer): the pure pattern model in
-  `sc-core/src/engines/perform/pattern.ts` (seven tracks, each with its own length and division;
+  `sc-core/src/engines/perform/pattern.ts` (one track per engine, eleven, each with its own length and division;
   a step's notes, probability and nudge), the Node runtime in `sc-core/src/perform/sequencer.ts`
   (the transport, each track stepping on the clock inside the lookahead), reached as
   `rack.sequencer`. The bank (#129): the pure model (sixteen patterns, the chain, the tolerant
@@ -67,7 +67,7 @@ Where things are:
   a `pattern` read included, is refused whole) **and hears only `projectSeqSurface`: the transport,
   current and queued slot, the mutes and the slots' summaries (`empty`, `bars`) and whether it is counting in or playing. No step data, no chain or its place,
   set name, record or Keep state and no position ever crosses to it.** `seq` is in the control
-  server's `BROADCAST_KINDS`. The mirror has a `sequencer` slice and `usyn.seq`; the view is #137.
+  server's `BROADCAST_KINDS`. The mirror has a `sequencer` slice and `usyn.seq`; the view is the Sequencer view, below.
   Terms: `GLOSSARY.md`.
 - MIDI clock out (#134, README, Playing; GLOSSARY): the pure pulse maths and planner in
   `sc-core/src/engines/perform/clock-out.ts` (`ClockOutGrid`, `ClockOutPlanner`: Start on a whole
@@ -313,9 +313,9 @@ Where things are:
   **effects block** (`mix/effects-block.ts`: its strip's four inserts, its three sends, the
   assignments onto its params, inserts or sends) travels with its preset (a slot in
   `state.json`, a user preset, optionally a factory `PresetDef.effects`), and the **mix**
-  (`mix/mix-block.ts`, `state.json` `mix`, seven parts: `strips` level/pan/mute/solo, `returns`, `inserts` (the returns' and the master's chains, #190),
+  (`mix/mix-block.ts`, `state.json` `mix`, eight parts (`MIX_PARTS`): `strips` level/pan/mute/solo, `returns`, `inserts` (the returns' and the master's chains, #190),
   `master`, `modulation` LFOs/follower/macros/global assignments, `midi` mappings, `velocity`
-  the velocity curve and soft depth, #168) is global,
+  the velocity curve and soft depth, #168, and `metronome` the click's on/off and level, #133) is global,
   each part merged on its own so two stores never overwrite each other's. The rack restores both
   at construction through its holders, writing nothing (`#restore`, `#restoring`), and every
   setter syncs its part back (`#syncEffects`, `#syncStrips`…); a preset load or Init applies the
@@ -699,7 +699,7 @@ for the engines. With the app running, every tool relays through it (app mode) a
 mirrors the `synth_*` tools; otherwise the server boots its own headless SC when a tool
 needs it. Headless, only `sc_boot`, `sc_eval`, `sc_set_volume`, `sc_record`,
 `sc_play_and_capture`, `synth_play_notes`, `synth_variations`, `synth_load_sample`, `synth_note`
-`on` and `bench_capture` boot SC. In app mode,
+`on`, `bench_capture` and `synth_seq` with `transport.play` (`engineSide(manager, true)`; every other `synth_seq` part works with SC off) boot SC. In app mode,
 `sc_boot`, `sc_eval`, `sc_record` and `sc_play_and_capture` boot the app's SC, while
 `synth_play_notes`, `synth_variations` and a `synth_load_sample` with a path fail while it is off. The server
 ends on stdin end/close, SIGINT/SIGTERM or a stdout EPIPE/ERR_STREAM_DESTROYED (exit 0), or

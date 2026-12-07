@@ -706,12 +706,15 @@ through CoreMIDI and Logic's behaviour (ticket #134 holds the manual check).
 
 ### The sequencer
 
-The sequencer plays a pattern on the clock: seven tracks, one per engine, each sounding through
-its engine's channel strip while live keys still play the active engine. So far it is the model
-and the runtime (`rack.sequencer`), and one request, `seq` (below): the MCP's `synth_seq`, the WS
-`seq` method and the window's `sc:seq` reach all of it, an iPad only the transport and the mutes.
+The sequencer plays a pattern on the clock: eleven tracks, one per engine, each sounding through
+its engine's channel strip while live keys still play the active engine. It is the model and the
+runtime (`rack.sequencer`), one request, `seq` (below), which the MCP's `synth_seq`, the WS `seq`
+method and the window's `sc:seq` reach (an iPad only the transport, the queue and the mutes), the
+Sequencer view and the transport pill in the window (Playing, below), and the iPad's transport row.
 The bank and the chain are saved (Saving, below); the live pattern, the transport and the
-mutes are not.
+mutes are not. Its proof on real SuperCollider is `perform/sequencer-proof.integration.test.ts`:
+all eleven tracks dense, with chords and param locks, through the full mix; a CmdPeriod from eval'd
+code mid-pattern; a chain across a bar line.
 
 - **A track** has its own length (1–64 steps) and its own division (the clock's 18), and loops
   on its own, so tracks of different lengths drift against each other. Tracks have no swing.
@@ -815,7 +818,7 @@ mutes are not.
 - **The transport** is play and stop. Play starts every track from its first step; stop releases
   the tracks' voices and leaves live keys sounding. Panic and All notes off stop it.
 - **The metronome and the count-in** (#133; the rack's `setMetronome({ on, level })`, `metronome`,
-  `countingIn`; no window, MCP or iPad control yet). The click is a short sine tick, higher and
+  `countingIn`; the transport pill's button switches the click on and off only, and `synth_seq`'s `metronome` part sets `on` and `level`: the Sequencer view's bank bar has no level control, and the iPad has none). The click is a short sine tick, higher and
   louder on the first beat of the bar (1500 Hz at the level, the other beats 1000 Hz and 4 dB
   under), one per beat of the clock, internal or MIDI, scheduled like a step. It sounds while the
   transport plays and the metronome is on, never while it is stopped. `level` is the accent's peak
@@ -971,7 +974,7 @@ What the interface pack added ([map #206](https://github.com/Asdisarson/ultimate
   (a miniature, length and division, Mute for the track's steps, a "Strip" marker when the
   mixer strip is muted); the selected track's editor on the right: a note grid (a click writes
   or takes out a note, a vertical drag on a note sets its velocity) or, for a kit (the Sampler's
-  slices, the Drum in Kit), one lane per slice or piece; the track's steps, division and the
+  slices) or the Drum in Kit, one lane per slice or piece; the track's steps, division and the
   pattern's bars in its header; and under it the step's notes, chance, nudge and param locks.
   Every change goes to main as one `seq` request a frame; the view keeps no pattern. The
   playhead is drawn in the window from the clock and the transport, with a position read at
@@ -1655,8 +1658,13 @@ and a PR to `main` end it, and the Logic-over-IAC probe
 ([#59](https://github.com/Asdisarson/ultimate-synthesizer/issues/59)) tunes the MIDI clock
 follower.
 
-Next: **P3** step sequencer, on the same `Clock` and `Scheduler` the arp steps on (its pattern
-model and runtime are in, map #120 builds the rest) → **P4** modular patch editor
+**P3**, the step sequencer, is built on the same `Clock` and `Scheduler` the arp steps on (map
+[#120](https://github.com/Asdisarson/ultimate-synthesizer/issues/120): the pattern model and runtime, param
+locks, the bank and chain, record and Keep, the metronome and count-in, MIDI clock out, the `seq`
+request and `synth_seq`, the Sequencer view and the iPad's transport row);
+it is built on the integration branch `feat/step-sequencer` and its ticket branches, which reach `main` by pull request.
+
+Next: **P4** modular patch editor
 → **P5** live-code pane (CodeMirror; the Code drawer's editor is a plain text area today),
 plus workstation views (server dashboard, node tree, buffer manager) along the way. A live
 spectrum/scope landed in #38. It shows only when the window leaves room beside the panel

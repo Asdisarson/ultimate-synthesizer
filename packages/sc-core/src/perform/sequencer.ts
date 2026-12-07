@@ -1,6 +1,6 @@
 /**
  * The sequencer at run time (#127; decisions 74.1-74.4, 74.7 on the clock of
- * 46.4-46.8): the transport, and seven tracks stepping the pattern, each on
+ * 46.4-46.8): the transport, and one track per engine stepping the pattern, each on
  * its own division and looping at its own length. The pattern itself is pure
  * (`engines/perform/pattern.ts`); this file owns the transport and the timing.
  *
