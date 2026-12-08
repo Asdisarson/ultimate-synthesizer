@@ -7,7 +7,7 @@ import {
   type UiDensity,
   type UiEngineView,
 } from '../../../shared/ui-prefs.js'
-import { K2_PAGES } from '../input/k2-layout.js'
+import { k2Place } from '../input/k2-controller.js'
 import { outputOptions, pickedOutput, selectedOutputValue } from '../lib/audio-output.js'
 import { clockOutOptions, clockOutValue, pickedClockOut } from '../lib/midi-clock-out-view.js'
 import { softDepthOptions } from '../lib/velocity-curve-view.js'
@@ -408,7 +408,7 @@ function XoneK2Setting() {
   const hint = !setting?.on
     ? 'Off: a K2 plays as any MIDI input, and its pots and faders can be MIDI-learned.'
     : k2.active
-      ? `Connected on channel ${setting.channel}, page ${k2.page + 1} of ${K2_PAGES}.`
+      ? `Connected on channel ${setting.channel}, ${k2Place(k2)}.`
       : 'A connected Xone:K2 drives the mixer, the macros and the sequencer, and its buttons light.'
   return (
     <div className="setting-row">

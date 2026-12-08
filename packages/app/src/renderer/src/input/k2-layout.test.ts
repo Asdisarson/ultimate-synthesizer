@@ -1,7 +1,14 @@
-import { defaultMixState, ENGINE_IDS, emptySeqSnapshot, type Strips } from '@usyn/sc-core/engines'
+import {
+  DEFAULT_PERFORMANCE,
+  defaultMixState,
+  ENGINE_IDS,
+  emptySeqSnapshot,
+  getEngine,
+  type Strips,
+} from '@usyn/sc-core/engines'
 import { describe, expect, it } from 'vitest'
 import { K2_PAGES, type K2Action, K2Layout, type K2View, pageStrips, stripAt } from './k2-layout.js'
-import type { K2Event, K2Movable, K2Switch } from './xone-k2.js'
+import type { K2Event, K2Movable, K2Switch, K2Turnable } from './xone-k2.js'
 
 const E1 = ENGINE_IDS[0]
 const E2 = ENGINE_IDS[1]
@@ -15,6 +22,11 @@ function view(over: Partial<K2View> = {}): K2View {
     masterVolumeDb: 0,
     seq: emptySeqSnapshot(),
     clock: { bpm: 120, internal: true },
+    params: Object.fromEntries(getEngine(ENGINE_IDS[0]).params.map((p) => [p.id, p.default])),
+    perform: { performance: DEFAULT_PERFORMANCE, transpose: 0 },
+    hold: false,
+    octave: 4,
+    slices: 0,
     ...over,
   }
 }
@@ -162,7 +174,7 @@ describe('pots and faders', () => {
     ])
   })
 
-  it('makes the master column’s fader the volume, and leaves its pot and buttons dead', () => {
+  it('makes the master column’s fader the volume, and leaves its pot dead', () => {
     const layout = new K2Layout()
     turnPage(layout, 2)
     const now = view({ masterVolumeDb: -12 })
@@ -170,9 +182,6 @@ describe('pots and faders', () => {
     expect(layout.handle(move(fader(3), 0), now)).toEqual([{ type: 'volume', db: -90 }])
     expect(layout.handle(move(pot(2, 3), 0), now)).toEqual([])
     expect(layout.handle(move(pot(2, 3), 127), now)).toEqual([])
-    for (const row of [0, 1, 2]) {
-      expect(layout.handle(press({ kind: 'button', row, column: 3 }), now)).toEqual([])
-    }
   })
 
   it('does nothing to the mix while there is no rack', () => {
@@ -348,13 +357,14 @@ describe('the LEDs', () => {
     const now = view({ seq: { ...base, mutes: { ...base.mutes, [E2]: true } } })
     layout.handle(press({ kind: 'shift' }), now)
     const lit = layout.leds(now)
-    expect(lit.get(15)).toBe('amber')
+    // Shift's LED is the mode's colour, held or not.
+    expect(lit.get(15)).toBe('green')
     expect(lit.get(PAD[0] as number)).toBe('green')
     expect(lit.get(PAD[1] as number)).toBe('red')
     expect(lit.get(PAD[10] as number)).toBe('green')
     expect(lit.has(PAD[11] as number)).toBe(false)
     layout.handle(release({ kind: 'shift' }), now)
-    expect(layout.leds(now).has(15)).toBe(false)
+    expect(layout.leds(now).has(PAD[1] as number)).toBe(false)
   })
 
   it('shows the transport on Layer: green playing, amber counting in, dark stopped', () => {
@@ -372,5 +382,329 @@ describe('the LEDs', () => {
     expect(lit.get(52)).toBe('green')
     expect(lit.get(48)).toBe('green')
     expect(lit.get(36)).toBe('green')
+  })
+})
+
+describe('the modes', () => {
+  const turn = (control: K2Turnable, steps: number): K2Event => ({ type: 'turn', control, steps })
+  const nextMode = (layout: K2Layout, now: K2View = view()): K2Action[] => {
+    layout.handle(press({ kind: 'shift' }), now)
+    const actions = layout.handle(press({ kind: 'layer' }), now)
+    layout.handle(release({ kind: 'shift' }), now)
+    return actions
+  }
+  const engine = getEngine(E1)
+
+  it('steps Mixer, Engine, Perform on Shift + Layer, shown on Shift’s LED, and never starts the transport', () => {
+    const layout = new K2Layout()
+    expect(layout.mode).toBe('mixer')
+    expect(layout.leds(view()).get(15)).toBe('green')
+    expect(nextMode(layout)).toEqual([])
+    expect(layout.mode).toBe('engine')
+    expect(layout.leds(view()).get(15)).toBe('amber')
+    nextMode(layout)
+    expect(layout.mode).toBe('perform')
+    expect(layout.leds(view()).get(15)).toBe('red')
+    nextMode(layout)
+    expect(layout.mode).toBe('mixer')
+  })
+
+  it('Mixer: with Shift, pot row 3 is the delay send and the encoder the drive send', () => {
+    const layout = new K2Layout()
+    layout.handle(press({ kind: 'shift' }), view())
+    expect(layout.handle(move(pot(2, 0), 0), view())).toEqual([])
+    expect(layout.handle(move(pot(2, 0), 127), view())).toEqual([
+      { type: 'edit', edit: { kind: 'strip', engine: E1, control: 'sendDelay' }, value: 1 },
+    ])
+    const drive = layout.handle(turn({ kind: 'encoder', column: 0 }, 2), view())
+    expect(drive).toEqual([
+      { type: 'edit', edit: { kind: 'strip', engine: E1, control: 'sendDrive' }, value: 0.1 },
+    ])
+  })
+
+  it('Mixer: the master column’s buttons are the metronome, record and Keep, its encoder the click’s level', () => {
+    const layout = new K2Layout()
+    turnPage(layout, 2)
+    const seq = {
+      ...emptySeqSnapshot(),
+      recordArmed: false,
+      metronome: { on: false, level: -12 },
+      kept: 3,
+    }
+    const now = view({ seq })
+    const button = (row: number): K2Switch => ({ kind: 'button', row, column: 3 })
+    expect(layout.handle(press(button(0)), now)).toEqual([
+      { type: 'seq', params: { metronome: { on: true } } },
+    ])
+    expect(layout.handle(press(button(1)), now)).toEqual([
+      { type: 'seq', params: { record: true } },
+    ])
+    expect(layout.handle(press(button(2)), now)).toEqual([{ type: 'seq', params: { keep: true } }])
+    expect(layout.handle(press(button(2)), view({ seq: { ...seq, kept: 0 } }))).toEqual([])
+    expect(layout.handle(turn({ kind: 'encoder', column: 3 }, -3), now)).toEqual([
+      { type: 'seq', params: { metronome: { level: -15 } } },
+    ])
+    const lit = layout.leds(view({ seq: { ...seq, recordArmed: true } }))
+    expect(lit.get(44 + 3)).toBe('red')
+    expect(lit.get(40 + 3)).toBe('amber')
+    expect(lit.has(48 + 3)).toBe(false)
+  })
+
+  it('Engine: holds sixteen params a page in panel order, encoders first, for every engine', () => {
+    for (const id of ENGINE_IDS) {
+      const layout = new K2Layout()
+      const params = Object.fromEntries(getEngine(id).params.map((p) => [p.id, p.default]))
+      const now = view({ activeEngine: id, params })
+      expect(layout.heldParams(now)).toEqual([])
+      nextMode(layout, now)
+      const seen: string[] = []
+      const { pages } = layout.paramPages(now)
+      for (let page = 0; page < pages; page++) {
+        const held = layout.heldParams(now)
+        expect(held.length).toBeGreaterThan(0)
+        expect(held.length).toBeLessThanOrEqual(16)
+        seen.push(...held.map((p) => p.id))
+        // From its bottom, one click of an encoder moves every param it holds, whatever its grid.
+        const low = view({
+          activeEngine: id,
+          params: Object.fromEntries(getEngine(id).params.map((p) => [p.id, p.min])),
+        })
+        for (const [slot, param] of held.entries()) {
+          if (slot >= 4) break
+          const fresh = new K2Layout()
+          nextMode(fresh, low)
+          fresh.handle(turn({ kind: 'scroll', side: 'left' }, page), low)
+          const [up] = fresh.handle(turn({ kind: 'encoder', column: slot }, 1), low)
+          expect(up, `${id}.${param.id}`).toMatchObject({ type: 'param', id: param.id })
+          expect((up as { value: number }).value).toBeGreaterThan(param.min)
+        }
+        // Every held param can be moved by its control without throwing, whatever its kind or curve.
+        for (const [slot] of held.entries()) {
+          const control: K2Event =
+            slot < 4
+              ? turn({ kind: 'encoder', column: slot }, 1)
+              : move(pot(Math.floor((slot - 4) / 4), (slot - 4) % 4), 64)
+          expect(() => layout.handle(control, now)).not.toThrow()
+        }
+        layout.handle(turn({ kind: 'scroll', side: 'left' }, 1), now)
+      }
+      expect(seen.sort()).toEqual(
+        getEngine(id)
+          .params.map((p) => p.id)
+          .sort(),
+      )
+    }
+  })
+
+  it('Engine: a pot takes its param over by pickup along the param’s own curve; an encoder steps it; its push is the default', () => {
+    const layout = new K2Layout()
+    nextMode(layout)
+    const held = layout.heldParams(view())
+    const first = held[0] as (typeof held)[number]
+    const fifth = held[4] as (typeof held)[number]
+    const params = { ...view().params, [fifth.id]: fifth.min, [first.id]: first.min }
+    const now = view({ params })
+    // Pot (0,0) is the fifth slot: at 0 it is on the value, then it moves it.
+    expect(layout.handle(move(pot(0, 0), 0), now)).toEqual([])
+    const [moved] = layout.handle(move(pot(0, 0), 127), now)
+    expect(moved).toEqual({ type: 'param', engine: E1, id: fifth.id, value: fifth.max })
+    const [stepped] = layout.handle(turn({ kind: 'encoder', column: 0 }, 1), now)
+    expect(stepped).toMatchObject({ type: 'param', engine: E1, id: first.id })
+    expect((stepped as { value: number }).value).toBeGreaterThan(first.min)
+    const reset = layout.handle(press({ kind: 'encoderPush', column: 0 }), now)
+    expect(reset).toEqual(
+      first.default === first.min
+        ? []
+        : [{ type: 'param', engine: E1, id: first.id, value: first.default }],
+    )
+    expect(engine.params.some((p) => p.id === first.id)).toBe(true)
+  })
+
+  it('Engine: a pot that was on another page starts pickup over, and never jumps the param it comes back to', () => {
+    const layout = new K2Layout()
+    const id = ENGINE_IDS.find(
+      (e) => getEngine(e).params.length > 20,
+    ) as (typeof ENGINE_IDS)[number]
+    const params = Object.fromEntries(getEngine(id).params.map((p) => [p.id, p.min]))
+    const now = view({ activeEngine: id, params })
+    nextMode(layout, now)
+    layout.handle(move(pot(0, 0), 0), now)
+    const scroll = (steps: number) =>
+      layout.handle(turn({ kind: 'scroll', side: 'left' }, steps), now)
+    scroll(1)
+    layout.handle(move(pot(0, 0), 100), now)
+    scroll(-1)
+    // Still at its bottom in main: the pot, now high, has not crossed it.
+    expect(layout.handle(move(pot(0, 0), 101), now)).toEqual([])
+  })
+
+  it('Engine: the param page a small engine clamps is the big engine’s again when it comes back', () => {
+    const layout = new K2Layout()
+    const big = ENGINE_IDS.find(
+      (e) => getEngine(e).params.length > 16,
+    ) as (typeof ENGINE_IDS)[number]
+    const small = ENGINE_IDS.find(
+      (e) => getEngine(e).params.length <= 16,
+    ) as (typeof ENGINE_IDS)[number]
+    const of = (id: (typeof ENGINE_IDS)[number]) =>
+      view({
+        activeEngine: id,
+        params: Object.fromEntries(getEngine(id).params.map((p) => [p.id, p.default])),
+      })
+    nextMode(layout, of(big))
+    layout.handle(turn({ kind: 'scroll', side: 'left' }, 1), of(big))
+    expect(layout.paramPages(of(big)).page).toBe(1)
+    expect(layout.heldParams(of(small)).length).toBeGreaterThan(0)
+    expect(layout.paramPages(of(big)).page).toBe(1)
+  })
+
+  it('Engine: the matrix still picks patterns and the faders still move the strips', () => {
+    const layout = new K2Layout()
+    nextMode(layout)
+    expect(layout.handle(press({ kind: 'pad', index: 1 }), view())).toMatchObject([{ type: 'seq' }])
+    expect(layout.handle(move(fader(0), 127), view())).toEqual([])
+  })
+
+  it('Perform: the matrix plays scale notes on the lower rows and chord pads on the upper, as the K2’s own, and a release ends what the press began', () => {
+    const layout = new K2Layout()
+    nextMode(layout)
+    nextMode(layout)
+    // Bottom left is pad 12: the root in the typing octave (C major while chromatic).
+    const on = layout.handle(press({ kind: 'pad', index: 12 }), view())
+    expect(on).toEqual([{ type: 'note', on: true, note: 60, velocity: 100 }])
+    expect(layout.leds(view()).get(24)).toBe('green')
+    // A second press of a held pad is nothing; another octave by then still ends the same note.
+    expect(layout.handle(press({ kind: 'pad', index: 12 }), view())).toEqual([])
+    expect(layout.handle(release({ kind: 'pad', index: 12 }), view({ octave: 5 }))).toEqual([
+      { type: 'note', on: false, note: 60, velocity: 0 },
+    ])
+    expect(layout.handle(release({ kind: 'pad', index: 12 }), view())).toEqual([])
+    // Top left is pad 0: the fifth chord pad.
+    expect(layout.handle(press({ kind: 'pad', index: 0 }), view())).toEqual([
+      { type: 'pad', on: true, degree: 5, octave: 4, velocity: 100 },
+    ])
+    expect(layout.handle(release({ kind: 'pad', index: 0 }), view())).toEqual([
+      { type: 'pad', on: false, degree: 5, octave: 4, velocity: 0 },
+    ])
+  })
+
+  it('Perform: the Drum’s kit and the Sampler’s slices are the pads; the fourth pot is their velocity', () => {
+    const layout = new K2Layout()
+    nextMode(layout)
+    nextMode(layout)
+    const drum = view({ activeEngine: 'drum', params: { map: 0 } })
+    layout.handle(move(pot(0, 3), 64), drum)
+    expect(layout.handle(press({ kind: 'pad', index: 13 }), drum)).toEqual([
+      { type: 'note', on: true, note: 37, velocity: 64 },
+    ])
+    const sampler = view({ activeEngine: 'sampler', slices: 3 })
+    expect(layout.handle(press({ kind: 'pad', index: 14 }), sampler)).toEqual([
+      { type: 'note', on: true, note: 26, velocity: 64 },
+    ])
+    expect(layout.handle(press({ kind: 'pad', index: 15 }), sampler)).toEqual([])
+    expect(layout.leds(sampler).has(27)).toBe(false)
+  })
+
+  it('Perform: leaving the mode, or the K2 going, ends every held pad', () => {
+    const layout = new K2Layout()
+    nextMode(layout)
+    nextMode(layout)
+    layout.handle(press({ kind: 'pad', index: 12 }), view())
+    expect(nextMode(layout)).toEqual([{ type: 'releaseNotes' }])
+    expect(layout.reset()).toEqual([])
+    nextMode(layout)
+    nextMode(layout)
+    layout.handle(press({ kind: 'pad', index: 12 }), view())
+    expect(layout.reset()).toEqual([{ type: 'releaseNotes' }])
+  })
+
+  it('Perform: Shift + matrix still mutes tracks and plays nothing', () => {
+    const layout = new K2Layout()
+    nextMode(layout)
+    nextMode(layout)
+    layout.handle(press({ kind: 'shift' }), view())
+    expect(layout.handle(press({ kind: 'pad', index: 1 }), view())).toEqual([
+      { type: 'seq', params: { mutes: { [E2]: true } } },
+    ])
+  })
+
+  it('Perform: two fast clicks of a pick encoder are two steps, a chord of the user’s own is left alone, and the fourth button of row 2 is scale lock', () => {
+    const layout = new K2Layout()
+    nextMode(layout)
+    nextMode(layout)
+    const now = view()
+    const [first] = layout.handle(turn({ kind: 'encoder', column: 2 }, 1), now)
+    const [second] = layout.handle(turn({ kind: 'encoder', column: 2 }, 1), now)
+    expect(first).toEqual({ type: 'arp', patch: { mode: 'down' } })
+    expect(second).toEqual({ type: 'arp', patch: { mode: 'upDown' } })
+    const own = view({
+      perform: {
+        transpose: 0,
+        performance: { ...DEFAULT_PERFORMANCE, chord: { shape: 'user', spread: 0, user: [0, 4] } },
+      },
+    })
+    expect(layout.handle(turn({ kind: 'encoder', column: 3 }, 1), own)).toEqual([])
+    const lock: K2Switch = { kind: 'button', row: 1, column: 3 }
+    expect(layout.handle(press(lock), now)).toEqual([
+      { type: 'perform', patch: { scale: { root: 0, name: 'major' } } },
+    ])
+    const dorian = view({
+      perform: {
+        transpose: 0,
+        performance: { ...DEFAULT_PERFORMANCE, scale: { root: 2, name: 'dorian' } },
+      },
+    })
+    expect(layout.leds(dorian).get(44 + 3)).toBe('green')
+    expect(layout.handle(press(lock), dorian)).toEqual([
+      { type: 'perform', patch: { scale: { root: 2, name: 'chromatic' } } },
+    ])
+    expect(layout.handle(press(lock), now)).toEqual([
+      { type: 'perform', patch: { scale: { root: 2, name: 'dorian' } } },
+    ])
+  })
+
+  it('Perform: the encoders, pots and buttons run the performance layer', () => {
+    const layout = new K2Layout()
+    nextMode(layout)
+    nextMode(layout)
+    const now = view()
+    const { arp } = DEFAULT_PERFORMANCE
+    expect(layout.handle(turn({ kind: 'encoder', column: 0 }, -2), now)).toEqual([
+      { type: 'transpose', semitones: -2 },
+    ])
+    expect(layout.handle(turn({ kind: 'encoder', column: 1 }, 1), now)).toMatchObject([
+      { type: 'arp' },
+    ])
+    expect(layout.handle(turn({ kind: 'encoder', column: 3 }, 1), now)).toMatchObject([
+      { type: 'perform', patch: { chord: { shape: 'octave' } } },
+    ])
+    expect(layout.handle(press({ kind: 'encoderPush', column: 1 }), now)).toEqual([
+      { type: 'arp', patch: { on: !arp.on } },
+    ])
+    expect(layout.handle(press({ kind: 'button', row: 0, column: 2 }), now)).toEqual([
+      { type: 'hold' },
+    ])
+    expect(layout.handle(press({ kind: 'button', row: 1, column: 2 }), now)).toEqual([
+      { type: 'perform', patch: { voiceMode: 'mono' } },
+    ])
+    expect(layout.handle(press({ kind: 'button', row: 2, column: 2 }), now)).toEqual(
+      arp.octaves === 3 ? [] : [{ type: 'arp', patch: { octaves: 3 } }],
+    )
+    expect(layout.handle(turn({ kind: 'scroll', side: 'left' }, 1), now)).toEqual([
+      { type: 'octave', octave: 5 },
+    ])
+    // Glide: the pot at zero is on the value, then moves it.
+    expect(layout.handle(move(pot(0, 0), 0), now)).toEqual([])
+    expect(layout.handle(move(pot(0, 0), 127), now)).toEqual([
+      { type: 'perform', patch: { glide: 2 } },
+    ])
+    // The macros sit on rows 2 and 3.
+    expect(layout.handle(move(pot(1, 0), 0), now)).toEqual([])
+    expect(layout.handle(move(pot(1, 0), 127), now)).toEqual([
+      { type: 'edit', edit: { kind: 'macro', index: 0 }, value: 1 },
+    ])
+    const lit = layout.leds(view({ hold: true }))
+    expect(lit.get(50)).toBe('green')
+    expect(lit.get(40 + arp.octaves - 1)).toBe('green')
   })
 })

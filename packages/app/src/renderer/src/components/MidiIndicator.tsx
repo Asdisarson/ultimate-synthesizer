@@ -15,7 +15,7 @@ import {
   type VelocityCurveSetting,
 } from '@usyn/sc-core/engines'
 import { useEffect, useLayoutEffect, useRef } from 'react'
-import { K2_PAGES } from '../input/k2-layout.js'
+import { k2Place } from '../input/k2-controller.js'
 import { fixedVelocityFrom, VELOCITY_CURVE_LABELS } from '../lib/velocity-curve-view.js'
 import {
   inputActions,
@@ -81,7 +81,7 @@ export function MidiIndicator() {
       : devices.length === 0
         ? 'No MIDI input connected'
         : `${devices.length} MIDI input${devices.length === 1 ? '' : 's'} connected${
-            k2.active ? ` · Xone:K2 page ${k2.page + 1} of ${K2_PAGES}` : ''
+            k2.active ? ` · Xone:K2 ${k2Place(k2)}` : ''
           }`
 
   return (

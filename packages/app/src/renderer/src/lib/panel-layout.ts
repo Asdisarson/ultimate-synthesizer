@@ -177,3 +177,8 @@ export function sliderLayout(engine: EngineDef): SliderLayout {
     rows: Math.max(0, ...groups.flatMap((group) => group.columns.map((c) => c.length))),
   }
 }
+
+/** An engine's params in the order the panel draws them: group by group, each in the catalog's order. */
+export function flatPanelParams(engine: EngineDef): readonly ParamDef[] {
+  return PARAM_GROUPS.flatMap((group) => engine.params.filter((param) => param.group === group.id))
+}

@@ -496,15 +496,48 @@ the page.
 | Button under row 3 | Mute | Red when muted |
 | Fader | The strip's level, −90 to +6 dB; on the master column, the volume | |
 | Matrix (A–P) | The sixteen patterns: a press queues one while playing and chooses it while stopped; the queued one again cancels | Green playing, amber queued, red has steps |
-| Shift (bottom right) + matrix | The tracks' mutes, one pad an engine in rail order (steps only, as the Sequencer's) | Shift amber; a track green, red when muted |
+| Shift (bottom right) + matrix | The tracks' mutes, one pad an engine in rail order (steps only, as the Sequencer's) | A track green, red when muted |
+| Shift + Layer | The next **mode**: Mixer, Engine, Perform (below) | Shift shows the mode: green, amber, red |
+| Shift + pot row 3, Shift + top encoder | The strip's delay send; its drive send (the push sets it to zero) | |
 | Layer (bottom left) | Play / Stop | Green playing, amber during the count-in |
 | Left bottom encoder | The page; its push goes back to page 1 | |
 | Right bottom encoder | The tempo, one BPM a click (internal clock only); its push is tap tempo | |
 
+The table above is the **Mixer mode**, the one a K2 starts in. Shift + Layer steps to the next of
+three modes; it never starts or stops the transport. The faders, Layer, the right bottom encoder
+and Shift + matrix do the same in all three, and the buttons keep their strip jobs in Mixer and
+Engine.
+
+**Engine mode** (Shift amber) puts the active engine's own params on the K2, in the order the
+panel shows them, sixteen a page: the four top encoders are the first four, the twelve pots the
+rest, row by row. The panel marks those sixteen with a line over each (in the Knobs and Sliders
+views; the Performance view shows no params to mark), and the MIDI indicator's tooltip names the
+param page. The left bottom encoder turns the param page (its push: the first). An encoder moves
+a knob a hundredth of its travel a click and a pick, switch or whole number one step; its push
+sets the param to its default; its LED shows the param page. A pot takes its param by pickup,
+along the param's own curve. Pick another engine and the K2 holds that engine's params.
+
+**Perform mode** (Shift red) makes the matrix play, as a source of its own (`k2`): Hold never
+keeps its notes (a sustain pedal held on any input does, as for every note), and Shift + Layer or
+unplugging the K2 ends them.
+
+| Control | Does in Perform mode | LED |
+| --- | --- | --- |
+| Matrix | With the Drum in Kit, sixteen keys from C2, lowest at the bottom left; with a sliced Sampler, its slices; else the two lower rows are eight notes of the scale from the typing octave (C major while scale lock is off) and the two upper rows the eight chord pads | Red a note, amber a chord pad, green while held |
+| Top encoders | Transpose (push: zero) · the arp's division (push: arp on/off) · the arp's mode (push: latch) · the chord shape (push: none) | Amber transposed · green arp on · amber latch · green a chord |
+| Pots, row 1 | Glide · the arp's gate · the arp's swing · the pads' velocity (they have no touch of their own; 100 until moved) | |
+| Pots, rows 2 and 3 | The eight macro knobs | |
+| Buttons, row 1 | Arp on/off · latch · Hold · the metronome | Green · amber · green · green |
+| Buttons, row 2 | Record · Keep · the voice mode (poly, mono, legato) · scale lock (off is chromatic; on is the scale it last left, major the first time) | Red armed · amber · amber mono, green legato · green locked |
+| Buttons, row 3 | The arp's octaves, 1 to 4 | Green on the one set |
+| Left bottom encoder | The typing octave, the pads' too | |
+
 - **Pickup.** A pot or fader never jumps its knob. It takes over once it reaches or crosses the
   knob's value, and again after anything else moved the knob or the page turned under it. So after
   a page turn, move the fader through the strip's level to take it.
-- The master column's pot, encoder and buttons do nothing. Play needs SuperCollider running, as
+- The master column's buttons are the metronome (green when on), record (red when armed) and Keep
+  (amber when there is something to keep), and its encoder is the metronome's level, a dB a click.
+  Its pot does nothing. Play needs SuperCollider running, as
   the transport pill does.
 - **The K2 must have latching layers off**, the state it ships in. To check: hold the top left
   encoder while plugging the USB cable in, turn it one click so switch B is lit, press it, and
@@ -517,7 +550,7 @@ the page.
   LEDs. An LED is a plain note on sent to the K2 at once; no SysEx is involved, and MIDI clock
   out is a separate path that can go to any output, the K2 included.
 - While the layout is on, the K2's input plays no notes and binds no MIDI learn, even if it is the
-  input chosen in the MIDI indicator. Everything the K2 changes goes through main like the
+  input chosen in the MIDI indicator. Only Perform mode's matrix sounds, as the layout's own notes. Everything the K2 changes goes through main like the
   window's own controls, so the mixer, a control surface and the MCP all see it.
 - The setting is the hardware setup's: `xoneK2` in `settings.json` (`{ on, channel }`), never a
   preset's. The code is `input/xone-k2.ts` (what the K2 sends, which note lights which LED),

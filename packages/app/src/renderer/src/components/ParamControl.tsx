@@ -47,6 +47,8 @@ export interface ParamControlProps {
   readonly modulation?: KnobModulation
   /** Default: the knob. */
   readonly face?: ControlFace
+  /** The Xone:K2 slot (1-16) that holds this param in the K2's Engine mode. */
+  readonly k2?: number
 }
 
 export function ParamControl({
@@ -61,6 +63,7 @@ export function ParamControl({
   modulation,
   help,
   face = 'knob',
+  k2,
 }: ParamControlProps) {
   const surface = isSurface()
   const learn = surface ? UNLEARNED : macLearn
@@ -97,6 +100,7 @@ export function ParamControl({
       data-midi={midi ?? undefined}
       data-learning={learn.learning || undefined}
       data-changed={changed || undefined}
+      data-k2={k2}
       style={{ '--cells': cellsFor(param) } as CSSProperties}
       title={[help, hint, midi && `${midi} moves it`].filter(Boolean).join('. ') || undefined}
     >

@@ -938,6 +938,86 @@ async function driveXoneK2(app, client, { fake, play, lastMidi, voiceFrames }) {
     JSON.stringify({ muted, muteLit, waited, caught }),
   )
 
+  // The modes: Shift + Layer steps Mixer → Engine → Perform → Mixer, shown on Shift's LED.
+  const nextMode = async () => {
+    await play(K2, ON, 15, 127)
+    await play(K2, ON, 12, 127)
+    await play(K2, OFF, 12, 0)
+    await play(K2, OFF, 15, 0)
+  }
+  const rack = async () => (await client.request('engine', { op: 'list' })).result?.state
+  const playing = async () => {
+    const result = (await client.request('seq', {})).result
+    return result?.playing ?? result?.sequencer?.playing
+  }
+  const k2Voices = () => {
+    const frame = voiceFrames().at(-1)
+    return frame ? voicesOf(frame, (source) => source === 'k2') : []
+  }
+  const transportBefore = await playing()
+  await nextMode()
+  const engineLit = await lit([ON, 15 + 4, 127])
+  const engineTip = await waitFor(
+    app,
+    `/Xone:K2 Engine mode, params page 1 of/.test(${PICKER}?.title ?? '') && ${PICKER}.title`,
+  )
+  // The panel marks the params the K2 holds, sixteen at most (it shows them in the knobs and sliders views).
+  const marks = await app.eval(
+    `({ shown: document.querySelectorAll('.param').length, marked: document.querySelectorAll('.param[data-k2]').length, fifth: document.querySelector('.param[data-k2="5"]')?.dataset.param ?? null })`,
+  )
+  const fmParams = getEngine('fm').params
+  const fifth = fmParams.find((param) => param.id === marks.fifth)
+  let potMoved = false
+  let potWas
+  if (fifth) {
+    potWas = (await rack()).params.fm[fifth.id]
+    // The first pot of row one is the fifth slot: swept across, it crosses the value and takes it.
+    await play(K2, CC, 4, 0)
+    await play(K2, CC, 4, 127)
+    potMoved = await until(async () => (await rack()).params.fm[fifth.id] === fifth.max)
+  }
+  check(
+    'auto-boot: Shift + Layer puts the K2 in Engine mode (Shift amber, the tooltip names it, the transport untouched): the panel marks the params the K2 holds (sixteen at most) and the first pot moves the fifth of them to its top by pickup',
+    engineLit &&
+      engineTip &&
+      transportBefore === false &&
+      (await playing()) === false &&
+      (marks.shown === 0 || (marks.marked === Math.min(16, fmParams.length) && potMoved)),
+    JSON.stringify({ engineLit, engineTip, marks, potMoved }),
+  )
+  if (fifth && potWas !== undefined) {
+    await client.request('engine', {
+      op: 'setParams',
+      engine: 'fm',
+      params: { [fifth.id]: potWas },
+    })
+  }
+
+  await nextMode()
+  const performLit = await lit([ON, 15, 127])
+  const padFrames = voiceFrames().length
+  await play(K2, ON, 24, 127)
+  const padHeld = await until(() =>
+    k2Voices().some((v) => v.startsWith('fm:') && v.endsWith(':held')),
+  )
+  const noMidiVoice = !voiceFrames()
+    .slice(padFrames)
+    .some((frame) => voicesOf(frame, isMidi).length > 0)
+  await play(K2, OFF, 24, 0)
+  const padEnded = await until(() => !k2Voices().some((v) => v.endsWith(':held')))
+  // A pad held across the mode change is ended by it.
+  await play(K2, ON, 25, 127)
+  await until(() => k2Voices().some((v) => v.endsWith(':held')))
+  await nextMode()
+  const endedByMode = await until(() => !k2Voices().some((v) => v.endsWith(':held')))
+  await play(K2, OFF, 25, 0)
+  const mixerLit = await lit([ON, 15 + 8, 127])
+  check(
+    'auto-boot: in Perform mode (Shift red) a matrix pad plays FM as the K2’s own source, never a MIDI one, and its release ends it; a pad held across Shift + Layer is ended by the mode change; the K2 is back in Mixer mode (Shift green)',
+    performLit && padHeld && noMidiVoice && padEnded && endedByMode && mixerLit,
+    JSON.stringify({ performLit, padHeld, noMidiVoice, padEnded, endedByMode, mixerLit }),
+  )
+
   // Off in Settings: the LEDs go out, and the K2 is a MIDI input like any other.
   await openSettings(app)
   const switchShown = await waitFor(app, `${K2_SWITCH}?.dataset.on === 'true'`)

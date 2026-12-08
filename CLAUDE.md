@@ -91,13 +91,13 @@ Where things are:
   MIDI. `input/xone-k2.ts` is the device, pure (what each control sends, which note lights which
   LED, from Allen & Heath's user guide; it reads raw bytes, never `parseMidi`: CC1 is an encoder
   there), `input/k2-layout.ts` the layout, pure (`K2Layout`: an event and main's state in,
-  `K2Action`s out; the page, Shift and the pickup are its own), `input/k2-controller.ts` the
+  `K2Action`s out; the page, Shift, the **mode** (Mixer, Engine, Perform: Shift + Layer) and the pickup are its own), `input/k2-controller.ts` the
   ports (the input and the output named like a K2; the LEDs sent as the difference from what is
   lit). The setting is `settings.json` `xoneK2` (`shared/xone-k2.ts`: `on`, `channel`), the
   hardware setup's. **It adds nothing to main, the WS, the MCP or the surface policy**: every
   action goes out as a request the window already sends (`k2Act` in `state/app-stores.ts`: the
   mix editor, `sc:mix`, `sc:seq` through `seqEditor.request`, `select`, `sc:setVolume`,
-  `sc:setClock`, tap), and the LEDs are drawn from the mirror. **While the setting is on, a K2's
+  `sc:setClock`, tap), and the LEDs are drawn from the mirror. **Engine mode holds `flatPanelParams` (`lib/panel-layout.ts`) sixteen a page, encoders first**, written through `paramEditor.set` and marked in the panel by `data-k2` on `.param` (`K2Status.params`); a pot there travels the param's own curve (`fromNorm`, `quantize`), or pickup never meets main's value. **Perform mode's matrix plays as the source `k2`** (`K2_SOURCE`: `noteOn` / `noteOff`, the `pad` op for the chord pads), and whatever makes the layout forget its pads (`reset`, a mode change) returns a `releaseNotes` the controller must act on: a `releaseSource`, never a silent forget. **While the setting is on, a K2's
   input is never played** (`ignoreInput` in `use-web-midi.ts`: no notes, no `cc`, no learn), by
   the setting and the port's name alone, never by whether the controller has attached. An LED
   is a plain note on sent at once: never a timestamp, never SysEx, never through MIDI clock

@@ -24,14 +24,16 @@ import type { MeterFrame } from '@usyn/sc-core'
 import {
   type ClockState,
   type EngineCommandInput,
+  type EngineId,
   emptyPattern,
   type MixSet,
   type ModSet,
   mappingFor,
+  SLICE_ENGINE,
 } from '@usyn/sc-core/engines'
 import type { TypingLayout } from '../../../shared/ipc-contract.js'
 import { K2_IDLE, type K2Status } from '../input/k2-controller.js'
-import type { K2Action } from '../input/k2-layout.js'
+import { K2_SOURCE, type K2Action } from '../input/k2-layout.js'
 import { type KeyboardLayout, readLayout } from '../input/keyboard-layout.js'
 import type { MidiStatus, WebMidiSinks } from '../input/use-web-midi.js'
 import type { MidiDevice } from '../input/web-midi.js'
@@ -49,7 +51,7 @@ import {
   selectTypingVelocity,
   selectXoneK2,
 } from './input.js'
-import { type InstrumentState, withMix } from './instrument.js'
+import { engineParamsSelector, type InstrumentState, withMix } from './instrument.js'
 import { createMirrorStores, storesTarget } from './mirror.js'
 import { createMixEditor, type MixOverrides } from './mix-editor.js'
 import { createParamEditor } from './param-editor.js'
@@ -225,6 +227,17 @@ export const showMouseHeld = (notes: readonly number[]): void => mouseHeldStore.
 /** The Xone:K2 layout as the window shows it: the mixer marks the page's strips. */
 export const k2Store = createStore<K2Status>(K2_IDLE)
 
+/** The active engine's params as the window shows them, one memoized selector an engine. */
+const k2ParamSelectors = new Map<EngineId, ReturnType<typeof engineParamsSelector>>()
+function k2Params(engine: EngineId): ReturnType<typeof engineParamsSelector> {
+  let selector = k2ParamSelectors.get(engine)
+  if (!selector) {
+    selector = engineParamsSelector(engine)
+    k2ParamSelectors.set(engine, selector)
+  }
+  return selector
+}
+
 /** What a K2 control asks for, sent the way the window's own controls send it. */
 function k2Act(action: K2Action): void {
   switch (action.type) {
@@ -248,6 +261,54 @@ function k2Act(action: K2Action): void {
       return
     case 'tap':
       tapTempo()
+      return
+    case 'param':
+      paramEditor.set(action.engine, action.id, action.value)
+      return
+    case 'perform':
+      sent('performance', usyn.perform({ action: 'set', performance: action.patch }))
+      return
+    case 'transpose':
+      sent('transpose', usyn.perform({ action: 'set', transpose: action.semitones }))
+      return
+    case 'arp':
+      sent('arp', usyn.setArp(action.patch))
+      return
+    case 'hold':
+      toggleHold()
+      return
+    case 'octave':
+      inputActions.setOctave(action.octave)
+      return
+    case 'note':
+      sent(
+        'K2 pad',
+        usyn.engine(
+          action.on
+            ? { op: 'noteOn', note: action.note, velocity: action.velocity, source: K2_SOURCE }
+            : { op: 'noteOff', note: action.note, source: K2_SOURCE },
+        ),
+      )
+      return
+    case 'pad':
+      sent(
+        'K2 pad',
+        usyn.engine(
+          action.on
+            ? {
+                op: 'pad',
+                degree: action.degree,
+                on: true,
+                octave: action.octave,
+                velocity: action.velocity,
+                source: K2_SOURCE,
+              }
+            : { op: 'pad', degree: action.degree, on: false, source: K2_SOURCE },
+        ),
+      )
+      return
+    case 'releaseNotes':
+      sent('K2 pads', usyn.engine({ op: 'releaseSource', source: K2_SOURCE }))
       return
   }
 }
@@ -338,7 +399,8 @@ export const midiSinks: WebMidiSinks = {
     onChannel: (channel) => inputActions.setXoneK2({ channel }),
     view: {
       get: () => {
-        const { rack, activeEngine, app, sequencer } = mirror.instrument.getState()
+        const state = mirror.instrument.getState()
+        const { rack, activeEngine, app, sequencer } = state
         const clock = mirror.clock.getState()
         return {
           strips: rack?.strips ?? null,
@@ -347,14 +409,23 @@ export const midiSinks: WebMidiSinks = {
           masterVolumeDb: app.masterVolumeDb,
           seq: sequencer,
           clock: clock ? { bpm: clock.bpm, internal: clock.source === 'internal' } : null,
+          params: k2Params(activeEngine)(state) ?? null,
+          perform: app.perform,
+          hold: holdStore.getState(),
+          octave: selectTypingOctave(inputStore.getState()),
+          slices: rack?.slices?.[SLICE_ENGINE]?.points.length ?? 0,
         }
       },
       subscribe: (listener) => {
         const offInstrument = mirror.instrument.subscribe(listener)
         const offClock = mirror.clock.subscribe(listener)
+        const offHold = holdStore.subscribe(listener)
+        const offInput = inputStore.subscribe(listener)
         return () => {
           offInstrument()
           offClock()
+          offHold()
+          offInput()
         }
       },
     },

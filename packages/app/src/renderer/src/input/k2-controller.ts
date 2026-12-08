@@ -15,7 +15,15 @@
  * The K2's channel is whatever it sends on: the first message on another
  * channel than the saved one moves the setting, and the LEDs with it.
  */
-import { type K2Action, K2Layout, type K2Strip, type K2View, pageStrips } from './k2-layout.js'
+import {
+  K2_PAGES,
+  type K2Action,
+  K2Layout,
+  type K2Mode,
+  type K2Strip,
+  type K2View,
+  pageStrips,
+} from './k2-layout.js'
 import type { MidiAccessLike, MidiOutputLike, MidiPortLike } from './web-midi.js'
 import {
   decodeK2,
@@ -35,9 +43,32 @@ export interface K2Status {
   /** 0-based. */
   readonly page: number
   readonly strips: readonly K2Strip[]
+  readonly mode: K2Mode
+  /** The active engine's params the K2 holds in Engine mode, by id, in slot order. */
+  readonly params: readonly string[]
+  /** The param page in Engine mode, 0-based, and how many the active engine has. */
+  readonly paramPage: number
+  readonly paramPages: number
 }
 
-export const K2_IDLE: K2Status = { active: false, page: 0, strips: pageStrips(0) }
+/** The K2's mode and page in a few words, for the MIDI indicator and Settings. */
+export function k2Place(status: K2Status): string {
+  if (status.mode === 'engine') {
+    return `Engine mode, params page ${status.paramPage + 1} of ${status.paramPages}`
+  }
+  if (status.mode === 'perform') return 'Perform mode'
+  return `page ${status.page + 1} of ${K2_PAGES}`
+}
+
+export const K2_IDLE: K2Status = {
+  active: false,
+  page: 0,
+  strips: pageStrips(0),
+  mode: 'mixer',
+  params: [],
+  paramPage: 0,
+  paramPages: 1,
+}
 
 interface Watched<T> {
   get(): T
@@ -122,12 +153,18 @@ export function attachXoneK2(opts: XoneK2Options): XoneK2 {
   }
 
   const report = () => {
+    const view = opts.view.get()
+    const { page: paramPage, pages: paramPages } = layout.paramPages(view)
     const status: K2Status = {
       active: input !== null,
       page: layout.page,
       strips: pageStrips(layout.page),
+      mode: layout.mode,
+      params: input ? layout.heldParams(view).map((param) => param.id) : [],
+      paramPage,
+      paramPages,
     }
-    const key = `${status.active}:${status.page}`
+    const key = `${status.active}:${status.page}:${status.mode}:${view.activeEngine}:${paramPage}`
     if (key === reported) return
     reported = key
     opts.onStatus?.(status)
@@ -170,7 +207,7 @@ export function attachXoneK2(opts: XoneK2Options): XoneK2 {
     if (input && wantIn?.id !== input.port.id) {
       input.port.removeEventListener('midimessage', input.listener)
       input = null
-      layout.reset()
+      for (const action of layout.reset()) opts.act(action)
     }
     if (wantIn && !input) {
       input = { port: wantIn, listener: onMessage }
@@ -189,17 +226,23 @@ export function attachXoneK2(opts: XoneK2Options): XoneK2 {
     if (opts.setting.get()?.channel === heard) heard = null
     reconcile()
   })
-  const unsubscribeView = opts.view.subscribe(draw)
+  const unsubscribeView = opts.view.subscribe(() => {
+    draw()
+    // The active engine changed under Engine mode: other params are held.
+    if (!detached) report()
+  })
   reconcile()
 
   return {
     release() {
       if (detached) return
+      for (const action of layout.reset()) opts.act(action)
       dark()
       released = true
     },
     detach() {
       if (detached) return
+      for (const action of layout.reset()) opts.act(action)
       if (!released) dark()
       detached = true
       unsubscribeSetting()
