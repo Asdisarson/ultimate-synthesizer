@@ -299,7 +299,7 @@ export async function driveEngineViews(app) {
   const pagerOk = (e) =>
     e.pager === null
       ? e.page === null && e.params === 16 - e.empty
-      : e.page === 'k2' ||
+      : (e.page === 'k2' && e.pager === 'Page 1 of 2') ||
         (e.pager === 'Page 1 of 2' &&
           e.page !== null &&
           e.page.text === 'Page 2 of 2' &&

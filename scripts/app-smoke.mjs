@@ -823,7 +823,7 @@ async function drive(instance) {
     driveCheck(label, ok, detail)
   }
 
-  // Settings' Engine view: the sliders and the performance view fit 1280×800 (app-smoke-views.mjs).
+  // Settings' Engine view: the sliders, the performance view and the K2 grid fit 1280×800 (app-smoke-views.mjs).
   phase = 'drive: engine view'
   for (const { label, ok, detail } of await driveEngineViews(app)) {
     driveCheck(label, ok, detail)

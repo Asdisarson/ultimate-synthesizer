@@ -2544,8 +2544,8 @@ button.ps-pill:hover {
  *
  *   floor  panel padding 12 + 16, head 52, two gaps of 8, macro line 44 = 152; the module
  *          10 + pager 22 + 4 + four rows of 36 (knob) + 5 + 33 (label, value) + three
- *          row gaps of 4 + 12 + borders 2 = 362; together 505 (rounded up). Unmeasured:
- *          taken from the knobs view's own 430 less its two rows, not from a render.
+ *          row gaps of 4 + 12 + borders 2 = 362; together 505 (rounded up). The smoke's
+ *          fit clause measures it at 1280×800 on every engine.
  *   grow   knobs 4 x 20, panel gaps 2 x 20, module padding 22, panel padding 36, macro
  *          12 = 190
  *   sample the sample module (a gap of 8 and 157) with the overview held at 72 px, not
@@ -2567,7 +2567,8 @@ button.ps-pill:hover {
   /* Measured at 1280×800: with 36 px knobs the four rows ran 21 px past the window, so the
      knobs start at 30 px here (4 × 6 = 24 px back). */
   --floor: 640px;
-  --grow: 210;
+  /* knobs 4 x 26, panel gaps 3 x 20, two modules' padding 2 x 22, panel padding 36, macro 12 */
+  --grow: 256;
   --wave-height: 72px;
   --knob-size: min(56px, 30px + var(--fit) * 26 / var(--grow));
 }

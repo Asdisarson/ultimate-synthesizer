@@ -186,8 +186,8 @@ Where things are:
   `components/K2Grid.tsx` draws it, four wide, a page of sixteen, **one cell per param whatever
   it takes in the knobs view**, an empty cell kept for a slot past the last param; the page is
   `K2Status.paramPage` while a K2 is active in Engine mode, else the pager's. Its sizes are its
-  own `--floor`/`--grow` in `controls.css` (unmeasured: check the smoke's fit clause before
-  trusting them). The smoke drives all four in `scripts/app-smoke-views.mjs`.
+  own `--floor`/`--grow` in `controls.css` (the sample engines' knobs start at 30 px to fit 1280×800; the
+  smoke's fit clause checks every engine). It draws no group heads, envelope or macro bank. The smoke drives all four in `scripts/app-smoke-views.mjs`.
 - The mixer view (#96): `packages/app/src/renderer/src/components/mixer/` (`MixerView` with the
   Mix, Buses and Modulation tabs, `MixTable` rows, `BusTab` for the returns' and the master's
   insert chains (#190), `LimiterLight`, `LoudnessReadout`, `InsertEditor`, `ModTab`, `MacroBank`, `EffectsRow`
