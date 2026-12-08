@@ -1,8 +1,10 @@
 import {
+  DEFAULT_PERFORMANCE,
   defaultMixState,
   ENGINE_IDS,
   type EngineCommandInput,
   emptySeqSnapshot,
+  getEngine,
 } from '@usyn/sc-core/engines'
 import { describe, expect, it, vi } from 'vitest'
 import { connectWebMidi, type MidiStatus, type WebMidiLifecycle } from './use-web-midi.js'
@@ -347,6 +349,13 @@ describe('connectWebMidi: the Xone:K2', () => {
             masterVolumeDb: 0,
             seq: emptySeqSnapshot(),
             clock: null,
+            params: Object.fromEntries(
+              getEngine(ENGINE_IDS[0]).params.map((p) => [p.id, p.default]),
+            ),
+            perform: { performance: DEFAULT_PERFORMANCE, transpose: 0 },
+            hold: false,
+            octave: 4,
+            slices: 0,
           }),
           subscribe: () => () => {},
         },

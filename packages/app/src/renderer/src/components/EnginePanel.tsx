@@ -48,6 +48,7 @@ import { isSurface } from '../lib/surface-mode.js'
 import {
   inputActions,
   inputStore,
+  k2Store,
   mixActions,
   paramEditor,
   useInput,
@@ -55,6 +56,7 @@ import {
 } from '../state/app-stores.js'
 import { selectRollLocks, selectUi } from '../state/input.js'
 import { engineParamsSelector, selectMod, selectModulation } from '../state/instrument.js'
+import { useStore } from '../state/store.js'
 import { useRenderCount } from '../use-render-count.js'
 import { usyn } from '../usyn-client.js'
 import { AbToggle, GroupClipboard } from './CompareControls.js'
@@ -76,6 +78,7 @@ import { useDismissLayer } from './use-dismiss-layer.js'
 
 /** A module's horizontal chrome (padding + border) and the widest gap — for the width cap. */
 const MODULE_CHROME_PX = 34
+const NO_K2_PARAMS: readonly string[] = []
 const NO_PRESETS: readonly string[] = []
 const MAX_GAP_PX = 24
 
@@ -142,6 +145,9 @@ export const EnginePanel = memo(function EnginePanel({
   const mod = useInstrument(selectMod)
   const modulation = useInstrument(selectModulation)
   const midiLearn = useInstrument((state) => state.rack?.midiLearn)
+  const k2Params = useStore(k2Store, (k2) =>
+    k2.active && k2.mode === 'engine' ? k2.params : NO_K2_PARAMS,
+  )
   // Escape, with no layer over it, stops a knob of this engine waiting for a controller (#93).
   const waiting = midiLearn?.learning
   const waitingHere = waiting?.kind === 'param' && waiting.engine === engine.id
@@ -296,6 +302,10 @@ export const EnginePanel = memo(function EnginePanel({
       )}
     </div>
   )
+  const k2Slot = (param: ParamDef): number | undefined => {
+    const slot = k2Params.indexOf(param.id)
+    return slot < 0 ? undefined : slot + 1
+  }
   const paramControl = (param: ParamDef): ReactNode => (
     <ParamControl
       key={param.id}
@@ -310,6 +320,7 @@ export const EnginePanel = memo(function EnginePanel({
       presetValue={baseline?.[param.id]}
       modulation={modulationFor(param)}
       face={view === 'sliders' ? 'slider' : 'knob'}
+      k2={k2Slot(param)}
     />
   )
 

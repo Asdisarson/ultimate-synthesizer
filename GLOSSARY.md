@@ -446,6 +446,10 @@ _Avoid_: Assignment, MIDI map, CC binding
 The fixed job each control of an Allen & Heath Xone:K2 has in the window: macros, a page of channel strips, the patterns, the transport. On while its switch in Settings is on and a K2 is connected; its switches are then never notes.
 _Avoid_: K2 mapping, K2 template, controller script
 
+**Mode** (of the Xone:K2 layout):
+What the K2's encoders, pots, buttons and matrix do now: **Mixer** (the strips, the macros, the patterns), **Engine** (sixteen of the active engine's params a param page, marked in the panel) or **Perform** (the matrix plays as the source `k2`; the rest runs the performance layer). Stepped with Shift + Layer, shown on Shift's LED, the layout's own and never stored.
+_Avoid_: layer (the K2's own latching layers stay off), bank
+
 **Page** (of the Xone:K2 layout):
 The four channel strips the K2's four columns hold at one time: engines 1–4, 5–8, or 9–11 with the master.
 _Avoid_: Bank (that is the sequencer's sixteen patterns), layer (that is the K2's own latching layers, which must be off)

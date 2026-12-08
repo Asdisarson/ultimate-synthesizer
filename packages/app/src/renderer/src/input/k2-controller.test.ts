@@ -1,6 +1,12 @@
-import { defaultMixState, ENGINE_IDS, emptySeqSnapshot } from '@usyn/sc-core/engines'
+import {
+  DEFAULT_PERFORMANCE,
+  defaultMixState,
+  ENGINE_IDS,
+  emptySeqSnapshot,
+  getEngine,
+} from '@usyn/sc-core/engines'
 import { describe, expect, it, vi } from 'vitest'
-import { attachXoneK2, type K2Status } from './k2-controller.js'
+import { attachXoneK2, type K2Status, k2Place } from './k2-controller.js'
 import type { K2Action, K2View } from './k2-layout.js'
 import type { MidiAccessLike, MidiOutputLike, MidiPortLike } from './web-midi.js'
 
@@ -88,6 +94,11 @@ const baseView = (): K2View => ({
   masterVolumeDb: 0,
   seq: emptySeqSnapshot(),
   clock: { bpm: 120, internal: true },
+  params: Object.fromEntries(getEngine(ENGINE_IDS[0]).params.map((p) => [p.id, p.default])),
+  perform: { performance: DEFAULT_PERFORMANCE, transpose: 0 },
+  hold: false,
+  octave: 4,
+  slices: 0,
 })
 
 function setup(
@@ -150,6 +161,8 @@ describe('attachXoneK2', () => {
       [0x9e, 52 + 72, 127],
       [0x9e, 48 + 72, 127],
       [0x9e, 36 + 72, 127],
+      // Shift shows the mode: Mixer.
+      [0x9e, 15 + 8, 127],
     ])
     expect(input.listeners.size).toBe(1)
     expect(statuses.at(-1)).toMatchObject({ active: true, page: 0 })
@@ -196,9 +209,10 @@ describe('attachXoneK2', () => {
     expect(sent).toContainEqual([0x9e, 53 + 72, 127])
     expect(statuses.at(-1)).toMatchObject({ page: 1, strips: ENGINE_IDS.slice(4, 8) })
     input.play(0x9e, 15, 127)
-    expect(output.take()).toContainEqual([0x9e, 15 + 4, 127])
+    // Shift held: the second pad shows its track, not muted.
+    expect(output.take()).toContainEqual([0x9e, 37 + 72, 127])
     input.play(0x8e, 15, 0)
-    expect(output.take()).toContainEqual([0x8e, 15 + 4, 0])
+    expect(output.take()).toContainEqual([0x8e, 37 + 72, 0])
   })
 
   it('follows the K2 to the channel it sends on, and moves the LEDs there', () => {
@@ -225,7 +239,44 @@ describe('attachXoneK2', () => {
     expect(statuses.at(-1)?.active ?? false).toBe(false)
     setting.set({ on: true, channel: 15 })
     expect(input.listeners.size).toBe(1)
-    expect(ons(output.take())).toHaveLength(3)
+    expect(ons(output.take())).toHaveLength(4)
+  })
+
+  it('reports the mode and the params Engine mode holds, and follows the active engine', () => {
+    const { input, view, statuses } = setup()
+    const nextMode = () => {
+      input.play(0x9e, 15, 127)
+      input.play(0x9e, 12, 127)
+      input.play(0x8e, 12, 0)
+      input.play(0x8e, 15, 0)
+    }
+    expect(statuses.at(-1)).toMatchObject({ mode: 'mixer', params: [] })
+    nextMode()
+    const first = statuses.at(-1)
+    expect(first).toMatchObject({ mode: 'engine', paramPage: 0 })
+    expect(first?.params).toHaveLength(16)
+    const other = ENGINE_IDS[1]
+    view.set({
+      ...baseView(),
+      activeEngine: other,
+      params: Object.fromEntries(getEngine(other).params.map((p) => [p.id, p.default])),
+    })
+    expect(statuses.at(-1)?.params).not.toEqual(first?.params)
+    expect(k2Place(statuses.at(-1) as K2Status)).toMatch(/^Engine mode, params page 1 of \d$/)
+  })
+
+  it('ends the notes its pads hold when the K2 is let go', () => {
+    const { input, setting, actions } = setup()
+    for (let step = 0; step < 2; step++) {
+      input.play(0x9e, 15, 127)
+      input.play(0x9e, 12, 127)
+      input.play(0x8e, 12, 0)
+      input.play(0x8e, 15, 0)
+    }
+    input.play(0x9e, 24, 127)
+    expect(actions.at(-1)).toMatchObject({ type: 'note', on: true })
+    setting.set({ on: false, channel: 15 })
+    expect(actions.at(-1)).toEqual({ type: 'releaseNotes' })
   })
 
   it('lets the K2 go when the setting goes off: LEDs out, nothing read', () => {
@@ -248,7 +299,7 @@ describe('attachXoneK2', () => {
     access.outs.set(output.id, output)
     access.changed()
     expect(input.listeners.size).toBe(1)
-    expect(ons(output.take())).toHaveLength(3)
+    expect(ons(output.take())).toHaveLength(4)
     expect(statuses.at(-1)).toMatchObject({ active: true })
     input.state = 'disconnected'
     output.state = 'disconnected'
@@ -262,7 +313,7 @@ describe('attachXoneK2', () => {
     access.changed()
     const sent = output.take()
     expect(offs(sent)).toHaveLength(102)
-    expect(ons(sent)).toHaveLength(3)
+    expect(ons(sent)).toHaveLength(4)
   })
 
   it('works a K2 whose output is not there: the controls still drive, nothing is lit', () => {
