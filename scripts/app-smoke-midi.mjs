@@ -39,7 +39,8 @@
  *     switch never starts a voice; the second column's top button makes FM
  *     active and its mute button mutes FM's strip, each with its LED; the
  *     fader takes the level once it crosses it; the indicator's tooltip names
- *     the page. Switched off in Settings, the LEDs go out and the K2 plays
+ *     the page; in Engine mode the param a pot is turning is outlined (dashed
+ *     until the pot has caught it) and the outline goes. Switched off in Settings, the LEDs go out and the K2 plays
  *     notes again; then back on, FM unmuted and at 0 dB, the K2 unplugged.
  *     Leaves one fake input plugged
  *     (`smoke-keys`), every note released and the pedal up.
@@ -970,12 +971,22 @@ async function driveXoneK2(app, client, { fake, play, lastMidi, voiceFrames }) {
   const fifth = fmParams.find((param) => param.id === marks.fifth)
   let potMoved = false
   let potWas
+  // What the panel's fifth param shows of the pot: `data-k2-touch`, 'wait' or 'on', else none.
+  const FIFTH_TOUCH = `document.querySelector('.param[data-k2="5"]')?.dataset.k2Touch ?? null`
+  const touchSeen = { waiting: null, taking: null, gone: null }
   if (fifth) {
     potWas = (await rack()).params.fm[fifth.id]
     // The first pot of row one is the fifth slot: swept across, it crosses the value and takes it.
     await play(K2, CC, 4, 0)
+    // Before it has crossed, the param is the one it holds, dashed: unless it already sat at the bottom.
+    touchSeen.waiting =
+      potWas === fifth.min ? 'at the bottom' : await waitFor(app, `${FIFTH_TOUCH} === 'wait'`)
     await play(K2, CC, 4, 127)
+    touchSeen.taking = await waitFor(app, `${FIFTH_TOUCH} === 'on'`)
     potMoved = await until(async () => (await rack()).params.fm[fifth.id] === fifth.max)
+    // The line is a moment's: it is gone well after the last message.
+    await sleep(1500)
+    touchSeen.gone = (await app.eval(FIFTH_TOUCH)) === null
   }
   check(
     'auto-boot: a K2 starts in Engine mode (Shift amber, the tooltip names it, the transport untouched): the panel marks the params the K2 holds (sixteen at most) and the first pot moves the fifth of them to its top by pickup',
@@ -985,6 +996,11 @@ async function driveXoneK2(app, client, { fake, play, lastMidi, voiceFrames }) {
       (await playing()) === false &&
       (marks.shown === 0 || (marks.marked === Math.min(16, fmParams.length) && potMoved)),
     JSON.stringify({ engineLit, engineTip, marks, potMoved }),
+  )
+  check(
+    'auto-boot: Engine mode lights the control a K2 pot is turning: the fifth param is dashed (data-k2-touch="wait") while the pot has not reached its value, solid ("on") once it has, and carries neither about 1.5 s after the last message',
+    !fifth || (touchSeen.waiting && touchSeen.taking && touchSeen.gone),
+    JSON.stringify({ fifth: fifth?.id ?? null, potWas, touchSeen }),
   )
   if (fifth && potWas !== undefined) {
     await client.request('engine', {

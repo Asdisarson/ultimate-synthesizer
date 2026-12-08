@@ -15,6 +15,7 @@ import { ccLabel, knobLearn, UNLEARNED } from '../../lib/midi-learn-view.js'
 import { isSurface } from '../../lib/surface-mode.js'
 import { mixEditor, useInstrument, useMixOverride } from '../../state/app-stores.js'
 import { selectMidiLearn } from '../../state/instrument.js'
+import { useK2Touch } from '../../state/k2-store.js'
 import { editKey, type MixEdit } from '../../state/mix-editor.js'
 import { TouchFader } from '../../surface/TouchFader.js'
 import { KnobMenu } from '../KnobMenu.js'
@@ -34,6 +35,7 @@ export interface LevelFaderProps {
 export function LevelFader({ label, value, edit, learnTarget, meter }: LevelFaderProps) {
   const key = editKey(edit)
   const override = useMixOverride(key)
+  const k2Touch = useK2Touch(key)
   const midiLearn = useInstrument(selectMidiLearn)
   const surface = isSurface()
   // MIDI learn is the Mac's: the surface has no menu, badge or pulse.
@@ -53,6 +55,7 @@ export function LevelFader({ label, value, edit, learnTarget, meter }: LevelFade
       className="mixer-level"
       data-midi={midi ?? undefined}
       data-learning={learn.learning || undefined}
+      data-k2-touch={k2Touch}
       title={midi ? `${midi} moves it` : undefined}
     >
       <span className="mixer-level-track">

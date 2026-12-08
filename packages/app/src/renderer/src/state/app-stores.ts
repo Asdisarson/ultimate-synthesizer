@@ -32,7 +32,6 @@ import {
   SLICE_ENGINE,
 } from '@usyn/sc-core/engines'
 import type { TypingLayout } from '../../../shared/ipc-contract.js'
-import { K2_IDLE, type K2Status } from '../input/k2-controller.js'
 import { K2_SOURCE, type K2Action } from '../input/k2-layout.js'
 import { type KeyboardLayout, readLayout } from '../input/keyboard-layout.js'
 import type { MidiStatus, WebMidiSinks } from '../input/use-web-midi.js'
@@ -52,6 +51,7 @@ import {
   selectXoneK2,
 } from './input.js'
 import { engineParamsSelector, type InstrumentState, withMix } from './instrument.js'
+import { k2Store } from './k2-store.js'
 import { createMirrorStores, storesTarget } from './mirror.js'
 import { createMixEditor, type MixOverrides } from './mix-editor.js'
 import { createParamEditor } from './param-editor.js'
@@ -224,8 +224,8 @@ export const midiHeldStore = createStore<readonly number[]>([])
 export const mouseHeldStore = createStore<readonly number[]>([])
 export const showMouseHeld = (notes: readonly number[]): void => mouseHeldStore.set(notes)
 
-/** The Xone:K2 layout as the window shows it: the mixer marks the page's strips. */
-export const k2Store = createStore<K2Status>(K2_IDLE)
+// The Xone:K2 layout as the window shows it (state/k2-store.ts): the mixer marks the page's strips.
+export { k2Store }
 
 /** The active engine's params as the window shows them, one memoized selector an engine. */
 const k2ParamSelectors = new Map<EngineId, ReturnType<typeof engineParamsSelector>>()
