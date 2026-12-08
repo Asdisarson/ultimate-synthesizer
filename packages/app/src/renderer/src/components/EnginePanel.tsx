@@ -5,12 +5,15 @@
  * mod-wheel macro row and the effects row (#96). Its sizes come from the
  * height the panel has (controls.css, .engine-panel).
  *
- * That is the knobs view. The window's Settings pick two more (`view`,
+ * That is the knobs view. The window's Settings pick three more (`view`,
  * ui-prefs.ts `engineView`): the sliders view draws every parameter as a row
  * in its group (lib/panel-layout.ts `sliderLayout`), with no envelope drawing
  * and no pictures; the performance view keeps the head and the last line and
  * puts the eight macro knobs, large, where the groups were — the room under
- * it is the output display's (ScopeSlot). The control surface draws knobs.
+ * it is the output display's (ScopeSlot); the K2 grid draws the params four
+ * wide, sixteen a page, each knob where the Xone:K2's control for it is
+ * (K2Grid, `k2GridPages`), the page the K2's while one holds this engine's
+ * params, else the pager's. The control surface draws knobs.
  *
  * Live: every value is the instrument store's — main's, with the window's own
  * edits over it (state/instrument.ts) — so a change from anywhere (Claude over
@@ -34,7 +37,7 @@ import { type UiEngineView, withoutPreset } from '../../../shared/ui-prefs.js'
 import { k2TargetKey } from '../input/k2-layout.js'
 import { knobLearn, paramTarget } from '../lib/midi-learn-view.js'
 import { assignmentOn, KNOB_ASSIGN_DEPTH, modRing } from '../lib/mixer-view.js'
-import { panelLayout, sliderLayout } from '../lib/panel-layout.js'
+import { k2GridPages, panelLayout, sliderLayout } from '../lib/panel-layout.js'
 import { formatParamValue } from '../lib/param-display.js'
 import { paramHelp } from '../lib/param-help.js'
 import {
@@ -65,6 +68,7 @@ import { DrumDecays, Fm4Diagram } from './EnginePictures.js'
 import { type EnvelopeEdit, EnvelopeView } from './EnvelopeView.js'
 import { ENGINE_DESCRIPTIONS, macroReach } from './engine-copy.js'
 import { LockIcon } from './icons.js'
+import { K2Grid } from './K2Grid.js'
 import type { KnobMenuActions } from './KnobMenu.js'
 import { MacroRow } from './MacroRow.js'
 import { EffectsRow } from './mixer/EffectsRow.js'
@@ -149,6 +153,15 @@ export const EnginePanel = memo(function EnginePanel({
   const k2Params = useStore(k2Store, (k2) =>
     k2.active && k2.mode === 'engine' ? k2.params : NO_K2_PARAMS,
   )
+  // The K2 grid's page: the K2's own while it holds this engine's params (Engine mode), else the
+  // pager's. A primitive, so the panel re-renders for a page and not for every status. The K2's
+  // page can lag an engine switch by one status, so it is held to the pages this engine has.
+  const k2Page = useStore(k2Store, (k2) =>
+    k2.active && k2.mode === 'engine' ? k2.paramPage : null,
+  )
+  const [pagerPage, setPagerPage] = useState(0)
+  const k2Pages = useMemo(() => k2GridPages(engine).length, [engine])
+  const gridPage = Math.min(k2Pages - 1, Math.max(0, k2Page ?? pagerPage))
   // Escape, with no layer over it, stops a knob of this engine waiting for a controller (#93).
   const waiting = midiLearn?.learning
   const waitingHere = waiting?.kind === 'param' && waiting.engine === engine.id
@@ -413,6 +426,17 @@ export const EnginePanel = memo(function EnginePanel({
             </section>
           ))}
         </div>
+      )}
+
+      {view === 'k2' && (
+        <K2Grid
+          engine={engine}
+          page={gridPage}
+          pages={k2Pages}
+          byK2={k2Page !== null}
+          onPage={setPagerPage}
+          control={paramControl}
+        />
       )}
 
       {view === 'knobs' &&

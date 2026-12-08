@@ -515,9 +515,13 @@ Engine.
 
 **Engine mode** (Shift amber), the one a K2 starts in, puts the active engine's own params on the K2, in the order the
 panel shows them, sixteen a page: the four top encoders are the first four, the twelve pots the
-rest, row by row. The panel marks those sixteen with a line over each (in the Knobs and Sliders
-views; the Performance view shows no params to mark), and the MIDI indicator's tooltip names the
-param page. The left bottom encoder turns the param page (its push: the first). An encoder moves
+rest, row by row. The panel marks those sixteen with a line over each (in the Knobs, Sliders and
+K2 grid views; the Performance view shows no params to mark), and the MIDI indicator's tooltip names the
+param page. The **K2 grid** engine view (Settings, Engine view) draws the panel as the K2 itself: the
+engine's params four wide, sixteen a page, the encoders' row on top and the three rows of pots under
+it, so a knob on screen sits where its K2 knob is (top left on screen, top left encoder); a slot past
+the engine's last param is an empty cell that keeps its place. The grid shows the page the K2 holds;
+with no K2 (or the K2 in another mode) a pager in the panel turns it. The left bottom encoder turns the param page (its push: the first). An encoder moves
 a knob a hundredth of its travel a click and a pick, switch or whole number one step; its push
 sets the param to its default; its LED shows the param page. A pot takes its param by pickup,
 along the param's own curve. Pick another engine and the K2 holds that engine's params.
@@ -1083,9 +1087,10 @@ What the interface pack added ([map #206](https://github.com/Asdisarson/ultimate
   its room at 1280×800). Engine view picks how the engine panel draws an engine: Knobs (the
   two rows of knobs), Sliders (every parameter as a row of label, slider and value, a choice
   as a stepped slider; a slider drags sideways and has the knob's wheel, keys, menu and MIDI
-  learn) or Performance (the eight macro knobs drawn large over the output display, for
-  playing; no parameter groups). The mixer, the Scope view, the Sequencer view and the iPad surface are the same
-  in all three.
+  learn), Performance (the eight macro knobs drawn large over the output display, for
+  playing; no parameter groups) or K2 grid (the knobs four wide, sixteen a page, each where
+  its Xone:K2 control is; see The Xone:K2). The mixer, the Scope view, the Sequencer view and the iPad surface are the same
+  in all four.
 
 ## Where state lives
 
@@ -1098,7 +1103,7 @@ ephemeral control port (`packages/app/src/main/app-paths.ts`, `packages/mcp/src/
 |---|---|
 | `state.json` | the active engine, each engine's last params, preset, sample, performance block, effects block (its channel strip's inserts and sends, and the assignments onto the engine, #94) and, for the sampler, its slices (#132), the global clock (`bpm`, `source`) and `transpose`, and the mix (`mix`: the strips' level, pan, mute and solo, the three returns, the master section, the returns' and the master's insert chains (`inserts`, #190), the modulators, macro knobs and the assignments onto a strip's level or pan or onto one of those chains' inserts, the MIDI learn mappings, `velocity`: the velocity curve, its fixed velocity and the soft pedal's depth, #168, #169, and `metronome`: the click's on/off and level, #133), and the sequencer's bank (`sequencer`: the sixteen patterns and the chain, #131; never the live pattern, a queued one, the chain's place, the transport or record arm, so a restart begins on pattern 1). Each block and each part of the mix is written only off its defaults, and the bank only once it holds something. A build from before #131 drops the `sequencer` block and the pattern sets on its next write, as it did for `mix` when that was added; when two stores both changed the bank, the later write wins whole. Shared by the app and headless MCP (`packages/sc-core/src/engines/store.ts`) |
 | `presets.json` | user presets, each with its performance block, its effects block and, on the sampler, its slices. Loading a preset restores its processing and never moves the mix; an effect change marks it dirty, and so does a moved slice. The named pattern sets (`patternSets`, #131) sit beside them: a saved copy of the whole bank, global, not an engine's. Factory presets live in the catalog, never on disk (some carry an effects block: Warm Pad, Bell, Morph Pad, Shimmer Choir, Nylon Pluck, the Vowel's and the Organ's three, Tight Kit, Tine Piano, Glass Bells) |
-| `settings.json` | app only: `autoBoot`, `midiInput`, `midiClockOut` (the MIDI output the internal clock is sent to, null = off, #134), `xoneK2` (the Xone:K2 layout: `on`, default true, and the `channel` the K2 was last heard on, default 15), `qwertyOctave`, `typingVelocity` (a rung of the typing ladder, default 100, #163), `typingLayout` (`piano`, `wicki` or `fourths`, #166), `audioOutput`, `rollLocks` (the groups each engine's rolls leave alone, #142), `ui` (the window's own block, read tolerantly: `railNarrow`, `scale`, `density`, `engineView` (`knobs`, `sliders` or `performance`), `seenTour`, `favourites`, `recents`, `tags`; `packages/app/src/shared/ui-prefs.ts`) (`packages/app/src/main/settings-store.ts`) |
+| `settings.json` | app only: `autoBoot`, `midiInput`, `midiClockOut` (the MIDI output the internal clock is sent to, null = off, #134), `xoneK2` (the Xone:K2 layout: `on`, default true, and the `channel` the K2 was last heard on, default 15), `qwertyOctave`, `typingVelocity` (a rung of the typing ladder, default 100, #163), `typingLayout` (`piano`, `wicki` or `fourths`, #166), `audioOutput`, `rollLocks` (the groups each engine's rolls leave alone, #142), `ui` (the window's own block, read tolerantly: `railNarrow`, `scale`, `density`, `engineView` (`knobs`, `sliders`, `performance` or `k2`), `seenTour`, `favourites`, `recents`, `tags`; `packages/app/src/shared/ui-prefs.ts`) (`packages/app/src/main/settings-store.ts`) |
 | `surfaces.json` | app only, mode 0600: the remembered iPads of the control surface (#98), each with its USB serial, the SHA-256 of its browser's cookie, and whether it is **Always** (`packages/app/src/main/surface/surface-devices.ts`) |
 | `bench/` | the Bench's patch (#234): `current.json` is the working patch and the name it was last opened or saved under, written a moment after every change and restored at the next start; `patches/<name>.json` is one saved patch each. Shared by the app and headless MCP. A damaged patch loads what it can (`packages/sc-core/src/bench/patch-files.ts`) |
 | `run/` | the app's run dir: `control.json` (the lockfile, with the WS port and token), `session.lock`, `pids.json`, `bootstrap.scd`, `eval.scd`, `sclang_conf.yaml`, `sclang-home/` |

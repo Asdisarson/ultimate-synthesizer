@@ -7,7 +7,13 @@ import {
   type Strips,
 } from '@usyn/sc-core/engines'
 import { describe, expect, it } from 'vitest'
-import { flatPanelParams } from '../lib/panel-layout.js'
+import {
+  flatPanelParams,
+  K2_GRID_COLUMNS,
+  K2_GRID_ROWS,
+  K2_GRID_SLOTS,
+  k2GridPages,
+} from '../lib/panel-layout.js'
 import { editKey } from '../state/mix-editor.js'
 import {
   K2_PAGES,
@@ -883,5 +889,71 @@ describe('what a control touches', () => {
     expect(k2TargetKey({ kind: 'macro', index: 3 })).toBe(editKey({ kind: 'macro', index: 3 }))
     expect(k2TargetKey({ kind: 'param', engine: E1, id: 'cutoff' })).toBe(`param:${E1}:cutoff`)
     expect(k2TargetKey({ kind: 'volume' })).toBe('volume')
+  })
+})
+
+describe('the K2 grid view draws what the layout holds (lib/panel-layout.ts k2GridPages)', () => {
+  const turn = (control: K2Turnable, steps: number): K2Event => ({ type: 'turn', control, steps })
+  const targetId = (touch: K2Touch | null): string | undefined =>
+    touch?.target.kind === 'param' ? touch.target.id : undefined
+
+  it('a grid cell (page, row, column) is the param its K2 control holds on that page, for every engine', () => {
+    for (const id of ENGINE_IDS) {
+      const engine = getEngine(id)
+      const now = view({
+        activeEngine: id,
+        params: Object.fromEntries(engine.params.map((p) => [p.id, p.default])),
+      })
+      const pages = k2GridPages(engine)
+      expect(pages.length, id).toBe(new K2Layout().paramPages(now).pages)
+      for (const [page, grid] of pages.entries()) {
+        const layout = new K2Layout('engine')
+        layout.handle({ type: 'turn', control: { kind: 'scroll', side: 'left' }, steps: page }, now)
+        expect(layout.paramPages(now).page, id).toBe(page)
+        const held = layout.heldParams(now)
+        expect(grid.rows.length).toBe(K2_GRID_ROWS)
+        for (const [row, cells] of grid.rows.entries()) {
+          expect(cells.length).toBe(K2_GRID_COLUMNS)
+          for (const [column, cell] of cells.entries()) {
+            const where = `${id} page ${page} row ${row} column ${column}`
+            expect(held[row * K2_GRID_COLUMNS + column]?.id ?? null, where).toBe(cell?.id ?? null)
+            // The physical control itself: row 0 an encoder, rows 1-3 the pots (their own row 0-2).
+            const event: K2Event =
+              row === 0 ? turn({ kind: 'encoder', column }, 1) : move(pot(row - 1, column), 64)
+            layout.handle(event, now)
+            expect(targetId(layout.touched(event, now)), where).toBe(cell?.id)
+          }
+        }
+      }
+    }
+  })
+
+  it('a page is sixteen slots, the engine’s params in panel order, the empty ones last', () => {
+    expect(K2_GRID_SLOTS).toBe(16)
+    for (const id of ENGINE_IDS) {
+      const engine = getEngine(id)
+      const pages = k2GridPages(engine)
+      expect(pages.flatMap((page) => page.params).map((p) => p.id)).toEqual(
+        flatPanelParams(engine).map((p) => p.id),
+      )
+      for (const [index, page] of pages.entries()) {
+        const slots = page.rows.flat()
+        expect(slots.length).toBe(K2_GRID_SLOTS)
+        expect(slots.filter((cell) => cell !== null).length).toBe(page.params.length)
+        // Only the last page may be short, and only its last slots are empty.
+        if (index < pages.length - 1) expect(page.params.length).toBe(K2_GRID_SLOTS)
+        expect(slots.slice(0, page.params.length).every((cell) => cell !== null)).toBe(true)
+        expect(slots.slice(page.params.length).every((cell) => cell === null)).toBe(true)
+      }
+    }
+  })
+
+  it('an engine with seventeen or more params has more than one page; the others, one', () => {
+    for (const id of ENGINE_IDS) {
+      const count = getEngine(id).params.length
+      expect(k2GridPages(getEngine(id)).length, id).toBe(Math.max(1, Math.ceil(count / 16)))
+    }
+    expect(k2GridPages(getEngine('subtractive')).length).toBeGreaterThan(1)
+    expect(k2GridPages(getEngine('fm')).length).toBe(1)
   })
 })

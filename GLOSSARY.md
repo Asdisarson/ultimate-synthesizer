@@ -399,7 +399,7 @@ How loud the mix measures after the limiter, in LUFS: momentary (the last 400 ms
 _Avoid_: Volume, level, RMS
 
 **Engine view**:
-How the engine panel draws an engine, picked in Settings: Knobs (two rows of knobs), Sliders (every parameter a row of label, slider and value) or Performance (the macro knobs large over the output display). The Mac window's; it changes nothing an engine plays.
+How the engine panel draws an engine, picked in Settings: Knobs (two rows of knobs), Sliders (every parameter a row of label, slider and value), Performance (the macro knobs large over the output display) or K2 grid (the params four wide, sixteen a page, each knob where its Xone:K2 control is). The Mac window's; it changes nothing an engine plays.
 _Avoid_: Skin, theme, layout mode (the Mixer view and the Scope view are other screens, not engine views)
 
 **Limiter light**:

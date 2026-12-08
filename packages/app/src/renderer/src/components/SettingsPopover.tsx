@@ -297,12 +297,14 @@ const ENGINE_VIEW_NAMES: Readonly<Record<UiEngineView, string>> = {
   knobs: 'Knobs',
   sliders: 'Sliders',
   performance: 'Performance',
+  k2: 'K2 grid',
 }
 
 const ENGINE_VIEW_HINTS: Readonly<Record<UiEngineView, string>> = {
   knobs: 'Every parameter as a knob, in two rows.',
   sliders: 'Every parameter as a slider row, its value always shown.',
   performance: 'The macro knobs and the output display, for playing.',
+  k2: 'Knobs four wide, each where its Xone:K2 control is.',
 }
 
 const TYPING_LAYOUT_NAMES: Readonly<Record<TypingLayout, string>> = {

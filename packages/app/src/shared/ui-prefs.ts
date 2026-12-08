@@ -16,10 +16,12 @@ export type UiDensity = (typeof UI_DENSITIES)[number]
 
 /**
  * How the engine panel draws an engine: today's knobs in two rows, every
- * parameter as a slider row, or the playing view (the macro knobs large over
- * the output display). The Mac window's; the control surface draws knobs.
+ * parameter as a slider row, the playing view (the macro knobs large over
+ * the output display), or the K2 grid (the knobs four wide, each where the
+ * Xone:K2's own control for it is). The Mac window's; the control surface
+ * draws knobs.
  */
-export const UI_ENGINE_VIEWS = ['knobs', 'sliders', 'performance'] as const
+export const UI_ENGINE_VIEWS = ['knobs', 'sliders', 'performance', 'k2'] as const
 export type UiEngineView = (typeof UI_ENGINE_VIEWS)[number]
 
 /** How many recently loaded presets are kept, newest first. */

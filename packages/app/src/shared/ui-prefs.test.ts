@@ -55,9 +55,18 @@ describe("the window's preferences (#206)", () => {
     for (const engineView of UI_ENGINE_VIEWS) {
       expect(normalizeUiPrefs({ engineView }).engineView).toBe(engineView)
     }
-    for (const bad of ['faders', 'Sliders', '', 1, null, ['sliders'], { view: 'sliders' }]) {
+    for (const bad of ['faders', 'Sliders', 'K2', '', 1, null, ['sliders'], { view: 'sliders' }]) {
       expect(normalizeUiPrefs({ engineView: bad }).engineView).toBe('knobs')
     }
+  })
+
+  it('the K2 grid is a known engine view, and the knobs stay the default', () => {
+    expect(UI_ENGINE_VIEWS).toEqual(['knobs', 'sliders', 'performance', 'k2'])
+    expect(normalizeUiPrefs({ engineView: 'k2' }).engineView).toBe('k2')
+    expect(normalizeUiPrefs({ ...DEFAULT_UI_PREFS, engineView: 'k2' })).toEqual({
+      ...DEFAULT_UI_PREFS,
+      engineView: 'k2',
+    })
   })
 
   it('a recent goes first, once, and the list stays at its cap', () => {

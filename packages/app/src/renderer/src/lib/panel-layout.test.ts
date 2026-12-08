@@ -3,6 +3,15 @@ import { describe, expect, it } from 'vitest'
 import {
   cellsFor,
   ENVELOPE_MIN_CELLS,
+  flatPanelParams,
+  K2_GRID_COLUMNS,
+  K2_GRID_ROW_LABELS,
+  K2_GRID_ROWS,
+  K2_GRID_SLOTS,
+  k2GridPage,
+  k2GridPages,
+  k2GridSlot,
+  k2PagerText,
   panelLayout,
   SLIDER_MAX_COLUMNS,
   SLIDER_MAX_ROWS,
@@ -142,5 +151,51 @@ describe('the sliders view: every param a row, a long group in balanced columns'
   it('a group that fits is one column', () => {
     const layout = sliderLayout(getEngine('fm'))
     expect(layout.groups.every((group) => group.columns.length === 1)).toBe(true)
+  })
+})
+
+describe('k2GridPages', () => {
+  it('is four columns by four rows, a page sixteen slots, with a label for each row', () => {
+    expect([K2_GRID_COLUMNS, K2_GRID_ROWS, K2_GRID_SLOTS]).toEqual([4, 4, 16])
+    expect(K2_GRID_ROW_LABELS).toEqual(['Encoders', 'Pots 1', 'Pots 2', 'Pots 3'])
+    expect(k2GridSlot(0, 0)).toBe(0)
+    expect(k2GridSlot(0, 3)).toBe(3)
+    expect(k2GridSlot(1, 0)).toBe(4)
+    expect(k2GridSlot(3, 3)).toBe(15)
+  })
+
+  it('lays the panel’s params out row by row: the encoders first, then the pots', () => {
+    const fm = getEngine('fm')
+    const flat = flatPanelParams(fm)
+    const [page] = k2GridPages(fm)
+    expect(page?.rows.map((row) => row.length)).toEqual([4, 4, 4, 4])
+    expect(page?.rows[0]?.map((p) => p?.id)).toEqual(flat.slice(0, 4).map((p) => p.id))
+    expect(page?.rows[1]?.map((p) => p?.id)).toEqual(flat.slice(4, 8).map((p) => p.id))
+    expect(page?.rows[2]?.[0]?.id).toBe(flat[8]?.id)
+  })
+
+  it('keeps the empty slots in place: FM’s ten params leave slots 11 to 16 empty', () => {
+    const [page] = k2GridPages(getEngine('fm'))
+    expect(page?.params.length).toBe(10)
+    expect(page?.rows[2]?.map((p) => p === null)).toEqual([false, false, true, true])
+    expect(page?.rows[3]?.every((p) => p === null)).toBe(true)
+  })
+
+  it('pages an engine of more than sixteen: Subtractive’s nineteen are sixteen and three', () => {
+    const pages = k2GridPages(getEngine('subtractive'))
+    expect(pages.map((p) => p.params.length)).toEqual([16, 3])
+    expect(pages[1]?.rows[0]?.map((p) => p === null)).toEqual([false, false, false, true])
+  })
+
+  it('holds a page to the pages there are, and is the same object each time', () => {
+    const engine = getEngine('subtractive')
+    expect(k2GridPage(engine, -3)).toBe(k2GridPages(engine)[0])
+    expect(k2GridPage(engine, 9)).toBe(k2GridPages(engine)[1])
+    expect(k2GridPages(engine)).toBe(k2GridPages(engine))
+  })
+
+  it('says the page as the pager shows it, 1-based', () => {
+    expect(k2PagerText(0, 2)).toBe('Page 1 of 2')
+    expect(k2PagerText(1, 2)).toBe('Page 2 of 2')
   })
 })

@@ -10,6 +10,7 @@
  * the envelope row shares the sound row's pitch.
  */
 import { type EngineDef, PARAM_GROUPS, type ParamDef, type ParamGroup } from '@usyn/sc-core/engines'
+import { K2_COLUMNS } from '../input/xone-k2.js'
 
 /** The envelope drawing's narrowest width, in knob cells. */
 export const ENVELOPE_MIN_CELLS = 3
@@ -182,3 +183,59 @@ export function sliderLayout(engine: EngineDef): SliderLayout {
 export function flatPanelParams(engine: EngineDef): readonly ParamDef[] {
   return PARAM_GROUPS.flatMap((group) => engine.params.filter((param) => param.group === group.id))
 }
+
+/** The K2 grid's columns: the K2's own four strips. */
+export const K2_GRID_COLUMNS = K2_COLUMNS
+/** Its rows: the four encoders on top, then the three rows of pots. */
+export const K2_GRID_ROWS = 4
+/** The params one page holds (and one K2 Engine-mode page): the encoders, then the pots, row by row. */
+export const K2_GRID_SLOTS = K2_GRID_COLUMNS * K2_GRID_ROWS
+/** What each row of the grid is called on screen, top to bottom. */
+export const K2_GRID_ROW_LABELS: readonly string[] = ['Encoders', 'Pots 1', 'Pots 2', 'Pots 3']
+
+/** The slot of a grid cell on its page: row 0 the encoders, rows 1-3 the pots (a pot's own row + 1). */
+export const k2GridSlot = (row: number, column: number): number => row * K2_GRID_COLUMNS + column
+
+export interface K2GridPage {
+  /** Row by row, `K2_GRID_COLUMNS` a row; null where the engine has no param left (the cell keeps its place). */
+  readonly rows: readonly (readonly (ParamDef | null)[])[]
+  /** The params the page holds, in slot order (no gaps: only the page's last slots are ever empty). */
+  readonly params: readonly ParamDef[]
+}
+
+const gridPages = new WeakMap<EngineDef, readonly K2GridPage[]>()
+
+/**
+ * The engine's params in pages of sixteen, each a grid in the K2's order: row 0
+ * the four encoders (params 1-4 of the page), rows 1-3 the pots (5-16). It is
+ * the one place that order is decided: the K2 layout reads its held params
+ * from it (input/k2-layout.ts), and the K2 grid view draws it. An engine always
+ * has one page, however few params it has.
+ */
+export function k2GridPages(engine: EngineDef): readonly K2GridPage[] {
+  const cached = gridPages.get(engine)
+  if (cached) return cached
+  const flat = flatPanelParams(engine)
+  const count = Math.max(1, Math.ceil(flat.length / K2_GRID_SLOTS))
+  const pages = Array.from({ length: count }, (_, page): K2GridPage => {
+    const params = flat.slice(page * K2_GRID_SLOTS, (page + 1) * K2_GRID_SLOTS)
+    const rows = Array.from({ length: K2_GRID_ROWS }, (_, row) =>
+      Array.from(
+        { length: K2_GRID_COLUMNS },
+        (_, column) => params[k2GridSlot(row, column)] ?? null,
+      ),
+    )
+    return { rows, params }
+  })
+  gridPages.set(engine, pages)
+  return pages
+}
+
+/** Page `page` of the engine's grid, held to the pages it has. */
+export function k2GridPage(engine: EngineDef, page: number): K2GridPage {
+  const pages = k2GridPages(engine)
+  return pages[Math.min(pages.length - 1, Math.max(0, page))] as K2GridPage
+}
+
+/** "Page 1 of 2": the pager's words (1-based). */
+export const k2PagerText = (page: number, pages: number): string => `Page ${page + 1} of ${pages}`
