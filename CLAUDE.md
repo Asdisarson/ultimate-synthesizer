@@ -97,7 +97,7 @@ Where things are:
   hardware setup's. **It adds nothing to main, the WS, the MCP or the surface policy**: every
   action goes out as a request the window already sends (`k2Act` in `state/app-stores.ts`: the
   mix editor, `sc:mix`, `sc:seq` through `seqEditor.request`, `select`, `sc:setVolume`,
-  `sc:setClock`, tap), and the LEDs are drawn from the mirror. **Engine mode holds `flatPanelParams` (`lib/panel-layout.ts`) sixteen a page, encoders first**, written through `paramEditor.set` and marked in the panel by `data-k2` on `.param` (`K2Status.params`); a pot there travels the param's own curve (`fromNorm`, `quantize`), or pickup never meets main's value. **Perform mode's matrix plays as the source `k2`** (`K2_SOURCE`: `noteOn` / `noteOff`, the `pad` op for the chord pads), and whatever makes the layout forget its pads (`reset`, a mode change) returns a `releaseNotes` the controller must act on: a `releaseSource`, never a silent forget. **While the setting is on, a K2's
+  `sc:setClock`, tap), and the LEDs are drawn from the mirror. **Engine mode holds `flatPanelParams` (`lib/panel-layout.ts`) sixteen a page, encoders first, as `k2GridPages` pages it (the K2 grid view draws the same pages)**, written through `paramEditor.set` and marked in the panel by `data-k2` on `.param` (`K2Status.params`); a pot there travels the param's own curve (`fromNorm`, `quantize`), or pickup never meets main's value. **Perform mode's matrix plays as the source `k2`** (`K2_SOURCE`: `noteOn` / `noteOff`, the `pad` op for the chord pads), and whatever makes the layout forget its pads (`reset`, a mode change) returns a `releaseNotes` the controller must act on: a `releaseSource`, never a silent forget. **While the setting is on, a K2's
   input is never played** (`ignoreInput` in `use-web-midi.ts`: no notes, no `cc`, no learn), by
   the setting and the port's name alone, never by whether the controller has attached. An LED
   is a plain note on sent at once: never a timestamp, never SysEx, never through MIDI clock
@@ -173,15 +173,21 @@ Where things are:
   (`unrollStereo`), so a stereo frame is half as long. **A new control in the header or the
   performance strip must give way** (the mini scope and the held-notes readout are what
   shrink); a new param needs a line in `lib/param-help.ts` (a test fails without one).
-- The engine view (Settings; `ui.engineView`: `knobs`, `sliders`, `performance`) is how
+- The engine view (Settings; `ui.engineView`: `knobs`, `sliders`, `performance`, `k2`) is how
   `EnginePanel` draws an engine, the Mac window's only (the surface passes no `view`, so it
   draws knobs). Sliders: `sliderLayout` in `lib/panel-layout.ts` (at most `SLIDER_MAX_ROWS`
   rows a column and `SLIDER_MAX_COLUMNS` columns an engine: **a new engine must fit both**, a
   test says so), and `Knob` with `face="slider"` (`SliderFace.tsx`, a sideways drag): the
   class stays `.knob`, so the smokes' `KNOB(param)` finds it in every view. Performance: the
   macro bank in the panel and `ScopeSlot` under it. The panel is keyed on the view (a
-  control's drag axis is fixed for its life). The smoke drives all three in
-  `scripts/app-smoke-views.mjs`.
+  control's drag axis is fixed for its life). K2 grid: `k2GridPages` in `lib/panel-layout.ts`
+  is the one place the K2's Engine-mode order is decided (the layout's `heldParams`,
+  `paramPages` and pot slots read it; a test pins every cell to its K2 control), and
+  `components/K2Grid.tsx` draws it, four wide, a page of sixteen, **one cell per param whatever
+  it takes in the knobs view**, an empty cell kept for a slot past the last param; the page is
+  `K2Status.paramPage` while a K2 is active in Engine mode, else the pager's. Its sizes are its
+  own `--floor`/`--grow` in `controls.css` (the sample engines' knobs start at 30 px to fit 1280×800; the
+  smoke's fit clause checks every engine). It draws no group heads, envelope or macro bank. The smoke drives all four in `scripts/app-smoke-views.mjs`.
 - The mixer view (#96): `packages/app/src/renderer/src/components/mixer/` (`MixerView` with the
   Mix, Buses and Modulation tabs, `MixTable` rows, `BusTab` for the returns' and the master's
   insert chains (#190), `LimiterLight`, `LoudnessReadout`, `InsertEditor`, `ModTab`, `MacroBank`, `EffectsRow`

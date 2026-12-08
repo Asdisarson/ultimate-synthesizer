@@ -1,6 +1,6 @@
 /**
  * The app smoke's engine-view clauses (drive phase, SC off): Settings' Engine
- * view pick, and the two views beside the knobs. Every check reads what the
+ * view pick, and the three views beside the knobs. Every check reads what the
  * page shows, plus main's own record (`sc:getSettings`, `sc:getSnapshot`):
  *
  *   sliders       picked in Settings, every engine's panel is rows of flat
@@ -11,13 +11,19 @@
  *   performance   no parameter groups: the eight macro knobs, large, and the
  *                 display under the panel shown, on every engine, no scroll;
  *                 the band's own macro row is not drawn a second time
+ *   k2            the K2 grid: on every engine four labelled rows (Encoders, Pots 1-3)
+ *                 of four cells, the columns on the same lines in every row, a
+ *                 knob in every cell the engine has a param for, no group row or
+ *                 slider, and it fits 1280×800 with no scroll and nothing cut; the
+ *                 pager (Subtractive, FM 4) turns the page and the cells change;
+ *                 Cutoff's knob is still found by `.knob`
  *   knobs         puts the panel and the slot back as they were
  *
  * driveEngineViews(app) returns one { label, ok, detail } per check and leaves
  * the knobs view, the first rail engine and a 1280×800 window. The presets
  * scenario uses setEngineView and ENGINE_VIEW for the relaunch.
  */
-import { centerOf, waitFor } from './app-smoke-panel.mjs'
+import { centerOf, KNOB, waitFor } from './app-smoke-panel.mjs'
 
 const PANEL = `document.querySelector('.engine-panel')`
 export const ENGINE_VIEW = `${PANEL}?.dataset.view`
@@ -68,6 +74,81 @@ async function perEngine(app) {
     }
     document.querySelector('.rail-item')?.click()
     await new Promise((resolve) => setTimeout(resolve, 150))
+    return out
+  })()`)
+}
+
+/** Click each rail engine in turn and read its K2 grid: the cells, where they sit, whether it fits. */
+async function perEngineK2(app) {
+  return app.eval(`(async () => {
+    const out = {}
+    const pause = () => new Promise((resolve) => setTimeout(resolve, 150))
+    const ids = (panel) => [...panel.querySelectorAll('.k2-cell .param')].map((el) => el.dataset.param)
+    const grid = (panel) => {
+      const rows = [...panel.querySelectorAll('.k2-row')]
+      const box = (el) => el.getBoundingClientRect()
+      return {
+        rows: rows.length,
+        labels: rows.map((row) => row.querySelector('.k2-row-label')?.textContent),
+        perRow: rows.map((row) => row.querySelectorAll('.k2-cell').length),
+        lefts: rows.map((row) => [...row.querySelectorAll('.k2-cell')].map((c) => Math.round(box(c).left))),
+        widths: rows.map((row) => [...row.querySelectorAll('.k2-cell')].map((c) => Math.round(box(c).width))),
+        tops: rows.map((row) => Math.round(box(row.querySelector('.k2-cell')).top)),
+        cells: panel.querySelectorAll('.k2-cell').length,
+        empty: panel.querySelectorAll('.k2-cell[data-empty]').length,
+        params: ids(panel).length,
+        // A control (a long pick too) wider than its cell would spill into the next column.
+        spill: [...panel.querySelectorAll('.k2-cell .param, .k2-cell .segmented')]
+          .filter((el) => {
+            const cell = box(el.closest('.k2-cell'))
+            return box(el).left < cell.left - 1 || box(el).right > cell.right + 1
+          })
+          .map((el) => el.dataset.param ?? el.closest('.param')?.dataset.param),
+      }
+    }
+    for (const item of document.querySelectorAll('.rail-item')) {
+      item.click()
+      await pause()
+      const panel = ${PANEL}
+      const area = document.querySelector('.panel-area')
+      const entry = {
+        view: panel.dataset.view,
+        scroll: area.scrollHeight - area.clientHeight,
+        wide: area.scrollWidth - area.clientWidth,
+        groups: panel.querySelectorAll('.group-row .group').length,
+        sliders: panel.querySelectorAll('.knob.slider').length,
+        knobs: panel.querySelectorAll('.k2-cell .knob').length,
+        paramCount: panel.querySelectorAll('.param').length,
+        cut: [...panel.querySelectorAll('.param-label, .param-value')]
+          .filter((el) => el.scrollWidth > el.clientWidth)
+          .map((el) => el.textContent),
+        ...grid(panel),
+        pager: panel.querySelector('.k2-pager-text')?.textContent ?? null,
+        page: null,
+      }
+      const next = panel.querySelector('.k2-pager-button[aria-label="Next page"]')
+      // A K2 plugged in and in Engine mode holds the page: the pager's buttons are off.
+      if (next?.disabled && next.title === 'The K2 turns the page') entry.page = 'k2'
+      else if (next) {
+        const first = ids(panel)
+        next.click()
+        await pause()
+        const second = ids(panel)
+        entry.page = {
+          text: panel.querySelector('.k2-pager-text')?.textContent,
+          changed: second.length > 0 && second[0] !== first[0],
+          cells: panel.querySelectorAll('.k2-cell').length,
+          params: second.length,
+          scroll: area.scrollHeight - area.clientHeight,
+        }
+        panel.querySelector('.k2-pager-button[aria-label="Previous page"]')?.click()
+        await pause()
+        entry.page.back = panel.querySelector('.k2-pager-text')?.textContent
+      }
+      out[item.innerText.trim().split('\\n')[0]] = entry
+    }
+    document.querySelector('.rail-item')?.click()
+    await pause()
     return out
   })()`)
 }
@@ -195,6 +276,75 @@ export async function driveEngineViews(app) {
           e.bandMacros === 'none',
       ),
     JSON.stringify({ toPerformance, performance }),
+  )
+
+  // The K2 grid: four labelled rows of four cells on every engine, inside 1280×800.
+  const toK2 = await setEngineView(app, 'k2')
+  const k2 = await perEngineK2(app)
+  const same = (list) => list.every((item) => JSON.stringify(item) === JSON.stringify(list[0]))
+  const gridOk = (e) =>
+    e.view === 'k2' &&
+    e.rows === 4 &&
+    JSON.stringify(e.labels) === JSON.stringify(['Encoders', 'Pots 1', 'Pots 2', 'Pots 3']) &&
+    e.perRow.every((n) => n === 4) &&
+    e.cells === 16 &&
+    e.params > 0 &&
+    e.params + e.empty === 16 &&
+    // Four columns, left to right, and the same four in every row; a row under the one before.
+    e.lefts.every((row) => row.every((x, i) => i === 0 || x > row[i - 1])) &&
+    same(e.lefts) &&
+    same(e.widths) &&
+    e.tops.every((y, i) => i === 0 || y > e.tops[i - 1]) &&
+    e.spill.length === 0
+  const pagerOk = (e) =>
+    e.pager === null
+      ? e.page === null && e.params === 16 - e.empty
+      : (e.page === 'k2' && e.pager === 'Page 1 of 2') ||
+        (e.pager === 'Page 1 of 2' &&
+          e.page !== null &&
+          e.page.text === 'Page 2 of 2' &&
+          e.page.changed &&
+          e.page.cells === 16 &&
+          e.page.params > 0 &&
+          e.page.scroll === 0 &&
+          e.page.back === 'Page 1 of 2')
+  check(
+    'the K2 grid, picked in Settings, draws every engine as four labelled rows (Encoders, Pots 1-3) of four cells, 16 a page, each column on the same line in every row, no group row or slider, saved in main, and every panel fits 1280×800: no scroll, no label or value cut short',
+    toK2 &&
+      (await savedView(app)) === 'k2' &&
+      k2 !== null &&
+      Object.keys(k2).length === 11 &&
+      Object.values(k2).every(
+        (e) =>
+          gridOk(e) &&
+          e.scroll === 0 &&
+          e.wide === 0 &&
+          e.groups === 0 &&
+          e.sliders === 0 &&
+          e.knobs > 0 &&
+          e.cut.length === 0,
+      ),
+    JSON.stringify({ toK2, k2 }),
+  )
+  check(
+    'the K2 grid pages an engine of more than sixteen params (Subtractive, FM 4): "Page 1 of 2", Next shows "Page 2 of 2" with other params in the same sixteen cells and still no scroll, Previous goes back; one-page engines have no pager',
+    k2 !== null &&
+      Object.values(k2).every(pagerOk) &&
+      Object.values(k2).filter((e) => e.pager !== null).length === 2,
+    JSON.stringify(
+      Object.fromEntries(Object.entries(k2 ?? {}).map(([name, e]) => [name, [e.pager, e.page]])),
+    ),
+  )
+  const cutoff = await app.eval(`(() => {
+    const knob = ${KNOB('cutoff')}
+    return knob
+      ? { slider: knob.classList.contains('slider'), now: knob.getAttribute('aria-valuenow') }
+      : null
+  })()`)
+  check(
+    'in the K2 grid Cutoff is still a `.knob` the smokes find, a knob and not a slider, with a value',
+    cutoff !== null && cutoff.slider === false && Number.isFinite(Number(cutoff.now)),
+    JSON.stringify(cutoff),
   )
 
   // Knobs again: the panel and the slot as they were.

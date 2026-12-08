@@ -79,7 +79,7 @@ import {
 import type { SeqParams } from '@usyn/sc-core/protocol'
 import { QWERTY_OCTAVE_MAX, QWERTY_OCTAVE_MIN } from '../../../shared/ipc-contract.js'
 import { LEVEL_FADER, snapFader } from '../lib/fader-input.js'
-import { flatPanelParams } from '../lib/panel-layout.js'
+import { K2_GRID_SLOTS, k2GridPage, k2GridPages, k2GridSlot } from '../lib/panel-layout.js'
 import type { MixEdit } from '../state/mix-editor.js'
 import {
   muteRequest,
@@ -218,7 +218,7 @@ export const K2_MODES = ['mixer', 'engine', 'perform'] as const
 export type K2Mode = (typeof K2_MODES)[number]
 
 /** The params an Engine-mode page holds: the four encoders, then the twelve pots. */
-export const K2_PARAM_SLOTS = 16
+export const K2_PARAM_SLOTS = K2_GRID_SLOTS
 
 /** The Drum's lowest pad (C2), and the engine whose kit the pads play. */
 const DRUM_PAD_BASE = 36
@@ -326,15 +326,13 @@ export class K2Layout {
   /** The active engine's params the encoders and pots hold in Engine mode, in slot order; none in another mode. */
   heldParams(view: K2View): readonly ParamDef[] {
     if (this.#mode !== 'engine') return []
-    const params = flatPanelParams(getEngine(view.activeEngine))
-    const { page } = this.paramPages(view)
-    return params.slice(page * K2_PARAM_SLOTS, (page + 1) * K2_PARAM_SLOTS)
+    // The K2 grid view draws the same pages (lib/panel-layout.ts), so a knob is where its K2 control is.
+    return k2GridPage(getEngine(view.activeEngine), this.paramPages(view).page).params
   }
 
   /** The param page shown, 0-based, and how many the active engine has. */
   paramPages(view: K2View): { readonly page: number; readonly pages: number } {
-    const count = flatPanelParams(getEngine(view.activeEngine)).length
-    const pages = Math.max(1, Math.ceil(count / K2_PARAM_SLOTS))
+    const pages = k2GridPages(getEngine(view.activeEngine)).length
     return { page: clamp(this.#paramPage, 0, pages - 1), pages }
   }
 
@@ -480,7 +478,8 @@ export class K2Layout {
 
   #knobOf(control: K2Movable, view: K2View): Knob | null {
     if (control.kind === 'pot' && this.#mode === 'engine') {
-      const slot = K2_COLUMNS + control.row * K2_COLUMNS + control.column
+      // The pots are the grid's rows 1-3, under the encoders' row 0.
+      const slot = k2GridSlot(control.row + 1, control.column)
       return this.#knobOfParam(this.heldParams(view)[slot], view)
     }
     if (control.kind === 'pot' && this.#mode === 'perform' && control.row === 0) {

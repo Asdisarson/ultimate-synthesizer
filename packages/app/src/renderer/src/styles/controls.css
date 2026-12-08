@@ -2533,6 +2533,134 @@ button.ps-pill:hover {
   background: var(--text-primary);
 }
 
+/* ---------- K2 grid view (Settings, Engine view) ---------- */
+
+/*
+ * The params four wide, sixteen a page, in the Xone:K2's own order (lib/panel-layout.ts,
+ * k2GridPages): the encoders' row on top, then three rows of pots, a label at each row's
+ * left. One module, no group heads, no envelope drawing, no pictures. The panel's sizes
+ * still come from its height, as in the other views: the floor is every size at its
+ * minimum, the grow is what each size adds at its cap.
+ *
+ *   floor  panel padding 12 + 16, head 52, two gaps of 8, macro line 44 = 152; the module
+ *          10 + pager 22 + 4 + four rows of 36 (knob) + 5 + 33 (label, value) + three
+ *          row gaps of 4 + 12 + borders 2 = 362; together 505 (rounded up). The smoke's
+ *          fit clause measures it at 1280×800 on every engine.
+ *   grow   knobs 4 x 20, panel gaps 2 x 20, module padding 22, panel padding 36, macro
+ *          12 = 190
+ *   sample the sample module (a gap of 8 and 157) with the overview held at 72 px, not
+ *          104 to 140: + 133 = 640, and the gap above it grows too: 210
+ *
+ * The knob is 36 to 56 px (the knobs view's 48 to 72): four rows need the room. At 1280×800
+ * the panel has about 685 px, so the knobs reach about 55 px, or 40 px on the sample engines.
+ */
+.engine-panel[data-view="k2"] {
+  --floor: 505px;
+  --grow: 190;
+  --knob-size: min(56px, 36px + var(--fit) * 20 / var(--grow));
+  --label-gap: 5px;
+  --module-pad-x: 12px;
+  --k2-label: 64px;
+}
+
+.engine-panel[data-view="k2"][data-sample="true"] {
+  /* Measured at 1280×800: with 36 px knobs the four rows ran 21 px past the window, so the
+     knobs start at 30 px here (4 × 6 = 24 px back). */
+  --floor: 640px;
+  /* knobs 4 x 26, panel gaps 3 x 20, two modules' padding 2 x 22, panel padding 36, macro 12 */
+  --grow: 256;
+  --wave-height: 72px;
+  --knob-size: min(56px, 30px + var(--fit) * 26 / var(--grow));
+}
+
+.k2-pager {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 22px;
+  margin-bottom: var(--space-1);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.k2-pager-button {
+  display: grid;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  appearance: none;
+}
+
+.k2-pager-button:hover:not(:disabled) {
+  background: var(--surface-3);
+  color: var(--text-primary);
+}
+
+.k2-pager-button:disabled {
+  opacity: 0.35;
+}
+
+.k2-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* A label and the four columns, which are the K2's four strips. */
+.k2-row {
+  display: grid;
+  grid-template-columns: var(--k2-label) repeat(4, minmax(0, 1fr));
+  align-items: start;
+  column-gap: var(--space-2);
+}
+
+/* A row as high as a cell with a value under its knob, whatever it holds. */
+.k2-row-label {
+  display: flex;
+  align-items: center;
+  height: var(--knob-size);
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
+.k2-cell {
+  display: flex;
+  justify-content: center;
+  min-width: 0;
+  min-height: calc(var(--knob-size) + var(--label-gap) + 33px);
+}
+
+/* A control is one cell wide here, whatever it takes in the knobs view. */
+.k2-cell > .param {
+  flex: 1 1 0;
+}
+
+/* Its place, kept: the engine has no param for this control. */
+.k2-cell[data-empty]::before {
+  width: var(--knob-size);
+  height: var(--knob-size);
+  border: 1px dashed var(--border-subtle);
+  border-radius: 50%;
+  content: "";
+}
+
+/* A pick or a switch is drawn as in the knobs view, held to its cell: a long pick wraps. */
+.k2-cell .segmented {
+  flex-wrap: wrap;
+  justify-content: center;
+  max-width: 100%;
+}
+
+.k2-cell .segment {
+  padding: 2px 6px;
+}
+
 /* ---------- Performance view (Settings, Engine view) ---------- */
 
 /*
