@@ -149,6 +149,14 @@ function setup(
 const ons = (sent: number[][]) => sent.filter((bytes) => (bytes[0] ?? 0) >> 4 === 0x9)
 const offs = (sent: number[][]) => sent.filter((bytes) => (bytes[0] ?? 0) >> 4 === 0x8)
 
+/** Shift + Layer: the next mode. */
+function nextMode(input: FakeInput): void {
+  input.play(0x9e, 15, 127)
+  input.play(0x9e, 12, 127)
+  input.play(0x8e, 12, 0)
+  input.play(0x8e, 15, 0)
+}
+
 describe('attachXoneK2', () => {
   it('takes a connected K2: puts every LED out, then lights the picture, on its channel', () => {
     const { output, input, statuses } = setup()
@@ -156,16 +164,16 @@ describe('attachXoneK2', () => {
     // 34 LEDs in three colours, put out before anything is lit.
     expect(offs(sent)).toHaveLength(102)
     expect(sent.findIndex((bytes) => bytes[0] === 0x9e)).toBe(102)
-    // Page one on the first encoder, the active engine on the first button, pattern 1 live.
+    // Param page one on the first encoder, the active engine on the first button, pattern 1 live.
     expect(ons(sent)).toEqual([
       [0x9e, 52 + 72, 127],
       [0x9e, 48 + 72, 127],
       [0x9e, 36 + 72, 127],
-      // Shift shows the mode: Mixer.
-      [0x9e, 15 + 8, 127],
+      // Shift shows the mode: Engine, the one a K2 starts in.
+      [0x9e, 15 + 4, 127],
     ])
     expect(input.listeners.size).toBe(1)
-    expect(statuses.at(-1)).toMatchObject({ active: true, page: 0 })
+    expect(statuses.at(-1)).toMatchObject({ active: true, page: 0, mode: 'engine' })
   })
 
   it('never writes to another output or listens to another input', () => {
@@ -202,6 +210,8 @@ describe('attachXoneK2', () => {
 
   it('redraws at once for the page and Shift, which are its own', () => {
     const { input, output, statuses } = setup()
+    // Engine to Perform to Mixer: the strips' pages are Mixer mode's.
+    for (let step = 0; step < 2; step++) nextMode(input)
     output.take()
     input.play(0xbe, 20, 1)
     const sent = output.take()
@@ -244,14 +254,7 @@ describe('attachXoneK2', () => {
 
   it('reports the mode and the params Engine mode holds, and follows the active engine', () => {
     const { input, view, statuses } = setup()
-    const nextMode = () => {
-      input.play(0x9e, 15, 127)
-      input.play(0x9e, 12, 127)
-      input.play(0x8e, 12, 0)
-      input.play(0x8e, 15, 0)
-    }
-    expect(statuses.at(-1)).toMatchObject({ mode: 'mixer', params: [] })
-    nextMode()
+    // A K2 starts in Engine mode: its pots and encoders on the active engine's params.
     const first = statuses.at(-1)
     expect(first).toMatchObject({ mode: 'engine', paramPage: 0 })
     expect(first?.params).toHaveLength(16)
@@ -263,16 +266,18 @@ describe('attachXoneK2', () => {
     })
     expect(statuses.at(-1)?.params).not.toEqual(first?.params)
     expect(k2Place(statuses.at(-1) as K2Status)).toMatch(/^Engine mode, params page 1 of \d$/)
+    nextMode(input)
+    expect(statuses.at(-1)).toMatchObject({ mode: 'perform', params: [] })
+    nextMode(input)
+    expect(statuses.at(-1)).toMatchObject({ mode: 'mixer', params: [] })
+    nextMode(input)
+    expect(statuses.at(-1)).toMatchObject({ mode: 'engine' })
   })
 
   it('ends the notes its pads hold when the K2 is let go', () => {
     const { input, setting, actions } = setup()
-    for (let step = 0; step < 2; step++) {
-      input.play(0x9e, 15, 127)
-      input.play(0x9e, 12, 127)
-      input.play(0x8e, 12, 0)
-      input.play(0x8e, 15, 0)
-    }
+    // Engine to Perform, where the matrix plays.
+    nextMode(input)
     input.play(0x9e, 24, 127)
     expect(actions.at(-1)).toMatchObject({ type: 'note', on: true })
     setting.set({ on: false, channel: 15 })

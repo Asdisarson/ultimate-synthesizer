@@ -70,6 +70,11 @@ function applied(base: K2View, actions: readonly K2Action[]): K2View {
 }
 
 describe('the pages', () => {
+  it("starts in Engine mode, so the pots and encoders are the active engine's params", () => {
+    expect(new K2Layout().mode).toBe('engine')
+    expect(new K2Layout('mixer').mode).toBe('mixer')
+  })
+
   it('holds the engines four to a page, with the master on the last spare column', () => {
     expect(K2_PAGES).toBe(3)
     expect(pageStrips(0)).toEqual(ENGINE_IDS.slice(0, 4))
@@ -79,7 +84,7 @@ describe('the pages', () => {
   })
 
   it('steps a page a click on the left encoder, stays inside, and returns on its push', () => {
-    const layout = new K2Layout()
+    const layout = new K2Layout('mixer')
     expect(turnPage(layout, 1)).toEqual([])
     expect(layout.page).toBe(1)
     turnPage(layout, 3)
@@ -97,7 +102,7 @@ describe('the pages', () => {
 
 describe('pots and faders', () => {
   it('does not move a level until the fader reaches it, then follows', () => {
-    const layout = new K2Layout()
+    const layout = new K2Layout('mixer')
     let now = view()
     // The strip is at 0 dB; the fader comes up from the bottom.
     expect(layout.handle(move(fader(0), 0), now)).toEqual([])
@@ -114,7 +119,7 @@ describe('pots and faders', () => {
   })
 
   it('keeps following while main’s echo of its own writes is still on the way', () => {
-    const layout = new K2Layout()
+    const layout = new K2Layout('mixer')
     const stale = view()
     layout.handle(move(fader(0), 0), stale)
     expect(layout.handle(move(fader(0), 127), stale)).toHaveLength(1)
@@ -124,7 +129,7 @@ describe('pots and faders', () => {
   })
 
   it('lets go when another hand moves the knob, until it is reached again', () => {
-    const layout = new K2Layout()
+    const layout = new K2Layout('mixer')
     let now = view()
     layout.handle(move(fader(0), 0), now)
     now = applied(now, layout.handle(move(fader(0), 127), now))
@@ -137,7 +142,7 @@ describe('pots and faders', () => {
   })
 
   it('needs the fader to reach the new strip after the page turns', () => {
-    const layout = new K2Layout()
+    const layout = new K2Layout('mixer')
     let now = withStrip(view(), E5, { levelDb: -60 })
     layout.handle(move(fader(0), 0), now)
     now = applied(now, layout.handle(move(fader(0), 127), now))
@@ -152,7 +157,7 @@ describe('pots and faders', () => {
   })
 
   it('puts the eight macros on the top two rows, whatever the page', () => {
-    const layout = new K2Layout()
+    const layout = new K2Layout('mixer')
     const now = view()
     expect(layout.handle(move(pot(0, 0), 0), now)).toEqual([])
     expect(layout.handle(move(pot(0, 0), 127), now)).toEqual([
@@ -166,7 +171,7 @@ describe('pots and faders', () => {
   })
 
   it('puts the strip’s reverb send on the third row', () => {
-    const layout = new K2Layout()
+    const layout = new K2Layout('mixer')
     const now = view()
     layout.handle(move(pot(2, 1), 0), now)
     expect(layout.handle(move(pot(2, 1), 127), now)).toEqual([
@@ -175,7 +180,7 @@ describe('pots and faders', () => {
   })
 
   it('makes the master column’s fader the volume, and leaves its pot dead', () => {
-    const layout = new K2Layout()
+    const layout = new K2Layout('mixer')
     turnPage(layout, 2)
     const now = view({ masterVolumeDb: -12 })
     layout.handle(move(fader(3), 127), now)
@@ -185,7 +190,7 @@ describe('pots and faders', () => {
   })
 
   it('does nothing to the mix while there is no rack', () => {
-    const layout = new K2Layout()
+    const layout = new K2Layout('mixer')
     const now = view({ strips: null, macros: null })
     layout.handle(move(fader(0), 0), now)
     expect(layout.handle(move(fader(0), 127), now)).toEqual([])
@@ -202,7 +207,7 @@ describe('encoders', () => {
   })
 
   it('moves the pan from where it is, a twentieth a click, and centres on a push', () => {
-    const layout = new K2Layout()
+    const layout = new K2Layout('mixer')
     let now = view()
     const right = layout.handle(turn(1, 2), now)
     expect(right).toEqual([
@@ -217,7 +222,7 @@ describe('encoders', () => {
   })
 
   it('adds up fast clicks before main has answered the first', () => {
-    const layout = new K2Layout()
+    const layout = new K2Layout('mixer')
     const stale = view()
     layout.handle(turn(0, 1), stale)
     layout.handle(turn(0, 1), stale)
@@ -227,13 +232,13 @@ describe('encoders', () => {
   })
 
   it('stops at the pan’s ends', () => {
-    const layout = new K2Layout()
+    const layout = new K2Layout('mixer')
     const now = withStrip(view(), E1, { pan: 1 })
     expect(layout.handle(turn(0, 5), now)).toEqual([])
   })
 
   it('sets the tempo a BPM a click on the right encoder, only for the internal clock', () => {
-    const layout = new K2Layout()
+    const layout = new K2Layout('mixer')
     const tempo = (steps: number): K2Event => ({
       type: 'turn',
       control: { kind: 'scroll', side: 'right' },
@@ -242,10 +247,10 @@ describe('encoders', () => {
     expect(layout.handle(tempo(1), view())).toEqual([{ type: 'tempo', bpm: 121 }])
     expect(layout.handle(tempo(1), view())).toEqual([{ type: 'tempo', bpm: 122 }])
     expect(layout.handle(tempo(-400), view())).toEqual([{ type: 'tempo', bpm: 20 }])
-    expect(new K2Layout().handle(tempo(1), view({ clock: { bpm: 120, internal: false } }))).toEqual(
-      [],
-    )
-    expect(new K2Layout().handle(tempo(1), view({ clock: null }))).toEqual([])
+    expect(
+      new K2Layout('mixer').handle(tempo(1), view({ clock: { bpm: 120, internal: false } })),
+    ).toEqual([])
+    expect(new K2Layout('mixer').handle(tempo(1), view({ clock: null }))).toEqual([])
     expect(layout.handle(press({ kind: 'scrollPush', side: 'right' }), view())).toEqual([
       { type: 'tap' },
     ])
@@ -254,7 +259,7 @@ describe('encoders', () => {
 
 describe('switches', () => {
   it('makes the column’s engine active, and flips its solo and mute', () => {
-    const layout = new K2Layout()
+    const layout = new K2Layout('mixer')
     const now = withStrip(view(), E2, { mute: true })
     expect(layout.handle(press({ kind: 'button', row: 0, column: 1 }), now)).toEqual([
       { type: 'select', engine: E2 },
@@ -270,7 +275,7 @@ describe('switches', () => {
   })
 
   it('plays and stops on Layer', () => {
-    const layout = new K2Layout()
+    const layout = new K2Layout('mixer')
     expect(layout.handle(press({ kind: 'layer' }), view())).toEqual([
       { type: 'seq', params: { transport: { play: true } } },
     ])
@@ -281,7 +286,7 @@ describe('switches', () => {
   })
 
   it('queues a pattern on a pad, and cancels the queued one on a second press', () => {
-    const layout = new K2Layout()
+    const layout = new K2Layout('mixer')
     expect(layout.handle(press({ kind: 'pad', index: 5 }), view())).toEqual([
       { type: 'seq', params: { transport: { queue: 5 } } },
     ])
@@ -292,7 +297,7 @@ describe('switches', () => {
   })
 
   it('mutes a track on a pad while Shift is held, and only then', () => {
-    const layout = new K2Layout()
+    const layout = new K2Layout('mixer')
     layout.handle(press({ kind: 'shift' }), view())
     expect(layout.shift).toBe(true)
     expect(layout.handle(press({ kind: 'pad', index: 1 }), view())).toEqual([
@@ -307,7 +312,7 @@ describe('switches', () => {
   })
 
   it('forgets Shift and what it had taken over when the K2 goes, but not the page', () => {
-    const layout = new K2Layout()
+    const layout = new K2Layout('mixer')
     turnPage(layout, 1)
     layout.handle(press({ kind: 'shift' }), view())
     layout.reset()
@@ -320,7 +325,7 @@ describe('the LEDs', () => {
   const PAD = [36, 37, 38, 39, 32, 33, 34, 35, 28, 29, 30, 31, 24, 25, 26, 27]
 
   it('shows the page on the encoders and the active engine, solo and mute on the buttons', () => {
-    const layout = new K2Layout()
+    const layout = new K2Layout('mixer')
     let now = withStrip(view({ activeEngine: E2 }), E1, { mute: true })
     now = withStrip(now, E2, { solo: true })
     const lit = layout.leds(now)
@@ -344,7 +349,7 @@ describe('the LEDs', () => {
     const slots = base.slots.map((slot, index) =>
       index === 2 || index === 9 ? { ...slot, empty: false } : slot,
     )
-    const lit = new K2Layout().leds(view({ seq: { ...base, slots, current: 0, queued: 9 } }))
+    const lit = new K2Layout('mixer').leds(view({ seq: { ...base, slots, current: 0, queued: 9 } }))
     expect(lit.get(PAD[0] as number)).toBe('green')
     expect(lit.get(PAD[9] as number)).toBe('amber')
     expect(lit.get(PAD[2] as number)).toBe('red')
@@ -352,7 +357,7 @@ describe('the LEDs', () => {
   })
 
   it('shows the tracks’ mutes on the matrix while Shift is held', () => {
-    const layout = new K2Layout()
+    const layout = new K2Layout('mixer')
     const base = emptySeqSnapshot()
     const now = view({ seq: { ...base, mutes: { ...base.mutes, [E2]: true } } })
     layout.handle(press({ kind: 'shift' }), now)
@@ -368,7 +373,7 @@ describe('the LEDs', () => {
   })
 
   it('shows the transport on Layer: green playing, amber counting in, dark stopped', () => {
-    const layout = new K2Layout()
+    const layout = new K2Layout('mixer')
     const base = emptySeqSnapshot()
     expect(layout.leds(view()).has(12)).toBe(false)
     expect(layout.leds(view({ seq: { ...base, playing: true } })).get(12)).toBe('green')
@@ -378,7 +383,7 @@ describe('the LEDs', () => {
   })
 
   it('still shows the page and the sequencer with no rack', () => {
-    const lit = new K2Layout().leds(view({ strips: null, macros: null }))
+    const lit = new K2Layout('mixer').leds(view({ strips: null, macros: null }))
     expect(lit.get(52)).toBe('green')
     expect(lit.get(48)).toBe('green')
     expect(lit.get(36)).toBe('green')
@@ -396,7 +401,7 @@ describe('the modes', () => {
   const engine = getEngine(E1)
 
   it('steps Mixer, Engine, Perform on Shift + Layer, shown on Shift’s LED, and never starts the transport', () => {
-    const layout = new K2Layout()
+    const layout = new K2Layout('mixer')
     expect(layout.mode).toBe('mixer')
     expect(layout.leds(view()).get(15)).toBe('green')
     expect(nextMode(layout)).toEqual([])
@@ -410,7 +415,7 @@ describe('the modes', () => {
   })
 
   it('Mixer: with Shift, pot row 3 is the delay send and the encoder the drive send', () => {
-    const layout = new K2Layout()
+    const layout = new K2Layout('mixer')
     layout.handle(press({ kind: 'shift' }), view())
     expect(layout.handle(move(pot(2, 0), 0), view())).toEqual([])
     expect(layout.handle(move(pot(2, 0), 127), view())).toEqual([
@@ -423,7 +428,7 @@ describe('the modes', () => {
   })
 
   it('Mixer: the master column’s buttons are the metronome, record and Keep, its encoder the click’s level', () => {
-    const layout = new K2Layout()
+    const layout = new K2Layout('mixer')
     turnPage(layout, 2)
     const seq = {
       ...emptySeqSnapshot(),
@@ -452,7 +457,7 @@ describe('the modes', () => {
 
   it('Engine: holds sixteen params a page in panel order, encoders first, for every engine', () => {
     for (const id of ENGINE_IDS) {
-      const layout = new K2Layout()
+      const layout = new K2Layout('mixer')
       const params = Object.fromEntries(getEngine(id).params.map((p) => [p.id, p.default]))
       const now = view({ activeEngine: id, params })
       expect(layout.heldParams(now)).toEqual([])
@@ -471,7 +476,7 @@ describe('the modes', () => {
         })
         for (const [slot, param] of held.entries()) {
           if (slot >= 4) break
-          const fresh = new K2Layout()
+          const fresh = new K2Layout('mixer')
           nextMode(fresh, low)
           fresh.handle(turn({ kind: 'scroll', side: 'left' }, page), low)
           const [up] = fresh.handle(turn({ kind: 'encoder', column: slot }, 1), low)
@@ -497,7 +502,7 @@ describe('the modes', () => {
   })
 
   it('Engine: a pot takes its param over by pickup along the param’s own curve; an encoder steps it; its push is the default', () => {
-    const layout = new K2Layout()
+    const layout = new K2Layout('mixer')
     nextMode(layout)
     const held = layout.heldParams(view())
     const first = held[0] as (typeof held)[number]
@@ -521,7 +526,7 @@ describe('the modes', () => {
   })
 
   it('Engine: a pot that was on another page starts pickup over, and never jumps the param it comes back to', () => {
-    const layout = new K2Layout()
+    const layout = new K2Layout('mixer')
     const id = ENGINE_IDS.find(
       (e) => getEngine(e).params.length > 20,
     ) as (typeof ENGINE_IDS)[number]
@@ -539,7 +544,7 @@ describe('the modes', () => {
   })
 
   it('Engine: the param page a small engine clamps is the big engine’s again when it comes back', () => {
-    const layout = new K2Layout()
+    const layout = new K2Layout('mixer')
     const big = ENGINE_IDS.find(
       (e) => getEngine(e).params.length > 16,
     ) as (typeof ENGINE_IDS)[number]
@@ -559,14 +564,14 @@ describe('the modes', () => {
   })
 
   it('Engine: the matrix still picks patterns and the faders still move the strips', () => {
-    const layout = new K2Layout()
+    const layout = new K2Layout('mixer')
     nextMode(layout)
     expect(layout.handle(press({ kind: 'pad', index: 1 }), view())).toMatchObject([{ type: 'seq' }])
     expect(layout.handle(move(fader(0), 127), view())).toEqual([])
   })
 
   it('Perform: the matrix plays scale notes on the lower rows and chord pads on the upper, as the K2’s own, and a release ends what the press began', () => {
-    const layout = new K2Layout()
+    const layout = new K2Layout('mixer')
     nextMode(layout)
     nextMode(layout)
     // Bottom left is pad 12: the root in the typing octave (C major while chromatic).
@@ -589,7 +594,7 @@ describe('the modes', () => {
   })
 
   it('Perform: the Drum’s kit and the Sampler’s slices are the pads; the fourth pot is their velocity', () => {
-    const layout = new K2Layout()
+    const layout = new K2Layout('mixer')
     nextMode(layout)
     nextMode(layout)
     const drum = view({ activeEngine: 'drum', params: { map: 0 } })
@@ -606,7 +611,7 @@ describe('the modes', () => {
   })
 
   it('Perform: leaving the mode, or the K2 going, ends every held pad', () => {
-    const layout = new K2Layout()
+    const layout = new K2Layout('mixer')
     nextMode(layout)
     nextMode(layout)
     layout.handle(press({ kind: 'pad', index: 12 }), view())
@@ -619,7 +624,7 @@ describe('the modes', () => {
   })
 
   it('Perform: Shift + matrix still mutes tracks and plays nothing', () => {
-    const layout = new K2Layout()
+    const layout = new K2Layout('mixer')
     nextMode(layout)
     nextMode(layout)
     layout.handle(press({ kind: 'shift' }), view())
@@ -629,7 +634,7 @@ describe('the modes', () => {
   })
 
   it('Perform: two fast clicks of a pick encoder are two steps, a chord of the user’s own is left alone, and the fourth button of row 2 is scale lock', () => {
-    const layout = new K2Layout()
+    const layout = new K2Layout('mixer')
     nextMode(layout)
     nextMode(layout)
     const now = view()
@@ -664,7 +669,7 @@ describe('the modes', () => {
   })
 
   it('Perform: the encoders, pots and buttons run the performance layer', () => {
-    const layout = new K2Layout()
+    const layout = new K2Layout('mixer')
     nextMode(layout)
     nextMode(layout)
     const now = view()

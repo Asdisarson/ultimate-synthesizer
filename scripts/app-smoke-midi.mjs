@@ -888,16 +888,17 @@ async function driveXoneK2(app, client, { fake, play, lastMidi, voiceFrames }) {
   await client.request('engine', { op: 'select', engine: 'subtractive' })
   await fake(`plugOut('${K2_OUT}', 'XONE:K2')`)
   await fake(`plug('${K2}', 'XONE:K2')`)
-  // Page one on the first encoder, the active engine on the first column's top button.
+  // A K2 starts in Engine mode: param page one on the first encoder, the active engine on the
+  // first column's top button, Shift amber.
   const pageLit = await lit([ON, 52 + GREEN, 127])
   const activeLit = await lit([ON, 48 + GREEN, 127])
   const first = await sent()
   const tooltip = await waitFor(
     app,
-    `/Xone:K2 page 1 of 3/.test(${PICKER}?.title ?? '') && ${PICKER}.title`,
+    `/Xone:K2 Engine mode, params page 1 of/.test(${PICKER}?.title ?? '') && ${PICKER}.title`,
   )
   check(
-    'auto-boot: a plugged Xone:K2 is taken as the controller: every LED is put out, then the page and the active engine are lit green on channel 15, nothing scheduled; the MIDI indicator’s tooltip names the page',
+    'auto-boot: a plugged Xone:K2 is taken as the controller: every LED is put out, then the param page and the active engine are lit green on channel 15, nothing scheduled; the MIDI indicator’s tooltip names Engine mode, the one it starts in',
     pageLit &&
       activeLit &&
       first.slice(0, 102).every((m) => m.data[0] === OFF) &&
@@ -938,7 +939,8 @@ async function driveXoneK2(app, client, { fake, play, lastMidi, voiceFrames }) {
     JSON.stringify({ muted, muteLit, waited, caught }),
   )
 
-  // The modes: Shift + Layer steps Mixer → Engine → Perform → Mixer, shown on Shift's LED.
+  // The modes: a K2 starts in Engine; Shift + Layer steps Engine → Perform → Mixer, shown on
+  // Shift's LED.
   const nextMode = async () => {
     await play(K2, ON, 15, 127)
     await play(K2, ON, 12, 127)
@@ -955,7 +957,6 @@ async function driveXoneK2(app, client, { fake, play, lastMidi, voiceFrames }) {
     return frame ? voicesOf(frame, (source) => source === 'k2') : []
   }
   const transportBefore = await playing()
-  await nextMode()
   const engineLit = await lit([ON, 15 + 4, 127])
   const engineTip = await waitFor(
     app,
@@ -977,7 +978,7 @@ async function driveXoneK2(app, client, { fake, play, lastMidi, voiceFrames }) {
     potMoved = await until(async () => (await rack()).params.fm[fifth.id] === fifth.max)
   }
   check(
-    'auto-boot: Shift + Layer puts the K2 in Engine mode (Shift amber, the tooltip names it, the transport untouched): the panel marks the params the K2 holds (sixteen at most) and the first pot moves the fifth of them to its top by pickup',
+    'auto-boot: a K2 starts in Engine mode (Shift amber, the tooltip names it, the transport untouched): the panel marks the params the K2 holds (sixteen at most) and the first pot moves the fifth of them to its top by pickup',
     engineLit &&
       engineTip &&
       transportBefore === false &&
@@ -1013,7 +1014,7 @@ async function driveXoneK2(app, client, { fake, play, lastMidi, voiceFrames }) {
   await play(K2, OFF, 25, 0)
   const mixerLit = await lit([ON, 15 + 8, 127])
   check(
-    'auto-boot: in Perform mode (Shift red) a matrix pad plays FM as the K2’s own source, never a MIDI one, and its release ends it; a pad held across Shift + Layer is ended by the mode change; the K2 is back in Mixer mode (Shift green)',
+    'auto-boot: in Perform mode (Shift red) a matrix pad plays FM as the K2’s own source, never a MIDI one, and its release ends it; a pad held across Shift + Layer is ended by the mode change; the next Shift + Layer puts the K2 in Mixer mode (Shift green)',
     performLit && padHeld && noMidiVoice && padEnded && endedByMode && mixerLit,
     JSON.stringify({ performLit, padHeld, noMidiVoice, padEnded, endedByMode, mixerLit }),
   )

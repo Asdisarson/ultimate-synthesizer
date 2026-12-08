@@ -17,6 +17,7 @@
  */
 import {
   K2_PAGES,
+  K2_START_MODE,
   type K2Action,
   K2Layout,
   type K2Mode,
@@ -64,7 +65,7 @@ export const K2_IDLE: K2Status = {
   active: false,
   page: 0,
   strips: pageStrips(0),
-  mode: 'mixer',
+  mode: K2_START_MODE,
   params: [],
   paramPage: 0,
   paramPages: 1,

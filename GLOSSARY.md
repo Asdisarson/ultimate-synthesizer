@@ -447,7 +447,7 @@ The fixed job each control of an Allen & Heath Xone:K2 has in the window: macros
 _Avoid_: K2 mapping, K2 template, controller script
 
 **Mode** (of the Xone:K2 layout):
-What the K2's encoders, pots, buttons and matrix do now: **Mixer** (the strips, the macros, the patterns), **Engine** (sixteen of the active engine's params a param page, marked in the panel) or **Perform** (the matrix plays as the source `k2`; the rest runs the performance layer). Stepped with Shift + Layer, shown on Shift's LED, the layout's own and never stored.
+What the K2's encoders, pots, buttons and matrix do now: **Mixer** (the strips, the macros, the patterns), **Engine** (sixteen of the active engine's params a param page, marked in the panel) or **Perform** (the matrix plays as the source `k2`; the rest runs the performance layer). A K2 starts in Engine. Stepped with Shift + Layer, shown on Shift's LED, the layout's own and never stored.
 _Avoid_: layer (the K2's own latching layers stay off), bank
 
 **Page** (of the Xone:K2 layout):
