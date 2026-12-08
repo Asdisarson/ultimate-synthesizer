@@ -19,6 +19,7 @@ import {
   type StripState,
 } from '@usyn/sc-core/engines'
 import { useEffect, useRef, useState } from 'react'
+import type { K2Strip } from '../../input/k2-layout.js'
 import { stripTarget } from '../../lib/midi-learn-view.js'
 import {
   delayParam,
@@ -33,8 +34,9 @@ import {
 } from '../../lib/mixer-params.js'
 import { assignmentOn } from '../../lib/mixer-view.js'
 import { isSurface } from '../../lib/surface-mode.js'
-import { mixActions, useInstrument } from '../../state/app-stores.js'
+import { k2Store, mixActions, useInstrument } from '../../state/app-stores.js'
 import { selectApp, selectMix, selectModulation } from '../../state/instrument.js'
+import { useStore } from '../../state/store.js'
 import { usyn } from '../../usyn-client.js'
 import { EngineGlyph } from '../icons.js'
 import { InsertEditor } from './InsertEditor.js'
@@ -93,6 +95,14 @@ export function MixTable() {
   )
 }
 
+/** The Xone:K2 column (1-4) that holds `strip` on the K2's page, while a K2 is taken. */
+function useK2Column(strip: K2Strip): number | undefined {
+  return useStore(k2Store, (k2) => {
+    const column = k2.active ? k2.strips.indexOf(strip) : -1
+    return column < 0 ? undefined : column + 1
+  })
+}
+
 function StripRow({
   engine,
   label,
@@ -113,6 +123,7 @@ function StripRow({
   onMoved: (slot: number) => void
 }) {
   const mod = useInstrument(selectModulation)
+  const k2Column = useK2Column(engine)
   const knob = (control: 'sendReverb' | 'sendDelay' | 'sendDrive' | 'pan') => (
     <MixerKnob
       param={stripParam(control)}
@@ -127,6 +138,7 @@ function StripRow({
       <div
         className="mixer-row mixer-strip"
         data-engine={engine}
+        data-k2={k2Column}
         data-muted={strip.mute || undefined}
         data-solo={strip.solo || undefined}
       >
@@ -420,8 +432,9 @@ function MonoCheck() {
 
 function MasterRow({ mix }: { mix: MixState }) {
   const { master } = mix
+  const k2Column = useK2Column('master')
   return (
-    <div className="mixer-row mixer-master">
+    <div className="mixer-row mixer-master" data-k2={k2Column}>
       <span className="mixer-name">
         Master
         <LimiterLight />

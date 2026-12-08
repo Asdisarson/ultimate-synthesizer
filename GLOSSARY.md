@@ -442,6 +442,18 @@ _Avoid_: Route, mapping, modulation slot
 A link from one controller on one MIDI channel to one knob, kept with the hardware setup rather than with any preset.
 _Avoid_: Assignment, MIDI map, CC binding
 
+**Xone:K2 layout**:
+The fixed job each control of an Allen & Heath Xone:K2 has in the window: macros, a page of channel strips, the patterns, the transport. On while its switch in Settings is on and a K2 is connected; its switches are then never notes.
+_Avoid_: K2 mapping, K2 template, controller script
+
+**Page** (of the Xone:K2 layout):
+The four channel strips the K2's four columns hold at one time: engines 1–4, 5–8, or 9–11 with the master.
+_Avoid_: Bank (that is the sequencer's sixteen patterns), layer (that is the K2's own latching layers, which must be off)
+
+**Pickup**:
+How a controller with a fixed position takes over a knob without making it jump: it moves the knob only once it has reached or crossed the knob's value. A learned controller and the K2's pots and faders do this.
+_Avoid_: Soft takeover, catch
+
 **Effects block**:
 The part of a preset that carries the engine's processing: its channel strip's inserts, its send amounts and the assignments onto the engine. Loading a preset restores it; changing it makes the preset dirty.
 _Avoid_: FX preset, effects preset, chain

@@ -817,3 +817,55 @@ describe('attachWebMidi — other controllers (MIDI learn, #93)', () => {
     expect(sent.some((cmd) => cmd.op === 'cc')).toBe(false)
   })
 })
+
+describe('attachWebMidi — an input with a layout of its own (the Xone:K2)', () => {
+  it('never plays an ignored input, chosen or not, and plays the others', () => {
+    const { access, midi, sent } = setup({ ignoreInput: (port) => port.name === 'XONE:K2' })
+    const k2 = access.plug(new FakeInput('in-k2', 'XONE:K2'))
+    const keys = access.plug(new FakeInput('in-keys', 'Keys'))
+    midi.select(null)
+    k2.play(...on(36, 127, 14))
+    k2.play(0xbe, 1, 127)
+    expect(sent).toEqual([])
+    expect(k2.listeners.size).toBe(0)
+    keys.play(...on(60))
+    expect(sent).toHaveLength(1)
+    // Chosen by id, it still plays nothing.
+    midi.select('in-k2')
+    k2.play(...on(36, 127, 14))
+    expect(sent.filter((cmd) => cmd.op === 'noteOn')).toHaveLength(1)
+  })
+
+  it('still lists it as an input', () => {
+    const { access, devices } = setup({ ignoreInput: () => true })
+    access.plug(new FakeInput('in-k2', 'XONE:K2'))
+    expect(devices.at(-1)).toEqual([{ id: 'in-k2', name: 'XONE:K2' }])
+  })
+
+  it('stops an input the moment it becomes ignored, releasing its notes, and plays it again after', () => {
+    let ignored = false
+    const changed = new Set<() => void>()
+    const { access, midi, sent, since } = setup({
+      ignoreInput: () => ignored,
+      ignoreChanged: (listener) => {
+        changed.add(listener)
+        return () => changed.delete(listener)
+      },
+    })
+    const k2 = access.plug(new FakeInput('in-k2', 'XONE:K2'))
+    midi.select(null)
+    k2.play(...on(36))
+    const before = sent.length
+    ignored = true
+    for (const listener of [...changed]) listener()
+    expect(since(before)).toEqual([{ op: 'releaseSource', source: 'midi:1' }])
+    k2.play(...on(37))
+    expect(since(before)).toHaveLength(1)
+    ignored = false
+    for (const listener of [...changed]) listener()
+    k2.play(...on(38))
+    expect(since(before).at(-1)).toMatchObject({ op: 'noteOn', note: 38 })
+    midi.detach()
+    expect(changed.size).toBe(0)
+  })
+})

@@ -26,6 +26,7 @@ const SETTINGS: AppSettings = {
   typingLayout: 'piano',
   audioOutput: null,
   midiClockOut: null,
+  xoneK2: { on: true, channel: 15 },
   rollLocks: { fm: ['source'] },
   ui: DEFAULT_UI_PREFS,
 }

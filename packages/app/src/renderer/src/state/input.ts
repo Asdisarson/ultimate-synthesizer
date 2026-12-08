@@ -15,6 +15,7 @@ import {
   type TypingLayout,
 } from '../../../shared/ipc-contract.js'
 import { DEFAULT_UI_PREFS, type UiPrefs } from '../../../shared/ui-prefs.js'
+import type { XoneK2Settings } from '../../../shared/xone-k2.js'
 import type { Store } from './store.js'
 
 export interface InputState {
@@ -52,6 +53,10 @@ export const selectMidiInput = (state: InputState): string | null | undefined =>
 export const selectMidiClockOut = (state: InputState): string | null | undefined =>
   state.settings === null ? undefined : state.settings.midiClockOut
 
+/** The Xone:K2 layout's setting: undefined until main's settings load (no K2 is taken before). */
+export const selectXoneK2 = (state: InputState): XoneK2Settings | undefined =>
+  state.settings?.xoneK2
+
 /** The pinned audio output (#65): a name, null for System default, undefined until the settings load. */
 export const selectAudioOutput = (state: InputState): string | null | undefined =>
   state.settings === null ? undefined : state.settings.audioOutput
@@ -85,6 +90,8 @@ export interface InputActions {
   setMidiInput(input: string | null): void
   /** Send MIDI clock to one output (its id) or none (null, the default): shown at once, then saved. Ignored until the settings load. */
   setMidiClockOut(output: string | null): void
+  /** Change the Xone:K2 layout's setting (on or off, its channel): shown at once, then saved. Ignored until the settings load. */
+  setXoneK2(patch: Partial<XoneK2Settings>): void
   /** Boot SC on launch or not — shown as main holds it once it answers. */
   setAutoBoot(on: boolean): Promise<void>
   /**
@@ -121,6 +128,7 @@ export function createInputActions(store: Store<InputState>, main: SettingsSourc
             typingLayout: shown.typingLayout,
             midiInput: shown.midiInput,
             midiClockOut: shown.midiClockOut,
+            xoneK2: shown.xoneK2,
             // The window's own block too: a star set while this was out must not be lost.
             ui: shown.ui,
           }
@@ -174,6 +182,16 @@ export function createInputActions(store: Store<InputState>, main: SettingsSourc
       main.setSettings({ midiClockOut }).catch((err: unknown) => {
         const reason = err instanceof Error ? err.message : String(err)
         console.error(`[usyn] could not save the MIDI clock output: ${reason}`)
+      })
+    },
+    setXoneK2(patch) {
+      const { settings } = store.getState()
+      if (!settings) return
+      const xoneK2 = { ...settings.xoneK2, ...patch }
+      show({ ...settings, xoneK2 })
+      main.setSettings({ xoneK2 }).catch((err: unknown) => {
+        const reason = err instanceof Error ? err.message : String(err)
+        console.error(`[usyn] could not save the Xone:K2 setting: ${reason}`)
       })
     },
     async setAutoBoot(autoBoot) {

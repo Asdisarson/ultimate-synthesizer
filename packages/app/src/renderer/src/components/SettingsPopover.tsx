@@ -7,11 +7,13 @@ import {
   type UiDensity,
   type UiEngineView,
 } from '../../../shared/ui-prefs.js'
+import { K2_PAGES } from '../input/k2-layout.js'
 import { outputOptions, pickedOutput, selectedOutputValue } from '../lib/audio-output.js'
 import { clockOutOptions, clockOutValue, pickedClockOut } from '../lib/midi-clock-out-view.js'
 import { softDepthOptions } from '../lib/velocity-curve-view.js'
 import {
   inputActions,
+  k2Store,
   midiStore,
   surface,
   useInput,
@@ -19,7 +21,7 @@ import {
   useSurface,
   velocityCurveActions,
 } from '../state/app-stores.js'
-import { selectMidiClockOut, selectTypingLayout, selectUi } from '../state/input.js'
+import { selectMidiClockOut, selectTypingLayout, selectUi, selectXoneK2 } from '../state/input.js'
 import { useStore } from '../state/store.js'
 import { NO_IPADS, rememberedRows, selectRemembered } from '../state/surface-status.js'
 import type { AppSettings, AudioOutputList } from '../usyn-client.js'
@@ -136,6 +138,7 @@ export function SettingsPopover({
       <TourSetting />
       <SoftDepthSetting />
       <MidiClockOutSetting />
+      <XoneK2Setting />
       <div className="setting-row setting-row-stacked">
         <div className="setting-text">
           <span className="setting-name">iPads</span>
@@ -390,6 +393,35 @@ function SoftDepthSetting() {
         </select>
         <ChevronIcon />
       </div>
+    </div>
+  )
+}
+
+/**
+ * The Xone:K2 layout: on (the default), a connected K2 is the window's controller and its
+ * switches are never notes; off, it is a plain MIDI input again, for MIDI learn. The
+ * hardware setup's, saved in the app settings.
+ */
+function XoneK2Setting() {
+  const setting = useInput(selectXoneK2)
+  const k2 = useStore(k2Store, (state) => state)
+  const hint = !setting?.on
+    ? 'Off: a K2 plays as any MIDI input, and its pots and faders can be MIDI-learned.'
+    : k2.active
+      ? `Connected on channel ${setting.channel}, page ${k2.page + 1} of ${K2_PAGES}.`
+      : 'A connected Xone:K2 drives the mixer, the macros and the sequencer, and its buttons light.'
+  return (
+    <div className="setting-row">
+      <div className="setting-text">
+        <span className="setting-name">Xone:K2 layout</span>
+        <span className="setting-hint xone-k2-hint">{hint}</span>
+      </div>
+      <Switch
+        checked={setting?.on ?? true}
+        label="Xone:K2 layout"
+        disabled={setting === undefined}
+        onChange={(on) => inputActions.setXoneK2({ on })}
+      />
     </div>
   )
 }

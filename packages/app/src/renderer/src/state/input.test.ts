@@ -10,6 +10,7 @@ import {
   selectTypingLayout,
   selectTypingOctave,
   selectTypingVelocity,
+  selectXoneK2,
 } from './input.js'
 import { createStore } from './store.js'
 
@@ -22,6 +23,7 @@ const SAVED: AppSettings = {
   typingLayout: 'piano',
   audioOutput: null,
   midiClockOut: null,
+  xoneK2: { on: true, channel: 15 },
   rollLocks: {},
   ui: DEFAULT_UI_PREFS,
 }
@@ -174,6 +176,22 @@ describe('input store', () => {
     expect(main.setSettings.mock.calls).toEqual([
       [{ midiClockOut: 'out-1' }],
       [{ midiClockOut: null }],
+    ])
+  })
+
+  it('changes the Xone:K2 setting a part at a time: shown at once, saved whole, nothing before the load', async () => {
+    const { main, store, actions } = setup()
+    expect(selectXoneK2(store.getState())).toBeUndefined()
+    actions.setXoneK2({ on: false })
+    expect(main.setSettings).not.toHaveBeenCalled()
+    await actions.load()
+    expect(selectXoneK2(store.getState())).toEqual({ on: true, channel: 15 })
+    actions.setXoneK2({ channel: 3 })
+    expect(selectXoneK2(store.getState())).toEqual({ on: true, channel: 3 })
+    actions.setXoneK2({ on: false })
+    expect(main.setSettings.mock.calls).toEqual([
+      [{ xoneK2: { on: true, channel: 3 } }],
+      [{ xoneK2: { on: false, channel: 3 } }],
     ])
   })
 

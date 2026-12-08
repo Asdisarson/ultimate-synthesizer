@@ -1,4 +1,9 @@
-import type { EngineCommandInput } from '@usyn/sc-core/engines'
+import {
+  defaultMixState,
+  ENGINE_IDS,
+  type EngineCommandInput,
+  emptySeqSnapshot,
+} from '@usyn/sc-core/engines'
 import { describe, expect, it, vi } from 'vitest'
 import { connectWebMidi, type MidiStatus, type WebMidiLifecycle } from './use-web-midi.js'
 import type { MidiAccessLike, MidiPortLike } from './web-midi.js'
@@ -281,6 +286,104 @@ describe('connectWebMidi: MIDI clock out on pagehide (#134)', () => {
     expect(sentBytes[0]).toBe(0xfa)
     target.dispatchEvent(new Event('pagehide'))
     expect(sentBytes.at(-1)).toBe(0xfc)
+    detach()
+  })
+})
+
+describe('connectWebMidi: the Xone:K2', () => {
+  it('gives a Xone:K2 to its layout: its switches drive the instrument and never play, its LEDs light', async () => {
+    const listeners = new Set<MessageListener>()
+    const k2In: MidiPortLike = {
+      id: 'k2-in',
+      name: 'XONE:K2',
+      type: 'input',
+      state: 'connected',
+      addEventListener: (_type, listener) => listeners.add(listener),
+      removeEventListener: (_type, listener) => listeners.delete(listener),
+    }
+    const lit: number[][] = []
+    const access: MidiAccessLike = {
+      inputs: { values: () => [k2In].values() },
+      outputs: {
+        values: () =>
+          [
+            {
+              id: 'k2-out',
+              name: 'XONE:K2',
+              type: 'output',
+              state: 'connected',
+              send: (data: readonly number[]) => lit.push([...data]),
+            },
+          ].values(),
+      },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }
+    const target = new EventTarget()
+    const sent: EngineCommandInput[] = []
+    const acts: unknown[] = []
+    let setting: { on: boolean; channel: number } | undefined
+    const settingListeners = new Set<() => void>()
+    const detach = connectWebMidi({
+      request: async () => access,
+      target,
+      isHidden: () => false,
+      selection: { get: () => null, subscribe: () => () => {} },
+      send: (cmd) => sent.push(cmd),
+      k2: {
+        setting: {
+          get: () => setting,
+          subscribe: (listener) => {
+            settingListeners.add(listener)
+            return () => settingListeners.delete(listener)
+          },
+        },
+        onChannel: () => {},
+        view: {
+          get: () => ({
+            strips: defaultMixState().strips,
+            macros: [0, 0, 0, 0, 0, 0, 0, 0],
+            activeEngine: ENGINE_IDS[0],
+            masterVolumeDb: 0,
+            seq: emptySeqSnapshot(),
+            clock: null,
+          }),
+          subscribe: () => () => {},
+        },
+        act: (action) => acts.push(action),
+      },
+    })
+    await settle()
+    const play = (...bytes: number[]) => {
+      for (const listener of [...listeners]) listener({ data: bytes })
+    }
+    // Before the settings load nobody listens to the K2: it never sounds.
+    expect(listeners.size).toBe(0)
+    setting = { on: true, channel: 15 }
+    for (const listener of [...settingListeners]) listener()
+    // Only the layout listens to the K2: the note path left it alone.
+    expect(listeners.size).toBe(1)
+    expect(lit.some((bytes) => bytes[0] === 0x9e)).toBe(true)
+    play(0x9e, 49, 127)
+    play(0x8e, 49, 0)
+    expect(sent).toEqual([])
+    expect(acts).toEqual([{ type: 'select', engine: ENGINE_IDS[1] }])
+
+    // Switched off, it is a MIDI input like any other again.
+    setting = { on: false, channel: 15 }
+    for (const listener of [...settingListeners]) listener()
+    play(0x9e, 49, 127)
+    expect(sent).toEqual([{ op: 'noteOn', note: 49, velocity: 127, source: 'midi:1' }])
+    expect(acts).toHaveLength(1)
+
+    // Back on: its held note is released, and the page going away leaves no LED lit.
+    setting = { on: true, channel: 15 }
+    for (const listener of [...settingListeners]) listener()
+    expect(sent.at(-1)).toEqual({ op: 'releaseSource', source: 'midi:1' })
+    lit.length = 0
+    target.dispatchEvent(new Event('pagehide'))
+    expect(lit).toHaveLength(102)
+    expect(lit.every((bytes) => bytes[0] === 0x8e)).toBe(true)
     detach()
   })
 })
