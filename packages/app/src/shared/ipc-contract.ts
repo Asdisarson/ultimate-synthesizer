@@ -41,6 +41,7 @@ import type {
   SeqState,
 } from '@usyn/sc-core/protocol'
 import type { UiPrefs } from './ui-prefs.js'
+import type { XoneK2Settings } from './xone-k2.js'
 
 /**
  * The typed contract between main, preload, and renderer — one module imported
@@ -101,6 +102,11 @@ export interface AppSettings {
    * nothing sent. The hardware setup's, never a preset's, set only from the Mac window.
    */
   readonly midiClockOut: string | null
+  /**
+   * The Xone:K2 layout (`shared/xone-k2.ts`): whether a connected K2 is the window's
+   * controller, and the channel it sends on. The hardware setup's. A patch replaces the block.
+   */
+  readonly xoneK2: XoneK2Settings
   /** Musical typing: the octave the A key plays C in (C4 = MIDI 60). */
   readonly qwertyOctave: number
   /** Musical typing: the velocity every typed note plays at, a rung of `TYPING_VELOCITIES` (#163). */

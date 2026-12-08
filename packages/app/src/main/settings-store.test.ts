@@ -32,6 +32,7 @@ describe('SettingsStore', () => {
       typingLayout: 'piano',
       audioOutput: null,
       midiClockOut: null,
+      xoneK2: { on: true, channel: 15 },
       rollLocks: {},
       ui: DEFAULT_UI_PREFS,
     })
@@ -55,6 +56,7 @@ describe('SettingsStore', () => {
       typingLayout: 'piano',
       audioOutput: null,
       midiClockOut: null,
+      xoneK2: { on: true, channel: 15 },
       rollLocks: {},
       ui: DEFAULT_UI_PREFS,
     })
@@ -98,6 +100,7 @@ describe('SettingsStore', () => {
       typingLayout: 'piano',
       audioOutput: null,
       midiClockOut: null,
+      xoneK2: { on: true, channel: 15 },
       rollLocks: {},
       ui: DEFAULT_UI_PREFS,
     })
@@ -137,6 +140,7 @@ describe('SettingsStore', () => {
       typingLayout: 'piano',
       audioOutput: null,
       midiClockOut: null,
+      xoneK2: { on: true, channel: 15 },
       rollLocks: {},
       ui: DEFAULT_UI_PREFS,
     })
@@ -150,6 +154,27 @@ describe('SettingsStore', () => {
     store.update({ midiInput: 'IAC Bus 1' })
 
     expect(store.update({ midiInput: null }).midiInput).toBeNull()
+  })
+
+  it('keeps the Xone:K2 layout’s setting: on, channel 15 by default, replaced whole, read tolerantly', async () => {
+    const store = await SettingsStore.open(path)
+    expect(store.get().xoneK2).toEqual({ on: true, channel: 15 })
+    store.update({ xoneK2: { on: false, channel: 3 } })
+    await store.flush()
+    expect((await SettingsStore.open(path)).get().xoneK2).toEqual({ on: false, channel: 3 })
+    for (const bad of [
+      { on: true },
+      { on: true, channel: 0 },
+      { on: 1, channel: 3 },
+      { on: true, channel: 3, port: 'x' },
+    ]) {
+      expect(() => store.update({ xoneK2: bad as never })).toThrow()
+    }
+    // A hand-edited file is never set aside for it: what can't be read takes its default.
+    await store.flush()
+    const raw = JSON.parse(await readFile(path, 'utf8'))
+    await writeFile(path, JSON.stringify({ ...raw, xoneK2: { on: false, channel: 99 } }))
+    expect((await SettingsStore.open(path)).get().xoneK2).toEqual({ on: false, channel: 15 })
   })
 
   it('keeps the MIDI clock output (#134) apart from the input: off by default, an id, back to off with null', async () => {
@@ -202,6 +227,7 @@ describe('SettingsStore', () => {
       typingLayout: 'piano',
       audioOutput: null,
       midiClockOut: null,
+      xoneK2: { on: true, channel: 15 },
       rollLocks: {},
       ui: DEFAULT_UI_PREFS,
     })
@@ -287,6 +313,7 @@ describe('autoBootEnabled', () => {
     typingLayout: 'piano',
     audioOutput: null,
     midiClockOut: null,
+    xoneK2: { on: true, channel: 15 },
     rollLocks: {},
     ui: DEFAULT_UI_PREFS,
   } as const

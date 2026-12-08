@@ -674,6 +674,11 @@
   position: relative;
 }
 
+/* The strips the Xone:K2's four columns hold now: a line at the row's edge, no size of its own. */
+.mixer-row[data-k2] {
+  box-shadow: inset 2px 0 0 var(--accent-line);
+}
+
 .loudest-mark {
   position: absolute;
   left: 3px;

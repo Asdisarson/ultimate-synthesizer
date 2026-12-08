@@ -34,6 +34,13 @@
  *     Sostenuto (CC66, #169): only the note held as it goes down rings
  *     past its key-up (outlined); the soft pedal (CC67) plays a note and
  *     lets it go as usual; neither ever binds a knob waiting to learn.
+ *     The Xone:K2 layout: a fake K2 (an input and an output named XONE:K2)
+ *     is taken as the controller: its LEDs are lit at once, unscheduled; a
+ *     switch never starts a voice; the second column's top button makes FM
+ *     active and its mute button mutes FM's strip, each with its LED; the
+ *     fader takes the level once it crosses it; the indicator's tooltip names
+ *     the page. Switched off in Settings, the LEDs go out and the K2 plays
+ *     notes again; then back on, FM unmuted and at 0 dB, the K2 unplugged.
  *     Leaves one fake input plugged
  *     (`smoke-keys`), every note released and the pedal up.
  *
@@ -71,7 +78,8 @@ function installFakeMidi() {
   const access = new EventTarget()
   const ports = new Map()
   access.inputs = ports
-  access.outputs = new Map()
+  const outputs = new Map()
+  access.outputs = outputs
   access.sysexEnabled = false
   const requests = []
   const changed = (port) => {
@@ -99,6 +107,23 @@ function installFakeMidi() {
       if (!port) return
       port.state = 'disconnected'
       changed(port)
+    },
+    /** An output that keeps what is sent to it (`sentTo(id)`): a controller's LEDs. */
+    plugOut(id, name) {
+      const port = { id, name, type: 'output', state: 'connected', sent: [] }
+      port.send = (data, timestamp) =>
+        port.sent.push({ data: [...data], timed: timestamp !== undefined })
+      outputs.set(id, port)
+      changed(port)
+    },
+    unplugOut(id) {
+      const port = outputs.get(id)
+      if (!port) return
+      port.state = 'disconnected'
+      changed(port)
+    },
+    sentTo(id) {
+      return outputs.get(id)?.sent ?? null
     },
     send(id, bytes) {
       const port = ports.get(id)
@@ -828,12 +853,129 @@ export async function driveMidiLive(app, client) {
     JSON.stringify({ mappedItems, unlearned, unmoved, badgeGone, cancelled }),
   )
 
+  for (const result of await driveXoneK2(app, client, { fake, play, lastMidi, voiceFrames })) {
+    checks.push(result)
+  }
+
   const errors = await app.errors()
   check(
     'auto-boot: no renderer errors after the MIDI clauses',
     errors?.length === 0,
     JSON.stringify(errors),
   )
+  return checks
+}
+
+const K2 = 'smoke-k2'
+const K2_OUT = 'smoke-k2-out'
+const K2_SWITCH = `document.querySelector('.settings-popover [aria-label="Xone:K2 layout"]')`
+
+/** The Xone:K2 layout over a fake K2 on channel 15: an input and an output of its name. */
+async function driveXoneK2(app, client, { fake, play, lastMidi, voiceFrames }) {
+  const checks = []
+  const check = (label, ok, detail) => checks.push({ label, ok: Boolean(ok), detail })
+  const mix = async () => (await client.request('mix', { action: 'get' })).result
+  const active = async () =>
+    (await client.request('engine', { op: 'list' })).result?.state?.activeEngine
+  const sent = async () => (await fake(`sentTo('${K2_OUT}')`)) ?? []
+  const lit = async (bytes) =>
+    until(async () => (await sent()).some((m) => JSON.stringify(m.data) === JSON.stringify(bytes)))
+  const ON = 0x9e
+  const OFF = 0x8e
+  const CC = 0xbe
+  const GREEN = 72
+
+  await client.request('engine', { op: 'select', engine: 'subtractive' })
+  await fake(`plugOut('${K2_OUT}', 'XONE:K2')`)
+  await fake(`plug('${K2}', 'XONE:K2')`)
+  // Page one on the first encoder, the active engine on the first column's top button.
+  const pageLit = await lit([ON, 52 + GREEN, 127])
+  const activeLit = await lit([ON, 48 + GREEN, 127])
+  const first = await sent()
+  const tooltip = await waitFor(
+    app,
+    `/Xone:K2 page 1 of 3/.test(${PICKER}?.title ?? '') && ${PICKER}.title`,
+  )
+  check(
+    'auto-boot: a plugged Xone:K2 is taken as the controller: every LED is put out, then the page and the active engine are lit green on channel 15, nothing scheduled; the MIDI indicator’s tooltip names the page',
+    pageLit &&
+      activeLit &&
+      first.slice(0, 102).every((m) => m.data[0] === OFF) &&
+      first.every((m) => m.timed === false) &&
+      tooltip,
+    JSON.stringify({ pageLit, activeLit, count: first.length, tooltip }),
+  )
+
+  // A switch is never a note: the second column's top button makes FM active.
+  const framesBefore = voiceFrames().length
+  await play(K2, ON, 49, 127)
+  await play(K2, OFF, 49, 0)
+  const fmActive = await until(async () => (await active()) === 'fm')
+  const fmLit = await lit([ON, 49 + GREEN, 127])
+  await sleep(NO_VOICE_SETTLE_MS)
+  const noVoice = !voiceFrames()
+    .slice(framesBefore)
+    .some((frame) => voicesOf(frame, isMidi).length > 0)
+  check(
+    'auto-boot: a K2 switch starts no voice; the second column’s top button makes FM the active engine and lights green',
+    fmActive && fmLit && noVoice,
+    JSON.stringify({ fmActive, fmLit, noVoice, last: lastMidi() }),
+  )
+
+  // Mute, and its red LED; the fader takes the level once it crosses it.
+  await play(K2, ON, 41, 127)
+  await play(K2, OFF, 41, 0)
+  const muted = await until(async () => (await mix())?.strips?.fm?.mute === true)
+  const muteLit = await lit([ON, 41, 127])
+  await play(K2, CC, 17, 0)
+  await sleep(100)
+  const waited = (await mix())?.strips?.fm?.levelDb
+  await play(K2, CC, 17, 127)
+  const caught = await until(async () => (await mix())?.strips?.fm?.levelDb === 6)
+  check(
+    'auto-boot: the K2’s mute button mutes its column’s strip and lights red; its fader leaves the level alone until it crosses it, then moves it (pickup)',
+    muted && muteLit && waited === 0 && caught,
+    JSON.stringify({ muted, muteLit, waited, caught }),
+  )
+
+  // Off in Settings: the LEDs go out, and the K2 is a MIDI input like any other.
+  await openSettings(app)
+  const switchShown = await waitFor(app, `${K2_SWITCH}?.dataset.on === 'true'`)
+  const before = (await sent()).length
+  // Settings scrolls (#224), and the switch is below its fold at 1280×800.
+  await app.eval(`${K2_SWITCH}?.scrollIntoView({ block: 'nearest' })`)
+  await click(app, K2_SWITCH)
+  const dark = await until(async () => {
+    const after = (await sent()).slice(before)
+    return after.length === 102 && after.every((m) => m.data[0] === OFF)
+  })
+  await play(K2, ON, 49, 127)
+  const plays = await until(() => lastMidi()?.some((v) => v === 'fm:49:held'), TIMEOUT_MS)
+  await play(K2, OFF, 49, 0)
+  await until(() => !lastMidi()?.some((v) => v.endsWith(':held')), TIMEOUT_MS)
+  // The notes played since may have closed the popover's dismiss layer: open it again if so.
+  await openSettings(app)
+  await waitFor(app, `${K2_SWITCH}?.dataset.on === 'false'`)
+  await app.eval(`${K2_SWITCH}?.scrollIntoView({ block: 'nearest' })`)
+  await click(app, K2_SWITCH)
+  const relit = await until(async () =>
+    (await sent()).slice(before + 102).some((m) => m.data[0] === ON && m.data[1] === 41),
+  )
+  await app.key('Escape')
+  check(
+    'auto-boot: with the Xone:K2 layout switched off in Settings every LED goes out and the K2 plays notes; switched on again the LEDs come back',
+    switchShown && dark && plays && relit,
+    JSON.stringify({ switchShown, dark, plays, relit }),
+  )
+
+  // As it was: FM unmuted at 0 dB, Subtractive active, no K2.
+  await play(K2, ON, 41, 127)
+  await play(K2, OFF, 41, 0)
+  await until(async () => (await mix())?.strips?.fm?.mute === false)
+  await client.request('mix', { action: 'set', strips: { fm: { levelDb: 0 } } })
+  await client.request('engine', { op: 'select', engine: 'subtractive' })
+  await fake(`unplug('${K2}')`)
+  await fake(`unplugOut('${K2_OUT}')`)
   return checks
 }
 

@@ -11,6 +11,7 @@
  *   hold        Hold on or off, and the notes it keeps (#165; session state, not saved)
  *   midi        Web MIDI: its status and the connected inputs (the MIDI indicator)
  *   midiHeld    the notes MIDI holds down now (the strip lights them at once)
+ *   k2          the Xone:K2 layout: whether a K2 is taken, and the strips its columns hold
  *   mouseHeld   the note a mouse press on the strip's keys holds now (#167, lit the same way)
  *   layout      what the user's keyboard layout types on each typing key (strip labels)
  *   view        what the panel area shows: the engine panel, or the mixer and its tab (#96)
@@ -29,6 +30,8 @@ import {
   mappingFor,
 } from '@usyn/sc-core/engines'
 import type { TypingLayout } from '../../../shared/ipc-contract.js'
+import { K2_IDLE, type K2Status } from '../input/k2-controller.js'
+import type { K2Action } from '../input/k2-layout.js'
 import { type KeyboardLayout, readLayout } from '../input/keyboard-layout.js'
 import type { MidiStatus, WebMidiSinks } from '../input/use-web-midi.js'
 import type { MidiDevice } from '../input/web-midi.js'
@@ -44,6 +47,7 @@ import {
   selectTypingLayout,
   selectTypingOctave,
   selectTypingVelocity,
+  selectXoneK2,
 } from './input.js'
 import { type InstrumentState, withMix } from './instrument.js'
 import { createMirrorStores, storesTarget } from './mirror.js'
@@ -218,6 +222,36 @@ export const midiHeldStore = createStore<readonly number[]>([])
 export const mouseHeldStore = createStore<readonly number[]>([])
 export const showMouseHeld = (notes: readonly number[]): void => mouseHeldStore.set(notes)
 
+/** The Xone:K2 layout as the window shows it: the mixer marks the page's strips. */
+export const k2Store = createStore<K2Status>(K2_IDLE)
+
+/** What a K2 control asks for, sent the way the window's own controls send it. */
+function k2Act(action: K2Action): void {
+  switch (action.type) {
+    case 'edit':
+      mixEditor.set(action.edit, action.value)
+      return
+    case 'strip':
+      mixActions.mix({ strips: { [action.engine]: action.change } })
+      return
+    case 'select':
+      sent('active engine', usyn.engine({ op: 'select', engine: action.engine }))
+      return
+    case 'volume':
+      sent('volume', usyn.setVolume(action.db))
+      return
+    case 'seq':
+      sent('sequencer', seqEditor.request(action.params, 'the K2'))
+      return
+    case 'tempo':
+      sent('tempo', usyn.setClock({ bpm: action.bpm }))
+      return
+    case 'tap':
+      tapTempo()
+      return
+  }
+}
+
 const midiActivityListeners = new Set<() => void>()
 
 /**
@@ -296,6 +330,37 @@ export const midiSinks: WebMidiSinks = {
     for (const listener of [...midiActivityListeners]) listener()
   },
   onHeld: (notes) => midiHeldStore.set(notes),
+  k2: {
+    setting: {
+      get: () => selectXoneK2(inputStore.getState()),
+      subscribe: (listener) => inputStore.subscribe(listener),
+    },
+    onChannel: (channel) => inputActions.setXoneK2({ channel }),
+    view: {
+      get: () => {
+        const { rack, activeEngine, app, sequencer } = mirror.instrument.getState()
+        const clock = mirror.clock.getState()
+        return {
+          strips: rack?.strips ?? null,
+          macros: rack?.modulation.macros ?? null,
+          activeEngine,
+          masterVolumeDb: app.masterVolumeDb,
+          seq: sequencer,
+          clock: clock ? { bpm: clock.bpm, internal: clock.source === 'internal' } : null,
+        }
+      },
+      subscribe: (listener) => {
+        const offInstrument = mirror.instrument.subscribe(listener)
+        const offClock = mirror.clock.subscribe(listener)
+        return () => {
+          offInstrument()
+          offClock()
+        }
+      },
+    },
+    act: k2Act,
+    onStatus: (status) => k2Store.set(status),
+  },
 }
 
 /** Null until the Keyboard API answers, and if it never does: the strip shows US labels. */

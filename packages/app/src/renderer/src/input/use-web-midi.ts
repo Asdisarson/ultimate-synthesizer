@@ -9,9 +9,11 @@ import type { EngineCommandInput } from '@usyn/sc-core/engines'
 import { useEffect } from 'react'
 import type { FrameScheduler } from '../state/frame-coalescer.js'
 import { usyn } from '../usyn-client.js'
+import { attachXoneK2, type XoneK2Options } from './k2-controller.js'
 import { attachMidiClock, type MidiClockOptions } from './midi-clock.js'
 import { attachMidiClockOut, type MidiClockOutOptions } from './midi-clock-out.js'
 import { attachWebMidi, type MidiAccessLike, type MidiDevice } from './web-midi.js'
+import { isXoneK2 } from './xone-k2.js'
 
 /** pending: access asked for · ready: playing · unavailable: no Web MIDI, or it was refused. */
 export type MidiStatus = 'pending' | 'ready' | 'unavailable'
@@ -48,6 +50,11 @@ export interface WebMidiLifecycle {
     MidiClockOutOptions,
     'selection' | 'source' | 'grid' | 'handshake' | 'onOutputs'
   >
+  /**
+   * The Xone:K2 layout: its setting, main's state as it reads it, and where its
+   * requests go. While the setting is on, a K2's input plays no notes.
+   */
+  readonly k2?: Pick<XoneK2Options, 'setting' | 'onChannel' | 'view' | 'act' | 'onStatus'>
   /** Where musical typing finds the flush of MIDI's waiting wheel values (#163); returns the unregister. */
   readonly wheels?: WheelFlushRegistry
 }
@@ -73,7 +80,13 @@ export function connectWebMidi(opts: WebMidiLifecycle): () => void {
       onActivity: opts.onActivity,
       onHeld: opts.onHeld,
       ccWanted: opts.ccWanted,
+      // A K2 is a controller, never a keyboard: its notes are switches.
+      // Until the settings load, a K2 is nobody's: it must never sound before the layout takes it.
+      ignoreInput: (port) =>
+        opts.k2 !== undefined && opts.k2.setting.get()?.on !== false && isXoneK2(port.name),
+      ignoreChanged: opts.k2?.setting.subscribe,
     })
+    const k2 = opts.k2 ? attachXoneK2({ access, ...opts.k2, onActivity: opts.onActivity }) : null
     // Its own listeners on the inputs: the note path above never sees clock bytes.
     // Never follow the bus clock out sends to (#134): an output and its input share a name.
     const ignoreInput = (port: { readonly name?: string | null }): boolean => {
@@ -105,7 +118,11 @@ export function connectWebMidi(opts: WebMidiLifecycle): () => void {
     opts.target.addEventListener('blur', onBlur)
     opts.target.addEventListener('visibilitychange', onVisibility)
     // A closed or reloaded window must not leave a device running: Stop before the page goes.
-    const onPageHide = () => clockOut?.release()
+    const onPageHide = () => {
+      clockOut?.release()
+      // And no LED left lit on a controller nothing is driving.
+      k2?.release()
+    }
     opts.target.addEventListener('pagehide', onPageHide)
     follow()
     opts.onStatus?.('ready', null)
@@ -117,6 +134,7 @@ export function connectWebMidi(opts: WebMidiLifecycle): () => void {
       opts.target.removeEventListener('pagehide', onPageHide)
       clock?.detach()
       clockOut?.detach()
+      k2?.detach()
       midi.detach()
     }
   }
@@ -171,6 +189,8 @@ export interface WebMidiSinks {
   readonly onHeld: NonNullable<WebMidiLifecycle['onHeld']>
   readonly ccWanted: NonNullable<WebMidiLifecycle['ccWanted']>
   readonly wheels: WheelFlushRegistry
+  /** The Xone:K2 layout's setting, view and sinks. */
+  readonly k2: NonNullable<WebMidiLifecycle['k2']>
 }
 
 /** Web MIDI on the window for the app's lifetime; StrictMode's remount leaves one connection. */

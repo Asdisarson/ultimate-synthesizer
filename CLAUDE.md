@@ -87,6 +87,25 @@ Where things are:
   `new Worker(new URL(...))`, no blob URL): never a page timer (a hidden window's are throttled to
   1 s), and never `backgroundThrottling: false`. `pagehide` sends a Stop. Clock in skips the input
   named like the chosen output (`ignoreInput`).
+- The Xone:K2 layout (README, Playing, The Xone:K2; GLOSSARY): the window's own, beside Web
+  MIDI. `input/xone-k2.ts` is the device, pure (what each control sends, which note lights which
+  LED, from Allen & Heath's user guide; it reads raw bytes, never `parseMidi`: CC1 is an encoder
+  there), `input/k2-layout.ts` the layout, pure (`K2Layout`: an event and main's state in,
+  `K2Action`s out; the page, Shift and the pickup are its own), `input/k2-controller.ts` the
+  ports (the input and the output named like a K2; the LEDs sent as the difference from what is
+  lit). The setting is `settings.json` `xoneK2` (`shared/xone-k2.ts`: `on`, `channel`), the
+  hardware setup's. **It adds nothing to main, the WS, the MCP or the surface policy**: every
+  action goes out as a request the window already sends (`k2Act` in `state/app-stores.ts`: the
+  mix editor, `sc:mix`, `sc:seq` through `seqEditor.request`, `select`, `sc:setVolume`,
+  `sc:setClock`, tap), and the LEDs are drawn from the mirror. **While the setting is on, a K2's
+  input is never played** (`ignoreInput` in `use-web-midi.ts`: no notes, no `cc`, no learn), by
+  the setting and the port's name alone, never by whether the controller has attached. An LED
+  is a plain note on sent at once: never a timestamp, never SysEx, never through MIDI clock
+  out's module or planner. A value the K2 moves is compared with main's through the control's
+  own last writes (`echoes`): main's echo lags a fast turn, and without them a fader loses its
+  knob and an encoder loses clicks. A new K2 control gets a row in the README's table and a
+  clause in `k2-layout.test.ts`; the smoke's clause is `driveXoneK2` in
+  `scripts/app-smoke-midi.mjs` (a fake input and output named XONE:K2).
 - Musical typing and Web MIDI: `packages/app/src/renderer/src/input/` (README, Playing). The key
   map and the three typing layouts are `qwerty.ts`, the listeners (Tab's pedal, the bend, mod
   and velocity keys, the pads, Hold) `use-musical-typing.ts`, the strip's mouse keys

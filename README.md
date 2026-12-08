@@ -473,6 +473,56 @@ in `settings.json`. Inputs can be plugged in and out while the app runs.
   `requestMIDIAccess` call, `{ sysex: false }` included, reaches the permission handler as
   `midiSysex`, so MIDI could only be granted together with SysEx.
 
+### The Xone:K2
+
+An Allen & Heath Xone:K2 plugged in over USB is taken as the window's controller: no setup, no
+MIDI learn. Its switches are never notes, its endless encoders move values from where they are,
+and its buttons light to show the mix and the sequencer. Settings → **Xone:K2 layout** switches
+this off (it is on by default); with it off, a K2 is a MIDI input like any other and its pots and
+faders can be MIDI-learned.
+
+The four columns are four channel strips, a **page** of the engines in rail order: page 1 is
+engines 1–4, page 2 is 5–8, page 3 is 9–11 with the master on the fourth column. The mixer marks
+the four strips of the page with a line at the row's edge, and the MIDI indicator's tooltip names
+the page.
+
+| Control | Does | LED |
+| --- | --- | --- |
+| Top encoder | The strip's pan, a twentieth a click; its push centres it | Green on the encoder of the page's number (1, 2 or 3) |
+| Pots, rows 1 and 2 | The eight macro knobs (1–4, then 5–8), whatever the page | |
+| Pots, row 3 | The strip's reverb send | |
+| Button under row 1 | Makes the strip's engine the active one | Green on the active engine |
+| Button under row 2 | Solo | Amber when soloed |
+| Button under row 3 | Mute | Red when muted |
+| Fader | The strip's level, −90 to +6 dB; on the master column, the volume | |
+| Matrix (A–P) | The sixteen patterns: a press queues one while playing and chooses it while stopped; the queued one again cancels | Green playing, amber queued, red has steps |
+| Shift (bottom right) + matrix | The tracks' mutes, one pad an engine in rail order (steps only, as the Sequencer's) | Shift amber; a track green, red when muted |
+| Layer (bottom left) | Play / Stop | Green playing, amber during the count-in |
+| Left bottom encoder | The page; its push goes back to page 1 | |
+| Right bottom encoder | The tempo, one BPM a click (internal clock only); its push is tap tempo | |
+
+- **Pickup.** A pot or fader never jumps its knob. It takes over once it reaches or crosses the
+  knob's value, and again after anything else moved the knob or the page turned under it. So after
+  a page turn, move the fader through the strip's level to take it.
+- The master column's pot, encoder and buttons do nothing. Play needs SuperCollider running, as
+  the transport pill does.
+- **The K2 must have latching layers off**, the state it ships in. To check: hold the top left
+  encoder while plugging the USB cable in, turn it one click so switch B is lit, press it, and
+  turn until only the first indicator is lit; press to store, then press the amber switch to leave.
+  With layers on, the K2 sends other notes for its second and third layer and those do nothing.
+- **Its MIDI channel does not matter.** A K2 ships on channel 15. The layout follows whatever
+  channel the K2 sends on and remembers it, so the LEDs are right from the first touch after a
+  channel change.
+- The K2 is found by its port name (`XONE:K2`): its input for the controls, its output for the
+  LEDs. An LED is a plain note on sent to the K2 at once; no SysEx is involved, and MIDI clock
+  out is a separate path that can go to any output, the K2 included.
+- While the layout is on, the K2's input plays no notes and binds no MIDI learn, even if it is the
+  input chosen in the MIDI indicator. Everything the K2 changes goes through main like the
+  window's own controls, so the mixer, a control surface and the MCP all see it.
+- The setting is the hardware setup's: `xoneK2` in `settings.json` (`{ on, channel }`), never a
+  preset's. The code is `input/xone-k2.ts` (what the K2 sends, which note lights which LED),
+  `input/k2-layout.ts` (the layout) and `input/k2-controller.ts` (the ports).
+
 ### Audio output
 
 Settings (the sliders button in the header) has two audio settings: **Boot SuperCollider on
@@ -1003,7 +1053,7 @@ ephemeral control port (`packages/app/src/main/app-paths.ts`, `packages/mcp/src/
 |---|---|
 | `state.json` | the active engine, each engine's last params, preset, sample, performance block, effects block (its channel strip's inserts and sends, and the assignments onto the engine, #94) and, for the sampler, its slices (#132), the global clock (`bpm`, `source`) and `transpose`, and the mix (`mix`: the strips' level, pan, mute and solo, the three returns, the master section, the returns' and the master's insert chains (`inserts`, #190), the modulators, macro knobs and the assignments onto a strip's level or pan or onto one of those chains' inserts, the MIDI learn mappings, `velocity`: the velocity curve, its fixed velocity and the soft pedal's depth, #168, #169, and `metronome`: the click's on/off and level, #133), and the sequencer's bank (`sequencer`: the sixteen patterns and the chain, #131; never the live pattern, a queued one, the chain's place, the transport or record arm, so a restart begins on pattern 1). Each block and each part of the mix is written only off its defaults, and the bank only once it holds something. A build from before #131 drops the `sequencer` block and the pattern sets on its next write, as it did for `mix` when that was added; when two stores both changed the bank, the later write wins whole. Shared by the app and headless MCP (`packages/sc-core/src/engines/store.ts`) |
 | `presets.json` | user presets, each with its performance block, its effects block and, on the sampler, its slices. Loading a preset restores its processing and never moves the mix; an effect change marks it dirty, and so does a moved slice. The named pattern sets (`patternSets`, #131) sit beside them: a saved copy of the whole bank, global, not an engine's. Factory presets live in the catalog, never on disk (some carry an effects block: Warm Pad, Bell, Morph Pad, Shimmer Choir, Nylon Pluck, the Vowel's and the Organ's three, Tight Kit, Tine Piano, Glass Bells) |
-| `settings.json` | app only: `autoBoot`, `midiInput`, `midiClockOut` (the MIDI output the internal clock is sent to, null = off, #134), `qwertyOctave`, `typingVelocity` (a rung of the typing ladder, default 100, #163), `typingLayout` (`piano`, `wicki` or `fourths`, #166), `audioOutput`, `rollLocks` (the groups each engine's rolls leave alone, #142), `ui` (the window's own block, read tolerantly: `railNarrow`, `scale`, `density`, `engineView` (`knobs`, `sliders` or `performance`), `seenTour`, `favourites`, `recents`, `tags`; `packages/app/src/shared/ui-prefs.ts`) (`packages/app/src/main/settings-store.ts`) |
+| `settings.json` | app only: `autoBoot`, `midiInput`, `midiClockOut` (the MIDI output the internal clock is sent to, null = off, #134), `xoneK2` (the Xone:K2 layout: `on`, default true, and the `channel` the K2 was last heard on, default 15), `qwertyOctave`, `typingVelocity` (a rung of the typing ladder, default 100, #163), `typingLayout` (`piano`, `wicki` or `fourths`, #166), `audioOutput`, `rollLocks` (the groups each engine's rolls leave alone, #142), `ui` (the window's own block, read tolerantly: `railNarrow`, `scale`, `density`, `engineView` (`knobs`, `sliders` or `performance`), `seenTour`, `favourites`, `recents`, `tags`; `packages/app/src/shared/ui-prefs.ts`) (`packages/app/src/main/settings-store.ts`) |
 | `surfaces.json` | app only, mode 0600: the remembered iPads of the control surface (#98), each with its USB serial, the SHA-256 of its browser's cookie, and whether it is **Always** (`packages/app/src/main/surface/surface-devices.ts`) |
 | `bench/` | the Bench's patch (#234): `current.json` is the working patch and the name it was last opened or saved under, written a moment after every change and restored at the next start; `patches/<name>.json` is one saved patch each. Shared by the app and headless MCP. A damaged patch loads what it can (`packages/sc-core/src/bench/patch-files.ts`) |
 | `run/` | the app's run dir: `control.json` (the lockfile, with the WS port and token), `session.lock`, `pids.json`, `bootstrap.scd`, `eval.scd`, `sclang_conf.yaml`, `sclang-home/` |

@@ -99,6 +99,13 @@ export interface WebMidiOptions {
    * or any while a knob waits to learn. Default: every one.
    */
   readonly ccWanted?: (channel: number, controller: number) => boolean
+  /**
+   * An input that is never played, chosen or not: a controller with a layout of
+   * its own (the Xone:K2, `k2-controller.ts`), whose switches are not notes.
+   */
+  readonly ignoreInput?: (port: MidiPortLike) => boolean
+  /** Tells when `ignoreInput`'s answers may have changed; returns the unsubscribe. */
+  readonly ignoreChanged?: (listener: () => void) => () => void
 }
 
 export interface WebMidi {
@@ -325,7 +332,9 @@ export function attachWebMidi(opts: WebMidiOptions): WebMidi {
   }
 
   const wanted = (port: MidiPortLike): boolean =>
-    selected !== undefined && (selected === null || selected === port.id)
+    selected !== undefined &&
+    (selected === null || selected === port.id) &&
+    !opts.ignoreInput?.(port)
 
   /** Play what is connected and chosen; stop what is gone or no longer chosen. */
   const reconcile = () => {
@@ -342,6 +351,9 @@ export function attachWebMidi(opts: WebMidiOptions): WebMidi {
   }
 
   access.addEventListener('statechange', onStateChange)
+  const unsubscribeIgnore = opts.ignoreChanged?.(() => {
+    if (!detached) reconcile()
+  })
   reportDevices()
 
   return {
@@ -364,6 +376,7 @@ export function attachWebMidi(opts: WebMidiOptions): WebMidi {
       if (detached) return
       for (const id of [...played.keys()]) stop(id)
       detached = true
+      unsubscribeIgnore?.()
       access.removeEventListener('statechange', onStateChange)
       wheels.dispose()
       controls.dispose()
