@@ -540,6 +540,13 @@ unplugging the K2 ends them.
 - **Pickup.** A pot or fader never jumps its knob. It takes over once it reaches or crosses the
   knob's value, and again after anything else moved the knob or the page turned under it. So after
   a page turn, move the fader through the strip's level to take it.
+- **What you are turning lights up.** While a K2 encoder, pot or fader is turned, the control it
+  holds on the screen is outlined (the param in Engine mode, the strip's knob or fader, the macro
+  or the master volume elsewhere), and the outline goes about a second after the last move. It is
+  dashed amber while a pot or fader is still waiting to catch the value (the control is the right
+  one, it has not taken it yet), solid blue once it has. Only a control that is on the screen can
+  light: in Mixer mode open the Mixer to see it. Perform mode's own settings (glide, the arp, tempo)
+  do not light, and the control surface never does.
 - The master column's buttons are the metronome (green when on), record (red when armed) and Keep
   (amber when there is something to keep), and its encoder is the metronome's level, a dB a click.
   Its pot does nothing. Play needs SuperCollider running, as

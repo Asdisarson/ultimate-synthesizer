@@ -24,6 +24,7 @@ import { ccLabel, type KnobLearn, UNLEARNED } from '../lib/midi-learn-view.js'
 import { cellsFor } from '../lib/panel-layout.js'
 import { formatParamValue, parseParamValue } from '../lib/param-display.js'
 import { isSurface } from '../lib/surface-mode.js'
+import { useK2Touch } from '../state/k2-store.js'
 import { type ControlFace, Knob } from './Knob.js'
 import type { KnobFaceProps } from './KnobFace.js'
 import { KnobMenu, type KnobMenuActions, type KnobModulation } from './KnobMenu.js'
@@ -49,6 +50,8 @@ export interface ParamControlProps {
   readonly face?: ControlFace
   /** The Xone:K2 slot (1-16) that holds this param in the K2's Engine mode. */
   readonly k2?: number
+  /** What the Xone:K2 names this control by (`k2TargetKey`, `editKey`): it lights while that control is turned. */
+  readonly k2Key?: string
 }
 
 export function ParamControl({
@@ -64,8 +67,10 @@ export function ParamControl({
   help,
   face = 'knob',
   k2,
+  k2Key,
 }: ParamControlProps) {
   const surface = isSurface()
+  const k2Touch = useK2Touch(k2Key)
   const learn = surface ? UNLEARNED : macLearn
   const learnActions = surface ? undefined : macActions
   const labelId = useId()
@@ -101,6 +106,7 @@ export function ParamControl({
       data-learning={learn.learning || undefined}
       data-changed={changed || undefined}
       data-k2={k2}
+      data-k2-touch={k2Touch}
       style={{ '--cells': cellsFor(param) } as CSSProperties}
       title={[help, hint, midi && `${midi} moves it`].filter(Boolean).join('. ') || undefined}
     >

@@ -22,7 +22,9 @@ import {
   K2Layout,
   type K2Mode,
   type K2Strip,
+  type K2Touch,
   type K2View,
+  k2TargetKey,
   pageStrips,
 } from './k2-layout.js'
 import type { MidiAccessLike, MidiOutputLike, MidiPortLike } from './web-midi.js'
@@ -50,7 +52,15 @@ export interface K2Status {
   /** The param page in Engine mode, 0-based, and how many the active engine has. */
   readonly paramPage: number
   readonly paramPages: number
+  /**
+   * The on-screen control the K2 control just turned holds, for the window to
+   * light; null once `K2_TOUCH_MS` have passed since the last one.
+   */
+  readonly touch: K2Touch | null
 }
+
+/** How long a turned control stays lit after its last message. A display timer, no readiness guess. */
+export const K2_TOUCH_MS = 1200
 
 /** The K2's mode and page in a few words, for the MIDI indicator and Settings. */
 export function k2Place(status: K2Status): string {
@@ -69,6 +79,7 @@ export const K2_IDLE: K2Status = {
   params: [],
   paramPage: 0,
   paramPages: 1,
+  touch: null,
 }
 
 interface Watched<T> {
@@ -112,6 +123,19 @@ export function attachXoneK2(opts: XoneK2Options): XoneK2 {
   let reported = ''
   /** The page is going away: nothing is lit again. */
   let released = false
+  /** The control the last pot, fader or encoder message held, until `K2_TOUCH_MS` pass. */
+  let touch: K2Touch | null = null
+  let touchTimer: ReturnType<typeof setTimeout> | null = null
+
+  const clearTouchTimer = () => {
+    if (touchTimer !== null) clearTimeout(touchTimer)
+    touchTimer = null
+  }
+  /** Forget the touch without telling anyone (the caller reports, or nothing is listening). */
+  const dropTouch = () => {
+    clearTouchTimer()
+    touch = null
+  }
 
   const on = (): boolean => opts.setting.get()?.on === true
   const channel = (): number => heard ?? opts.setting.get()?.channel ?? 0
@@ -153,19 +177,26 @@ export function attachXoneK2(opts: XoneK2Options): XoneK2 {
     lit = want
   }
 
+  /** The last params reported: kept while the ids are the same, so a touch re-renders no panel. */
+  let heldIds: readonly string[] = []
+
   const report = () => {
     const view = opts.view.get()
     const { page: paramPage, pages: paramPages } = layout.paramPages(view)
+    const ids = input ? layout.heldParams(view).map((param) => param.id) : []
+    if (ids.length !== heldIds.length || ids.some((id, i) => id !== heldIds[i])) heldIds = ids
     const status: K2Status = {
       active: input !== null,
       page: layout.page,
       strips: pageStrips(layout.page),
       mode: layout.mode,
-      params: input ? layout.heldParams(view).map((param) => param.id) : [],
+      params: heldIds,
       paramPage,
       paramPages,
+      touch,
     }
-    const key = `${status.active}:${status.page}:${status.mode}:${view.activeEngine}:${paramPage}`
+    const touched = touch ? `${k2TargetKey(touch.target)}/${touch.waiting}` : ''
+    const key = `${status.active}:${status.page}:${status.mode}:${view.activeEngine}:${paramPage}:${touched}`
     if (key === reported) return
     reported = key
     opts.onStatus?.(status)
@@ -180,7 +211,19 @@ export function attachXoneK2(opts: XoneK2Options): XoneK2 {
       heard = message.channel
       opts.onChannel(message.channel)
     }
-    for (const action of layout.handle(message.event, opts.view.get())) opts.act(action)
+    const view = opts.view.get()
+    for (const action of layout.handle(message.event, view)) opts.act(action)
+    // After `handle`: the pickup it just ran is what says whether the control is waiting.
+    const held = layout.touched(message.event, view)
+    if (held) {
+      touch = held
+      clearTouchTimer()
+      touchTimer = setTimeout(() => {
+        touchTimer = null
+        touch = null
+        if (!detached) report()
+      }, K2_TOUCH_MS)
+    }
     // The page and Shift are the layout's own: nothing of main's changes with them.
     draw()
     report()
@@ -208,6 +251,7 @@ export function attachXoneK2(opts: XoneK2Options): XoneK2 {
     if (input && wantIn?.id !== input.port.id) {
       input.port.removeEventListener('midimessage', input.listener)
       input = null
+      dropTouch()
       for (const action of layout.reset()) opts.act(action)
     }
     if (wantIn && !input) {
@@ -237,12 +281,14 @@ export function attachXoneK2(opts: XoneK2Options): XoneK2 {
   return {
     release() {
       if (detached) return
+      dropTouch()
       for (const action of layout.reset()) opts.act(action)
       dark()
       released = true
     },
     detach() {
       if (detached) return
+      dropTouch()
       for (const action of layout.reset()) opts.act(action)
       if (!released) dark()
       detached = true

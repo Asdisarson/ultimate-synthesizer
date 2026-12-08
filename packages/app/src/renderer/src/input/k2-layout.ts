@@ -171,6 +171,46 @@ export type K2Action =
   /** End every note the K2's pads hold (the mode changed or the K2 went away). */
   | { readonly type: 'releaseNotes' }
 
+/** The strip controls a K2 control holds: the names of the mixer's own edits (`MixEdit` `strip`). */
+export type K2StripControl = 'levelDb' | 'pan' | 'sendReverb' | 'sendDelay' | 'sendDrive'
+
+/**
+ * The on-screen control a K2 control holds: what the window lights while it is
+ * turned. Shaped like the mixer's own edits, so a component can name itself with
+ * `k2TargetKey` or `editKey` (the same string) and compare it.
+ */
+export type K2Target =
+  | { readonly kind: 'param'; readonly engine: EngineId; readonly id: string }
+  | { readonly kind: 'strip'; readonly engine: EngineId; readonly control: K2StripControl }
+  | { readonly kind: 'macro'; readonly index: number }
+  /** The master volume (the header's fader). */
+  | { readonly kind: 'volume' }
+
+/** A K2 control just moved: the control it holds, and whether the move is still waiting for pickup. */
+export interface K2Touch {
+  readonly target: K2Target
+  /** A pot or fader that has not yet reached or crossed the knob's value: the move changed nothing. */
+  readonly waiting: boolean
+}
+
+/**
+ * A target's name: `param:<engine>:<id>`, `strip:<engine>:<control>`,
+ * `macro:<index>` or `volume`. The same as `editKey` for the mixer's strip and
+ * macro edits.
+ */
+export function k2TargetKey(target: K2Target): string {
+  switch (target.kind) {
+    case 'param':
+      return `param:${target.engine}:${target.id}`
+    case 'strip':
+      return `strip:${target.engine}:${target.control}`
+    case 'macro':
+      return `macro:${target.index}`
+    case 'volume':
+      return 'volume'
+  }
+}
+
 /** The source of the notes the K2's pads play: its own, so no other input's pedal or Hold keeps them. */
 export const K2_SOURCE = 'k2'
 
@@ -222,6 +262,8 @@ const [PAN_MIN, PAN_MAX] = STRIP_MOD_RANGES.pan
 interface Knob {
   /** Stable across pages only for what does not page (the macros). */
   readonly key: string
+  /** The on-screen control it is; none where the layout's knob has no control of its own to light. */
+  readonly target?: K2Target
   readonly min: number
   readonly max: number
   readonly current: number
@@ -246,6 +288,10 @@ interface Hold {
   /** The knob a pot or fader was last against: another one starts from nothing. */
   knob?: string
 }
+
+/** A pot's or fader's own name: the hold it keeps, whatever knob it is over. */
+const holdKey = (control: K2Movable): string =>
+  `${control.kind}:${'row' in control ? control.row : 0}:${control.column}`
 
 const near = (a: number, b: number): boolean => Math.abs(a - b) < EPSILON
 
@@ -331,21 +377,47 @@ export class K2Layout {
     }
   }
 
+  /**
+   * What `event` just touched: the on-screen control its K2 control holds, and
+   * whether a pot or fader is still waiting for pickup. Call it right after
+   * `handle(event, view)` with the same `view`: it reads the hold that call
+   * left (a pot is waiting when it has not caught its knob yet). Null for what
+   * is no control of the screen's: a switch, the page and tempo encoders, a
+   * slot past the engine's params, Perform mode's own settings, a pot with no
+   * knob under it. An encoder never waits.
+   */
+  touched(event: K2Event, view: K2View): K2Touch | null {
+    if (event.type === 'move') {
+      const target = this.#knobOf(event.control, view)?.target
+      if (!target) return null
+      return { target, waiting: this.#holds.get(holdKey(event.control))?.caught !== true }
+    }
+    if (event.type !== 'turn' || event.control.kind !== 'encoder') return null
+    const { column } = event.control
+    let target: K2Target | undefined
+    if (this.#mode === 'engine') {
+      target = this.#knobOfParam(this.heldParams(view)[column], view)?.target
+    } else if (this.#mode === 'mixer') {
+      const strip = this.#strip(column)
+      if (strip !== null && strip !== 'master') {
+        target = this.#knobOfStrip(strip, this.#shift ? 'sendDrive' : 'pan', view)?.target
+      }
+    }
+    return target ? { target, waiting: false } : null
+  }
+
   #strip(column: number): K2Strip {
     return stripAt(this.#page, column)
   }
 
-  #knobOfStrip(
-    engine: EngineId,
-    control: 'levelDb' | 'pan' | 'sendReverb' | 'sendDelay' | 'sendDrive',
-    view: K2View,
-  ): Knob | null {
+  #knobOfStrip(engine: EngineId, control: K2StripControl, view: K2View): Knob | null {
     const strip = view.strips?.[engine]
     if (!strip) return null
     const [min, max] = STRIP_MOD_RANGES[control]
     const edit: MixEdit = { kind: 'strip', engine, control }
     return {
       key: `strip:${engine}:${control}`,
+      target: { kind: 'strip', engine, control },
       min,
       max,
       current: strip[control],
@@ -360,6 +432,7 @@ export class K2Layout {
     const engine = view.activeEngine
     return {
       key: `param:${engine}:${param.id}`,
+      target: { kind: 'param', engine, id: param.id },
       min: param.min,
       max: param.max,
       current,
@@ -422,6 +495,7 @@ export class K2Layout {
       const edit: MixEdit = { kind: 'macro', index }
       return {
         key: `macro:${index}`,
+        target: { kind: 'macro', index },
         min: 0,
         max: 1,
         current,
@@ -437,6 +511,7 @@ export class K2Layout {
     if (strip !== 'master') return this.#knobOfStrip(strip, 'levelDb', view)
     return {
       key: 'volume',
+      target: { kind: 'volume' },
       min: LEVEL_FADER.min,
       max: LEVEL_FADER.max,
       current: view.masterVolumeDb,
@@ -480,9 +555,7 @@ export class K2Layout {
     const at = knob.at ? knob.at(raw / 127) : knob.min + (raw / 127) * (knob.max - knob.min)
     const incoming = knob.snap ? knob.snap(at) : at
     // The physical control, not the knob: a fader keeps its place when the page turns.
-    const hold = this.#hold(
-      `${control.kind}:${'row' in control ? control.row : 0}:${control.column}`,
-    )
+    const hold = this.#hold(holdKey(control))
     if (hold.knob !== knob.key) {
       // Another page, mode or engine put a different knob under it: pickup starts over.
       hold.knob = knob.key

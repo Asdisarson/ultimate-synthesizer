@@ -31,6 +31,7 @@ import {
 } from '@usyn/sc-core/engines'
 import { type CSSProperties, memo, type ReactNode, useMemo, useState } from 'react'
 import { type UiEngineView, withoutPreset } from '../../../shared/ui-prefs.js'
+import { k2TargetKey } from '../input/k2-layout.js'
 import { knobLearn, paramTarget } from '../lib/midi-learn-view.js'
 import { assignmentOn, KNOB_ASSIGN_DEPTH, modRing } from '../lib/mixer-view.js'
 import { panelLayout, sliderLayout } from '../lib/panel-layout.js'
@@ -321,6 +322,7 @@ export const EnginePanel = memo(function EnginePanel({
       modulation={modulationFor(param)}
       face={view === 'sliders' ? 'slider' : 'knob'}
       k2={k2Slot(param)}
+      k2Key={k2TargetKey({ kind: 'param', engine: engine.id, id: param.id })}
     />
   )
 

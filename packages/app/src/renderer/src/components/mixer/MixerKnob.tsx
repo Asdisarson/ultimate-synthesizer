@@ -58,6 +58,7 @@ export function MixerKnob({ param, value, edit, learnTarget, assignment }: Mixer
       mod={assignment ? modRing(param.def, shown, assignment, mod) : undefined}
       learn={learnTarget ? knobLearn(midiLearn, learnTarget) : undefined}
       learnActions={learnActions}
+      k2Key={editKey(edit)}
     />
   )
 }

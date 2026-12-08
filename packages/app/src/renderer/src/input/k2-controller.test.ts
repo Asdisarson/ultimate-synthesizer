@@ -5,8 +5,9 @@ import {
   emptySeqSnapshot,
   getEngine,
 } from '@usyn/sc-core/engines'
-import { describe, expect, it, vi } from 'vitest'
-import { attachXoneK2, type K2Status, k2Place } from './k2-controller.js'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { flatPanelParams } from '../lib/panel-layout.js'
+import { attachXoneK2, K2_IDLE, K2_TOUCH_MS, type K2Status, k2Place } from './k2-controller.js'
 import type { K2Action, K2View } from './k2-layout.js'
 import type { MidiAccessLike, MidiOutputLike, MidiPortLike } from './web-midi.js'
 
@@ -356,5 +357,123 @@ describe('attachXoneK2', () => {
     expect(view.listeners.size).toBe(0)
     input.play(0x9e, 49, 127)
     expect(actions).toEqual([])
+  })
+})
+
+describe('the control just turned', () => {
+  afterEach(() => vi.useRealTimers())
+
+  const fifth = () => {
+    const param = flatPanelParams(getEngine(ENGINE_IDS[0]))[4]
+    if (!param) throw new Error('no fifth param')
+    return param
+  }
+
+  it('is idle while nothing is turned', () => {
+    expect(K2_IDLE.touch).toBeNull()
+    const { statuses } = setup()
+    expect(statuses.at(-1)?.touch).toBeNull()
+  })
+
+  it('names the control a message holds, and clears it a moment after the last one', () => {
+    vi.useFakeTimers()
+    const { input, statuses } = setup()
+    const count = statuses.length
+    // The first top encoder, one click clockwise.
+    input.play(0xbe, 0, 1)
+    expect(statuses).toHaveLength(count + 1)
+    expect(statuses.at(-1)?.touch).toEqual({
+      target: {
+        kind: 'param',
+        engine: ENGINE_IDS[0],
+        id: flatPanelParams(getEngine(ENGINE_IDS[0]))[0]?.id,
+      },
+      waiting: false,
+    })
+    vi.advanceTimersByTime(K2_TOUCH_MS - 1)
+    expect(statuses).toHaveLength(count + 1)
+    // The clear is one emit.
+    vi.advanceTimersByTime(1)
+    expect(statuses).toHaveLength(count + 2)
+    expect(statuses.at(-1)?.touch).toBeNull()
+    vi.advanceTimersByTime(10_000)
+    expect(statuses).toHaveLength(count + 2)
+  })
+
+  it('says a pot is waiting until it catches the param, and tells nothing twice', () => {
+    vi.useFakeTimers()
+    const { input, view, statuses } = setup()
+    const param = fifth()
+    view.set({ ...baseView(), params: { ...baseView().params, [param.id]: param.min } })
+    const count = statuses.length
+    input.play(0xbe, 4, 127)
+    expect(statuses.at(-1)?.touch).toMatchObject({
+      target: { kind: 'param', id: param.id },
+      waiting: true,
+    })
+    input.play(0xbe, 4, 126)
+    expect(statuses).toHaveLength(count + 1)
+    input.play(0xbe, 4, 0)
+    expect(statuses.at(-1)?.touch).toMatchObject({ waiting: false })
+    expect(statuses).toHaveLength(count + 2)
+  })
+
+  it('restarts the window on every message', () => {
+    vi.useFakeTimers()
+    const { input, statuses } = setup()
+    input.play(0xbe, 0, 1)
+    vi.advanceTimersByTime(K2_TOUCH_MS - 200)
+    input.play(0xbe, 0, 1)
+    vi.advanceTimersByTime(K2_TOUCH_MS - 200)
+    expect(statuses.at(-1)?.touch).not.toBeNull()
+    vi.advanceTimersByTime(200)
+    expect(statuses.at(-1)?.touch).toBeNull()
+  })
+
+  it('is not set by a switch, the page encoder or a pot over nothing', () => {
+    vi.useFakeTimers()
+    const { input, statuses } = setup()
+    input.play(0x9e, 49, 127)
+    input.play(0xbe, 20, 1)
+    expect(statuses.at(-1)?.touch).toBeNull()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('names a fader’s strip in the mixer’s words', () => {
+    vi.useFakeTimers()
+    const { input, statuses } = setup()
+    input.play(0xbe, 16, 127)
+    expect(statuses.at(-1)?.touch).toEqual({
+      target: { kind: 'strip', engine: ENGINE_IDS[0], control: 'levelDb' },
+      // The strip is at 0 dB and the fader's first word is the top: not there yet.
+      waiting: true,
+    })
+  })
+
+  it('clears the timer when the K2 goes away, on release and on detach', () => {
+    vi.useFakeTimers()
+    const first = setup()
+    first.input.play(0xbe, 0, 1)
+    expect(vi.getTimerCount()).toBe(1)
+    first.k2.release()
+    expect(vi.getTimerCount()).toBe(0)
+    first.k2.detach()
+    const second = setup()
+    second.input.play(0xbe, 0, 1)
+    second.k2.detach()
+    expect(vi.getTimerCount()).toBe(0)
+    const count = second.statuses.length
+    vi.advanceTimersByTime(K2_TOUCH_MS * 2)
+    expect(second.statuses).toHaveLength(count)
+  })
+
+  it('forgets it when the input is unplugged', () => {
+    vi.useFakeTimers()
+    const { access, input, statuses } = setup()
+    input.play(0xbe, 0, 1)
+    access.ins.delete(input.id)
+    access.changed()
+    expect(statuses.at(-1)).toMatchObject({ active: false, touch: null })
+    expect(vi.getTimerCount()).toBe(0)
   })
 })

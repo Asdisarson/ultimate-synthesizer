@@ -3,7 +3,10 @@ import { getEngine, type ParamDef } from '@usyn/sc-core/engines'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { K2_IDLE } from '../input/k2-controller.js'
+import { k2TargetKey } from '../input/k2-layout.js'
 import { type KnobLearn, UNLEARNED } from '../lib/midi-learn-view.js'
+import { k2Store } from '../state/k2-store.js'
 import type { KnobMenuActions } from './KnobMenu.js'
 import { ParamControl } from './ParamControl.js'
 import { useDismissLayer } from './use-dismiss-layer.js'
@@ -397,5 +400,61 @@ describe('ParamControl as a slider row', () => {
     expect(onChange.mock.calls[0]?.[0]).toBeGreaterThan(cutoff.default)
     expect(onChange.mock.calls[0]?.[1]).toBe(true)
     pointer('pointerup', 130, 140, 0)
+  })
+})
+
+describe('the control the Xone:K2 is turning', () => {
+  const key = k2TargetKey({ kind: 'param', engine: 'subtractive', id: 'cutoff' })
+  const show = (k2Key?: string) =>
+    act(() => {
+      root.render(
+        createElement(ParamControl, {
+          param: cutoff,
+          value: cutoff.default,
+          onChange: () => {},
+          onRelease: () => {},
+          k2Key,
+        }),
+      )
+    })
+  afterEach(() => act(() => k2Store.set(K2_IDLE)))
+
+  it('is marked on, or wait while a pot has not caught it, and only for its own key', () => {
+    show(key)
+    expect(paramEl().dataset.k2Touch).toBeUndefined()
+    act(() =>
+      k2Store.set({
+        ...K2_IDLE,
+        touch: { target: { kind: 'param', engine: 'subtractive', id: 'cutoff' }, waiting: true },
+      }),
+    )
+    expect(paramEl().dataset.k2Touch).toBe('wait')
+    act(() =>
+      k2Store.set({
+        ...K2_IDLE,
+        touch: { target: { kind: 'param', engine: 'subtractive', id: 'cutoff' }, waiting: false },
+      }),
+    )
+    expect(paramEl().dataset.k2Touch).toBe('on')
+    act(() =>
+      k2Store.set({
+        ...K2_IDLE,
+        touch: { target: { kind: 'param', engine: 'fm', id: 'cutoff' }, waiting: false },
+      }),
+    )
+    expect(paramEl().dataset.k2Touch).toBeUndefined()
+    act(() => k2Store.set(K2_IDLE))
+    expect(paramEl().dataset.k2Touch).toBeUndefined()
+  })
+
+  it('is never marked without a key', () => {
+    show()
+    act(() =>
+      k2Store.set({
+        ...K2_IDLE,
+        touch: { target: { kind: 'param', engine: 'subtractive', id: 'cutoff' }, waiting: false },
+      }),
+    )
+    expect(paramEl().dataset.k2Touch).toBeUndefined()
   })
 })

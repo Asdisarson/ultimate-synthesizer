@@ -7,7 +7,19 @@ import {
   type Strips,
 } from '@usyn/sc-core/engines'
 import { describe, expect, it } from 'vitest'
-import { K2_PAGES, type K2Action, K2Layout, type K2View, pageStrips, stripAt } from './k2-layout.js'
+import { flatPanelParams } from '../lib/panel-layout.js'
+import { editKey } from '../state/mix-editor.js'
+import {
+  K2_PAGES,
+  type K2Action,
+  K2Layout,
+  type K2Target,
+  type K2Touch,
+  type K2View,
+  k2TargetKey,
+  pageStrips,
+  stripAt,
+} from './k2-layout.js'
 import type { K2Event, K2Movable, K2Switch, K2Turnable } from './xone-k2.js'
 
 const E1 = ENGINE_IDS[0]
@@ -711,5 +723,165 @@ describe('the modes', () => {
     const lit = layout.leds(view({ hold: true }))
     expect(lit.get(50)).toBe('green')
     expect(lit.get(40 + arp.octaves - 1)).toBe('green')
+  })
+})
+
+describe('what a control touches', () => {
+  const turn = (control: K2Turnable, steps: number): K2Event => ({ type: 'turn', control, steps })
+  const encoder = (column: number): K2Turnable => ({ kind: 'encoder', column })
+  /** The event through `handle`, then what it touched: the order the controller runs them. */
+  const touch = (layout: K2Layout, event: K2Event, now: K2View = view()): K2Touch | null => {
+    layout.handle(event, now)
+    return layout.touched(event, now)
+  }
+  const strip = (engine: (typeof ENGINE_IDS)[number], control: string): K2Target =>
+    ({ kind: 'strip', engine, control }) as K2Target
+  const held = new K2Layout().heldParams(view())
+
+  it('Engine: an encoder holds its param and never waits', () => {
+    const first = held[0] as (typeof held)[number]
+    const last = held[3] as (typeof held)[number]
+    const layout = new K2Layout()
+    expect(touch(layout, turn(encoder(0), 1))).toEqual({
+      target: { kind: 'param', engine: E1, id: first.id },
+      waiting: false,
+    })
+    expect(touch(layout, turn(encoder(3), -1))?.target).toEqual({
+      kind: 'param',
+      engine: E1,
+      id: last.id,
+    })
+  })
+
+  it('Engine: a pot waits until it reaches or crosses the param, then holds it', () => {
+    const layout = new K2Layout()
+    const fifth = held[4] as (typeof held)[number]
+    const now = view({ params: { ...view().params, [fifth.id]: fifth.min } })
+    const target = { kind: 'param', engine: E1, id: fifth.id } as const
+    // The pot is at the far end, the param at its minimum: nothing moves, and it says so.
+    expect(touch(layout, move(pot(0, 0), 127), now)).toEqual({ target, waiting: true })
+    // It comes down onto the value: caught.
+    expect(touch(layout, move(pot(0, 0), 0), now)).toEqual({ target, waiting: false })
+    // And it stays caught while it moves the param.
+    expect(touch(layout, move(pot(0, 0), 127), now)).toEqual({ target, waiting: false })
+  })
+
+  it('Engine: a pot that starts on the param’s value is not waiting', () => {
+    const layout = new K2Layout()
+    const fifth = held[4] as (typeof held)[number]
+    const now = view({ params: { ...view().params, [fifth.id]: fifth.min } })
+    expect(touch(layout, move(pot(0, 0), 0), now)?.waiting).toBe(false)
+  })
+
+  it('Engine: the slots past the engine’s last param hold nothing', () => {
+    const engine = ENGINE_IDS.find((id) => flatPanelParams(getEngine(id)).length % 16 !== 0)
+    expect(engine).toBeDefined()
+    const id = engine as (typeof ENGINE_IDS)[number]
+    const now = view({
+      activeEngine: id,
+      params: Object.fromEntries(getEngine(id).params.map((p) => [p.id, p.default])),
+    })
+    const layout = new K2Layout()
+    layout.handle(turn({ kind: 'scroll', side: 'left' }, 20), now)
+    const count = layout.heldParams(now).length
+    expect(count).toBeGreaterThan(0)
+    expect(count).toBeLessThan(16)
+    for (let slot = 0; slot < 16; slot++) {
+      const event =
+        slot < 4 ? turn(encoder(slot), 1) : move(pot(Math.floor((slot - 4) / 4), (slot - 4) % 4), 0)
+      expect(touch(layout, event, now) === null).toBe(slot >= count)
+    }
+  })
+
+  it('Mixer: pot row 3 is the strip’s reverb send, with Shift its delay send', () => {
+    const layout = new K2Layout('mixer')
+    const E3 = ENGINE_IDS[2]
+    expect(touch(layout, move(pot(2, 2), 127))).toEqual({
+      target: strip(E3, 'sendReverb'),
+      waiting: true,
+    })
+    layout.handle(press({ kind: 'shift' }), view())
+    expect(touch(layout, move(pot(2, 2), 127))?.target).toEqual(strip(E3, 'sendDelay'))
+  })
+
+  it('Mixer: the top two pot rows are the macros, on any page', () => {
+    const layout = new K2Layout('mixer')
+    turnPage(layout, 1)
+    expect(touch(layout, move(pot(0, 1), 0))).toEqual({
+      target: { kind: 'macro', index: 1 },
+      waiting: false,
+    })
+    expect(touch(layout, move(pot(1, 3), 127))?.target).toEqual({ kind: 'macro', index: 7 })
+  })
+
+  it('Mixer: an encoder is the strip’s pan, with Shift its drive send; the master column’s holds nothing', () => {
+    const layout = new K2Layout('mixer')
+    expect(touch(layout, turn(encoder(1), 1))).toEqual({
+      target: strip(E2, 'pan'),
+      waiting: false,
+    })
+    layout.handle(press({ kind: 'shift' }), view())
+    expect(touch(layout, turn(encoder(1), 1))?.target).toEqual(strip(E2, 'sendDrive'))
+    layout.handle(release({ kind: 'shift' }), view())
+    turnPage(layout, 2)
+    expect(touch(layout, turn(encoder(3), 1))).toBeNull()
+    expect(touch(layout, move(pot(2, 3), 127))).toBeNull()
+  })
+
+  it('a fader is its strip’s level in every mode, and the master column’s is the volume', () => {
+    for (const mode of ['mixer', 'engine', 'perform'] as const) {
+      const layout = new K2Layout(mode)
+      expect(touch(layout, move(fader(0), 127))?.target).toEqual(strip(E1, 'levelDb'))
+    }
+    const layout = new K2Layout('mixer')
+    // A fader low under a strip at 0 dB waits, then catches it.
+    expect(touch(layout, move(fader(1), 0))).toEqual({
+      target: strip(E2, 'levelDb'),
+      waiting: true,
+    })
+    expect(touch(layout, move(fader(1), 127))?.waiting).toBe(false)
+    turnPage(layout, 2)
+    expect(touch(layout, move(fader(3), 0))).toEqual({
+      target: { kind: 'volume' },
+      waiting: true,
+    })
+    expect(touch(layout, move(fader(3), 127))?.waiting).toBe(false)
+  })
+
+  it('Perform: the macros are on screen, the performance layer’s own settings are not', () => {
+    const layout = new K2Layout('perform')
+    expect(touch(layout, move(pot(1, 0), 0))?.target).toEqual({ kind: 'macro', index: 0 })
+    expect(touch(layout, move(pot(2, 3), 0))?.target).toEqual({ kind: 'macro', index: 7 })
+    expect(touch(layout, move(pot(0, 0), 0))).toBeNull()
+    expect(touch(layout, move(pot(0, 3), 0))).toBeNull()
+    expect(touch(layout, turn(encoder(0), 1))).toBeNull()
+  })
+
+  it('holds nothing for a switch, the page and tempo encoders, or a rack that is not up', () => {
+    const layout = new K2Layout('mixer')
+    for (const event of [
+      press({ kind: 'button', row: 0, column: 0 }),
+      press({ kind: 'pad', index: 0 }),
+      press({ kind: 'layer' }),
+      press({ kind: 'encoderPush', column: 0 }),
+      release({ kind: 'shift' }),
+      turn({ kind: 'scroll', side: 'left' }, 1),
+      turn({ kind: 'scroll', side: 'right' }, 1),
+    ]) {
+      expect(touch(layout, event)).toBeNull()
+    }
+    const bare = view({ strips: null, macros: null, params: null })
+    expect(touch(layout, move(fader(0), 64), bare)).toBeNull()
+    expect(touch(layout, move(pot(0, 0), 64), bare)).toBeNull()
+    expect(touch(layout, turn(encoder(0), 1), bare)).toBeNull()
+  })
+
+  it('names a target as the mixer’s own edit keys do', () => {
+    expect(k2TargetKey(strip(E2, 'sendReverb'))).toBe(
+      editKey({ kind: 'strip', engine: E2, control: 'sendReverb' }),
+    )
+    expect(k2TargetKey({ kind: 'macro', index: 3 })).toBe(editKey({ kind: 'macro', index: 3 }))
+    expect(k2TargetKey({ kind: 'param', engine: E1, id: 'cutoff' })).toBe(`param:${E1}:cutoff`)
+    expect(k2TargetKey({ kind: 'volume' })).toBe('volume')
   })
 })

@@ -23,6 +23,7 @@ import {
 } from '../lib/meter.js'
 import { isSurface } from '../lib/surface-mode.js'
 import { useMeterFrame } from '../state/app-stores.js'
+import { useK2Touch } from '../state/k2-store.js'
 import { TouchFader } from '../surface/TouchFader.js'
 import { useRenderCount } from '../use-render-count.js'
 
@@ -30,10 +31,12 @@ import { useRenderCount } from '../use-render-count.js'
 type SetLevel = (db: number) => unknown
 
 export function MasterSection({ db, onChange }: { db: number; onChange: SetLevel }) {
+  // The K2's master fader lights the Mac's section while it is turned (the surface's store is idle).
+  const k2Touch = useK2Touch('volume')
   return isSurface() ? (
     <SurfaceMaster db={db} onChange={onChange} />
   ) : (
-    <div className="master">
+    <div className="master" data-k2-touch={k2Touch}>
       <label className="master-label" htmlFor="master-volume">
         Master
       </label>
