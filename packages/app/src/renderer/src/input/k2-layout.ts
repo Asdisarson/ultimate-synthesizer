@@ -19,7 +19,8 @@
  *   left encoder    the page (its push: page one)
  *   right encoder   the tempo, one BPM a click (its push: tap tempo)
  *
- * That is the Mixer mode. Shift + Layer steps through three modes (the Shift
+ * That is the Mixer mode. A K2 starts in Engine (`K2_START_MODE`); Shift + Layer
+ * steps through the three modes (the Shift
  * LED shows which: green, amber, red); the faders, Layer, the right encoder and
  * Shift + matrix are the same in all three:
  *
@@ -248,10 +249,13 @@ interface Hold {
 
 const near = (a: number, b: number): boolean => Math.abs(a - b) < EPSILON
 
+/** The mode a K2 starts in: its pots and encoders on the active engine's own params. */
+export const K2_START_MODE: K2Mode = 'engine'
+
 export class K2Layout {
   #page = 0
   #shift = false
-  #mode: K2Mode = 'mixer'
+  #mode: K2Mode
   #paramPage = 0
   #velocity = DEFAULT_PAD_VELOCITY
   /** The scale Perform mode's scale lock button last switched off. */
@@ -259,6 +263,11 @@ export class K2Layout {
   readonly #holds = new Map<string, Hold>()
   /** What ends each pad held down, by its index. */
   readonly #pads = new Map<number, K2Action>()
+
+  /** `mode`: the mode it starts in. */
+  constructor(mode: K2Mode = K2_START_MODE) {
+    this.#mode = mode
+  }
 
   get page(): number {
     return this.#page

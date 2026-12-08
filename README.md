@@ -481,7 +481,12 @@ and its buttons light to show the mix and the sequencer. Settings → **Xone:K2 
 this off (it is on by default); with it off, a K2 is a MIDI input like any other and its pots and
 faders can be MIDI-learned.
 
-The four columns are four channel strips, a **page** of the engines in rail order: page 1 is
+A K2 starts in **Engine mode**: its encoders and pots are the knobs of the engine on screen
+(below). Hold Shift, the bottom right button (EXIT SETUP on the unit), and tap Layer, the bottom
+left one, for the next mode: Engine, then Perform, then Mixer. Shift has to go down first: Layer
+on its own is Play / Stop.
+
+In **Mixer mode** the four columns are four channel strips, a **page** of the engines in rail order: page 1 is
 engines 1–4, page 2 is 5–8, page 3 is 9–11 with the master on the fourth column. The mixer marks
 the four strips of the page with a line at the row's edge, and the MIDI indicator's tooltip names
 the page.
@@ -497,18 +502,18 @@ the page.
 | Fader | The strip's level, −90 to +6 dB; on the master column, the volume | |
 | Matrix (A–P) | The sixteen patterns: a press queues one while playing and chooses it while stopped; the queued one again cancels | Green playing, amber queued, red has steps |
 | Shift (bottom right) + matrix | The tracks' mutes, one pad an engine in rail order (steps only, as the Sequencer's) | A track green, red when muted |
-| Shift + Layer | The next **mode**: Mixer, Engine, Perform (below) | Shift shows the mode: green, amber, red |
+| Shift + Layer | The next **mode**: Engine, Perform, Mixer (below) | Shift shows the mode: amber, red, green |
 | Shift + pot row 3, Shift + top encoder | The strip's delay send; its drive send (the push sets it to zero) | |
 | Layer (bottom left) | Play / Stop | Green playing, amber during the count-in |
 | Left bottom encoder | The page; its push goes back to page 1 | |
 | Right bottom encoder | The tempo, one BPM a click (internal clock only); its push is tap tempo | |
 
-The table above is the **Mixer mode**, the one a K2 starts in. Shift + Layer steps to the next of
-three modes; it never starts or stops the transport. The faders, Layer, the right bottom encoder
+The table above is the **Mixer mode**. Shift + Layer steps to the next of the three modes; it
+never starts or stops the transport. The faders, Layer, the right bottom encoder
 and Shift + matrix do the same in all three, and the buttons keep their strip jobs in Mixer and
 Engine.
 
-**Engine mode** (Shift amber) puts the active engine's own params on the K2, in the order the
+**Engine mode** (Shift amber), the one a K2 starts in, puts the active engine's own params on the K2, in the order the
 panel shows them, sixteen a page: the four top encoders are the first four, the twelve pots the
 rest, row by row. The panel marks those sixteen with a line over each (in the Knobs and Sliders
 views; the Performance view shows no params to mark), and the MIDI indicator's tooltip names the
