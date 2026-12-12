@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { ENGINE_IDS, ENGINES, type EngineDef, getEngine, synthDefNames } from './catalog.js'
+import {
+  ENGINE_IDS,
+  ENGINES,
+  type EngineDef,
+  getEngine,
+  LAG_PARAM,
+  synthDefNames,
+} from './catalog.js'
 import { ADDITIVE_BODY } from './defs/additive.js'
 import { FM_BODY } from './defs/fm.js'
 import { INSERT_BODIES } from './defs/inserts.js'
@@ -22,6 +29,7 @@ import {
   GLIDE_LAG,
   INSTALL_REPLY_PREFIX,
   insertSynthDefs,
+  isLagged,
   MAX_SYNTHDEF_BYTES,
   modulationSynthDefs,
   parseInstallReply,
@@ -74,11 +82,44 @@ describe('controlPreamble', () => {
 
   it('renders each control’s catalog default and the catalog bend range', () => {
     const preamble = controlPreamble(getEngine('subtractive'))
-    expect(preamble).toContain('var cutoff = \\cutoff.kr(2000);')
-    expect(preamble).toContain('var envAmt = \\envAmt.kr(0.3);')
-    expect(preamble).toContain('var level = \\level.kr(0);')
+    expect(preamble).toContain('var cutoff = \\cutoff.kr(2000).lag(slew);')
+    expect(preamble).toContain('var envAmt = \\envAmt.kr(0.3).lag(slew);')
+    expect(preamble).toContain('var level = \\level.kr(0).lag(slew);')
     expect(preamble).toContain(LATCHED_GATE)
     expect(preamble).toContain('var bendRange = 2;')
+  })
+
+  it('lags every knob that retunes a sounding voice by the engine’s Lag, and nothing else', () => {
+    for (const engine of ENGINES) {
+      const lines = controlPreamble(engine).split('\n')
+      for (const param of engine.params) {
+        const line = lines.find((l) => l.startsWith(`var ${param.id} = `)) as string
+        expect(line.endsWith(`.lag(${LAG_PARAM});`), `${engine.id}.${param.id}`).toBe(
+          isLagged(param),
+        )
+      }
+    }
+    const lagged = (engine: EngineDef['id'], id: string) =>
+      isLagged(getEngine(engine).params.find((p) => p.id === id) as EngineDef['params'][number])
+    expect(lagged('subtractive', 'cutoff')).toBe(true)
+    expect(lagged('subtractive', 'level')).toBe(true)
+    expect(lagged('subtractive', 'sync')).toBe(false) // a switch
+    expect(lagged('subtractive', 'unison')).toBe(false) // a note-on count
+    expect(lagged('physical', 'model')).toBe(false) // a pick
+    expect(lagged('subtractive', LAG_PARAM)).toBe(false) // the Lag's own time
+    // A pick, a switch and a note-on count are read as sent.
+    const subtractive = controlPreamble(getEngine('subtractive'))
+    expect(subtractive).toContain('var sync = \\sync.kr(0);')
+    expect(subtractive).toContain('var unison = \\unison.kr(2);')
+  })
+
+  it('declares the Lag’s own control, unlagged, before any declaration that reads it', () => {
+    for (const engine of ENGINES) {
+      const lines = controlPreamble(engine).split('\n')
+      const own = lines.findIndex((l) => l.startsWith(`var ${LAG_PARAM} = `))
+      expect(lines[own], engine.id).toBe(`var ${LAG_PARAM} = \\${LAG_PARAM}.kr(0.03);`)
+      expect(own, engine.id).toBeLessThan(lines.findIndex((l) => l.includes('.lag(')))
+    }
   })
 
   it('is var declarations only, so a body may still declare its own vars', () => {
@@ -86,7 +127,7 @@ describe('controlPreamble', () => {
       for (const line of controlPreamble(engine).split('\n')) {
         if (line === LATCHED_GATE || line === LAGGED_FREQ) continue
         expect(line).toMatch(
-          /^var [a-z][A-Za-z0-9]* = (\\[a-z][A-Za-z0-9]*\.kr\(-?[\d.e-]+\)|[\d.]+);$/,
+          /^var [a-z][A-Za-z0-9]* = (\\[a-z][A-Za-z0-9]*\.kr\(-?[\d.e-]+\)(\.lag\(slew\))?|[\d.]+);$/,
         )
       }
     }
@@ -178,7 +219,7 @@ describe('the subtractive body', () => {
   it('uses every param and the bend, mod, gate, amp, pan and out controls — no dead knob', () => {
     const ids = [...getEngine('subtractive').params.map((p) => p.id), ...ALWAYS_RESERVED]
     // `unison` picks the def (one per count), so no body reads it.
-    for (const id of ids.filter((id) => id !== 'unison')) {
+    for (const id of ids.filter((id) => id !== 'unison' && id !== LAG_PARAM)) {
       expect(SUBTRACTIVE_BODY).toMatch(word(id))
     }
     expect(SUBTRACTIVE_BODY).toMatch(word('bendRange'))
@@ -212,7 +253,7 @@ describe('the wavetable body', () => {
       'bendRange',
     ]
     // `unison` picks the def (one per count), so no body reads it.
-    for (const id of ids.filter((id) => id !== 'unison')) {
+    for (const id of ids.filter((id) => id !== 'unison' && id !== LAG_PARAM)) {
       expect(WAVETABLE_BODY).toMatch(word(id))
     }
     expect(WAVETABLE_BODY).not.toContain('\\')
@@ -250,7 +291,8 @@ describe.each([
   it('uses every param and the bend, mod, gate, amp, pan and out controls — no dead knob', () => {
     // The generic check above matches the preamble too; this one reads the body alone.
     const ids = [...getEngine(engine).params.map((p) => p.id), ...ALWAYS_RESERVED, 'bendRange']
-    for (const id of ids) expect(body).toMatch(word(id))
+    // The lag is the preamble's: no body reads it.
+    for (const id of ids.filter((id) => id !== LAG_PARAM)) expect(body).toMatch(word(id))
   })
 
   it('reads controls through the preamble’s vars, never a backslash symbol', () => {

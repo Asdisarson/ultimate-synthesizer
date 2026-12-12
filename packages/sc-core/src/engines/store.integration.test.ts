@@ -191,6 +191,7 @@ describe('engine state across a restart (real SuperCollider)', () => {
       res: 0.3,
       unison: 2,
       spread: 0,
+      slew: 0.03,
     })
     expect(snapshot.params.fm.index).toBe(7)
     expect(snapshot.presets.subtractive).toEqual({

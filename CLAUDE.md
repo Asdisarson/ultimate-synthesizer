@@ -405,6 +405,13 @@ Where things are:
   `RESERVED_CONTROLS`). `glide` and `glideFrom` come from the performance block, not the
   catalog: the generated preamble declares them before `freq` and hands bodies `freq` already
   lagged (`GLIDE_LAG`, `engines/synthdefs.ts`), so a body never lags `freq` or `bend` itself.
+- **An engine's knobs are lagged in the preamble, never in a body** (`LAG_PARAM` `slew`,
+  `isLagged`, `engines/synthdefs.ts`): every continuous live param is declared
+  `\x.kr(d).lag(slew)`, the Lag's own control first and unlagged. `Lag.kr` starts at its
+  input, so a voice starts on its `/s_new` values: never swap it for `VarLag` or a `Lag` with
+  a set start. A new continuous live param is lagged for free; a body that needs a knob raw
+  makes it `int`, a pick or note-on. No roll throws the Lag (`NEVER_ROLLED`), and the id is
+  not `lag` (a body may name a variable that).
 - **Live notes, phrases and scheduled notes are three paths** (`engines/rack.ts`). A live note
   (typing, MIDI, the mouse, `synth_note`, a WS `noteOn`) goes through `noteOn` and the note pipeline
   (transpose → scale lock → chord → arp → voice mode) and is sent at once. A chord pad goes

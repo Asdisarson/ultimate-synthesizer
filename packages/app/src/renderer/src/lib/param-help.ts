@@ -29,6 +29,7 @@ const HELP: Readonly<Record<string, string>> = {
   sustain: 'The level a held note settles at',
   release: 'How long a note takes to fade once the key is let go',
   level: "The engine's output level",
+  slew: 'How long a knob move takes to reach the sound: short hides the steps of a controller, long turns a move into a glide',
   // FM
   ratio:
     "The modulator's pitch as a multiple of the note: whole numbers are harmonic, between them bell-like",

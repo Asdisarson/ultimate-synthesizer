@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { getEngine } from './catalog.js'
+import { getEngine, LAG_PARAM } from './catalog.js'
 import { GRANULAR_BODY } from './defs/granular.js'
 import { engineSynthDefs } from './synthdefs.js'
 
@@ -93,6 +93,7 @@ describe('the usyn-granular SynthDef', () => {
 
   it('reads every granular param — no dead knob', () => {
     for (const param of getEngine('granular').params) {
+      if (param.id === LAG_PARAM) continue // the preamble reads it, not the body
       expect(GRANULAR_BODY, param.id).toMatch(word(param.id))
     }
   })

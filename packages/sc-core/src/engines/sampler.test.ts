@@ -14,7 +14,7 @@ import { createSessionBuses, engineGroupId } from '../server/layout.js'
 import type { BufferInfo } from '../server/sc-server.js'
 import type { RecordingResult, ScSessionEvents, SessionState } from '../session.js'
 import { TypedEmitter } from '../util/typed-emitter.js'
-import { getEngine } from './catalog.js'
+import { getEngine, LAG_PARAM } from './catalog.js'
 import { SAMPLER_BODY } from './defs/sampler.js'
 import { DEFAULT_MASTER_SECTION, type MasterPatch, type MasterSection } from './mix/master.js'
 import {
@@ -100,6 +100,7 @@ describe('the usyn-sampler SynthDef', () => {
 
   it('reads every sampler param — no dead knob', () => {
     for (const param of getEngine('sampler').params) {
+      if (param.id === LAG_PARAM) continue // the preamble reads it, not the body
       expect(SAMPLER_BODY, param.id).toMatch(word(param.id))
     }
   })

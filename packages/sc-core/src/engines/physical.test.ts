@@ -5,7 +5,7 @@ import { createSessionBuses } from '../server/layout.js'
 import type { BufferInfo } from '../server/sc-server.js'
 import type { RecordingResult, ScSessionEvents, SessionState } from '../session.js'
 import { TypedEmitter } from '../util/typed-emitter.js'
-import { getEngine, synthDefNames } from './catalog.js'
+import { getEngine, LAG_PARAM, synthDefNames } from './catalog.js'
 import { BAR_BODY, FREE_BAR_RATIOS, STRING_BODY, TUBE_BODY, TUBE_MAX_HZ } from './defs/physical.js'
 import { DEFAULT_MASTER_SECTION, type MasterPatch, type MasterSection } from './mix/master.js'
 import { EngineRack, type RackPort } from './rack.js'
@@ -69,6 +69,7 @@ describe('the physical engine’s SynthDefs', () => {
   it('every param but the model selector is read by some model — no dead knob', () => {
     const all = entries.map(([, body]) => body).join('\n')
     for (const param of getEngine('physical').params) {
+      if (param.id === LAG_PARAM) continue // the preamble reads it
       if (param.id === 'model') continue // it picks the SynthDef at /s_new; no body reads it
       expect(all, param.id).toMatch(word(param.id))
     }
