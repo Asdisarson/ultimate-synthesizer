@@ -36,6 +36,30 @@ describe('phraseEvents', () => {
       ],
     )
   })
+
+  it('treats a note-off one ulp past the next note-on as the same instant', () => {
+    // 0.1 + 0.2 is 0.30000000000000004, not 0.3
+    const events = phraseEvents([note(60, 0.3, 0.2), note(60, 0.1, 0.2)])
+    expect(events.map((e) => e.kind)).toEqual(['on', 'off', 'on', 'off'])
+  })
+
+  it('plays a note shorter than the rounding grid on, then off', () => {
+    const events = phraseEvents([note(60, 1, 1e-12)])
+    expect(events.map((e) => [e.at, e.kind])).toEqual([
+      [1, 'on'],
+      [1, 'off'],
+    ])
+  })
+
+  it('keeps a zero-length note on-then-off beside a note ending at the same instant', () => {
+    const events = phraseEvents([note(60, 0, 1), note(60, 1, 0)])
+    expect(events.map((e) => [e.at, e.kind])).toEqual([
+      [0, 'on'],
+      [1, 'off'],
+      [1, 'on'],
+      [1, 'off'],
+    ])
+  })
 })
 
 describe('phraseSeconds / captureSeconds', () => {
@@ -109,5 +133,13 @@ describe('playPhrase', () => {
     })
     await vi.advanceTimersByTimeAsync(1000)
     await expect(playback.done).rejects.toThrow('boom')
+  })
+
+  it('a handler that throws at 0 s leaves no timer armed for the later events', () => {
+    const playback = playPhrase(events, () => {
+      throw new Error('boom')
+    })
+    playback.done.catch(() => {})
+    expect(vi.getTimerCount()).toBe(0)
   })
 })

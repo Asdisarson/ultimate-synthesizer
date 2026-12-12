@@ -21,7 +21,9 @@ sig = BLowShelf.ar(dry, lowHz.lag(0.05).min(maxHz), 1, lowDb.lag(0.05));
 sig = BPeakEQ.ar(sig, midHz.lag(0.05).min(maxHz), 1, midDb.lag(0.05));
 BHiShelf.ar(sig, highHz.lag(0.05).min(maxHz), 1, highDb.lag(0.05))`,
 
-  // The same chain as the master section's EQ (lang/bootstrap.ts usyn-master): keep the two in step.
+  // A Compander on the dry signal's peak: the same chain as the master's compressor (lang/bootstrap.ts
+  // usyn-master): keep the two in step. They differ in that the insert also lags attack and release
+  // by 50 ms, which the master does not.
   compressor: String.raw`Compander.ar(dry, dry.abs.reduce(\max), thresholdDb.lag(0.05).dbamp, 1,
   ratio.lag(0.05).reciprocal, (attackMs * 0.001).lag(0.05), (releaseMs * 0.001).lag(0.05))
   * makeupDb.lag(0.05).dbamp`,

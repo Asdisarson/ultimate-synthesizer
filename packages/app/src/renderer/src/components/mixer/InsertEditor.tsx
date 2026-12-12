@@ -78,7 +78,10 @@ export function InsertEditor({
   useEffect(() => {
     if (!floating) return
     const onPointer = (event: PointerEvent) => {
-      if (!box.current?.contains(event.target as Node)) onClose()
+      const target = event.target as Element | null
+      // A chip's own click toggles the editor: closing it here would let that click reopen it.
+      if (target?.closest?.('.slot-chip')) return
+      if (!box.current?.contains(target as Node)) onClose()
     }
     window.addEventListener('pointerdown', onPointer)
     return () => window.removeEventListener('pointerdown', onPointer)

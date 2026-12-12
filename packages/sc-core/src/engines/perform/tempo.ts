@@ -38,7 +38,7 @@ export function timeAtBeat(line: TempoLine, beat: number): number {
 
 /** Tap tempo averages the intervals between the last this-many taps. */
 export const TAP_COUNT = 4
-/** A tap this long after the last one (or more) starts a new run. */
+/** A tap more than this long after the last one starts a new run. */
 export const TAP_RESET_MS = 2000
 
 export interface TapState {
@@ -51,8 +51,13 @@ export interface TapState {
 /** Add a tap at `atMs` to a run: the new run, and the tempo it gives. */
 export function tapTempo(taps: readonly number[], atMs: number): TapState {
   const last = taps.at(-1)
+  // A tap at the very instant of the last (a doubled event) adds no interval: ignore it.
+  if (last !== undefined && atMs === last) return tapState(taps)
   const sameRun = last !== undefined && atMs >= last && atMs - last <= TAP_RESET_MS
-  const run = sameRun ? [...taps, atMs].slice(-TAP_COUNT) : [atMs]
+  return tapState(sameRun ? [...taps, atMs].slice(-TAP_COUNT) : [atMs])
+}
+
+function tapState(run: readonly number[]): TapState {
   if (run.length < 2) return { taps: run, bpm: null }
   const meanInterval = ((run.at(-1) as number) - (run[0] as number)) / (run.length - 1)
   return { taps: run, bpm: normalizeBpm(60_000 / meanInterval) }

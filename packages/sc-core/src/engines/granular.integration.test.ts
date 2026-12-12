@@ -18,8 +18,9 @@ import { EngineRack, type RackVoice } from './rack.js'
  * Sound: one voice at a time, velocity 64 (amp ≈ 0.15), about 15 s in all.
  *
  * The order matters: the density A/B runs on SuperCollider's bundled
- * a11wlk01.wav (the default sample) before the pitch test loads a fixture —
- * there is no command back to the default.
+ * a11wlk01.wav (the default sample) before the pitch test loads a fixture;
+ * `loadSample` with `path: null` would put the default back, but these cases
+ * rely on the order instead.
  */
 
 let dir: string

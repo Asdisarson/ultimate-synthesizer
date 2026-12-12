@@ -36,7 +36,7 @@ var env = EnvGen.kr(Env.adsr(attack, decay, sustain, release), gate, doneAction:
 var top = SampleRate.ir * 0.45;
 var tone = [${BARS}].collect { |bar|
   var fk = pitch * bar[0];
-  SinOsc.ar(fk.min(top)) * bar[1].lag(0.02) * (fk < top)
+  SinOsc.ar(fk.min(top)) * bar[1] * (fk < top)
 }.sum * 0.15;
 var tick = BPF.ar(WhiteNoise.ar, 2500, 0.8) * EnvGen.kr(Env.perc(0, 0.006)) * click;
 OffsetOut.ar(out, Pan2.ar(((tone * env) + tick) * amp * level.dbamp, pan));`

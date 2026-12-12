@@ -1,9 +1,10 @@
 /**
  * A level in dB as a horizontal fader (#96): the header's master fader's
  * look, with its readout. A drag holds the value over main's until it lets
- * go (the mix editor), the wheel and the arrow keys move it in half-dB
- * steps, and a double-click brings it back to 0 dB. With a learn target it
- * has the knob's MIDI learn menu, badge and pulse (#93). On the control
+ * go (the mix editor), the arrow keys move it in half-dB steps (a native
+ * range input: the wheel does nothing), and a double-click brings it back to
+ * 0 dB. With a learn target it has the knob's MIDI learn menu, badge and
+ * pulse (#93). On the control
  * surface (#110) it is the finger's own fader (surface/TouchFader.tsx: a
  * relative drag, a double-tap to 0 dB) and has no learn: that is the Mac's.
  */

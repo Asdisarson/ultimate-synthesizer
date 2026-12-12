@@ -20,6 +20,18 @@ describe('the key map (#222)', () => {
     expect(qwertz[0]?.rows[1]?.keys.toLowerCase()).toContain('y')
   })
 
+  it('names the digit keys as digits, not as their codes', () => {
+    for (const layout of [null, {}]) {
+      const keys = keyMap('piano', layout)
+        .flatMap((section) => section.rows.map((row) => row.keys))
+        .join(' | ')
+      expect(keys).not.toContain('Digit')
+      expect(keys).toContain('Shift + 1…8')
+      expect(keys).toContain('1 2')
+      expect(keys).toContain('3…8')
+    }
+  })
+
   it("no two rows of a section say the same thing (they are the list's keys)", () => {
     for (const section of keyMap('wicki', null)) {
       const does = section.rows.map((row) => row.does)

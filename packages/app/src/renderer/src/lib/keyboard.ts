@@ -43,6 +43,7 @@ export function pianoKeys(lo: number, hi: number): PianoKey[] {
 /** The US label of each code the strip names (the fallback when the layout is unknown). */
 const US_LABELS: ReadonlyMap<string, string> = new Map([
   ...ALL_TYPING_KEYS.map(({ code, label }): [string, string] => [code, label]),
+  ...[1, 2, 3, 4, 5, 6, 7, 8].map((n): [string, string] => [`Digit${n}`, String(n)]),
   ['KeyZ', 'Z'],
   ['KeyX', 'X'],
   ['KeyC', 'C'],

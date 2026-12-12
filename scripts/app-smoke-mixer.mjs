@@ -459,11 +459,14 @@ export async function driveMixerOff(app, client) {
     check(
       'the three tabs fit 1280×800 and 1600×1000 with the panel unscrolled; the strip list scrolls past seven whole rows at 1280×800 (#193) and past ten at 1600×1000 (the eleventh is 12 px short there)',
       fits.length === 6 &&
+        fits.filter((fit) => fit.strips !== null).length === 2 &&
         fits.every(
           (fit) =>
             fit.overflow === 0 &&
             fit.overflowX === 0 &&
-            (fit.strips ?? 0) <= STRIP_ROW_PX * (ENGINE_ROWS - (fit.size === '1280x800' ? 7 : 10)),
+            (fit.strips === null ||
+              (fit.strips > 0 &&
+                fit.strips <= STRIP_ROW_PX * (ENGINE_ROWS - (fit.size === '1280x800' ? 7 : 10)))),
         ),
       JSON.stringify(fits),
     )
@@ -485,6 +488,11 @@ export async function driveMixerOff(app, client) {
     await waitFor(app, `Boolean(${BUS('master')}?.querySelector('.insert-editor select'))`)
     await pickWithMouse(app, `${BUS('master')}?.querySelector('.insert-editor select')`, 'eq')
     const masterIn = await until(async () => (await mix()).inserts.master?.[0]?.type === 'eq')
+    // Main has it; the window draws it a frame later.
+    await waitFor(
+      app,
+      `${BUS('master')}?.querySelector('.slot-chip')?.textContent.trim() === 'EQ' && ${BUS('master')}?.querySelectorAll('.insert-editor .insert-knobs .param').length > 0`,
+    ).catch(() => null)
     const busFit = await app.eval(`(() => ({
       chip: ${BUS('master')}?.querySelector('.slot-chip')?.textContent.trim() ?? null,
       knobs: ${BUS('master')}?.querySelectorAll('.insert-editor .insert-knobs .param').length ?? 0,

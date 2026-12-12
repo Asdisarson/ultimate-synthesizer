@@ -140,18 +140,31 @@ export class BenchPatchFiles implements BenchPatchStore {
 
   /** Write `patch` as the patch `name`, replacing one of that name. */
   async save(name: string, patch: BenchPatch): Promise<void> {
-    const path = this.#patchPath(name)
+    this.#patchPath(name)
     const names = await this.list()
-    if (!names.includes(name) && names.length >= MAX_PATCHES) {
+    // A file name is the same in any case on a case-insensitive volume (the Mac's default):
+    // keep the spelling already there. An exact match wins over a case-insensitive one.
+    const existing = matchName(names, name)
+    if (existing === undefined && names.length >= MAX_PATCHES) {
       throw new Error(`the Bench keeps at most ${MAX_PATCHES} patches; delete one first`)
     }
+    const kept = existing ?? name
+    const path = this.#patchPath(kept)
     await withFileLock(jsonFileLockPath(path), () => writeJsonFileAtomic(path, patch))
-    this.setName(name)
+    this.setName(kept)
+  }
+
+  /** The saved patch `name` stands for, in its own spelling (exact match first, else any case). */
+  async resolve(name: string): Promise<string> {
+    checkedName(name)
+    const found = matchName(await this.list(), name)
+    if (found === undefined) throw new Error(`no patch named '${name}'`)
+    return found
   }
 
   /** The patch `name` as it is on disk, unchecked: `Bench.load` reads it tolerantly. */
   async read(name: string): Promise<unknown> {
-    const path = this.#patchPath(name)
+    const path = this.#patchPath(await this.#spelled(name))
     let text: string
     let size: number
     try {
@@ -171,14 +184,15 @@ export class BenchPatchFiles implements BenchPatchStore {
 
   /** Delete the patch `name`; the working patch stays, without that name. */
   async remove(name: string): Promise<void> {
-    const path = this.#patchPath(name)
+    const spelled = await this.#spelled(name)
+    const path = this.#patchPath(spelled)
     try {
       await withFileLock(jsonFileLockPath(path), () => rm(path))
     } catch (err) {
       if (isMissing(err)) throw new Error(`no patch named '${name}'`)
       throw err
     }
-    if (this.#name === name) this.setName(null)
+    if (this.#name === spelled) this.setName(null)
   }
 
   /** Resolves once the working patch is on disk. */
@@ -190,6 +204,12 @@ export class BenchPatchFiles implements BenchPatchStore {
     this.#writer.save({ name: this.#name, patch })
   }
 
+  /** The spelling of the saved patch `name` stands for; `name` itself when none is saved. */
+  async #spelled(name: string): Promise<string> {
+    checkedName(name)
+    return matchName(await this.list(), name) ?? name
+  }
+
   #patchesDir(): string {
     return join(this.dir, 'patches')
   }
@@ -197,4 +217,11 @@ export class BenchPatchFiles implements BenchPatchStore {
   #patchPath(name: string): string {
     return join(this.#patchesDir(), `${checkedName(name)}${EXTENSION}`)
   }
+}
+
+/** The saved name `name` stands for: the exact one, else the first that differs only in case. */
+function matchName(names: readonly string[], name: string): string | undefined {
+  if (names.includes(name)) return name
+  const lower = name.toLowerCase()
+  return names.find((have) => have.toLowerCase() === lower)
 }

@@ -108,6 +108,43 @@ describe('Bench patch files', () => {
     )
   })
 
+  it('a name that differs only in case replaces that patch and keeps its spelling', async () => {
+    const files = await open()
+    const bench = await built(files)
+    await run(bench, files, { op: 'save', name: 'pad' })
+    const again = await run(bench, files, { op: 'save', name: 'Pad' })
+    expect(again).toMatchObject({ name: 'pad', patches: ['pad'] })
+    expect(files.name).toBe('pad')
+    expect(await readdir(join(dir, 'patches'))).toEqual(['pad.json'])
+  })
+
+  it('open and delete find a patch in any case and use its own spelling', async () => {
+    const files = await open()
+    const bench = await built(files)
+    await run(bench, files, { op: 'save', name: 'pad' })
+    const opened = await run(bench, files, { op: 'open', name: 'Pad' })
+    expect(opened).toMatchObject({ name: 'pad', patches: ['pad'] })
+    expect(files.name).toBe('pad')
+    const gone = await run(bench, files, { op: 'deletePatch', name: 'PAD' })
+    expect(gone).toMatchObject({ name: null, patches: [] })
+    expect(files.name).toBeNull()
+    await expect(run(bench, files, { op: 'open', name: 'Pad' })).rejects.toThrow(/no patch named/)
+  })
+
+  it('two files that differ only by case: the exact name wins in save, open and delete', async () => {
+    const files = await open()
+    const bench = await built(files)
+    await run(bench, files, { op: 'save', name: 'pad' })
+    await run(bench, files, { op: 'save', name: 'Pad' }).catch(() => {})
+    const have = await readdir(join(dir, 'patches'))
+    // A case-insensitive volume holds one file for both: nothing to tell apart there.
+    if (have.length < 2) return
+    expect(await files.resolve('Pad')).toBe('Pad')
+    expect(await files.resolve('pad')).toBe('pad')
+    await run(bench, files, { op: 'deletePatch', name: 'Pad' })
+    expect(await readdir(join(dir, 'patches'))).toEqual(['pad.json'])
+  })
+
   it('a name is never a path', async () => {
     const files = await open()
     const bench = new Bench()

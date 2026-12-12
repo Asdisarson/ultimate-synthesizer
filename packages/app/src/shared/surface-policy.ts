@@ -175,7 +175,7 @@ const EVENT_ROLES = {
   perform: 'surface',
   mix: 'surface',
   mod: 'surface',
-  // Projected: the transport, the live and queued slot, the chain place, the mutes and the slots' summaries (#136).
+  // Projected: the transport, the live and queued slot, the mutes and the slots' summaries (#136).
   seq: 'surface',
   bench: 'mac',
   params: 'surface',

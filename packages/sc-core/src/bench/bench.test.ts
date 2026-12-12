@@ -23,7 +23,10 @@ vi.mock('../engines/samples.js', async (original) => {
     ...actual,
     importSample: (source: string, audioDir: string) =>
       samples.on
-        ? Promise.resolve({ sourcePath: source, copyPath: `${audioDir}/samples/fake.wav` })
+        ? Promise.resolve({
+            sourcePath: source,
+            copyPath: `${audioDir}/samples/${source.split('/').pop()}`,
+          })
         : actual.importSample(source, audioDir),
   }
 })
@@ -58,8 +61,21 @@ class FakePort extends TypedEmitter<ScSessionEvents> {
   }
   bufferCommand(msg: OscMessage): Promise<void> {
     this.buffers.push(msg)
+    if (msg.address === '/b_allocReadChannel' && String(msg.args[1]).includes('bad')) {
+      return Promise.reject(new Error(`cannot read ${msg.args[1]}`))
+    }
     if (!this.holdBuffers) return Promise.resolve()
     return new Promise((resolve) => this.holdBuffers?.push(resolve))
+  }
+  /** What `/g_queryTree` finds in a group: the tests put strays here. */
+  readonly tree = new Map<number, { node: number; def: string }[]>()
+  /** Every group asked for, in order. */
+  readonly treeQueries: number[] = []
+  treeError: Error | null = null
+  async synthsIn(group: number): Promise<readonly { node: number; def: string }[]> {
+    this.treeQueries.push(group)
+    if (this.treeError) throw this.treeError
+    return this.tree.get(group) ?? []
   }
   rate = 44_100
   async bufferInfo(bufnum: number) {
@@ -539,6 +555,126 @@ describe('trees and sessions', () => {
     expect(port.take()).toEqual([])
   })
 
+  describe('a stray node on a rebuilt tree', () => {
+    const frees = (p: FakePort) =>
+      p.sent.filter((m) => m.address === '/n_free').map((m) => args(m)[0] as number)
+
+    it('a node whose /s_new landed on the rebuilt tree before the CmdPeriod was heard is freed, the respawn is not', async () => {
+      bench.attach(port as unknown as BenchPort)
+      bench.add('gen')
+      const stray = nodeOf(port, benchDefName('gen'))
+      port.fire('cmdPeriod')
+      port.take()
+      // scsynth ran that /s_new after the rebuild: the node lives on the new tree.
+      port.tree.set(BENCH_GROUP, [{ node: stray, def: benchDefName('gen') }])
+      port.masterNodeId = 5001
+      port.fire('master', 5001)
+      const respawned = nodeOf(port, benchDefName('gen'))
+      const out = nodeOf(port, BENCH_OUT_DEF)
+      port.tree
+        .get(BENCH_GROUP)
+        ?.push({ node: respawned, def: benchDefName('gen') }, { node: out, def: BENCH_OUT_DEF })
+      await vi.waitFor(() => expect(frees(port)).toEqual([stray]))
+      expect(port.treeQueries).toEqual([BENCH_GROUP])
+      expect(respawned).toBeGreaterThan(stray)
+    })
+
+    it('frees nothing on a clean rebuild, and asks nothing at boot', async () => {
+      bench.attach(port as unknown as BenchPort)
+      bench.add('gen')
+      await Promise.resolve()
+      expect(port.treeQueries).toEqual([])
+      port.fire('cmdPeriod')
+      port.take()
+      port.masterNodeId = 5001
+      port.fire('master', 5001)
+      port.tree.set(BENCH_GROUP, [
+        { node: nodeOf(port, benchDefName('gen')), def: benchDefName('gen') },
+        { node: nodeOf(port, BENCH_OUT_DEF), def: BENCH_OUT_DEF },
+      ])
+      await vi.waitFor(() => expect(port.treeQueries).toHaveLength(1))
+      await Promise.resolve()
+      expect(frees(port)).toEqual([])
+    })
+
+    it('a node below the allocator’s start is never freed', async () => {
+      bench.attach(port as unknown as BenchPort)
+      port.fire('cmdPeriod')
+      port.take()
+      port.tree.set(BENCH_GROUP, [{ node: port.effectNodeIds.start - 1, def: 'not-ours' }])
+      port.masterNodeId = 5001
+      port.fire('master', 5001)
+      await vi.waitFor(() => expect(port.treeQueries).toHaveLength(1))
+      await Promise.resolve()
+      expect(frees(port)).toEqual([])
+    })
+
+    it('two CmdPeriods in a row: the second rebuilt tree is checked against the later bound', async () => {
+      bench.attach(port as unknown as BenchPort)
+      port.fire('cmdPeriod')
+      port.masterNodeId = 5001
+      port.fire('master', 5001)
+      await vi.waitFor(() => expect(port.treeQueries).toHaveLength(1))
+      // Sent on the first rebuilt tree, then a second CmdPeriod it outlives.
+      bench.add('gen')
+      const stray = nodeOf(port, benchDefName('gen'))
+      port.fire('cmdPeriod')
+      port.take()
+      port.tree.set(BENCH_GROUP, [{ node: stray, def: benchDefName('gen') }])
+      port.masterNodeId = 5002
+      port.fire('master', 5002)
+      await vi.waitFor(() => expect(frees(port)).toEqual([stray]))
+    })
+
+    it('an allocator with no id left does not throw out of the CmdPeriod, and the last bound still holds', async () => {
+      bench.attach(port as unknown as BenchPort)
+      bench.add('gen')
+      const stray = nodeOf(port, benchDefName('gen'))
+      port.fire('cmdPeriod')
+      port.masterNodeId = 5001
+      port.fire('master', 5001)
+      await vi.waitFor(() => expect(port.treeQueries).toHaveLength(1))
+      vi.spyOn(port.effectNodeIds, 'alloc').mockImplementationOnce(() => {
+        throw new Error('allocator exhausted')
+      })
+      expect(() => port.fire('cmdPeriod')).not.toThrow()
+      port.take()
+      port.tree.set(BENCH_GROUP, [{ node: stray, def: benchDefName('gen') }])
+      port.masterNodeId = 5002
+      port.fire('master', 5002)
+      await vi.waitFor(() => expect(frees(port)).toEqual([stray]))
+    })
+
+    it('a failed query frees nothing and says so', async () => {
+      bench.attach(port as unknown as BenchPort)
+      port.fire('cmdPeriod')
+      port.take()
+      port.treeError = new Error('no /g_queryTree.reply within 3000ms')
+      port.masterNodeId = 5001
+      port.fire('master', 5001)
+      await vi.waitFor(() =>
+        expect(errors).toHaveBeenCalledWith(expect.stringContaining('stray Bench nodes')),
+      )
+      expect(frees(port)).toEqual([])
+    })
+
+    it('a tree that changed while the query was out is left alone', async () => {
+      bench.attach(port as unknown as BenchPort)
+      bench.add('gen')
+      const stray = nodeOf(port, benchDefName('gen'))
+      port.fire('cmdPeriod')
+      port.tree.set(BENCH_GROUP, [{ node: stray, def: benchDefName('gen') }])
+      port.masterNodeId = 5001
+      port.fire('master', 5001)
+      // Another CmdPeriod before the reply is read: the next rebuild checks its own tree.
+      port.fire('cmdPeriod')
+      port.take()
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(frees(port)).toEqual([])
+    })
+  })
+
   it('a new scsynth gets everything again from its own allocators', () => {
     bench.attach(port as unknown as BenchPort)
     bench.add('gen')
@@ -682,6 +818,48 @@ describe('buffers', () => {
     expect(bench.patch().processors.find((p) => p.id === play)?.sample).toBeNull()
   })
 
+  it('overlapping sample changes each load their own file, and a failure puts back the file that plays', async () => {
+    samples.on = true
+    try {
+      bench.attach(port as unknown as BenchPort)
+      const play = bench.add('play')
+      await bench.settled()
+      const name = () => bench.patch().processors.find((p) => p.id === play)?.sample
+      const first = bench.setSample(play, '/a/bad.wav')
+      const second = bench.setSample(play, '/a/good.wav')
+      await expect(first).rejects.toThrow(/bad\.wav/)
+      await expect(second).resolves.toBeUndefined()
+      expect(name()).toBe('/a/good.wav')
+      const reads = port.buffers
+        .filter((m) => m.address === '/b_allocReadChannel')
+        .map((m) => String(m.args[1]).split('/').pop())
+      expect(reads.slice(-2)).toEqual(['bad.wav', 'good.wav'])
+      // A bad file after a good one: the good one's name comes back, not an older one.
+      await expect(bench.setSample(play, '/a/bad2.wav')).rejects.toThrow(/bad2/)
+      expect(name()).toBe('/a/good.wav')
+    } finally {
+      samples.on = false
+    }
+  })
+
+  it('a failed sample change never falls back to a file another patch loaded', async () => {
+    samples.on = true
+    try {
+      bench.attach(port as unknown as BenchPort)
+      const play = bench.add('play')
+      await bench.settled()
+      await bench.setSample(play, '/a/good.wav')
+      const other = structuredClone(bench.patch())
+      for (const p of other.processors) if (p.id === play) p.sample = '/a/bad.wav'
+      bench.load(other)
+      await bench.settled()
+      await expect(bench.setSample(play, '/a/bad2.wav')).rejects.toThrow(/bad2/)
+      expect(bench.patch().processors.find((p) => p.id === play)?.sample).toBeNull()
+    } finally {
+      samples.on = false
+    }
+  })
+
   it('a sample scsynth cannot be given rejects with the reason and keeps the old name', async () => {
     bench.attach(port as unknown as BenchPort)
     const play = bench.add('play')
@@ -765,6 +943,29 @@ describe('recording into a player (#242)', () => {
     await expect(recording).rejects.toThrow(/cut short/)
     expect(port.buffers.at(-1)).toEqual({ address: '/b_free', args: [bufnum] })
     expect(port.sent.some((m) => m.address === '/n_set')).toBe(false)
+  })
+
+  it('a recording cut short by a new scsynth frees nothing on it', async () => {
+    bench.attach(port as unknown as BenchPort)
+    const id = bench.add('play')
+    await bench.settled()
+    port.take()
+    port.buffers = []
+    const recording = bench.record(id, 1)
+    await settle()
+    const [rec] = port.take()
+    // scsynth dies and a new one comes up with its own buses and the same bufnum range.
+    port.state = 'booting'
+    port.fire('state', 'booting')
+    port.buses = createSessionBuses(2)
+    port.state = 'ready'
+    port.buffers = []
+    port.fire('state', 'ready')
+    port.fire('nodeEnd', args(rec)[1] as number)
+    await expect(recording).rejects.toThrow(/cut short/)
+    expect(
+      port.buffers.some((m) => m.address === '/b_free' && m.args[0] === param(rec, 'buf')),
+    ).toBe(false)
   })
 
   it('a second recording asked for at once is refused, and a detach mid-recording frees the buffer on the scsynth it was made on', async () => {

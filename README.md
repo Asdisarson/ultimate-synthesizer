@@ -129,6 +129,7 @@ continuous live param by it, so a controller's steps (a Xone:K2 pot has 127) nev
 a long Lag turns a move into a glide. A new voice starts on its values (a step's param locks
 too), a pick, a switch and a note-on param are read as sent, and pitch has its own Glide. A
 source mapped onto a knob is smoothed by the same time, so a long Lag softens a fast LFO there.
+No engine body lags a knob itself: the Vowel's and the Organ's knobs follow the Lag too, and only the Vowel's mod wheel keeps a 50 ms smoothing of its own.
 It is saved with the preset; no roll ever throws it.
 
 | Engine | SynthDef · voices · mod wheel | Params (besides envelope, level and Lag) | Factory presets |
@@ -551,7 +552,9 @@ unplugging the K2 ends them.
 
 - **Pickup.** A pot or fader never jumps its knob. It takes over once it reaches or crosses the
   knob's value, and again after anything else moved the knob or the page turned under it. So after
-  a page turn, move the fader through the strip's level to take it.
+  a page turn, move the fader through the strip's level to take it. A value the K2 wrote counts as
+  its own for one second only (`K2_ECHO_TTL_MS`), so a value another hand later sets back to one the
+  K2 wrote earlier is not mistaken for the K2's, and the pot picks it up again.
 - **What you are turning lights up.** While a K2 encoder, pot or fader is turned, the control it
   holds on the screen is outlined (the param in Engine mode, the strip's knob or fader, the macro
   or the master volume elsewhere), and the outline goes about a second after the last move. It is
@@ -965,8 +968,7 @@ A second instrument beside the engines: a chain of processors on a bus of its ow
 modulators connected to their params. It is an original instrument with the kind of
 mechanics INA GRM's Atelier has (a serial chain, modulation that moves each destination on
 its own, snapshots that morph), built from SuperCollider's core UGens. It is played through
-the `bench_*` MCP tools (below, MCP), in the app and headless; its window is the next ticket on map
-#231. The patch is kept as it stands from one session to the next, and can be saved, opened
+the `bench_*` MCP tools (below, MCP), in the app and headless, and in the window's Bench view (below). The patch is kept as it stands from one session to the next, and can be saved, opened
 and deleted by name (Where state lives, `bench/`).
 
 | Processor | id | What it does | Params |
@@ -1109,7 +1111,7 @@ ephemeral control port (`packages/app/src/main/app-paths.ts`, `packages/mcp/src/
 
 | Path | What |
 |---|---|
-| `state.json` | the active engine, each engine's last params, preset, sample, performance block, effects block (its channel strip's inserts and sends, and the assignments onto the engine, #94) and, for the sampler, its slices (#132), the global clock (`bpm`, `source`) and `transpose`, and the mix (`mix`: the strips' level, pan, mute and solo, the three returns, the master section, the returns' and the master's insert chains (`inserts`, #190), the modulators, macro knobs and the assignments onto a strip's level or pan or onto one of those chains' inserts, the MIDI learn mappings, `velocity`: the velocity curve, its fixed velocity and the soft pedal's depth, #168, #169, and `metronome`: the click's on/off and level, #133), and the sequencer's bank (`sequencer`: the sixteen patterns and the chain, #131; never the live pattern, a queued one, the chain's place, the transport or record arm, so a restart begins on pattern 1). Each block and each part of the mix is written only off its defaults, and the bank only once it holds something. A build from before #131 drops the `sequencer` block and the pattern sets on its next write, as it did for `mix` when that was added; when two stores both changed the bank, the later write wins whole. Shared by the app and headless MCP (`packages/sc-core/src/engines/store.ts`) |
+| `state.json` | the active engine, each engine's last params, preset, sample, performance block, effects block (its channel strip's inserts and sends, and the assignments onto the engine, #94) and, for the sampler, its slices (#132), the global clock (`bpm`, `source`) and `transpose`, and the mix (`mix`: the strips' level, pan, mute and solo, the three returns, the master section, the returns' and the master's insert chains (`inserts`, #190), the modulators, macro knobs and the assignments onto a strip's level or pan or onto one of those chains' inserts, the MIDI learn mappings, `velocity`: the velocity curve, its fixed velocity and the soft pedal's depth, #168, #169, and `metronome`: the click's on/off and level, #133), and the sequencer's bank (`sequencer`: the sixteen patterns and the chain, #131; never the live pattern, a queued one, the chain's place, the transport or record arm, so a restart begins on pattern 1). Each block and each part of the mix is written only off its defaults, and the bank only once it holds something. A build from before #131 drops the `sequencer` block and the pattern sets on its next write, as it did for `mix` when that was added; when two stores both changed the bank, the later write wins whole. `state.json` keeps what this build does not understand: top-level keys it never writes and `engines` entries for engines it does not have are not read, but every write puts them back as the file holds them at that moment, so an older build never strips a newer build's blocks or engines (the file stays version 1). Shared by the app and headless MCP (`packages/sc-core/src/engines/store.ts`) |
 | `presets.json` | user presets, each with its performance block, its effects block and, on the sampler, its slices. Loading a preset restores its processing and never moves the mix; an effect change marks it dirty, and so does a moved slice. The named pattern sets (`patternSets`, #131) sit beside them: a saved copy of the whole bank, global, not an engine's. Factory presets live in the catalog, never on disk (some carry an effects block: Warm Pad, Bell, Morph Pad, Shimmer Choir, Nylon Pluck, the Vowel's and the Organ's three, Tight Kit, Tine Piano, Glass Bells) |
 | `settings.json` | app only: `autoBoot`, `midiInput`, `midiClockOut` (the MIDI output the internal clock is sent to, null = off, #134), `xoneK2` (the Xone:K2 layout: `on`, default true, and the `channel` the K2 was last heard on, default 15), `qwertyOctave`, `typingVelocity` (a rung of the typing ladder, default 100, #163), `typingLayout` (`piano`, `wicki` or `fourths`, #166), `audioOutput`, `rollLocks` (the groups each engine's rolls leave alone, #142), `ui` (the window's own block, read tolerantly: `railNarrow`, `scale`, `density`, `engineView` (`knobs`, `sliders`, `performance` or `k2`), `seenTour`, `favourites`, `recents`, `tags`; `packages/app/src/shared/ui-prefs.ts`) (`packages/app/src/main/settings-store.ts`) |
 | `surfaces.json` | app only, mode 0600: the remembered iPads of the control surface (#98), each with its USB serial, the SHA-256 of its browser's cookie, and whether it is **Always** (`packages/app/src/main/surface/surface-devices.ts`) |
@@ -1199,7 +1201,7 @@ returns the analysis (peak/RMS dB, pitch, spectral summary). Claude hears what i
 | `synth_mod` | `get` the modulation, or `set` part of it: LFOs and macro knobs by index, the follower, assignments to add (one per target) and to remove (by id or target); one bad field changes nothing | never |
 | `synth_seq` | no arguments: the sequencer's state and position; otherwise the parts to change, all checked first so one bad part changes nothing: `steps` (set or clear a step, a track's length or division, a pattern's bars, a whole pattern), `chain`, `transport` (`play`, `stop`, `queue` a slot or `null`), `mutes` (silence a track's steps), `record`, `keep`, `metronome`, `set` (save, load or delete a pattern set), and `pattern: n` to read a slot in full | a play |
 | `bench_state` | the Bench's patch: processors in chain order, modulators, connections, level; the name it was last opened or saved under and the saved patches' names | never |
-| `bench_edit` | 1–64 Bench commands in order (`add`, `remove`, `move`, `set`, `bypass`, `level`, `connect`, `disconnect`, `depth`, `trigger`, `store`, `recall`, `randomize`, `lock`, `sample`, `load`, and the patch files' `save`, `open`, `deletePatch` by name); every shape is checked first, and a command the Bench refuses stops the run there | never |
+| `bench_edit` | 1–64 Bench commands in order (`add`, `remove`, `move`, `set`, `bypass`, `level`, `connect`, `disconnect`, `depth`, `trigger`, `store`, `recall`, `randomize`, `lock`, `sample`, `record`, `load`, and the patch files' `save`, `open`, `deletePatch` by name); every shape is checked first, and a command the Bench refuses stops the run there | never (a `record` needs SC running) |
 | `bench_levels` | the peak and RMS a `viz` processor hears at its place in the chain (SC must be running) | never |
 | `bench_capture` | record the master for N seconds while the Bench plays; the analysis and the patch that played | boots |
 | `synth_note` | `on` / `off` live notes of the source `mcp` (names or numbers, up to 16), `release` every one the MCP holds | `on` does |
@@ -1286,7 +1288,8 @@ with the real, built MCP server (`scripts/app-smoke-mcp.mjs`).
 - **No stdin:** SC 3.14's terminal client ignores piped stdin, so all control reaches
   sclang as token-authenticated OSC to its own UDP port; eval code travels via a scratch
   file (no UDP size limit, no symbol-interning leak); results return over OSC. stdout is
-  a display-only post stream.
+  a display-only post stream, line-split per stream: partial lines are flushed when sclang
+  exits, and anything a pipe still delivers after that is flushed when its stream ends.
 - **Eval replies:** `/usyn/eval` carries a status: 0 the code threw, 1 it ran, 2 it didn't
   compile (`EVAL_REPLY_STATUS` in `sc-core/src/lang/eval-protocol.ts`, sent by
   `bootstrap.ts`). A syntax error sets `EvalResult.syntaxError`. In the app, main posts
@@ -1315,7 +1318,8 @@ with the real, built MCP server (`scripts/app-smoke-mcp.mjs`).
   │   ├─ …
   │   ├─ physical    999_990_016
   │   └─ vowel 999_990_040, drum 041, organ 042, fm4 043
-  ├─ RETURNS 999_990_009           after STRIPS: what the strips send to (#91)
+  ├─ BENCH 999_990_060             after STRIPS: the Bench's chain, in node order; only `usyn-bench-out` writes bus 0 (#231)
+  ├─ RETURNS 999_990_009           after BENCH: what the strips send to (#91)
   │   ├─ usyn-return-duck          first: the reverb's duck detector, on the engines' buses (#187)
   │   ├─ RETURN INSERTS 999_990_017  the returns' insert chains, each on its return's bus (#190)
   │   └─ the reverb, the delay and the drive return (#189), at the tail
@@ -1365,7 +1369,7 @@ with the real, built MCP server (`scripts/app-smoke-mcp.mjs`).
   1 ms. A bundle can't be recalled, and a late one plays at once with nothing but a stdout `late`
   line, so nothing is scheduled further ahead than the lookahead: a step or two in flight, and a
   tempo change or stop takes effect at the next step not yet sent. A bundle over macOS's
-  9216-byte UDP ceiling (`MAX_UDP_PACKET`, `osc/encode.ts`) goes out as several at the same
+  9216-byte UDP ceiling (`MAX_BUNDLE_DATAGRAM`, `osc/encode.ts`) goes out as several at the same
   timetag, and the scheduler keeps at most `MAX_SCHEDULED_BUNDLES` (1024) datagrams queued, under
   scsynth's 2048. Timing is proven by onset-spacing tests on real SC
   (`perform/scheduler.integration.test.ts`, `perform/arp.integration.test.ts`), never by watching
@@ -1396,7 +1400,9 @@ with the real, built MCP server (`scripts/app-smoke-mcp.mjs`).
   `engines/rack.ts`). `engines/mix-proof.integration.test.ts` runs the whole mix at once: seven
   strips with the four heaviest inserts each, the GVerb and ping-pong delay returns, the master
   section and the modulation, a CmdPeriod under a held note, a stray insert, and scsynth's CPU
-  against the budget #85 measured.
+  against the budget #85 measured. The Bench does the same for BENCH_GROUP: its CmdPeriod handler
+  takes a marker id from `effectNodeIds`, and after the patch is respawned on the new master it
+  frees every synth in BENCH_GROUP with an id below the marker (`#freeStrays` in `bench/bench.ts`).
 - **The clock** (`sc-core/src/perform/clock.ts`, #55). In the app, main owns one clock
   (`InstrumentHost`), the rack's arp steps on it, and its step times are on the scheduler's time
   base, so nothing is converted. The renderer only follows MIDI clock and sends main the fit
@@ -1694,6 +1700,10 @@ nothing loads, and were removed. `codesign -d --entitlements -` lists
 `disable-library-validation` for scsynth. Booted with `-U` on a dir holding a plugin that
 carries only the linker's ad-hoc signature, scsynth ran that plugin's `load`.
 
+### The Mac window's page
+
+The window's built page carries a Content-Security-Policy as a `<meta>` tag (`packages/app/src/main/renderer-csp.ts`, added by a Vite plugin to `index.html` only and only in a build, so the dev server is untouched): scripts, workers, fonts and everything else from the page's own files only, pictures from the page or `data:`, styles from the page plus inline style attributes, and no connections, plugins, forms, base or frames at all (the window reaches main over IPC; the iPad's page keeps its own policy from the surface server).
+
 ### The control surface (the iPad's page)
 
 The surface (#98) is a second server in the app's main process, separate from the MCP's
@@ -1760,17 +1770,21 @@ The **engine pack** ([#192](https://github.com/Asdisarson/ultimate-synthesizer/i
 map [#1](https://github.com/Asdisarson/ultimate-synthesizer/issues/1), PR
 [#42](https://github.com/Asdisarson/ultimate-synthesizer/pull/42)). The **performance layer**
 (transpose, scale lock, chord mode, the arp, voice modes and glide, the clock, the performance
-strip and the MCP mirror) is built on the integration branch `feat/performance-layer` (wayfinder
-map [#43](https://github.com/Asdisarson/ultimate-synthesizer/issues/43)); a consolidated `/ship`
-and a PR to `main` end it, and the Logic-over-IAC probe
+strip and the MCP mirror) is on `main` (wayfinder
+map [#43](https://github.com/Asdisarson/ultimate-synthesizer/issues/43), PR
+[#66](https://github.com/Asdisarson/ultimate-synthesizer/pull/66)); the Logic-over-IAC probe
 ([#59](https://github.com/Asdisarson/ultimate-synthesizer/issues/59)) tunes the MIDI clock
 follower.
 
 **P3**, the step sequencer, is built on the same `Clock` and `Scheduler` the arp steps on (map
 [#120](https://github.com/Asdisarson/ultimate-synthesizer/issues/120): the pattern model and runtime, param
 locks, the bank and chain, record and Keep, the metronome and count-in, MIDI clock out, the `seq`
-request and `synth_seq`, the Sequencer view and the iPad's transport row);
-it is built on the integration branch `feat/step-sequencer` and its ticket branches, which reach `main` by pull request.
+request and `synth_seq`, the Sequencer view and the iPad's transport row) and is on `main`. PR
+[#241](https://github.com/Asdisarson/ultimate-synthesizer/pull/241) brought the groundwork (glossary,
+multitimbral play, Sampler slices, the pattern model and runtime, param locks); the rest came in
+later PRs: the pattern bank and chain (#251), MIDI clock out (#252), record, Keep and the stored bank
+(#254), the metronome and the `seq` request (#255), the Sequencer view (#256), the iPad's transport row
+(#257) and the proof on real SuperCollider (#258).
 
 Next: **P4** modular patch editor
 → **P5** live-code pane (CodeMirror; the Code drawer's editor is a plain text area today),

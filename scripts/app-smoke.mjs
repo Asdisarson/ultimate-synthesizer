@@ -451,7 +451,7 @@ async function waitFor(app, expression, timeoutMs) {
 async function until(predicate, timeoutMs) {
   const deadline = Date.now() + timeoutMs
   for (;;) {
-    if (predicate()) return true
+    if (await predicate()) return true
     if (Date.now() >= deadline) return false
     await sleep(25)
   }

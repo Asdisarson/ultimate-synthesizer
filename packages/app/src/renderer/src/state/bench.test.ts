@@ -93,8 +93,9 @@ describe('the Bench view’s state', () => {
   })
 
   it('Connect waits for a knob, then connects and lets go', async () => {
-    const { editor, bench } = setup(() => ({ patch: patchOf('p1'), id: 'c2' }))
-    editor.apply(patchOf('p1'), null)
+    const { editor, bench } = setup(() => ({ patch: patchOf('p1', 'p2'), id: 'c2' }))
+    editor.apply(patchOf('p1', 'p2'), null)
+    editor.focus('p2')
     editor.connectTo('p1', 'decay')
     expect(bench).not.toHaveBeenCalled()
     editor.connecting('m9')
@@ -106,8 +107,8 @@ describe('the Bench view’s state', () => {
       to: { module: 'p1', param: 'decay' },
     })
     await settle()
-    // A connection's id never takes the focus.
-    expect(editor.store.getState().focus).toBe('p1')
+    // A connection's id never takes the focus: it stays on the second processor.
+    expect(editor.store.getState().focus).toBe('p2')
   })
 
   it('a refusal is shown and the patch stays; the next change main takes clears it', async () => {

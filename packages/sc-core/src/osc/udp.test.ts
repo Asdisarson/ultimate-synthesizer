@@ -266,3 +266,19 @@ describe('OscUdpPort socket errors', () => {
     expect((await delivered).address).toBe('/ok')
   })
 })
+
+describe('OscUdpPort.open after a failed bind', () => {
+  it('closes the socket and binds afresh on the next open', async () => {
+    const fresh = new OscUdpPort()
+    const bind = vi.spyOn(Socket.prototype, 'bind').mockImplementationOnce(function (this: Socket) {
+      queueMicrotask(() => this.emit('error', new Error('EADDRNOTAVAIL')))
+      return this
+    })
+    await expect(fresh.open()).rejects.toThrow('EADDRNOTAVAIL')
+    bind.mockRestore()
+    expect(() => fresh.port).toThrow('socket not open')
+    await fresh.open()
+    expect(fresh.port).toBeGreaterThan(0)
+    await fresh.close()
+  })
+})

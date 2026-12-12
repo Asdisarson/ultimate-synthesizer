@@ -133,11 +133,13 @@ describe('LiveRecorder: which keys are live', () => {
   })
 
   it('a key of a source that is not live is never buffered, entered or recorded', () => {
-    const { rec } = playingFm(1000)
+    const { rec, seq } = playingFm(1000)
+    const before = structuredClone(seq.pattern)
     rec.recordArmed = true
     rec.holdStep('fm', 2)
     for (const source of ['track:fm', 'arp', 'play:1']) rec.keyDown('fm', source, 60, [60], 100)
     expect(rec.buffered).toBe(0)
+    expect(seq.pattern).toEqual(before)
   })
 
   it('a key-up for a key never tapped does nothing', () => {

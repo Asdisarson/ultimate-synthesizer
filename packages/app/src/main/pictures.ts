@@ -49,12 +49,25 @@ export function createPictureSaver(dir: string, now: () => Date = () => new Date
   return {
     async save(png) {
       await mkdir(dir, { recursive: true })
-      const name = pictureName(now(), (candidate) => written.has(candidate))
-      written.add(name)
-      const path = join(dir, name)
-      // `wx`: never over a file that is already there (another run's, in the same second).
-      await writeFile(path, png, { flag: 'wx' })
-      return path
+      const at = now()
+      const refused = new Set(written)
+      for (;;) {
+        const name = pictureName(at, (candidate) => refused.has(candidate))
+        const path = join(dir, name)
+        try {
+          // `wx`: never over a file that is already there (another run's, in the same second).
+          await writeFile(path, png, { flag: 'wx' })
+        } catch (error) {
+          // Taken on disk by another run: the next suffix.
+          if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+            refused.add(name)
+            continue
+          }
+          throw error
+        }
+        written.add(name)
+        return path
+      }
     },
   }
 }

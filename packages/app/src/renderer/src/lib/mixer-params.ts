@@ -61,7 +61,8 @@ function def(
       min: min / scale,
       max: max / scale,
       default: fallback / scale,
-      step: kind === 'int' || kind === 'choice' ? 1 : 0.001,
+      // A time in ms steps by 0.1 ms: the grid counts from `min`, which can be 0.1 ms.
+      step: kind === 'int' || kind === 'choice' ? 1 : unit === 'ms' ? 0.0001 : 0.001,
       curve,
       unit: unit === 'ms' ? 's' : unit,
       scope: 'live',

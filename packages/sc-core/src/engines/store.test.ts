@@ -419,7 +419,7 @@ describe('catalog drift', () => {
     expect(await corruptCopies()).toEqual([])
   })
 
-  it('drops an engine the catalog no longer has; an unknown active engine falls back to subtractive', async () => {
+  it('ignores an engine the catalog does not have (the file keeps its entry); an unknown active engine falls back to subtractive', async () => {
     await writeJson(STATE_FILE, {
       version: 1,
       activeEngine: 'theremin',
@@ -430,7 +430,10 @@ describe('catalog drift', () => {
     expect(store.params('fm').index).toBe(9)
     store.setParams('fm', { index: 9 })
     await store.flush()
-    expect(Object.keys((await readJson(STATE_FILE)).engines as object)).not.toContain('theremin')
+    // Not played, but not stripped: a newer build's engine survives this build's write (store-foreign.test.ts).
+    expect((await readJson(STATE_FILE)).engines).toMatchObject({
+      theremin: { params: { wobble: 1 } },
+    })
   })
 
   it('tolerates wrong-typed fields without setting the file aside', async () => {

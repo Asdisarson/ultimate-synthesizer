@@ -15,7 +15,7 @@
  *                 of four cells, the columns on the same lines in every row, a
  *                 knob in every cell the engine has a param for, no group row or
  *                 slider, and it fits 1280×800 with no scroll and nothing cut; the
- *                 pager (Subtractive, FM 4) turns the page and the cells change;
+ *                 pager (Subtractive, Drum, Organ, FM 4) turns the page and the cells change;
  *                 Cutoff's knob is still found by `.knob`
  *   knobs         puts the panel and the slot back as they were
  *

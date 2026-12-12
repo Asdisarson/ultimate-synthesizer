@@ -4,8 +4,9 @@ import {
   emptySeqSnapshot,
   type Pattern,
   type SeqSnapshot,
+  SLICE_NONE,
   type Step,
-  withStep,
+  sliceNote,
 } from '@usyn/sc-core/engines'
 import { describe, expect, it } from 'vitest'
 import {
@@ -162,8 +163,9 @@ describe('edits to requests', () => {
   it('the overlay can write a step the pattern lacks', () => {
     const base = emptyPattern()
     const step = withNoteToggled(EMPTY, 62)
-    const track = withStep(base.tracks.fm, 4, step)
-    expect(track.steps[4]).toEqual(step)
+    const length = base.tracks.fm.length
+    const shown = patternWithOverlay(base, 0, { [stepKey(0, 'fm', length + 4)]: step })
+    expect(shown.tracks.fm.steps[length + 4]).toEqual(step)
   })
 })
 
@@ -173,12 +175,25 @@ describe('lanes', () => {
     expect(lanesFor('sampler', undefined, undefined)).toBeNull()
   })
   it('gives the Drum one lane a piece in Kit, by note', () => {
-    const lanes = lanesFor('drum', { map: 1 }, undefined)
+    const lanes = lanesFor('drum', { map: 0 }, undefined)
+    expect(lanes).not.toBeNull()
     if (lanes === null) return
     expect(lanes.length).toBeGreaterThan(1)
     const notes = lanes.map((l) => l.note)
     expect([...notes].sort((a, b) => a - b)).toEqual(notes)
+    expect(new Set(notes).size).toBe(notes.length)
     expect(lanes[0]?.note).toBeGreaterThanOrEqual(36)
+  })
+  it('gives the Drum no lanes in Pitched', () => {
+    expect(lanesFor('drum', { map: 1 }, undefined)).toBeNull()
+  })
+  it('gives a Sampler with slices one lane a slice, and none without', () => {
+    expect(lanesFor('sampler', undefined, SLICE_NONE)).toBeNull()
+    const lanes = lanesFor('sampler', undefined, { points: [0, 0.5], frames: null })
+    expect(lanes).toEqual([
+      { note: sliceNote(0), label: 'Slice 1' },
+      { note: sliceNote(1), label: 'Slice 2' },
+    ])
   })
 })
 

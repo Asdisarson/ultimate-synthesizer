@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'electron-vite'
+import { rendererCspPlugin } from './src/main/renderer-csp.js'
 
 // One vite for the whole repo (tests/single-vite.test.ts guards it). main and
 // preload must stay declared — electron-vite skips building a missing section —
@@ -14,7 +15,8 @@ export default defineConfig({
   main: { build: bundled },
   preload: { build: bundled },
   renderer: {
-    plugins: [react()],
+    // The Mac window's Content-Security-Policy, in the built page only (src/main/renderer-csp.ts).
+    plugins: [react(), rendererCspPlugin()],
     build: {
       rollupOptions: {
         // Two pages from one renderer: the Mac window, and the control surface a

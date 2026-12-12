@@ -31,10 +31,15 @@ const CHAIN = HEAVY.map(insertDefName)
  * from probe defs alone. The build adds the strips, their meters, the
  * modulators and the assignments, and a test run shares the machine with the
  * rest of the suite: twice the measured average, and 2.5 × the peak (one
- * poll's `peakCPU` is noisy), still leaves voices more than half of scsynth.
+ * poll's `peakCPU` is noisy).
+ *
+ * #85's load was seven strips. The engine pack (#193) made it eleven, so the
+ * budget grows with the strips: the same share a strip, not the same total (so the absolute budget no longer
+ * promises voices any fixed share of scsynth).
  */
-const AVG_CPU_BUDGET = 25
-const PEAK_CPU_BUDGET = 42
+const STRIPS_MEASURED = 7
+const AVG_CPU_BUDGET = (25 * ENGINE_IDS.length) / STRIPS_MEASURED
+const PEAK_CPU_BUDGET = (42 * ENGINE_IDS.length) / STRIPS_MEASURED
 const A3 = 57
 const ENGINE = 'subtractive'
 
@@ -248,7 +253,7 @@ async function heldTake(name: string) {
 }
 
 describe('the whole mix on real SuperCollider (#97)', () => {
-  it('every def of the mix installed, and the full tree stands: 28 inserts, two returns, the modulation', async () => {
+  it('every def of the mix installed, and the full tree stands: every strip’s four inserts, the three returns and the duck, the modulation', async () => {
     expect(session.synthDefFailures).toEqual([])
     const tree = await mixSettled()
     expect(tree.chains.flat()).toHaveLength(ENGINE_IDS.length * 4)
@@ -256,7 +261,7 @@ describe('the whole mix on real SuperCollider (#97)', () => {
     expect(tree.strips.filter((synth) => synth.def === 'usyn-follower')).toHaveLength(1)
   })
 
-  it('7 strips × 4 heavy inserts + GVerb and delay returns + the master section, with a chord held: CPU inside the budget', async () => {
+  it('every strip × 4 heavy inserts + the returns + the master section, with a chord held: CPU inside the budget', async () => {
     const source = 'proof-cpu'
     for (const note of [45, 52, 57, 61]) rack.noteOn(note, 40, source)
     try {
@@ -267,7 +272,10 @@ describe('the whole mix on real SuperCollider (#97)', () => {
       console.info(
         `[mix-proof] full mix + 4 voices: avg ${avg.toFixed(1)} %, peak ${peak.toFixed(1)} % of scsynth over ${polls.length} polls (${polls[0]?.numSynths} synths, ${polls[0]?.numUGens} UGens)`,
       )
-      expect(polls[0]?.numSynths).toBeGreaterThanOrEqual(28 + 7 + 2 + 16 + 4)
+      expect(polls[0]?.numSynths).toBeGreaterThanOrEqual(
+        // inserts, strips, returns with the duck, modulation (with the follower), the four voices
+        ENGINE_IDS.length * 4 + ENGINE_IDS.length + FULL.returns.length + 16 + 4,
+      )
       expect(avg).toBeLessThan(AVG_CPU_BUDGET)
       expect(peak).toBeLessThan(PEAK_CPU_BUDGET)
     } finally {

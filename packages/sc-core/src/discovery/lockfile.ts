@@ -36,9 +36,15 @@ export async function writeLockfile(runDir: string, lockfile: ControlLockfile): 
 }
 
 export async function readLockfile(runDir: string): Promise<ControlLockfile | null> {
+  return (await readLockfileRaw(runDir))?.lockfile ?? null
+}
+
+async function readLockfileRaw(
+  runDir: string,
+): Promise<{ lockfile: ControlLockfile; raw: string } | null> {
   try {
     const raw = await readFile(lockfilePath(runDir), 'utf8')
-    return lockfileSchema.parse(JSON.parse(raw))
+    return { lockfile: lockfileSchema.parse(JSON.parse(raw)), raw }
   } catch {
     return null
   }
@@ -50,11 +56,15 @@ export async function removeLockfile(runDir: string): Promise<void> {
 
 /** Read the lockfile and validate the app behind it is actually alive; clean up stale files. */
 export async function readLiveLockfile(runDir: string): Promise<ControlLockfile | null> {
-  const lockfile = await readLockfile(runDir)
-  if (!lockfile) return null
-  if (!isPidAlive(lockfile.pid)) {
-    await removeLockfile(runDir)
+  const read = await readLockfileRaw(runDir)
+  if (!read) return null
+  if (!isPidAlive(read.lockfile.pid)) {
+    // The app writes by rename: a new instance may have put its file there since the
+    // read above, so delete only a file that still holds what was read. This narrows the race
+    // to the gap between the second read and the unlink; it does not close it (a rename landing
+    // in that gap loses the fresh file), and nothing short of a lock or an atomic compare-and-delete would.
+    if ((await readLockfileRaw(runDir))?.raw === read.raw) await removeLockfile(runDir)
     return null
   }
-  return lockfile
+  return read.lockfile
 }

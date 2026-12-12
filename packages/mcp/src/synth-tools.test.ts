@@ -997,7 +997,8 @@ describe('synth_mix (#95)', () => {
     expect(payload.returns.reverb).toEqual({ ...DEFAULT_RETURNS.reverb, type: 'gverb', size: 0.9 })
     expect(payload.returns.delay).toMatchObject({ division: '1/4d', pingPong: true })
     expect(payload.master).toEqual({ ...DEFAULT_MASTER_SECTION, highDb: -3, compRatio: 2 })
-    expect(rack.mixState()).toEqual({ ...payload, mode: undefined, ...rack.mixState() })
+    const { mode: _mode, ...replied } = payload
+    expect(replied).toEqual(rack.mixState())
     expect(rack.strips().fm.levelDb).toBe(-6)
   })
 

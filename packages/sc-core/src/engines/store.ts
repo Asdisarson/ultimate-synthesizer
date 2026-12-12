@@ -122,9 +122,13 @@ import {
  * and is not rewritten until something changes.
  *
  * Loading is tolerant of the catalog drifting under a saved file: unknown
- * engines and params are dropped, values clamped into today's ranges, missing
+ * params are dropped, values clamped into today's ranges, missing
  * params given their defaults, and a stale preset reference forgotten — the
- * file stays where it is. Only a file that is not JSON, not an object at the
+ * file stays where it is. What this build does not understand in state.json (an
+ * engine it has no entry for, a top-level block it never writes) is not read
+ * but is not lost either: every write puts those keys back as the file holds
+ * them at that moment (`foreignState`), so an older build never strips a newer
+ * one's. Only a file that is not JSON, not an object at the
  * top, or of another version is set aside (`.corrupt-<ts>`, see json-file.ts),
  * and one that could not be read is never overwritten: the store then keeps
  * changes in memory only (`readOnly`).
@@ -275,7 +279,7 @@ const looseRecord = z.record(z.string(), z.unknown())
  * The structure each file must have to be read at all; everything inside is
  * checked field by field when it is normalized, so drift never sets a file aside.
  */
-const stateFileSchema = z.object({
+const stateFileSchema = z.looseObject({
   version: z.literal(1).optional(),
   activeEngine: z.unknown().optional(),
   engines: z.unknown().optional(),
@@ -291,6 +295,9 @@ const presetsFileSchema = z.object({
 })
 type StateFile = z.infer<typeof stateFileSchema>
 type PresetsFile = z.infer<typeof presetsFileSchema>
+
+/** The top-level keys of state.json this build writes itself; any other is a newer build's, kept as it was. */
+const KNOWN_STATE_KEYS: ReadonlySet<string> = new Set(Object.keys(stateFileSchema.shape))
 
 const emptyStateFile = (): StateFile => ({ version: 1 })
 const emptyPresetsFile = (): PresetsFile => ({ version: 1 })
@@ -1163,6 +1170,8 @@ export class EngineStore {
           },
           // Not changed here: the file's value goes back as it was read, never parsed (a newer build's block stays whole).
           sequencerChange === 0 ? { raw: current.sequencer } : { bank: this.#sequencer },
+          // What a newer build wrote, from the file as it is now (under the lock), never from the load.
+          foreignState(current),
         )
       },
       async () => {
@@ -1225,14 +1234,15 @@ function stateFileValue(
   transpose: number,
   mix: MixBlock,
   sequencer: { readonly raw: unknown } | { readonly bank: Bank },
+  foreign: ForeignState,
 ): StateFile {
   const isDefaultClock =
     clock.bpm === DEFAULT_CLOCK_SETTINGS.bpm && clock.source === DEFAULT_CLOCK_SETTINGS.source
   return {
     version: 1,
     activeEngine: active,
-    engines: Object.fromEntries(
-      ENGINE_IDS.map((engine) => {
+    engines: Object.fromEntries([
+      ...ENGINE_IDS.map((engine) => {
         const { params, preset, samplePath, performance, effects, slices } = slotOf(engine)
         return [
           engine,
@@ -1246,7 +1256,9 @@ function stateFileValue(
           },
         ]
       }),
-    ),
+      // After the known engines, and never one of their ids (foreignState).
+      ...Object.entries(foreign.engines),
+    ]),
     ...(isDefaultClock ? {} : { clock: { bpm: clock.bpm, source: clock.source } }),
     ...(transpose === 0 ? {} : { transpose }),
     ...mixField(mix),
@@ -1257,6 +1269,35 @@ function stateFileValue(
       : isEmptyBank(sequencer.bank)
         ? {}
         : { sequencer: sequencer.bank }),
+    // Keys this build does not know, none of them a key above: a known key is never shadowed.
+    ...foreign.top,
+  }
+}
+
+/** What state.json holds that this build does not understand, as raw JSON: top-level keys and engines' entries. */
+interface ForeignState {
+  readonly top: Readonly<Record<string, unknown>>
+  readonly engines: Readonly<Record<string, unknown>>
+}
+
+/**
+ * The parts of state.json a newer build wrote: every top-level key this build
+ * does not write, and every entry of `engines` that is not one of its engines,
+ * each as read, never parsed. Taken from the file as the merge reads it, so a
+ * write keeps what is there now, not what this store saw at its load. (Built
+ * with `fromEntries`: a key named `__proto__` stays data, never a prototype.)
+ */
+function foreignState(current: StateFile): ForeignState {
+  const engines = looseRecord.safeParse(current.engines)
+  return {
+    top: Object.fromEntries(Object.entries(current).filter(([key]) => !KNOWN_STATE_KEYS.has(key))),
+    engines: engines.success
+      ? Object.fromEntries(
+          Object.entries(engines.data).filter(
+            ([id]) => !(ENGINE_IDS as readonly string[]).includes(id),
+          ),
+        )
+      : {},
   }
 }
 

@@ -26,7 +26,7 @@ const APP_STATE = {
   mod: DEFAULT_MODULATION,
 }
 
-describe('control protocol v4', () => {
+describe('control protocol v6', () => {
   it('speaks protocol version 6 (seq is not wire-compatible with v5)', () => {
     expect(PROTOCOL_VERSION).toBe(6)
   })
@@ -39,7 +39,7 @@ describe('control protocol v4', () => {
   )
 
   // The MCP's AppClient drops any frame serverFrameSchema rejects.
-  it.each(['engine', 'voices', 'perform', 'clock', 'mix', 'mod', 'seq'])(
+  it.each(['engine', 'voices', 'perform', 'clock', 'mix', 'mod', 'bench', 'seq'])(
     'passes %s event frames through serverFrameSchema',
     (event) => {
       const frame = { event, data: { kind: event } }

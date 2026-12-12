@@ -101,7 +101,7 @@ async function queryTree(): Promise<TreeNode> {
 
 const childIds = (node: TreeNode | undefined) => (node?.children ?? []).map((child) => child.id)
 
-/** The tree of server/layout.ts: group 1 → ENGINES (7 engine groups) → … → master, the recorder group and the click group at the root tail. */
+/** The tree of server/layout.ts: group 1 → ENGINES (every engine's group, the later ones included) → … → master, the recorder group and the click group at the root tail. */
 async function expectEngineTree(master: number): Promise<TreeNode> {
   const root = await queryTree()
   const top = childIds(root)

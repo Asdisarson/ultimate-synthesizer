@@ -102,6 +102,8 @@ function setup(
     selected?: string | null | undefined
     outputs?: string[]
     grid?: ClockOutGrid | null
+    /** Called at the start of each handshake; throw to fail it. */
+    onHandshake?: () => void
   } = {},
 ) {
   const time = fakeTime(5_000)
@@ -125,6 +127,7 @@ function setup(
     grid: grids,
     handshake: async (page) => {
       handshakes.push(page)
+      opts.onHandshake?.()
     },
     onOutputs: (list) => lists.push(list),
     now: time.now,
@@ -175,6 +178,27 @@ describe('attachMidiClockOut', () => {
     await settle()
     expect(handshakes.length).toBeGreaterThanOrEqual(1)
     expect(handshakes[0]).toMatchObject({ timeOrigin: 1.7e12 })
+  })
+
+  it('tries the handshake again on the next change after one failed', async () => {
+    let failing = true
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const { handshakes, grids } = setup({
+        onHandshake: () => {
+          if (failing) throw new Error('ipc down')
+        },
+      })
+      await settle()
+      const afterFailure = handshakes.length
+      expect(afterFailure).toBe(1)
+      failing = false
+      grids.set(grid({ epoch: 1 }))
+      await settle()
+      expect(handshakes.length).toBeGreaterThan(afterFailure)
+    } finally {
+      errors.mockRestore()
+    }
   })
 
   it('queues a Start and pulses with page-time stamps no further than the horizon ahead', async () => {
@@ -302,11 +326,13 @@ describe('attachMidiClockOut', () => {
     await settle()
     const out = outs[0]
     if (!out) throw new Error('no output')
+    time.advanceTo(5_100)
     out.state.failing = true
     time.advanceTo(5_300)
     out.state.failing = false
+    const before = out.sent.length
     time.advanceTo(5_700)
-    expect(out.sent.length).toBeGreaterThan(0)
+    expect(out.sent.length).toBeGreaterThan(before)
   })
 
   it('release (pagehide) sends Stop at once, after the last queued pulse, and leaves no tick', async () => {

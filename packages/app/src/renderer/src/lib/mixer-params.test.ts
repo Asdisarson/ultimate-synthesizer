@@ -5,6 +5,7 @@ import {
   LFO_RATE_MIN_HZ,
   MASTER_RANGES,
   type MasterSection,
+  quantize,
   RESONATOR_RATIOS,
   SHAPER_CURVES,
   STRIP_LEVEL_MAX_DB,
@@ -260,5 +261,17 @@ describe('mixer params', () => {
       'Hz',
       'exp',
     ])
+  })
+
+  it('keeps every time knob on its own default and lets a sub-millisecond attack be set', () => {
+    for (const type of INSERT_TYPES) {
+      for (const { def } of insertParams(type)) {
+        if (def.unit !== 's' || def.kind !== 'continuous') continue
+        expect(quantize(def, def.default), `${type}.${def.id}`).toBe(def.default)
+      }
+    }
+    const attack = insertParam('compressor', 'attackMs')?.def
+    if (!attack) throw new Error('no compressor attack')
+    expect(quantize(attack, 0.0005)).toBe(0.0005)
   })
 })
