@@ -16,6 +16,7 @@ import {
 } from '../lib/panel-layout.js'
 import { editKey } from '../state/mix-editor.js'
 import {
+  K2_ECHO_TTL_MS,
   K2_PAGES,
   type K2Action,
   K2Layout,
@@ -146,6 +147,62 @@ describe('pots and faders', () => {
     expect(layout.handle(move(fader(0), 80), stale)).toHaveLength(1)
   })
 
+  it('stops counting a value it wrote as its own once main’s echo can no longer be on the way', () => {
+    const layout = new K2Layout('mixer')
+    let now = view()
+    layout.handle(move(fader(0), 0), now, 0)
+    now = applied(now, layout.handle(move(fader(0), 127), now, 0))
+    // The fader comes down to 70, writing the level it passes through.
+    now = applied(now, layout.handle(move(fader(0), 70), now, 100))
+    // Another hand sets the strip back to 6 dB, a value the fader wrote at the start.
+    const back = withStrip(now, E1, { levelDb: 6 })
+    // Inside the window main's report of 6 dB could still be an echo: the fader goes on.
+    const inside = new K2Layout('mixer')
+    inside.handle(move(fader(0), 0), view(), 0)
+    inside.handle(move(fader(0), 127), view(), 0)
+    inside.handle(move(fader(0), 70), view(), 100)
+    expect(inside.handle(move(fader(0), 65), back, 200)).toHaveLength(1)
+    // A second later it is another hand's: the fader is below it and must come up to it again.
+    const later = 100 + K2_ECHO_TTL_MS + 1
+    expect(layout.handle(move(fader(0), 65), back, later)).toEqual([])
+    expect(layout.handle(move(fader(0), 80), back, later + 10)).toEqual([])
+    // Reaching it picks the knob up (it is already there); the next move writes.
+    expect(layout.handle(move(fader(0), 127), back, later + 20)).toEqual([])
+    expect(layout.handle(move(fader(0), 100), back, later + 30)).toHaveLength(1)
+  })
+
+  it('does not count the value at pickup as its own past the window either', () => {
+    const layout = new K2Layout('mixer')
+    let now = withStrip(view(), E1, { levelDb: -20 })
+    layout.handle(move(fader(0), 0), now, 0)
+    // Picks up at -20 dB, then moves on and reaches 6 dB.
+    now = applied(now, layout.handle(move(fader(0), 127), now, 10))
+    // Idle for longer than the window, then another hand puts the strip at -20 dB, the pickup value.
+    const other = withStrip(now, E1, { levelDb: -20 })
+    expect(layout.handle(move(fader(0), 120), other, 5000)).toEqual([])
+  })
+
+  it('still tracks a fast turn whose echoes are slow to arrive, past the window in all', () => {
+    const layout = new K2Layout('mixer')
+    const lagging = (pan: number) => withStrip(view(), E1, { pan })
+    const turn = (now: number, at: number) =>
+      layout.handle(
+        { type: 'turn', control: { kind: 'encoder', column: 0 }, steps: 1 },
+        lagging(now),
+        at,
+      )
+    // Main reports the value of one click back each time, and every click is under the window.
+    const first = turn(0, 0)
+    expect(first).toHaveLength(1)
+    const second = turn(0.05, 400)
+    const third = turn(0.1, 800)
+    const fourth = turn(0.15, 1200)
+    const pans = [first, second, third, fourth].map((actions) =>
+      actions[0]?.type === 'edit' ? actions[0].value : null,
+    )
+    expect(pans).toEqual([0.05, 0.1, 0.15, 0.2])
+  })
+
   it('lets go when another hand moves the knob, until it is reached again', () => {
     const layout = new K2Layout('mixer')
     let now = view()
@@ -236,6 +293,18 @@ describe('encoders', () => {
     expect(now.strips?.[E2].pan).toBe(-0.1)
     expect(layout.handle(press({ kind: 'encoderPush', column: 1 }), now)).toEqual([
       { type: 'edit', edit: { kind: 'strip', engine: E2, control: 'pan' }, value: 0 },
+    ])
+  })
+
+  it('counts the next click from the centre after a push, not from the last value turned', () => {
+    const layout = new K2Layout('mixer')
+    let now = view()
+    now = applied(now, layout.handle(turn(1, 2), now))
+    expect(now.strips?.[E2].pan).toBe(0.1)
+    now = applied(now, layout.handle(press({ kind: 'encoderPush', column: 1 }), now))
+    expect(now.strips?.[E2].pan).toBe(0)
+    expect(layout.handle(turn(1, 1), now)).toEqual([
+      { type: 'edit', edit: { kind: 'strip', engine: E2, control: 'pan' }, value: 0.05 },
     ])
   })
 
@@ -416,8 +485,6 @@ describe('the modes', () => {
     layout.handle(release({ kind: 'shift' }), now)
     return actions
   }
-  const engine = getEngine(E1)
-
   it('steps Mixer, Engine, Perform on Shift + Layer, shown on Shift’s LED, and never starts the transport', () => {
     const layout = new K2Layout('mixer')
     expect(layout.mode).toBe('mixer')
@@ -540,7 +607,9 @@ describe('the modes', () => {
         ? []
         : [{ type: 'param', engine: E1, id: first.id, value: first.default }],
     )
-    expect(engine.params.some((p) => p.id === first.id)).toBe(true)
+    // Every param the encoders hold belongs to the active engine.
+    const ids = new Set(getEngine(E1).params.map((p) => p.id))
+    expect(layout.heldParams(now).every((p) => ids.has(p.id))).toBe(true)
   })
 
   it('Engine: a pot that was on another page starts pickup over, and never jumps the param it comes back to', () => {

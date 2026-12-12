@@ -333,6 +333,8 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
   #onBootFailed: (() => void) | null = null
   /** sclang's token-verified /usyn/nodevice: no output device matches this boot's. */
   #onNoDevice: ((reason: string) => void) | null = null
+  /** Ends the boot's ready-wait (its timer and callbacks) when the boot ends any other way. */
+  #cancelReadyWait: (() => void) | null = null
   /** The output device this boot pinned (ScSessionOptions.outputDevice); null: macOS's default output. */
   #bootDevice: string | null = null
   /** Whether the pinned device was macOS's default output when this boot began. */
@@ -1062,20 +1064,28 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
     // Ready = the bootstrap booted scsynth and sent a token-verified
     // /usyn/ready. An early sclang exit (compile failure, bad config) rejects
     // instead of hanging.
-    const ready = await Promise.race([
-      this.#waitForReady(this.bootTimeoutMs),
-      new Promise<never>((_, reject) => {
-        proc.once('exit', (code, startError) => {
-          if (startError) {
-            const reason = describeSystemError(startError)
-            reject(new Error(`could not start sclang at ${this.sclangPath}: ${reason}.`))
-            return
-          }
-          const recent = this.#postBuffer.tail(15).join('\n')
-          reject(new Error(`sclang exited (code ${code}) during boot.\nRecent output:\n${recent}`))
-        })
-      }),
-    ])
+    let ready: readonly TaggedOscArg[]
+    try {
+      ready = await Promise.race([
+        this.#waitForReady(this.bootTimeoutMs),
+        new Promise<never>((_, reject) => {
+          proc.once('exit', (code, startError) => {
+            if (startError) {
+              const reason = describeSystemError(startError)
+              reject(new Error(`could not start sclang at ${this.sclangPath}: ${reason}.`))
+              return
+            }
+            const recent = this.#postBuffer.tail(15).join('\n')
+            reject(
+              new Error(`sclang exited (code ${code}) during boot.\nRecent output:\n${recent}`),
+            )
+          })
+        }),
+      ])
+    } finally {
+      // Whichever side won, the wait's timer and callbacks end with the boot.
+      this.#cancelReadyWait?.()
+    }
     return { ready, proc }
   }
 
@@ -1406,7 +1416,9 @@ export class ScSession extends TypedEmitter<ScSessionEvents> {
         this.#onReady = null
         this.#onBootFailed = null
         this.#onNoDevice = null
+        this.#cancelReadyWait = null
       }
+      this.#cancelReadyWait = settle
       const timer = setTimeout(() => {
         settle()
         reject(new Error(`timed out after ${timeoutMs}ms waiting for /usyn/ready`))

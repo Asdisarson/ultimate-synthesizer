@@ -107,7 +107,11 @@ export interface XoneK2 {
   detach(): void
 }
 
-type Listener = (event: { readonly data: ArrayLike<number> | null }) => void
+type Listener = (event: {
+  readonly data: ArrayLike<number> | null
+  /** When the message arrived, on the page's `performance.now()`. */
+  readonly timeStamp?: number
+}) => void
 
 export function attachXoneK2(opts: XoneK2Options): XoneK2 {
   const { access } = opts
@@ -212,7 +216,8 @@ export function attachXoneK2(opts: XoneK2Options): XoneK2 {
       opts.onChannel(message.channel)
     }
     const view = opts.view.get()
-    for (const action of layout.handle(message.event, view)) opts.act(action)
+    const now = typeof event.timeStamp === 'number' ? event.timeStamp : performance.now()
+    for (const action of layout.handle(message.event, view, now)) opts.act(action)
     // After `handle`: the pickup it just ran is what says whether the control is waiting.
     const held = layout.touched(message.event, view)
     if (held) {

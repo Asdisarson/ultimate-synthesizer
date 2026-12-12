@@ -83,8 +83,16 @@ export class SclangProcess extends TypedEmitter<SclangProcessEvents> {
     const proc = new SclangProcess(child)
     child.stdout?.on('data', (chunk: Buffer) => proc.#onData(chunk, 'stdout'))
     child.stderr?.on('data', (chunk: Buffer) => proc.#onData(chunk, 'stderr'))
+    // Node can emit 'exit' while a pipe still holds unread data, which arrives
+    // after it: each stream also flushes its own last partial line when it ends.
+    for (const stream of ['stdout', 'stderr'] as const) {
+      child[stream]?.on('end', () => proc.#onEnd(stream))
+      child[stream]?.on('close', () => proc.#onEnd(stream))
+    }
     child.on('exit', (code) => {
-      proc.#flush()
+      // Both partial lines go out before 'exit', so a listener of 'exit' (the boot
+      // failure's "Recent output") has seen all output so far.
+      for (const stream of ['stdout', 'stderr'] as const) proc.#flush(stream)
       proc.#exited = true
       proc.emit('exit', code)
     })
@@ -151,12 +159,16 @@ export class SclangProcess extends TypedEmitter<SclangProcessEvents> {
     }
   }
 
-  #flush(): void {
-    for (const stream of ['stdout', 'stderr'] as const) {
-      if (this.#buffers[stream].length > 0) {
-        this.emit('line', this.#buffers[stream], stream)
-        this.#buffers[stream] = ''
-      }
+  /** The stream has ended: nothing more will arrive on it, so its last line is whole. */
+  #onEnd(stream: 'stdout' | 'stderr'): void {
+    this.#flush(stream)
+  }
+
+  #flush(stream: 'stdout' | 'stderr'): void {
+    if (this.#buffers[stream].length > 0) {
+      const line = this.#buffers[stream]
+      this.#buffers[stream] = ''
+      this.emit('line', line, stream)
     }
   }
 }

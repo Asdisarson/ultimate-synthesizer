@@ -994,12 +994,15 @@ async function driveXoneK2(app, client, { fake, play, lastMidi, voiceFrames }) {
       engineTip &&
       transportBefore === false &&
       (await playing()) === false &&
-      (marks.shown === 0 || (marks.marked === Math.min(16, fmParams.length) && potMoved)),
+      marks.shown > 0 &&
+      marks.marked === Math.min(16, fmParams.length) &&
+      fifth !== undefined &&
+      potMoved,
     JSON.stringify({ engineLit, engineTip, marks, potMoved }),
   )
   check(
     'auto-boot: Engine mode lights the control a K2 pot is turning: the fifth param is dashed (data-k2-touch="wait") while the pot has not reached its value, solid ("on") once it has, and carries neither about 1.5 s after the last message',
-    !fifth || (touchSeen.waiting && touchSeen.taking && touchSeen.gone),
+    Boolean(fifth && touchSeen.waiting && touchSeen.taking && touchSeen.gone),
     JSON.stringify({ fifth: fifth?.id ?? null, potWas, touchSeen }),
   )
   if (fifth && potWas !== undefined) {

@@ -185,6 +185,8 @@ export function attachMidiClockOut(opts: MidiClockOutOptions): MidiClockOut {
         }
       } catch (err) {
         console.error(`[usyn] MIDI clock out: the clock handshake failed: ${errorText(err)}`)
+        // Let the next change try again; main sends no grid until a handshake lands.
+        handshaking = false
       }
     })()
   }

@@ -38,8 +38,11 @@ describe('the Bench view’s words', () => {
         expect(def.min, `${type}.${spec.id}`).toBeLessThan(def.max)
         expect(def.default).toBeGreaterThanOrEqual(def.min)
         expect(def.default).toBeLessThanOrEqual(def.max)
-        // An exp knob needs a range above zero.
-        if (def.curve === 'exp') expect(def.min).toBeGreaterThan(0)
+        // A param the catalog gives an exp curve keeps it: that needs a range above zero.
+        if (spec.curve === 'exp') {
+          expect(spec.min, `${type}.${spec.id}`).toBeGreaterThan(0)
+          expect(def.curve, `${type}.${spec.id}`).toBe('exp')
+        }
       }
     }
     expect(benchParamDef('gen', BENCH_MODULES.gen.params[0] as never).unit).toBe('Hz')

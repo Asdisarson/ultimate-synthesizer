@@ -3,7 +3,7 @@ import { ENGINES, emptyPattern, emptySeqSnapshot, type SeqState } from '@usyn/sc
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mirror, seqViewStore } from '../../state/app-stores.js'
+import { mirror, seqEditor, seqViewStore } from '../../state/app-stores.js'
 import { INITIAL_INSTRUMENT_STATE } from '../../state/instrument.js'
 import { INITIAL_SEQ_VIEW_STATE } from '../../state/seq-view.js'
 import { SequencerView } from './SequencerView.js'
@@ -80,6 +80,19 @@ describe('SequencerView', () => {
     expect(mark.getAttribute('aria-label')).toBe('Step 3, 0 notes')
     act(() => mark.click())
     expect(seqViewStore.getState().step).toBe(2)
+  })
+
+  it('Enter on a step mark writes a note on it and selects it', () => {
+    start(() => createElement(SequencerView))
+    const mark = q<HTMLButtonElement>('.seq-mark[data-step="4"]')
+    expect(sent()).toEqual([])
+    act(() => {
+      mark.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      seqEditor.flush()
+    })
+    expect(seqViewStore.getState().step).toBe(4)
+    expect(sent()).toHaveLength(1)
+    expect(sent()[0]).toMatchObject({ steps: [{ op: 'step', index: 4, notes: [{ note: 48 }] }] })
   })
 
   it('draws a row per engine, sixteen bank slots and an editor for the active track', () => {

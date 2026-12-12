@@ -418,7 +418,7 @@ describe('EngineRack.modulate (#95)', () => {
         assign: [
           {
             source: { kind: 'lfo', index: 0 },
-            target: { kind: 'param', engine: 'subtractive', param: 'waveform' },
+            target: { kind: 'param', engine: 'subtractive', param: 'unison' }, // an int pick: not continuous
             depth: 1,
           },
         ],

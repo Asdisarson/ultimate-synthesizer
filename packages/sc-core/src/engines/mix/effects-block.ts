@@ -27,6 +27,7 @@ import {
   insertParamSpecs,
   insertValue,
   isBusChain,
+  isPick,
 } from './inserts.js'
 import {
   type Assignment,
@@ -151,8 +152,11 @@ function canTake(
   switch (target.kind) {
     case 'param':
       return engine.params.some((spec) => spec.id === target.param && spec.kind === 'continuous')
-    case 'insert':
-      return Object.hasOwn(inserts[target.slot]?.params ?? {}, target.param)
+    case 'insert': {
+      const insert = inserts[target.slot]
+      const spec = insert && insertParamSpecs(insert.type).find((s) => s.id === target.param)
+      return spec !== undefined && spec !== null && !isPick(spec)
+    }
     case 'strip':
       return true
   }

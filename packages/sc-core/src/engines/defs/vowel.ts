@@ -15,8 +15,9 @@
  * - A formant's centre and bandwidth are held at or above the fundamental: below
  *   it `Formant` has no whole burst per period and breaks up. So a note above a
  *   vowel's first peak sings that peak at its own pitch, as a soprano does.
- * - The knobs that move a centre are lagged 50 ms, so a stepped knob or a
- *   preset load glides instead of clicking.
+ * - The knobs are lagged by the preamble (`slew`), so a stepped knob or a
+ *   preset load glides instead of clicking; a body never lags one again. The
+ *   mod wheel is no knob, so it keeps its own 50 ms here.
  * - The bursts need not average zero, so the sum is DC-blocked before the
  *   envelope (0.999: about 7 Hz, as in the FM engine).
  * - The sum is scaled by 0.25: three peaks in phase at each burst's start, and
@@ -34,10 +35,10 @@ export const VOWEL_FORMANTS = {
 export const VOWEL_BODY = `var vib = SinOsc.kr(vibRate) * (vibrato * 0.01);
 var pitch = freq * ((bend * bendRange) + vib).midiratio;
 var env = EnvGen.kr(Env.adsr(attack, decay, sustain, release), gate, doneAction: 2);
-var pos = Lag.kr((vowel + (mod * 2)).clip(0, 4), 0.05);
-var shift = Lag.kr(size, 0.05).midiratio;
-var bw = Lag.kr(width, 0.05);
-var upper = Lag.kr(bright, 0.05);
+var pos = (vowel + (Lag.kr(mod, 0.05) * 2)).clip(0, 4);
+var shift = size.midiratio;
+var bw = width;
+var upper = bright;
 var f1 = (LinSelectX.kr(pos, [${VOWEL_FORMANTS.f1.join(', ')}]) * shift).max(pitch);
 var f2 = (LinSelectX.kr(pos, [${VOWEL_FORMANTS.f2.join(', ')}]) * shift).max(pitch);
 var f3 = (LinSelectX.kr(pos, [${VOWEL_FORMANTS.f3.join(', ')}]) * shift).max(pitch);

@@ -10,8 +10,10 @@ import {
 import { ADDITIVE_BODY } from './defs/additive.js'
 import { FM_BODY } from './defs/fm.js'
 import { INSERT_BODIES } from './defs/inserts.js'
+import { ORGAN_BODY } from './defs/organ.js'
 import { SUBTRACTIVE_BODY, subtractiveBody } from './defs/subtractive.js'
 import { MAX_UNISON, unisonPositions, unisonStack } from './defs/unison.js'
+import { VOWEL_BODY } from './defs/vowel.js'
 import { WAVETABLE_BODY } from './defs/wavetable.js'
 import {
   INSERT_TYPES,
@@ -213,6 +215,34 @@ describe('engineSynthDefs', () => {
       expect(def.code).not.toMatch(/(?<![A-Za-z])Out\.ar\(/)
     },
   )
+
+  // The preamble lags every live knob by `slew`; a body that lags one again
+  // stacks a second smoothing on it (the knob's glide would be the sum of both).
+  // The mod wheel and the bend are not knobs, so a body may smooth those.
+  it.each(engineSynthDefs().map((def) => [def.name, def] as const))(
+    '%s: no body lags one of its engine’s own params (the preamble does)',
+    (_name, def) => {
+      const engine = getEngine(def.engine)
+      const body = def.code.replace(controlPreamble(engine), '')
+      expect(body).not.toBe(def.code)
+      for (const param of engine.params) {
+        expect(body, `${def.name}.${param.id}`).not.toMatch(
+          new RegExp(`\\bLag\\w*\\.[ak]r\\(\\s*${param.id}(?!\\w)`),
+        )
+        expect(body, `${def.name}.${param.id}`).not.toMatch(
+          new RegExp(`(?<![\\w\\\\])${param.id}\\.lag\\w*\\(`),
+        )
+      }
+    },
+  )
+
+  // Two bodies the text match above cannot see into: the organ lags through its
+  // drawbar list (`bar[1]`), the vowel smooths the mod wheel and only that.
+  it('the organ never lags a drawbar, and the vowel smooths the mod wheel alone', () => {
+    expect(ORGAN_BODY).not.toMatch(/\.lag\w*\(/)
+    expect(VOWEL_BODY.match(/Lag\w*\.[ak]r\(/g)).toEqual(['Lag.kr('])
+    expect(VOWEL_BODY).toContain('(vowel + (Lag.kr(mod, 0.05) * 2)).clip(0, 4)')
+  })
 })
 
 describe('the subtractive body', () => {
@@ -621,13 +651,6 @@ describe('return SynthDefs (#91)', () => {
     // The fade is after LocalOut: the loop itself is not silenced.
     expect(code.indexOf('LocalOut.ar(wet);')).toBeLessThan(code.indexOf('wet = wet * (1 - quiet);'))
     expect(returnSynthDefs().filter((def) => def.name.includes('delay'))).toHaveLength(1)
-  })
-
-  it('on a mono output every return sums its wet signal to bus 0, never bus 1', () => {
-    for (const def of soundingReturns(1)) {
-      expect(def.code).toContain('Out.ar(0, Mix(wet))')
-    }
-    for (const def of soundingReturns(2)) expect(def.code).toContain('Out.ar(0, wet)')
   })
 
   it('on a mono output every return sums its wet signal to bus 0, never bus 1', () => {

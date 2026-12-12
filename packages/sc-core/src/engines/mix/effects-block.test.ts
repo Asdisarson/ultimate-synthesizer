@@ -134,6 +134,20 @@ describe('normalizeEffects (#94)', () => {
     ])
   })
 
+  it('an insert param that is a pick (the shaper curve) takes no assignment', () => {
+    const block = normalizeEffects(subtractive, {
+      inserts: [{ type: 'shaper' }],
+      assignments: [
+        {
+          source: { kind: 'lfo', index: 0 },
+          target: { kind: 'insert', engine: 'subtractive', slot: 0, param: 'curve' },
+          depth: 0.5,
+        },
+      ],
+    })
+    expect(block.assignments).toEqual([])
+  })
+
   it('a param that is not continuous (a choice, a toggle, a whole number) takes no assignment', () => {
     const physical = getEngine('physical')
     const block = normalizeEffects(physical, {

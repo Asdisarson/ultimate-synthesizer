@@ -139,4 +139,15 @@ describe('EffectsRow', () => {
     })
     expect(editor()).toBeNull()
   })
+
+  it('pressing the open chip closes the editor and it stays closed', () => {
+    act(() => chips()[0]?.click())
+    const chip = chips()[0] as HTMLElement
+    act(() => {
+      chip.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+      chip.click()
+    })
+    expect(editor()).toBeNull()
+    expect(chips()[0]?.getAttribute('aria-expanded')).toBe('false')
+  })
 })

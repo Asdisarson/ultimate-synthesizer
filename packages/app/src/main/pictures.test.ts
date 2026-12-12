@@ -47,9 +47,9 @@ describe("the scope's saved pictures (#211)", () => {
         'scope-20260102-030405-2.png',
         'scope-20260102-030405.png',
       ])
-      // Another run in the same second finds the name taken on disk and refuses.
+      // Another run in the same second finds the names taken on disk and takes the next one.
       const other = createPictureSaver(join(dir, 'pictures'), () => new Date(2026, 0, 2, 3, 4, 5))
-      await expect(other.save(PNG)).rejects.toThrow()
+      expect(await other.save(PNG)).toBe(join(dir, 'pictures', 'scope-20260102-030405-3.png'))
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

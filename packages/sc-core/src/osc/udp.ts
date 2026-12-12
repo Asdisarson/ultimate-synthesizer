@@ -55,14 +55,28 @@ export class OscUdpPort extends TypedEmitter<OscUdpEvents> {
       this.#dispatch(packet, rinfo)
     })
     socket.on('error', (err) => this.#report(err))
-    await new Promise<void>((resolve, reject) => {
-      socket.once('error', reject)
-      socket.bind(0, '127.0.0.1', () => {
-        socket.off('error', reject)
-        this.#port = socket.address().port
-        resolve()
+    try {
+      await new Promise<void>((resolve, reject) => {
+        socket.once('error', reject)
+        socket.bind(0, '127.0.0.1', () => {
+          socket.off('error', reject)
+          this.#port = socket.address().port
+          resolve()
+        })
       })
-    })
+    } catch (err) {
+      // A failed bind leaves no half-open port: a retry binds afresh.
+      this.#socket = null
+      this.#port = 0
+      await new Promise<void>((resolve) => {
+        try {
+          socket.close(() => resolve())
+        } catch {
+          resolve()
+        }
+      })
+      throw err
+    }
   }
 
   get port(): number {

@@ -68,6 +68,9 @@ describe('tap tempo', () => {
   it('one tap gives no tempo yet; two give the interval between them', () => {
     expect(tapAll([1000]).bpm).toBeNull()
     expect(tapAll([1000, 1500]).bpm).toBe(120)
+    // a doubled event at the same instant is ignored, not read as 300 BPM
+    expect(tapAll([1000, 1000]).bpm).toBeNull()
+    expect(tapAll([1000, 1500, 1500]).bpm).toBe(120)
   })
 
   it('averages over the last 4 taps', () => {

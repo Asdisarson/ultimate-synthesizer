@@ -1561,27 +1561,58 @@ describe('reapRunDir: the run dir of a session that is gone (#40)', () => {
     ['its session holds the lock (pid and start time match)', 'matching'],
     ['its lock predates #40 (no start time) and the pid lives', 'no start'],
     ['no session runs (no lock) but the owner lives', 'no lock'],
-  ] as const)('leaves a live owner’s dir alone — %s — and signals nothing', async (_, lockKind) => {
-    const owner = sleeper()
-    const pid = owner.pid as number
-    const leftover = await processNamed('scsynth')
-    const started = await processStartMs(pid)
-    const lock =
-      lockKind === 'no lock'
-        ? null
-        : { pid, nonce: 'live', ...(lockKind === 'matching' ? { startedMs: started } : {}) }
-    const runDir = await crashedRunDir(`run-mcp-${pid}`, lock, {
-      sclang: null,
-      scsynth: leftover.pid as number,
-    })
-    const signalled = guardKills(new Set())
+  ] as const)(
+    'leaves a live owner’s dir alone, whatever its lock holds — %s — and signals nothing',
+    async (_, lockKind) => {
+      const owner = sleeper()
+      const pid = owner.pid as number
+      const leftover = await processNamed('scsynth')
+      const started = await processStartMs(pid)
+      const lock =
+        lockKind === 'no lock'
+          ? null
+          : { pid, nonce: 'live', ...(lockKind === 'matching' ? { startedMs: started } : {}) }
+      const runDir = await crashedRunDir(`run-mcp-${pid}`, lock, {
+        sclang: null,
+        scsynth: leftover.pid as number,
+      })
+      const signalled = guardKills(new Set())
 
-    expect(await reapRunDir(runDir, pid)).toBe(false)
-    expect(signalled).toEqual([])
-    expect(await stillRunning(leftover)).toBe(true)
-    expect(existsSync(join(runDir, 'pids.json'))).toBe(true)
-    expect(existsSync(join(runDir, 'eval.scd'))).toBe(true)
-  })
+      expect(await reapRunDir(runDir, pid)).toBe(false)
+      expect(signalled).toEqual([])
+      expect(await stillRunning(leftover)).toBe(true)
+      expect(existsSync(join(runDir, 'pids.json'))).toBe(true)
+      expect(existsSync(join(runDir, 'eval.scd'))).toBe(true)
+    },
+  )
+
+  it.each([
+    ['a dead owner pid in its name', true],
+    ['no owner pid in its name', false],
+  ] as const)(
+    'leaves a dir alone while a live session holds its lock — %s — and signals nothing',
+    async (_, named) => {
+      // The lock rules, not the owner check: the owner is dead or unnamed, so only
+      // the lock's live holder (pid and start time match) keeps the dir.
+      const holder = sleeper()
+      const holderPid = holder.pid as number
+      const startedMs = await processStartMs(holderPid)
+      if (startedMs === null) throw new Error('could not read the start time of the lock holder')
+      const owner = deadPid()
+      const leftover = await processNamed('scsynth')
+      const runDir = await crashedRunDir(
+        named ? `run-mcp-${owner}` : 'run-mcp',
+        { pid: holderPid, nonce: 'live', startedMs },
+        { sclang: null, scsynth: leftover.pid as number },
+      )
+      const signalled = guardKills(new Set())
+
+      expect(await reapRunDir(runDir, named ? owner : undefined)).toBe(false)
+      expect(signalled).toEqual([])
+      expect(await stillRunning(leftover)).toBe(true)
+      expect(existsSync(join(runDir, 'pids.json'))).toBe(true)
+    },
+  )
 
   it('never reaps the dir of this process, nor one with no owner pid that no lock proves gone', async () => {
     const mine = await crashedRunDir(`run-mcp-${process.pid}`, null, null)

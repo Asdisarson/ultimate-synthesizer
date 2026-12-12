@@ -2071,26 +2071,29 @@ describe('InstrumentHost mix and mod (#95)', () => {
 
   it('mix get changes nothing and sends nothing; a set answers with the mix after and sends one mix event', async () => {
     vi.useFakeTimers()
-    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
-    const events = recordEvents(host)
-    expect(host.mix({ action: 'get' })).toEqual(defaultMixState())
-    expect(mixEvents(events)).toEqual([])
-    const after = host.mix({
-      action: 'set',
-      strips: { fm: { levelDb: -6 } },
-      inserts: { fm: [{ slot: 0, type: 'drive' }] },
-      master: { highDb: -3 },
-    })
-    expect(after.strips.fm.levelDb).toBe(-6)
-    expect(after.inserts.fm[0]?.type).toBe('drive')
-    expect(after.master.highDb).toBe(-3)
-    expect(host.masterSection.highDb).toBe(-3)
-    // The rack's trailing, throttled state event brings no second mix event.
-    await vi.advanceTimersByTimeAsync(RACK_EVENT_WINDOW_MS * 2)
-    expect(mixEvents(events)).toEqual([after])
-    expect(host.getState().mix).toEqual(after)
-    await host.dispose()
-    vi.useRealTimers()
+    try {
+      const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+      const events = recordEvents(host)
+      expect(host.mix({ action: 'get' })).toEqual(defaultMixState())
+      expect(mixEvents(events)).toEqual([])
+      const after = host.mix({
+        action: 'set',
+        strips: { fm: { levelDb: -6 } },
+        inserts: { fm: [{ slot: 0, type: 'drive' }] },
+        master: { highDb: -3 },
+      })
+      expect(after.strips.fm.levelDb).toBe(-6)
+      expect(after.inserts.fm[0]?.type).toBe('drive')
+      expect(after.master.highDb).toBe(-3)
+      expect(host.masterSection.highDb).toBe(-3)
+      // The rack's trailing, throttled state event brings no second mix event.
+      await vi.advanceTimersByTimeAsync(RACK_EVENT_WINDOW_MS * 2)
+      expect(mixEvents(events)).toEqual([after])
+      expect(host.getState().mix).toEqual(after)
+      await host.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('seq: a read sends nothing, a request sends one seq event, a refused one none, and the same request again none (#136)', async () => {
@@ -2246,8 +2249,10 @@ describe('InstrumentHost mix and mod (#95)', () => {
     const first = host.seq({ mutes: { fm: true } })
     const second = host.seq({ mutes: { drum: true } })
     await Promise.all([first, second])
-    // One event per request at most, none from the rack's own announcements in between.
-    expect(count()).toBeLessThanOrEqual(2)
+    // One event once the last request is done, carrying both mutes; none in between.
+    expect(count()).toBe(1)
+    const seq = events.find((e) => e.kind === 'seq')
+    expect(seq?.kind === 'seq' && seq.sequencer.mutes).toMatchObject({ fm: true, drum: true })
     expect(host.snapshot(0).sequencer.mutes).toMatchObject({ fm: true, drum: true })
     await host.dispose()
   })
@@ -2292,46 +2297,52 @@ describe('InstrumentHost mix and mod (#95)', () => {
 
   it('mod set answers with the modulation after and sends one mod event; a preset load with a block sends mix and mod', async () => {
     vi.useFakeTimers()
-    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
-    const events = recordEvents(host)
-    const after = host.mod({
-      action: 'set',
-      macros: [{ index: 0, value: 0.5 }],
-      assign: [
-        {
-          source: { kind: 'macro', index: 0 },
-          target: { kind: 'strip', engine: 'fm', control: 'pan' },
-          depth: 1,
-        },
-      ],
-    })
-    expect(after.macros[0]).toBe(0.5)
-    expect(after.assignments).toHaveLength(1)
-    expect(modEvents(events)).toEqual([after])
-    expect(host.getState().mod).toEqual(after)
-    // Morph Pad's block: a chorus-free insert list, a reverb send and an LFO assignment (#94).
-    await host.engine(
-      { op: 'presets', action: 'load', engine: 'wavetable', name: 'Morph Pad' },
-      'ui',
-    )
-    await vi.advanceTimersByTimeAsync(RACK_EVENT_WINDOW_MS * 2)
-    expect(mixEvents(events).at(-1)?.strips.wavetable.sendReverb).toBe(0.3)
-    expect(modEvents(events).at(-1)?.assignments).toHaveLength(2)
-    await host.dispose()
-    vi.useRealTimers()
+    try {
+      const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+      const events = recordEvents(host)
+      const after = host.mod({
+        action: 'set',
+        macros: [{ index: 0, value: 0.5 }],
+        assign: [
+          {
+            source: { kind: 'macro', index: 0 },
+            target: { kind: 'strip', engine: 'fm', control: 'pan' },
+            depth: 1,
+          },
+        ],
+      })
+      expect(after.macros[0]).toBe(0.5)
+      expect(after.assignments).toHaveLength(1)
+      expect(modEvents(events)).toEqual([after])
+      expect(host.getState().mod).toEqual(after)
+      // Morph Pad's block: a chorus-free insert list, a reverb send and an LFO assignment (#94).
+      await host.engine(
+        { op: 'presets', action: 'load', engine: 'wavetable', name: 'Morph Pad' },
+        'ui',
+      )
+      await vi.advanceTimersByTimeAsync(RACK_EVENT_WINDOW_MS * 2)
+      expect(mixEvents(events).at(-1)?.strips.wavetable.sendReverb).toBe(0.3)
+      expect(modEvents(events).at(-1)?.assignments).toHaveLength(2)
+      await host.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('setMasterSection sends a mix event too; the same section twice sends one', async () => {
     vi.useFakeTimers()
-    const host = new InstrumentHost({ createSession: hangingBoot().createSession })
-    const events = recordEvents(host)
-    host.setMasterSection({ highDb: -6 })
-    host.setMasterSection({ highDb: -6 })
-    await vi.advanceTimersByTimeAsync(RACK_EVENT_WINDOW_MS * 2)
-    expect(mixEvents(events)).toHaveLength(1)
-    expect(mixEvents(events)[0]?.master.highDb).toBe(-6)
-    await host.dispose()
-    vi.useRealTimers()
+    try {
+      const host = new InstrumentHost({ createSession: hangingBoot().createSession })
+      const events = recordEvents(host)
+      host.setMasterSection({ highDb: -6 })
+      host.setMasterSection({ highDb: -6 })
+      await vi.advanceTimersByTimeAsync(RACK_EVENT_WINDOW_MS * 2)
+      expect(mixEvents(events)).toHaveLength(1)
+      expect(mixEvents(events)[0]?.master.highDb).toBe(-6)
+      await host.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

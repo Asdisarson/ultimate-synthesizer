@@ -1,7 +1,7 @@
 import { type ChildProcess, spawn } from 'node:child_process'
 import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
-import type { IncomingMessage } from 'node:http'
-import type { AddressInfo } from 'node:net'
+import { createServer, type IncomingMessage } from 'node:http'
+import type { AddressInfo, Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -110,6 +110,23 @@ async function liveUserApp(): Promise<{ user: ChildProcess; server: FakeControlS
   return { user, server }
 }
 
+/** A TCP listener that accepts and then says nothing: no WS handshake. */
+async function startMute(): Promise<{ port: number; close(): Promise<void> }> {
+  const server = createServer(() => {})
+  const sockets = new Set<Socket>()
+  server.on('connection', (socket) => sockets.add(socket))
+  server.on('upgrade', () => {})
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  return {
+    port: (server.address() as AddressInfo).port,
+    close: () =>
+      new Promise<void>((resolve) => {
+        for (const socket of sockets) socket.destroy()
+        server.close(() => resolve())
+      }),
+  }
+}
+
 describe('answersStatus', () => {
   it('is true when the app answers an authenticated status call', async () => {
     const server = await FakeControlServer.start()
@@ -123,10 +140,16 @@ describe('answersStatus', () => {
     expect(server.statusCalls).toBe(0)
   })
 
-  it('is false, within its timeout, when nothing listens', async () => {
-    const started = Date.now()
+  it('is false at its timeout when nothing listens', async () => {
     expect(await answersStatus({ port: await closedPort(), token: 't' }, 1_000)).toBe(false)
-    expect(Date.now() - started).toBeLessThan(1_000)
+  })
+
+  it('is false at its timeout, not before, when a listener accepts and never answers', async () => {
+    const mute = await startMute()
+    const started = Date.now()
+    expect(await answersStatus({ port: mute.port, token: 't' }, 300)).toBe(false)
+    expect(Date.now() - started).toBeGreaterThanOrEqual(290)
+    await mute.close()
   })
 })
 

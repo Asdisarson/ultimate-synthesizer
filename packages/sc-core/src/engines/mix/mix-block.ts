@@ -1,11 +1,11 @@
 /**
  * The mix block (#94, 75.6): the global mix state `state.json` keeps beside
- * the engines, in seven parts — the strips' level, pan, mute and solo (`strips`),
+ * the engines, in eight parts — the strips' level, pan, mute and solo (`strips`),
  * the three returns (`returns`), the master section (`master`), the modulators,
  * the macro knobs and the global assignments (`modulation`), the MIDI learn
  * mappings (`midi`), beside them the velocity curve MIDI notes play through
- * (`velocity`, #168), and the returns' and the master's insert chains
- * (`inserts`, #190). What a preset carries (its engine's inserts, sends and
+ * (`velocity`, #168), the returns' and the master's insert chains
+ * (`inserts`, #190), and the metronome's on/off and level (`metronome`, #133). What a preset carries (its engine's inserts, sends and
  * the assignments onto its engine) is its effects block (effects-block.ts),
  * never here. Each part is written only
  * where it differs from the defaults and merged on its own, so the app and a

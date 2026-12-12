@@ -36,22 +36,26 @@ export const CAPTURE_MARGIN_SECONDS = 0.25
  */
 export function phraseEvents(notes: readonly PhraseNote[]): PhraseEvent[] {
   const events = notes.flatMap(({ note, velocity, start, duration }): PhraseEvent[] => [
-    { at: start, kind: 'on', note, velocity },
-    { at: start + duration, kind: 'off', note, velocity },
+    { at: roundSeconds(start), kind: 'on', note, velocity },
+    { at: roundSeconds(start + duration), kind: 'off', note, velocity },
   ])
+  // A note whose rounded on and off share an instant ends after it starts, never before.
+  const rank = events.map((event, index) => {
+    if (event.kind === 'on') return 1
+    return events[index - 1]?.at === event.at ? 2 : 0
+  })
   return events
     .map((event, index) => ({ event, index }))
     .sort(
       (a, b) =>
-        a.event.at - b.event.at ||
-        kindOrder(a.event.kind) - kindOrder(b.event.kind) ||
-        a.index - b.index,
+        a.event.at - b.event.at || (rank[a.index] ?? 0) - (rank[b.index] ?? 0) || a.index - b.index,
     )
     .map(({ event }) => event)
 }
 
-function kindOrder(kind: PhraseEvent['kind']): number {
-  return kind === 'off' ? 0 : 1
+/** Nanosecond grid, so 0.1 + 0.2 and 0.3 are one instant and the off-before-on rule holds. */
+function roundSeconds(seconds: number): number {
+  return Math.round(seconds * 1e9) / 1e9
 }
 
 /** Seconds from the phrase start to its last note-off. */
@@ -123,6 +127,7 @@ export function playPhrase(
     resolveDone()
   }
   for (const [at, batch] of byTime) {
+    if (settled) break
     if (at <= 0) {
       fire(batch)
       continue

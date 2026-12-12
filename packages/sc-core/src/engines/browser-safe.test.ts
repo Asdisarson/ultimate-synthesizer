@@ -116,3 +116,72 @@ describe('@usyn/sc-core/dsp subpath', () => {
     expect(imports).toEqual([])
   })
 })
+
+/**
+ * `@usyn/sc-core/bench` — the Bench's catalog, patch shape and command union —
+ * runs in the renderer too (#236): never the runtime (`bench.ts`) or the patch
+ * files. A `import type` edge is erased by the compiler, so the walk skips it
+ * (`commands.ts` names `Bench` that way).
+ */
+describe('@usyn/sc-core/bench subpath', () => {
+  const pkg = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8')) as {
+    exports: Record<string, { types: string; default: string }>
+  }
+  /** An import or export `from` a specifier, with whether it starts `type` (the whole statement is erased). */
+  const STATEMENT = /\b(?:import|export)\s+(type\s+)?[\s\w$*{},]*?\bfrom\s*['"]([^'"]+)['"]/g
+
+  function valueImports(entry: string): { files: string[]; imports: ImportEdge[] } {
+    const seen = new Set<string>()
+    const imports: ImportEdge[] = []
+    const queue = [entry]
+    while (queue.length > 0) {
+      const file = queue.shift() as string
+      if (seen.has(file)) continue
+      seen.add(file)
+      for (const match of readFileSync(file, 'utf8').matchAll(STATEMENT)) {
+        if (match[1]) continue
+        const specifier = match[2] as string
+        if (!specifier.startsWith('.')) {
+          imports.push({ file: relative(pkgDir, file), specifier })
+          continue
+        }
+        const target = resolve(dirname(file), specifier.replace(/\.js$/, '.ts'))
+        queue.push(existsSync(target) ? target : join(target, 'index.ts'))
+      }
+    }
+    return { files: [...seen].map((file) => relative(pkgDir, file)), imports }
+  }
+
+  it('is exported with types', () => {
+    expect(pkg.exports['./bench']).toEqual({
+      types: './dist/bench/browser.d.ts',
+      default: './dist/bench/browser.js',
+    })
+  })
+
+  it('reaches no node:* import, no runtime and no patch files', () => {
+    const target = pkg.exports['./bench']?.default
+    expect(target).toBeDefined()
+    const { files, imports } = valueImports(sourceOf(target as string))
+    expect(files).toEqual(
+      expect.arrayContaining([
+        'src/bench/browser.ts',
+        'src/bench/commands.ts',
+        'src/bench/modules.ts',
+        'src/bench/patch.ts',
+        'src/bench/routing.ts',
+        'src/bench/snapshots.ts',
+      ]),
+    )
+    expect(files).not.toContain('src/bench/bench.ts')
+    expect(files).not.toContain('src/bench/patch-files.ts')
+    expect(imports.filter((edge) => isNodeBuiltin(edge.specifier))).toEqual([])
+    expect(imports.filter((edge) => edge.specifier !== 'zod')).toEqual([])
+  })
+
+  it('walker skips type-only edges and follows value ones (control)', () => {
+    // commands.ts imports the runtime for its types only; the Node half's index reaches it for real.
+    const runtime = valueImports(join(pkgDir, 'src/bench/index.ts'))
+    expect(runtime.files).toContain('src/bench/patch-files.ts')
+  })
+})

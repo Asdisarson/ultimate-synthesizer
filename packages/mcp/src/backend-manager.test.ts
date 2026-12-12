@@ -1,5 +1,5 @@
 import { mkdtemp, rm } from 'node:fs/promises'
-import type { AddressInfo } from 'node:net'
+import { type AddressInfo, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { EngineCommandInput } from '@usyn/sc-core/engines'
@@ -348,6 +348,51 @@ describe('BackendManager arbitration', () => {
       app.close()
     }
   })
+
+  it('overlapping calls share one connection to the app', async () => {
+    const app = await startFakeApp()
+    try {
+      await writeLockfile(runDir, lockfileFor(app.port))
+      const manager = new BackendManager(paths)
+      const [first, second] = await Promise.all([
+        manager.resolve({ ensure: false }),
+        manager.resolve({ ensure: false }),
+      ])
+      expect(first?.mode).toBe('app')
+      expect(second).toBe(first)
+    } finally {
+      app.close()
+    }
+  })
+
+  it('a call that read a newer lockfile does not inherit a failed connect to the old one', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const app = await startFakeApp()
+    try {
+      // The old lockfile's port accepts a connection and never answers the handshake.
+      const hang = createServer((socket) => socket.on('error', () => {}))
+      await new Promise<void>((r) => hang.listen(0, '127.0.0.1', r))
+      const hangPort = (hang.address() as { port: number }).port
+      try {
+        await writeLockfile(runDir, lockfileFor(hangPort))
+        const manager = new BackendManager(paths)
+        const first = manager.resolve({ ensure: false })
+        await new Promise((r) => setTimeout(r, 50))
+        await writeLockfile(runDir, lockfileFor(app.port))
+        const second = await manager.resolve({ ensure: false })
+        expect(second?.mode).toBe('app')
+        // The old connect fails after its handshake timeout; a failure is never cached.
+        await first
+        expect((await manager.resolve({ ensure: false }))?.mode).toBe('app')
+      } finally {
+        hang.closeAllConnections?.()
+        hang.close()
+      }
+    } finally {
+      errors.mockRestore()
+      app.close()
+    }
+  }, 15_000)
 
   it('a headless teardown that fails at handover is surfaced, never a fall back to a second SC owner', async () => {
     const manager = new BackendManager(paths)

@@ -16,6 +16,12 @@ import { type McpPaths, resolveMcpPaths } from './paths.js'
  */
 export class BackendManager {
   #appClient: AppClient | null = null
+  /**
+   * The connect now in flight, with the lockfile it is for: overlapping calls that read the same
+   * lockfile share it (one AppClient opened), a call that read another one starts its own, so it
+   * never inherits a failed connect to an app that has since been replaced. Never kept past its end.
+   */
+  #connecting: { key: string; promise: Promise<AppClient | null> } | null = null
   /** The stale lockfile last said so on stderr — once each, not on every call. */
   #staleNoted: string | null = null
   /** Likewise for a live app that could not be reached. */
@@ -30,11 +36,25 @@ export class BackendManager {
     const lockfile = await readLiveLockfile(this.paths.appRunDir)
     if (lockfile) {
       if (this.#appClient?.open) return this.#handOver(this.#appClient)
-      const client = await this.#connect(lockfile)
+      const key = `${lockfile.pid}:${lockfile.port}:${lockfile.startedAt}:${lockfile.version}:${lockfile.token}`
+      let flight = this.#connecting
+      if (flight?.key !== key) {
+        const entry: { key: string; promise: Promise<AppClient | null> } = {
+          key,
+          promise: this.#connect(lockfile).finally(() => {
+            if (this.#connecting === entry) this.#connecting = null
+          }),
+        }
+        flight = this.#connecting = entry
+      }
+      const client = await flight.promise
       // Null: app advertised but unreachable (crashing, mid-shutdown, bad
       // token, a stale lockfile) — headless below rather than failing the call.
       if (client) {
+        // Two connects (to two lockfiles) can both land: keep one open client, close the displaced.
+        const displaced = this.#appClient
         this.#appClient = client
+        if (displaced && displaced !== client) displaced.close()
         return this.#handOver(client)
       }
     } else if (this.#appClient) {

@@ -100,6 +100,8 @@ export interface BenchPatchStore {
   setName(name: string | null): void
   list(): Promise<string[]>
   save(name: string, patch: BenchPatch): Promise<void>
+  /** The saved patch `name` stands for, in its own spelling; throws when there is none. */
+  resolve(name: string): Promise<string>
   read(name: string): Promise<unknown>
   remove(name: string): Promise<void>
 }
@@ -230,7 +232,7 @@ async function run(
     case 'open': {
       const store = need(files)
       const raw = await store.read(cmd.name)
-      store.setName(cmd.name)
+      store.setName(await store.resolve(cmd.name))
       bench.load(raw)
       return listed(bench, store)
     }

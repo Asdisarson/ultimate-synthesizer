@@ -256,6 +256,17 @@ describe('Always', () => {
     expect(devices.list()[0]?.always).toBe(true)
     expect(status.remembered[0]?.always).toBe(true)
   })
+
+  it('setAlways for the plugged-in iPad is what always() reads when it pairs again', async () => {
+    const { device } = devices.add({ name: 'iPad', usbSerial: 'SER1', always: true })
+    cable.set(plugged('169.254.2.2'))
+    await vi.waitFor(() => expect(startServer).toHaveBeenCalled())
+    expect(starts[0]?.always()).toBe(true)
+    controller.request({ action: 'setAlways', id: device.id, always: false })
+    expect(starts[0]?.always()).toBe(false)
+    controller.request({ action: 'setAlways', id: device.id, always: true })
+    expect(starts[0]?.always()).toBe(true)
+  })
 })
 
 describe('failure', () => {

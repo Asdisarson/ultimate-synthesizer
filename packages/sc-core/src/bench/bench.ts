@@ -95,6 +95,7 @@ export type BenchPort = Pick<
   | 'bufnums'
   | 'buses'
   | 'effectNodeIds'
+  | 'synthsIn'
   | 'synthDefFailures'
 >
 
@@ -178,6 +179,12 @@ export class Bench extends TypedEmitter<BenchEvents> {
   #nextId = 1
 
   #port: BenchPort | null = null
+  /**
+   * Every node id of ours before the last CmdPeriod is below this one: a node of ours still
+   * on the rebuilt tree is a stray (`#freeStrays`). Kept for the next rebuild too, and
+   * dropped with the scsynth it was taken on.
+   */
+  #strayBefore: number | null = null
   /** The `usyn-master` of the tree our nodes are on; null while there is none. */
   #tree: number | null = null
   /** Bumped whenever the scsynth we knew is gone or we leave it: stale async work stops. */
@@ -190,6 +197,8 @@ export class Bench extends TypedEmitter<BenchEvents> {
   #outNode: number | null = null
   readonly #nodes = new Map<string, number>()
   readonly #buffers = new Map<string, number>()
+  /** The sound file each player's buffer was loaded from (null: the bundled sample). */
+  readonly #loadedSample = new Map<string, string | null>()
   readonly #paramBuses = new Map<string, ParamBus>()
   /** Every connection node, by its `Running.id`. A param's bus is keyed by its owner and the param. */
   readonly #running = new Map<string, Running>()
@@ -310,6 +319,7 @@ export class Bench extends TypedEmitter<BenchEvents> {
     }
     const processor = this.#processor(id)
     this.#processors.splice(this.#processors.indexOf(processor), 1)
+    this.#loadedSample.delete(id)
     this.#clearMorphTimer(id)
     const node = this.#nodes.get(id)
     this.#nodes.delete(id)
@@ -325,11 +335,15 @@ export class Bench extends TypedEmitter<BenchEvents> {
       this.#buffers.delete(id)
       if (bufnum !== undefined) {
         const bufnums = this.#bufnums
+        const buses = live.buses
         this.#track(
           new Promise<void>((resolve) => {
             setTimeout(resolve, BENCH_FREE_AFTER_MS + BUFFER_FREE_MARGIN_MS).unref?.()
           }).then(() => {
-            if (live.state === 'ready') this.#releaseBufnum(live, bufnum, bufnums)
+            // Only on the scsynth the buffer was made on: a new one reuses the bufnum.
+            if (live.state === 'ready' && live.buses === buses) {
+              this.#releaseBufnum(live, bufnum, bufnums)
+            }
           }),
         )
       }
@@ -545,16 +559,19 @@ export class Bench extends TypedEmitter<BenchEvents> {
     if (path !== null && (typeof path !== 'string' || !isAbsolute(path))) {
       throw new Error('a sample path must be absolute')
     }
-    const before = processor.sample
     processor.sample = path
     this.#changed()
-    const work = this.#sampleWork.then(() => this.#swapSample(processor, before))
+    const work = this.#sampleWork.then(() => this.#swapSample(processor, path))
     this.#sampleWork = work.catch(() => {})
     return work
   }
 
-  /** Load the processor's new file; a file scsynth cannot read puts the old one's name back and rejects. */
-  async #swapSample(processor: Processor, before: string | null | undefined): Promise<void> {
+  /**
+   * Load `path` for the processor; a file scsynth cannot read puts back the name of the file
+   * that is playing and rejects. Each swap loads its own path, whatever a later call has
+   * written to `processor.sample` since.
+   */
+  async #swapSample(processor: Processor, path: string | null): Promise<void> {
     const id = processor.id
     // A load already on its way lands first, or it would put its buffer over this one.
     await this.settled()
@@ -562,12 +579,15 @@ export class Bench extends TypedEmitter<BenchEvents> {
     if (!live || !this.#processors.includes(processor)) return
     const old = this.#buffers.get(id)
     this.#loadError = null
-    const bufnum = await this.#loadBuffer(live, processor)
+    const bufnum = await this.#loadBuffer(live, processor, path)
     if (bufnum === null) {
       const reason = this.#loadError
       if (reason === null) return
-      processor.sample = before ?? null
-      this.#changed()
+      // A later call has named its own file since: it puts back what it needs itself.
+      if (processor.sample === path) {
+        processor.sample = this.#loadedSample.get(id) ?? null
+        this.#changed()
+      }
       throw new Error(reason)
     }
     const node = this.#nodes.get(id)
@@ -620,6 +640,7 @@ export class Bench extends TypedEmitter<BenchEvents> {
     const bus = source === 'bench' ? this.#bus : live.buses.engineBuses[ENGINE_IDS.indexOf(source)]
     if (bus === undefined) throw new Error(`no engine ${source}`)
     const epoch = this.#epoch
+    const buses = live.buses
     const cut = () => new Error('the recording was cut short')
     const bufnum = bufnums.alloc(1)
     let node: number | null = null
@@ -670,7 +691,8 @@ export class Bench extends TypedEmitter<BenchEvents> {
     } catch (err) {
       // On the scsynth it was made on, whatever became of the Bench meanwhile (a detach, a new
       // patch): a recorder still running goes first, then its buffer.
-      if (live.state === 'ready') {
+      // A new scsynth hands the same bufnum to someone else: leave it alone.
+      if (live.state === 'ready' && live.buses === buses) {
         if (node !== null && this.#tree !== null && epoch === this.#epoch) live.nFree(node)
         this.#releaseBufnum(live, bufnum, bufnums)
       }
@@ -741,6 +763,38 @@ export class Bench extends TypedEmitter<BenchEvents> {
     if (port?.state !== 'ready' || nodeId === this.#tree) return
     this.#tree = nodeId
     this.#spawnAll(port)
+    void this.#freeStrays(port)
+  }
+
+  /**
+   * After a CmdPeriod's rebuild: free any of our nodes from before it that is still in
+   * BENCH_GROUP (the rack's #97, `#freeStrays`). A `/s_new` we sent just before we heard of
+   * the CmdPeriod can reach scsynth after sclang rebuilt the tree: it lands there, we have
+   * forgotten it, and the respawn builds the module again, so it would process the Bench's
+   * bus twice. Effect node ids only grow, so every id below the bound taken when the
+   * CmdPeriod began belongs to a node that should be gone, and the respawn's own are above
+   * it. The query goes out on the socket the stray used, after it, so its reply sees it.
+   * Known limit: a query that times out is not asked again; a stray stays until the next
+   * CmdPeriod.
+   */
+  async #freeStrays(port: BenchPort): Promise<void> {
+    const before = this.#strayBefore
+    if (before === null) return
+    const epoch = this.#epoch
+    const tree = this.#tree
+    try {
+      const synths = await port.synthsIn(BENCH_GROUP)
+      if (this.#port !== port || this.#epoch !== epoch || this.#tree !== tree) return
+      for (const { node, def } of synths) {
+        if (node < port.effectNodeIds.start || node >= before) continue
+        console.error(`[usyn] CmdPeriod: freed a stray ${def} (node ${node}) on the rebuilt tree`)
+        port.nFree(node)
+      }
+    } catch (err) {
+      console.error(
+        `[usyn] CmdPeriod: could not check the rebuilt tree for stray Bench nodes: ${errorText(err)}`,
+      )
+    }
   }
 
   /** A CmdPeriod frees every node; buses and buffers stay. Nothing is sent until the rebuilt tree. */
@@ -751,6 +805,14 @@ export class Bench extends TypedEmitter<BenchEvents> {
     // takes a bus again on the rebuilt tree (one dropped meanwhile leaves none behind).
     for (const paramBus of this.#paramBuses.values()) this.#control?.free(paramBus.bus)
     this.#paramBuses.clear()
+    // Taken last: an allocator with no id left keeps the last bound (older nodes are still strays).
+    if (this.#port?.state === 'ready') {
+      try {
+        this.#strayBefore = this.#port.effectNodeIds.alloc()
+      } catch {
+        // No id left: the respawn will say so.
+      }
+    }
   }
 
   #live(): BenchPort | null {
@@ -762,8 +824,10 @@ export class Bench extends TypedEmitter<BenchEvents> {
   #forget(): void {
     this.#epoch += 1
     this.#tree = null
+    this.#strayBefore = null
     this.#forgetNodes()
     this.#buffers.clear()
+    this.#loadedSample.clear()
     this.#paramBuses.clear()
     this.#busSet = null
     this.#control = null
@@ -791,6 +855,7 @@ export class Bench extends TypedEmitter<BenchEvents> {
       this.#control = port.buses.control.view()
       this.#bufnums = port.bufnums.view()
       this.#buffers.clear()
+      this.#loadedSample.clear()
       this.#paramBuses.clear()
       this.#bus = null
     } else {
@@ -1109,8 +1174,13 @@ export class Bench extends TypedEmitter<BenchEvents> {
   // ---- buffers
 
   /** Load the processor's buffer into a fresh bufnum; null when it failed or scsynth changed meanwhile. */
-  async #loadBuffer(port: BenchPort, processor: Processor): Promise<number | null> {
+  async #loadBuffer(
+    port: BenchPort,
+    processor: Processor,
+    sample: string | null | undefined = processor.sample,
+  ): Promise<number | null> {
     const epoch = this.#epoch
+    const buses = port.buses
     const bufnums = this.#bufnums
     if (!bufnums) return null
     let bufnum: number | null = null
@@ -1122,7 +1192,7 @@ export class Bench extends TypedEmitter<BenchEvents> {
           BUFFER_TIMEOUT_MS,
         )
       } else {
-        const source = processor.sample ?? this.#defaultSample(port)
+        const source = sample ?? this.#defaultSample(port)
         const imported = await importSample(source, port.audioDir)
         if (epoch !== this.#epoch) return null
         bufnum = bufnums.alloc(1)
@@ -1140,7 +1210,10 @@ export class Bench extends TypedEmitter<BenchEvents> {
       return null
     }
     if (epoch !== this.#epoch) {
-      if (port.state === 'ready') this.#releaseBufnum(port, bufnum, bufnums)
+      // A detach leaves the scsynth running, so the buffer goes; a new scsynth reuses the bufnum.
+      if (port.state === 'ready' && port.buses === buses) {
+        this.#releaseBufnum(port, bufnum, bufnums)
+      }
       return null
     }
     if (!this.#processors.includes(processor)) {
@@ -1148,6 +1221,7 @@ export class Bench extends TypedEmitter<BenchEvents> {
       return null
     }
     this.#buffers.set(processor.id, bufnum)
+    this.#loadedSample.set(processor.id, sample ?? null)
     return bufnum
   }
 
@@ -1169,6 +1243,7 @@ export class Bench extends TypedEmitter<BenchEvents> {
   #freeBuffer(id: string): void {
     const bufnum = this.#buffers.get(id)
     this.#buffers.delete(id)
+    this.#loadedSample.delete(id)
     // A buffer outlives a CmdPeriod, so it is freed with or without a tree.
     const port = this.#port
     if (port?.state === 'ready' && bufnum !== undefined) this.#releaseBufnum(port, bufnum)
@@ -1176,6 +1251,7 @@ export class Bench extends TypedEmitter<BenchEvents> {
 
   #freeBuffers(): void {
     for (const id of [...this.#buffers.keys()]) this.#freeBuffer(id)
+    this.#loadedSample.clear()
   }
 
   /** Free every node of ours on a running tree, and give the params' buses back. */

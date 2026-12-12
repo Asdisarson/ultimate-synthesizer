@@ -630,7 +630,6 @@
   pointer-events: none;
 }
 
-/* Waiting for a controller: the knob breathes amber until one arrives. */
 /* The params the Xone:K2 holds in its Engine mode: a line over the control, no size of its own. */
 .param[data-k2] {
   box-shadow: inset 0 2px 0 var(--accent-line);
@@ -652,6 +651,7 @@
   border-radius: var(--radius-sm);
 }
 
+/* Waiting for a controller: the knob breathes amber until one arrives. */
 .param[data-learning] .knob {
   box-shadow: 0 0 0 2px var(--warn);
   animation: knob-learning 1.2s ease-in-out infinite;
@@ -2543,10 +2543,10 @@ button.ps-pill:hover {
  * still come from its height, as in the other views: the floor is every size at its
  * minimum, the grow is what each size adds at its cap.
  *
- *   floor  panel padding 12 + 16, head 52, two gaps of 8, macro line 44 = 152; the module
+ *   floor  panel padding 12 + 16, head 52, two gaps of 8, macro line 44 = 140; the module
  *          10 + pager 22 + 4 + four rows of 36 (knob) + 5 + 33 (label, value) + three
- *          row gaps of 4 + 12 + borders 2 = 362; together 505 (rounded up). The smoke's
- *          fit clause measures it at 1280×800 on every engine.
+ *          row gaps of 4 + 12 + borders 2 = 358; together 498, held at 505 for a few px of
+ *          slack. The smoke's fit clause checks it at 1280×800 on every engine.
  *   grow   knobs 4 x 20, panel gaps 2 x 20, module padding 22, panel padding 36, macro
  *          12 = 190
  *   sample the sample module (a gap of 8 and 157) with the overview held at 72 px, not

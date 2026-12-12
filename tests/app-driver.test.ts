@@ -481,8 +481,9 @@ describe('AppDriver — crashRenderer', () => {
   it('resolves false at its deadline when the renderer neither crashes nor goes away', async () => {
     fake.handlers['Page.crash'] = () => NO_REPLY
     const app = await connect()
-    const { ms } = await settle(app.crashRenderer(300))
+    const started = Date.now()
     await expect(app.crashRenderer(300)).resolves.toBe(false)
+    const ms = Date.now() - started
     expect(ms).toBeGreaterThanOrEqual(290)
     expect(ms).toBeLessThan(1_000)
   })

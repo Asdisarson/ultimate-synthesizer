@@ -6,9 +6,8 @@ import { fft } from '../audio/fft.js'
 import { mixdown } from '../audio/spectrum.js'
 import { levelTrack } from '../audio/tracks.js'
 import { decodeWav, type WavData } from '../audio/wav.js'
-import { numericArgs } from '../osc/types.js'
 import { OscUdpPort } from '../osc/udp.js'
-import { INSERT_SLOTS, STRIPS_GROUP, stripNodeId } from '../server/layout.js'
+import { STRIPS_GROUP, stripNodeId } from '../server/layout.js'
 import { ScServer } from '../server/sc-server.js'
 import { ScSession } from '../session.js'
 import {
@@ -770,7 +769,6 @@ describe('inserts on real SuperCollider (#90)', () => {
       const levels = levelTrack(await wavOf(path), 0.05).slice(1, -2)
       expect(Math.min(...levels.map((point) => point.db))).toBeGreaterThan(-60)
       expect(failures).toEqual([])
-      expect(INSERT_SLOTS).toBe(4)
     } finally {
       session.off('post', onPost)
     }
@@ -784,7 +782,6 @@ describe('inserts on real SuperCollider (#90)', () => {
     await voicesUntil((voices) => voices.length === 0)
     await insertNodesSettled(['usyn-insert-gate', 'usyn-insert-eq'])
     expect((await heldTake('gate-after-cmdperiod')).analysis.silent).toBe(true)
-    expect(numericArgs).toBeDefined()
   })
 })
 

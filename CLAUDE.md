@@ -103,7 +103,7 @@ Where things are:
   is a plain note on sent at once: never a timestamp, never SysEx, never through MIDI clock
   out's module or planner. A value the K2 moves is compared with main's through the control's
   own last writes (`echoes`): main's echo lags a fast turn, and without them a fader loses its
-  knob and an encoder loses clicks. A new K2 control gets a row in the README's table and a
+  knob and an encoder loses clicks. Each echo (the pickup value too) counts for `K2_ECHO_TTL_MS` (1000 ms) after its write; time reaches the pure layout as data (`handle(event, view, now)`, the controller passes the MIDI event's `timeStamp`), never read inside it. A new K2 control gets a row in the README's table and a
   clause in `k2-layout.test.ts`; the smoke's clause is `driveXoneK2` in
   `scripts/app-smoke-midi.mjs` (a fake input and output named XONE:K2).
 - Musical typing and Web MIDI: `packages/app/src/renderer/src/input/` (README, Playing). The key
@@ -391,7 +391,7 @@ Where things are:
   its base node (`Bench.#apply`), and a processor and its `/n_map`s go in one bundle. Ids,
   buses and bufnums come from the session's allocators as everywhere else; after a CmdPeriod
   the whole patch is spawned again on the same buses and buffers (`master`), and a new scsynth
-  gets new ones. The morph's end is a Node timer that puts `morph` back: a schedule, never a
+  gets new ones. A Bench node from before the CmdPeriod whose `/s_new` landed on the rebuilt tree is freed there: the CmdPeriod takes a marker id from `effectNodeIds`, and the respawn is followed by a `synthsIn(BENCH_GROUP)` query that frees every synth below the marker (`#freeStrays`, the rack's #97 on the Bench's side; the respawn's own ids are above it). The morph's end is a Node timer that puts `morph` back: a schedule, never a
   readiness guess. **A recording is the player's buffer, never the patch's** (#242, `Bench.record`): a `usyn-bench-rec` node right before the player writes a buffer from the session's allocator at scsynth's own rate, frees itself, and its `/n_end` is what swaps the buffer in (a CmdPeriod's `/n_end` gives the buffer back instead). The patch keeps the sound file's name, so a new scsynth plays the file again. A new processor needs a row in `BENCH_MODULES`, a body, and a clause in
   `bench.integration.test.ts` that shows it changes the sound.
 - **Sustain is per source** (`engines/voice-manager.ts`, #29): a note-off sustains while
@@ -479,6 +479,7 @@ Where things are:
 - **The delay's brake is a held control, never stored** (#186, `storedReturns`): a loaded mix
   always has it off, and a frozen loop ignores it.
 - **The sequencer's bank is a stored part in the same way** (#131): its restore is `#restoreSequencer` and its test starts a second rack from the same files (`rack-store.test.ts`). A new setter that changes the bank goes through the sequencer's, so `onBankChange` fires.
+- **`state.json`'s top level is loose** (`stateFileSchema` is a `looseObject`). The unknown top-level keys and unknown `engines` entries (`foreignState`, `sc-core/src/engines/store.ts`) are taken from the file under the merge lock on every write and written back unparsed, after the known keys, never shadowing one. A new top-level key this build writes must be added to the schema's shape, or it is treated as foreign and copied back stale.
 - **The metronome is a stored part of the mix** (#133, `mix.metronome`: `{ on, level }`, level in
   dB, default off at -12): additive and tolerant, merged on its own, restored by `#restore`
   writing nothing, synced by `setMetronome`; `rack-store.test.ts` starts a second rack from the
@@ -652,6 +653,7 @@ Where things are:
 - **The keyboard strip stays one row.** Octave, velocity and the Hold tag share its first column,
   the velocity curve sits beside the MIDI input. A taller strip fails the panel and mixer fit
   checks at 1280×800 (the strip smoke checks that the readout and the tag add no line).
+- **The Mac window's page has a Content-Security-Policy in the built app only** (`src/main/renderer-csp.ts`, `rendererCspPlugin` in `electron.vite.config.ts`: `apply: 'build'`, `index.html` only, never `surface.html`, which has the surface server's own). `connect-src` is 'none' and there is no blob: image or script: a new fetch, WebSocket or other network call, blob URL, eval or `new Function`, or iframe, embed, object or webview in the window's code (outside `renderer/src/surface/`) fails `renderer-csp.test.ts`, so loosen the policy there, with the reason in its comment, before adding one. An inline script is not scanned for: `script-src 'self'` blocks it at run time only. The window's Worker is `new Worker(new URL(...))`, never a blob.
 - **Electron grants `midi` only, never `midiSysex`** (`main/permissions.ts`). Main needs
   `--disable-features=BlockMidiByDefault` for that: with the feature on, plain MIDI is
   requested as `midiSysex`.

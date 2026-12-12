@@ -234,12 +234,10 @@ describe('the arp on real SuperCollider (#56)', () => {
   it('a held C-E-G, up, 1/16 at 120 BPM, 2 octaves: onsets 125 ms apart within 1 ms, in arp order', async () => {
     expect(rack.snapshot().unavailable.subtractive).toBeUndefined()
     rack.setArpSettings({ on: true, mode: 'up', octaves: 2, division: '1/16', gate: 0.5 })
-    let pressedAt = 0
     const { path } = await session.record({
       seconds: 2,
       name: 'arp-up-2-octaves',
       onStarted: () => {
-        pressedAt = performance.now()
         for (const note of TRIAD) rack.noteOn(note, 40, 'kbd')
       },
     })
@@ -250,7 +248,6 @@ describe('the arp on real SuperCollider (#56)', () => {
 
     // Two seconds from the first press: 15 or 16 steps fit (the recorder starts a little earlier).
     expect(onsets.length, seen).toBeGreaterThanOrEqual(14)
-    expect(pressedAt).toBeGreaterThan(0)
     const spacings = onsets.slice(1).map((t, k) => (t - (onsets[k] as number)) * 1000)
     report(
       '1/16 straight at 120 BPM',

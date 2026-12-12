@@ -124,6 +124,10 @@ export class SurfaceController extends EventEmitter<{ change: [SurfaceStatus] }>
         break
       case 'setAlways':
         this.#deps.devices.setAlways(request.id, request.always)
+        // The plugged-in iPad's own pairing reads `#always` when it re-pairs.
+        if (ipad && this.#deps.devices.bySerial(ipad.serial)?.id === request.id) {
+          this.#always = request.always
+        }
         this.#log(`"Always" was turned ${request.always ? 'on' : 'off'} for a remembered iPad`)
         break
       case 'forget':

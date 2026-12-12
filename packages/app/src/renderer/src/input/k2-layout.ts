@@ -276,15 +276,24 @@ interface Knob {
 
 /** How many of its own writes a control remembers: main's echo of each may still be on its way. */
 const ECHOES = 32
+/** How long after a write main's echo of it may still arrive: a value counts as the control's for this long only. */
+export const K2_ECHO_TTL_MS = 1000
 const EPSILON = 1e-9
+
+/** A value the control wrote (or found at pickup), and when. */
+interface Echo {
+  readonly value: number
+  /** The `now` of the event that wrote it, in the caller's milliseconds. */
+  readonly at: number
+}
 
 /** A control against its knob: whether it has it, and what it wrote that main may yet report. */
 interface Hold {
   caught: boolean
   /** The control's last position, as a knob value. */
   last: number | null
-  /** The values main may report while the knob is still this control's. */
-  echoes: number[]
+  /** The values main may report while the knob is still this control's, each for `K2_ECHO_TTL_MS` after its write. */
+  echoes: Echo[]
   /** The knob a pot or fader was last against: another one starts from nothing. */
   knob?: string
 }
@@ -307,6 +316,8 @@ export class K2Layout {
   /** The scale Perform mode's scale lock button last switched off. */
   #scale: Scale | null = null
   readonly #holds = new Map<string, Hold>()
+  /** The time of the event being handled, set by `handle`: the layout reads no clock of its own. */
+  #now = 0
   /** What ends each pad held down, by its index. */
   readonly #pads = new Map<number, K2Action>()
 
@@ -356,8 +367,15 @@ export class K2Layout {
     return [{ type: 'releaseNotes' }]
   }
 
-  /** One event against the instrument as it is: what to ask for. The page and Shift change here. */
-  handle(event: K2Event, view: K2View): K2Action[] {
+  /**
+   * One event against the instrument as it is: what to ask for. The page and
+   * Shift change here. `now` is the event's time in milliseconds on any one
+   * clock (the page's `performance.now()`): what the control wrote counts as
+   * still its own, while main's echo may be on its way, for `K2_ECHO_TTL_MS`
+   * after the write and no longer.
+   */
+  handle(event: K2Event, view: K2View, now = 0): K2Action[] {
+    this.#now = now
     switch (event.type) {
       case 'move':
         return this.#move(event.control, event.value, view)
@@ -528,14 +546,24 @@ export class K2Layout {
     return hold
   }
 
-  /** Whether main's `current` is still what this control made it. */
+  /** Whether main's `current` is still what this control made it, a write main may not have echoed yet. */
   #owns(hold: Hold, current: number): boolean {
-    return hold.caught && hold.echoes.some((value) => near(value, current))
+    return (
+      hold.caught &&
+      hold.echoes.some(({ value, at }) => this.#now - at < K2_ECHO_TTL_MS && near(value, current))
+    )
   }
 
   #wrote(hold: Hold, value: number): void {
-    hold.echoes.push(value)
+    hold.echoes.push({ value, at: this.#now })
     if (hold.echoes.length > ECHOES) hold.echoes.shift()
+  }
+
+  /** An encoder's push wrote `value`: the next click counts from it, not from the last turn. */
+  #reset(key: string, value: number): void {
+    const hold = this.#hold(key)
+    hold.caught = true
+    this.#wrote(hold, value)
   }
 
   /** A pot or fader at `raw` (0-127): pickup, as a learned controller's. */
@@ -572,9 +600,9 @@ export class K2Layout {
       hold.echoes = []
       return []
     }
-    if (!owns) hold.echoes = [knob.current]
+    if (!owns) hold.echoes = [{ value: knob.current, at: this.#now }]
     hold.caught = true
-    if (near(incoming, hold.echoes.at(-1) ?? Number.NaN)) return []
+    if (near(incoming, hold.echoes.at(-1)?.value ?? Number.NaN)) return []
     this.#wrote(hold, incoming)
     return [knob.write(incoming)]
   }
@@ -583,9 +611,9 @@ export class K2Layout {
   #relative(key: string, current: number): { hold: Hold; from: number } {
     const hold = this.#hold(key)
     const owns = this.#owns(hold, current)
-    if (!owns) hold.echoes = [current]
+    if (!owns) hold.echoes = [{ value: current, at: this.#now }]
     hold.caught = true
-    return { hold, from: hold.echoes.at(-1) ?? current }
+    return { hold, from: hold.echoes.at(-1)?.value ?? current }
   }
 
   #turn(control: K2Turnable, steps: number, view: K2View): K2Action[] {
@@ -795,25 +823,30 @@ export class K2Layout {
         if (this.#mode === 'engine') {
           const param = this.heldParams(view)[control.column]
           const knob = this.#knobOfParam(param, view)
-          return param && knob && !near(knob.current, param.default)
-            ? [knob.write(param.default)]
-            : []
+          if (!param || !knob || near(knob.current, param.default)) return []
+          this.#reset(knob.key, param.default)
+          return [knob.write(param.default)]
         }
         if (this.#mode === 'perform') {
           const { performance, transpose } = view.perform
-          if (control.column === 0)
-            return transpose === 0 ? [] : [{ type: 'transpose', semitones: 0 }]
+          if (control.column === 0) {
+            if (transpose === 0) return []
+            this.#reset('transpose', 0)
+            return [{ type: 'transpose', semitones: 0 }]
+          }
           if (control.column === 1) return [{ type: 'arp', patch: { on: !performance.arp.on } }]
           if (control.column === 2)
             return [{ type: 'arp', patch: { latch: !performance.arp.latch } }]
-          return performance.chord.shape === 'none'
-            ? []
-            : [{ type: 'perform', patch: { chord: { ...performance.chord, shape: 'none' } } }]
+          if (performance.chord.shape === 'none') return []
+          this.#reset('chord:shape', CHORD_SHAPES.indexOf('none'))
+          return [{ type: 'perform', patch: { chord: { ...performance.chord, shape: 'none' } } }]
         }
         const strip = this.#strip(control.column)
         if (strip === null || strip === 'master') return []
         const knob = this.#knobOfStrip(strip, this.#shift ? 'sendDrive' : 'pan', view)
-        return knob && !near(knob.current, 0) ? [knob.write(0)] : []
+        if (!knob || near(knob.current, 0)) return []
+        this.#reset(knob.key, 0)
+        return [knob.write(0)]
       }
       case 'button': {
         if (this.#mode === 'perform') return this.#pressPerform(control.row, control.column, view)
