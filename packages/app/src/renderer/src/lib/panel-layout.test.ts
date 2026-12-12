@@ -52,14 +52,14 @@ describe('panelLayout', () => {
     // Seven source knobs, Sync and its two (#197), four tone knobs.
     expect(rowCells(sound ?? { groups: [] })).toBe(14)
     expect(rowCells(shape ?? { groups: [] })).toBe(14)
-    expect(shape?.groups[0]?.envelopeCells).toBe(ENVELOPE_MIN_CELLS + 6)
+    expect(shape?.groups[0]?.envelopeCells).toBe(ENVELOPE_MIN_CELLS + 5)
     expect(subtractive.rowCells).toBe(14)
   })
 
   it('never shrinks the envelope below its minimum when the sound row is lighter', () => {
     const fm = panelLayout(getEngine('fm'))
     expect(fm.rows[1]?.groups[0]?.envelopeCells).toBe(ENVELOPE_MIN_CELLS)
-    expect(fm.rowCells).toBe(ENVELOPE_MIN_CELLS + 4 + 1) // env knobs + drawing + level
+    expect(fm.rowCells).toBe(ENVELOPE_MIN_CELLS + 4 + 2) // env knobs + drawing + level and lag
   })
 
   it('reports the sound row, whose column pitch the Amp module takes', () => {
@@ -174,17 +174,17 @@ describe('k2GridPages', () => {
     expect(page?.rows[2]?.[0]?.id).toBe(flat[8]?.id)
   })
 
-  it('keeps the empty slots in place: FM’s ten params leave slots 11 to 16 empty', () => {
+  it('keeps the empty slots in place: FM’s eleven params leave slots 12 to 16 empty', () => {
     const [page] = k2GridPages(getEngine('fm'))
-    expect(page?.params.length).toBe(10)
-    expect(page?.rows[2]?.map((p) => p === null)).toEqual([false, false, true, true])
+    expect(page?.params.length).toBe(11)
+    expect(page?.rows[2]?.map((p) => p === null)).toEqual([false, false, false, true])
     expect(page?.rows[3]?.every((p) => p === null)).toBe(true)
   })
 
-  it('pages an engine of more than sixteen: Subtractive’s nineteen are sixteen and three', () => {
+  it('pages an engine of more than sixteen: Subtractive’s twenty are sixteen and four', () => {
     const pages = k2GridPages(getEngine('subtractive'))
-    expect(pages.map((p) => p.params.length)).toEqual([16, 3])
-    expect(pages[1]?.rows[0]?.map((p) => p === null)).toEqual([false, false, false, true])
+    expect(pages.map((p) => p.params.length)).toEqual([16, 4])
+    expect(pages[1]?.rows[0]?.map((p) => p === null)).toEqual([false, false, false, false])
   })
 
   it('holds a page to the pages there are, and is the same object each time', () => {

@@ -492,10 +492,11 @@
   flex: var(--group-cells) 1 calc(var(--group-cells) * var(--knob-cell) + var(--module-chrome-x));
 }
 
-/* One column of the sound row, so Level sits exactly under that row's last knob. */
+/* The sound row's columns, one a knob, so Lag sits exactly under that row's last
+   knob and Level under the one before it. */
 .group[data-group="amp"] {
   flex: none;
-  width: calc(var(--sound-pitch) + var(--module-chrome-x));
+  width: calc(var(--group-cells) * var(--sound-pitch) + var(--module-chrome-x));
 }
 
 .group-body {

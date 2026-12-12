@@ -162,6 +162,10 @@ _Avoid_: Freeze, pin, protect
 How many detuned copies of its oscillator one voice of the subtractive or wavetable engine stacks (one to seven); a copy is not a voice.
 _Avoid_: Unison voices, supersaw, stack size
 
+**Lag**:
+An engine's own knob (the param `slew`): how long a move of any of its continuous knobs takes to arrive in a sounding voice, 1 ms to 2 s. It hides a controller's steps when short and glides when long; saved with the preset. Pitch is not under it: that is **Glide**.
+_Avoid_: smoothing, slew (the param id only), portamento
+
 **Glide**:
 The pitch slide time from one note to the next on an engine: a sounding voice sliding to its new note, or a new voice sliding in from the engine's last note.
 _Avoid_: Portamento, slide

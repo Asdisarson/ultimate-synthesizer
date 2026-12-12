@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ENGINES, getEngine, presetParams } from './catalog.js'
+import { ENGINES, getEngine, LAG_PARAM, presetParams } from './catalog.js'
 import { toNorm } from './param-math.js'
 import {
   createRng,
@@ -208,6 +208,18 @@ describe('rolls on the engine pack’s engines (#199)', () => {
       pieces.add(rolled.piece ?? 0)
     }
     expect(pieces.size).toBeGreaterThan(3)
+  })
+
+  it('no roll throws an engine’s Lag: a long one would make every knob after it feel broken', () => {
+    for (const engine of ENGINES) {
+      const defaults = Object.fromEntries(engine.params.map((p) => [p.id, p.default]))
+      for (const mode of ['randomize', 'mutate'] as const) {
+        for (let seed = 0; seed < 50; seed++) {
+          const rolled = rollParams(engine, defaults, { mode, seed, locked: [] })
+          expect(rolled[LAG_PARAM], `${engine.id} ${mode} ${seed}`).toBeUndefined()
+        }
+      }
+    }
   })
 
   it('Randomize throws FM 4’s algorithm, and never leaves its first carrier under half', () => {

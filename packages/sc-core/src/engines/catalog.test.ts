@@ -6,6 +6,7 @@ import {
   type EngineDef,
   type EngineId,
   getEngine,
+  LAG_PARAM,
   PARAM_GROUPS,
   type ParamDef,
   presetParams,
@@ -390,7 +391,7 @@ describe('ENGINES', () => {
   })
 
   it('builds each engine from the param set in the design table', () => {
-    const env = ['attack', 'decay', 'sustain', 'release', 'level']
+    const env = ['attack', 'decay', 'sustain', 'release', 'level', LAG_PARAM]
     const expected: Record<EngineId, string[]> = {
       subtractive: [
         'shape',
@@ -449,7 +450,12 @@ describe('ENGINES', () => {
     }
     // The Drum has no ADSR: each piece has a Tune and a Decay of its own.
     const pieces = ['kick', 'snare', 'hat', 'open', 'tom', 'clap']
-    const drumOwn = [...pieces.map((p) => `${p}Tune`), ...pieces.map((p) => `${p}Decay`), 'level']
+    const drumOwn = [
+      ...pieces.map((p) => `${p}Tune`),
+      ...pieces.map((p) => `${p}Decay`),
+      'level',
+      LAG_PARAM,
+    ]
     for (const [id, designParams] of Object.entries(expected)) {
       const ids = getEngine(id as EngineId).params.map((p) => p.id)
       const rest = id === 'drum' ? drumOwn : env

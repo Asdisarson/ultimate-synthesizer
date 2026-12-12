@@ -3,6 +3,8 @@ import {
   ENGINES,
   type EngineDef,
   type EngineId,
+  LAG_PARAM,
+  type ParamDef,
   RESERVED_CONTROLS,
   synthDefNames,
 } from './catalog.js'
@@ -199,6 +201,16 @@ function reservedDeclaration(id: string): string {
 }
 
 /**
+ * Whether the preamble lags a param: a knob that retunes sounding voices. A
+ * pick, a switch or a whole number is read as sent, a note-on param never
+ * changes under a voice, and the lag's own time is not lagged. `Lag.kr` starts
+ * at its input, so a new voice starts on its values (a step's param lock too).
+ */
+export function isLagged(param: ParamDef): boolean {
+  return param.kind === 'continuous' && param.scope === 'live' && param.id !== LAG_PARAM
+}
+
+/**
  * One `var <id> = \<id>.kr(<default>);` per reserved control (the gate latched,
  * see GATE_LATCH) and catalog param, then the catalog's bend range as a
  * constant. Declarations only — sclang wants every `var` before the first
@@ -207,9 +219,14 @@ function reservedDeclaration(id: string): string {
 export function controlPreamble(engine: EngineDef): string {
   const reservedSet = new Set<string>(RESERVED_CONTROLS)
   const lines = reservedFor(engine).map(reservedDeclaration)
-  for (const param of engine.params) {
+  const lag = engine.params.find((param) => param.id === LAG_PARAM)
+  // The lag's own control first: every lagged declaration below reads it.
+  for (const param of lag ? [lag, ...engine.params.filter((p) => p !== lag)] : engine.params) {
     assertControlName(engine, param.id, reservedSet)
-    lines.push(`var ${param.id} = \\${param.id}.kr(${scNumber(param.default)});`)
+    const control = `\\${param.id}.kr(${scNumber(param.default)})`
+    lines.push(
+      `var ${param.id} = ${lag && isLagged(param) ? `${control}.lag(${LAG_PARAM})` : control};`,
+    )
   }
   lines.push(`var bendRange = ${scNumber(engine.bendRange)};`)
   return lines.join('\n')

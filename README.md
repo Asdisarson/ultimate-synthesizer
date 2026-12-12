@@ -123,7 +123,15 @@ envelope for it). Pitch bend is ±2 semitones. Velocity sets the voice's `amp`, 
 127. The mod wheel acts inside the SynthDef on the engine's macro target; the knob doesn't
 move.
 
-| Engine | SynthDef · voices · mod wheel | Params (besides envelope and level) | Factory presets |
+Every engine has a **Lag** too (`slew`, 1 ms to 2 s, 30 ms unless a preset says otherwise): how
+long a knob's move takes to arrive in a sounding voice. The generated preamble lags every
+continuous live param by it, so a controller's steps (a Xone:K2 pot has 127) never zipper, and
+a long Lag turns a move into a glide. A new voice starts on its values (a step's param locks
+too), a pick, a switch and a note-on param are read as sent, and pitch has its own Glide. A
+source mapped onto a knob is smoothed by the same time, so a long Lag softens a fast LFO there.
+It is saved with the preset; no roll ever throws it.
+
+| Engine | SynthDef · voices · mod wheel | Params (besides envelope, level and Lag) | Factory presets |
 |---|---|---|---|
 | subtractive | `usyn-subtractive`, or `-u1`, `-u3`…`-u7` by `unison` · 16 · cutoff +4 oct | `shape` (saw → pulse), `pw`, `detune` (ct), `unison` (1–7; read at note-on), `spread`, `sub`, `noise`, `sync` (hard sync, #197: each copy is a saw restarted at its own pitch; the shape is the saw then), `syncRatio` (1–8: how much faster the restarted saw runs), `syncEnv` (the envelope sweeps that up to two octaves more), `cutoff` (30 Hz–18 kHz), `res`, `envAmt` (−1–1, ×5 oct), `keyTrack` | Warm Pad, Acid Bass, Bright Lead |
 | fm | `usyn-fm` · 16 · index +8 | `ratio` (0.25–16), `feedback` (full knob = 0.95 rad), `index` (0–20), `indexEnv`, `modDecay` (0.01–10 s) | E-Piano, Bell, Growl Bass |

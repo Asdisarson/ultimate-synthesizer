@@ -327,10 +327,10 @@ export async function driveEngineViews(app) {
     JSON.stringify({ toK2, k2 }),
   )
   check(
-    'the K2 grid pages an engine of more than sixteen params (Subtractive, FM 4): "Page 1 of 2", Next shows "Page 2 of 2" with other params in the same sixteen cells and still no scroll, Previous goes back; one-page engines have no pager',
+    'the K2 grid pages an engine of more than sixteen params (Subtractive, Drum, Organ, FM 4): "Page 1 of 2", Next shows "Page 2 of 2" with other params in the same sixteen cells and still no scroll, Previous goes back; one-page engines have no pager',
     k2 !== null &&
       Object.values(k2).every(pagerOk) &&
-      Object.values(k2).filter((e) => e.pager !== null).length === 2,
+      Object.values(k2).filter((e) => e.pager !== null).length === 4,
     JSON.stringify(
       Object.fromEntries(Object.entries(k2 ?? {}).map(([name, e]) => [name, [e.pager, e.page]])),
     ),

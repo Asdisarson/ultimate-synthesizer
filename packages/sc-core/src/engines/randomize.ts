@@ -9,6 +9,7 @@ import {
   ENGINE_IDS,
   type EngineDef,
   type EngineId,
+  LAG_PARAM,
   PARAM_GROUPS,
   type ParamDef,
   type ParamGroup,
@@ -51,7 +52,7 @@ export function normalizeRollLocks(raw: unknown): RollLocks {
  * the Drum's `map` (#194) decides what the keys are: a roll must not turn a kit
  * into one pitched piece.
  */
-const NEVER_ROLLED: ReadonlySet<string> = new Set(['root', 'tune', 'map'])
+const NEVER_ROLLED: ReadonlySet<string> = new Set(['root', 'tune', 'map', LAG_PARAM])
 
 /**
  * Where a roll may put a knob, as values, when its whole range isn't safe to

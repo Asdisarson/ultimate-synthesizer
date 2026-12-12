@@ -274,6 +274,15 @@ const level = (): ParamDef =>
   param('level', 'Level', 'amp', { min: -60, max: 6, default: 0, step: 0.1, unit: 'dB' })
 
 /**
+ * How long a knob's move takes to arrive in a sounding voice: the preamble lags
+ * every continuous live param by it (`synthdefs.ts`), so a stepped controller
+ * never zippers and a long setting turns a move into a glide. The id is not
+ * `lag`: a body may name a variable that.
+ */
+export const LAG_PARAM = 'slew'
+const lag = (): ParamDef => seconds(LAG_PARAM, 'Lag', 'amp', 2, 0.03)
+
+/**
  * The engines, in engine-rail order: the first seven, then the engine pack's
  * (#193). The first seven's param sets, voice caps and macro targets follow
  * the "Engine designs" table of the design grill (#2); each engine ships
@@ -314,6 +323,7 @@ export const ENGINES: readonly EngineDef[] = [
       amount('keyTrack', 'Key Track', 'tone', 0.5),
       ...envelope({ attack: 0.01, decay: 0.3, sustain: 0.7, release: 0.4 }),
       level(),
+      lag(),
     ],
     presets: [
       {
@@ -400,6 +410,7 @@ export const ENGINES: readonly EngineDef[] = [
       }),
       ...envelope({ attack: 0.002, decay: 1, sustain: 0.4, release: 0.5 }),
       level(),
+      lag(),
     ],
     presets: [
       {
@@ -469,6 +480,7 @@ export const ENGINES: readonly EngineDef[] = [
       amount('lfoDepth', 'LFO Depth', 'motion', 0),
       ...envelope({ attack: 0.01, decay: 0.5, sustain: 0.7, release: 0.5 }),
       level(),
+      lag(),
     ],
     presets: [
       {
@@ -547,6 +559,7 @@ export const ENGINES: readonly EngineDef[] = [
       amount('shimmer', 'Shimmer', 'motion', 0),
       ...envelope({ attack: 0.02, decay: 0.3, sustain: 0.8, release: 0.4 }),
       level(),
+      lag(),
     ],
     presets: [
       {
@@ -606,6 +619,7 @@ export const ENGINES: readonly EngineDef[] = [
       resonance(0),
       ...envelope({ attack: 0.002, decay: 0.5, sustain: 1, release: 0.2 }),
       level(),
+      lag(),
     ],
     presets: [
       {
@@ -689,6 +703,7 @@ export const ENGINES: readonly EngineDef[] = [
       amount('spread', 'Spread', 'motion', 0.5),
       ...envelope({ attack: 0.3, decay: 0.5, sustain: 1, release: 1 }),
       level(),
+      lag(),
     ],
     presets: [
       {
@@ -766,6 +781,7 @@ export const ENGINES: readonly EngineDef[] = [
       amount('damping', 'Damping', 'tone', 0.3),
       ...envelope({ attack: 0.001, decay: 0.5, sustain: 1, release: 0.5 }),
       level(),
+      lag(),
     ],
     presets: [
       {
@@ -829,6 +845,7 @@ export const ENGINES: readonly EngineDef[] = [
       }),
       ...envelope({ attack: 0.06, decay: 0.4, sustain: 0.85, release: 0.35 }),
       level(),
+      lag(),
     ],
     presets: [
       {
@@ -994,6 +1011,7 @@ export const ENGINES: readonly EngineDef[] = [
         unit: 's',
       }),
       level(),
+      lag(),
     ],
     presets: [
       { name: 'Box Kit', params: { punch: 0.6, kickDecay: 0.45, openDecay: 0.5, tomDecay: 0.35 } },
@@ -1042,6 +1060,7 @@ export const ENGINES: readonly EngineDef[] = [
       amount('vibrato', 'Vibrato', 'motion', 0),
       ...envelope({ attack: 0.003, decay: 0.05, sustain: 1, release: 0.04 }),
       level(),
+      lag(),
     ],
     presets: [
       {
@@ -1220,6 +1239,7 @@ export const ENGINES: readonly EngineDef[] = [
       }),
       ...envelope({ attack: 0.002, decay: 0.3, sustain: 1, release: 0.3 }),
       level(),
+      lag(),
     ],
     presets: [
       {

@@ -106,13 +106,13 @@ describe('the engine panel’s K2 grid view', () => {
     const perRow = rows().map((row) => ids(row).map((id) => id))
     expect(perRow[0]).toEqual(flat.slice(0, 4))
     expect(perRow[1]).toEqual(flat.slice(4, 8))
-    expect(perRow[2]).toEqual(flat.slice(8, 10))
+    expect(perRow[2]).toEqual(flat.slice(8, 11))
   })
 
   it('keeps an empty cell in its place past the engine’s last param', () => {
     render('fm')
-    // FM has ten params: row 3 holds two, row 4 none.
-    expect(cells().filter((cell) => cell.hasAttribute('data-empty'))).toHaveLength(6)
+    // FM has eleven params: row 3 holds three, row 4 none.
+    expect(cells().filter((cell) => cell.hasAttribute('data-empty'))).toHaveLength(5)
     expect(
       rows().map((row) =>
         [...row.querySelectorAll('.k2-cell')].map((cell) => cell.hasAttribute('data-empty')),
@@ -120,7 +120,7 @@ describe('the engine panel’s K2 grid view', () => {
     ).toEqual([
       [false, false, false, false],
       [false, false, false, false],
-      [false, false, true, true],
+      [false, false, false, true],
       [true, true, true, true],
     ])
   })
@@ -162,7 +162,7 @@ describe('the engine panel’s K2 grid view', () => {
     expect(pagerText()).toBe('Page 2 of 2')
     expect(ids()).toEqual(flat.slice(16))
     expect(cells()).toHaveLength(16)
-    expect(rows()[0]?.querySelectorAll('.k2-cell[data-empty]')).toHaveLength(1)
+    expect(rows()[0]?.querySelectorAll('.k2-cell[data-empty]')).toHaveLength(0)
     expect(rows()[1]?.querySelectorAll('.k2-cell[data-empty]')).toHaveLength(4)
     expect(pager('Next page').disabled).toBe(true)
     act(() => pager('Previous page').click())

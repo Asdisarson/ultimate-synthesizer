@@ -77,6 +77,7 @@ const SUBTRACTIVE_DEFAULTS = {
   sustain: 0.7,
   release: 0.4,
   level: 0,
+  slew: 0.03,
 }
 
 /** "Acid Bass": its overrides on the defaults above. */
